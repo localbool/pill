@@ -232,6 +232,9 @@ fn inspect_one(path: &Path, live: &Path, swept: Option<&HashSet<(String, String)
     let mut rows = stmt.query([])?;
     let mut newest_first: BTreeMap<ThreadId, Vec<Lost>> = BTreeMap::new();
     let mut looked = 0;
+    // What the queue let in, each by its command: met before the
+    // `resource.taken` that came with it, as the newest are read first.
+    let mut let_in: HashSet<(Option<String>, String, String)> = HashSet::new();
     while let Some(row) = rows.next()? {
         let (kind, row_id): (String, String) = (row.get(3)?, row.get(4)?);
         if shared.query_row(rusqlite::params![row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, kind, row_id], |_| Ok(())).optional()?.is_some() {
@@ -244,6 +247,19 @@ fn inspect_one(path: &Path, live: &Path, swept: Option<&HashSet<(String, String)
         looked += 1;
         let detail: Value = serde_json::from_str(&row.get::<_, String>(7)?).unwrap_or_default();
         let mut lost = Lost::of(row.get(6)?, kind, &row_id, &detail);
+        // Room somebody made (a resource given back, a wait moved to one with
+        // room) lets the next in line in, written under their name: the
+        // waiter's, not theirs. Told by the queue's word on it, never by who
+        // takes it: a thread may take one for its job, or let itself in.
+        match lost.kind.as_str() {
+            "queue.admitted" => {
+                if let Some(resource) = detail["to"]["resource"].as_str() {
+                    let_in.insert((lost.cause.clone(), resource.to_owned(), detail["who"].to_string()));
+                }
+            }
+            "resource.taken" if let_in.contains(&(lost.cause.clone(), row_id.clone(), detail["by"].to_string())) => continue,
+            _ => {}
+        }
         if lost.kind == "board.posted" {
             undone.posted.extend(lost.post.clone());
         }
@@ -269,8 +285,11 @@ fn told(kind: &str, detail: &Value) -> bool {
     }
     match kind {
         "thread.message_queued" | "thread.steered" => return !hub_made(detail),
-        // The queue's own, but for what somebody asked of it: a move says
-        // where `to`, and only a cancel nobody asked for says `why`.
+        // The queue's own, but for what somebody asked of it: only a
+        // resource with no room is waited for by asking for it (any other
+        // wait is a turn's), a move says where `to`, and only a cancel
+        // nobody asked for says `why`.
+        "queue.entered" => return detail["waits_for"]["kind"] == "resource",
         "queue.run_next" => return true,
         "queue.moved" => return !detail["to"].is_null(),
         "queue.cancelled" => return detail["why"].is_null(),
@@ -291,6 +310,7 @@ fn told(kind: &str, detail: &Value) -> bool {
             | "sidebar_page.called"
             | "thread.queued"
             | "thread.progress"
+            | "thread.helper_ended"
             | "thread.resume_queued"
             | "thread.registry_nudged"
     );
@@ -341,7 +361,8 @@ fn seq_of(kind: &str, detail: &Value) -> Option<u64> {
 
 /// What an event wrote, as its thread knows it: a board message by its seq
 /// and channel, a wiki page by its name, a wait in the queue by the thread
-/// or job that waits, anything else by its id.
+/// or job that waits (and a place in line by what for, too), anything else
+/// by its id.
 fn named(kind: &str, row_id: &str, detail: &Value) -> String {
     let clean = |text: &str| text.chars().filter(|c| !c.is_control() && *c != '`').take(NAME_CHARS).collect::<String>();
     if let Some(seq) = seq_of(kind, detail) {
@@ -353,6 +374,9 @@ fn named(kind: &str, row_id: &str, detail: &Value) -> String {
     let slug = detail["slug"].as_str().filter(|_| kind.starts_with("wiki."));
     // An entry's id is its `Runner::key`: `thread:thr_...` or `job:job_...`.
     let waiter = row_id.split_once(':').map(|(_, id)| id).filter(|_| kind.starts_with("queue."));
+    if let (Some(waiter), "queue.entered", Some(resource)) = (waiter, kind, detail["waits_for"]["resource"].as_str()) {
+        return format!("`{}` for `{}`", clean(waiter), clean(resource));
+    }
     format!("`{}`", clean(slug.or(waiter).unwrap_or(row_id)))
 }
 
@@ -382,6 +406,7 @@ fn group(kind: &str) -> (u8, String) {
         "thread.helper_wait_set" => "waits on helpers set",
         "thread.registered" => "thread registrations",
         "job.asked" => "jobs started",
+        "queue.entered" => "threads or jobs put in line for a resource",
         "queue.run_next" => "queued threads or jobs set to run next",
         "queue.moved" => "queued threads or jobs moved to wait for something else",
         "queue.cancelled" => "threads or jobs taken out of the queue",
@@ -1019,6 +1044,111 @@ mod tests {
         }
     }
 
+    /// A place in line for a resource is told, and so is one taken outright,
+    /// whoever for. One the queue gave as another write made room is not:
+    /// that write alone is, though its thread let itself in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_place_in_line_and_a_resource_taken_are_told_and_who_was_let_in_is_not() {
+        let mut w = World::new("room").await;
+        let (holds, queues, takes, for_job) = (w.thread("Holds").await, w.thread("Queues").await, w.thread("Takes").await, w.thread("For its job").await);
+        let (moves, moved, gives, given, itself) = (w.thread("Moves").await, w.thread("Moved").await, w.thread("Gives").await, w.thread("Given").await, w.thread("Itself").await);
+        let mut resources = Vec::new();
+        for name in ["Full", "Given back", "Room for one moved", "Room for itself", "Free", "Free for a job"] {
+            resources.push(made(w.ok(w.me.clone(), "resource.add", json!({ "name": name, "at_once": 1 })).await));
+        }
+        let [full, back, room, own, free, jobs] = resources.as_slice() else { panic!("{resources:?}") };
+        for (thread, resource) in [(&holds, full), (&gives, back)] {
+            assert!(matches!(w.ok(agent(thread), "resource.take", json!({ "resource": resource })).await.output, Output::Started), "the premise");
+        }
+        for (thread, resource) in [(&moved, full), (&itself, full), (&given, back)] {
+            assert!(matches!(w.ok(agent(thread), "resource.take", json!({ "resource": resource })).await.output, Output::Queued { .. }), "the premise");
+        }
+        let job = made(w.ok(w.me.clone(), "job.start", json!({ "thread": for_job, "command": "ls" })).await);
+        let copy = w.copied();
+        let before = [w.told(&holds).await, w.told(&moved).await, w.told(&given).await];
+
+        let queued = w.ok(agent(&queues), "resource.take", json!({ "resource": full })).await;
+        assert!(matches!(queued.output, Output::Queued { .. }), "the premise: {queued:?}");
+        w.ok(agent(&takes), "resource.take", json!({ "resource": free })).await;
+        w.ok(agent(&for_job), "resource.take", json!({ "resource": jobs, "by": { "kind": "job", "job": job } })).await;
+        let to = |thread: &str, resource: &str| json!({ "who": { "kind": "thread", "thread": thread }, "to": { "kind": "resource", "resource": resource } });
+        for (by, name, args) in [
+            (&moves, "queue.move", to(&moved, room)),
+            (&itself, "queue.move", to(&itself, own)),
+            (&gives, "resource.give_back", json!({ "resource": back })),
+        ] {
+            let applied = w.ok(agent(by), name, args).await;
+            assert!(applied.events.iter().any(|event| event.kind == pill_proto::EventKind::ResourceTaken && event.actor == agent(by)), "the premise: {applied:?}");
+        }
+        w.rolled_back("r1", &copy);
+        w.reconcile().await;
+
+        assert!(w.put_right("r1").await);
+        assert_eq!([w.told(&holds).await, w.told(&moved).await, w.told(&given).await], before);
+        for (thread, line) in [
+            (&queues, format!("- threads or jobs put in line for a resource: `{queues}` for `{full}`")),
+            (&takes, format!("- resource.taken: `{free}`")),
+            (&for_job, format!("- resource.taken: `{jobs}`")),
+            (&moves, format!("- queued threads or jobs moved to wait for something else: `{moved}`")),
+            (&itself, format!("- queued threads or jobs moved to wait for something else: `{itself}`")),
+            (&gives, format!("- resource.given_back: `{back}`")),
+        ] {
+            let told = w.told(thread).await;
+            let text = told.last().unwrap_or_else(|| panic!("{line}: told nothing"));
+            assert_eq!(text.lines().filter(|line| line.starts_with("- ")).collect::<Vec<_>>(), [line.as_str()]);
+        }
+    }
+
+    /// A helper that settles as the last work it had out goes is no write of
+    /// the thread that let it go: a wake cancelled or a board watch removed
+    /// is told as itself, and a job stopped not at all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_helper_that_settles_is_not_told_beside_what_settled_it() {
+        let mut w = World::new("settles").await;
+        let boss = w.thread("Boss").await;
+        let mut helpers = Vec::new();
+        for title in ["Stops", "Cancels", "Unwatches"] {
+            helpers.push(made(w.ok(agent(&boss), "thread.create", json!({ "title": title, "first_message": "Start." })).await));
+        }
+        let [stops, cancels, unwatches] = helpers.as_slice() else { panic!("{helpers:?}") };
+        w.ok(w.me.clone(), "thread.wait_helpers", json!({ "thread": boss, "mode": "each", "helpers": helpers })).await;
+        let job = made(w.ok(w.me.clone(), "job.start", json!({ "thread": stops, "command": "ls", "notify_on_end": false })).await);
+        let wake = made(w.ok(agent(cancels), "wake.set", json!({ "target": { "kind": "thread", "thread": cancels }, "due_at": w.clock.advance(0) + 86_400_000 })).await);
+        w.ok(agent(unwatches), "board.watch", json!({ "project": w.project })).await;
+        let watch = w.record.read(|store| store.all::<pill_proto::BoardWatch>()).await.unwrap().into_iter().find(|watch| watch.thread.as_str() == unwatches).unwrap().id;
+        // Each runs its first turn through, with that still out.
+        for helper in &helpers {
+            let row = |id: &String| {
+                let id = id.clone();
+                w.record.read(move |store| store.find::<Thread>(&id))
+            };
+            if row(helper).await.unwrap().unwrap().turn.is_none() {
+                w.ok(Actor::Hub, "hub.turn_wanted", json!({ "thread": helper })).await;
+            }
+            let running = row(helper).await.unwrap().unwrap();
+            assert_eq!(running.state, ThreadState::Running, "the premise: {running:?}");
+            w.ok(Actor::Hub, "hub.queued_sent", json!({ "thread": helper, "message": running.queued[0].id })).await;
+            w.ok(Actor::Hub, "hub.turn_ended", json!({ "thread": helper, "turn": running.turn, "how": "completed" })).await;
+        }
+        let copy = w.copied();
+        let before = w.told(stops).await;
+
+        for (by, name, args) in [(stops, "job.stop", json!({ "job": job })), (cancels, "wake.cancel", json!({ "wake": wake })), (unwatches, "board.unwatch", json!({ "watch": watch }))] {
+            let applied = w.ok(agent(by), name, args).await;
+            assert!(applied.events.iter().any(|event| event.kind == pill_proto::EventKind::ThreadHelperEnded && event.actor == agent(by)), "the premise: {applied:?}");
+        }
+        w.rolled_back("r1", &copy);
+        w.reconcile().await;
+
+        assert!(w.put_right("r1").await);
+        assert_eq!(w.told(stops).await, before);
+        for (thread, line) in [(cancels, format!("- wake.cancelled: `{wake}`")), (unwatches, format!("- board.watch_removed: `{watch}`"))] {
+            let told = w.told(thread).await;
+            let text = told.last().unwrap_or_else(|| panic!("{line}: told nothing"));
+            assert_eq!(text.lines().filter(|line| line.starts_with("- ")).collect::<Vec<_>>(), [line.as_str()]);
+        }
+    }
+
     /// A sandbox job is told of here only where the sweep of jobs, by the
     /// notes it goes by, tells that thread of it no more.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1302,6 +1432,13 @@ mod tests {
         assert_eq!(lines(&[("queue.cancelled", "thread:thr_2", json!({ "why": "it was archived" })), ("thread.archived", "thr_2", none())]), ["thread.archived: `thr_2`"]);
         // A job stopped before it started, and the item parked on its end.
         assert_eq!(lines(&[("job.ended", "job_1", none()), ("item.woken", "itm_1", none())]), Vec::<String>::new());
+        // A helper that settled as the last it had out went, and what went.
+        for (kind, said) in [("job.ended", None), ("wake.cancelled", Some("wake.cancelled: `x`")), ("board.watch_removed", Some("board.watch_removed: `x`"))] {
+            assert_eq!(lines(&[(kind, "x", none()), ("thread.helper_ended", "thr_1", none()), ("thread.resume_queued", "thr_2", none())]), Vec::from_iter(said), "{kind}");
+        }
+        // A place in line, by who waits and what for.
+        let printer = || json!({ "waits_for": { "kind": "resource", "resource": "res_1" } });
+        assert_eq!(lines(&[("queue.entered", "job:job_1", printer())]), ["threads or jobs put in line for a resource: `job_1` for `res_1`"]);
     }
 
     #[test]
@@ -1309,10 +1446,11 @@ mod tests {
         for kind in ["board.posted", "board.labeled", "item.held", "item.closed", "item.joined", "item.overlap", "wait.added", "wait.removed", "job.asked", "wiki.written", "ask.raised", "thread.registered", "item.dispatched", "queue.cancelled", "queue.run_next", "a.kind_of_a_newer_build"] {
             assert!(told(kind, &json!({})), "{kind}");
         }
-        for kind in ["board.acked", "item.renewed", "wait.opened", "thread.turn_ended", "hive.told", "job.ended", "queue.entered", "queue.admitted", "thread.resume_queued"] {
+        for kind in ["board.acked", "item.renewed", "wait.opened", "thread.turn_ended", "hive.told", "job.ended", "queue.entered", "queue.admitted", "thread.resume_queued", "thread.helper_ended"] {
             assert!(!told(kind, &json!({})), "{kind}");
         }
         assert!(told("queue.moved", &json!({ "to": { "kind": "resource", "resource": "res_1" } })) && !told("queue.moved", &json!({ "person_waiting": true })));
         assert!(!told("queue.cancelled", &json!({ "why": "the thread no longer waits" })));
+        assert!(told("queue.entered", &json!({ "waits_for": { "kind": "resource", "resource": "res_1" } })) && !told("queue.entered", &json!({ "waits_for": { "kind": "role", "role": "rol_1" } })));
     }
 }
