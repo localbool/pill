@@ -2594,6 +2594,12 @@
         "A2.CH16.remaining-home"
       ]
     },
+    "models_search": {
+      "kind": "read",
+      "core": null,
+      "flat": false,
+      "exempt": "Searches the hub's copy of models.dev's public catalog, fetched over the network at the first search; the isolated bench reaches no network, so a call there measures only that models.dev is out of reach."
+    },
     "node_capacity": {
       "kind": "read",
       "core": null,

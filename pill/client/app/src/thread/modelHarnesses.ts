@@ -17,7 +17,7 @@
 
 import type { Row } from "@pill/sync";
 import { knownHarnessName } from "../harnessNames";
-import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerLabel, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
+import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
 import type { Auth, NamedAmong } from "../settings/harnessAuth";
 import { blockedForCodexSecurity, familyOf, modelFamily, runsFamily } from "./modelFamily";
 
@@ -584,17 +584,12 @@ export interface ModelRowFace {
   provider: string | null;
 }
 
-/** The label a custom provider gets when it is added with none: its name says more. */
-const CUSTOM_LABEL = "Custom provider";
-
 /**
- * A provider as a row names it: its label, or its name where the label is only the custom preset's. `among`: the
+ * A provider as a row names it, by its label (`providerLabel`). `among`: the
  * harness it is a source of, so two keys of one label are told apart as its picker does (`OpenRouter (Acme)`).
  */
 export function providerWords(account: Row, among?: NamedAmong): string {
-  const api = account.api as Row | undefined;
-  if (api && api.preset === "custom" && providerLabel(account) === CUSTOM_LABEL && str(account.name)) return str(account.name);
-  return among && api ? providerNameFor(account, among) : accountLabel(account);
+  return among && account.api ? providerNameFor(account, among) : accountLabel(account);
 }
 
 /**

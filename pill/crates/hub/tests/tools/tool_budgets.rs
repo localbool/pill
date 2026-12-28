@@ -1549,8 +1549,9 @@ mod ceilings {
     // `dictation_vocab`, `dictation_status` and `memory_import_sessions` are
     // walls too. Its core list, all it is sent unasked, is not a byte longer
     // (`a_hives_core_is_no_larger_for_what_it_finds`).
-    pub const HIVE_TOOLS: usize = 529;
     // 551_500 -> 553_000 for cards' `blocks` (see the worker's note).
+    // models.dev searched (`models_search`, +1, see home's note): Hive 530.
+    pub const HIVE_TOOLS: usize = 530;
     pub const HIVE_BYTES: usize = 553_000;
     // Deliverable Layer DL-1C (+15 to home and owner), Wave A3 (+4 to every
     // tier), DL-3A (+4 to home and owner), Sidebar Pages S2 (+1 to every
@@ -1731,9 +1732,11 @@ mod ceilings {
     // home to the next 500 B (544_000 -> 544_500), Hive and owner within theirs.
     // Cards' `blocks` (see the worker's note): home 544_500 -> 546_000, owner
     // 620_000 -> 621_500.
-    pub const HOME_TOOLS: usize = 526;
+    // models.dev searched (`models_search`, +1 to the Hive, home and owner,
+    // deferred, never core, none of a worker's): home 527, owner 608.
+    pub const HOME_TOOLS: usize = 527;
     pub const HOME_BYTES: usize = 546_000;
-    pub const OWNER_TOOLS: usize = 607;
+    pub const OWNER_TOOLS: usize = 608;
     pub const OWNER_BYTES: usize = 621_500;
 }
 
