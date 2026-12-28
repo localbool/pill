@@ -1191,20 +1191,20 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
     // Installing a harness can take minutes: it does not hold up the frames
     // behind it.
     if let HubFrame::Harness(order) = frame {
+        // One install of a harness at a time, on every node: a second order
+        // for it (or a turn that needs it) waits for this one instead of
+        // meeting the engine's "already installing". Its place is taken
+        // here, on the line, not in the task: tasks begin in any order, and
+        // the older of two versions ordered would be installed last.
+        let place = node.shared.harness_installs.line_up(&order.harness);
         let node = node.clone();
         tokio::spawn(async move {
             // Being taken until it is answered: the same order sent again
             // meanwhile (the hub came back) is answered by this one.
             let _applying = applying;
-            // One install of a harness at a time, on every node: a second
-            // order for it (or a turn that needs it) waits for this one
-            // instead of meeting the engine's "already installing".
-            let lock = node.shared.harness_installs.of(&order.harness);
             let result = {
-                let (_one, waited) = match lock.try_lock() {
-                    Ok(one) => (one, false),
-                    Err(_) => (lock.lock().await, true),
-                };
+                let waited = place.waited;
+                let _one = place.turn.await;
                 // What it waited for may have put the harness there: a
                 // command of the member's own is not run a second time.
                 let met = if waited { order_met(&node, &order).await } else { None };

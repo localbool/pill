@@ -500,7 +500,7 @@ impl NodeSettings {
 
     /// Sends a node what `made` makes of its settings as they are now, on
     /// connection `only` alone where one is given. Read and queued as one
-    /// step ([`NodeSettings::send_read`]).
+    /// step, one sender at a time.
     ///
     /// `made` runs while every other sender waits: it never blocks, and
     /// never calls a `send*` of these settings (it would wait for itself)
@@ -524,7 +524,7 @@ impl NodeSettings {
 
     /// Orders a node to install the harnesses it lacks, by what it last said
     /// it carries, on connection `only` alone where one is given. Read and
-    /// queued as one step ([`NodeSettings::send_read`]).
+    /// queued as one step, one sender at a time.
     pub fn send_orders(&self, outbox: &Outbox, node: &NodeId, only: Option<u64>) {
         self.send_orders_as(outbox, node, only, |orders| orders);
     }

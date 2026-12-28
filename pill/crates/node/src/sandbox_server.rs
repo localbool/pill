@@ -669,11 +669,43 @@ pub struct HarnessInstalls {
     locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+/// A place in line for a harness's installs ([`HarnessInstalls::line_up`]),
+/// given up when it is dropped.
+pub struct InstallPlace {
+    /// Whether another install was ahead of it, which may have put the
+    /// harness there.
+    pub waited: bool,
+    /// Its turn: the lock, held until the guard is dropped.
+    pub turn: futures::future::BoxFuture<'static, tokio::sync::OwnedMutexGuard<()>>,
+}
+
 impl HarnessInstalls {
     /// The lock of `harness`'s installs.
     pub fn of(&self, harness: &str) -> Arc<tokio::sync::Mutex<()>> {
         let id = pill_proto::api::harness_id(harness);
         self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().clone()
+    }
+
+    /// A place in line for `harness`'s lock, taken by the time this
+    /// returns: those lined up one after another have their turns in that
+    /// order, whichever is awaited first.
+    pub fn line_up(&self, harness: &str) -> InstallPlace {
+        let lock = self.of(harness);
+        if let Ok(one) = lock.clone().try_lock_owned() {
+            return InstallPlace { waited: false, turn: Box::pin(std::future::ready(one)) };
+        }
+        // The lock gives a place at the first poll, so it is polled here.
+        // Unconstrained: a task whose budget is spent would be told to come
+        // back later, with no place given. No waker yet: whoever awaits the
+        // turn gives its own, and finds one that came before then.
+        let mut turn: futures::future::BoxFuture<'static, _> = Box::pin(tokio::task::unconstrained(lock.lock_owned()));
+        let first = turn.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        match first {
+            // Let go since it was tried: whoever held it may still have
+            // installed the harness.
+            std::task::Poll::Ready(one) => InstallPlace { waited: true, turn: Box::pin(std::future::ready(one)) },
+            std::task::Poll::Pending => InstallPlace { waited: true, turn },
+        }
     }
 
     /// Install `harness` with `install` unless `installed` says it is
@@ -875,6 +907,8 @@ pub fn install_harness_cli(args: impl IntoIterator<Item = String>) -> anyhow::Re
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt as _;
+
     use super::*;
 
     fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -1086,6 +1120,46 @@ mod tests {
         // Installed: nothing is done.
         assert_eq!(turn(installs.clone(), there.clone(), runs.clone(), fail.clone()).await, Ok(false));
         assert_eq!(runs.load(Ordering::SeqCst), 2);
+    }
+
+    /// Places in line are had in the order they were taken, though the last
+    /// is awaited first and the task that took them had no budget left.
+    #[tokio::test]
+    async fn places_in_line_are_had_in_the_order_they_were_taken() {
+        let installs = HarnessInstalls::default();
+        let first = installs.line_up("codex");
+        assert!(!first.waited);
+        let first = first.turn.await;
+        std::future::poll_fn(|cx| {
+            while std::pin::pin!(tokio::task::coop::consume_budget()).poll(cx).is_ready() {}
+            std::task::Poll::Ready(())
+        })
+        .await;
+        assert!(!tokio::task::coop::has_budget_remaining());
+        let places: Vec<_> = (0..4).map(|n| (n, installs.line_up("codex"))).collect();
+        assert!(installs.line_up("pi").turn.now_or_never().is_some(), "another harness's line is its own");
+        let had = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for (n, place) in places.into_iter().rev() {
+            assert!(place.waited);
+            let had = had.clone();
+            tasks.push(tokio::spawn(async move {
+                let _one = place.turn.await;
+                had.lock().unwrap().push(n);
+                tokio::task::yield_now().await;
+            }));
+            // Awaited, and waiting, before the one taken ahead of it.
+            tokio::task::yield_now().await;
+        }
+        // One given up holds up nobody behind it.
+        drop(installs.line_up("codex"));
+        let last = installs.line_up("codex");
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(5), last.turn).await.expect("the last has its turn");
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(*had.lock().unwrap(), [0, 1, 2, 3]);
     }
 
     /// Another harness's install never waits for this one's.
