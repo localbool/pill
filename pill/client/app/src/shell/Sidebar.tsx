@@ -3122,12 +3122,12 @@ const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2
  * A machine's state from its health row. Restarting into its update, or not back yet just after the hub started, is no
  * fault; an older hub says neither, so a machine that is not up is offline.
  */
-function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
+export function placeState(x: Row): "up" | "updating" | "reconnecting" | "offline" {
   return x.up ? "up" : x.updating ? "updating" : x.reconnecting ? "reconnecting" : "offline";
 }
 
-/** A machine's state in the panel, in a word or two. */
-function placeWords(x: Row): string {
+/** A machine's state in a word or two, as Health and Settings' Places both say it. */
+export function placeWords(x: Row): string {
   const state = placeState(x);
   if (state !== "offline") return { up: "Up", updating: "Updating", reconnecting: "Reconnecting" }[state];
   return x.away_since ? `Offline since ${hhmm(Number(x.away_since))}` : "Offline";
@@ -3146,6 +3146,11 @@ export function fault(h: Row | null | undefined, line: LinkWord = "Connected"): 
   const recall = (h.recall ?? {}) as Row;
   if (str(recall.state) === "error") return recall.answering === false ? "Memory not answering" : `Memory ${lagWords(Number(recall.behind_s ?? 0))} behind`;
   return "";
+}
+
+/** How a fault's words end where they start with a name (" offline", " not working"), else "": where room is short, the name is cut and this is not. */
+export function faultEnd(said: string): string {
+  return / (?:offline|not working)$/.exec(said)?.[0] ?? "";
 }
 
 /** What a Fix opens with: the hub's own diagnostic when it gives one, else one made from the row. */

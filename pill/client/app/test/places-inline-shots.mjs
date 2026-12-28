@@ -14,6 +14,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { ENDS, strays } from "./row-ends.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(here, "../../../target/release/pill-hub");
@@ -109,38 +110,10 @@ async function holdControls(app, at, name, finger) {
   if (finger) hold(at, `${name}: every control takes a finger's 44px tap (or is 44 tall)`, got.every((c) => c.tap || c.h >= 44), got.filter((c) => !(c.tap || c.h >= 44)));
 }
 
-/**
- * Where each row of a page ends (#20397, L3): a choice's pill (its ⌄'s centre, and where its words end, 32 in from its
- * end), a row that opens something (its chevron's centre, its value's end) and a row with a help mark that ends in its
- * own button (the same). Each mark is read from what it draws (its `use`), so a glyph moved in its box counts.
- */
-const ENDS = `(() => {
-  const mid = (e) => { const r = e.getBoundingClientRect(); return Math.round((r.left + r.width / 2) * 10) / 10; };
-  const right = (e) => (e ? Math.round(e.getBoundingClientRect().right * 10) / 10 : null);
-  const ink = (ic) => ic?.querySelector('use') ?? ic;
-  const out = { phone: document.documentElement.dataset.uAt === 'phone', pill: [], chev: [], go: [] };
-  for (const li of document.querySelectorAll('.us-page .us-rows:not(.us-checks) > li')) {
-    if (!li.getClientRects().length) continue;
-    const n = li.querySelector('.us-row-n')?.textContent.trim();
-    const sel = li.querySelector('.us-pick .sel');
-    if (sel && getComputedStyle(sel).opacity !== '0') { out.pill.push({ n, mark: mid(ink(sel.querySelector(':scope > .ic'))), words: Math.round((sel.getBoundingClientRect().right - 32) * 10) / 10 }); continue; }
-    const go = li.querySelector('.us-row-go');
-    if (go) { out.go.push({ n, mark: mid(ink(go.querySelector('.ic'))), words: right(li.querySelector('.us-row-e > .us-row-v')) }); continue; }
-    const c = [...li.querySelectorAll('.us-row > .us-row-e > .ic')].find((e) => e.getClientRects().length && getComputedStyle(e).display !== 'none');
-    if (c) out.chev.push({ n, mark: mid(ink(c)), words: right(li.querySelector('.us-row-e > .us-row-v')) });
-  }
-  return out;
-})()`;
-
-/** Every row's end mark and value land on the same column (within 1.5px): on the pill's where pills are drawn. */
+/** Every row ends on the column's edge, and a group's values on one line (row-ends.mjs). */
 async function holdEnds(app, at) {
-  const e = await app.run(ENDS);
-  const all = [...e.pill, ...e.chev, ...e.go];
-  const marks = all.map((r) => r.mark);
-  const words = all.map((r) => r.words).filter((w) => w !== null);
-  const spread = (xs) => (xs.length ? Math.round((Math.max(...xs) - Math.min(...xs)) * 10) / 10 : 0);
-  hold(at, "row ends: chevrons, help rows' chevrons and pills' ⌄ on one column (≤1.5px)", e.chev.length + e.go.length > 0 && spread(marks) <= 1.5, { spread: spread(marks), ...e });
-  hold(at, "row ends: values and pills' words end on one column (≤1.5px)", spread(words) <= 1.5, { spread: spread(words), words: all.map((r) => [r.n, r.words]) });
+  const got = await app.run(ENDS);
+  hold(at, "row ends: chevrons, pills and counts on the column's edge, a group's values on one line", got.length > 1 && !strays(got).length, strays(got));
 }
 
 /** At once's stepper drawn as the ledger's count (Wait's): the same pill, presses, glyphs, number box and type. */
@@ -273,7 +246,7 @@ for (const [view, width, height, finger] of VIEWS) {
         hold(at, "Back from the place's page is Places itself", hash === "#/settings/places", hash);
       });
 
-      // 5. A ledger page that is not Places (Settings > General): its row ends on the pill's column too (#20397 R1 M2).
+      // 5. A ledger page that is not Places (Settings > General): its rows end the same way (#20397 R1 M2).
       await attempt(tag("settings-general-ledger"), async () => {
         const at = tag("settings-general-ledger");
         await app.run(`__pill.go({ project: null, screen: { kind: "settings-page", area: "general" } })`);

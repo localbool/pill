@@ -114,14 +114,15 @@ export interface RemoteFacts {
   /** The same count in words, for a line with no column name: "2 approvals", "No approvals". */
   approvalWords: string;
   online: boolean;
-  connection: "Online" | "Offline";
+  /** "Online", else why it is away, as its row on Places says it ("Offline", "Updating"). */
+  connection: string;
 }
 
 /** A machine's remote commands, fact by fact, as the list's columns and a machine's page say them. */
-export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number): RemoteFacts {
+export function remoteCommandsFacts(n: Row, online: boolean, ruleCount: number, away = "Offline"): RemoteFacts {
   const on = remoteCommandsOn(n);
   const approvals = Math.max(0, ruleCount);
-  return { on, remote: on ? "On" : "Off", approvals, approvalWords: approvals ? plural(approvals, "approval") : "No approvals", online, connection: online ? "Online" : "Offline" };
+  return { on, remote: on ? "On" : "Off", approvals, approvalWords: approvals ? plural(approvals, "approval") : "No approvals", online, connection: online ? "Online" : away };
 }
 
 /** The row "Remote commands" on Places: on how many machines they are on, or Off. */

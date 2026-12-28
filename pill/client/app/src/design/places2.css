@@ -218,11 +218,12 @@ html[data-u-at="phone"] .upu .upst{grid-auto-columns:auto;justify-content:space-
 :is(.upa,.upr,.upw) .pfn-n{display:inline-grid;place-items:center;box-sizing:border-box;min-width:24px;height:20px;padding:0 7px;border-radius:999px;background:color-mix(in srgb,var(--text) 8%,transparent);color:var(--text);font:var(--t-time);font-variant-numeric:tabular-nums}
 :is(.upa,.upr,.upw) .pfn-cv{flex:none;color:var(--text-2);transition:transform .2s cubic-bezier(.16,1,.3,1)}
 :is(.upa,.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){transform:rotate(180deg)}
-/* On the phone its ink ends on the column's edge, as a row's own chevron does. */
-html[data-u-at="phone"] :is(.upr,.upw) .pfn-cv{margin-inline-end:-4px}
-/* On the desktop and the tablet it stands where a row's own does (settings2.css: 14, its box 11 in from the edge, 7 after
-   what it follows): the count ends where the values of Earlier updates end, and the marks read down one column. */
-html:not([data-u-at="phone"]) :is(.upr,.upw) .pfn-cv{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline:-3px 11px}
+/* It ends as a row's own chevron does (settings2.css): 14, its ink on the column's end edge, the count before it on the
+   line the values of Earlier updates end on. The mark itself is moved: open, it is turned a quarter about its middle. */
+:is(.upr,.upw) .pfn-cv{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);margin-inline-start:calc(var(--u-row-mark) - 24px);translate:4.6px;transition:transform .2s cubic-bezier(.16,1,.3,1),translate .2s cubic-bezier(.16,1,.3,1)}
+:is(.upr,.upw) .pfn-g[open]>summary .pfn-cv{translate:3.1px}
+:is(.upr,.upw) .pfn-cv:is([dir=rtl],[dir=rtl] *){translate:-4.6px}
+:is(.upr,.upw) .pfn-g[open]>summary .pfn-cv:is([dir=rtl],[dir=rtl] *){translate:-3.1px}
 :is(.upa,.upr,.upw) .pfn-g>summary:hover .pfn-cv{color:var(--text)}
 :is(.upa,.upr,.upw) .pfn-g[open]>summary .pfn-cv{transform:rotate(90deg)}
 :is(.upa,.upr,.upw) .pfn-gb{display:grid;gap:12px;min-width:0;padding:4px 0 16px}
@@ -329,9 +330,9 @@ html[data-u-at="phone"] .sbxf>:is(.fld.srch,.sel){flex:1 1 100%;max-width:none}
 .us-table.skf{width:100%}
 .us-table.skf th.skp{min-width:0;max-width:0;overflow:hidden}
 .us-table.skf .skp-b{display:block;min-width:0;max-width:100%;overflow:hidden;text-align:start}
-/* Its chevron stands where a row's does: level with the words, 11 in from the column's edge (settings2.css). The end
-   margin holds the cell at 16: the path's 100% would else squeeze it to what is in it. */
-.us-table.skf td.end>.ic{display:block;margin-inline:-9px 11px}
+/* Its chevron ends as every table's does (settings2.css). The start margin holds the cell at 16: the path's 100% would
+   else squeeze it to what is in it. */
+.us-table.skf td.end>.ic{margin-inline-start:2px}
 .skr .us-row-n{min-width:0;max-width:100%}
 .us-form{display:grid;gap:12px;min-width:0}
 /* A form under a section stands apart from its last row. */
@@ -431,7 +432,7 @@ html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>.sel-v{padd
 /* Its chevron at the row's end by the words' own direction (`inset-inline`), so right to left it sits in the 28px the
    select and `.sel-v` leave at their start-side end, never over the words: whether a `dir` attribute or the page's CSS
    `direction` turns it (a `[dir=rtl]` rule sees only the first). Above r5c-polish.css's shared chevron, `dir` flip included. */
-html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>.ic{inset-inline:auto 0}
+html[data-u-at="phone"] .plc2 .pdef .pdefs .sel.pd-sel.pd-sel.pd-sel>.ic{inset-inline:auto -3.1px}
 html[data-u-at="phone"] .plc2 .pdef .pdefs>.ptkn{padding-bottom:10px}
 
 /* Machines on the phone (#19458, Part D; the owner's "detail page and a menu"): each machine one aligned row that opens
@@ -452,9 +453,9 @@ html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-h>.ptag{flex:none}
 html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pmeta{display:flex;flex-wrap:wrap;gap:2px 10px;min-width:0;color:var(--u-text-2);font:var(--u-t-small)}
 html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pmeta:empty{display:none}
 html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.pst-w{min-height:20px;color:var(--u-text-2);font:var(--u-t-val,var(--u-t-ui));line-height:20px;white-space:nowrap;text-align:end}
-html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.cv{grid-column:4;align-self:center;width:16px;height:16px;overflow:visible;color:var(--u-text-2)}
-html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.cv>use{translate:4px}
-html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4px}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.cv{grid-column:4;align-self:center;width:14px;height:14px;margin-inline-start:2px;overflow:visible;color:var(--u-text-2)}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an>.cv>use{translate:4.6px}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4.6px}
 html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p>.us-more{align-self:center}
 
 /* Thread Mobility S3: a machine's access tokens in its row's facts (its own reach, its Isolated VM's), only where they
@@ -479,7 +480,9 @@ html[data-u-at="phone"] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p>.us-more{align-sel
 .plc2 .prl-v.num{font-variant-numeric:tabular-nums}
 .plc2 .prl-v[data-quiet]{color:var(--u-text-2)}
 .plc2 .prl-p{display:none}
-.plc2 .prl-r>.cv{justify-self:end;color:var(--u-text-2)}
+/* Its ink on the column's end edge, as a row's own (settings2.css); right to left the whole mark turns, this with it. */
+.plc2 .prl-r>.cv{justify-self:end;width:14px;height:14px;overflow:visible;stroke-width:var(--ic-w-s,2.25);color:var(--u-text-2)}
+.plc2 .prl-r>.cv>use{translate:4.6px}
 html[data-u-at="phone"] .plc2 .prl>li>.us-row.prl-r{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;padding-block:10px}
 html[data-u-at="phone"] .plc2 .prl-id{flex:1 1 calc(100% - 40px)}
 html[data-u-at="phone"] .plc2 .prl-r>.cv{order:1;margin-inline-start:auto}

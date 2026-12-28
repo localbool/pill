@@ -4,8 +4,8 @@
 /**
  * In the page: what is wrong with each Advanced row drawn, [] for none. Its name starts where its neighbours' do, to half
  * a pixel, and the rows it opens 16 further in; all of them end on one edge; it is no lower than `least`; the next row
- * starts where it ends; its arrow stands on the column every row's arrow does, down while it is shut and turned over
- * while it is open; no line, no shadow. On a phone it goes on in the one panel its neighbours stand on, rounded at that panel's two ends alone.
+ * starts where it ends; its arrow's ink ends on the edge every row's does, down while it is shut and turned over while it
+ * is open; no line, no shadow. On a phone it goes on in the one panel its neighbours stand on, rounded at that panel's two ends alone.
  */
 export const ALIGNED = `(() => {
   const wrong = [], phone = document.documentElement.dataset.uAt === 'phone', finger = matchMedia('(pointer: coarse)').matches;
@@ -14,7 +14,6 @@ export const ALIGNED = `(() => {
   const rtl = document.documentElement.dir === 'rtl' || !!document.querySelector('.us-page, .pjp')?.closest('[dir=rtl]');
   const nameOf = (r) => r.querySelector('.us-row-n') ?? r.querySelector('.pjr-n > span') ?? r.querySelector('.pjr-n');
   const start = (r) => { const g = document.createRange(); g.selectNodeContents(nameOf(r)); const b = g.getBoundingClientRect(); return rtl ? b.right : b.left; };
-  const middle = (e) => { const b = box(e); return b.left + b.width / 2; };
   const clear = (c) => /, 0\\)$|transparent/.test(c);
   const least = phone ? 48 : 44;
   for (const row of [...document.querySelectorAll('.adv-r')].filter(drawn)) {
@@ -42,14 +41,15 @@ export const ALIGNED = `(() => {
       if (css(e).boxShadow !== 'none') say('has a shadow');
       for (const s of ['Top', 'Right', 'Bottom', 'Left']) if (parseFloat(css(e)['border' + s + 'Width']) && !clear(css(e)['border' + s + 'Color'])) say('has a line');
     }
-    // Its arrow: on the desktop's and the tablet's frame 18 in, where a choice's pill keeps its own; on a phone where the
-    // arrow of a row beside it is, or that of the page's rows that open one.
-    const arrow = row.querySelector('.us-row-e use, .pjr-e use'), end = (e) => { const r = box(e.closest('.us-row, .pjr')); return rtl ? middle(e) - r.left : r.right - middle(e); };
-    if (!phone) { if (!near(end(arrow), 18, 1)) say('its arrow is ' + end(arrow) + ' in, not 18'); }
+    // Its arrow's ink (the drawn path and half its line): on the desktop's and the tablet's frame it ends on the row's own
+    // end edge, as the pills beside it do; on a phone where the arrow of a row beside it does, or that of the page's rows
+    // that open one.
+    const arrow = row.querySelector('.us-row-e use, .pjr-e use'), end = (e) => { const r = box(e.closest('.us-row, .pjr')), g = e.closest('svg'), i = box(e); return (rtl ? i.left - r.left : r.right - i.right) - (parseFloat(css(g).strokeWidth) / 2) * (box(g).width / 24); };
+    if (!phone) { if (!near(end(arrow), 0, 1)) say('its arrow ends ' + end(arrow) + ' in, not on the edge'); }
     else {
       const other = list ? over.map((r) => r.querySelector('.us-pick-c use')).find((e) => e && drawn(e.closest('svg'))) : [...document.querySelectorAll('button.pjr:not(.adv-r) .pjr-e use')].find((e) => drawn(e.closest('svg')));
       if (!other) say('no arrow to stand under');
-      else if (!near(end(arrow), end(other), 1)) say('its arrow is ' + end(arrow) + " in, its neighbour's " + end(other));
+      else if (!near(end(arrow), end(other), 1)) say('its arrow ends ' + end(arrow) + " in, its neighbour's " + end(other));
     }
     // Which way it points: the mark drawn down, and turned over by its own \`scale\` alone (its box says no more than that it lies).
     const open = row.getAttribute('aria-expanded') === 'true', mark = arrow.closest('svg'), m = css(mark), u = css(arrow);

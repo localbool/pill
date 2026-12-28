@@ -112,6 +112,8 @@
   --u-row: 32px; /* a one-line row */
   --u-row-2: 48px; /* K8: a row with a second line (ruling 28) */
   --u-row-e-cap: 62%; /* what a row ends with: at most 62 of each 100 of its row */
+  --u-row-mark: 16px; /* a Settings row's chevron: the value before it ends this far in from the column's end edge */
+  --u-more-out: 10px; /* a Settings row's More: how far its circle hangs past that edge (a tablet's column has 12 beside it, a phone's 16) */
   --u-ic: 18px; /* a row's leading icon, an icon button's glyph */
   --u-ic-s: 16px; /* K6: an icon inside a line of text (ruling 36) */
   --u-ctx: 320px; /* the lineage side panel */
@@ -310,6 +312,7 @@ html:not([data-u-at]) .phn {
   --u-row: 44px;
   --u-row-2: 56px;
   --u-ic: 20px;
+  --u-more-out: 16px; /* its press starts where the value before it ends, never over its last letter */
   --u-dock: calc(64px + max(10px, var(--u-safe-b)));
   /* A release's headline on its page: the narrow measure's. */
   --upn-title: var(--upn-title-s);

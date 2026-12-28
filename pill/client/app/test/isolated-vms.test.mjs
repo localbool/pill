@@ -396,10 +396,10 @@ test("a phone and a tablet: every target a finger's, nothing past the edge, the 
           step("the phone's Stop, behind More");
           await open(app, "isolated-vms", long.id);
           await says(app, FACTS(ROW("Custom limits")), ["16 VMs", "16 GB, 4 CPUs each"]);
-          // Opened, its mark turns over in the column every other row's stands in.
-          const mark = (name) => app.run(`(() => { const r = ${ROW(name)}.querySelector('.us-row-e > .ic use').getBoundingClientRect(); return Math.round(r.left + r.width / 2); })()`);
+          // Opened, its mark turns over on the edge every other row's ends on.
+          const mark = (name) => app.run(`${ROW(name)}.querySelector('.us-row-e > .ic use').getBoundingClientRect().right`);
           const column = await mark("Sleep when idle");
-          assert.equal(await mark("Custom limits"), column);
+          assert.ok(Math.abs((await mark("Custom limits")) - column) <= 1, "the folded mark ends off its column");
           await click(app, ROW("Custom limits"));
           await app.until(`!!${ROW("VMs at once")}`);
           assert.ok(Math.abs((await mark("Custom limits")) - column) <= 1, "the opened mark leaves its column");

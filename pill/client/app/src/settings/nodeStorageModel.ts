@@ -288,19 +288,28 @@ export interface WorkSaid {
 export const WORK_ASK = "Does this delete my work?";
 export const WORK_TITLE = "Does Disk cleanup delete my work?";
 
-/** How a machine stands to its hub. `hub`: the hub runs on it. */
+/** How a machine stands to its hub. `away`: why it is not online, as its State says it. `hub`: the hub runs on it. */
 export interface Reach {
   online: boolean;
+  away?: string;
   hubUp: boolean;
   hub: boolean;
 }
 
+/**
+ * Why a machine is away, where the word stands by what Pill read off it (its storage's figures, its drives): named the
+ * machine's for an update or a restart, or "Updating" there reads as those being read again.
+ */
+export const machineAwayWord = (away: string): string => (away === "Offline" ? away : `Machine ${away.toLowerCase()}`);
+
 /** Each reason the rules a machine goes by are not known here: its note, and when what is set here is sure to hold. */
 const UNSURE = {
-  offline: { note: [{ strong: "This machine is offline." }, " It goes by the Retention rules it last received. Changes you make apply once it is back online."], sure: "once this machine is back online." },
+  away: { note: [" It goes by the Retention rules it last received. Changes you make apply once it is back online."], sure: "once this machine is back online." },
   paused: { note: [{ strong: "Your Hub is paused." }, " This machine goes by the Retention rules it last received. Changes you make apply once the Hub is running."], sure: "once your Hub is running." },
   silent: { note: [{ strong: "This machine has not reported yet." }, " Changes you make to its Retention rules apply once it has. If it runs an older version of Pill, update it."], sure: "once this machine has reported." },
 } satisfies Record<string, { note: Said[]; sure: string }>;
+/** A machine that is away, its note opening with why: "This machine is updating." */
+const awayUnsure = (away = "Offline"): { note: Said[]; sure: string } => ({ ...UNSURE.away, note: [{ strong: `This machine is ${away.toLowerCase()}.` }, ...UNSURE.away.note] });
 
 /**
  * What a cleanup never takes and what it does, as the limits stand on this machine: set here, else its own. An archived
@@ -312,7 +321,7 @@ const UNSURE = {
  * sheet names no time a cleanup takes anything after and never says "No." of files that may still go, whatever is set.
  */
 export function workSaid(set: Retention, report: StorageReport | null, at: Reach): WorkSaid {
-  const unsure = !at.online ? UNSURE.offline : !at.hubUp ? UNSURE.paused : !report ? UNSURE.silent : null;
+  const unsure = !at.online ? awayUnsure(at.away) : !at.hubUp ? UNSURE.paused : !report ? UNSURE.silent : null;
   const now = (field: LimitField) => limitNow(LIMITS.find((l) => l.field === field)!, set, report);
   const limit = (field: LimitField): Said => ({ limit: limitSaid(field, now(field)) });
   const folders = !!unsure || now("thread_dir_keep_hours") > 0;

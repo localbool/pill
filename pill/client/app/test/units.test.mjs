@@ -517,13 +517,13 @@ test("channel paths: a level over 32 characters is refused by its length", () =>
 // draws the whole sidebar.
 const { lineFault } = await load("shell/link");
 const { lagWords } = await load("shell/lag");
-const fault = (() => {
+const { fault, faultEnd } = (() => {
   const side = readFileSync(new URL("../src/shell/Sidebar.tsx", import.meta.url), "utf8");
   const from = side.indexOf("function placeState("), to = side.indexOf("/** What a Fix opens with:");
   assert.ok(from > 0 && to > from, "fault and what it reads stand together");
-  const js = ts.transpileModule(side.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("export function fault", "function fault");
+  const js = ts.transpileModule(side.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export function /gm, "function ");
   const str = (v) => (typeof v === "string" ? v : "");
-  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", `${js}\nreturn fault;`)(lineFault, lagWords, (n) => n, str, String);
+  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", `${js}\nreturn { fault, faultEnd };`)(lineFault, lagWords, (n) => n, str, String);
 })();
 
 test("health's fault names a machine that is offline, never one updating or reconnecting", () => {
@@ -545,4 +545,9 @@ test("health's fault names a machine that is offline, never one updating or reco
   assert.equal(fault(health(false, [{ kind: "node", name: "Laptop", up: false }])), "Laptop offline");
   // The line down says so before any row.
   assert.equal(fault(health(false, [offline]), "Offline"), "Hub offline");
+  // What the phone's More never cuts: the words after a name, whatever the name itself says.
+  assert.equal(faultEnd(fault(health(false, [offline]))), " offline");
+  assert.equal(faultEnd(fault(health(false, [], { harnesses: [{ name: "codex", working: false }] }))), " not working");
+  assert.equal(faultEnd("Goes offline often offline"), " offline");
+  for (const whole of [fault(health(false, [], memory)), "Hub key changed", "Needs attention", ""]) assert.equal(faultEnd(whole), "", `${whole}: no name in it`);
 });

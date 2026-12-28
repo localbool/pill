@@ -100,10 +100,11 @@ export function overridesValue(project: Row | null | undefined, nodes: ReadonlyA
 
 /**
  * A machine in the list of File access: what holds there outside a project, then its drives, or what of them needs a
- * look. `drives`: how many it said (none: not read yet). Offline, its drives are not known and what holds still does.
+ * look. `drives`: how many it said (none: not read yet). Away, its drives are not known and what holds still does; `away`
+ * says why, as its State does.
  */
-export function machineAccessValue(mode: FolderMode, online: boolean, drives: number | null, attention: string): string {
-  if (!online) return `Offline, ${ACCESS_WORDS[mode]}`;
+export function machineAccessValue(mode: FolderMode, online: boolean, drives: number | null, attention: string, away = "Offline"): string {
+  if (!online) return `${away}, ${ACCESS_WORDS[mode]}`;
   const rest = attention || (drives === null ? "" : `${drives} drive${drives === 1 ? "" : "s"}`);
   return [ACCESS_WORDS[mode], rest].filter(Boolean).join(", ");
 }

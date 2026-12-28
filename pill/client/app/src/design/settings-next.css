@@ -12,10 +12,6 @@ html[data-u-at="desk"] .main.us-main {
 .us-row .us-row-e .oo-pill > .oo-chev {
   color: var(--u-text-2);
 }
-.us-page .u-set-col .u-row-e > .u-ic,
-.u-page .pjr-e > .u-ic {
-  stroke-width: var(--ic-w, 2);
-}
 /* What a search does not find is said where the rows' words start. */
 .us-side > .us-none {
   padding-inline-start: 12px;
@@ -107,18 +103,24 @@ html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more {
   position: relative;
   z-index: 1;
 }
-/* Its dots and an offline machine's arrow stand on the line every row's arrow does, 18 in from the end. */
+/* Its dots' ink, or an offline machine's arrow's, ends on the column's end edge, as every row's does (settings2.css). */
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more {
+  margin-inline-end: -10px;
+}
 html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more > * {
-  translate: calc(var(--u-tap) / 2 - 18px);
+  translate: calc(var(--u-tap) / 2 - var(--u-ic) * 0.3125 - 10px);
 }
 html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more:is([dir=rtl], [dir=rtl] *) > * {
-  translate: calc(18px - var(--u-tap) / 2);
+  translate: calc(10px + var(--u-ic) * 0.3125 - var(--u-tap) / 2);
 }
 html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv {
   width: 14px;
   height: 14px;
-  margin-inline: 0 11px;
+  overflow: visible;
   color: var(--u-text-2);
+}
+html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv > use {
+  translate: 4.6px;
 }
 .plc2 .pls-nodes .nds .ndf-in {
   display: none;
@@ -138,7 +140,15 @@ html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv {
   html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac {
     flex: none;
     justify-content: flex-end;
+    min-width: 0;
     padding-top: 0;
+  }
+  /* The state before either ends 28 in, as on the phone. */
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .us-more {
+    margin-inline-start: calc(26px - var(--u-tap));
+  }
+  html[data-u-at="desk"] .plc2 .pls-nodes .nds .pac > .cv {
+    margin-inline-start: 2px;
   }
   .plc2 .pls-nodes .nds .ndf-in {
     display: inline;

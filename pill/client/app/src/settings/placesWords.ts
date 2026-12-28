@@ -151,7 +151,7 @@ export function threadsLabel(p: { placeOff: boolean; up: boolean; busy: number; 
   return slotsLabel(p.busy, p.cap);
 }
 
-/** A heartbeat said beside a machine's State: the State already says Offline, so only when it was last seen. */
+/** A heartbeat said beside a machine's State: the State already says why it is away, so only when it was last seen. */
 export function seenLabel(beat: string): string {
-  return beat.replace(/^Offline(, )?/, "").replace(/^seen/, "Seen");
+  return beat.replace(/^(?:Offline|Updating|Reconnecting)(?:, )?/, "").replace(/^seen/, "Seen");
 }

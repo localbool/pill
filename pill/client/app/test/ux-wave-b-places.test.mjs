@@ -58,6 +58,9 @@ test("UX-24: an unknown system is left out, the idle field is Idle timeout (min)
   assert.equal(W.seenLabel("Offline, seen 13 Dec"), "Seen 13 Dec");
   assert.equal(W.seenLabel("Offline, seen 13 Dec 2025"), "Seen 13 Dec 2025");
   assert.equal(W.seenLabel("Offline"), "");
+  // Away for its update or just after the hub's start: the State says which, as it says Offline.
+  assert.equal(W.seenLabel("Updating, seen 3 min ago"), "Seen 3 min ago");
+  assert.equal(W.seenLabel("Reconnecting"), "");
   assert.equal(W.seenLabel("12 s ago"), "12 s ago");
 });
 

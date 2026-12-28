@@ -159,9 +159,9 @@ test("B: a row whose chevron's ink a <use> translate draws onto the end edge tur
     for (const [s, b] of rules(text, /:is\(\[dir=rtl\],\[dir=rtl\] \*\)/)) if (/>\s*use$/.test(s) && /translate\s*:/.test(b)) seen.push(`${f}: ${s}`);
   assert.ok(seen.length >= 4, `the rows' translates: ${seen.join(" | ")}`);
   for (const s of seen) assert.ok(/\.us-row-e ?> ?\.ic|\.us-row-go|li\.ndr-p \.an/.test(s), `${s} is one of the rows`);
-  // The translates themselves, as css-dir-rtl-live.test.mjs probes them, unchanged.
-  assert.ok(css("design/settings2.css").includes(".us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use { translate: -8px; }"));
-  assert.ok(raw("design/places2.css").includes(".an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4px}"));
+  // The translates themselves, as css-dir-rtl-live.test.mjs probes them.
+  assert.ok(css("design/settings2.css").includes(".us-row-go:is([dir=rtl],[dir=rtl] *) > .ic > use { translate: calc(2.4px - var(--u-tap) / 2); }"));
+  assert.ok(raw("design/places2.css").includes(".an:is([dir=rtl],[dir=rtl] *)>.cv>use{translate:-4.6px}"));
 });
 
 test("B: a kit fold's drawn mark points the words' way closed and down open, right to left", () => {

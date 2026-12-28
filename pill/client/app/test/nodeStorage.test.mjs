@@ -233,8 +233,8 @@ test("a machine from before it said its defaults still takes archived folders af
 });
 
 const flat = (body) => body.map((b) => (typeof b === "string" ? b : (b.limit ?? b.strong))).join("");
-const work = (set = {}, { hub = false, online = true, hubUp = true, defaults = {}, report = M.reportOf({ defaults: { thread_dir_keep_hours: 0, ...defaults } }) } = {}) => {
-  const said = M.workSaid(M.retentionOf(set), report, { online, hubUp, hub });
+const work = (set = {}, { hub = false, online = true, away = undefined, hubUp = true, defaults = {}, report = M.reportOf({ defaults: { thread_dir_keep_hours: 0, ...defaults } }) } = {}) => {
+  const said = M.workSaid(M.retentionOf(set), report, { online, away, hubUp, hub });
   const [kept, goes, more] = said.sections;
   const row = (rows, id) => rows.rows.find((r) => r.id === id);
   return { said, lead: flat(said.lead), kept, goes, more, body: (rows, id) => flat(row(rows, id).body), row };
@@ -300,11 +300,18 @@ test("does it delete my work: every other limit says what still goes under it", 
   assert.match(of({ open_empty_dir_keep_hours: 24 }, "empty"), /after 1 day of inactivity/);
 });
 
+test("Storage's chip on a machine that is away: an update is said to be the machine's, never read as its figures being measured", () => {
+  assert.equal(M.machineAwayWord("Offline"), "Offline");
+  assert.equal(M.machineAwayWord("Updating"), "Machine updating", 'beside "Updated 4 min ago"');
+  assert.equal(M.machineAwayWord("Reconnecting"), "Machine reconnecting");
+  assert.match(source("settings/NodeStorage.tsx"), /<Show when=\{!props\.online\}>\s*<span class="u-chip">\{machineAwayWord\(props\.away\)\}<\/span>/);
+});
+
 test("does it delete my work: the machine the hub runs on says so, another says it of any", () => {
   const same = (hub) => { const w = work({}, { hub }); return w.body(w.more, "same-device"); };
   assert.match(same(true), /^This device runs both your Hub and this machine\. /);
   assert.match(same(false), /^Even when your Hub and a machine run on the same device, /);
-  assert.match(source("settings/NodeStorage.tsx"), /workSaid\(set\(\), report\(\), \{ online: props\.online, hubUp: props\.hubUp, hub: !!props\.hub \}\)/);
+  assert.match(source("settings/NodeStorage.tsx"), /workSaid\(set\(\), report\(\), \{ online: props\.online, away: props\.away, hubUp: props\.hubUp, hub: !!props\.hub \}\)/);
 });
 
 test("does it delete my work: whatever the limits, no figure but a limit's own, and nothing said that is not so", () => {
@@ -331,7 +338,7 @@ test("does it delete my work: whatever the limits, no figure but a limit's own, 
 
 // What the page cannot know: a machine that is away sweeps on by its last copy of the settings (`live_config`), and one
 // that never reported may not know them at all.
-const UNSURE = { offline: { online: false }, "a paused hub": { hubUp: false }, "no report": { report: null } };
+const UNSURE = { offline: { online: false }, updating: { online: false, away: "Updating" }, "a paused hub": { hubUp: false }, "no report": { report: null } };
 
 test("does it delete my work: while the rules a machine goes by are not known, never No, never Kept, no time; the exception stays", () => {
   assert.match(NODE, /with_overrides\(&overrides_of\(&node\.shared\.raw_settings\(\)\.retention\)\)/, "it sweeps by the copy it holds");
@@ -361,6 +368,7 @@ test("does it delete my work: a limit set while a machine is away is said to hol
   assert.match(away(), /skipped\)\. To keep them forever, set /, "given back, or never set: the machine may hold either");
   const note = (at) => flat(work({ thread_dir_keep_hours: 0 }, at).said.note);
   assert.equal(note(UNSURE.offline), "This machine is offline. It goes by the Retention rules it last received. Changes you make apply once it is back online.");
+  assert.equal(note(UNSURE.updating), "This machine is updating. It goes by the Retention rules it last received. Changes you make apply once it is back online.", "why it is away, as its State says it");
   assert.match(note(UNSURE["a paused hub"]), /^Your Hub is paused\. /);
   assert.match(note(UNSURE["no report"]), /^This machine has not reported yet\. .*older version of Pill, update it\.$/);
   assert.match(note({ online: false, report: null }), /^This machine is offline\. /, "offline comes first");

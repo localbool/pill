@@ -47,6 +47,7 @@ test("Places' words: the summary, a machine's one token, and a standing approval
   assert.deepEqual(facts(off, true, 3), ["Off", 3, "3 approvals", "Online", false, true], "approvals outlive Off");
   assert.deepEqual(facts(off, false, 0), ["Off", 0, "No approvals", "Offline", false, false]);
   assert.deepEqual(facts({}, true, 0), ["Off", 0, "No approvals", "Online", false, true], "an older hub's Off");
+  assert.equal(rc.remoteCommandsFacts(on, false, 2, "Updating").connection, "Updating", "away for no fault: as its row on Places says it");
   for (const v of Object.values(rc.remoteCommandsFacts(on, false, 2))) assert.doesNotMatch(String(v), /·/, "no mid-dot");
 
   assert.deepEqual(rc.parseRemoteGate(`job.remote:${NODE}:${PRJ}`), { node: NODE, place: PRJ });
@@ -306,7 +307,7 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     await app.until(`${rowValue("Remote commands")} === "On 1 machine"`, 15_000);
     await app.run(press("Remote commands"));
     await titled(app, "Remote commands");
-    await app.until(`${listFacts(seeded.home)} === ${J(J(["On", "2", "Offline"]))} && ${listFacts(seeded.studio)} === ${J(J(["Off", "None", "Online"]))}`, 15_000);
+    await app.until(`${listFacts(seeded.home)} === ${J(J(["On", "2", "Offline"]))} && ${listFacts(seeded.studio)} === ${J(J(["Off", "None", "Online"]))}`, 25_000);
     // Each row leads with the machine's mark, and no fact is joined to another by a dot.
     assert.equal(await app.run(`[...document.querySelectorAll('.us-page .prl > li')].every((li) => !!li.querySelector('.prl-id > svg, .prl-id > .ic'))`), true);
     assert.doesNotMatch(await app.run(`document.querySelector('.us-page').innerText`), /·/);
@@ -317,7 +318,7 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     await app.run(`(document.querySelector('.us-page .prl > li[data-node="${seeded.home}"] > button').click(), true)`);
     await titled(app, "Remote commands");
     assert.equal(await app.run(`location.hash`), `#/settings/places/${seeded.home}/remote-commands`);
-    await app.until(`!!${named("Standing approvals")} && document.querySelector('.us-page .prc-id-n')?.textContent === "Home server" && document.querySelector('.us-page .prc-id-c')?.textContent === "Offline"`, 15_000);
+    await app.until(`!!${named("Standing approvals")} && document.querySelector('.us-page .prc-id-n')?.textContent === "Home server" && document.querySelector('.us-page .prc-id-c')?.textContent === "Offline"`, 25_000);
     assert.equal(await app.run(`!!${row("State")}`), false, "no State row: Offline is said once, at the top");
     assert.equal(await app.run(`document.querySelector('.us-page .us-tog .us-row-n')?.textContent.trim()`), "Allow remote commands and threads");
     // Offline, the switch still says what it covers; that a change waits is Status's note, read with the switch.

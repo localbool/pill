@@ -300,23 +300,28 @@ html[data-u-at="phone"] .us-page .u-set-col > .u-set-sec > .u-set-note {
   inset-inline-end: 0;
 }
 
-/* ── a phone: every row's arrow is the same size, on the same edge ─────────────────────────────────────────────── */
-html[data-u-at="phone"] :is(.us-page .u-set-col .u-row-e, .u-page .pjr-e) > .u-ic {
-  width: 14px;
-  height: 14px;
-  stroke-width: var(--ic-w-s, 2.25);
-  margin-inline: 0 -4px;
-  color: var(--u-text-2);
-}
+/* ── a phone: what a row ends with ─────────────────────────────────────────────────────────────────────────────── */
 /* Open on ends as every other choice on the page does: its words, then the arrow on that edge, no pill of its own. */
 html[data-u-at="phone"] .us-page .us-row .us-row-e .oo-pill {
   padding-inline: 0;
   background: none;
 }
-/* A machine's row: its arrow, or its menu's dots, end where every other row's arrow does. */
+html[data-u-at="phone"] .us-page .us-row .us-row-e .oo-pill > .oo-chev {
+  translate: 3.1px;
+}
+html[data-u-at="phone"] .us-page .us-row .us-row-e .oo-pill > .oo-chev:is([dir=rtl], [dir=rtl] *) {
+  translate: -3.1px;
+}
+/* A machine's row: its arrow, or its menu's dots, end where every other row's do, and its state 28 in before either. */
 html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p.ndr-p .pnm-p {
   column-gap: 0;
 }
 html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p.ndr-p .pnm-p > .us-more {
-  margin-inline: 4px -12px;
+  margin-inline: calc(28px + var(--u-more-out) - var(--u-tap)) calc(0px - var(--u-more-out));
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p.ndr-p .pnm-p > .us-more > * {
+  translate: calc(var(--u-tap) / 2 - var(--u-ic) * 0.3125 - var(--u-more-out));
+}
+html[data-u-at="phone"] .plc2 .pls-nodes .nds > li.ndr-p.ndr-p .pnm-p > .us-more:is([dir=rtl], [dir=rtl] *) > * {
+  translate: calc(var(--u-more-out) + var(--u-ic) * 0.3125 - var(--u-tap) / 2);
 }

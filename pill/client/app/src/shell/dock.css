@@ -181,6 +181,8 @@ html:is([data-u-kb], [data-u-kb-bar="native"]) .u-dock {
 /* More: the kit's sheet from the foot, one 48px row a destination. */
 .u-more .u-more-l {
   display: grid;
+  /* No wider than the sheet, so a long machine name in Health's row is cut, never the row pushed past its edge. */
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -258,6 +260,20 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
   text-align: end;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A fault that names a machine or a harness: the name is what is cut, never the word that says what is wrong. */
+.u-more .u-more-v:has(> .u-more-vn) {
+  display: flex;
+  justify-content: flex-end;
+}
+.u-more .u-more-vn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.u-more .u-more-ve {
+  flex: none;
+  white-space: pre;
 }
 .u-more .u-more-health > .u-more-v.bad,
 .u-more .u-more-b > .u-ic.fi {
