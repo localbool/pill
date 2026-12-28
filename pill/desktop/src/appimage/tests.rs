@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_programs::{again_in_mount, in_mount, plant_program, write_program};
+use crate::test_programs::{again_in_mount, in_mount, own_libraries, plant_libc, plant_program, write_program};
 use std::os::unix::fs::symlink;
 
 /// A person's home in a folder of the test's own, gone with it: Pill's
@@ -1137,12 +1137,12 @@ fn the_menu_is_read_again_by_the_desktops_own_program_alone() {
 }
 
 /// The helper that opens the copy, and what it opens, have nothing of the
-/// mount, and run none of the programs that lie beside the copy, where a person
-/// has the folder they are in on their `PATH`.
+/// mount, and none of the programs and libraries that lie beside the copy, where
+/// a person has the folder they are in on their `PATH` and `LD_LIBRARY_PATH`.
 #[test]
 fn the_helper_runs_nothing_from_beside_the_copy() {
     const PLANTED: &str = "PILL_TEST_PLANTED";
-    if let Some(planted) = std::env::var_os(PLANTED).map(PathBuf::from).filter(|_| in_mount().is_some()) {
+    if let Some((planted, mount)) = std::env::var_os(PLANTED).map(PathBuf::from).zip(in_mount()) {
         let home = Home::new("beside");
         let original = home.image("home/Downloads/Pill.AppImage", "original");
         let ran = home.at("ran").display().to_string();
@@ -1157,9 +1157,10 @@ fn the_helper_runs_nothing_from_beside_the_copy() {
         }
         assert!(Command::new("/bin/sh").args(["-c", "dirname /a/b"]).current_dir(beside).status().unwrap().success());
         std::fs::remove_file(planted.join("dirname")).expect("what this is for");
+        plant_libc(beside);
         let opened = |how: &str| {
             until(how, || home.at("ran").is_file());
-            assert_eq!(home.ran(), format!("{}\n/usr/bin:/bin\nnone none none\n", beside.display()), "{how}");
+            assert_eq!(home.ran(), format!("/\n/usr/bin:/bin\nnone none {}\n", own_libraries(&mount)), "{how}");
             std::fs::remove_file(home.at("ran")).unwrap();
         };
         assert!(service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
@@ -1175,8 +1176,12 @@ fn the_helper_runs_nothing_from_beside_the_copy() {
     let (mount, planted) = (home.at("mount"), home.at("planted"));
     std::fs::create_dir_all(&planted).unwrap();
     let m = mount.display();
-    for path in [format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("../bin:{m}/usr/bin/:/usr/bin:/bin:./"), ":/usr/bin:/bin".to_owned()] {
-        again_in_mount(&mount, module_path!(), "the_helper_runs_nothing_from_beside_the_copy", &[("PATH", path.clone()), (PLANTED, planted.display().to_string())]);
+    for (path, libraries) in [
+        (format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("{m}/usr/lib/:.")),
+        (format!("../bin:{m}/usr/bin/:/usr/bin:/bin:./"), "../bin".to_owned()),
+        (":/usr/bin:/bin".to_owned(), ":".to_owned()),
+    ] {
+        again_in_mount(&mount, module_path!(), "the_helper_runs_nothing_from_beside_the_copy", &[("PATH", path.clone()), ("LD_LIBRARY_PATH", libraries), (PLANTED, planted.display().to_string())]);
         assert_eq!(std::fs::read_dir(&planted).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), [""; 0], "{path}");
     }
 }

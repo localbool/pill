@@ -1586,22 +1586,24 @@ pub(crate) fn host_env(this: &ThisProcess) -> std::collections::HashMap<OsString
 }
 
 /// On Linux, has `command` run as it would outside this app's AppImage: with
-/// none of its variables or folders, and from beside `target`. The mount is
-/// gone once Pill has ended, and what still reads its libraries, or stands in
-/// it, fails then.
+/// none of its variables or folders, and from `/`. The mount is gone once Pill
+/// has ended, and what still reads its libraries, or stands in it, fails then.
 ///
-/// `target` often lies where anything is downloaded to, and the helpers are
-/// scripts that start `tar`, `dirname` and others by their bare names. So the
-/// `PATH` is [`crate::files_native::host_env_of`]'s, on macOS too: none of its
-/// entries is taken from the folder a program stands in.
+/// It stands in `/`, never beside the AppImage, which often lies where anything
+/// is downloaded to: a person's own `LD_LIBRARY_PATH` may name the folder a
+/// program stands in, and `/bin/sh` itself would load a `libc.so.6` from there.
+/// So every path `command` is given is a whole one.
+///
+/// The helpers are scripts that start `tar`, `dirname` and others by their bare
+/// names. So the `PATH` is [`crate::files_native::host_env_of`]'s, on macOS too:
+/// none of its entries is taken from the folder a program stands in.
 #[cfg(unix)]
-pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, this: &ThisProcess) {
+pub(crate) fn leave_mount(command: &mut std::process::Command, this: &ThisProcess) {
     drop_mount(command, this);
     command.env("PATH", &crate::files_native::host_env_of(this)[OsStr::new("PATH")]);
-    if this_os() != "linux" {
-        return;
+    if this_os() == "linux" {
+        command.current_dir("/");
     }
-    command.current_dir(target.parent().filter(|dir| dir.is_dir()).unwrap_or(Path::new("/")));
 }
 
 /// On Linux, has `command` run with none of the variables or folders the
@@ -1716,7 +1718,7 @@ fn swap_command(pid: u32, build: &Staged, target: &Path, stage: &Path, requireme
     let mut command = std::process::Command::new("/bin/sh");
     command.arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&build.file).arg(target).arg(stage).arg(&build.sha256).arg(requirement).arg(if relaunch { "1" } else { "0" });
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    leave_mount(&mut command, target, &ThisProcess::now());
+    leave_mount(&mut command, &ThisProcess::now());
     command
 }
 
@@ -1851,7 +1853,7 @@ fn relaunch_command(target: &Path) -> std::process::Command {
         std::process::Command::new(target)
     };
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    leave_mount(&mut command, target, &ThisProcess::now());
+    leave_mount(&mut command, &ThisProcess::now());
     command
 }
 
@@ -2954,7 +2956,7 @@ pub(crate) mod tests {
         let build = Staged { version: "0.2.0".into(), file: scratch.0.join("b"), sha256: String::new() };
         for command in [swap_command(1, &build, &target, &scratch.0, "", true), relaunch_command(&target)] {
             assert_eq!(command.get_envs().map(|(name, _)| name).collect::<Vec<_>>(), ["PATH"], "{:?}", command.get_program());
-            assert_eq!(command.get_current_dir(), target.parent());
+            assert_eq!(command.get_current_dir(), Some(Path::new("/")));
         }
     }
 
@@ -2986,14 +2988,14 @@ pub(crate) mod tests {
         let mut command = swap_command(gone_pid(), &build, &real, &stage, "", true);
         // These alone: what the new one writes down is never the environment of whoever runs the tests.
         command.env_clear().envs(vars.clone()).current_dir(&mount);
-        leave_mount(&mut command, &real, &ThisProcess::of(vars, Some(&mount.join("usr/bin/pill-desktop"))));
+        leave_mount(&mut command, &ThisProcess::of(vars, Some(&mount.join("usr/bin/pill-desktop"))));
         let mut helper = command.spawn().unwrap();
         std::fs::remove_dir_all(&mount).unwrap();
         assert!(helper.wait().unwrap().success());
         until("the new one runs", || ran.is_file());
         let said = std::fs::read_to_string(&ran).unwrap();
         let mut lines = said.lines();
-        assert_eq!(lines.next().map(Path::new), real.parent());
+        assert_eq!(lines.next(), Some("/"));
         assert!(!said.contains(&format!("{}/", mount.display())), "{said}");
         assert!(lines.clone().all(|line| !APPIMAGE_VARS.iter().any(|name| line.starts_with(&format!("{name}=")))), "{said}");
         assert!(lines.clone().any(|line| line == "APPIMAGE_EXTRACT_AND_RUN=1") && lines.any(|line| line == "PATH=/usr/local/bin:/usr/bin:/bin"));
@@ -3002,13 +3004,13 @@ pub(crate) mod tests {
     }
 
     /// Pill in an AppImage among a person's downloads, where they have the
-    /// folder they are in on their `PATH`: the helper that swaps it, the new one
-    /// it opens and [`relaunch`] have nothing of the mount, and run none of the
-    /// programs that lie beside the AppImage.
+    /// folder they are in on their `PATH` and `LD_LIBRARY_PATH`: the helper that
+    /// swaps it, the new one it opens and [`relaunch`] have nothing of the mount,
+    /// and none of the programs and libraries that lie beside the AppImage.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_swap_runs_nothing_from_beside_the_appimage() {
-        use crate::test_programs::{again_in_mount, in_mount, plant_program, write_program};
+        use crate::test_programs::{again_in_mount, in_mount, own_libraries, plant_libc, plant_program, write_program};
         if let Some(mount) = in_mount() {
             let dir = mount.parent().unwrap();
             let (target, stage, ran) = (dir.join("Downloads/Pill.AppImage"), dir.join("stage"), dir.join("ran"));
@@ -3016,7 +3018,7 @@ pub(crate) mod tests {
             let build = Staged { version: "0.2.0".into(), sha256: pill_release::trust::sha256_file(&tarball).unwrap(), file: tarball };
             let said = |how: &str| {
                 until("the new one runs", || ran.is_file());
-                assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("{}\n/usr/bin:/bin\nnone none none\n", target.parent().unwrap().display()), "{how}");
+                assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("/\n/usr/bin:/bin\nnone none {}\n", own_libraries(&mount)), "{how}");
                 std::fs::remove_file(&ran).unwrap();
             };
             assert!(swap_command(gone_pid(), &build, &target, &stage, "", true).status().unwrap().success());
@@ -3035,16 +3037,21 @@ pub(crate) mod tests {
         for name in ["basename", "chmod", "cp", "cut", "dirname", "find", "head", "mkdir", "mv", "rm", "sha256sum", "shasum", "sleep", "tar", "uname"] {
             plant_program(&downloads.join(name), &planted);
         }
+        plant_libc(&downloads);
         let ran = at("ran").display().to_string();
         write_program(&at("pack/Pill.AppImage"), &format!("#!/bin/sh\n{{ pwd; echo \"$PATH\"; echo \"${{APPDIR-none}} ${{APPIMAGE-none}} ${{LD_LIBRARY_PATH-none}}\"; }} >'{ran}.part' && mv '{ran}.part' '{ran}'\n"));
         let m = mount.display();
-        for path in [format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("../Downloads:{m}/usr/bin/:/usr/bin:/bin:./"), ":/usr/bin:/bin".to_owned()] {
+        for (path, libraries) in [
+            (format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("{m}/usr/lib/:.")),
+            (format!("../Downloads:{m}/usr/bin/:/usr/bin:/bin:./"), "../Downloads".to_owned()),
+            (":/usr/bin:/bin".to_owned(), ":".to_owned()),
+        ] {
             std::fs::create_dir_all(at("stage")).unwrap();
             write_program(&downloads.join("Pill.AppImage"), "#!/bin/sh\nexit 1\n");
             assert!(std::process::Command::new("tar").arg("-czf").arg(at("stage/build.tar.gz")).arg("-C").arg(at("pack")).arg("Pill.AppImage").status().unwrap().success());
             assert!(std::process::Command::new("/bin/sh").args(["-c", "dirname /a/b"]).env("PATH", &path).current_dir(&downloads).status().unwrap().success());
             std::fs::remove_file(planted.join("dirname")).expect("what this is for");
-            again_in_mount(&mount, module_path!(), "the_swap_runs_nothing_from_beside_the_appimage", &[("PATH", path.clone())]);
+            again_in_mount(&mount, module_path!(), "the_swap_runs_nothing_from_beside_the_appimage", &[("PATH", path.clone()), ("LD_LIBRARY_PATH", libraries)]);
             assert_eq!(std::fs::read_dir(&planted).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), [""; 0], "{path}");
             std::fs::remove_file(old_of(&downloads.join("Pill.AppImage"))).unwrap();
         }
