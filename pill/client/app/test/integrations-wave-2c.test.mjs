@@ -89,6 +89,15 @@ test("Last error says a server not reached or a certificate not verified, never 
   assert.equal(row("its test failed: Could not reach Acme. Start it first.").line, "Could not reach Acme. Start it first.");
   assert.deepEqual(row("its test failed: could not reach Acme at http://10.0.0.5:8080"), { line: "Could not reach Acme at http://10.0.0.5:8080", details: "" });
   assert.equal(row("its test failed: ACME_URL gave connection refused").line, "Could not reach the server");
+  // The sentence left out was the one that said it: the fallback, never the vague words beside it alone.
+  for (const [said, line] of [
+    ["Something went wrong. Could not reach Acme (SSL_ERROR_SYSCALL).", "Could not reach the server"],
+    ["Something went wrong. Please check your setup. Could not reach Acme (SSL_ERROR_SYSCALL).", "Could not reach the server"],
+    ["Something went wrong. ACME_URL gave certificate verify failed.", "Could not verify the server's TLS certificate"],
+    ["Something went wrong (ConnectError).", "Could not reach the server"],
+  ]) assert.deepEqual(row(`its test failed: ${said}`), { line, details: said }, said);
+  // One left that still says it stays, whatever was left out beside it.
+  assert.equal(row("its test failed: Something went wrong. Could not reach Acme. Check ACME_URL.").line, "Something went wrong. Could not reach Acme.");
   // Any other failure keeps its words, a variable's name and all.
   for (const said of ["Check ACME_TOKEN (HTTP 401)", "Bad reply (ValueError)", "Check timed out after 30s"]) assert.equal(row(said).line, said);
   // A traceback or code alone: what kept it from its server, the whole under Details.
