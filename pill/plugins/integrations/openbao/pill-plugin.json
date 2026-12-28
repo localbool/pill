@@ -13,7 +13,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Passwords and keys from your team's Vault server",
-  "about": "Reads and writes team secrets, issues TLS certificates and encrypts data; works with HashiCorp Vault too.",
+  "about": "Reads one approved secret, then drops the token. Works with HashiCorp Vault too.",
   "tags": [
     "secrets",
     "vault",
@@ -165,12 +165,12 @@
       "standard": [
         "Use one secret you approve in Inbox",
         "The token is dropped after each secret",
-        "Set up a new server, and unseal one with its keys"
+        "Set up the server if new, and unseal it with its keys"
       ],
       "admin": [
         "Use one secret you approve in Inbox",
         "The token is dropped after each secret",
-        "Set up a new server, and unseal one with its keys"
+        "Set up the server if new, and unseal it with its keys"
       ]
     }
   },

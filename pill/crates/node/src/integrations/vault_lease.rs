@@ -1456,7 +1456,14 @@ esac
     async fn openbao_never_runs_in_the_persons_home() {
         let dir = scratch("bao-home");
         let (runner, log) = runner(&dir, "bao", FAKE_BAO);
-        let home = runner.profile_dir("openbao", "work").unwrap().join(super::super::ISOLATED_HOME.1);
+        let profile = runner.profile_dir("openbao", "work").unwrap();
+        let home = profile.join(super::super::ISOLATED_HOME.1);
+        // Only macOS leaves `HOME` the person's, so its answer (`false`) is
+        // asked for by name: elsewhere the runs below pass without the flag.
+        let own = own_run(&spec("openbao", "bao"));
+        assert!(own.isolate_home, "a vault's own step keeps what its run asked for");
+        let on_macos = super::super::home_of(false, &own, &profile, Some("/Users/ada".to_owned()));
+        assert_eq!(on_macos.as_deref(), home.to_str(), "macOS: the profile's, never the person's");
         let nothing = format!("home={} token=none kept=none\n", home.display());
         let ordinary = || async {
             match exec(&runner, IntegrationRunSpec { argv: vec!["home".into()], secret_envs: vec!["BAO_TOKEN".into()], ..spec("openbao", "bao") }, BTreeMap::new()).await {
