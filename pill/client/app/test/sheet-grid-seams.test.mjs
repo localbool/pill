@@ -168,7 +168,8 @@ async function openPage(browser, view, scheme) {
   await ctx.addInitScript("globalThis.__PILL_TEST__ = true");
   const page = await ctx.newPage();
   const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e?.message ?? e).slice(0, 300)));
+  // WebKit's ResizeObserver loop notice is no error: the late callbacks run on the next frame (sheet-select-fill-e2e.mjs).
+  page.on("pageerror", (e) => /ResizeObserver loop completed with undelivered notifications/.test(e?.message ?? e) || errors.push(String(e?.message ?? e).slice(0, 300)));
   const run = (expr) => page.evaluate(expr);
   const until = async (expr, ms = 30_000) => {
     for (const end = Date.now() + ms; ; await sleep(80)) {
