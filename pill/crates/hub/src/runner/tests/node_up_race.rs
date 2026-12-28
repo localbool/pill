@@ -1881,6 +1881,8 @@ impl World {
             assert!(tokio::time::Instant::now() < until, "its pieces are kept");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // Made there, so its turns go on in its session unless handed over.
+        world.hub.transcripts.set(&world.thread, Meta::Created(true));
         world.hub.transcripts.runs_on(&world.thread, Some("b-harness".into()), Some("m-2".into()));
         let frame = pill_proto::wire::StateFrame { thread: world.thread.clone(), state: pill_proto::wire::LiveState::Warm, at: 1, last_seq: 3, holds_work: false, holds_background: false };
         world.tell(Msg::State { node: world.node.clone(), frame }).await;
@@ -1900,7 +1902,8 @@ async fn a_message_sent_just_after_a_reconnect_never_hands_a_finished_handoff_ov
     line.piece(3, Some(EntryBody::Text { text: "Said after it moved.".into() }), None).await;
     let turn = line.made_and_handed().await;
     assert_eq!(turn.message.text, "Go on");
-    assert!(turn.handoff.is_none(), "its session there has the conversation: {:?}", turn.handoff);
+    assert!(turn.handoff.is_none() && turn.fork.is_none(), "its session there has the conversation: {:?}, {:?}", turn.handoff, turn.fork);
+    assert_eq!(world.hub.transcripts.runs_on_harness(&thread).as_deref(), Some("b-harness"));
     world.failed(&thread, 0, "held, never failed").await;
     world.end().await;
 }
@@ -1914,7 +1917,9 @@ async fn a_message_waits_only_so_long_for_what_its_node_never_sends() {
     world.ask(&thread, "Go on").await;
     let turn = line.made_and_handed().await;
     assert_eq!(turn.message.text, "Go on");
+    assert!(turn.fork.is_none(), "{:?}", turn.fork);
     let carried = turn.handoff.expect("handed over again");
+    assert_eq!(carried.from_harness.as_deref(), Some("a-harness"), "from where it last ran");
     assert!(carried.earlier.contains("Said before it moved."), "{}", carried.earlier);
     world.failed(&thread, 0, "held, never failed").await;
     world.end().await;
