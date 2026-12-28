@@ -292,8 +292,8 @@ async fn a_part_that_is_no_spend_of_it_opens_no_grant() {
                 h.send("ask.take_back", json!({ "ask": ask, "part": "how" })).await.expect("taken back");
             }
             choose(ask.clone(), "later").await;
-            let answer = h.client().ask_row(&ask)["parts"][1]["answer"]["value"]["kind"].clone();
-            assert_eq!(answer == "no", denied, "the premise: what it was told stands: {answer}");
+            let answer = h.client().ask_row(&ask)["parts"][1]["answer"].clone();
+            assert!(answer.is_null(), "the premise: a no is cleared with its branch, so nothing there says it: {answer}");
             for extra in [json!({ "part": "file" }), json!({ "part": "card" }), json!({})] {
                 let refused = filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), over(within.clone(), extra.clone()))).await.expect_err("ruled out");
                 assert!(refused.contains("no `card_save` of"), "{rule}, denied {denied}, {extra}: {refused}");
