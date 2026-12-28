@@ -5,7 +5,8 @@
 # executable; never in /usr/bin, where a person's own cua-driver may be) with
 # its licence and notices in /usr/share/doc/pill, and (the .deb and .rpm) the
 # AppArmor profile and the scripts that load and unload it; neither asks for
-# libssl. The .AppImage has no xdg-mime or xdg-open of its own.
+# libssl. The .AppImage has no xdg-mime or xdg-open of its own, and its
+# static sidecars are the .deb's, byte for byte, and run.
 #
 #   pill/scripts/check-linux-packages.sh <bundle-dir> [--install]
 #
@@ -178,6 +179,44 @@ else
   echo "skip xdg-mime's answer: no xdg-utils, file or shared-mime-info"
 fi
 if ldd "$root/usr/bin/pill-desktop" 2>/dev/null | grep -Eq 'lib(ssl|crypto)\.so'; then fail "pill-desktop links OpenSSL"; else pass "pill-desktop links no OpenSSL"; fi
+
+# The static sidecars (ELF programs with no program interpreter) are the .deb's
+# byte for byte, which holds them as they were built. The AppImage's bundler
+# sets an rpath on what it packs, and one set on a static-pie program breaks it:
+# it dies of SIGSEGV as it starts (pill/scripts/appimage-patchelf.sh). So each
+# is also run from the AppImage, with nothing of this environment, to say its
+# version or its usage. One that is not ELF (a dry run's stand-in) is passed over.
+static_elf() { # <file>
+  [ -f "$1" ] && [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 7f454c46 ] || return 1
+  local segments
+  segments="$(readelf -lW "$1")" || { fail "readelf cannot read $1"; return 1; }
+  ! grep -Eq '^ *INTERP ' <<<"$segments"
+}
+mkdir -p "$work/deb-root" "$work/smoke"
+dpkg-deb -x "$deb" "$work/deb-root"
+for b in "${sidecars[@]}"; do
+  built="$work/deb-root/usr/bin/$b" packed="$root/usr/bin/$b"
+  static_elf "$built" || static_elf "$packed" || continue
+  if cmp -s "$built" "$packed"; then pass ".AppImage's static $b is the .deb's, byte for byte"; else fail ".AppImage's static $b is not the .deb's"; fi
+  dynamic="$(readelf -dW "$packed" 2>&1)" || fail "readelf cannot read .AppImage's $b"
+  if grep -Eq '\((RPATH|RUNPATH)\)' <<<"$dynamic"; then fail ".AppImage's static $b has an rpath: $(grep -E '\((RPATH|RUNPATH)\)' <<<"$dynamic")"; else pass ".AppImage's static $b has no rpath"; fi
+  case "$b" in
+    pill-node | pill-shim) ask=--version ;;
+    pill-printenv) ask=PILL_SMOKE ;; # it prints the variable it is given the name of
+    *) ask=--help ;;
+  esac
+  rc=0
+  (cd "$work/smoke" && exec timeout -k 5 20 env -i PILL_SMOKE=ok "$packed" "$ask") >"$work/smoke.log" 2>&1 </dev/null || rc=$?
+  if [ "$rc" = 0 ]; then
+    pass ".AppImage's static $b runs ($ask)"
+  elif [ "$rc" = 124 ]; then
+    fail ".AppImage's static $b $ask did not end in 20 seconds"
+  elif [ "$rc" -ge 128 ]; then
+    fail ".AppImage's static $b $ask was killed by signal $((rc - 128))"
+  else
+    fail ".AppImage's static $b $ask exited $rc: $(tail -5 "$work/smoke.log")"
+  fi
+done
 
 # A launch: under a virtual display for a few seconds, in a home of its own;
 # still running then (or ended cleanly), and its data folder made, which it

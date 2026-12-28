@@ -45,7 +45,7 @@ chmod -R a+rX "$desktop/binaries" "$desktop/resources" "$desktop/lib" "$desktop/
 chmod a+r "$pill"/../{LICENSE,NOTICE,THIRD_PARTY_NOTICES.md}
 images="$work/images"; mkdir -p "$images"
 for version in 1.0.1 1.0.2; do
-  (cd "$desktop" && rm -rf target/debug/bundle && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 PILL_DESKTOP_VERSION="$version" npx --yes @tauri-apps/cli@2 build --verbose --debug --bundles appimage --config "{\"version\":\"$version\"}" -- --locked) >"$out/bundle-$version.log" 2>&1 || { grep -v "Compiling\|rustc --crate" "$out/bundle-$version.log" | tail -60 | cut -c1-400; exit 1; }
+  (cd "$desktop" && rm -rf target/debug/bundle && APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 PATCHELF="$pill/scripts/appimage-patchelf.sh" PILL_DESKTOP_VERSION="$version" npx --yes @tauri-apps/cli@2 build --verbose --debug --bundles appimage --config "{\"version\":\"$version\"}" -- --locked) >"$out/bundle-$version.log" 2>&1 || { grep -v "Compiling\|rustc --crate" "$out/bundle-$version.log" | tail -60 | cut -c1-400; exit 1; }
   cp "$desktop"/target/debug/bundle/appimage/*.AppImage "$images/Pill-v$version-linux.AppImage"
 done
 ls -la "$images"
