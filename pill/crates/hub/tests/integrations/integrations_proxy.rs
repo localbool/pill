@@ -17,6 +17,7 @@
 
 use crate::common;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -5626,7 +5627,6 @@ async fn a_link_yes_on_its_way_is_held_to_what_the_ask_says() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn another_threads_link_call_never_splits_a_request_in_two_asks() {
     let mut w = link_world("integrations-proxy-link-threads").await;
-    let named = |w: &mut World, id: &str| w.client.get("rows", json!({ "kind": "ask" })).as_array().unwrap().iter().filter(|ask| ask.to_string().contains(id)).count();
     let ran = link_call(&mut w, "retrieve", "lsrq_420", link_pending("lsrq_420", &json!(2_500), "usd")).await;
     let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
     let other_terms = json!({ "id": "lsrq_420", "status": "approved", "amount": 3_000, "currency": "usd" });
@@ -5639,7 +5639,7 @@ async fn another_threads_link_call_never_splits_a_request_in_two_asks() {
         assert_eq!((&ran["pill_ask_id"], ran["pill_hold"].as_str(), ran.get("pill_auto_resume"), &ran["pill_outward_id"]), (&ask, Some("terms_changed"), None, &action), "{ran}");
         link_held(&mut w, &ask, "terms_changed");
         assert_eq!(link_row(&mut w, "outward_action", &action)["status"], "open");
-        assert_eq!(named(&mut w, "lsrq_420"), 1, "asked once");
+        assert_eq!(link_asks(&mut w, "lsrq_420"), 1, "asked once");
     }
 
     // One that only waits.
@@ -5651,9 +5651,111 @@ async fn another_threads_link_call_never_splits_a_request_in_two_asks() {
     w.thread = second;
     let ran = link_call(&mut w, "retrieve", "lsrq_421", waits).await;
     assert_eq!((&ran["pill_ask_id"], ran["pill_auto_resume"].as_bool(), ran.get("pill_hold")), (&ask, Some(false), None), "{ran}");
-    assert_eq!(named(&mut w, "lsrq_421"), 1, "asked once");
+    assert_eq!(link_asks(&mut w, "lsrq_421"), 1, "asked once");
     link_call(&mut w, "retrieve", "lsrq_421", json!({ "id": "lsrq_421", "status": "approved", "amount": 2_500, "currency": "usd" })).await;
     assert_eq!(link_row(&mut w, "ask", &ask)["parts"][0]["answer"]["value"]["kind"], "yes");
+}
+
+/// A `spend-request retrieve <id>` on the world's thread, its result left for
+/// [`link_results`].
+async fn link_retrieve(w: &mut World, id: &str) -> String {
+    w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "personal", "args": ["spend-request", "retrieve", id, "--format", "json"] })).await
+}
+
+/// What each of `calls` is told, in whichever order they end; `seen` keeps
+/// the others' that came meanwhile.
+async fn link_results(w: &mut World, seen: &mut HashMap<String, Value>, calls: &[&String]) -> Vec<Value> {
+    if !calls.iter().all(|call| seen.contains_key(*call)) {
+        let all = w.laptop.until("each call's result", |frame| {
+            let HubFrame::ToolResult(result) = frame else { return None };
+            assert_eq!(result.error, None, "{}", result.content);
+            seen.insert(result.call.clone(), serde_json::from_str(&result.content).unwrap());
+            calls.iter().all(|call| seen.contains_key(*call)).then_some(())
+        });
+        tokio::time::timeout(QUICK, all).await.expect("results in time");
+    }
+    calls.iter().map(|call| seen[*call].clone()).collect()
+}
+
+/// Every ask in the record that names `id`.
+fn link_asks(w: &mut World, id: &str) -> usize {
+    w.client.get("rows", json!({ "kind": "ask" })).as_array().unwrap().iter().filter(|ask| ask.to_string().contains(id)).count()
+}
+
+/// Calls for one request that overlap: while the first waits on the hub's own
+/// look at Link, another thread's would ask and have Link's yes held. The
+/// request is asked about once all the same, and the hold is on that ask;
+/// another request's call waits on none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_calls_that_overlap_a_slow_look_raise_one_ask_and_keep_its_hold() {
+    let mut w = link_world("integrations-proxy-link-overlap").await;
+    let mut seen = HashMap::new();
+    let pending = link_pending("lsrq_430", &json!(2_500), "usd");
+    let mut short = pending.clone();
+    short.as_object_mut().unwrap().remove("amount");
+    let looking = link_retrieve(&mut w, "lsrq_430").await;
+    w.studio_runs_for(&looking, &json!([short]).to_string()).await;
+    let look = tokio::time::timeout(QUICK, w.studio.until("the hub's own look", order_of)).await.expect("the hub looks");
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", "lsrq_430", "--format", "json"]));
+
+    link_second_thread(&mut w).await;
+    let asking = link_retrieve(&mut w, "lsrq_430").await;
+    w.studio_runs_for(&asking, &json!([pending]).to_string()).await;
+    // Time for it to ask, were it not to wait its turn.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let approved = link_retrieve(&mut w, "lsrq_430").await;
+    w.studio_runs_for(&approved, &json!([{ "id": "lsrq_430", "status": "approved", "amount": 3_000, "currency": "usd" }]).to_string()).await;
+    let other = link_retrieve(&mut w, "lsrq_431").await;
+    w.studio_runs_for(&other, &json!([link_pending("lsrq_431", &json!(2_500), "usd")]).to_string()).await;
+    let others = link_results(&mut w, &mut seen, &[&other]).await;
+    assert!(others[0]["pill_ask_id"].is_string(), "asked while the look is on its way: {others:?}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([pending]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: look.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+    let ran = link_results(&mut w, &mut seen, &[&looking, &asking, &approved]).await;
+    assert_eq!(link_asks(&mut w, "lsrq_430"), 1, "asked once: {ran:?}");
+    let ask = ran[0]["pill_ask_id"].clone();
+    for told in &ran {
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ask, &ran[0]["pill_outward_id"]), "{told}");
+    }
+    assert_eq!((ran[0]["pill_auto_resume"].as_bool(), ran[1]["pill_auto_resume"].as_bool()), (Some(true), Some(false)), "it wakes the thread that asked: {ran:?}");
+    assert_eq!((ran[2]["pill_hold"].as_str(), ran[2].get("pill_auto_resume")), (Some("terms_changed"), None), "{ran:?}");
+    link_held(&mut w, &ask, "terms_changed");
+    assert_eq!(link_row(&mut w, "outward_action", &ran[0]["pill_outward_id"])["status"], "open");
+}
+
+/// First calls for one request that end together, with nothing for the hub to
+/// look at: one of them asks, and the rest are told of that ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn link_calls_that_end_together_raise_one_ask() {
+    let mut w = link_world("integrations-proxy-link-together").await;
+    let first = w.thread.clone();
+    let second = {
+        link_second_thread(&mut w).await;
+        w.thread.clone()
+    };
+    for id in ["lsrq_440", "lsrq_441", "lsrq_442"] {
+        let printed = json!([link_pending(id, &json!(2_500), "usd")]).to_string();
+        let (mut calls, mut orders) = (Vec::new(), Vec::new());
+        for n in 0..6 {
+            w.thread = if n % 2 == 0 { first.clone() } else { second.clone() };
+            calls.push(link_retrieve(&mut w, id).await);
+            orders.push(tokio::time::timeout(QUICK, w.studio.until("the call's run", order_of)).await.expect("the studio is asked"));
+        }
+        for order in &orders {
+            let ran = IntegrationRunOutput { exit_code: Some(0), stdout: printed.clone(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+            w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+        }
+        let ran = link_results(&mut w, &mut HashMap::new(), &calls.iter().collect::<Vec<_>>()).await;
+        assert_eq!(link_asks(&mut w, id), 1, "asked once: {ran:?}");
+        for told in &ran {
+            assert!(told["pill_ask_id"].is_string() && told["pill_outward_id"].is_string(), "{told}");
+            assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ran[0]["pill_ask_id"], &ran[0]["pill_outward_id"]), "{told}");
+        }
+        // Its watch's first look, so the next request's runs come alone.
+        link_says(&mut w, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    }
 }
 
 /// A final status the record does not take is sent again until it does, on

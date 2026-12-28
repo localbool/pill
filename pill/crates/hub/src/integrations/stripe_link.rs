@@ -42,7 +42,9 @@
 //!   prints a yes and leaves the amount or currency out is never gone by: the
 //!   hub looks for itself ([`look`]), with an ask open for it or none. One
 //!   ask is open for a request at a time, on whichever thread: another
-//!   thread's call is weighed against it, and never raises a second.
+//!   thread's call is weighed against it, and never raises a second. Calls
+//!   for one request that overlap take turns ([`SpendWatchRegistry::line`]),
+//!   from looking for that ask to raising it.
 //! - **A no in Inbox cancels at Link** ([`listen`]): driven by the answer
 //!   itself (the record's `AskPartAnswered`), never by a watch, so a Deny
 //!   after the watch ended or the hub restarted still cancels the request
@@ -59,7 +61,7 @@
 //!   owner (`0600`, under umask `077`).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use pill_proto::currency::minor_decimal;
@@ -572,9 +574,20 @@ struct Watch {
 pub struct SpendWatchRegistry {
     watches: Mutex<HashMap<String, Watch>>,
     epoch: std::sync::atomic::AtomicU64,
+    /// The lines threads' calls wait in, by request id.
+    lines: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl SpendWatchRegistry {
+    /// The line for request `id`: one call at a time finds the ask open for
+    /// it and, with none, raises one. Other requests never wait on it.
+    fn line(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut lines = self.lines.lock().unwrap_or_else(PoisonError::into_inner);
+        // A line nobody waits in is let go.
+        lines.retain(|_, line| Arc::strong_count(line) > 1);
+        lines.entry(id.to_owned()).or_default().clone()
+    }
+
     /// Follows `id`, or follows it on with what is newer; none when the
     /// registry is full of others. The epoch a task follows it under.
     fn watch(&self, id: &str, mut watch: Watch) -> Option<(u64, bool)> {
@@ -689,6 +702,12 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     let Some(mut request) = spend_request(&out.stdout) else { return extra };
     // A cancel that ended well and printed no status: no proof it took.
     let unproven = call == SpendCall::Cancel && request.status == "created";
+    // Held to the end, the hub's own look at Link with it (one run at most):
+    // what is found here of the request's ask is still so when one is raised.
+    let line = registry().line(&request.id);
+    let _turn = line.lock().await;
+    // An ask raised by a call dropped before its answer is found too.
+    way.record.barrier().await;
     // The member already said no in Inbox on this thread: no ask, no watch,
     // nothing to wait on. A request Link still holds open, or let through,
     // is cancelled there again (the cancel the no started may not have
@@ -2202,6 +2221,20 @@ mod tests {
 
     /// The registry follows each request once, at most
     /// [`SPEND_WATCH_MOST`] at a time.
+    #[test]
+    fn calls_for_one_request_take_turns_and_wait_on_no_other() {
+        let registry = SpendWatchRegistry::default();
+        let first = registry.line("lsrq_1");
+        let turn = first.try_lock().unwrap();
+        assert!(registry.line("lsrq_1").try_lock().is_err(), "the same line");
+        assert!(registry.line("lsrq_2").try_lock().is_ok(), "another request's own");
+        drop(turn);
+        assert!(registry.line("lsrq_1").try_lock().is_ok());
+        drop(first);
+        registry.line("lsrq_3");
+        assert_eq!(registry.lines.lock().unwrap().len(), 1, "a line nobody waits in is let go");
+    }
+
     #[test]
     fn the_registry_follows_each_request_once_and_holds_its_bound() {
         let reg = SpendWatchRegistry::default();
