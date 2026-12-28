@@ -1430,7 +1430,7 @@ pub async fn pill_hotkey_open_permissions<R: Runtime>(app: AppHandle<R>, window:
     check(&app, &window, false)?;
     let url = settings_url(pane.as_deref(), macos_version().as_deref()).ok_or_else(|| "no such pane".to_owned())?;
     if cfg!(target_os = "macos") {
-        let Ok(mut child) = std::process::Command::new("open").arg(url).spawn() else { return Ok(false) };
+        let Ok(mut child) = std::process::Command::new("/usr/bin/open").arg(url).spawn() else { return Ok(false) };
         // Waited for off the main thread, so it never stays behind as a zombie.
         std::thread::spawn(move || {
             let _ = child.wait();
