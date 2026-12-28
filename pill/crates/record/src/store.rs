@@ -8947,6 +8947,8 @@ mod open_threads_tests {
         assert_eq!((of(10).summary.has_non_hub_revision, of(10).summary.latest_reason), (false, Some(RegReason::Initial)));
         assert_eq!((of(11).summary.has_non_hub_revision, of(11).summary.latest_reason), (true, Some(RegReason::Update)));
         assert_eq!(of(12).summary.latest_reason, Some(RegReason::Finish));
+        // Every revision says the same here: a description is its first's.
+        assert_eq!([10, 11, 12, 20, 21].map(|n| of(n).summary.has_non_hub_desc), [false, false, false, true, false]);
         assert_eq!((of(13).registration.clone(), of(13).summary), (None, Default::default()), "never registered");
         assert_eq!((of(19).registration.is_some(), of(19).summary), (true, Default::default()), "registered, no revision kept");
         assert_eq!(of(11).registration.as_ref().unwrap().focus_paths, ["src/b.rs", "src/c.rs"]);

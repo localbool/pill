@@ -659,7 +659,8 @@ pub struct StaleCandidateThread {
     /// a thread: its copy of the thread's opening request
     /// (`registry::auto_register`), or any other registration of the hub's
     /// own (a discussion's summary, a first turn's title as its
-    /// description). Words it says there are mentions, not the topic the
+    /// description). A thread that registered and kept those words (its
+    /// paths or title alone) wrote none of them. Words it says there are mentions, not the topic the
     /// thread owns ([`classify`]).
     pub short_desc_from_prompt: bool,
     /// Whether its latest registration says it finished (`reason: finish`),
@@ -4728,9 +4729,9 @@ pub fn project_view(store: &SqliteStore, project: &ProjectId, now: Millis) -> Re
         let pill_record::OpenThread { thread, registration, summary } = open;
         folders.extend(thread_roots(&thread));
         // Its registration's revisions in brief, never its history: who
-        // wrote them, and whether the latest says it finished (the default
+        // wrote them and its description, and whether the latest says it finished (the default
         // for a thread never registered).
-        let short_desc_from_prompt = registration.is_some() && !summary.has_non_hub_revision;
+        let short_desc_from_prompt = registration.is_some() && !summary.has_non_hub_desc;
         let is_finished = summary.latest_reason == Some(pill_proto::RegReason::Finish) || (unclaimed_rest && claim_ended(&thread));
         let is_long_idle = unclaimed_rest && rested_now(&thread);
         let last_turn_by_hub = unclaimed_rest && hub_turn(&thread);

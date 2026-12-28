@@ -292,6 +292,15 @@ pub(crate) fn latest_reason(conn: &Connection, thread: &str) -> R<Option<RegReas
     Ok(found.map(|reason| RegReason::parse(&reason).unwrap_or(RegReason::Update)))
 }
 
+/// That revision `h` is not the hub's (`?2` is its `by_json`) and wrote the
+/// description it has: no revision before it, or one with other words.
+macro_rules! wrote_desc {
+    () => {
+        "h.by_json != ?2 AND NOT EXISTS(SELECT 1 FROM thread_registry_history p \
+         WHERE p.thread_id = h.thread_id AND p.seq = h.seq - 1 AND p.short_desc = h.short_desc)"
+    };
+}
+
 /// Whether anyone but the hub wrote one of a registration's revisions (a
 /// thread or the member): a scan of the thread's own primary-key range
 /// that stops at the first such row, reading no revision whole. A history
@@ -300,6 +309,19 @@ pub(crate) fn has_non_hub_revision(conn: &Connection, thread: &str) -> R<bool> {
     let hub = serde_json::to_string(&Actor::Hub)?;
     Ok(conn
         .prepare_cached("SELECT EXISTS(SELECT 1 FROM thread_registry_history WHERE thread_id = ?1 AND by_json != ?2)")?
+        .query_row(params![thread, hub], |row| row.get::<_, bool>(0))?)
+}
+
+/// Whether anyone but the hub wrote a registration's description: a
+/// revision of theirs (a thread's or the member's) that is the first, or
+/// says other words than the one before it. One that kept them
+/// ([`register`], `short_desc` left out) leaves them whose they were. Read
+/// as [`has_non_hub_revision`] is, each revision's one before it sought on
+/// the primary key.
+pub(crate) fn has_non_hub_desc(conn: &Connection, thread: &str) -> R<bool> {
+    let hub = serde_json::to_string(&Actor::Hub)?;
+    Ok(conn
+        .prepare_cached(concat!("SELECT EXISTS(SELECT 1 FROM thread_registry_history h WHERE h.thread_id = ?1 AND ", wrote_desc!(), ")"))?
         .query_row(params![thread, hub], |row| row.get::<_, bool>(0))?)
 }
 
@@ -323,19 +345,23 @@ pub(crate) const fn is_open_state(state: ThreadState) -> bool {
 
 /// What one read of a thread with its registration takes: its row, what
 /// its registration says it works on (never its lineage), the reason of
-/// its latest revision and whether anyone but the hub wrote one, each read
+/// its latest revision, whether anyone but the hub wrote one and whether
+/// they wrote its description ([`has_non_hub_desc`]), each read
 /// on the history's primary key, and only for a thread registered.
 /// `?2` is the hub's `by_json`.
 macro_rules! open_thread_select {
     () => {
-        "SELECT t.body, g.thread_id, g.current_title, g.current_desc, g.focus_paths_json, \
+        concat!("SELECT t.body, g.thread_id, g.current_title, g.current_desc, g.focus_paths_json, \
          CASE WHEN g.thread_id IS NOT NULL THEN \
            (SELECT h.reason FROM thread_registry_history h WHERE h.thread_id = g.thread_id ORDER BY h.seq DESC LIMIT 1) \
          END, \
          CASE WHEN g.thread_id IS NOT NULL THEN \
            EXISTS(SELECT 1 FROM thread_registry_history h WHERE h.thread_id = g.thread_id AND h.by_json != ?2) \
+         ELSE 0 END, \
+         CASE WHEN g.thread_id IS NOT NULL THEN \
+           EXISTS(SELECT 1 FROM thread_registry_history h WHERE h.thread_id = g.thread_id AND ", wrote_desc!(), ") \
          ELSE 0 END \
-         FROM r_thread t LEFT JOIN thread_registry g ON g.thread_id = t.id "
+         FROM r_thread t LEFT JOIN thread_registry g ON g.thread_id = t.id ")
     };
 }
 
@@ -350,14 +376,14 @@ pub(crate) const OPEN_THREADS_WITH_REGISTRATIONS: &str =
 /// [`OPEN_THREADS_WITH_REGISTRATIONS`] reads each: on primary keys alone.
 pub(crate) const THREAD_WITH_REGISTRATION: &str = concat!(open_thread_select!(), "WHERE t.gone = 0 AND t.id = ?1");
 
-type OpenThreadColumns = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool);
+type OpenThreadColumns = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, bool, bool);
 
 fn open_thread_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<OpenThreadColumns> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?))
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?))
 }
 
 fn open_thread_of(columns: OpenThreadColumns) -> R<crate::store::OpenThread> {
-    let (body, registered, title, desc, paths, reason, non_hub) = columns;
+    let (body, registered, title, desc, paths, reason, non_hub, non_hub_desc) = columns;
     let thread: Thread = serde_json::from_str(&body)?;
     let (registration, summary) = match registered {
         Some(_) => (
@@ -368,6 +394,7 @@ fn open_thread_of(columns: OpenThreadColumns) -> R<crate::store::OpenThread> {
             }),
             crate::registry::RegistrationSummary {
                 has_non_hub_revision: non_hub,
+                has_non_hub_desc: non_hub_desc,
                 latest_reason: reason.map(|reason| RegReason::parse(&reason).unwrap_or(RegReason::Update)),
             },
         ),
@@ -729,6 +756,12 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
             None => return invalid("a thread's first registration needs a `title` (one line, at most 80 characters)"),
         },
     };
+    // So too its description.
+    let short_desc = match (one_line(&a.short_desc).is_empty(), &before) {
+        (false, _) => a.short_desc.clone(),
+        (true, Some(before)) => before.current_desc.clone(),
+        (true, None) => return invalid("short_desc needed on first register: what the thread is doing, one line, at most 180 characters"),
+    };
     // `focus_paths` left out keeps the paths registered; `[]` clears them
     // and a list replaces them. The hub's summary keeps them whatever it
     // sends. Paths kept are never checked again: one kept from before
@@ -736,11 +769,11 @@ pub(crate) fn register(ctx: &mut Ctx, a: &ThreadRegister) -> R<Output> {
     // update of the words alone.
     let fields = match (&before, summary_only || a.focus_paths.is_none()) {
         (Some(before), true) => {
-            let mut fields = fields_of(&title, &a.short_desc, &[], a.lineage_note.as_deref())?;
+            let mut fields = fields_of(&title, &short_desc, &[], a.lineage_note.as_deref())?;
             fields.focus_paths = before.focus_paths.clone();
             fields
         }
-        _ => fields_of(&title, &a.short_desc, a.focus_paths.as_deref().unwrap_or_default(), a.lineage_note.as_deref())?,
+        _ => fields_of(&title, &short_desc, a.focus_paths.as_deref().unwrap_or_default(), a.lineage_note.as_deref())?,
     };
     let note = fields.cut.clone();
     let (seq, changed) = write_with(ctx, &mut row, fields, a.reason, &by, !summary_only)?;

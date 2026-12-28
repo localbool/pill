@@ -3,15 +3,15 @@
 //! tier the store says the thread is in:
 //!
 //! - **In a project** (its last turn named one, `drive::remember_project`)
-//!   with the Hive's marker in its list: the Hive's order
-//!   (`first_reached(Core::Hive)`), its board first (`board_read`,
-//!   `board_post`, `board_reply`, then `thread_send` and `record_rows`),
-//!   never the hub's meta-tools.
+//!   with the Hive's marker in its list: Pi's own order
+//!   (`PI_FIRST_REACHED`: `thread_send`, `item_claim`, `item_close`,
+//!   `board_post`, `record_rows`...), then the Hive's
+//!   (`first_reached(Core::Hive)`), never the hub's meta-tools.
 //! - **Outside every project** (its last turn named none): Home's order,
 //!   `thread_send`, `record_rows`, `channel_send`, and none of a project's
 //!   items, board or wiki.
 //! - **A helper** with no turn of its own yet: its parent's project, so the
-//!   Hive's order.
+//!   same order as its.
 //!
 //! Run with `cargo test -p pill-node --test pi_eager_wiring`.
 
@@ -24,7 +24,7 @@ use pill_node::engine::RunHook;
 use pill_node::lazy_tools::PI_DEFER_THRESHOLD;
 use pill_node::node::{Config, Shared};
 use pill_node::store::{Store, ThreadRow};
-use pill_proto::command::{first_reached, Core, HIVE_TIER_MARKER};
+use pill_proto::command::{first_reached, Core, HIVE_TIER_MARKER, PI_FIRST_REACHED};
 use pill_proto::wire::{AskBefore, Settings, ToolSpec};
 use pill_proto::{IdGen, ProjectId, ThreadId};
 use serde_json::json;
@@ -32,7 +32,7 @@ use serde_json::json;
 /// The Hive's tiered list as the hub serves it (`lazy_tools`'s
 /// `live_tiered(Core::Hive)`): the two meta-tools, then its core list.
 const HIVE_TIERED: &[&str] = &[
-    "tool_find", "tool_run", "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "board_task_move", "channel_edit", "channel_react", "channel_send", "channel_unsend", "item_claim", "item_close", "item_file", "item_renew",
+    "tool_find", "tool_run", "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "channel_edit", "channel_react", "channel_send", "channel_unsend", "item_claim", "item_close", "item_file", "item_hold", "item_renew",
     "item_stuck", "job_start", "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
 ];
 
@@ -128,15 +128,16 @@ fn eager(shared: &Shared, chat: &str) -> Vec<String> {
     named.split(',').filter(|name| !name.is_empty()).map(str::to_owned).collect()
 }
 
-/// A Hive's names: led by its first-reached order (`HIVE_FIRST_REACHED`)
-/// as offered here, the ones over Pi's per-tool cap passed over, so its
-/// board first; never a list of names kept here alone.
+/// A Hive's names: led by Pi's own order (`PI_FIRST_REACHED`) as offered
+/// here, then the Hive's (`HIVE_FIRST_REACHED`), the ones over Pi's per-tool
+/// cap passed over; never a list of names kept here alone.
 fn hive_first(names: &[String]) {
-    let offered: Vec<String> = first_reached(Core::Hive).iter().map(|name| name.replace('.', "_")).filter(|name| HIVE_TIERED.contains(&name.as_str()) && !OVERSIZED.contains(&name.as_str())).collect();
+    let then = first_reached(Core::Hive).iter().filter(|name| !PI_FIRST_REACHED.contains(*name));
+    let offered: Vec<String> = PI_FIRST_REACHED.iter().chain(then).map(|name| name.replace('.', "_")).filter(|name| HIVE_TIERED.contains(&name.as_str()) && !OVERSIZED.contains(&name.as_str())).collect();
     let lead = offered.len().min(names.len());
     assert!(lead > 0, "{names:?}");
     assert_eq!(&names[..lead], &offered[..lead], "{names:?}");
-    assert_eq!(&names[..5], ["board_read", "board_post", "board_reply", "thread_send", "record_rows"], "{names:?}");
+    assert_eq!(&names[..5], ["thread_send", "item_claim", "item_close", "board_post", "record_rows"], "{names:?}");
 }
 
 fn no_meta(names: &[String]) {

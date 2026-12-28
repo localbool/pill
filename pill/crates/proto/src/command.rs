@@ -61,7 +61,6 @@ fn null_as_discarded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Er
 }
 
 null_as! {
-    null_as_manual: ClosesOn = manual;
     null_as_default_lease: Millis = default_lease;
     null_as_plain_rule: RuleKind = plain_rule;
     null_as_on: bool = on;
@@ -1113,20 +1112,85 @@ fn manual() -> ClosesOn {
     ClosesOn::Manual
 }
 
-/// An item's `holder` as `item_file` reads it: a `Holder` object, `null`,
-/// or a bare role ID (`"rol_..."`), read as an agent of that role. Its
-/// schema stays `Holder`'s (a string the hub reads as a JSON object is
-/// still unwrapped first), and `Holder` itself is written as ever.
-fn holder_or_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Holder>, D::Error> {
-    use serde::de::Error;
-    match Option::<Value>::deserialize(d)? {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => match RoleId::parse(text.trim()) {
-            Ok(role) => Ok(Some(Holder::Agent { role: Some(role) })),
-            Err(e) => Err(D::Error::custom(format!("`holder` is an object such as {{\"kind\":\"agent\",\"role\":\"rol_...\"}}, or a bare role ID: {e}"))),
-        },
-        Some(other) => Holder::deserialize(other).map(Some).map_err(D::Error::custom),
+/// A value sent as the object it is stored as, or said in words its type
+/// reads (`FromStr`).
+struct Said<T>(T);
+
+impl<'de, T> Deserialize<'de> for Said<T>
+where
+    T: Deserialize<'de> + std::str::FromStr<Err = String>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match Value::deserialize(d)? {
+            Value::String(text) => text.parse().map(Said).map_err(D::Error::custom),
+            other => T::deserialize(other).map(Said).map_err(D::Error::custom),
+        }
     }
+}
+
+/// An item's `holder` as `item_file` reads it: a `Holder` object, `null`,
+/// or in words (`agent`, a bare role ID, `none`...,
+/// [`HOLDER_WORDS`](crate::rows::HOLDER_WORDS)). Its schema stays
+/// `Holder`'s (a string the hub reads as a JSON object is still unwrapped
+/// first), and `Holder` itself is written as ever.
+fn holder_said<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Holder>, D::Error> {
+    Ok(Option::<Said<Holder>>::deserialize(d)?.map(|said| said.0))
+}
+
+/// [`holder_said`], for `item_hold`, which must name one.
+fn holder_named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Holder, D::Error> {
+    Ok(Said::<Holder>::deserialize(d)?.0)
+}
+
+/// What closes an item as `item_file` reads it: a `ClosesOn` object, in
+/// words ([`CLOSES_ON_WORDS`](crate::rows::CLOSES_ON_WORDS)), or `null` for
+/// the default, by hand.
+fn null_as_manual<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClosesOn, D::Error> {
+    Ok(Option::<Said<ClosesOn>>::deserialize(d)?.map_or_else(manual, |said| said.0))
+}
+
+impl ClosesOn {
+    /// `closes_on` as `item_file` reads it ([`null_as_manual`]): for a guard
+    /// that must hold what a call means, whichever way it is sent.
+    pub fn said(value: &Value) -> Result<ClosesOn, String> {
+        null_as_manual(value).map_err(|why| why.to_string())
+    }
+}
+
+/// One of `item_file`'s waits: a [`NewWait`] object, or what it is on in
+/// words ([`WAIT_ON_WORDS`](crate::rows::WAIT_ON_WORDS)).
+struct WaitSaid(NewWait);
+
+impl<'de> Deserialize<'de> for WaitSaid {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Reads;
+        impl<'de> serde::de::Visitor<'de> for Reads {
+            type Value = NewWait;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "a wait: {}, or an object with `on`", crate::rows::WAIT_ON_WORDS)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<NewWait, E> {
+                let on = text.parse().map_err(E::custom)?;
+                Ok(NewWait { on, stuck_after: None, when: None, on_skip: OnSkip::default() })
+            }
+
+            // Read in place, so an error in one still names its field.
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<NewWait, A::Error> {
+                NewWait::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_any(Reads).map(WaitSaid)
+    }
+}
+
+/// `item_file`'s `waits_on`: each wait ([`WaitSaid`]), a `null` among them
+/// left out; `null` for the list, none.
+fn null_as_no_waits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NewWait>, D::Error> {
+    let said = Option::<Vec<Option<WaitSaid>>>::deserialize(d)?;
+    Ok(said.unwrap_or_default().into_iter().flatten().map(|wait| wait.0).collect())
 }
 
 /// The lease an item claim (or renewal, or a thread made with
@@ -1174,12 +1238,12 @@ pub struct ItemFile {
     pub rank: Option<Rank>,
     /// Who holds it; left out, nobody. Agent: its role (or a bare `rol_` ID),
     /// or none for any; taken by `claim`.
-    #[serde(default, deserialize_with = "holder_or_role")]
+    #[serde(default, deserialize_with = "holder_said")]
     pub holder: Option<Holder>,
     #[serde(default = "manual", deserialize_with = "null_as_manual")]
     #[schemars(with = "Option<ClosesOn>")]
     pub closes_on: ClosesOn,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "null_as_no_waits")]
     pub waits_on: Vec<NewWait>,
     /// The kinds of action it will take, from the project's gates.
     ///
@@ -1263,19 +1327,25 @@ pub struct ItemHold {
     ///
     /// For an agent, the role it is for, or none for any; a thread takes
     /// it by `item.claim`.
+    #[serde(deserialize_with = "holder_named")]
     pub holder: Holder,
     #[serde(default)]
     pub note: Option<String>,
-    /// The run's `claim.epoch`; an older claim's is refused.
+    /// Its `claim.epoch`.
     ///
     /// The claim the run holds (`claim.epoch`): one from an earlier run
     /// names an older claim and is refused.
     #[serde(default)]
     pub epoch: Option<u64>,
-    /// False: Hive places it, not the hub. True (Hive or the member) lets the hub start it again.
+    /// False: only Hive starts it.
+    ///
+    /// True lets the hub start it again, which is Hive's or the member's to
+    /// say: a worker's is ignored, and its answer says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_dispatch: Option<bool>,
-    /// Where its next thread runs, this task alone (`places_targets`).
+    /// Next run's place (`places_targets`).
+    ///
+    /// Where its next thread runs, for this task alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::targets::ExecTarget>,
     /// Drop its own target (its role's applies). Not with `target`.
@@ -1289,7 +1359,7 @@ pub struct ItemHold {
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
     // An inline `handoff@1` (<=6 KiB) told to its next worker; left out,
     // any earlier one is cleared. Said in the tool's own words: the field
-    // is shown bare, to keep `item_hold` within its 2 KB.
+    // is shown bare, to keep `item_hold` within its 800 B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "crate::handoff::bare_object_schema")]
     pub handoff: Option<serde_json::Value>,
@@ -3809,16 +3879,22 @@ pub struct ThreadCreate {
 /// What a thread says it is doing, for the work registry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadRegister {
+    /// Left out: itself. Or one it started; a Hive: its project's.
+    ///
     /// Left out by a thread: itself. It may register a thread it started
     /// (any depth); a project's Hive, any of its project's; the member, any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
-    /// A short title, one line, 1..=80 characters. Needed the first time;
-    /// left out (or blank) after, the registered title stays.
+    /// One line, ≤80; needed the first time.
+    ///
+    /// Left out (or blank) after, the registered title stays.
     #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
-    /// What it is doing, one line, ≤180 chars; longer is cut at a word, and
-    /// the answer says so.
+    /// What it is doing: one line, ≤180; needed the first time.
+    ///
+    /// Longer is cut at a word, and the answer says so. Left out (or blank)
+    /// after, the registered one stays.
+    #[serde(default, deserialize_with = "null_as_default")]
     #[schemars(length(max = 180))]
     pub short_desc: String,
     /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
@@ -3840,8 +3916,7 @@ pub struct ThreadRegister {
     /// lineage itself is the record's: worked out from the threads' rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage_note: Option<String>,
-    /// `hourly_refresh` confirms it is current (an hourly check-in);
-    /// `finish`: its work is done; else left out.
+    /// `finish`: its work is done; `hourly_refresh`: still current.
     ///
     /// Left out, it is `initial` for a first registration, else `update`.
     // `finish` persists (R1.2): the first `finish` over a registration
@@ -7892,18 +7967,17 @@ pub enum Core {
 /// (`hub/tests/tool_budgets.rs`). Gated outward commands are [`FLAT_ONLY`]
 /// instead, advertised to every caller allowed them.
 pub const COMMAND_CORE: &[(&str, Core)] = &[
-    // A worker's everyday work: its items claimed, kept, closed or said
-    // blocked; the board posted and answered on; a peer asked and answered.
+    // A worker's everyday work: its items claimed, kept, handed on, closed
+    // or said blocked; the board posted and answered on; a peer asked and
+    // answered. (`item.hold` took the place of `board.task_move` in
+    // Hill-Climb 5B: some 485 calls of it in 84 hours against none.)
     ("item.claim", Core::Worker),
     ("item.renew", Core::Worker),
     ("item.close", Core::Worker),
     ("item.stuck", Core::Worker),
+    ("item.hold", Core::Worker),
     ("board.post", Core::Worker),
     ("board.reply", Core::Worker),
-    // A claimed board task moved on, every way in one flat call; the
-    // single-transition `board.task_*` commands it runs stay, found and
-    // called by name.
-    ("board.task_move", Core::Worker),
     ("thread.ask_peer", Core::Worker),
     ("thread.answer_peer", Core::Worker),
     // The Hive's orchestration: work filed under its outcome, threads
@@ -7977,7 +8051,7 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// - what only the full surface lists (registering, a second opinion, the
 ///   threads' index, the wiki's, the board's tasks and search, an item let
 ///   go), so the tiered list's packing never sees them;
-/// - the small tail of its core (stuck, a board task moved, an outcome
+/// - the small tail of its core (stuck, an item handed on, an outcome
 ///   proposed, the outward edits), ahead of every large schema;
 /// - `item.file`, said slim;
 /// - the rest the full surface lists, then the large ones by how often a
@@ -7989,8 +8063,8 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// handoffs, tasks and owner asks a Hive coordinates by
 /// (`hub/tests/tool_budgets.rs`, `HIVE_ALWAYS_FIRST_REACHED`).
 ///
-/// Pi's bare tools are ranked by the whole of it; a lazy harness's opening
-/// passes over those in [`HIVE_NOTE_LAZY`].
+/// Pi's bare tools are ranked by the whole of it after [`PI_FIRST_REACHED`];
+/// a lazy harness's opening passes over those in [`HIVE_NOTE_LAZY`].
 ///
 /// Held by `node::lazy_tools`'s and `hub/tests/tool_budgets.rs`'s golden
 /// tests: the tools a Hive's opening says, on both surfaces, `item.file`
@@ -8016,7 +8090,7 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "item.release",
     "board.search",
     "item.stuck",
-    "board.task_move",
+    "item.hold",
     "outcome.propose",
     "channel.react",
     "channel.edit",
@@ -8025,7 +8099,6 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "job.output",
     "recall.ask",
     "wiki.check_watch_paths",
-    "item.hold",
     "board.list_channels",
     "wiki.search",
     "job.start",
@@ -8042,8 +8115,7 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
 /// (`hub::tools::CHECK_IN_LISTED`), so no other thread's opening changes.
 ///
 /// A list of its own, and never part of [`HIVE_FIRST_REACHED`]: that one
-/// ranks Pi's bare tools too, and the full surface's opening, where every
-/// Hive is listed these.
+/// ranks the full surface's opening too, where every Hive is listed these.
 pub const HIVE_CHECK_IN_FIRST_REACHED: &[&str] = &["project.set_check_in_ledger", "project.check_in_state", "outcome.hand_over"];
 
 /// The tool of [`HIVE_FIRST_REACHED`] that [`HIVE_CHECK_IN_FIRST_REACHED`]
@@ -8057,12 +8129,11 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 ///
 /// - the outward edits (`channel.*`), which a Hive did not call in 14 hours
 ///   of sessions while it read `job.start`'s schema file 32 times;
-/// - `board.task_move`, not called in 70 hours of them;
 /// - `ask.raise`, whose slim schema (2.7 KB) would take the room
 ///   `job.start` is given, and which a Hive reads whole before it asks;
 /// - `board.task_create` and `channel.send`, so the room left stays spare
 ///   for the schemas said to grow in.
-pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "board.task_move", "ask.raise", "board.task_create", "channel.send"];
+pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send"];
 
 /// What a lazy opening of a thread of this tier never says
 /// ([`HIVE_NOTE_LAZY`]); nothing but for a Hive.
@@ -8072,6 +8143,32 @@ pub fn note_lazy(tier: Core) -> &'static [&'static str] {
         Core::Worker | Core::Home => &[],
     }
 }
+
+/// What a Pi thread in a project (a worker or a Hive) is given bare first
+/// (`node::lazy_tools::pi_eager_tools`), in this order while each fits: the
+/// tools such threads called most over Pi's two meta-tools (Hill-Climb 5B).
+/// One its list does not hold is passed over; its tier's
+/// [`first_reached`] follow in the room left. `item.file` stays behind the
+/// meta-tools whatever its size. Pi's bare tools alone: no lazy harness's
+/// opening reads it, and Home, with no project, never does.
+pub const PI_FIRST_REACHED: &[&str] = &[
+    "thread.send",
+    "item.claim",
+    "item.close",
+    "board.post",
+    "record.rows",
+    "job.output",
+    "project.set_check_in_ledger",
+    "thread.register",
+    "project.check_in_state",
+    "threads.index",
+    "board.read",
+    "wiki.read",
+    "item.hold",
+    "wiki.index",
+    "wiki.search",
+    "items.closed",
+];
 
 /// What a thread outside every project (Home, the owner's own assistant)
 /// reaches for first: helpers started, told and found, a second opinion,
@@ -8326,7 +8423,7 @@ commands! {
     "item.claim" => ItemClaim(ItemClaim), Anyone, None, "Claim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`.\n\nClaim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`. An item whose `gate` is not empty is refused until its gate ask is approved or active standing approvals cover every gate on it, which lifts them as it is claimed; its live holder claims it again all the same.";
     "item.renew" => ItemRenew(ItemClaim), Anyone, None, "Renew the lease on a claimed item, never shortening it; a thread leaves `thread` out. A lapsed lease is not renewed.";
     "item.release" => ItemRelease(ItemRelease), Anyone, None, "Give up your claim; the holder stays for another thread to claim. Not needed after `item_hold`, which clears it.";
-    "item.hold" => ItemHold(ItemHold), Anyone, None, "Change who holds an item, clearing any claim. Held for a member, it notifies nobody: `ask_raise` what they must do. Held outside, add `item_park`, `wake_set` or a watcher routine so it is not lost; in no project, instead `wake_set` your own thread. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq) goes to its next worker.";
+    "item.hold" => ItemHold(ItemHold), Anyone, None, "Hand an item on, clearing any claim. Member: also `ask_raise`. Outside: `item_park`, `wake_set` or a watcher routine (no project: `wake_set`). Brief its worker: `handoff` (handoff@1, <=6 KiB) or board `handoff_post`.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
@@ -8458,7 +8555,7 @@ commands! {
     "thread.remove" => ThreadRemove(ThreadRemove), Member, None, "Remove a thread for good, with what it holds (messages, asks, wakes, claims, helpers); running turns stop, log stays. To keep it: `thread_archive`. Ask the owner first (`ask_raise`) unless just confirmed.";
     "thread.seen" => ThreadSeen(ThreadSeen), Member, None, "Record the revision a member has seen a thread at.";
     "thread.integration_choose" => ThreadIntegrationChoose(IntegrationChoose), Member, None, "Say which integration of a kind a thread uses, among the equally matched ones of that kind that cover it: no ask need come first, and a later choice changes an earlier one.";
-    "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts): a `title` (one line, ≤80 characters; optional on updates), a `short_desc` (one line, ≤180; longer is cut at a word) and `focus_paths` (≤12; left out, kept; `[]` clears). Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
+    "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts). A field left out is kept. Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; needed only the first time; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
     "thread.set_target" => ThreadSetTarget(ThreadSetTarget), Anyone, None, "Set where a thread runs from its next turn: `node:<node>`, `vm:<node>`, `sandbox:<provider>`, `sandbox:auto` or `sandbox:<p1>,<p2>`; none for its role's, project's or workspace's. A thread moves itself and threads under it to any machine or sandbox that reaches it (`places_targets`), conversation carried; one in an Isolated VM stays in one. `continue_with` goes on there once this turn ends.";
     "thread.set_vm_network" => ThreadSetVmNetwork(ThreadSetVmNetwork), Anyone, None, "Set how a thread's Isolated VM reaches the network from its next turn (`on`, `lan`, `tailnet`), or none for its project's, else the node's default. It only narrows the node's default. A thread sets it only for itself and the threads under it, and only narrower: widening it is the member's.";
     "thread.cua_stop" => ThreadCuaStop(ThreadCuaStop), Member, None, "Stop a thread's computer use now: its call in flight is refused, its desktop hold or queue place let go.";
@@ -9288,7 +9385,7 @@ mod tests {
         assert!(words.contains(&format!("{thousands},{rest} characters")), "{words}");
     }
 
-    /// B100: `item.file` reads `closes_on` left out, `null` and
+    /// B100: `item.file` reads `closes_on` left out, `null`, `"manual"` and
     /// `{"kind": "manual"}` all as `Manual`; a value it cannot read is
     /// still refused.
     #[test]
@@ -9304,10 +9401,11 @@ mod tests {
         assert_eq!(left_out.closes_on, ClosesOn::Manual);
         assert_eq!(left_out, null);
         assert_eq!(left_out, manual);
+        assert_eq!(left_out, read(serde_json::json!({ "title": "t", "closes_on": "manual" })).expect("in words"));
         let check = read(serde_json::json!({ "title": "t", "closes_on": { "kind": "check", "name": "ci" } })).expect("check");
         assert_eq!(check.closes_on, ClosesOn::Check { name: "ci".into(), version: None });
 
-        for bad in [serde_json::json!({ "kind": "nope" }), serde_json::json!("manual"), serde_json::json!(7), serde_json::json!({ "kind": "event" })] {
+        for bad in [serde_json::json!({ "kind": "nope" }), serde_json::json!("done"), serde_json::json!(7), serde_json::json!({ "kind": "event" })] {
             let error = read(serde_json::json!({ "title": "t", "closes_on": bad })).expect_err("refused");
             assert!(!error.to_string().contains("invalid type: null"), "{bad}: {error}");
         }
@@ -9338,8 +9436,8 @@ mod tests {
     }
 
     /// `item.file` takes a bare role ID for `holder` (an agent of that
-    /// role), as well as a `Holder` object or `null`; any other string is
-    /// refused, naming both forms. `Holder` is written as ever, and the
+    /// role), as well as a `Holder` object or `null`; a string that says no
+    /// holder is refused, naming the words that do. `Holder` is written as ever, and the
     /// schema offers no string, so the hub still unwraps a `Holder` sent as
     /// a JSON string.
     #[test]
@@ -9361,10 +9459,10 @@ mod tests {
         let left_out: ItemFile = serde_json::from_value(serde_json::json!({ "title": "t" })).expect("left out");
         assert_eq!(left_out.holder, None);
 
-        for bad in [serde_json::json!("hive"), serde_json::json!("mem_01M97EWDP5QCEZDEZM20FGYDE1"), serde_json::json!({ "kind": "nope" }), serde_json::json!(7)] {
+        for bad in [serde_json::json!("hive"), serde_json::json!("rol_1"), serde_json::json!({ "kind": "nope" }), serde_json::json!(7)] {
             let error = read(bad.clone()).expect_err("refused").to_string();
-            if bad.is_string() {
-                assert!(error.contains("bare role ID"), "{bad}: {error}");
+            if bad == "hive" {
+                assert!(error.contains(crate::rows::HOLDER_WORDS), "{bad}: {error}");
             }
         }
 
@@ -10648,7 +10746,7 @@ mod tests {
         let Ok(Command::ThreadRegister(a)) = command("thread.register", serde_json::json!({ "short_desc": "d", "title": "T" })) else { panic!() };
         assert_eq!(a.title, "T");
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
-        assert_eq!(spec.args["required"], serde_json::json!(["short_desc"]), "{}", spec.args);
+        assert!(spec.args.get("required").is_none(), "{}", spec.args);
         assert_eq!(spec.args["properties"]["short_desc"]["maxLength"], 180, "{}", spec.args);
     }
 
@@ -10667,9 +10765,9 @@ mod tests {
         assert_eq!(paths(serde_json::json!({ "short_desc": "d", "focus_paths": [] })), Some(Vec::new()));
         assert_eq!(paths(serde_json::json!({ "short_desc": "d", "focus_paths": ["src/a.rs"] })), Some(vec!["src/a.rs".to_owned()]));
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
-        assert_eq!(spec.args["required"], serde_json::json!(["short_desc"]), "{}", spec.args);
+        assert!(spec.args.get("required").is_none(), "{}", spec.args);
         assert!(spec.args["properties"]["focus_paths"].is_object(), "{}", spec.args);
-        assert!(spec.description.contains("`focus_paths` (≤12; left out, kept; `[]` clears)"), "{}", spec.description);
+        assert!(spec.description.contains("A field left out is kept."), "{}", spec.description);
         let said = spec.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default();
         let first = said.split("\n\n").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(first.contains("Left out, kept; `[]` clears (read-only work); a list replaces."), "{first}");

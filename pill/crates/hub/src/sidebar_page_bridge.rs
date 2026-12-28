@@ -1077,14 +1077,18 @@ fn page_says(page: &SidebarPage, args: &mut Value, key: &str) -> Result<(), Stri
 /// `item.file` from a Page names no row but its project, outcome and
 /// thread (held by [`hold`]): what it waits on, where it came from, who
 /// claims it, where it runs, the files it reads, the ask that closes it
-/// and a chosen id would each name a row no wall was checked for.
+/// and a chosen id would each name a row no wall was checked for. What
+/// closes it is held as it is read ([`pill_proto::ClosesOn::said`]), never
+/// by its shape: an ask is named by an object or in words alike, and what
+/// is not read as either goes no further.
 fn item_file_held(args: &Value) -> Result<(), String> {
     for key in ["id", "waits_on", "source", "claim", "place", "paths"] {
         if given(args, key) {
             return Err(format!("a page files an item without `{key}`: file it plainly and let an agent set the rest"));
         }
     }
-    if args.get("closes_on").and_then(|on| on.get("ask")).is_some_and(|ask| !ask.is_null()) {
+    let closes_on = args.get("closes_on").map(pill_proto::ClosesOn::said).transpose().map_err(|why| format!("`closes_on`: {why}"))?;
+    if matches!(closes_on, Some(pill_proto::ClosesOn::Answer { ask: Some(_) })) {
         return Err("a page files an item without `closes_on.ask`: file it plainly and let an agent set the rest".into());
     }
     Ok(())
@@ -1439,11 +1443,31 @@ mod tests {
             ("id", json!("itm_01JD0000000000000000000001")),
             ("paths", json!(["~/secrets"])),
             ("closes_on", json!({ "kind": "answer", "ask": "ask_01JD0000000000000000000001" })),
+            // In words too, padded or not, and what reads as nothing.
+            ("closes_on", json!("ask_01JD0000000000000000000001")),
+            ("closes_on", json!(" \n\task_01JD0000000000000000000001  ")),
+            ("closes_on", json!("ask_nope")),
+            ("closes_on", json!("{\"kind\":\"answer\",\"ask\":\"ask_01JD0000000000000000000001\"}")),
+            ("closes_on", json!(["ask_01JD0000000000000000000001"])),
         ] {
             let why = item_file_held(&json!({ "title": "Ship", key: value })).unwrap_err();
             assert!(why.contains(key), "{key}: {why}");
         }
-        assert!(item_file_held(&json!({ "title": "Ship", "closes_on": { "kind": "manual" } })).is_ok());
+        // What names no row is filed: by hand, any ask raised on the item
+        // itself, an event or a check, as an object or in words.
+        for value in [
+            json!(null),
+            json!({ "kind": "manual" }),
+            json!({ "kind": "answer" }),
+            json!({ "kind": "answer", "ask": null }),
+            json!("manual"),
+            json!("answer"),
+            json!("event:deploy.done"),
+            json!("check:ci"),
+        ] {
+            let held = item_file_held(&json!({ "title": "Ship", "closes_on": value }));
+            assert!(held.is_ok(), "{value}: {held:?}");
+        }
     }
 
     /// A member's own store is read by its View alone, whatever the read

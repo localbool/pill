@@ -665,14 +665,14 @@ fn ask_about(w: &mut World, thread: &ThreadId, item: &ItemId, blocking: bool) {
 }
 
 /// A worker handing its item back to the project's Hive role, with
-/// `auto_dispatch` left out or turned off, wakes Hive once, at once, in
+/// `auto_dispatch` left out, turned off or (ignored, a worker's) turned on, wakes Hive once, at once, in
 /// that item's own worker: the hub starts nothing and the item stays
 /// unclaimed for Hive to place.
 #[test]
 fn a_workers_hand_back_to_hive_wakes_hive_once_in_the_items_worker() {
     let mut w = World::new();
     let l = launch(&mut w);
-    for (n, auto) in [None, Some(false)].into_iter().enumerate() {
+    for (n, auto) in [None, Some(false), Some(true)].into_iter().enumerate() {
         let title = format!("Steer replay {n}");
         let (item, _) = member_files(&mut w, held_for(&l.outcome, &title, &l.workhorse, None));
         let worker = claimer(&w, &item).expect("the hub started it");
@@ -696,19 +696,19 @@ fn a_workers_hand_back_to_hive_wakes_hive_once_in_the_items_worker() {
 }
 
 /// A worker still may not turn the hub back on: `auto_dispatch: true` on a
-/// hand-back to Hive is refused, the item left as it was.
+/// hand-back to Hive is ignored, its item off as it was, and the event says so.
 #[test]
 fn a_worker_may_still_not_hand_back_with_the_hub_on() {
     let mut w = World::new();
     let l = launch(&mut w);
     let (item, _) = member_files(&mut w, held_for(&l.outcome, "Steer replay", &l.workhorse, None));
     let worker = claimer(&w, &item).unwrap();
-    let refused = w.refused(
-        World::agent(&worker),
-        Command::ItemHold(ItemHold { retention_sources: Default::default(), item: item.clone(), holder: Holder::Agent { role: Some(l.hive_role.clone()) }, note: None, epoch: None, auto_dispatch: Some(true), target: None, clear_target: false, handoff: None, handoff_post: None }),
-    );
-    assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
-    assert_eq!(claimer(&w, &item), Some(worker), "still claimed");
+    hold(&mut w, World::agent(&worker), &item, &l.workhorse, Some(false));
+    assert!(!w.item(&item).auto_dispatch, "the premise: turned off");
+    let held = hold(&mut w, World::agent(&worker), &item, &l.hive_role, Some(true));
+    assert!(!w.item(&item).auto_dispatch, "never turned on by a worker");
+    assert_eq!(events_of(&held.events, EventKind::ItemHeld)[0].detail["auto_dispatch_ignored"], true);
+    assert!(events_of(&held.events, EventKind::ItemDispatched).is_empty(), "the hub starts nothing");
 }
 
 /// What wakes no Hive on a hand-back: Hive handing it to itself mid-turn,

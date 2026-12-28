@@ -818,7 +818,7 @@
     },
     "board_task_move": {
       "kind": "command",
-      "core": "worker",
+      "core": null,
       "flat": false,
       "scenarios": [
         "A1.board.eval-W17",
@@ -2315,7 +2315,7 @@
     },
     "item_hold": {
       "kind": "command",
-      "core": null,
+      "core": "worker",
       "flat": false,
       "scenarios": [
         "A1.item.eval-H08",

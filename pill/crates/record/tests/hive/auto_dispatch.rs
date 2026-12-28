@@ -1001,7 +1001,8 @@ fn the_handoff_names_board_threads_sources_and_the_hold_note() {
 // ------------------------------------------------------------ switches (P2-7)
 
 /// `item_hold` turns the hub off or on for an item: Hive or the member may
-/// turn it on again (its count starts over), a worker only off. A role
+/// turn it on again (its count starts over), a worker only off
+/// (`a_workers_auto_dispatch_is_ignored_as_it_hands_an_item_on`). A role
 /// turned off leaves its items to Hive; turning it on again is the
 /// member's.
 #[test]
@@ -1013,8 +1014,6 @@ fn the_hub_is_turned_off_or_on_per_item_and_per_role() {
     let toggle = |item: &ItemId, on: bool| {
         Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on), handoff: None, handoff_post: None })
     };
-    let refused = w.refused(World::agent(&worker), toggle(&item, true));
-    assert!(matches!(refused, Rejected::NotAllowed { .. }), "{refused:?}");
     let off = w.ok(World::agent(&worker), toggle(&item, false));
     assert!(events_of(&off.events, EventKind::ItemDispatched).is_empty());
     assert!(!w.item(&item).auto_dispatch);
@@ -1400,8 +1399,32 @@ fn a_check_in_a_hive_close_opens_is_shown_what_it_readied() {
 
 // ------------------------------------------------------------ Round 2: minors
 
-/// Turning an item back on is Hive's or the member's alone (a routine's or
-/// a worker's refused); turned off by hand, it says so.
+/// A worker's `auto_dispatch: true` on an item it hands on is ignored, not
+/// refused (Hill-Climb 5B): the item stays as it was (on, here, so the next
+/// role is started as if it had been left out), and its count of starts is
+/// never reset.
+#[test]
+fn a_workers_auto_dispatch_is_ignored_as_it_hands_an_item_on() {
+    let hands_on = |auto_dispatch: Option<bool>| {
+        let mut w = World::new();
+        let (_, outcome, workhorse, reviewer) = launch(&mut w);
+        let (item, _) = member_files(&mut w, held_for(&outcome, "Draft", &workhorse));
+        let worker = claimer(&w, &item).unwrap();
+        let before = w.item(&item).auto_dispatches;
+        assert_eq!(before, 1, "the hub started the worker");
+        let hold = Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch, handoff: None, handoff_post: None });
+        let held = w.ok(World::agent(&worker), hold);
+        let row = w.item(&item);
+        assert!(row.auto_dispatches >= before, "never reset");
+        (row.auto_dispatch, row.auto_dispatches, started_in(&held.events, &item), events_of(&held.events, EventKind::ItemHeld)[0].detail.get("auto_dispatch_ignored").is_some())
+    };
+    let (on, count, started, said) = hands_on(Some(true));
+    assert!(on && said);
+    assert_eq!((on, count, started, false), hands_on(None), "as if left out");
+}
+
+/// Turning an item back on is Hive's or the member's alone (a worker's is
+/// ignored); turned off by hand, it says so.
 #[test]
 fn only_hive_or_the_member_turns_an_item_back_on_and_off_says_so() {
     let mut w = World::new();
@@ -1411,9 +1434,14 @@ fn only_hive_or_the_member_turns_an_item_back_on_and_off_says_so() {
     let toggle = |on: bool| Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: item.clone(), holder: Holder::Agent { role: Some(reviewer.clone()) }, note: None, epoch: None, auto_dispatch: Some(on), handoff: None, handoff_post: None });
     let off = w.ok(World::agent(&worker), toggle(false));
     assert_eq!(events_of(&off.events, EventKind::ItemAutoDispatchOff).len(), 1, "turned off by hand, said so");
-    assert!(matches!(w.refused(World::agent(&worker), toggle(true)), Rejected::NotAllowed { .. }));
+    // A worker's `true` hands it on as if left out: still off, and said so.
+    let ignored = w.ok(World::agent(&worker), toggle(true));
+    assert!(!w.item(&item).auto_dispatch, "a worker never turns it on");
+    let held = events_of(&ignored.events, EventKind::ItemHeld)[0].detail.clone();
+    assert_eq!((held["auto_dispatch_ignored"].clone(), held["auto_dispatch"].clone()), (serde_json::json!(true), serde_json::Value::Null));
     let hive = w.hive(&project);
     let on = w.ok(World::agent(&hive), toggle(true));
+    assert!(events_of(&on.events, EventKind::ItemHeld)[0].detail.get("auto_dispatch_ignored").is_none(), "Hive's is heard");
     assert!(w.item(&item).auto_dispatch, "Hive turns it back on");
     let _ = on;
 }

@@ -73,17 +73,20 @@ const PI_HUB_META: [&str; 2] = ["tool_find", "tool_run"];
 
 /// Tools [`pi_eager_tools`] never picks, whatever their size: their first
 /// call goes through Pi's meta-tools. `thread_create` ranks ahead of the
-/// board and channel tools and would take the room of several of them.
+/// board and channel tools and would take the room of several of them;
+/// `item_file`, slim enough since Hill-Climb 5B, would too.
 /// Apart from [`PI_HUB_META`], as the bridge does register these bare from
 /// a list within [`PI_DEFER_THRESHOLD`] ([`pi_bare_tools`]).
-const PI_EAGER_SKIP: [&str; 1] = ["thread_create"];
+const PI_EAGER_SKIP: [&str; 2] = ["thread_create", "item_file"];
 
 /// The tools a Pi thread is given as its own (`PI_MCP_EAGER_TOOLS`), in
-/// [`rank`]'s order for the thread's [`tier`] (`in_project`: its turn names
-/// a project), as a lazy harness's opening picks them ([`note`]): the tools
-/// that tier reaches for first, then the core lists, smallest first within
-/// each. Never `tool_find` or `tool_run` ([`PI_HUB_META`]), nor
-/// `thread_create` ([`PI_EAGER_SKIP`]). A tool [`rank`]ed none, or over
+/// [`pi_rank`]'s order for the thread's [`tier`] (`in_project`: its turn
+/// names a project): in a project Pi's own first
+/// (`pill_proto::command::PI_FIRST_REACHED`), then as a lazy harness's
+/// opening picks them ([`note`]): the tools that tier reaches for first,
+/// then the core lists, smallest first within each. Never `tool_find` or
+/// `tool_run` ([`PI_HUB_META`]), nor `thread_create` or `item_file`
+/// ([`PI_EAGER_SKIP`]). A tool [`rank`]ed none, or over
 /// [`PI_EAGER_PER_TOOL_MAX`], is skipped; so is one that would pass what is
 /// left of [`PI_EAGER_BUDGET`], and a smaller one after it may still fit.
 /// The list stops at [`PI_EAGER_MAX_TOOLS`].
@@ -96,7 +99,7 @@ pub fn pi_eager_tools(in_project: bool, tools: &[ToolSpec]) -> Vec<String> {
         if PI_HUB_META.contains(&tool.name.as_str()) || PI_EAGER_SKIP.contains(&tool.name.as_str()) {
             continue;
         }
-        let Some(at) = rank(&tool.name, tier) else { continue };
+        let Some(at) = pi_rank(&tool.name, tier) else { continue };
         if ranked.iter().any(|(_, _, name)| *name == tool.name) {
             continue;
         }
@@ -210,6 +213,17 @@ fn rank(name: &str, tier: Core) -> Option<(u8, usize)> {
         (_, None) => return None,
     };
     Some((rank, 0))
+}
+
+/// [`rank`] as Pi's bare tools are ranked: in a project, Pi's own first
+/// (`pill_proto::command::PI_FIRST_REACHED`) before every other. The
+/// meta-tools' rank is free for them: Pi is never named those.
+fn pi_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
+    let own = pill_proto::command::PI_FIRST_REACHED.iter().position(|declared| declared.replace('.', "_") == name);
+    match own.filter(|_| tier != Core::Home) {
+        Some(at) => Some((0, at)),
+        None => rank(name, tier),
+    }
 }
 
 /// [`rank`] as an opening ranks a tool ([`note`]), never as Pi's bare tools
@@ -448,10 +462,10 @@ mod tests {
         spec
     }
 
-    /// The tools a turn reaches for first, as the record declares them,
-    /// less the ones Pi is never given eagerly ([`PI_EAGER_SKIP`]).
+    /// The tools a Pi thread in a project is given first, as the record
+    /// declares them: none it is never given eagerly ([`PI_EAGER_SKIP`]).
     fn first_reached() -> Vec<String> {
-        let first: Vec<String> = pill_proto::command::FIRST_REACHED.iter().map(|name| name.replace('.', "_")).filter(|name| !PI_EAGER_SKIP.contains(&name.as_str())).collect();
+        let first: Vec<String> = pill_proto::command::PI_FIRST_REACHED.iter().map(|name| name.replace('.', "_")).filter(|name| !PI_EAGER_SKIP.contains(&name.as_str())).collect();
         assert!(first.len() >= PI_EAGER_MAX_TOOLS, "too few to fill every slot: {}", first.len());
         first
     }
@@ -460,7 +474,7 @@ mod tests {
     fn pi_is_given_its_first_tools_eagerly_from_a_flat_catalog() {
         let tools: Vec<ToolSpec> = ["node_pair", "board_read", "thread_register", "wiki_read", "item_claim"].iter().map(|name| tool(name, json!({"type": "object"}))).collect();
         // In the order a turn reaches for them; a tool no list ranks left out.
-        assert_eq!(pi_eager_tools(true, &tools), ["thread_register", "wiki_read", "board_read", "item_claim"]);
+        assert_eq!(pi_eager_tools(true, &tools), ["item_claim", "thread_register", "board_read", "wiki_read"]);
         assert!(pi_eager_tools(true, &[]).is_empty());
     }
 
@@ -536,10 +550,10 @@ mod tests {
     }
 
     /// A Pi Hive (its turn names a project, its list holds the Hive's
-    /// marker) is ranked in the Hive's order, as a lazy harness's opening
-    /// is: the board it coordinates on, its helpers told and the record are
-    /// named bare within the budget, ahead of a worker's first tools; every
-    /// tool it was named before the Hill-Climb 13A-1 reorder still is.
+    /// marker) is given Pi's own first tools, then the Hive's in the room
+    /// left: its helpers told, its items, the board it coordinates on, the
+    /// record and the wiki are bare within the budget. Hill-Climb 5B put
+    /// `item_hold` among them, at the cost of the peer questions.
     #[test]
     fn a_pi_hive_is_given_its_own_first_tools() {
         let tools = live_tiered(Core::Hive);
@@ -548,22 +562,23 @@ mod tests {
         for name in ["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post"] {
             assert!(bare.iter().any(|got| got == name), "{name}: {bare:?}");
         }
-        // In the Hive's order: its board first (`thread_create`, ranked
-        // after its everyday tools, is never picked: `PI_EAGER_SKIP`).
-        assert_eq!(&bare[..3], ["board_read", "board_post", "board_reply"], "{bare:?}");
-        for before in ["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_answer_peer"] {
-            assert!(bare.iter().any(|got| got == before), "{before}: {bare:?}");
+        // In Pi's own order, then the Hive's (`thread_create` and
+        // `item_file` are never picked: `PI_EAGER_SKIP`).
+        assert_eq!(bare, ["thread_send", "item_claim", "item_close", "board_post", "record_rows", "board_read", "wiki_read", "item_hold", "board_reply", "item_renew"]);
+        // What `item_hold` costs: a peer asked or answered goes through Pi's
+        // own two, where the hub's live list named `thread_ask_peer` before 5B.
+        for given_up in ["thread_ask_peer", "thread_answer_peer"] {
+            assert!(!bare.iter().any(|got| got == given_up), "{given_up}: {bare:?}");
         }
         assert!(bare.len() <= PI_EAGER_MAX_TOOLS);
         assert!(pi_used(&tools, &bare) <= PI_EAGER_BUDGET, "{}", pi_used(&tools, &bare));
-        // A worker's list is still ranked in a worker's order (its tiered
-        // list is within the threshold, so registered whole; ranked, its
-        // first is `wiki_read`, as the record's worker order says).
+        // A worker's list is ranked in Pi's order too (its tiered list is
+        // within the threshold, so registered whole).
         let worker = live_tiered(Core::Worker);
         assert!(worker.len() <= PI_DEFER_THRESHOLD);
         assert_eq!(pi_bare_tools(true, &worker).len(), worker.len() - 2, "all but the meta-tools");
         let ranked = pi_eager_tools(true, &worker);
-        assert_eq!(ranked.first().map(String::as_str), Some("wiki_read"), "{ranked:?}");
+        assert_eq!(ranked.first().map(String::as_str), Some("item_claim"), "{ranked:?}");
     }
 
     /// A Pi thread outside every project is ranked in Home's order and is
@@ -587,6 +602,17 @@ mod tests {
         assert!(hive.iter().any(|got| got == "wiki_read") && hive.iter().any(|got| got == "board_read"), "{hive:?}");
     }
 
+    /// `item_file`, slim enough to be registered bare, stays behind Pi's
+    /// meta-tools however much room is left.
+    #[test]
+    fn pi_is_never_given_item_file_eagerly() {
+        for tools in [live_tiered(Core::Hive), live_full(Core::Hive), vec![sized("item_file", 100), sized("board_read", 100)]] {
+            assert!(tools.iter().any(|tool| tool.name == "item_file" && pi_size(tool) <= PI_EAGER_PER_TOOL_MAX));
+            let eager = pi_eager_tools(true, &tools);
+            assert!(!eager.is_empty() && !eager.iter().any(|name| name == "item_file"), "{eager:?}");
+        }
+    }
+
     /// Pi is never given `thread_create` eagerly on any tier, however small
     /// it gets, so it never takes the room of the board and channel tools
     /// ranked after it; a list within the threshold, which the bridge
@@ -596,7 +622,7 @@ mod tests {
     fn pi_is_never_given_thread_create_eagerly_however_small() {
         const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
         const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
-        const WORKER: &[&str] = &["thread_register", "wiki_read", "record_rows", "recall_ask", "board_read", "wiki_index", "item_claim", "item_close", "item_renew"];
+        const WORKER: &[&str] = &["thread_send", "item_claim", "item_close", "board_post", "record_rows", "job_output", "thread_register", "threads_index", "wiki_read", "item_renew"];
         for (at, in_project, wanted) in [(Core::Hive, true, HIVE), (Core::Home, false, HOME), (Core::Worker, true, WORKER)] {
             // A worker's tiered list has no `thread_create`: its full one.
             let live = if at == Core::Worker { live_full(at) } else { live_tiered(at) };
@@ -627,7 +653,7 @@ mod tests {
     /// measured).
     #[test]
     fn the_live_fixture_is_as_large_as_pi_registers_it() {
-        for (tier, in_project, used) in [(Core::Hive, true, 11_946), (Core::Home, false, 11_378)] {
+        for (tier, in_project, used) in [(Core::Hive, true, 12_276), (Core::Home, false, 11_378)] {
             let tools = live_tiered(tier);
             assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_130, "{tier:?}");
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
@@ -638,7 +664,7 @@ mod tests {
     fn pi_skips_a_large_tool_and_holds_its_budget_and_count() {
         // One over the per-tool cap is skipped; the rest still come.
         let tools = vec![sized("thread_register", PI_EAGER_PER_TOOL_MAX + 1), sized("wiki_read", 500), sized("record_rows", 500)];
-        assert_eq!(pi_eager_tools(true, &tools), ["wiki_read", "record_rows"]);
+        assert_eq!(pi_eager_tools(true, &tools), ["record_rows", "wiki_read"]);
         // Each at 3 KB: four fit the 12 KB budget, the rest never do.
         let first = first_reached();
         let tools: Vec<ToolSpec> = first.iter().map(|name| sized(name, PI_EAGER_PER_TOOL_MAX)).collect();
@@ -755,13 +781,13 @@ mod tests {
     /// size (its `$ref`s inlined).
     fn live_tiered(tier: Core) -> Vec<ToolSpec> {
         let names: &[&str] = match tier {
-            Core::Worker => &["ask_raise", "board_post", "board_read", "board_reply", "board_task_move", "item_claim", "item_close", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"],
+            Core::Worker => &["ask_raise", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_hold", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"],
             Core::Hive => &[
-                "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "board_task_move", "channel_edit", "channel_react", "channel_send", "channel_unsend", "item_claim", "item_close", "item_file", "item_renew", "item_stuck", "job_start",
+                "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "channel_edit", "channel_react", "channel_send", "channel_unsend", "item_claim", "item_close", "item_file", "item_hold", "item_renew", "item_stuck", "job_start",
                 "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
             ],
             Core::Home => &[
-                "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "board_task_move", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "item_claim", "item_close", "item_file",
+                "ask_raise", "board_post", "board_read", "board_reply", "board_task_create", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "item_claim", "item_close", "item_file", "item_hold",
                 "item_renew", "item_stuck", "job_start", "outcome_propose", "project_create", "record_rows", "thread_answer_peer", "thread_ask_peer", "thread_create", "thread_send", "wiki_read",
             ],
         };
@@ -806,7 +832,9 @@ mod tests {
     /// description's, escapes counted and quotes not, measured on its catalog
     /// (`hub/tests/tool_budgets.rs`, `lazy_first_reached_fit_the_opening`,
     /// `LAZY-SIZE` lines, on main at `daaaaaa83`, 2026-12-25). `node_pair`,
-    /// which no tier ranks and no `LAZY-SIZE` line says, is as measured at `a0435875d`. `item_file`, `thread_create` and
+    /// which no tier ranks and no `LAZY-SIZE` line says, is as measured at `a0435875d`;
+    /// `item_file`, `item_hold`, `thread_register` and `threads_index` are as
+    /// Hill-Climb 5B slimmed them (2026-12-28). `item_file`, `thread_create` and
     /// `threads_index` are as their tools show them
     /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
     /// `THREADS_INDEX_ADVERTISED`).
@@ -830,8 +858,8 @@ mod tests {
         ("files_read_from_node", 1_167, 1_167, 379),
         ("item_claim", 357, 357, 135),
         ("item_close", 1_262, 1_262, 95),
-        ("item_file", 3_925, 1_926, 122),
-        ("item_hold", 2_003, 2_003, 203),
+        ("item_file", 2_523, 1_249, 205),
+        ("item_hold", 510, 510, 238),
         ("item_release", 152, 152, 112),
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
@@ -847,9 +875,9 @@ mod tests {
         ("thread_answer_peer", 245, 245, 164),
         ("thread_ask_peer", 464, 464, 399),
         ("thread_create", 2_708, 1_042, 366),
-        ("thread_register", 1_284, 1_284, 403),
+        ("thread_register", 833, 833, 253),
         ("thread_send", 1_149, 1_149, 377),
-        ("threads_index", 1_427, 1_427, 378),
+        ("threads_index", 1_263, 1_263, 194),
         ("wiki_check_watch_paths", 324, 324, 128),
         ("wiki_index", 683, 683, 382),
         ("wiki_read", 411, 411, 175),
@@ -950,22 +978,24 @@ mod tests {
     }
 
     /// What a Hive's opening says at least: a golden set, edited only on
-    /// purpose. Hill-Climb 17B took the outward edits and
-    /// `board_task_move` out of it, `HIVE_NOTE_LAZY`, and put `job_start` in.
+    /// purpose. Hill-Climb 17B took the outward edits out of it,
+    /// `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put `item_hold` in.
     ///
-    /// The tripwire's headroom: the tiered Hive says 18 tools in 15,075 B
-    /// of [`BUDGET`] (1,309 B left), `job_start` (slim, 1,436 B) the last
-    /// taken, so a schema there that grows by more than 1,309 B evicts
-    /// `job_start` and fails here at once. The full Hive says 20 in 16,361 B
-    /// (23 B left), every one it said before among them; the four ranked
-    /// after `wiki_index` are not in its golden set, so growth past 23 B
-    /// evicts one of them first, and `wiki_index` is the first golden tool to trip
-    /// (some 1,065 B of growth). Either way: re-weigh
+    /// The tripwire's headroom on this fixture (the hub's own list, a little
+    /// smaller, is held by `hub/tests/tools/tool_budgets.rs`): the tiered
+    /// Hive says 19 tools in 14,908 B
+    /// of [`BUDGET`] (1,476 B left), `job_start` (slim, 1,436 B) the last
+    /// taken, so a schema there that grows by more than 1,476 B evicts
+    /// `job_start` and fails here at once. The full Hive says 22 in 16,384 B
+    /// (none left), every one it said before among them; those ranked
+    /// after `wiki_index` are not in its golden set, so any growth
+    /// evicts one of them first, and `wiki_index` is the first golden tool to
+    /// trip. Either way: re-weigh
     /// [`HIVE_FIRST_REACHED`](pill_proto::command::HIVE_FIRST_REACHED) or
     /// trim the schema on purpose, never just add to a set or a constant.
     const HIVE_TIERED_SAID: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "outcome_propose", "item_file", "job_start",
+        "thread_answer_peer", "item_stuck", "item_hold", "outcome_propose", "item_file", "job_start",
     ];
     const HIVE_FULL_SAID: &[&str] = &["thread_register", "thread_create", "thread_send", "consult_model", "threads_index", "record_rows", "wiki_read", "item_claim", "item_close", "wiki_index", "item_renew", "board_read", "board_post"];
 
@@ -1001,7 +1031,7 @@ mod tests {
         assert_eq!(&first[..HIVE_PINNED.len()], ["board_read", "board_post", "board_reply", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "thread_ask_peer", "thread_answer_peer"]);
         for large in ["item_file", "job_start", "ask_raise", "board_task_create", "channel_send"] {
             let at = first.iter().position(|name| name == large).unwrap_or_else(|| panic!("{large}"));
-            for small in HIVE_PINNED.iter().chain(&["item_stuck", "board_task_move", "outcome_propose", "channel_react", "channel_edit", "channel_unsend"]) {
+            for small in HIVE_PINNED.iter().chain(&["item_stuck", "item_hold", "outcome_propose", "channel_react", "channel_edit", "channel_unsend"]) {
                 assert!(first.iter().position(|name| name == small).unwrap() < at, "`{small}` after `{large}`");
             }
         }
@@ -1024,14 +1054,14 @@ mod tests {
         assert_eq!(
             names_said(&tiered),
             [
-                "tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_file", "item_renew", "item_stuck", "job_start", "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer",
+                "tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_file", "item_hold", "item_renew", "item_stuck", "job_start", "outcome_propose", "record_rows", "thread_answer_peer", "thread_ask_peer",
                 "thread_create", "thread_send", "wiki_read",
             ]
         );
-        assert_eq!(schemas_said(&tiered), 15_075);
+        assert_eq!(schemas_said(&tiered), 14_908);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
-        assert_eq!((names_said(&full).len(), schemas_said(&full)), (20, 16_361), "as before 17B");
-        for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_move", "board_task_create", "channel_send"] {
+        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 16_384), "every one said before 5B, and more");
+        for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send"] {
             assert!(tools.iter().any(|tool| tool.name == name), "{name} is offered");
             assert!(pill_proto::command::HIVE_NOTE_LAZY.iter().any(|declared| declared.replace('.', "_") == name), "{name}");
             for said in [&tiered, &full] {
@@ -1045,21 +1075,22 @@ mod tests {
     }
 
     /// What stays lazy to a Hive is the Hive's opening's alone: Home's and a
-    /// worker's say what they said before Hill-Climb 17B, in the same bytes
-    /// (each schema as served: `only_a_hive_is_said_slim_schemas`), and Pi's
-    /// Hive is given the same tools bare, in the same order.
+    /// worker's say their own (each schema as served:
+    /// `only_a_hive_is_said_slim_schemas`; Hill-Climb 5B's shorter ones left
+    /// room for one or two more), and Pi's Hive is given its tools bare in
+    /// Pi's own order.
     #[test]
     fn what_stays_lazy_to_a_hive_changes_no_other_opening_and_not_pis() {
-        const HOME_FULL: &[&str] = &["channel_send", "consult_model", "project_create", "recall_ask", "recall_search", "record_rows", "thread_create", "thread_register", "thread_send", "threads_index"];
+        const HOME_FULL: &[&str] = &["channel_send", "channel_unsend", "consult_model", "project_create", "recall_ask", "recall_search", "record_rows", "thread_create", "thread_register", "thread_send", "threads_index"];
         const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "channel_edit", "channel_react", "channel_send", "channel_sent", "channel_unsend", "discussion_create", "job_start", "project_create", "record_rows", "thread_create", "thread_send"];
-        const WORKER_FULL: &[&str] = &["board_post", "board_read", "board_reply", "item_claim", "item_close", "item_renew", "recall_ask", "record_rows", "thread_create", "thread_register", "thread_send", "wiki_index", "wiki_read", "wiki_search"];
-        const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "board_post", "board_read", "board_reply", "board_task_move", "item_claim", "item_close", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"];
+        const WORKER_FULL: &[&str] = &["board_list_channels", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_renew", "recall_ask", "record_rows", "thread_answer_peer", "thread_create", "thread_register", "thread_send", "wiki_index", "wiki_read", "wiki_search"];
+        const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_hold", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"];
         assert!(pill_proto::command::note_lazy(Core::Home).is_empty() && pill_proto::command::note_lazy(Core::Worker).is_empty());
         for (tier, surface, tools, names, bytes) in [
-            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 16_262),
+            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 15_959),
             (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 16_086),
-            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_329),
-            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_541),
+            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_382),
+            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_652),
         ] {
             let said = note("antigravity", "pill", tier != Core::Home, &tools).unwrap();
             assert_eq!(names_said(&said), names, "{tier:?} {surface}");
@@ -1067,7 +1098,7 @@ mod tests {
         }
         assert_eq!(
             pi_bare_tools(true, &live_tiered(Core::Hive)),
-            ["board_read", "board_post", "board_reply", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "thread_answer_peer"]
+            ["thread_send", "item_claim", "item_close", "board_post", "record_rows", "board_read", "wiki_read", "item_hold", "board_reply", "item_renew"]
         );
     }
 
@@ -1100,7 +1131,7 @@ mod tests {
     /// Hill-Climb 25A: a tiered Hive's check-in is told the schemas it read
     /// first, whole: its ledger, its state and an outcome handed over. They
     /// take the room `job_start` is given in any other Hive's opening, which
-    /// says everything else it did. 46 B are left at these sizes; the hub's
+    /// says everything else it did. 213 B are left at these sizes; the hub's
     /// `a_check_ins_opening_says_its_ledger_state_and_hand_over_whole` weighs
     /// the schemas served now.
     #[test]
@@ -1118,7 +1149,7 @@ mod tests {
         let mut names = names_said(&said);
         names.sort_unstable();
         assert_eq!(names, wanted);
-        assert_eq!(schemas_said(&said), 16_338);
+        assert_eq!(schemas_said(&said), 16_171);
         assert!(schemas_said(&said) <= BUDGET);
 
         // In their order, just before `item_stuck`, after all before it.
@@ -1159,16 +1190,20 @@ mod tests {
         }
     }
 
-    /// Pi's bare tools never move with a check-in: the same are named, in the
-    /// same order, however much room is left for more.
+    /// A Pi check-in is given its ledger and its state bare, where
+    /// `PI_FIRST_REACHED` puts them (Hill-Climb 5B), and nothing else of a
+    /// check-in's: the rest are what any Pi Hive is given, in the same order,
+    /// as far as the room goes. No opening ranks them for it.
     #[test]
-    fn a_pi_check_in_is_given_what_any_pi_hive_is() {
-        let roomy: Vec<ToolSpec> = live_tiered(Core::Hive).iter().map(|tool| sized(&tool.name, 100)).collect();
+    fn a_pi_check_in_is_given_its_ledger_and_state_beside_a_pi_hives() {
+        const OWN: [&str; 2] = ["project_set_check_in_ledger", "project_check_in_state"];
         let few: Vec<ToolSpec> = ["board_read", "item_stuck", "outcome_propose"].iter().map(|name| sized(name, 100)).collect();
-        for tools in [live_tiered(Core::Hive), live_full(Core::Hive), roomy, few] {
-            assert_eq!(tier(true, &tools), Core::Hive);
-            assert_eq!(pi_eager_tools(true, &with_check_in(tools.clone())), pi_eager_tools(true, &tools));
-        }
+        assert_eq!(pi_eager_tools(true, &with_check_in(few)), ["project_set_check_in_ledger", "project_check_in_state", "board_read", "item_stuck", "outcome_propose"]);
+        let live = pi_eager_tools(true, &with_check_in(live_tiered(Core::Hive)));
+        assert_eq!(live, ["thread_send", "item_claim", "item_close", "board_post", "record_rows", OWN[0], OWN[1], "board_read"]);
+        let plain = pi_eager_tools(true, &live_tiered(Core::Hive));
+        let rest: Vec<&String> = live.iter().filter(|name| !OWN.contains(&name.as_str())).collect();
+        assert_eq!(rest, plain.iter().take(rest.len()).collect::<Vec<_>>());
         for name in check_in_first() {
             assert_eq!(rank(&name, Core::Hive), None, "{name}");
         }
