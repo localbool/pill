@@ -1999,7 +1999,7 @@ fn two_threads_that_owe_a_chat_are_each_tried_alone() {
             (swept.images, swept.images_owed, swept.errors)
         };
         assert_eq!(retry(&fake, &left.thread), (0, 0, 0), "the other's, which runs there");
-        assert_eq!(fake.store.chats_of_thread(&left.thread).unwrap(), [left.chat.clone()], "left, and no claim to it kept");
+        assert_eq!(fake.store.chats_of_thread(&left.thread).unwrap(), std::slice::from_ref(&left.chat), "left, and no claim to it kept");
         if at_work {
             assert_eq!(retry(&fake, &other.thread), (0, 1, 0), "at work still");
             fake.busy.clear();
