@@ -14891,7 +14891,9 @@ pub(crate) mod tests {
         let row = with_values(1, "openbao", None, &[("address", "https://bao.example.com:8200")]);
         let run = plan_profile(openbao, Some(&row), plan_run(openbao, "work", &v(&["kv", "get", "secret/app"])).unwrap()).unwrap();
         let IntegrationOp::Probe { run: probe, .. } = plan_probe(openbao, Some(&row), 5_000).unwrap() else { panic!("a probe") };
-        assert!(run.isolate_home && probe.isolate_home && !run.secret_envs.iter().any(|name| name == "BAO_TOKEN"), "{run:?}");
+        assert!(run.isolate_home && probe.isolate_home, "{run:?}");
+        // Its session's variable is named, never required or given a value.
+        assert!(run.secret_envs == v(&["BAO_TOKEN"]) && run.required_secret_envs.is_empty() && !run.profile_env.contains_key("BAO_TOKEN"), "{run:?}");
         let mut shared = contabo.clone();
         shared.manifest.profiles.as_mut().unwrap().isolate_home = false;
         assert!(planned(&shared).iter().all(|run| !run.isolate_home), "left out, macOS keeps the person's HOME");

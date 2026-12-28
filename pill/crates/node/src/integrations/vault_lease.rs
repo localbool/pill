@@ -1459,7 +1459,7 @@ esac
         let home = runner.profile_dir("openbao", "work").unwrap().join(super::super::ISOLATED_HOME.1);
         let nothing = format!("home={} token=none kept=none\n", home.display());
         let ordinary = || async {
-            match exec(&runner, IntegrationRunSpec { argv: vec!["home".into()], ..spec("openbao", "bao") }, BTreeMap::new()).await {
+            match exec(&runner, IntegrationRunSpec { argv: vec!["home".into()], secret_envs: vec!["BAO_TOKEN".into()], ..spec("openbao", "bao") }, BTreeMap::new()).await {
                 IntegrationResult::Ran(out) => out.stdout,
                 other => panic!("{other:?}"),
             }
