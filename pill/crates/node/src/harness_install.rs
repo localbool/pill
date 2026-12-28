@@ -577,8 +577,8 @@ fn make_writable(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// How old a staging entry whose process cannot be asked about must be to be
-/// swept: longer than any install takes.
+/// How old a staging entry that names no process must be to be swept: longer
+/// than any install takes.
 const STALE_AFTER: Duration = Duration::from_secs(2 * 3600);
 
 /// Removes what installs into `dir` that were killed (out of time, out of
@@ -600,11 +600,11 @@ pub fn sweep_stale_tmps(dir: &Path) {
 }
 
 /// Whether the staging entry `name` at `path` is no running install's: its
-/// process is gone, or, where that cannot be told, it is older than
-/// [`STALE_AFTER`].
+/// process is gone ([`crate::process::alive`]), or, where it names none, it
+/// is older than [`STALE_AFTER`].
 fn stale(name: &str, path: &Path) -> bool {
-    match tmp_pid(name).and_then(process_there) {
-        Some(there) => !there,
+    match tmp_pid(name) {
+        Some(pid) => !crate::process::alive(pid),
         None => std::fs::symlink_metadata(path).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_AFTER)),
     }
 }
@@ -616,21 +616,6 @@ fn tmp_pid(name: &str) -> Option<i32> {
     let parts: Vec<&str> = name.split('-').collect();
     let uuid = parts.iter().rposition(|part| part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit()))?;
     parts[uuid.checked_sub(1)?].parse().ok().filter(|pid| *pid > 0)
-}
-
-/// Whether process `pid` is there; one that ended and waits to be reaped is
-/// not. None where the system is not asked.
-#[cfg(unix)]
-fn process_there(pid: i32) -> Option<bool> {
-    // SAFETY: signal 0 only asks whether the process is there.
-    let there = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    let ended = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])));
-    Some(there && !ended())
-}
-
-#[cfg(not(unix))]
-fn process_there(_pid: i32) -> Option<bool> {
-    None
 }
 
 /// Whether `folder` holds a completed install: its marker holds `expected`
@@ -1394,7 +1379,7 @@ mod tests {
             made
         };
         let (dead, running) = (staged(gone), staged(here));
-        let unreaped = if cfg!(target_os = "linux") { staged(zombie.id()).to_vec() } else { Vec::new() };
+        let unreaped = staged(zombie.id());
         let (young, old) = (dir.join(".tmp-codex"), dir.join(".tmp-older"));
         for file in [&young, &old] {
             std::fs::write(file, "").unwrap();

@@ -933,6 +933,7 @@ pub async fn install_with_timeout(node: &Arc<Node>, order: &HarnessOrder, setup:
         Err(err) => return failed(format!("could not wait for the installer: {err}")),
     };
     if !status.ok {
+        installer.end_rest().await;
         sweep_after(&text, &env).await;
         let code = status.code.map_or_else(|| "a signal".to_owned(), |code| code.to_string());
         return failed(format!("the installer exited with {code}:\n{}", joined(&last)));
@@ -1100,6 +1101,16 @@ impl Installer {
                 // process it started.
                 let _ = running.signal(9);
             }
+        }
+    }
+
+    /// The installer ended by itself: what it started and left running (an
+    /// npm still writing) is ended too, and the installer reaped. A shim's
+    /// is the shim's to reap.
+    async fn end_rest(self) {
+        if let Installer::Child(mut child) = self {
+            // Where this fails, dropping the tree still kills and reaps it.
+            let _ = child.finish(Duration::from_secs(2)).await;
         }
     }
 
@@ -1563,7 +1574,8 @@ mod tests {
 
     /// Pill's own installer killed for taking too long (held to less than
     /// its settings give it), or failing, leaves nothing half-made in the
-    /// harnesses folder; what another install still running makes there stays.
+    /// harnesses folder, not even where what it started was still writing
+    /// there; what another install still running makes there stays.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pills_own_installer_killed_or_failed_leaves_nothing_half_made() {
@@ -1576,7 +1588,7 @@ mod tests {
         crate::test_files::write_executable(
             &program,
             format!(
-                "#!/bin/sh\nmkdir -p \"$PILL_HARNESSES_DIR/.tmp-codex-1.0.0-$$-{uuid}/pkg\"\n: > \"$PILL_HARNESSES_DIR/bin/.verify-$$-{uuid}-codex\"\necho \"$*\" >> '{}'\n[ ! -f '{}' ] || exec sleep 600\nexit 3\n",
+                "#!/bin/sh\nmkdir -p \"$PILL_HARNESSES_DIR/.tmp-codex-1.0.0-$$-{uuid}/pkg\"\n: > \"$PILL_HARNESSES_DIR/bin/.verify-$$-{uuid}-codex\"\necho \"$*\" >> '{}'\n[ ! -f '{}' ] || exec sleep 600\n(while :; do mkdir -p \"$PILL_HARNESSES_DIR/.tmp-codex-1.0.0-$$-{uuid}/pkg\"; done) >/dev/null 2>&1 &\nexit 3\n",
                 ran.display(),
                 slow.display()
             ),
