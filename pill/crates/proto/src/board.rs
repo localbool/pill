@@ -1966,7 +1966,7 @@ pub struct BoardReadArgs {
     // the schema has no room for one, as `view`).
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<u64>,
-    /// Every message.
+    /// Whole board.
     #[serde(default, deserialize_with = "null_as_default")]
     pub all: bool,
     #[serde(default, flatten)]
