@@ -3501,15 +3501,22 @@ async fn writer_held(h: &Hub) -> std::sync::mpsc::Sender<()> {
     go
 }
 
-/// Waits until one more than `queued` waits for the record.
-async fn queued_past(h: &Hub, queued: usize) {
+/// Waits until what `queued` tells of ([`crate::record::Record::wait_queued_for_tests`])
+/// waits for the record: that command, never a write of the hub's own.
+async fn queued_up(queued: tokio::sync::oneshot::Receiver<()>) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), queued).await.expect("it waits for the record").expect("it is told");
+}
+
+/// Waits until a pull, a sweep or a delete holds the names of 1Password's
+/// items.
+async fn names_taken() {
     for _ in 0..500 {
-        if h.hub.record.write_queue_depth() > queued {
+        if tokio::time::timeout(std::time::Duration::from_millis(1), names_held([v::VaultProvider::OnePassword].into())).await.is_err() {
             return;
         }
         later(20).await;
     }
-    panic!("nothing waits for the record");
+    panic!("nobody holds the names");
 }
 
 /// Source `id` let go as by a hub that stops once the record has said so and
@@ -3517,12 +3524,12 @@ async fn queued_past(h: &Hub, queued: usize) {
 /// record's answer.
 async fn cut_short(h: &Hub, id: &str, keep_items: bool) {
     let go = writer_held(h).await;
-    let queued = h.hub.record.write_queue_depth();
+    let queued = h.hub.record.wait_queued_for_tests(format!("cut-{id}"));
     let args: Command = serde_json::from_value(json!({ "name": "vault.source_delete", "args": { "id": id, "keep_items": keep_items } })).unwrap();
     let Command::VaultSourceDelete(delete) = args.clone() else { panic!() };
     let (way, envelope) = (h.hub.way.clone(), Envelope::new(format!("cut-{id}"), h.member.clone(), args));
     let asked = tokio::spawn(async move { way.vault_source_let_go(envelope, delete, None).await });
-    queued_past(h, queued).await;
+    queued_up(queued).await;
     asked.abort();
     assert!(asked.await.is_err_and(|err| err.is_cancelled()), "the premise: it was not done");
     drop(go);
@@ -3696,7 +3703,6 @@ async fn a_pull_waits_for_the_policies_of_the_names_another_source_lets_go() {
             cut_short(&h, &gone, false).await;
         }
         let go = writer_held(&h).await;
-        let queued = h.hub.record.write_queue_depth();
         let way = h.hub.way.clone();
         let going = if swept {
             tokio::spawn(async move { way.vault_orphans_swept().await })
@@ -3704,7 +3710,7 @@ async fn a_pull_waits_for_the_policies_of_the_names_another_source_lets_go() {
             let asked = sent(&h, None, "vault.source_delete", json!({ "id": gone }));
             tokio::spawn(async move { drop(asked.await.unwrap().unwrap()) })
         };
-        queued_past(&h, queued).await;
+        names_taken().await;
         let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
         later(500).await;
         assert!(!going.is_finished() && !pulling.is_finished(), "the premise");
@@ -3739,9 +3745,8 @@ async fn a_sweep_frees_no_name_under_a_pull_of_the_same_manager() {
     cut_short(&h, &gone, false).await;
 
     let go = writer_held(&h).await;
-    let queued = h.hub.record.write_queue_depth();
     let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
-    queued_past(&h, queued).await;
+    names_taken().await;
     let way = h.hub.way.clone();
     let sweeping = tokio::spawn(async move { way.vault_orphans_swept().await });
     later(500).await;
@@ -3803,9 +3808,9 @@ async fn what_the_owner_said_of_items_stands_until_it_is_done() {
     assert_eq!(keys.disposition(&dropped).unwrap(), Some(Disposition::Drop));
 
     let go = writer_held(&h).await;
-    let queued = h.hub.record.write_queue_depth();
-    let first = sent(&h, None, "vault.source_delete", json!({ "id": kept, "keep_items": true }));
-    queued_past(&h, queued).await;
+    let queued = h.hub.record.wait_queued_for_tests("first-delete");
+    let first = sent(&h, Some("first-delete"), "vault.source_delete", json!({ "id": kept, "keep_items": true }));
+    queued_up(queued).await;
     let second = sent(&h, None, "vault.source_delete", json!({ "id": kept }));
     later(500).await;
     assert!(!second.is_finished(), "the premise: it waits for the first");
@@ -3881,9 +3886,9 @@ async fn a_source_being_added_is_never_swept() {
     let keys = &h.hub.way.keys;
     let add = |label: &str| json!({ "provider": "onepassword", "label": label, "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["OrphansAdding"] }, "credential": "ops_added" });
     let go = writer_held(&h).await;
-    let queued = h.hub.record.write_queue_depth();
-    let asked = sent(&h, None, "vault.source_add", add("Added"));
-    queued_past(&h, queued).await;
+    let queued = h.hub.record.wait_queued_for_tests("adding");
+    let asked = sent(&h, Some("adding"), "vault.source_add", add("Added"));
+    queued_up(queued).await;
     asked.abort();
     let _ = asked.await;
     let ids = keys.vault_source_ids().unwrap();
