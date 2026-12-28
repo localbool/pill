@@ -210,6 +210,7 @@ fn extra_envs_of(manifest: &IntegrationManifest) -> Vec<String> {
         if profiles.isolation.sets_profile_env_var() {
             names.extend(profiles.profile_env_var.iter().cloned());
         }
+        names.extend(profiles.session_scope_env.iter().cloned());
         names.extend(profiles.extra_dir_envs.keys().cloned());
         names.extend(profiles.file_envs.keys().cloned());
         names.extend(profiles.seed_files.iter().filter_map(|seed| seed.env.clone()));
@@ -2120,6 +2121,9 @@ mod tests {
         m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::OauthTokenSet;
         assert_eq!(execution_of(&m).extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE"]));
         m.profiles.as_mut().unwrap().isolation = ProfileIsolationStrategy::KeychainNamespace;
+        m.profiles.as_mut().unwrap().session_scope_env = Some("EXAMPLE_SCOPE".into());
+        assert_eq!(execution_of(&m).extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE", "EXAMPLE_SCOPE"]));
+        m.profiles.as_mut().unwrap().session_scope_env = None;
         m.auth.oauth = Some(serde_json::from_value(json!({ "token_url": "https://example.com/oauth/token", "token_env": "EXAMPLE_ACCESS_TOKEN" })).unwrap());
         let run = execution_of(&m);
         assert_eq!(run.extra_envs, words(&["EXAMPLE_CONFIG_DIR", "EXAMPLE_PROFILE"]));

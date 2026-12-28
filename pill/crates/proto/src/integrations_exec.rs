@@ -7596,6 +7596,40 @@ fn passes_flag_cut(token: &str, flag: &str, at_colon: bool) -> bool {
     }
 }
 
+/// Whether `caller` gives the flag `unless` a value, so a binding is left
+/// out for it: every time it is passed before a `--` ([`earns_unless`]), in
+/// its own word (`--session=s-1`, `-ss-1`) or in the next one. One with no
+/// value (`--session=`, `--session ""`, a blank one, `--session --json`, or
+/// nothing after it) names nothing: `bsk` reads an empty `--session` as none
+/// given and falls back on whatever session it finds, so the binding holds.
+/// So it does beside the flag in another case (`--session s-1 --SESSION=`):
+/// a CLI that reads both as one flag may take either.
+fn gives_unless(caller: &[String], unless: &str) -> bool {
+    let words = &caller[..caller.iter().position(|word| ends_flags(word)).unwrap_or(caller.len())];
+    let mut given = false;
+    for (i, word) in words.iter().enumerate() {
+        let name = word.split('=').next().unwrap_or(word);
+        if !earns_unless(word, unless) {
+            if short_letter(unless).is_none() && name.eq_ignore_ascii_case(unless) {
+                return false;
+            }
+            continue;
+        }
+        // What a one-letter flag's cluster holds after the letter is its value.
+        let attached = short_letter(unless).and_then(|letter| name.split_once(letter)).map_or("", |(_, rest)| rest);
+        let named = match word.split_once('=') {
+            _ if !attached.is_empty() => true,
+            Some((_, value)) => !value.trim().is_empty(),
+            None => words.get(i + 1).is_some_and(|next| !next.trim().is_empty() && !next.trim_start().starts_with('-')),
+        };
+        if !named {
+            return false;
+        }
+        given = true;
+    }
+    given
+}
+
 /// Whether the caller's `word` is the flag `unless`, for a rule that lets
 /// something by for it (a binding's `unless_flag`). The strict counterpart
 /// of [`passes_flag`], which refuses and so reads a word every way a CLI
@@ -7604,7 +7638,8 @@ fn passes_flag_cut(token: &str, flag: &str, at_colon: bool) -> bool {
 /// a line terminator (`--session\n`, `--session\u{2028}=s-1`), and a word
 /// with whitespace around it or in its name (`" --session"`, `"-s "`,
 /// `"-s\t=x"`) is none. A one-letter flag is found in a single-dash cluster,
-/// in its case; a longer one is its whole name, any ASCII case.
+/// a longer one is its whole name, each in its own case (`--SESSION` is no
+/// `--session`: most CLIs tell them apart).
 fn earns_unless(word: &str, unless: &str) -> bool {
     let name = word.split('=').next().unwrap_or(word);
     if word.trim().len() != word.len() || name.chars().any(char::is_whitespace) {
@@ -7612,7 +7647,7 @@ fn earns_unless(word: &str, unless: &str) -> bool {
     }
     match short_letter(unless) {
         Some(letter) => name.strip_prefix('-').is_some_and(|body| !body.starts_with('-') && body.contains(letter)),
-        None => name.eq_ignore_ascii_case(unless),
+        None => name == unless,
     }
 }
 
@@ -8590,8 +8625,9 @@ pub fn bind_args(bindings: &[ArgBinding], fixed: &[String], manifest: &[String],
             }
             // A skip never widens with the forms a blocked flag is read by
             // (a colon, a line terminator, whitespace), nor with a flag
-            // after a `--`, bare or padded: the binding still applies.
-            if caller.iter().take_while(|word| !ends_flags(word)).any(|word| earns_unless(word, unless)) {
+            // after a `--`, bare or padded, nor with one given no value: the
+            // binding still applies.
+            if gives_unless(caller, unless) {
                 continue;
             }
         }
@@ -13410,7 +13446,7 @@ mod tests {
         assert_eq!(bound(&["session", "start", " -- ", "x"]).unwrap(), v(&["session", "start", "--browser", "b-2", " -- ", "x"]));
         assert_eq!(bound(&[" -- ", "session", "start"]).unwrap(), v(&["--browser", "b-2", " -- ", "session", "start"]), "never behind what may end the flags");
         assert_eq!(bound(&["session", "start", " --session", "s-1"]).unwrap(), v(&["session", "start", "--browser", "b-2", " --session", "s-1"]));
-        for named in [&["--session", "s-1"][..], &["--session=s-1"], &["--session=a b"], &["--SESSION", "s-1"]] {
+        for named in [&["--session", "s-1"][..], &["--session=s-1"], &["--session=a b"]] {
             let call = [&["session", "start"][..], named].concat();
             assert_eq!(bound(&call).unwrap(), v(&call), "the flag itself lifts it");
         }
@@ -15760,6 +15796,73 @@ mod tests {
         // binding, while a caller's own `--browser:x` is refused.
         assert_eq!(bind_args(&bind, &[], &[], &v(&["open", "--session:s-1", "https://x.example"])).unwrap(), v(&["open", "--browser", "b-2", "--session:s-1", "https://x.example"]));
         assert!(bind_args(&bind, &[], &[], &v(&["open", "--browser:b-9", "https://x.example"])).is_err());
+    }
+
+    /// `#84271` P2-3: `bsk` reads an empty `--session` as none given, so one
+    /// lifts no binding, however it is spelled and whatever else is passed.
+    #[test]
+    fn an_unless_flag_given_no_value_never_unbinds_an_argument() {
+        let bind = vec![ArgBinding { subcommand: v(&["open"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: Some("--session".into()) }];
+        let short = vec![ArgBinding { unless_flag: Some("-s".into()), ..bind[0].clone() }];
+        let holds = |bind: &[ArgBinding], rest: &[&str]| {
+            let call = [&["open"][..], rest].concat();
+            let want = [&["open", "--browser", "b-2"][..], rest].concat();
+            assert_eq!(bind_args(bind, &[], &[], &v(&call)).unwrap(), v(&want), "{rest:?}");
+        };
+        for rest in [
+            &["--session="][..],
+            &["--session= "],
+            &["--session=\t", "https://x.example"],
+            &["--SESSION="],
+            &["--session", "", "https://x.example"],
+            &["--session", " \n", "https://x.example"],
+            &["--session"],
+            &["https://x.example", "--session"],
+            &["--session", "--json", "https://x.example"],
+            &["--session", "--", "s-1"],
+            // Given twice, once empty: never read as the one that is not.
+            &["--session", "s-1", "--session="],
+            &["--session=", "--session", "s-1"],
+            &["--session", "s-1", "--session", ""],
+        ] {
+            holds(&bind, rest);
+        }
+        for rest in [&["-s="][..], &["-s", ""], &["-vs"], &["-s", "-v"], &["-vs= "]] {
+            holds(&short, rest);
+        }
+        for named in [&["--session", "s-1"][..], &["--session=s-1"], &["--session", "s-1", "--session=s-2"]] {
+            let call = v(&[&["open"][..], named].concat());
+            assert_eq!(bind_args(&bind, &[], &[], &call).unwrap(), call, "a session is named");
+        }
+    }
+
+    /// `#84626` Minor 1: a flag is refused in any case (`--BROWSER`), but only
+    /// the `unless_flag` as it is written lifts a binding.
+    #[test]
+    fn an_unless_flag_in_another_case_never_unbinds_an_argument() {
+        let bind = vec![ArgBinding { subcommand: v(&["open"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: Some("--session".into()) }];
+        for rest in [
+            &["--SESSION", "s-1", "https://x.example"][..],
+            &["--Session=s-1"],
+            &["--sessioN", "s-1"],
+            // Beside the flag itself, a CLI that folds case may read either.
+            &["--session", "s-1", "--SESSION="],
+            &["--SESSION", "", "--session=s-1"],
+            &["--session=s-1", "--SESSION", "s-9"],
+        ] {
+            let call = [&["open"][..], rest].concat();
+            let want = [&["open", "--browser", "b-2"][..], rest].concat();
+            assert_eq!(bind_args(&bind, &[], &[], &v(&call)).unwrap(), v(&want), "{rest:?}");
+        }
+        // Behind a `--` it is no flag, so it takes nothing from the one before.
+        let named = v(&["open", "--session", "s-1", "--", "--SESSION"]);
+        assert_eq!(bind_args(&bind, &[], &[], &named).unwrap(), named);
+        assert!(bind_args(&bind, &[], &[], &v(&["open", "--BROWSER", "b-9"])).is_err(), "refused in any case");
+        // A manifest that writes its flag in capitals is read as it writes it.
+        let capitals = vec![ArgBinding { unless_flag: Some("--SESSION".into()), ..bind[0].clone() }];
+        let named = v(&["open", "--SESSION", "s-1"]);
+        assert_eq!(bind_args(&capitals, &[], &[], &named).unwrap(), named);
+        assert_eq!(bind_args(&capitals, &[], &[], &v(&["open", "--session", "s-1"])).unwrap(), v(&["open", "--browser", "b-2", "--session", "s-1"]));
     }
 
     #[test]

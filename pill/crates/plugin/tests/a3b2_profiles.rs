@@ -633,17 +633,23 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
     let browser = IntegrationManifest::from_json(&your_browser_text()).expect("it reads");
     assert_eq!(browser.check(None, true), Ok(()));
     let spec = browser.profile_spec();
-    // Every command that picks a browser at `cli-v0.6.0` picks the
-    // profile's; those that may name a session instead leave it out then.
+    // Every command that picks a browser at `cli-v0.7.1` picks the
+    // profile's; `recipe run`, which takes a session or a browser and never
+    // both, leaves it out for a session.
     let bound: Vec<(Vec<String>, Option<String>)> = spec.arg_bindings.iter().map(|b| (b.subcommand.clone(), b.unless_flag.clone())).collect();
     let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
     assert_eq!(
         bound,
         vec![
             (words(&["session", "start"]), None),
-            (words(&["open"]), Some("--session".to_owned())),
-            (words(&["record", "start"]), Some("--session".to_owned())),
+            (words(&["open"]), None),
+            (words(&["record", "start"]), None),
             (words(&["recipe", "run"]), Some("--session".to_owned())),
+            (words(&["video", "status"]), None),
+            (words(&["video", "stop"]), None),
+            (words(&["video", "save"]), None),
+            (words(&["video", "list"]), None),
+            (words(&["video", "discard"]), None),
         ]
     );
     assert!(spec.arg_bindings.iter().all(|b| b.flag == "--browser" && b.field == "browser_id"));
@@ -651,22 +657,49 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
     for (call, ran) in [
         (words(&["session", "start", "--json"]), words(&["session", "start", "--browser", "b-2", "--json"])),
         (words(&["open", "https://x.example"]), words(&["open", "--browser", "b-2", "https://x.example"])),
-        (words(&["open", "--session", "s-1", "https://x.example"]), words(&["open", "--session", "s-1", "https://x.example"])),
+        // `bsk` refuses a session in another browser than the one named.
+        (words(&["open", "--session", "s-1", "https://x.example"]), words(&["open", "--browser", "b-2", "--session", "s-1", "https://x.example"])),
         (words(&["record", "start"]), words(&["record", "start", "--browser", "b-2"])),
         (words(&["recipe", "run", "login"]), words(&["recipe", "run", "--browser", "b-2", "login"])),
         (words(&["recipe", "run", "login", "--session=s-1"]), words(&["recipe", "run", "login", "--session=s-1"])),
         (words(&["tab", "list"]), words(&["tab", "list"])),
+        // An empty `--session` names no session: `bsk` would find one itself.
+        (words(&["open", "--session", "", "https://x.example"]), words(&["open", "--browser", "b-2", "--session", "", "https://x.example"])),
+        (words(&["recipe", "run", "login", "--session="]), words(&["recipe", "run", "--browser", "b-2", "login", "--session="])),
+        // A stored recording is the profile's own browser's (`bsk` takes the
+        // flag after the last word alone); a new one is its session's.
+        (words(&["video", "list", "--json"]), words(&["video", "list", "--browser", "b-2", "--json"])),
+        (words(&["video", "status", "--recording", "vid_1"]), words(&["video", "status", "--browser", "b-2", "--recording", "vid_1"])),
+        (words(&["video", "stop", "--out", "a.mp4"]), words(&["video", "stop", "--browser", "b-2", "--out", "a.mp4"])),
+        (words(&["--json", "video", "save", "--out", "a.mp4"]), words(&["--json", "video", "save", "--browser", "b-2", "--out", "a.mp4"])),
+        (words(&["video", "discard"]), words(&["video", "discard", "--browser", "b-2"])),
+        (words(&["video", "start", "--session", "s-1"]), words(&["video", "start", "--session", "s-1"])),
     ] {
         assert_eq!(bind_args(&bindings, &[], &[], &call).unwrap(), ran, "{call:?}");
     }
-    // No call reaches every browser's sessions, nor the stdio MCP server.
-    for call in [words(&["session", "list"]), words(&["mcp"]), words(&["--json", "session", "list"])] {
+    // No call reaches every browser's sessions, nor the stdio MCP server,
+    // nor the service's log or ledger, which name each session it runs.
+    for call in [&["session", "list"][..], &["mcp"], &["--json", "session", "list"], &["logs"], &["logs", "-f"], &["ledger"], &["ledger", "status"], &["--json", "ledger", "status"], &["ledger", "resolve", "--operation-id", "op-1"]] {
+        let call = words(call);
         assert!(pill_plugin::runner::check_blocked_subcommands(&browser, &call).is_err(), "{call:?}");
     }
-    assert!(pill_plugin::runner::check_blocked_flags(&browser, &words(&["session", "stop", "--all"])).is_err());
-    assert!(pill_plugin::runner::check_blocked_flags(&browser, &words(&["session", "stop", "s-1"])).is_ok());
+    let flags = |call: &[&str]| pill_plugin::runner::check_blocked_flags(&browser, &words(call));
+    // `close --all` is `session stop --all`; `status --json` lists what
+    // `session list` does, where `status` alone counts them.
+    for call in [&["session", "stop", "--all"][..], &["close", "--all"], &["--json", "close", "--all"], &["close", "--ALL"], &["status", "--json"], &["--json", "status"]] {
+        assert!(flags(call).is_err(), "{call:?}");
+    }
+    for call in [&["session", "stop", "s-1"][..], &["close"], &["close", "s-1", "--json"], &["status"], &["video", "status", "--json"], &["tab", "list", "--json"]] {
+        assert!(flags(call).is_ok(), "{call:?}");
+    }
+    // Nor does a caller say whose sessions it works in, before the command
+    // or after it.
+    for call in [&["--scope", "x", "snapshot"][..], &["--scope=x", "read"], &["open", "--scope", "x", "https://x.example"], &["close", "--scope=x"], &["session", "start", "--scope", "x"], &["tab", "list", " --scope"]] {
+        assert!(flags(call).is_err(), "{call:?}");
+    }
     assert_eq!(browser.auth.extension_pair.as_ref().unwrap().stop_args, words(&["daemon", "stop"]), "a cancelled setup stops its service");
-    assert!(!browser.runtime.tier_subcommands.as_ref().unwrap().read_only.as_ref().unwrap().contains(&words(&["session", "list"])));
+    let reads = browser.runtime.tier_subcommands.as_ref().unwrap().read_only.as_ref().unwrap();
+    assert!(!reads.contains(&words(&["session", "list"])) && !reads.iter().any(|read| read[0] == "ledger"), "{reads:?}");
     let pair = browser.auth.extension_pair.as_ref().unwrap();
     assert!(pair.smoke_test_args.contains(&"{browser_id}".to_owned()));
     // A caller's own `--browser` is refused, everywhere.
@@ -681,6 +714,35 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
     }
     assert!(browser.check_given_fields(None, &fields(&[("browser_app", "Chrome\nX")])).is_err());
     assert!(browser.check_given_fields(None, &fields(&[("nickname", "x")])).is_err(), "nothing else");
+}
+
+/// `#84271` P2-3: one `bsk` service holds every profile's sessions, so each
+/// profile's runs name their own (`BSK_SCOPE`), and never share `bsk`'s
+/// `default`.
+#[test]
+fn each_profile_keeps_its_sessions_under_a_name_of_its_own() {
+    let browser = IntegrationManifest::from_json(&your_browser_text()).expect("it reads");
+    assert_eq!(browser.profile_spec().session_scope_env.as_deref(), Some("BSK_SCOPE"));
+    let root = std::env::temp_dir().join("pill-a3b2-scope");
+    let env = |profile: &str| resolve_profile_env(&browser, &root, &ProfileId::parse(profile).unwrap(), &BTreeMap::new()).unwrap().env;
+    assert_eq!(env("chrome")["BSK_SCOPE"], "pill.dev.pill.your-browser.chrome");
+    assert_eq!(env("chrome-2")["BSK_SCOPE"], "pill.dev.pill.your-browser.chrome-2");
+
+    let raw: Value = serde_json::from_str(&your_browser_text()).unwrap();
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut m = raw.clone();
+        change(&mut m);
+        parse(m).check(None, true).err().unwrap_or_default()
+    };
+    assert!(with(&|_| {}).is_empty());
+    // A variable another part of the manifest, or pill, sets is not its.
+    for var in ["HOME", "PATH", "DO_NOT_TRACK", "bsk_scope", "BSK SCOPE"] {
+        says(&with(&|m| m["profiles"]["session_scope_env"] = json!(var)), "profiles.session_scope_env");
+    }
+    says(&with(&|m| m["profiles"]["session_scope_env"] = json!("BSK_HOME")), "already a profile, secret, input, folder or file variable");
+    says(&with(&|m| m["profiles"]["extra_dir_envs"] = json!({ "BSK_SCOPE": "scope" })), "already a profile, secret, input, folder or file variable");
+    // Nor does an opt-out put every profile back under one name.
+    says(&with(&|m| m["runtime"]["env_overrides"]["BSK_SCOPE"] = json!("off")), "BSK_SCOPE");
 }
 
 #[test]
@@ -703,4 +765,12 @@ fn a_bound_argument_is_one_callers_are_kept_from_on_a_subcommand_they_may_run() 
     says(&with(json!({ "subcommand": ["open"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session=x" }), blocked.clone()), "unless_flag");
     says(&with(json!({ "subcommand": ["open"], "flag": "--browser", "field": "browser_id", "unless_flag": "--browser" }), blocked.clone()), "its own flag");
     assert!(with(json!({ "subcommand": ["open"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" }), blocked).is_empty());
+    // As many as `bsk` needs, and no list without an end.
+    let many = |n: usize| {
+        let mut m = raw.clone();
+        set(&mut m, &["profiles", "arg_bindings"], json!((0..n).map(|i| json!({ "subcommand": ["tab", format!("x{i}")], "flag": "--browser", "field": "browser_id" })).collect::<Vec<_>>()));
+        parse(m).check(None, true).err().unwrap_or_default()
+    };
+    assert!(many(16).is_empty(), "{:?}", many(16));
+    says(&many(17), "at most 16");
 }

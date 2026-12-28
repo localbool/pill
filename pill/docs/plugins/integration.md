@@ -899,6 +899,21 @@ itself: Your Browser's `bsk` service listens on port 52800 unless it is
 started with another (`daemon start`, which agents may not run), so each
 machine runs one, and each profile is one browser paired with it.
 
+`session_scope_env` names a variable set to a name no other profile has,
+for such a service that keeps each caller's session under the name it gives:
+
+```jsonc
+"session_scope_env": "BSK_SCOPE"
+```
+
+It is `pill.<integration id>.<profile>`, and on an agent's call its thread's
+id after it, so a call that names no session finds its own thread's, never
+another profile's or another thread's. A thread that means another's names
+the session. It is for a `cli` alone, and a variable no one else owns: not
+pill's, not a secret's, a field's, a folder's, a file's or an override. Block
+any flag that says the name instead (`bsk`'s `--scope`) in
+`runtime.blocked_flags`.
+
 `extra_dir_envs` points more variables at folders of the profile's own,
 by a relative path under it, made `0700` before every run:
 
@@ -941,10 +956,15 @@ Your Browser keeps each profile's paired browser (`browser_id`, with
 be one `runtime.blocked_flags` keeps from callers on that subcommand (a
 caller never names another profile's), the subcommand one agents may run,
 and the value a plain id (letters, digits, `.`, `_`, `:`, `-`), never a
-secret. `unless_flag` leaves the binding out when the caller passes that
-flag (`"unless_flag": "--session"`: a session it names already has its
-browser). A profile with no value kept binds nothing. The host's own
-setup steps are never bound.
+secret. `unless_flag` leaves the binding out when the caller gives that
+flag a value (`"unless_flag": "--session"`: a session it names already has
+its browser); one given none (`--session=`, `--session ""`) names nothing,
+so the argument is still bound, and so does the flag in another case
+(`--SESSION`). Leave `unless_flag` out where the CLI takes both flags and
+checks one against the other, as `bsk open` does: the call is then held to
+the profile's value too. A profile with no value kept is refused a
+call that would be bound. At most 16. The host's own setup steps are never
+bound.
 
 `seed_files` writes non-secret files into the profile's folder before its
 first run: a tool's telemetry-off config, or a config file rendered from

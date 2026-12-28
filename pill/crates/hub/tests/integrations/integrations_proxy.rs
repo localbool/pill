@@ -1776,6 +1776,42 @@ async fn a_lost_pairing_signs_its_profile_out_but_never_one_moved_meanwhile() {
     }
 }
 
+/// Every browser profile of a machine shares one `bsk` service: a thread's
+/// call goes there in its own profile's browser, its sessions kept under the
+/// profile's and the thread's name, and one that names no session, or an
+/// empty one, never finds another profile's (`#84271` P2-3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_browser_calls_keep_to_the_profile_they_name() {
+    let mut w = World::open("integrations-proxy-browser-scope", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "your-browser", "default_node": studio }));
+    for slug in ["chrome", "brave"] {
+        let id = w.client.created(
+            "integration.profile_add",
+            json!({ "integration_id": "your-browser", "name": slug, "slug": slug, "account_label": slug, "capability_tier": "standard", "node": studio, "fields": { "browser_id": format!("b-{slug}") } }),
+        );
+        w.hub.signed_in(&id);
+    }
+    w.grant("your-browser", "standard");
+    let thread = w.thread.clone();
+    for slug in ["chrome", "brave"] {
+        for args in [&["snapshot"][..], &["open", "--session", "", "https://x.example"], &["open", "--session", "s-1", "https://x.example"], &["video", "list"]] {
+            let call = w.call(EXEC_TOOL, json!({ "integration": "your-browser", "profile": slug, "args": args })).await;
+            let order = w.studio_runs("ok\n").await;
+            let IntegrationOp::Exec { run, .. } = &order.op else { panic!("{:?}", order.op) };
+            assert_eq!(run.profile_env.get("BSK_SCOPE"), Some(&format!("pill.dev.pill.your-browser.{slug}.{thread}")), "{args:?}");
+            assert!(run.arg_bindings.iter().all(|bound| bound.value == format!("b-{slug}")), "{:?}", run.arg_bindings);
+            // What the studio runs, as it fills the words in itself.
+            let ran = pill_proto::integrations_exec::bind_args(&run.arg_bindings, &run.prefix_args, &run.fixed_args, &run.argv).unwrap();
+            assert_eq!(ran.iter().any(|word| *word == format!("b-{slug}")), args[0] != "snapshot", "{ran:?}");
+            assert_eq!(w.result(&call).await.error, None);
+        }
+    }
+    for args in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["close", "--all"], &["status", "--json"], &["ledger", "status"]] {
+        assert!(w.refused(EXEC_TOOL, json!({ "integration": "your-browser", "profile": "brave", "args": args })).await.contains("blocked"), "{args:?}");
+    }
+}
+
 /// A live test opens a window in any connected browser, paired or not: one
 /// that passes signs its profile in only where the browser tested is paired
 /// (Wave L7-B). A profile bound to a browser that is not is signed out, or

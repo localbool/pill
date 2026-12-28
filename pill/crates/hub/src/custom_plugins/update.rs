@@ -115,6 +115,7 @@ fn same_folders(was: &IntegrationManifest, now: &IntegrationManifest) -> bool {
         && was.profile_env_var == now.profile_env_var
         && was.config_dir_env == now.config_dir_env
         && was.config_dir_scope == now.config_dir_scope
+        && was.session_scope_env == now.session_scope_env
         && was.isolate_home == now.isolate_home
         && was.config_dir_flag == now.config_dir_flag
         && was.profile_flag == now.profile_flag
@@ -523,9 +524,10 @@ mod tests {
         assert_eq!(kept_refusal(&old, &with(&|_| {}), None, &kept), None);
         let binding = json!({ "subcommand": ["session", "start"], "flag": "--browser", "field": "browser_id" });
         let config = json!({ "flag": "--config", "entries": { "token": { "secret": "token" } } });
-        let changes: [(&str, Change<'_>); 4] = [
+        let changes: [(&str, Change<'_>); 5] = [
             ("config_dir_flag", &|spec| spec.config_dir_flag = Some("--config-dir".into())),
             ("profile_flag", &|spec| spec.profile_flag = Some("--profile".into())),
+            ("session_scope_env", &|spec| spec.session_scope_env = Some("EXAMPLE_SCOPE".into())),
             ("arg_bindings", &|spec| spec.arg_bindings = vec![serde_json::from_value(binding.clone()).unwrap()]),
             ("secret_config_file", &|spec| spec.secret_config_file = Some(serde_json::from_value(config.clone()).unwrap())),
         ];

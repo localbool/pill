@@ -50,15 +50,15 @@
       "BSK_AUTO_UPDATE": "off",
       "BSK_UPDATE_MANIFEST_URL": ""
     },
-    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["mcp"], ["browser"]],
-    "blocked_flags": [{ "flag": "--browser" }, { "subcommand": ["session", "stop"], "flag": "--all" }],
+    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["logs"], ["ledger"], ["mcp"], ["browser"]],
+    "blocked_flags": [{ "flag": "--browser" }, { "flag": "--scope" }, { "subcommand": ["session", "stop"], "flag": "--all" }, { "subcommand": ["close"], "flag": "--all" }, { "subcommand": ["status"], "flag": "--json" }],
     "os_support": ["macos", "linux", "windows"],
     "execution_locality": "local_host_only",
     "capability_tiers": ["read_only", "standard"],
     "proxy_allowed": false,
     "per_machine": true,
     "tier_subcommands": {
-      "read_only": [["status"], ["doctor"], ["browsers"], ["session", "start"], ["session", "stop"], ["tab", "list"], ["snapshot"], ["read"], ["get-html"], ["extract"], ["screenshot"], ["console"], ["network"], ["wait-for-element"], ["wait-for-navigation"], ["wait-ms"], ["logs"], ["ledger", "status"]]
+      "read_only": [["status"], ["doctor"], ["browsers"], ["session", "start"], ["session", "stop"], ["tab", "list"], ["snapshot"], ["read"], ["get-html"], ["extract"], ["screenshot"], ["console"], ["network"], ["wait-for-element"], ["wait-for-navigation"], ["wait-ms"]]
     }
   },
   "profiles": {
@@ -67,11 +67,17 @@
     "config_dir_env": "BSK_HOME",
     "default_profile": "default",
     "config_dir_scope": "per_machine",
+    "session_scope_env": "BSK_SCOPE",
     "arg_bindings": [
       { "subcommand": ["session", "start"], "flag": "--browser", "field": "browser_id" },
-      { "subcommand": ["open"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
-      { "subcommand": ["record", "start"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
-      { "subcommand": ["recipe", "run"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" }
+      { "subcommand": ["open"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["record", "start"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["recipe", "run"], "flag": "--browser", "field": "browser_id", "unless_flag": "--session" },
+      { "subcommand": ["video", "status"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "stop"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "save"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "list"], "flag": "--browser", "field": "browser_id" },
+      { "subcommand": ["video", "discard"], "flag": "--browser", "field": "browser_id" }
     ]
   },
   "auth": {
