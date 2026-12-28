@@ -169,14 +169,17 @@ export const LIMITS = {
  * its model's long-context price starts lower (then 80% of that point; only the hub knows each model's). */
 export const CONTEXT_DEFAULT = 120_000;
 
-/** Names a program is never given (`ROUTINE_ENV_DENIED`) and prefixes of them (`ROUTINE_ENV_DENIED_PREFIXES`). */
-const ENV_DENIED = new Set([
+/** Names a program is never given (`ROUTINE_ENV_DENIED`) and prefixes of them (`ROUTINE_ENV_DENIED_PREFIXES`, but for
+ * `PILL_`, refused in words of its own). `routine-env-denied.test.mjs` holds both to `routine_script.rs`. */
+export const ENV_DENIED: ReadonlySet<string> = new Set([
   "PATH", "HOME", "SHELL", "USER", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "IFS", "NODE_OPTIONS", "NODE_PATH",
   "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS",
   "GIT_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER",
-  "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "GCONV_PATH",
+  "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "CLASSPATH", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+  "LESSOPEN", "LESSCLOSE", "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "OPENSSL_CONF", "OPENSSL_MODULES",
+  "OPENSSL_ENGINES", "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO",
 ]);
-const ENV_DENIED_PREFIXES = ["LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_"];
+export const ENV_DENIED_PREFIXES: readonly string[] = ["LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BUN_INSPECT"];
 
 export type Starts = "schedule" | "event" | "watch";
 export type RunsKind = "at" | "every" | "manual";

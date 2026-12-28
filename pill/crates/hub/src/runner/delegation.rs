@@ -1618,8 +1618,9 @@ fn looks_like_path(text: &str) -> bool {
 ///
 /// Hardened, as the node's and the hub's other Git calls are: no
 /// environment of the hub's but `PATH` and, where a loader's variable had an
-/// empty or relative entry beside absolute ones, those absolute ones
-/// ([`pill_git_confine::loader_vars`]); no system or global config, nor a
+/// empty or relative entry beside ones that are kept, those kept: absolute
+/// ones and, in `LD_PRELOAD` and `LD_AUDIT`, a library's bare name, looked for
+/// where libraries are ([`pill_git_confine::loader_vars`]); no system or global config, nor a
 /// global attributes file (`core.attributesfile`); no prompt, no optional
 /// locks; it never looks above the home folder for a repository; only the
 /// folder itself is looked at (`-- .`); and it is killed if it outlives its
