@@ -333,10 +333,10 @@ fn an_authority_issues_only_what_its_certificate_lets_it() {
     let (signs, limit, below) = ("not one for signing certificates", "a limit this build does not read", "more authorities below it");
     for (why, instance) in [
         (signs, SIGSTORE.instance_through(&[ca.clone(), signs_certificates(false)], None)),
-        (signs, SIGSTORE.instance_through(&[ca.clone()], Some(&[ca.clone(), signs_certificates(false)]))),
-        (below, SIGSTORE.instance_through(&[ca.clone()], Some(&[may_issue(Some(0))]))),
+        (signs, SIGSTORE.instance_through(std::slice::from_ref(&ca), Some(&[ca.clone(), signs_certificates(false)]))),
+        (below, SIGSTORE.instance_through(std::slice::from_ref(&ca), Some(&[may_issue(Some(0))]))),
         (limit, SIGSTORE.instance_through(&[ca.clone(), unread(true)], None)),
-        (limit, SIGSTORE.instance_through(&[ca.clone()], Some(&[ca.clone(), limits_names(true)]))),
+        (limit, SIGSTORE.instance_through(std::slice::from_ref(&ca), Some(&[ca.clone(), limits_names(true)]))),
         (limit, SIGSTORE.instance_through(&[ca.clone(), limits_names(false)], None)),
         ("not one for issuing this", SIGSTORE.instance_through(&[ca.clone(), for_timestamps()], None)),
     ] {
@@ -346,7 +346,7 @@ fn an_authority_issues_only_what_its_certificate_lets_it() {
         assert!(SigstoreRoot::parse(root_of(1, &[instance]).as_bytes()).is_err(), "{why}");
     }
     // The timestamps' own chain is held to it too.
-    let instance = SIGSTORE.instance_through(&[ca.clone()], Some(&[ca, signs_certificates(false)]));
+    let instance = SIGSTORE.instance_through(std::slice::from_ref(&ca), Some(&[ca.clone(), signs_certificates(false)]));
     assert!(sigstore::verify(&stamped, &instance_root(&instance), Needs { tlog: false, sct: false }).unwrap_err().contains(signs));
 }
 
