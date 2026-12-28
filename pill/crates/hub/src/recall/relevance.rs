@@ -32,7 +32,10 @@
 //! - **What is found:** the project's own documents alone (never the
 //!   workspace's, another project's, or the board), each held to the
 //!   thread's sight before anything is ranked (a document from a thread it
-//!   does not see is never weighed), never one settled in the thread
+//!   does not see is never weighed, nor one from a thread that is gone but
+//!   for the answers and decisions a hidden check-in the hub swept left; nor
+//!   an ask that names what it does not see, nor the title of a replacement
+//!   it does not: [`hold_to_sight`]), never one settled in the thread
 //!   itself, never one the turn's own pulse or pulse delta already names by
 //!   its id, never a project rule of the kind every opening already carries
 //!   (`RuleKind::Way`), and never one told to the thread lately and
@@ -91,7 +94,7 @@
 //! `wiki:<slug>` too (as HM-9a's `StaleSourceEvent::source_id` names it),
 //! so a later advisory of the same turn (HM-9b) can leave them out.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pill_proto::{
     Actor, AssistantSession, DecisionAuthor, DecisionRow, DecisionStatus, Millis, ProjectId, RecallFilter, Rule, RuleKind, SessionContext, Thread, ThreadId, ThreadOrigin, ThreadState, Tier, WikiPage,
@@ -1095,11 +1098,7 @@ fn curated_relevance(store: &SqliteStore, row: &Thread, own: &pill_proto::Projec
     // Held to the thread's sight before anything is weighed: a document of
     // a thread it does not see never ranks, never pushes another out, and
     // never names that thread.
-    let threads: HashSet<ThreadId> = hits.iter().filter_map(|hit| hit.thread.clone()).collect();
-    if !threads.is_empty() {
-        let sight = crate::reads::sight_among(store, row, threads)?;
-        hits.retain(|hit| hit.thread.as_ref().is_none_or(|t| t == &row.id || sight.sees_thread_id(t)));
-    }
+    hold_to_sight(store, row, &mut hits)?;
     if hits.is_empty() && mentioned.is_empty() {
         return Ok(Curated { repeat, ..nothing() });
     }
@@ -1228,6 +1227,84 @@ fn curated_relevance(store: &SqliteStore, row: &Thread, own: &pill_proto::Projec
     Ok(Curated { lines, covered: true, repeat })
 }
 
+/// Leaves in `hits` only what `row` sees by the thread each is of: its own,
+/// one of a thread it sees, one of no thread; and an answered ask or a
+/// decision a hidden check-in the hub has swept left, wherever the hub's
+/// reads still tell `row` of it (`SqliteStore::swept_workers`). Any other
+/// thread that is gone (one the member removed), one across a sealed wall
+/// and one the assistant holds hide what they left, as does a swept
+/// check-in for every other kind.
+///
+/// An ask is held as well to all it names, as every read of asks decides it
+/// (`reads::asks_seen`), whoever raised it: each merged draft's thread, each
+/// item, and what its setting and sign-in parts name (a project, an account
+/// or a connection sealed since). Its document names its own thread alone.
+///
+/// And a decision that was replaced names what replaced it only where `row`
+/// would be told of that one too, by the same rule: the index joins its
+/// title whatever thread it is of. Else it is told as replaced, by nothing.
+///
+/// A swept check-in is never put in the sight, whose threads are live ones
+/// alone, and is never named to the turn: [`source_of`] tells what it left
+/// as the Inbox's or the project's decisions, and nothing else of a line
+/// or of [`TurnRelevance::injected`] reads [`CuratedHit::thread`].
+fn hold_to_sight(store: &SqliteStore, row: &Thread, hits: &mut Vec<CuratedHit>) -> Result<(), StoreError> {
+    if hits.iter().all(|hit| hit.thread.is_none() && hit.kind != "ask" && hit.superseded_by.is_none()) {
+        return Ok(());
+    }
+    let mut asks: Vec<pill_proto::Ask> = Vec::new();
+    // What replaced each decision among them, by its document's id.
+    let mut nexts: HashMap<String, DecisionRow> = HashMap::new();
+    for hit in hits.iter() {
+        match (hit.kind.as_str(), &hit.superseded_by) {
+            ("ask", _) => asks.extend(store.find::<pill_proto::Ask>(&hit.row_id)?),
+            ("decision", Some(by)) => {
+                let Some(id) = by.strip_prefix("decision:") else { continue };
+                if let Some(next) = store.find::<DecisionRow>(id)? {
+                    nexts.insert(by.clone(), next);
+                }
+            }
+            _ => {}
+        }
+    }
+    // One sight, told of every thread that decides any of them.
+    let mut threads: HashSet<ThreadId> = hits.iter().filter_map(|hit| hit.thread.clone()).chain(nexts.values().filter_map(|next| next.thread.clone())).collect();
+    if !asks.is_empty() {
+        let rows = asks.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
+        threads.extend(crate::reads::threads_named(store, &rows.iter().collect::<Vec<_>>())?);
+    }
+    let sight = crate::reads::sight_among_bounded(store, row, threads)?;
+    let asks: HashSet<String> = if asks.is_empty() { HashSet::new() } else { crate::reads::asks_seen(store, &sight, asks)?.into_iter().map(|ask| ask.id.to_string()).collect() };
+    let mut swept = sight.reaching.as_ref().map(|mine| store.swept_workers(row, mine));
+    let mut sees = |kind: &str, thread: Option<&ThreadId>| -> Result<bool, StoreError> {
+        let Some(thread) = thread else { return Ok(true) };
+        if thread == &row.id || sight.sees_thread_id(thread) {
+            return Ok(true);
+        }
+        let Some(swept) = swept.as_mut().filter(|_| matches!(kind, "ask" | "decision")) else { return Ok(false) };
+        Ok(swept.project_of(thread)?.is_some_and(|project| sight.sees_project(&project)))
+    };
+    let mut seen = Vec::with_capacity(hits.len());
+    for mut hit in hits.drain(..) {
+        if !sees(&hit.kind, hit.thread.as_ref())? || (hit.kind == "ask" && !asks.contains(&hit.row_id)) {
+            continue;
+        }
+        if let (true, Some(by)) = (hit.kind == "decision", &hit.superseded_by) {
+            // Of the hit's own project, which is the turn's.
+            let named = match nexts.get(by) {
+                Some(next) => next.status != DecisionStatus::Retracted && hit.project.as_ref() == Some(&next.project) && sight.sees_project(&next.project) && sees("decision", next.thread.as_ref())?,
+                None => false,
+            };
+            if !named {
+                (hit.superseded_by, hit.superseded_by_title, hit.superseded_by_at) = (None, None, None);
+            }
+        }
+        seen.push(hit);
+    }
+    *hits = seen;
+    Ok(())
+}
+
 /// A decision as matched and told: its title, statement and rationale
 /// secret-redacted first, as Memory's index holds them
 /// (`pill_record::redact::secrets`), the row read straight from the
@@ -1328,7 +1405,10 @@ fn drifted_candidate(page: WikiPage, terms: &[String], mentioned: &[String], how
 
 /// Where a document came from, as a turn is told it: its thread's title
 /// (one the thread sees: held before), a wiki page's slug, else what kind
-/// of thing it is.
+/// of thing it is. Only a live thread is ever named (`SqliteStore::find`,
+/// never `find_any_thread`): what a swept check-in left ([`hold_to_sight`])
+/// is the Inbox's or the project's decisions, its title and id never told
+/// as a thread to open or write to.
 fn source_of(store: &SqliteStore, hit: &CuratedHit) -> Result<String, StoreError> {
     if let Some(thread) = &hit.thread {
         if let Some(found) = store.find::<Thread>(thread.as_str())? {
