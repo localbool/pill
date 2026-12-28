@@ -12,7 +12,8 @@
 //! is not GitHub's.
 //!
 //! What fails is refused ([`DEFAULT_MODE`]). Until [`LOCKED`] is set,
-//! [`MODE_VAR`] saying `warn` has one run only say it in the log.
+//! [`MODE_VAR`] saying `warn` has it only said in the log, until Pill is
+//! started again without it.
 //!
 //! - [`SigstoreRoot`]: what a bundle is checked against. The one this build
 //!   pins is `keys/sigstore-trusted-root.json`. It is never the last word:
@@ -90,12 +91,14 @@ pub enum Mode {
     Enforce,
 }
 
-/// Picks the mode for one run: `enforce` or `warn`.
+/// Picks the mode: `enforce` or `warn`. It lasts until Pill is started again
+/// without it: Pill's own updates and restarts keep it, and any hub or node
+/// this process starts inherits it.
 pub const MODE_VAR: &str = "PILL_SLSA_VERIFY";
 /// The mode with nothing said. `Enforce`, as every updater has been seen to
 /// take real releases with it, a change of Sigstore's root among them. Until
 /// [`LOCKED`] is set, [`MODE_VAR`] saying `warn` is the way past it in an
-/// emergency, for that run alone.
+/// emergency.
 pub const DEFAULT_MODE: Mode = Mode::Enforce;
 /// Once set, [`MODE_VAR`] no longer weakens anything: `Enforce`, always.
 pub const LOCKED: bool = false;

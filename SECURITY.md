@@ -67,10 +67,10 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   and `sigstore-trusted-root.json` with its signature where there is one) from the same release's
   folder on the same servers, and check on your machine that this repository's release workflow
   attested the file, on a run from the commit the manifest names: nothing is sent to Sigstore or to
-  GitHub's API. A file whose provenance is missing or wrong is refused; run Pill with
-  `PILL_SLSA_VERIFY=warn` to have that run install it on its release signature alone, and say so in
-  the log (what the check covers, and what it does not, is in
-  [the Sigstore root](pill/docs/sigstore-root.md)). Your other machines get it from the hub;
+  GitHub's API. A file whose provenance is missing or wrong is refused; started with
+  `PILL_SLSA_VERIFY=warn`, Pill installs it on its release signature alone and says so in the log,
+  through its own updates and restarts, until started again without it (what the check covers, and
+  what it does not, is in [the Sigstore root](pill/docs/sigstore-root.md)). Your other machines get it from the hub;
   one whose hub has none (a hub older than it) asks those same servers itself, with the `User-Agent`
   `pill-node/<version>`. With **Download updates
   automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same

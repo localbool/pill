@@ -4,7 +4,7 @@ A `stable` hub, node and desktop app checks two things of each update: the manif
 key, and the update's build provenance (`slsa-provenance.sigstore.json`), which says a run of this repository's
 `release.yml`, from the commit the manifest names, attested it. The provenance is checked on the machine itself,
 in Rust (`pill/crates/release/src/{sigstore,slsa}.rs`), with no `gh` and no call to GitHub's or Sigstore's API.
-An update that fails it is refused, unless `PILL_SLSA_VERIFY=warn` is set for that run: see
+An update that fails it is refused, unless Pill was started with `PILL_SLSA_VERIFY=warn`: see
 [below](#what-an-update-does-when-it-does-not-check).
 
 What it is checked against is the **Sigstore root**, pinned in every build:
@@ -60,11 +60,16 @@ new` and `root sign` warn of it, and a test fails if this repository's `keys/roo
 
 ## What an update does when it does not check
 
-`PILL_SLSA_VERIFY` says, for one run of the hub, node or app: `enforce` refuses the update, `warn` writes why in the
+`PILL_SLSA_VERIFY` says, to the hub, node or app started with it: `enforce` refuses the update, `warn` writes why in the
 log and goes on with the release key's signature alone. Any other word is taken as `enforce`. With nothing set it is
 `DEFAULT_MODE` in `slsa.rs`: `Enforce`, so the update is refused. `warn` is there for an emergency, and only until
 `LOCKED` is set there: then it is always `enforce`, whatever the variable says. `redpill` releases have no provenance
 (`release.yml` does not build them), and are never asked for any.
+
+`warn` does not end with the update it was set for. It lasts until Pill is started again without it: the version it
+updates to inherits it, and so do any hub and node it starts, so a later update that fails the check goes in too, with
+only the log to say so. Each machine checks for itself, and needs its own. Once the update is in, start Pill again
+without it.
 
 A fork that builds with a release root of its own (`PILL_RELEASE_ROOT_JSON`) is held to this repository's provenance
 unless it says who builds its releases, with `PILL_SIGSTORE_ROOT_JSON`. This repository's own release build refuses
@@ -132,8 +137,8 @@ signed only with the old one and the one kept.
 ## An install more than 16 versions behind
 
 An install takes no root more than 16 versions past its own (`MOST_AHEAD`), so that one bad version number cannot shut
-out every later one. If it was off for that long, it says so in its log, and once provenance is enforced it cannot
-update by itself. There are two ways on, and each is checked against the release keys:
+out every later one. If it was off for that long, it says so in its log and cannot update by itself. There are two ways
+on, and each is checked against the release keys:
 
 1. **Install a newer release over it** with `install.sh` or `install.ps1`, as for a new machine (for the desktop app,
    its installer). The script checks the manifest's signature against the release keys it carries, and the new build
