@@ -1193,6 +1193,13 @@ fn null_as_no_waits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NewWai
     Ok(said.unwrap_or_default().into_iter().flatten().map(|wait| wait.0).collect())
 }
 
+/// `item_file`'s `things`: each named, a `null` among them left out; `null`
+/// for the list, none.
+fn null_as_no_things<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ThingName>, D::Error> {
+    let said = Option::<Vec<Option<ThingName>>>::deserialize(d)?;
+    Ok(said.unwrap_or_default().into_iter().flatten().collect())
+}
+
 /// The lease an item claim (or renewal, or a thread made with
 /// `claim_item`) gets when none is named: 30 minutes.
 pub const DEFAULT_ITEM_LEASE_MS: Millis = 30 * 60 * 1_000;
@@ -1253,7 +1260,7 @@ pub struct ItemFile {
     #[serde(default, deserialize_with = "null_as_default")]
     pub gate: Vec<String>,
     /// The things it is about.
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "null_as_no_things")]
     pub things: Vec<ThingName>,
     /// Who or what reports it. Left out, it is the caller.
     #[serde(default)]
@@ -9624,6 +9631,28 @@ mod tests {
         let plugin = same("plugin.install", plugin, &["kind", "permissions", "offers"]);
         let Command::PluginInstall(plugin) = plugin else { unreachable!() };
         assert_eq!(plugin.kind, "channel");
+    }
+
+    /// Hill-Climb 8C: a `null` among `item.file`'s `things` is left out, as
+    /// one among its `waits_on` is; a thing it cannot read is still refused.
+    #[test]
+    fn item_file_leaves_out_nulls_among_things() {
+        let keys = |things: Value| match command("item.file", serde_json::json!({ "title": "t", "things": things })) {
+            Ok(Command::ItemFile(file)) => Ok(file.things.into_iter().map(|thing| thing.key).collect::<Vec<_>>()),
+            Ok(other) => panic!("item.file: {other:?}"),
+            Err(error) => Err(error.to_string()),
+        };
+        for none in [serde_json::json!(null), serde_json::json!([]), serde_json::json!([null]), serde_json::json!([null, null])] {
+            assert_eq!(keys(none.clone()), Ok(Vec::new()), "{none}");
+        }
+        assert_eq!(keys(serde_json::json!([null, { "key": "pr:1", "kind": null }, null, { "key": "pr:2" }])), Ok(vec!["pr:1".into(), "pr:2".into()]));
+        for bad in [serde_json::json!([null, {}]), serde_json::json!([null, "pr:1"]), serde_json::json!([7]), serde_json::json!("pr:1")] {
+            assert!(keys(bad.clone()).is_err(), "{bad}");
+        }
+
+        // The schema offers the list of things it did, with no `null` in it.
+        let spec = registry().into_iter().find(|spec| spec.name == "item.file").expect("item.file");
+        assert_eq!(spec.args["properties"]["things"]["items"], serde_json::json!({ "$ref": "#/$defs/ThingName" }), "{}", spec.args["properties"]["things"]);
     }
 
     /// The fields `scan` reads: each field line with the attributes above it.
