@@ -439,8 +439,12 @@ const ybConn = (hub) => rows(hub, "integration_connection").find((c) => c.integr
 async function pairThrough(app, paired) {
   await app.until(`!!${SHEET}`, 10_000);
   await sleep(500);
-  // The Decide half's Continue, where the sheet did not start at the rows itself.
-  if (await app.run(`[...document.querySelectorAll('.u-sheet button')].some((b) => b.textContent.trim() === 'Continue' && !b.disabled)`)) await press(app, ".u-sheet", "Continue");
+  // The Decide half's Continue, offered only once the workspace has loaded; or the rows, where the sheet starts at them
+  // itself ("Add browser", "pair again").
+  const READY = `[...document.querySelectorAll('.u-sheet button')].filter((b) => b.getClientRects().length && !b.disabled).map((b) => b.textContent.trim()).find((t) => t === 'Continue' || t === 'Copy link')`;
+  const ready = await until(() => app.run(READY), 15_000);
+  assert.ok(ready, `Continue or Copy link: ${await app.run(`document.querySelector('.u-sheet')?.innerText`)}`);
+  if (ready === "Continue") await press(app, ".u-sheet", "Continue");
   assert.ok(await until(() => press(app, ".um-int-pairrows", /^Copy link$/), 15_000), `Copy link: ${await app.run(`document.querySelector('.u-sheet')?.innerText`)}`);
   await waitSent(app, "integration.extension_pair", 10_000, (s) => s.args.step === "start" && !s.refused);
   await app.run(`(globalThis.__wbPoll = ${J(paired)}, true)`);
@@ -776,7 +780,7 @@ test("a Git profile's page: its Git section, and Make a key never claims a key t
     const ssh = await press(app, '[aria-label="Clone with"]', "SSH");
     assert.ok(ssh, `Clone with offers SSH: ${await app.run(`document.getElementById('int-git')?.outerHTML?.slice(0, 1500) ?? [...document.querySelectorAll('.us-page h2')].map((h) => h.textContent).join(' | ')`)}`);
     await sleep(400);
-    await press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Use SSH|Make a key)$/);
+    assert.ok(await until(() => press(app, ".u-sheet, [role=dialog], [role=alertdialog]", /^(Use SSH|Make a key)$/), 10_000), `the SSH confirm: ${await bodyText(app)}`);
     await until(() => gitOf(rows(hub, "integration_profile").find((x) => x.id === work))?.clone_mode === "ssh", 10_000);
     const p = rows(hub, "integration_profile").find((x) => x.id === work);
     assert.equal(gitOf(p)?.clone_mode, "ssh", `the choice is saved on the profile: ${J(gitOf(p))} sent ${J((await sentList(app)).filter((x) => x.name === "integration.profile_update").map((x) => x.args))} page ${(await app.run("document.querySelector('.us-page')?.innerText ?? ''")).replace(/\s+/g, " ").slice(0, 600)}`);
