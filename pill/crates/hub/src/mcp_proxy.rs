@@ -4645,6 +4645,12 @@ impl McpHub {
                 self.state().remote.remove(key);
                 return Exchanged::Gone;
             }
+            // A list or a `server/discover` whose session was let go meanwhile
+            // (another of its messages was told the server no longer knows
+            // it): said gone, so its caller opens the session again and sends
+            // it again, which is safe of these alone; never once the server
+            // asked its owner something in it, who would be asked again.
+            Err(_) if (listing || discovering) && !elicited.load(Ordering::SeqCst) && !self.holds_remote(key) => return Exchanged::Gone,
             // It may have left: the guard keeps its outcome unknown.
             Err(_) => {
                 // It may have reached the server: said unconfirmed.
@@ -5621,6 +5627,8 @@ impl McpHub {
                     self.state().remote.remove(key);
                     return Err(Hydrate::Gone);
                 }
+                // Let go meanwhile: the call it is listed for was never sent.
+                Err(_) if !self.holds_remote(key) => return Err(Hydrate::Gone),
                 Err(_) => return Err(Hydrate::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))),
             };
             if posted.unauthorized() {
@@ -6600,7 +6608,8 @@ impl Hedge {
 /// than `hedge.most`, nor another once one failed for good or
 /// `may_send_again` says no (the server asked its owner something,
 /// [`Elicitor::elicited`], or its session was let go,
-/// [`McpHub::holds_remote`]), those under way then waited on to the deadline.
+/// [`McpHub::holds_remote`]), those under way then waited on to the deadline;
+/// none under way, it is over at once.
 /// `error` reads what an attempt came to, `timed_out` is what one past the
 /// deadline comes to, and `failed` hears each failure (its attempt, whether
 /// it is sent again, why). What it came to and how many times it was sent.
@@ -6666,6 +6675,10 @@ where
                 due = more;
                 if due && under_way.contains(&sends) {
                     failed(sends, true, LIST_ATTEMPT_TIMED_OUT);
+                }
+                // Let go in the pause: nothing is under way to wait on.
+                if !due && under_way.is_empty() {
+                    return (last.unwrap_or_else(timed_out), sends);
                 }
             }
         }
@@ -13359,10 +13372,12 @@ mod tests {
     async fn a_hedged_messages_failures_are_said_as_they_are() {
         type Said = Result<&'static str, String>;
         /// The attempts as they go (after how long, and what each comes to),
-        /// whether another may be sent: what it came to, and what was said.
-        async fn run(steps: Vec<(u64, Said)>, may: bool) -> (Said, u32, Vec<(u32, bool, &'static str)>) {
+        /// how many times another is said to be allowed: what it came to, and
+        /// what was said.
+        async fn run(steps: Vec<(u64, Said)>, may: u32) -> (Said, u32, Vec<(u32, bool, &'static str)>) {
             let steps = Mutex::new(VecDeque::from(steps));
             let said = Mutex::new(Vec::new());
+            let asked = std::sync::atomic::AtomicU32::new(0);
             let hedge = Hedge { attempt_time: Duration::from_millis(300), backoff: Duration::from_millis(20), deadline: Instant::now() + Duration::from_millis(1_500), most: 3 };
             let send = || {
                 let (after, sent) = steps.lock().unwrap().pop_front().expect("never sent more often");
@@ -13372,20 +13387,26 @@ mod tests {
                 }
             };
             let failed = |attempt: u32, retrying: bool, why: &str| said.lock().unwrap().push((attempt, retrying, crate::remote_mcp::PostFailure::of(why).kind()));
-            let (sent, sends) = hedged(hedge, send, |sent: &Said| sent.clone().err(), || Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), failed, || may).await;
+            let (sent, sends) = hedged(hedge, send, |sent: &Said| sent.clone().err(), || Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), failed, || asked.fetch_add(1, Ordering::SeqCst) < may).await;
             (sent, sends, said.into_inner().unwrap())
         }
         let status = |status: u16| Err(crate::remote_mcp::failure::answered("it", status));
         let never = 60_000;
 
-        assert_eq!(run(vec![(0, status(502)), (0, status(429)), (0, status(503))], true).await, (status(503), 3, vec![(1, true, "http_5xx"), (2, true, "http_4xx"), (3, false, "http_5xx")]));
-        assert_eq!(run(vec![(0, status(502)), (0, status(403))], true).await, (status(403), 2, vec![(1, true, "http_5xx"), (2, false, "http_4xx")]));
-        assert_eq!(run(vec![(never, Ok("late")), (0, status(503)), (0, Ok("third"))], true).await, (Ok("third"), 3, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
+        assert_eq!(run(vec![(0, status(502)), (0, status(429)), (0, status(503))], u32::MAX).await, (status(503), 3, vec![(1, true, "http_5xx"), (2, true, "http_4xx"), (3, false, "http_5xx")]));
+        assert_eq!(run(vec![(0, status(502)), (0, status(403))], u32::MAX).await, (status(403), 2, vec![(1, true, "http_5xx"), (2, false, "http_4xx")]));
+        assert_eq!(run(vec![(never, Ok("late")), (0, status(503)), (0, Ok("third"))], u32::MAX).await, (Ok("third"), 3, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
         // An older one's failure sends none beside the newest under way.
-        assert_eq!(run(vec![(400, status(503)), (200, Ok("second"))], true).await, (Ok("second"), 2, vec![(1, true, "timeout"), (1, false, "http_5xx")]));
+        assert_eq!(run(vec![(400, status(503)), (200, Ok("second"))], u32::MAX).await, (Ok("second"), 2, vec![(1, true, "timeout"), (1, false, "http_5xx")]));
         // Its owner may be being asked.
-        assert_eq!(run(vec![(0, status(503))], false).await, (status(503), 1, vec![(1, false, "http_5xx")]));
-        assert_eq!(run(vec![(600, Ok("first"))], false).await, (Ok("first"), 1, vec![]));
+        assert_eq!(run(vec![(0, status(503))], 0).await, (status(503), 1, vec![(1, false, "http_5xx")]));
+        assert_eq!(run(vec![(600, Ok("first"))], 0).await, (Ok("first"), 1, vec![]));
+        // Let go in the pause after a failure: over at once with none under
+        // way, never at the deadline (1.5 s); one still under way waited on.
+        let at = Instant::now();
+        assert_eq!(run(vec![(0, status(503))], 1).await, (status(503), 1, vec![(1, true, "http_5xx")]));
+        assert!(at.elapsed() < Duration::from_secs(1), "{:?}", at.elapsed());
+        assert_eq!(run(vec![(700, Ok("first")), (0, status(503))], 2).await, (Ok("first"), 2, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
     }
 
     /// m3: a list whose server asks its owner something (an elicitation) in
@@ -13848,6 +13869,132 @@ mod tests {
         let answer = within("gone", calling).await.unwrap();
         assert_eq!(answer.unwrap_err(), OWN_SESSION_GONE);
         assert_eq!((server.started("tools/list").len(), server.started("tools/call").len(), hub.remote_sessions()), (0, 0, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits for the `n`th message of `method` to end, then a quarter of the
+    /// pause before it is sent again ([`REMOTE_LIST_RETRY_BACKOFF`]).
+    async fn in_the_pause_after(server: &Flaky, method: &str, n: usize) {
+        within("answered", async {
+            while server.ended(method).len() < n {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await;
+        tokio::time::sleep(REMOTE_LIST_RETRY_BACKOFF / 4).await;
+    }
+
+    /// A sign-in let go in the pause before a message of the hub's own is
+    /// sent again: it is over then, never waited on to its deadline (about
+    /// 15 s of an opening, 30 s of a page), and nothing more is sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_hubs_own_session_let_go_between_attempts_is_over_at_once() {
+        for (at, said) in [("initialize", REMOTE_AWAY), ("tools/list", OWN_SESSION_GONE)] {
+            let (dir, hub, server, plan, key, _node, _sent) = flaky(&format!("mcp-proxy-own-pause-{}", at.replace('/', "-"))).await;
+            hub.call_budget_ms.store(60_000, Ordering::Relaxed);
+            hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+            hub.state().remote.remove(&key);
+            if at == "tools/list" {
+                server.serves(&OPENING);
+            }
+            server.then(at, Step::Answer(Duration::ZERO, 503, String::new()));
+            // What another, were one sent, would be answered.
+            server.serves(&[at, "tools/call"]);
+            let calling = own_call(&hub, &key, &plan);
+            in_the_pause_after(&server, at, 1).await;
+            let let_go = Instant::now();
+            hub.forget_remote_sign_in(&plan.token_key);
+            let answer = within(at, calling).await.unwrap();
+            assert!(let_go.elapsed() < Duration::from_secs(5), "{at}: {:?}", let_go.elapsed());
+            assert_eq!(answer.unwrap_err(), said, "{at}");
+            assert_eq!((server.started(at).len(), server.started("tools/call").len(), hub.remote_sessions()), (1, 0, 0), "{at}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A session another of its messages found gone (a `404`) while a list,
+    /// or the hub's own list for a call, fails in passing: that one is said
+    /// gone too, at once, so its caller opens the session again and sends it
+    /// again; never as a server away.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_whose_session_another_message_found_gone_is_gone_too() {
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-list-gone").await;
+        hub.call_budget_ms.store(60_000, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+        let other = serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "resources/list" });
+        let mut lists = 0;
+        // Gone in the pause after the `503`, then just before it.
+        for (message, before) in [(list_of(1), false), (list_of(2), true), (call(3, "query"), false), (call(4, "query"), true)] {
+            let what = format!("{message}, before {before}");
+            server.steps.lock().unwrap().clear();
+            fresh_session(&hub, &key, &plan, &node);
+            hub.state().remote.get_mut(&key).unwrap().mcp_session = Some("srv-1".into());
+            server.then("tools/list", Step::Answer(Duration::from_millis(if before { 400 } else { 0 }), 503, String::new()));
+            // What another, were one sent, would be answered.
+            server.serves(&["tools/list", "tools/call"]);
+            let failing = {
+                let (hub, key, plan, node) = (hub.clone(), key.clone(), plan.clone(), node.clone());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            lists += 1;
+            if before {
+                within("sent", async {
+                    while server.started("tools/list").len() < lists {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await;
+            } else {
+                in_the_pause_after(&server, "tools/list", lists).await;
+            }
+            // Past its steps, the server answers `404`.
+            assert!(matches!(hub.remote_exchange(&key, &plan, &other, &node).await, Exchanged::Gone), "{what}");
+            let gone = Instant::now();
+            let got = within("gone", failing).await.unwrap();
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert!(gone.elapsed() < Duration::from_secs(5), "{what}: {:?}", gone.elapsed());
+            assert_eq!((server.started("tools/list").len(), server.started("tools/call").len()), (lists, 0), "{what}");
+        }
+
+        // A harness's own `server/discover` the same.
+        server.steps.lock().unwrap().clear();
+        fresh_session(&hub, &key, &plan, &node);
+        server.then("server/discover", Step::Answer(Duration::ZERO, 503, String::new()));
+        let discover = claimed(serde_json::json!({ "jsonrpc": "2.0", "id": "d", "method": "server/discover" }));
+        let (got, ()) = tokio::join!(within("gone", hub.remote_exchange(&key, &plan, &discover, &node)), async {
+            in_the_pause_after(&server, "server/discover", 1).await;
+            hub.state().remote.remove(&key);
+        });
+        assert!(matches!(got, Exchanged::Gone), "{got:?}");
+        assert_eq!(server.started("server/discover").len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One whose server asked its owner something is never said gone, though
+    /// its session is: its caller would send it again, and the owner be
+    /// asked again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_that_asked_its_owner_is_never_said_gone() {
+        let (dir, hub, server, plan, key, node, _sent) = flaky("mcp-proxy-list-asked-gone").await;
+        hub.call_budget_ms.store(2_000, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(2));
+        let asking = serde_json::json!({ "jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": { "message": "Share these logs?", "requestedSchema": { "type": "object", "properties": {} } } });
+        server.then("tools/list", Step::Stream(Duration::ZERO, format!("data: {asking}\n\n")));
+        let list = list_of(1);
+        let (got, asked) = tokio::join!(within("over", hub.remote_exchange(&key, &plan, &list, &node)), async {
+            for _ in 0..300 {
+                let thread = key.0.clone();
+                if !hub.record.read(move |store| store.open_asks_of_thread(&thread)).await.unwrap().is_empty() {
+                    hub.state().remote.remove(&key);
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            false
+        });
+        assert!(asked, "asked in Inbox");
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert_eq!(server.started("tools/list").len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
