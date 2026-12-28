@@ -30,6 +30,9 @@ same() { # <name> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$2', not '$3'"; fi
 }
 
+# sha256sum where it is (Linux), else shasum -a 256 (macOS): the same output.
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
 crate=pill/crates/pdf-wasm
 dest=pill/client/app/src/deliverables/pdf/wasm
 script=crates/pdf-wasm/scripts/client-wasm-sources.sh
@@ -192,6 +195,16 @@ reset
 append "$dest/pill_pdf_wasm_bg.wasm"
 (cd "$work/$dest" && files="$(sed 's/^[0-9a-f]*  //' SHA256SUMS)" && if command -v sha256sum >/dev/null 2>&1; then sha256sum $files; else shasum -a 256 $files; fi >"$tmp/line" && cp "$tmp/line" SHA256SUMS)
 fails "a new module beside the old map" "is not the map of"
+# The module's hash one digit short is a line sha256sum -c skips, so a changed
+# map with its own line restamped would pass.
+reset
+append "$map"
+(cd "$work/$crate/symbols" && { sha pill_pdf_wasm.symbols.txt.xz && sed -n '2s/^.//p' SHA256SUMS; } >"$tmp/line" && cp "$tmp/line" SHA256SUMS)
+fails "a changed map, the module's line malformed" "is not the map of"
+reset
+sed -n 2p "$work/$crate/symbols/SHA256SUMS" >"$tmp/line"
+cat "$tmp/line" >>"$work/$crate/symbols/SHA256SUMS"
+fails "a map's SHA256SUMS with a third line" "is not the map of"
 
 # SHA256SUMS lists exactly the prebuilt files: a dropped line fails even when
 # every line left is right, and so do a doubled one, a malformed one (which
@@ -252,7 +265,7 @@ same "an unknown flag exits 2" "$?" 2
 reset
 bin="$tmp/bin"
 mkdir -p "$bin"
-for t in bash dirname find sort cut cat grep; do
+for t in bash dirname find sort cut cat grep sed; do
   real="$(command -v "$t")" || { bad "no $t on PATH"; continue; }
   ln -sf "$real" "$bin/$t"
 done

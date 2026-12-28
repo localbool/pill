@@ -812,9 +812,22 @@ for (const device of CITE_DEVICES)
     }
   });
 
-for (const device of SHORT_DEVICES)
-  test(`browser: in a window the keys leave short, the recording's bar comes first, then the whole cite box (${device.name})`, async (t) => {
-    const app = await openApp({ width: device.width, height: device.height, threads: 1, signal: t.signal });
+/** The app on a hub told to offer `synced_drafts`, or not to: what it offers untold is its track's. */
+async function openSynced(on, options) {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ ...JSON.parse(had || "{}"), PILL_HUB_FEATURES: on ? "synced_drafts" : "-synced_drafts" });
+  try {
+    return await openApp(options);
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+}
+
+// With drafts synced and without, as a hub's track may have them.
+for (const device of SHORT_DEVICES) for (const synced of [true, false])
+  test(`browser: in a window the keys leave short, the recording's bar comes first, then the whole cite box (${device.name}, drafts ${synced ? "synced" : "not synced"})`, async (t) => {
+    const app = await openSynced(synced, { width: device.width, height: device.height, threads: 1, signal: t.signal });
     const stands = async (what, folded) => {
       const o = await app.run(OVER_RECORDER);
       assert.deepEqual(recorderFaults(o, { short: true }), [], `${what}: ${J(o)}`);
@@ -836,6 +849,8 @@ for (const device of SHORT_DEVICES)
     try {
       // The composer's own words recording under a draft: the box may stand over the draft, never the bar.
       await open();
+      await app.until(`__pill.the().status.caughtUp === true`, 15_000);
+      assert.equal(await app.run(`__pill.the().status.features.includes("feat:synced_drafts")`), synced, "the hub offers what it was told to");
       const draft = (words) => app.run(`(() => { const t = document.querySelector('#msg'); t.value = ${J(words)}; t.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
       await draft("Two lines of a draft\nabove the bar");
       await stage(app, `document.querySelector('.th>.cmp')`, "recording");
@@ -862,9 +877,31 @@ for (const device of SHORT_DEVICES)
       await stands("a file's comment", device.mobile ? true : undefined);
       // It stays put: no folding and unfolding in turn.
       const fold = `document.querySelector('.th').hasAttribute('data-cite-fold')`;
+      const turnsOver = (act = "") => settle(app, `new Promise((done) => { let n = 0; const th = document.querySelector('.th'); const o = new MutationObserver((l) => (n += l.length)); o.observe(th, { attributes: true, attributeFilter: ['data-cite-fold'] }); ${act}; setTimeout(() => (o.disconnect(), done(n)), 500); })`);
       const was = await app.run(fold);
-      const turns = await settle(app, `new Promise((done) => { let n = 0; const th = document.querySelector('.th'); const o = new MutationObserver((l) => (n += l.length)); o.observe(th, { attributes: true, attributeFilter: ['data-cite-fold'] }); setTimeout(() => (o.disconnect(), done(n)), 500); })`);
-      assert.deepEqual([turns, await app.run(fold)], [0, was], "at rest");
+      assert.deepEqual([await turnsOver(), await app.run(fold)], [0, was], "at rest");
+      // Work begun and ended in the background: its line over the composer (45px, unseen while a comment is written) takes
+      // room the foot is short of already. The message box stays folded, and the bar and the cite box where they stood.
+      if (device.mobile) {
+        const line = `document.querySelector('.th>.th-foot').insertAdjacentHTML('beforeend', '<div id="behind" style="height:45px"></div>')`;
+        const gone = `document.querySelector('#behind').remove()`;
+        const at = async () => { const { gap, bar, top, lift } = await app.run(OVER_RECORDER); return { gap, bar, top, lift }; };
+        const stood = await at();
+        for (const [act, what] of [[line, "a line over it"], [gone, "the line gone"]]) {
+          assert.deepEqual([await turnsOver(act), await app.run(fold)], [0, true], `${what}: folded still, never unfolded and folded again`);
+          await stands(`a file's comment, ${what}`, true);
+          assert.deepEqual(await at(), stood, `${what}: nothing moved`);
+        }
+        // There before the keys are: the foot is short of that room from the first, and folds all the same.
+        await app.run(keysDown);
+        await app.until(`!${fold}`, 5_000);
+        await app.run(`(${line}, true)`);
+        assert.equal(await app.run(`document.querySelector('#behind').getBoundingClientRect().height`), 45, "the line has its room with the keys down");
+        await up();
+        await stands("a file's comment, a line over it from the first", true);
+        assert.deepEqual([await turnsOver(), await app.run(fold)], [0, true], "at rest with it");
+        await app.run(`(${gone}, true)`);
+      }
       // The recording over, the message box is back as it was.
       await key(app, "Escape");
       await app.until(`!document.querySelector('.th>.cmp .vcb-rec') && !${fold}`, 5_000);

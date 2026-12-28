@@ -164,7 +164,7 @@ from, which the recipe removes. Three are not:
 
 | File | Bytes | Built from |
 |---|---|---|
-| `pill/client/app/src/deliverables/office/wasm/pill_office_wasm_bg.wasm` | 3,232,234 | `pill/crates/office-wasm`, by its `scripts/sync-client-wasm.sh` |
+| `pill/client/app/src/deliverables/office/wasm/pill_office_wasm_bg.wasm` | 2,242,240 | `pill/crates/office-wasm`, by its `scripts/sync-client-wasm.sh` |
 | `pill/client/app/src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm` | 17,032,696 | `pill/crates/pdf-wasm` and Darkline, by its `scripts/sync-client-wasm.sh` |
 | `pill/crates/pdf-wasm/assets/standard-fonts.bin` | 264,801 | fourteen PDFium fonts, packed by `pill/crates/pdf-wasm/scripts/pack-assets.py`; data, not code |
 

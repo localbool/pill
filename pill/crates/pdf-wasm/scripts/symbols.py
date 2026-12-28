@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The function names of the prebuilt PDF engine, kept beside its source
-instead of in the module every browser downloads.
+"""The function names of the prebuilt PDF and Office engines, kept beside their
+sources instead of in the modules every browser downloads.
 
   python3 -I scripts/symbols.py split MODULE.wasm [MAP]
       Takes the `name` section out of MODULE, in place, and writes the function
@@ -8,14 +8,17 @@ instead of in the module every browser downloads.
       a function keeps its number and its offset.
   python3 -I scripts/symbols.py trace [--map MAP] [FILE]
       Prints a stack trace (FILE, or standard input) with the engine's names in
-      place of its `wasm-function[N]`. Without --map, by the map of the module
-      in this same commit: check out the commit the app was built from first.
+      place of its `wasm-function[N]`. Without --map, by the PDF engine's map;
+      Office's is crates/office-wasm/symbols/pill_office_wasm.symbols.txt.xz.
+      Each is the map of the module in this same commit: check out the commit
+      the app was built from first.
   python3 -I scripts/symbols.py same MAP MAP
       Fails unless both hold the same names (xz's own bytes may differ from one
       machine to the next).
 
 MAP is text inside: `N name` a line, without the crates' hashes. Offline, no
-build. See "Crash traces" in CONTRACT.md.
+build, any Python 3.8 or newer (macOS's own is 3.9). See "Crash traces" in
+CONTRACT.md.
 """
 import lzma
 import pathlib
@@ -77,7 +80,7 @@ def split(module, out):
     kept, names = [data[:8]], {}
     for kind, name, start, inner, end in sections(data):
         if name == "name":
-            names |= function_names(data, inner, end)
+            names.update(function_names(data, inner, end))
         else:
             kept.append(data[start:end])
     if not names:
@@ -100,15 +103,23 @@ def trace(path, lines):
         print(FRAME.sub(lambda m: names.get(m[1], m[0]), line), end="")
 
 
-match sys.argv[1:]:
-    case ["split", module, *out] if len(out) < 2:
-        split(pathlib.Path(module), pathlib.Path(out[0]) if out else None)
-    case ["trace", "--map", path, *file] if len(file) < 2:
-        trace(pathlib.Path(path), open(file[0]) if file else sys.stdin)
-    case ["trace", *file] if len(file) < 2:
-        trace(MAP, open(file[0]) if file else sys.stdin)
-    case ["same", a, b]:
-        if read(pathlib.Path(a)) != read(pathlib.Path(b)):
-            sys.exit(f"FAIL: {a} and {b} hold different names")
-    case _:
-        sys.exit("usage: symbols.py split MODULE.wasm [MAP] | trace [--map MAP] [FILE] | same MAP MAP")
+def main(args):
+    command, rest = (args[0], args[1:]) if args else ("", [])
+    if command == "split" and len(rest) in (1, 2):
+        split(pathlib.Path(rest[0]), pathlib.Path(rest[1]) if len(rest) == 2 else None)
+        return
+    if command == "trace":
+        path = MAP
+        if len(rest) >= 2 and rest[0] == "--map":
+            path, rest = pathlib.Path(rest[1]), rest[2:]
+        if len(rest) < 2 and rest != ["--map"]:
+            trace(path, open(rest[0]) if rest else sys.stdin)
+            return
+    if command == "same" and len(rest) == 2:
+        if read(pathlib.Path(rest[0])) != read(pathlib.Path(rest[1])):
+            sys.exit(f"FAIL: {rest[0]} and {rest[1]} hold different names")
+        return
+    sys.exit("usage: symbols.py split MODULE.wasm [MAP] | trace [--map MAP] [FILE] | same MAP MAP")
+
+
+main(sys.argv[1:])

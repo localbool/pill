@@ -80,4 +80,4 @@ mkdir -p "$out/web/fonts"
 cp assets/stamp-fonts/*.ttf.z assets/stamp-fonts/LICENSE-*.txt "$out/web/fonts/"
 echo "fonts: $(ls "$out/web/fonts" | grep -c '\.ttf\.z$') bundled faces"
 node tests/node_smoke.mjs "$PWD/$out/node/pill_pdf_wasm.js" "$PWD/$out/web/fonts"
-node tests/trace_smoke.mjs "$PWD/$out/web/pill_pdf_wasm.js" "$PWD/$bg" "$PWD/$map"
+node tests/trace_smoke.mjs "$PWD/$out/web/pill_pdf_wasm.js" "$PWD/$bg" "$PWD/$map" inspect_pdf

@@ -30,6 +30,9 @@ const start = () =>
     throw e;
   }));
 
+// A trap in a panic is several frames of the panic's own deep, and Chrome keeps ten.
+(Error as ErrorConstructor & { stackTraceLimit?: number }).stackTraceLimit = 50;
+
 /** A trap or an allocation failure: the instance must not be used again. */
 const isTrap = (e: unknown) => (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || e instanceof RangeError;
 
@@ -109,6 +112,8 @@ function answer(message: { id: number; ok: false; error: unknown; crashed?: true
 function fail(id: number, e: unknown, loaded: boolean) {
   if (isTrap(e)) {
     dead = true;
+    // The one place the engine's frames can be read. They are numbers: crates/pdf-wasm/scripts/symbols.py names them.
+    console.error("The Office engine stopped", e instanceof Error ? e.stack : e);
     answer({ id, ok: false, crashed: true, atStart: !loaded, error: e instanceof Error ? e.message : String(e) });
     scope.close();
     return;
