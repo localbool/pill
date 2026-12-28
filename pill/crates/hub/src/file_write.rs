@@ -2579,6 +2579,8 @@ mod tests {
                 assert_eq!((isolated_kind(&store, &across).unwrap(), vm_host(&store, &across).unwrap()), (Some(TargetKind::Vm), Some(other.clone())), "{what}, set to {target:?}: in another machine's");
                 let unknown = Thread { turn_vm_host: Some(pill_proto::PlacedVmHost::Unknown), ..across.clone() };
                 assert_eq!((isolated_kind(&store, &unknown).unwrap(), vm_host(&store, &unknown).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known");
+                let nowhere = Thread { node: None, ..unknown.clone() };
+                assert_eq!((isolated_kind(&store, &nowhere).unwrap(), vm_host(&store, &nowhere).unwrap()), (Some(TargetKind::Vm), None), "{what}, set to {target:?}: on none known, its row naming none");
                 // Its own turn placed in its node's says where that one is.
                 let own = Thread { turn_in_vm: true, ..across };
                 assert_eq!(vm_host(&store, &own).unwrap(), direct.node, "{what}, set to {target:?}: its own turn in one");

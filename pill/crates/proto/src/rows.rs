@@ -6820,8 +6820,9 @@ pub struct Thread {
     pub turn_placed_in_vm: Option<TurnId>,
     /// The machine whose Isolated VM `turn_placed_in_vm` says it is in, where
     /// `node` does not say it: a helper its parent's harness runs in that
-    /// parent's VM, on another machine than the one its own row names. None
-    /// where `node` is that machine, and on a row written before it was kept.
+    /// parent's VM, on another machine than the one its own row names, or on
+    /// none known. None where `node` is that machine, and on a row written before
+    /// it was kept.
     /// Read with that mark alone, past `turn_in_vm`, and gone with it
     /// ([`Thread::placed_vm_host`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]

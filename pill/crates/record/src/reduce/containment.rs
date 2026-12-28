@@ -146,7 +146,11 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// Or whether it was held by a turn of its parent's in one ([`runs_in_vm_of`])
 /// that says so no more while it runs on: that parent, in the VM still, is
 /// marked with another turn, by any of those or as the hub places its next there
-/// (`run::marked_anew`); or waits on it by name (`run::thread_wait_helpers`).
+/// (`run::marked_anew`); or waits on it by name (`run::thread_wait_helpers`); or,
+/// placed by the hub on the VM's host and so in it by whom it helps alone, is
+/// over itself: ended, archived or parked as its project is stopped
+/// (`run::unmarked_running_in_vm`). That parent is not marked: it is on the
+/// machine from there.
 pub fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
 }
