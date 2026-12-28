@@ -51,7 +51,7 @@ const loadFonts = () =>
 const needsFonts = (opsJson: string) => /"op":"stamp"/.test(opsJson);
 
 // A trap in a panic is several frames of the panic's own deep, and Chrome keeps ten.
-Error.stackTraceLimit = 50;
+(Error as ErrorConstructor & { stackTraceLimit?: number }).stackTraceLimit = 50;
 
 const isTrap = (e: unknown) => (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || e instanceof RangeError;
 
