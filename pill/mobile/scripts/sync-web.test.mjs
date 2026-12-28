@@ -56,6 +56,7 @@ const GOOD = {
   webDir: "public",
   server: { hostname: "localhost" },
   loggingBehavior: "none",
+  displayFeatures: { polyfill: false },
   ios: { webContentsDebuggingEnabled: false },
   android: { webContentsDebuggingEnabled: false, allowMixedContent: false },
 };
@@ -71,6 +72,9 @@ test("the generated config is bundled-only, quiet and closed to debuggers", () =
   assert.match(bad({ loggingBehavior: undefined })[0], /loggingBehavior/);
   assert.match(bad({ ios: { webContentsDebuggingEnabled: true } })[0], /ios.webContentsDebuggingEnabled/);
   assert.match(bad({ android: {} })[0], /android.webContentsDebuggingEnabled/);
+  for (const displayFeatures of [undefined, {}, { polyfill: true }, { polyfill: "false" }]) {
+    assert.deepEqual(bad({ displayFeatures }), ["displayFeatures.polyfill is not false"]);
+  }
 });
 
 test("the app's own config says no remote server, no OTA, and keeps plugin calls out of the logs", () => {

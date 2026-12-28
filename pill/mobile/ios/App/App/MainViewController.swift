@@ -195,10 +195,10 @@ final class MainViewController: CAPBridgeViewController {
     /// Puts `BridgeMessageGuard` in front of Capacitor's "bridge" script message handler. WebKit hands that handler
     /// messages from every frame, and before 9.2.0 Capacitor checked neither the frame nor its origin
     /// (GHSA-7h4g-wwcm-g79w), so a sandboxed `HtmlView` iframe could call `PillNative`. Capacitor now checks both itself;
-    /// this stays as a second lock that takes no `allowNavigation` host and does not rest on the release pinned. Capacitor registers the handler on its delegation handler's
-    /// content controller (the web view's own) when it creates it; this swaps it for the guard, which passes on only
-    /// main-frame messages from the app's origin. Should Capacitor's handler ever not be found, the bridge is left with
-    /// no handler at all: closed, never open.
+    /// this stays as a second lock that takes no `allowNavigation` host and does not rest on the release pinned.
+    /// Capacitor registers the handler on its delegation handler's content controller (the web view's own) when it
+    /// creates it; this swaps it for the guard, which passes on only main-frame messages from the app's origin. Should
+    /// Capacitor's handler ever not be found, the bridge is left with no handler at all: closed, never open.
     private func guardBridgeMessages() {
         let name = BridgeFrameGuard.handlerName
         guard let capacitor = bridge as? CapacitorBridge else {

@@ -99,7 +99,7 @@ test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives 
   assert.ok(text("THIRD_PARTY_NOTICES.md").includes(`\n~~~~text\n${notice}\n~~~~\n`));
 });
 
-test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, AndroidX Browser and ZXing at the version shipped", () => {
+test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, the Android app's AndroidX libraries and ZXing at the version shipped", () => {
   const notices = text("THIRD_PARTY_NOTICES.md").replace(/\s+/g, " ");
   const { packages } = JSON.parse(readFileSync(join(APP, "package-lock.json"), "utf8"));
   const pierre = Object.entries(packages).filter(([at]) => /(^|\/)node_modules\/@pierre\/[^/]+$/.test(at));
@@ -109,8 +109,18 @@ test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, AndroidX Browser a
     assert.match(notices, new RegExp(`\`${name}\` (?:[\\d.]+ and )?${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
   }
   const gradle = readFileSync(join(REPO, "pill/mobile/android/variables.gradle"), "utf8");
-  const browser = /androidxBrowserVersion = '([\d.]+)'/.exec(gradle)[1];
-  assert.ok(notices.includes(`\`androidx.browser:browser\` ${browser},`), `androidx.browser ${browser}`);
+  // Every one the app's own build asks for, and the two more Capacitor's does, so one added there is named here too.
+  const build = readFileSync(join(REPO, "pill/mobile/android/app/build.gradle.kts"), "utf8");
+  const asked = [...build.matchAll(/^\s*implementation\("(androidx\.[\w.-]+:[\w-]+):(?:\$\{libVersion\("(\w+)"\)\}|([\d.]+))"\)/gm)];
+  assert.equal(asked.length, build.match(/^\s*implementation\("androidx\./gm).length, "one whose version is not read here");
+  const androidx = [...asked, [, "androidx.webkit:webkit", "androidxWebkitVersion"], [, "androidx.window:window", "androidxWindowVersion"], [, "androidx.window:window-java", "androidxWindowVersion"]];
+  assert.ok(androidx.length >= 15);
+  for (const [, name, key, exact] of androidx) {
+    const version = exact ?? new RegExp(`\\b${key} = '([\\d.]+)'`).exec(gradle)[1];
+    assert.match(notices, new RegExp(`\`${name}\` ${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
+  }
+  // What is in them under another licence, whose terms ask for its copyright line and text.
+  for (const holder of ["Copyright 2011 The LibYuv Project Authors. All rights reserved.", "Copyright 2008 Google Inc. All rights reserved."]) assert.ok(notices.includes(`~~~~text ${holder} Redistribution and use in source and binary forms`), holder);
   const zxing = /zxingCoreVersion = '([\d.]+)'/.exec(gradle)[1];
   assert.ok(notices.includes(`\`com.google.zxing:core\` ${zxing},`), `zxing ${zxing}`);
 });

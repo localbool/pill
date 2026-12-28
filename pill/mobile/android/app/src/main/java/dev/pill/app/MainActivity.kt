@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.ActionMode
 import android.view.Menu
 import android.view.WindowManager
@@ -75,6 +77,10 @@ class MainActivity : BridgeActivity() {
         // Two fingers over an HTML file's sandboxed frame: its page keeps those touches, so the shell hands the pinch on.
         getBridge()?.webView?.let { FramePinchBridge(it).install() }
         PillNotifications.ensureChannels(this)
+        // Capacitor's SystemBars dresses the bars and the window by the phone's own scheme once as it loads, in a task it
+        // posted on the main looper during super.onCreate, so after all of the above. This one, posted after it, puts the
+        // theme back. Not on the decor view, which holds a task until it is in a window: a first frame could be drawn between.
+        Handler(Looper.getMainLooper()).post { repaintChrome() }
     }
 
     override fun onStart() {
@@ -115,6 +121,12 @@ class MainActivity : BridgeActivity() {
         val prefs = getSharedPreferences(APPEARANCE_PREFS, MODE_PRIVATE)
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         return appearanceIsLight(prefs.getString(APPEARANCE_MODE, null), prefs.getBoolean(APPEARANCE_FOLLOWS_SYSTEM, false), night)
+    }
+
+    /** The chrome again in the theme last given, from a posted task: by then the activity may be gone and its web view destroyed. */
+    private fun repaintChrome() {
+        if (isDestroyed || isFinishing) return
+        paintChrome(this, getBridge()?.webView, savedAppearanceIsLight())
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -161,6 +173,6 @@ class MainActivity : BridgeActivity() {
         // Capacitor's SystemBars dresses the bars and the window by the phone's own scheme on each change (a rotation, the
         // phone going Light at sunrise), in a task it posts on this view during the call above: this one, posted after it,
         // puts back the page's theme, which the page gives again only when it changes.
-        window.decorView.post { paintChrome(this, getBridge()?.webView, savedAppearanceIsLight()) }
+        window.decorView.post { repaintChrome() }
     }
 }
