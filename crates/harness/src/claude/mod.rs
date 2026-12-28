@@ -1895,9 +1895,11 @@ fn launch_path(exe: &std::path::Path, managed: &std::collections::BTreeMap<Strin
 /// live-probed): but not one an administrator's settings (`managed`) have a value for, which
 /// goes over what is pinned, and is what the helper sees.
 fn helpers_warning(managed: &std::collections::BTreeMap<String, String>, theirs: &[&str], homes: &[&str], signing: &[(&'static str, String)], by: Option<AwsSignIn>, unread: bool) -> Option<String> {
-    let unsaid = |name: &&str| managed.get(*name).is_none_or(|value| value.trim().is_empty());
+    // A profile of blanks alone is a word of its own ([`has_aws_profile`]): only an empty one is none.
+    let blank = |name: &str, value: &str| if name == AWS_PROFILE_ENV { value.is_empty() } else { value.trim().is_empty() };
+    let unsaid = |name: &&str| managed.get(*name).is_none_or(|value| blank(name, value));
     let names = [AWS_PROFILE_ENV].into_iter().chain(WEB_IDENTITY_ENV).chain([CONTAINER_ENV[0], CONTAINER_PATH_ENV]);
-    let empty: Vec<_> = names.filter(|name| signing.iter().any(|(said, value)| said == name && if said == &AWS_PROFILE_ENV { value.is_empty() } else { value.trim().is_empty() })).filter(unsaid).collect();
+    let empty: Vec<_> = names.filter(|name| signing.iter().any(|(said, value)| said == name && blank(said, value))).filter(unsaid).collect();
     let goes_wrong = |name: &&str| *name == AWS_PROFILE_ENV || if WEB_IDENTITY_ENV.contains(name) { unread } else { by == Some(AwsSignIn::Machine) };
     let whose: Vec<String> = [("an administrator's", theirs), ("the home's", homes)].into_iter().filter(|(_, helpers)| !helpers.is_empty()).map(|(whose, helpers)| format!("{whose} {}", helpers.join(" and "))).collect();
     if whose.is_empty() || !empty.iter().any(goes_wrong) {
@@ -2164,8 +2166,10 @@ fn settings_provider_env_over(managed: &std::collections::BTreeMap<String, Strin
         let profile = managed.get(AWS_PROFILE_ENV).or_else(|| home.get(AWS_PROFILE_ENV)).map(|name| (AWS_PROFILE_ENV, name.clone()));
         let keys = settings_aws_keys(managed, home).into_iter().flatten().chain(profile);
         // A blank one goes over the process's: a pair with no token of its own is not
-        // sent with another's, and no profile is the default one.
-        given.extend(keys.filter(|(name, value)| !blank(value) || !process_env(env, name).is_empty()));
+        // sent with another's, and an empty profile is the default one. One of blanks alone is
+        // said whatever the process has: it is a profile that is not there ([`has_aws_profile`]),
+        // and left out, the default one would sign in its place.
+        given.extend(keys.filter(|(name, value)| !blank(value) || *name == AWS_PROFILE_ENV && !value.is_empty() || !process_env(env, name).is_empty()));
     }
     given
 }
@@ -2175,14 +2179,14 @@ fn settings_provider_env_over(managed: &std::collections::BTreeMap<String, Strin
 /// token of the same settings, empty where they say none. Never one put together of
 /// both, nor one's keys with the other's token.
 ///
-/// Nor the home's where an administrator names a profile ([`AWS_PROFILE_ENV`]) and no
-/// keys: a process given both under [`MANAGED_BY_HOST_ENV`] signs by the keys, where
-/// without it the profile goes first, and any run may write the home's settings. With
-/// no keys given, the administrator's profile signs. A pair the process itself has
+/// Nor the home's where an administrator names a profile ([`AWS_PROFILE_ENV`]), one of
+/// blanks alone too, and no keys: a process given both under [`MANAGED_BY_HOST_ENV`]
+/// signs by the keys, where without it the profile goes first, and any run may write the
+/// home's settings. With no keys given, the administrator's profile signs. A pair the process itself has
 /// still goes before it under the mark, as it is the host's (all live-probed on
 /// 2.1.358, on all three providers).
 fn settings_aws_keys(managed: &std::collections::BTreeMap<String, String>, home: &std::collections::BTreeMap<String, String>) -> Option<[(&'static str, String); 3]> {
-    let by_profile = managed.get(AWS_PROFILE_ENV).is_some_and(|name| !name.trim().is_empty());
+    let by_profile = managed.get(AWS_PROFILE_ENV).is_some_and(|name| !name.is_empty());
     let settings = if by_profile || AWS_KEYS_ENV[..2].iter().any(|name| managed.contains_key(*name)) { managed } else { home };
     let keys = AWS_KEYS_ENV.map(|name| (name, settings.get(name).cloned().unwrap_or_default()));
     keys[..2].iter().all(|(_, value)| !value.trim().is_empty()).then_some(keys)
@@ -2250,7 +2254,8 @@ fn aws_sign_in(managed: &std::collections::BTreeMap<String, String>, home: &std:
 /// (`marked`) or not; none where that is not one at AWS ([`AT_AWS`]).
 ///
 /// With it, as its process would have it: a blank name of the settings' is then no word at all,
-/// and the process's own is gone by ([`settings_provider_env_over`]). In a guest too. So it is
+/// but for a profile of blanks alone, and the process's own is gone by
+/// ([`settings_provider_env_over`]). In a guest too. So it is
 /// looked at for whether the mark may be said ([`signs_in_by_its_machine`]), and there alone
 /// where it then is not.
 ///
@@ -8596,6 +8601,7 @@ mod access_tests {
         assert!(given(&[profile], &lent, &[on]).is_empty());
         assert!(given(&[profile], &lent, &[on, (id, "own"), (secret, "own")]).is_empty(), "the process's own stay as they are");
         assert_eq!(given(&[profile, admins[0], admins[1]], &lent, &[on]), are(&admins));
+        assert!(given(&[(AWS_PROFILE_ENV, " ")], &lent, &[on]).is_empty(), "one of blanks alone is not the default one");
         assert_eq!(given(&[(AWS_PROFILE_ENV, "")], &homes, &[on]), are(&homes));
         assert_eq!(given(&[], &[profile, homes[0], homes[1]], &[on]), are(&homes), "the home's own profile beside its keys");
         for none in [&homes[..1], &homes[1..], &[homes[0], (secret, " ")], &[(token, "home")]] {
@@ -8816,10 +8822,17 @@ mod access_tests {
                     // An administrator's goes over what is said here.
                     (&[on, blank], &[], &[], ""),
                     (&[on, blank], &[], &PAIR, ""),
+                    // And so where the process turns the provider on, by which the mark could
+                    // be said: the default one would then sign, or a pair of the home's.
+                    (&[], &[blank], &[on], " "),
+                    (&[blank], &[], &[on], ""),
+                    (&[blank], &PAIR, &[on], ""),
                 ] {
                     let what = format!("{switch}, {credentials:?}, {managed:?}, {homes:?}, {given:?}");
                     let (managed, homes, given) = (named(managed), named(homes), process(given));
                     assert_eq!(aws_sign_in(&managed, &homes, &given), Some(AwsSignIn::Machine), "{what}");
+                    assert!(!managed_by_host_over(&managed, &homes, &given), "{what}");
+                    assert!(managed_by_host_env_over(&managed, &homes, &given).is_empty(), "{what}");
                     let said = signing_env(&managed, &homes, &given);
                     let said = of(said);
                     let by_default = [WEB_IDENTITY_ENV[0], WEB_IDENTITY_ENV[1], MACHINE_ADDRESS_ENV].map(|name| said[name].as_str());
@@ -9825,10 +9838,13 @@ mod access_tests {
         assert_eq!((said(&[], &ec2), said(EXPORT, &[])), (None, None));
         // What their settings have a value for is what it sees: it is not told to do without.
         let ours = [(CONTAINER_ENV[0], ""), (AWS_PROFILE_ENV, "")];
-        assert!(over(&[(AWS_PROFILE_ENV, " ")], EXPORT, &[], &ours).unwrap().contains("`env -u AWS_PROFILE -u AWS_CONTAINER_CREDENTIALS_FULL_URI aws ...`"));
-        let warning = over(&[(AWS_PROFILE_ENV, "admins")], EXPORT, &[], &ours).unwrap();
-        assert!(warning.contains("`env -u AWS_CONTAINER_CREDENTIALS_FULL_URI aws ...`") && !warning.contains(AWS_PROFILE_ENV), "{warning}");
-        assert_eq!(over(&[(AWS_PROFILE_ENV, "admins")], EXPORT, &[], &[(AWS_PROFILE_ENV, "")]), None);
+        assert!(over(&[(AWS_PROFILE_ENV, ""), (CONTAINER_ENV[0], " ")], EXPORT, &[], &ours).unwrap().contains("`env -u AWS_PROFILE -u AWS_CONTAINER_CREDENTIALS_FULL_URI aws ...`"));
+        // A profile of blanks alone is such a value: without it, the default one would sign.
+        for admins in ["admins", " "] {
+            let warning = over(&[(AWS_PROFILE_ENV, admins)], EXPORT, &[], &ours).unwrap();
+            assert!(warning.contains("`env -u AWS_CONTAINER_CREDENTIALS_FULL_URI aws ...`") && !warning.contains(AWS_PROFILE_ENV), "{warning}");
+            assert_eq!(over(&[(AWS_PROFILE_ENV, admins)], EXPORT, &[], &[(AWS_PROFILE_ENV, "")]), None, "{admins:?}");
+        }
         // One of blanks alone is the host's own word, and no doing of a launch's.
         assert_eq!(said(EXPORT, &[(AWS_PROFILE_ENV, " ")]), None);
         // The home's that no script of ours runs is spoken of too, beside theirs or alone.

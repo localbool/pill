@@ -107,12 +107,28 @@ pub(crate) fn default_dir(home: Option<PathBuf>) -> PathBuf {
 /// over this process's, and no word of this machine's administrator, whose
 /// files are not in the guest.
 pub(crate) fn config_dir_for(env: &BTreeMap<String, String>) -> PathBuf {
-    let var = |name: &str| {
-        env.get(name)
-            .map(OsString::from)
-            .or_else(|| std::env::var_os(name))
+    config_dir_from(env, |name| std::env::var_os(name))
+}
+
+/// [`config_dir_for`], where this process has `own`: nothing of it that the
+/// run must not see ([`crate::SCRUB_ENV`]), as it is not given to its child
+/// ([`crate::apply_run_env`]). With no dir named, the one in the home its
+/// child has, which on Windows is not `HOME`'s to say.
+fn config_dir_from(
+    env: &BTreeMap<String, String>,
+    own: impl Fn(&str) -> Option<OsString>,
+) -> PathBuf {
+    let scrubbed = crate::scrubbed_env(env);
+    let var = |name: &str| match env.get(name) {
+        Some(value) => Some(OsString::from(value)),
+        None if scrubbed.iter().any(|gone| gone == name) => None,
+        None => own(name),
     };
-    config_dir_over(&BTreeMap::new(), var)
+    config_dir_in(
+        var(super::SIGN_IN_FOLDER_ENV),
+        var("CLAUDE_CONFIG_DIR"),
+        || default_dir(crate::executable::home_dir_in(env)),
+    )
 }
 
 #[cfg(test)]
@@ -343,6 +359,62 @@ mod tests {
                 "{managed:?}, {vars:?}"
             );
         }
+    }
+
+    /// A run in a guest goes by its own word, then this process's, but for
+    /// what it must not see of that; and by the home its child has.
+    #[test]
+    fn config_dir_in_a_guest_is_by_what_its_child_is_given() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        const CONFIG: &str = "CLAUDE_CONFIG_DIR";
+        const BOTH: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR\nCLAUDE_CONFIG_DIR";
+        let home = if cfg!(windows) {
+            "/profile"
+        } else {
+            "/home/ada"
+        };
+        let home = PathBuf::from(home).join(".claude");
+        let dir = |scrub: &str, vars: &[(&str, &str)], own: &[(&str, &str)]| {
+            let ours = [
+                ("HOME", "/home/ada"),
+                ("USERPROFILE", "/profile"),
+                (crate::SCRUB_ENV, scrub),
+            ];
+            let env = [&ours[..], vars]
+                .concat()
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+            config_dir_from(&env, |name| {
+                own.iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| OsString::from(value))
+            })
+        };
+        let hosts = [(SIGN_IN, "/host"), (CONFIG, "/hosts")];
+        for (scrub, vars, own, want) in [
+            ("", &[][..], &hosts[..], "/host"),
+            (SIGN_IN, &[], &hosts, "/hosts"),
+            (CONFIG, &[], &hosts, "/host"),
+            (CONFIG, &[], &hosts[1..], ""),
+            (BOTH, &[], &hosts, ""),
+            // What the run says itself is given all the same.
+            (BOTH, &[(SIGN_IN, "/own")], &hosts, "/own"),
+            (BOTH, &[(CONFIG, "/own")], &hosts, "/own"),
+            ("", &[(SIGN_IN, ""), (CONFIG, "/own")], &hosts, ""),
+            ("", &[], &[], ""),
+        ] {
+            let want = if want.is_empty() {
+                home.clone()
+            } else {
+                want.into()
+            };
+            assert_eq!(dir(scrub, vars, own), want, "{scrub:?}, {vars:?}, {own:?}");
+        }
+        // Where the run says no home, this process's, though it may not see it.
+        let ours = crate::executable::home_or_current_dir().join(".claude");
+        let env = [(crate::SCRUB_ENV.to_owned(), "HOME".to_owned())].into();
+        assert_eq!(config_dir_from(&env, |_| None), ours);
     }
 
     #[test]
