@@ -3201,6 +3201,10 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // Nor rewinds a thread: that stops its turn and may put files back. It
     // reads what one would do (`thread_rewind_preview`) alone.
     "thread_rewind",
+    // Nor writes or removes its project's Kept-in-Pill rows: it lists them
+    // (`sidebar_page_contract_store_list`), and `view_contracts` refuses
+    // it too.
+    "sidebar_page_contract_store_upsert",
 ];
 
 /// What a thread in an Isolated VM (`file_write::runs_in_vm`) is never
@@ -3320,6 +3324,10 @@ pub const FILES_WRITE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message
 
 /// Why a thread that only reads is refused `thread_rewind`.
 pub const REWIND_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may read what a rewind would do (`thread_rewind_preview`), never rewind a thread; flag one that needs it to your own Hive (ask_raise or board_post)"}"#;
+
+/// Why a thread that only reads is refused
+/// `sidebar_page_contract_store_upsert`.
+pub const KEPT_ROWS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list its project's Kept-in-Pill rows (`sidebar_page_contract_store_list`), never write or remove one; flag a row that should change to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `integration_appdrop_publish`.
 pub const APPDROP_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list AppDrop links (`integration_appdrop_drops`) and read their crash reports (`integration_appdrop_crashes`), never publish"}"#;
@@ -3476,6 +3484,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
         REWIND_READS_ONLY_REFUSED
+    } else if tool == "sidebar_page_contract_store_upsert" {
+        KEPT_ROWS_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
         SNIPPETS_READS_ONLY_REFUSED
     } else {
@@ -13566,6 +13576,22 @@ pub(crate) mod tests {
         }
         assert!(serde_json::from_str::<Value>(CARDS_READS_ONLY_REFUSED).is_ok());
         assert!(CARDS_READS_ONLY_REFUSED.contains("\"read_only\"") && CARDS_READS_ONLY_REFUSED.contains("`card_list`"));
+    }
+
+    /// A project's Kept-in-Pill rows (Foundations F2): a worker lists and
+    /// writes them, a thread that only reads lists them alone, and is told
+    /// so in their own words. `view_contracts` refused its write already;
+    /// now it is never offered one either.
+    #[test]
+    fn a_reader_lists_kept_in_pill_rows_and_is_never_offered_their_write() {
+        const LIST: &str = "sidebar_page_contract_store_list";
+        const UPSERT: &str = "sidebar_page_contract_store_upsert";
+        assert!(WORKER_TOOLS.contains(&LIST) && WORKER_TOOLS.contains(&UPSERT));
+        assert!(!held_from_reader(LIST) && held_from_reader(UPSERT) && READS_ONLY_HELD.contains(&UPSERT));
+        let said = reads_only_refused(UPSERT);
+        assert_eq!(said, KEPT_ROWS_READS_ONLY_REFUSED);
+        assert!(said.contains("\"read_only\"") && said.contains(LIST) && said.contains("(ask_raise or board_post)"), "{said}");
+        assert!(serde_json::from_str::<Value>(said).is_ok());
     }
 
     #[test]

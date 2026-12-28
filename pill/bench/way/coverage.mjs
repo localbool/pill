@@ -343,6 +343,31 @@ export function parseHubSpecs(src, fns, files = [src]) {
  */
 export const HUB_TOOLS_HELPERS = new Set(["deliverables::configured_name", "sign_in_tools::configured_name", "file_save::configured_name"]);
 
+/** The functions `hub_tools` calls by a bare or a type's name that list no tool. */
+export const HUB_TOOLS_LOCALS = new Set(["named", "Some", "Vec::new"]);
+
+/** The `crate::` functions a followed spec function calls that list no tool: a schema made short. */
+export const SPEC_FN_HELPERS = new Set(["tools::compact_schema"]);
+
+/** Words before `(` that call nothing. */
+const NOT_CALLS = new Set(["if", "match", "for", "in", "while", "return", "let", "move", "else", "as"]);
+
+/** The calls in a masked body that are no method's (`.x()`) and no macro's (`x!()`): `{ path, args }`, `args` whether it is given any. */
+function freeCalls(masked) {
+  return [...masked.matchAll(/(?<![\w.:!])((?:::)?(?:\w+::)*\w+)\s*\(/g)]
+    .filter((m) => !NOT_CALLS.has(m[1]))
+    .map((m) => ({ path: m[1], args: !/^\s*\)/.test(masked.slice(m.index + m[0].length)) }));
+}
+
+/** What fn `name` of `src` is said to return, or null where `src` defines none. */
+function fnReturns(src, name) {
+  const m = new RegExp(`\\bfn\\s+${name}\\s*(?:<[^(]*>)?\\(`).exec(src);
+  if (!m) return null;
+  const params = m.index + m[0].length - 1;
+  const after = src.slice(params + balanced(src, params, "(").length + 2);
+  return /^\s*->\s*([^{;]+)/.exec(after)?.[1].trim() ?? "";
+}
+
 /**
  * Every hub tool `hub_tools` (`hub/src/tools.rs`) lists: each module it
  * takes specs from (`crate::<module>::spec()` / `specs()`, or one named for
@@ -353,8 +378,18 @@ export const HUB_TOOLS_HELPERS = new Set(["deliverables::configured_name", "sign
  * source (stripped), `files(own)` the constants' search path for a file.
  * Answers `[{ name, file }]`. A module or function it cannot find throws,
  * and so does any other `crate::` function `hub_tools` names (one not named
- * `*spec(s)`, or one given arguments) but `HUB_TOOLS_HELPERS`: its tools
- * would be missing from the catalog without a word.
+ * `*spec(s)`, or one given arguments) but `HUB_TOOLS_HELPERS`, a
+ * `crate::` constant or type it calls a method of or reads as a trait's
+ * (`crate::cards::SPECS.to_vec()`, `<crate::cards::Cards as Specs>`), a
+ * `use crate::..` of any kind, a `super::` or `self::` path, and a call of
+ * anything else but `HUB_TOOLS_LOCALS` (a local `agent_tools()`). A
+ * followed spec function is held to the same `crate::`, `super::` and
+ * `self::` rules (its helpers `SPEC_FN_HELPERS`, a constant's own string,
+ * `crate::cards::CREATE.to_owned()`, let through), and to following each
+ * local or submodule function that gives a `ToolSpec`. Any of these would
+ * leave tools missing from the catalog without a word. Not seen: a constant
+ * handed over whole (`extend_from_slice(crate::cards::SPECS)`), and, in a
+ * spec function, a name its module imports at the top.
  */
 export function hubToolNames(hubToolsSrc, read, files) {
   const body = fnBody(hubToolsSrc, "hub_tools");
@@ -370,6 +405,40 @@ export function hubToolNames(hubToolsSrc, read, files) {
     }
     throw new Error(`hub_tools names module crate::${mod.join("::")}, whose source is at neither ${base}.rs nor ${base}/mod.rs`);
   };
+  const isModule = (mod) => {
+    try {
+      return Boolean(fileOf(mod));
+    } catch {
+      return false;
+    }
+  };
+  const untaught = (where, what, helpers) => {
+    throw new Error(`${where} uses ${what}, neither a *spec(s)() called with no arguments nor in ${helpers}: teach pill/bench/way/coverage.mjs to read the tools it lists (or, if it lists none, add it to ${helpers})`);
+  };
+  // Every crate::, super:: and self:: path in a masked body: the *spec(s)() it calls by crate::, as [module, fn]; anything else that may list tools throws.
+  const pathsIn = (masked, where, helpers, helpersName, inSpecFn) => {
+    const specs = [];
+    for (const m of masked.matchAll(/(?<![\w:])(crate|super|self)::(\w+(?:::\w+)*)?/g)) {
+      const [whole, root, path] = m;
+      const rest = masked.slice(m.index + whole.length);
+      if (!path) untaught(where, `${root}::${rest[0] ?? ""}`, helpersName);
+      const spec = /^((?:[a-z_][a-z0-9_]*::)+)(?:[A-Z]\w*::)?(\w*specs?)$/.exec(path);
+      if (root === "crate" && spec && /^\s*\(\s*\)/.test(rest)) {
+        specs.push([spec[1].split("::").filter(Boolean), spec[2]]);
+        continue;
+      }
+      if (root === "crate" && helpers.has(path)) continue;
+      // A constant or a type only named lists no tool; one called, gone on from, read as a trait's or asked by a method may, and so may one `hub_tools` brings in by `use`.
+      if (/^[A-Z]/.test(path.split("::").pop()) && (root === "crate" || inSpecFn)) {
+        const more = /^\s*(?:\(|::|\.|>\s*::|as\b)/.test(rest);
+        const itsString = /^\s*\.(?:to_owned|to_string|into)\(\)/.test(rest);
+        const broughtIn = /\buse\s+$/.test(masked.slice(0, m.index));
+        if (inSpecFn ? !more || itsString : !more && !broughtIn) continue;
+      }
+      untaught(where, `${root}::${path}`, helpersName);
+    }
+    return specs;
+  };
   const follow = (mod, fn) => {
     const key = `${mod.join("::")}::${fn}`;
     if (seen.has(key)) return;
@@ -380,7 +449,15 @@ export function hubToolNames(hubToolsSrc, read, files) {
     for (const name of specNamesIn(fnSrc, files(src))) out.push({ name, file: rel });
     const masked = maskStrings(fnSrc);
     // crate::a::b::(Type::)?specs()
-    for (const m of masked.matchAll(/crate::((?:[a-z_][a-z0-9_]*::)+)(?:[A-Z]\w*::)?(\w*specs?)\s*\(\s*\)/g)) follow(m[1].split("::").filter(Boolean), m[2]);
+    for (const [m, f] of pathsIn(masked, `${key}() (${rel})`, SPEC_FN_HELPERS, "SPEC_FN_HELPERS", true)) follow(m, f);
+    // A local or a submodule's function that gives tools, and is not followed below.
+    for (const { path, args } of freeCalls(masked)) {
+      const parts = path.split("::");
+      const name = parts.pop();
+      if (["crate", "super", "self"].includes(parts[0]) || (/^\w*specs?$/.test(name) && !args)) continue;
+      const within = parts.filter((p) => /^[a-z_]/.test(p));
+      if (parts.length ? within.length && isModule([...mod, ...within]) : /\bToolSpec\b/.test(fnReturns(src, name) ?? "")) untaught(`${key}() (${rel})`, `${path}()`, "SPEC_FN_HELPERS");
+    }
     // sub::(Type::)?specs(), relative to this module
     for (const m of masked.matchAll(/(?<![:\w])((?:[a-z_][a-z0-9_]*::)+)(?:[A-Z]\w*::)?(\w*specs?)\s*\(\s*\)/g)) {
       const path = m[1].split("::").filter(Boolean);
@@ -391,20 +468,8 @@ export function hubToolNames(hubToolsSrc, read, files) {
     for (const m of masked.matchAll(/(?<![:\w.])(\w*specs?)\s*\(\s*\)/g)) if (m[1] !== fn && fnBody(src, m[1]) != null) follow(mod, m[1]);
   };
   const masked = maskStrings(body);
-  const mods = [];
-  for (const m of masked.matchAll(/(?<![\w:])crate::(\w+(?:::\w+)*)/g)) {
-    const path = m[1];
-    const rest = masked.slice(m.index + m[0].length);
-    const spec = /^((?:[a-z_][a-z0-9_]*::)+)(?:[A-Z]\w*::)?(\w*specs?)$/.exec(path);
-    if (spec && /^\s*\(\s*\)/.test(rest)) {
-      mods.push([spec[1].split("::").filter(Boolean), spec[2]]);
-      continue;
-    }
-    if (HUB_TOOLS_HELPERS.has(path)) continue;
-    // A constant or a type only named (not called, nor a path that goes on) lists no tool.
-    if (/^[A-Z]/.test(path.split("::").pop()) && !/^\s*(?:\(|::)/.test(rest)) continue;
-    throw new Error(`hub_tools() uses crate::${path}, neither a *spec(s)() called with no arguments nor in HUB_TOOLS_HELPERS: teach pill/bench/way/coverage.mjs to read the tools it lists (or, if it lists none, add it to HUB_TOOLS_HELPERS)`);
-  }
+  const mods = pathsIn(masked, "hub_tools()", HUB_TOOLS_HELPERS, "HUB_TOOLS_HELPERS", false);
+  for (const { path } of freeCalls(masked)) if (!path.startsWith("crate::") && !HUB_TOOLS_LOCALS.has(path)) untaught("hub_tools()", `${path}()`, "HUB_TOOLS_LOCALS");
   if (!mods.length) throw new Error("hub_tools() names no crate::<module>::specs()");
   for (const [mod, fn] of mods) follow(mod, fn);
   return out;

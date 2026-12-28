@@ -23,6 +23,7 @@ import {
   availableOn,
   fnBody as rustFnBody,
   HUB_TOOLS_HELPERS,
+  SPEC_FN_HELPERS,
   invokedCheck,
   listedFor,
   loadCoverage,
@@ -464,13 +465,42 @@ test("hub_tools(): every crate:: function it uses is followed, a known helper, o
     ["tools.extend(once(()).flat_map(|()| other(crate::cards::specs)));", "cards::specs"],
     // A helper is known by its module too.
     ["tools.retain(|t| named(only, crate::cards::configured_name(&t.name)));", "cards::configured_name"],
+    // A constant or a type that is more than named.
+    ["tools.extend(crate::cards::SPECS.to_vec());", "cards::SPECS"],
+    ["tools.extend(crate::cards::SPECS\n        .to_vec());", "cards::SPECS"],
+    ["tools.extend(crate::cards::CARDS.tools());", "cards::CARDS"],
+    ["tools.extend(<crate::cards::Cards as Specs>::specs_named());", "cards::Cards"],
+    ["tools.extend(<crate::cards::Cards>::tools());", "cards::Cards"],
+    ["use crate::cards::SPECS as CARDS;", "cards::SPECS"],
+    ["use crate::cards::SPECS;", "cards::SPECS"],
+    ["use crate::cards::agent_tools;", "cards::agent_tools"],
+    ["use crate::cards::{agent_tools, CREATE};", "cards"],
+    ["use crate::cards::*;", "cards"],
+    ["use crate::{cards, consult};", "{"],
+    ["use crate::*;", "*"],
   ]) {
     assert.throws(() => names(line), (e) => e.message.includes(`hub_tools() uses crate::${path},`) && /HUB_TOOLS_HELPERS/.test(e.message), line);
+  }
+  // A super:: or self:: path, and a call of anything but the known locals.
+  for (const [line, what] of [
+    ["tools.extend(super::cards::specs());", "super::cards::specs"],
+    ["tools.extend(super::CARDS.to_vec());", "super::CARDS"],
+    ["use super::{cards};", "super::{"],
+    ["tools.extend(self::agent_tools());", "self::agent_tools"],
+    ["tools.extend(agent_tools());", "agent_tools()"],
+    ["tools.extend(base_specs());", "base_specs()"],
+    ["tools.extend(agent_tools(only));", "agent_tools()"],
+    ["tools.extend(cards::specs());", "cards::specs()"],
+    ["tools.extend(Cards::tools());", "Cards::tools()"],
+    ["tools.extend(pill_cards::specs());", "pill_cards::specs()"],
+  ]) {
+    assert.throws(() => names(line), (e) => e.message.includes(`hub_tools() uses ${what},`) && /HUB_TOOLS_(HELPERS|LOCALS)/.test(e.message), line);
   }
   // The known helpers, a constant, a comment and a string pass, and list nothing.
   for (const line of [
     ...[...HUB_TOOLS_HELPERS].map((h) => `tools.retain(|t| named(only, &crate::${h}(&t.name)));`),
     "tools.retain(|t| t.name != crate::cards::CREATE);",
+    "if (only.is_none()) { tools.retain(|t| named(only, &format!(\"{}\", t.name))); }",
     "// crate::file_write::agent_write_tools() and crate::cards::specs(only)",
     "/* crate::cards::specs(only) */",
     "tracing::debug!(\"crate::cards::specs(only)\");",
@@ -478,6 +508,39 @@ test("hub_tools(): every crate:: function it uses is followed, a known helper, o
   // A *_specs() with no arguments is followed, across a line break too.
   const followed = { ...withLine("tools.extend(crate::file_write::agent_write_specs(\n    ));"), "hub/src/file_write.rs": `pub fn agent_write_specs() -> Vec<ToolSpec> { vec![ToolSpec { name: "files_write_on_node".into(), ..Default::default() }] }\n` };
   assert.equal(fixtureCatalog(followed).byName.get("files_write_on_node")?.kind, "hub");
+});
+
+test("a followed spec function: a call that may list tools is followed, a known helper, or an error", () => {
+  const ops = (line, more = "") => ({ ...FIX, "hub/src/ops.rs": `${FIX["hub/src/ops.rs"].replace("vec![", () => `${line} vec![`)}${more}` });
+  const integrations = (line, more = "") => ({ ...FIX, "hub/src/integrations.rs": `${FIX["hub/src/integrations.rs"].replace("    all\n}", () => `    ${line}\n    all\n}`)}${more}` });
+  const names = (files) => [...fixtureCatalog(files).names].sort();
+  const before = names(FIX);
+  const agentTools = "fn agent_tools(only: bool) -> Vec<ToolSpec> { vec![] }\n";
+  for (const [files, what] of [
+    [ops("let more = crate::cards::specs(only);"), "ops::specs() (hub/src/ops.rs) uses crate::cards::specs,"],
+    [ops("let more = crate::cards::agent_tools();"), "uses crate::cards::agent_tools,"],
+    [ops("let more = crate::cards::SPECS.to_vec();"), "uses crate::cards::SPECS,"],
+    [ops("let more = <crate::cards::Cards as Specs>::specs_named();"), "uses crate::cards::Cards,"],
+    [ops("use crate::{cards, consult};"), "uses crate::{,"],
+    [ops("let more = super::cards::specs();"), "uses super::cards::specs,"],
+    [ops("let more = self::agent_tools();"), "uses self::agent_tools,"],
+    [ops("let more = agent_tools(true);", agentTools), "uses agent_tools(),"],
+    [ops("let more = more_specs(true);", "fn more_specs<'a>(only: bool) -> Vec<pill_proto::wire::ToolSpec> { vec![] }\n"), "uses more_specs(),"],
+    [integrations("all.extend(appdrop::specs(only));"), "integrations::specs() (hub/src/integrations.rs) uses appdrop::specs(),"],
+    [integrations("all.extend(appdrop::Drops::tools());"), "uses appdrop::Drops::tools(),"],
+  ]) {
+    assert.throws(() => names(files), (e) => e.message.includes(what) && /SPEC_FN_HELPERS/.test(e.message), what);
+  }
+  // The schema helper, a constant and its string, a local that gives no tool and another crate's call list nothing.
+  for (const files of [
+    ...[...SPEC_FN_HELPERS].flatMap((h) => [ops(`use crate::${h};`), ops(`let schema = crate::${h}(json!({}));`)]),
+    ops("let most = crate::cards::MOST >> 20;"),
+    ops("let made = crate::cards::CREATE.to_owned();"),
+    ops("use crate::cards::CREATE;"),
+    ops("let input = text(\"crate::cards::specs(only)\");", "fn text(description: &str) -> Value { json!({}) }\n"),
+    ops("let read = pill_proto::wire::shape(&input);"),
+    ops("let made = super::MOST;"),
+  ]) assert.deepEqual(names(files), before);
 });
 
 // ----------------------------------------------------------- coverage checks
@@ -1089,6 +1152,9 @@ test("reader denials: READER_DENIED is exactly what tools.rs refuses a reads_onl
   // A pull request card kept or fetched again is held from a reader (each commits a revision); reading one that is there stays a reader's.
   assert.deepEqual([...READER_DENIED.pr_cards], ["integration_pr_snapshot", "integration_pr_refresh"]);
   assert.ok(worker.has("deliverable_inspect") && !READER_DENIED_TOOLS.includes("deliverable_inspect"), "deliverable_inspect is a reader's");
+  // A project's Kept-in-Pill rows are listed by a reader, never written.
+  assert.deepEqual([...READER_DENIED.view_rows], ["sidebar_page_contract_store_upsert"]);
+  assert.ok(worker.has("sidebar_page_contract_store_upsert") && worker.has("sidebar_page_contract_store_list") && !READER_DENIED_TOOLS.includes("sidebar_page_contract_store_list"), "sidebar_page_contract_store_list is a reader's");
   // Cards, files on machines and metered renders are read, never changed.
   for (const t of ["card_list", "files_list_on_node", "files_read_from_node", "files_find", "files_grep", "media_render_estimate", "media_render_status"]) assert.ok(worker.has(t) && !READER_DENIED_TOOLS.includes(t), `${t} is a reader's`);
   assert.deepEqual([...READER_DENIED.skills].sort(), [...skills].sort(), "SKILLS_TOOLS, whole");
@@ -1229,7 +1295,7 @@ const seatRefuses = (seat, t, L) => {
     case "hive":
       if (L.owner.has(t)) return "OWNER_ONLY_TOOLS, the owner's assistant's alone";
       if (L.excluded.has(t)) return "HIVE_EXCLUDED, never a Hive's or a worker's";
-      return L.worker.has(t) || L.hiveTools.has(t) || L.hivePrefixes.some((p) => t.startsWith(p)) ? null : "neither WORKER_TOOLS, HIVE_TOOLS nor HIVE_PREFIXES";
+      return L.worker.has(t) || L.hiveTools.has(t) || L.hivePrefixes.some((p) => t.startsWith(p)) || seatRefuses("home", t, L) === null ? null : "neither WORKER_TOOLS, HIVE_TOOLS, HIVE_PREFIXES nor Home's";
     case "worker":
     case "reader":
       // `allowed()`'s Worker arm reads `WORKER_TOOLS` alone (never `HIVE_EXCLUDED`);
@@ -1263,7 +1329,9 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
   const lists = SEAT_LISTS();
   // The lists read whole, constants resolved: what the errata moved is in them.
   for (const t of ["ask_answer_many", "ask_take_back", "ask_edit", "ask_split", "notice_dismiss", "integration_resolve_access_request", "device_pairing_requests"]) assert.ok(lists.owner.has(t), `OWNER_ONLY_TOOLS has ${t}`);
-  for (const t of ["project_set_notifications", "thread_seen", "thread_reorder"]) assert.ok(lists.excluded.has(t), `HIVE_EXCLUDED has ${t}`);
+  for (const t of ["workspace_rename", "usage_set_settings", "sidebar_page_action_run"]) assert.ok(lists.excluded.has(t), `HIVE_EXCLUDED has ${t}`);
+  // TP-4 gave the Hive everything Home has but its walls: what it names in no list of its own is Home's.
+  for (const t of ["project_set_notifications", "thread_seen", "thread_reorder", "skill_create"]) assert.ok(!lists.excluded.has(t) && seatRefuses("hive", t, lists) === null, `${t} is the Hive's`);
   // CB-3A gave the Hive the member's past messages in a thread: off `HIVE_EXCLUDED`, under its `thread_` prefix.
   assert.ok(!lists.excluded.has("thread_member_messages") && seatRefuses("hive", "thread_member_messages", lists) === null, "thread_member_messages is the Hive's");
   // A wiki picture is seen by the Hive, a worker and a reader; saved into a folder by the two that write.
@@ -1282,9 +1350,9 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
     { id: "X.home-dismiss", seat: "home", covers: ["notice_dismiss"] },
     { id: "X.home-hive-own", seat: "home", covers: ["item_batch"] },
     { id: "X.home-admin", seat: "home", covers: ["assistant_a2a_send", "assistant_policy_get"] },
-    { id: "X.hive-excluded", seat: "hive", covers: ["project_set_notifications"] },
+    { id: "X.hive-excluded", seat: "hive", covers: ["workspace_rename"] },
     { id: "X.hive-owner", seat: "hive", covers: ["ask_answer_many"] },
-    { id: "X.hive-setup", seat: "hive", covers: ["resource_add", "skill_create"] },
+    { id: "X.hive-admin", seat: "hive", covers: ["resource_add", "skill_create", "assistant_policy_get"] },
     { id: "X.worker-notice", seat: "worker", covers: ["board_post", "notice_post"] },
     { id: "X.worker-unlisted", seat: "worker", covers: ["resource_take", "resource_add"] },
     { id: "X.worker-review", seat: "worker", covers: ["deliverable_answer_review"] },
@@ -1300,9 +1368,9 @@ test("seat guard: every Track A scenario runs its tools in a seat tools.rs offer
     "X.home-dismiss home notice_dismiss",
     "X.home-hive-own home item_batch",
     "X.home-admin home assistant_policy_get",
-    "X.hive-excluded hive project_set_notifications",
+    "X.hive-excluded hive workspace_rename",
     "X.hive-owner hive ask_answer_many",
-    "X.hive-setup hive skill_create",
+    "X.hive-admin hive assistant_policy_get",
     "X.worker-notice worker notice_post",
     "X.worker-unlisted worker resource_add",
     "X.worker-review worker deliverable_answer_review",
