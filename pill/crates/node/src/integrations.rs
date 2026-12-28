@@ -3482,8 +3482,8 @@ impl Runner {
             let (read_files, helpers_with_roots): (Vec<PathBuf>, Vec<PathBuf>) = helpers.iter().cloned().partition(|helper| crate::integration_egress::is_secret_env_helper(helper));
             let mut read: Vec<PathBuf> = std::iter::once(&program)
                 .chain(&helpers_with_roots)
-                .flat_map(|file| program_roots(file, &self.path, &homes))
-                .filter(|dir| !guarded.iter().any(|kept| folded(kept).starts_with(folded(dir))))
+                .flat_map(|file| chain_roots(&crate::integration_egress::chain_let_run(file, &self.path, &write), &homes))
+                .filter(|dir| !holds_one(dir, &guarded))
                 .fold(Vec::new(), |mut read, dir| {
                     if !read.contains(&dir) {
                         read.push(dir);
@@ -8036,7 +8036,6 @@ pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
 /// one and stepping back out of it is what the kernel does. A relative
 /// link (`~/.local/bin/node` → `../../.denied/…`) so names the folder it
 /// really enters, never `bin/../../.denied`.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn symlink_hops(path: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut pending = path.to_path_buf();
@@ -8071,7 +8070,6 @@ pub(crate) fn symlink_hops(path: &Path) -> Vec<PathBuf> {
 /// Add `part` to `prefix` as a path walk does: `.` is nothing, `..` steps
 /// back out of the last folder (never past `/`). False when nothing new was
 /// added to look at.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn step_lexically(prefix: &mut PathBuf, part: std::path::Component) -> bool {
     use std::path::Component;
     match part {
@@ -8092,7 +8090,6 @@ fn step_lexically(prefix: &mut PathBuf, part: std::path::Component) -> bool {
 }
 
 /// `path` with its `.` and `..` taken lexically (never past `/`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn lexically_normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
@@ -8143,21 +8140,35 @@ fn windows_name(text: &str) -> String {
     text.replace('\\', "/").to_lowercase()
 }
 
+/// Whether `dir` is one of `kept` or holds one, as named or where its links
+/// lead: the sandbox opens a folder by where it leads.
+fn holds_one(dir: &Path, kept: &[PathBuf]) -> bool {
+    both_names(&[dir.to_path_buf()]).iter().map(|dir| folded(dir)).any(|dir| kept.iter().any(|one| folded(one).starts_with(&dir)))
+}
+
 /// The folders a program reads and runs from: the folder it is in and the
 /// one above (as named, and once links are followed: a virtualenv's `lib`,
 /// a package's own files), the folder an npm install's `node_modules` sits
-/// in, and the same for the interpreter its `#!` line names (found on
-/// `path` for `/usr/bin/env <name>`). Never `home` nor, as the folder
-/// above, one directly in it (`~/.cargo`, `~/.local`): for a program in
-/// `~/.cargo/bin`, that `bin` and the `lib` and `lib64` beside it alone.
+/// in, a macOS framework's version, and the same for each program that runs
+/// it (its `#!` line's interpreter, and what `/usr/bin/env` or a Python
+/// wrapper's `/bin/sh` is told to run:
+/// [`crate::integration_egress::interpreter_chain`]). Never `home` nor, as the folder
+/// above, one directly in it (`~/.cargo`, `~/.local`), nor a link to any of
+/// those: for a program in `~/.cargo/bin`, that `bin` and the `lib` and
+/// `lib64` beside it alone.
+// Outside its tests, called by Linux's data walls alone.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn program_roots(program: &Path, path: &OsString, home: &[PathBuf]) -> Vec<PathBuf> {
+    chain_roots(&crate::integration_egress::interpreter_chain(program, path), home)
+}
+
+/// [`program_roots`] of a program and what runs it, already found (`chain`).
+fn chain_roots(chain: &[PathBuf], home: &[PathBuf]) -> Vec<PathBuf> {
     // Compared as the OS tells names apart ([`folded`]: any case on Windows).
     let homes: Vec<PathBuf> = both_names(home).iter().map(|home| folded(home)).collect();
-    // `home`, a folder directly in it, or one above it.
-    let too_wide = |dir: &Path| {
-        let dir = folded(dir);
-        homes.iter().any(|home| home.starts_with(&dir) || dir.parent() == Some(home.as_path()))
-    };
+    // `home`, a folder directly in it, or one above it; by either name.
+    let named = |dir: &Path| both_names(&[dir.to_path_buf()]).iter().map(|dir| folded(dir)).collect::<Vec<_>>();
+    let too_wide = |dir: &Path| holds_one(dir, &homes) || named(dir).iter().any(|dir| homes.iter().any(|home| dir.parent() == Some(home.as_path())));
     let mut roots = Vec::new();
     let push = |roots: &mut Vec<PathBuf>, dir: PathBuf| {
         if dir.parent().is_some() && !roots.contains(&dir) {
@@ -8166,16 +8177,21 @@ pub(crate) fn program_roots(program: &Path, path: &OsString, home: &[PathBuf]) -
     };
     let mut add = |file: &Path| {
         for one in [file.to_path_buf(), std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf())] {
+            // A script may name its interpreter through `..`: only where that
+            // leads is compared with `home` below.
+            if one.components().any(|part| part == std::path::Component::ParentDir) {
+                continue;
+            }
             let Some(parent) = one.parent() else { continue };
             // Its own folder, even one directly in `home` (`~/bin`); never
             // `home` itself or above it.
-            if !homes.iter().any(|home| home.starts_with(folded(parent))) {
+            if !holds_one(parent, &homes) {
                 push(&mut roots, parent.to_path_buf());
             }
             if let Some(above) = parent.parent() {
                 if too_wide(above) {
                     for lib in ["lib", "lib64"].map(|name| above.join(name)).into_iter().filter(|lib| lib.is_dir() && above != Path::new("/")) {
-                        if homes.iter().all(|home| *home != folded(above)) {
+                        if !named(above).iter().any(|above| homes.contains(above)) && !holds_one(&lib, &homes) {
                             push(&mut roots, lib);
                         }
                     }
@@ -8191,11 +8207,13 @@ pub(crate) fn program_roots(program: &Path, path: &OsString, home: &[PathBuf]) -
                     push(&mut roots, owner);
                 }
             }
+            if let Some(version) = crate::integration_egress::framework_version(&one).filter(|dir| !too_wide(dir)) {
+                push(&mut roots, version);
+            }
         }
     };
-    add(program);
-    if let Some(interpreter) = shebang(program, path) {
-        add(&interpreter);
+    for file in chain {
+        add(file);
     }
     roots
 }
@@ -13678,6 +13696,49 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// `#81519`: a Python tool whose install path is too long for a `#!`
+    /// line, or has a space in it, is started by the `/bin/sh` wrapper `uv`
+    /// writes. Held as a call from elsewhere, it runs its virtualenv's own
+    /// Python (a link out of the install), and still no other program.
+    #[tokio::test]
+    async fn a_python_tool_behind_a_shell_wrapper_runs_confined() {
+        let hosts: &[&str] = if cfg!(target_os = "macos") { &["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/Library/Developer/CommandLineTools/usr/bin/python3"] } else { &["/usr/bin/python3", "/usr/local/bin/python3"] };
+        let Some(python) = hosts.iter().map(PathBuf::from).find(|path| crate::setup::runnable(path)) else {
+            eprintln!("no python3 on this machine: nothing to try");
+            return;
+        };
+        for folder in ["long", "Application Support, it's"] {
+            // Never a temporary folder: beside this test program, as an
+            // install is.
+            let dir = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap().parent().unwrap().join(format!("pill-wrapper-{}", uuid::Uuid::new_v4().simple())).join(folder);
+            let runner = Runner { data: dir.join("data"), path: OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+            let venv = runner.data.join(DIR).join(INSTALLS).join("dev.pill.telegram/3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312/tools/telegram-mcp");
+            std::fs::create_dir_all(venv.join("bin")).unwrap();
+            std::fs::create_dir_all(runner.bin()).unwrap();
+            std::fs::write(venv.join("pyvenv.cfg"), format!("home = {}\nversion_info = 3.12.8\ninclude-system-site-packages = false\n", python.parent().unwrap().display())).unwrap();
+            let linked = venv.join("bin/python");
+            std::os::unix::fs::symlink(&python, &linked).unwrap();
+            let named = linked.display().to_string();
+            assert!(named.len() > 127, "past what `uv` puts on a `#!` line: {named}");
+            let named = if folder == "long" { named } else { format!("'{}'", named.replace('\'', r#"'"'"'"#)) };
+            let body = "import os, sys\nprint('argument=' + sys.argv[1])\nprint('prefix=' + sys.prefix, flush=True)\ntry:\n    os.execv('/bin/cat', ['cat', '/dev/null'])\nexcept PermissionError:\n    print('cat=denied')\n";
+            crate::test_files::write_executable(&venv.join("bin/telegram-mcp"), format!("#!/bin/sh\n'''exec' {named} \"$0\" \"$@\"\n' '''\n{body}"));
+            std::os::unix::fs::symlink(venv.join("bin/telegram-mcp"), runner.bin().join("telegram-mcp")).unwrap();
+            let mut run = spec("telegram-mcp", &["two words"]);
+            run.proxied = true;
+            if confinable() {
+                let out = ran(&runner, run).await;
+                eprintln!("{} behind a wrapper, held: {out:?}", python.display());
+                assert_eq!(out.exit_code, Some(0), "{out:?}");
+                assert!(out.stdout.contains("argument=two words\n") && out.stdout.contains("cat=denied"), "{out:?}");
+                assert!(out.stdout.lines().any(|line| line.starts_with("prefix=") && line.ends_with("/tools/telegram-mcp")), "its own virtualenv: {out:?}");
+            } else {
+                assert!(refusal(&runner, run).await.contains("never run unconfined"), "fail closed");
+            }
+            let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        }
+    }
+
     /// `#17089`: a proxied run's proxy is named in every variable a client
     /// reads it from, and nothing is exempt from it; one that names no
     /// host gets none (every connection of its own is refused); a host the
@@ -13878,6 +13939,22 @@ done
         std::fs::write(modules.join("cli.js"), "#!/usr/bin/env node\n").unwrap();
         assert!(program_roots(&modules.join("cli.js"), &OsString::new(), &[]).contains(&dir.join("npm/lib")), "the folder its node_modules sits in");
         assert!(!program_roots(Path::new("/bin/true"), &OsString::new(), &[]).contains(&PathBuf::from("/")), "never the root");
+        // What runs its interpreter too: `#!/bin/sh` told to run a Python,
+        // itself a script (a pyenv shim), and each one's own folder.
+        let shim = dir.join("pyenv/shims/python");
+        std::fs::create_dir_all(shim.parent().unwrap()).unwrap();
+        std::fs::write(&shim, format!("#!{}\n", dir.join("shell/bin/bash").display())).unwrap();
+        std::fs::write(venv.join("bin/wrapped"), format!("#!/bin/sh\n'''exec' {} \"$0\" \"$@\"\n' '''\nprint(1)\n", shim.display())).unwrap();
+        let roots = program_roots(&venv.join("bin/wrapped"), &OsString::new(), &[]);
+        for read in ["pyenv/shims", "pyenv", "shell/bin", "shell"] {
+            assert!(roots.contains(&dir.join(read)), "{read}: {roots:?}");
+        }
+        // A framework's version whole, its `Python.app`'s program named, but
+        // never one the person's home is in.
+        let version = dir.join("Python.framework/Versions/3.12");
+        let app = version.join("Resources/Python.app/Contents/MacOS/Python");
+        assert!(program_roots(&app, &OsString::new(), &[]).contains(&version));
+        assert!(!program_roots(&app, &OsString::new(), &[version.join("home")]).contains(&version), "never above the home");
         // A1b-2 Review 1 P2-2: a program in a folder of the person's home
         // reads its own folder and the `lib` beside it, never the home or
         // a folder directly in it (`~/.cargo/credentials.toml`,
@@ -13894,10 +13971,61 @@ done
             assert!(!roots.iter().any(|root| home.join(secret).starts_with(root)), "{secret} is never under a root: {roots:?}");
             assert!(!roots.iter().any(|root| home.starts_with(root)), "never home or above: {roots:?}");
         }
+        // An interpreter named through `..` never opens the home by it.
+        std::fs::create_dir_all(home.join("x/y")).unwrap();
+        for named in ["x/../python", "x/../y/python", "x/y/../../python"] {
+            let named = home.join(named).display().to_string();
+            for (name, text) in [("direct", format!("#!{named}\n")), ("wrapped", format!("#!/bin/sh\n'''exec' {named} \"$0\" \"$@\"\n' '''\n"))] {
+                std::fs::write(venv.join("bin").join(name), text).unwrap();
+                let roots = program_roots(&venv.join("bin").join(name), &OsString::new(), std::slice::from_ref(&home));
+                assert!(!roots.iter().any(|root| std::fs::canonicalize(root).is_ok_and(|root| home.starts_with(root))), "{name} {named}: {roots:?}");
+            }
+        }
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("bin/tool"), "#!/bin/sh\n").unwrap();
         let roots = program_roots(&home.join("bin/tool"), &OsString::new(), std::slice::from_ref(&home));
         assert!(roots.contains(&home.join("bin")) && !roots.iter().any(|root| home.starts_with(root)), "{roots:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `#83714` Minor 1: a link to the person's home, to a folder that holds
+    /// it or to one directly in it is never read by the link's own name, nor
+    /// is one to pill's own guarded folders.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_home_never_opens_it_to_a_program_named_through_it() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("roots-linked");
+        let (above, bin) = (dir.join("users"), dir.join("venv/bin"));
+        let home = above.join("me");
+        for folder in [&bin, &home.join("x"), &home.join("lib"), &home.join(".local/bin"), &home.join(".local/lib"), &home.join("Python.framework/Versions/3.12/bin")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let (alias, holder, inside) = (dir.join("alias"), dir.join("holder"), dir.join("inside"));
+        symlink(&home, &alias).unwrap();
+        symlink(&above, &holder).unwrap();
+        symlink(home.join(".local"), &inside).unwrap();
+        // A framework's version, and what holds a `node_modules`, that is the home.
+        let version = dir.join("Python.framework/Versions/3.12");
+        std::fs::create_dir_all(version.parent().unwrap()).unwrap();
+        symlink(&home, &version).unwrap();
+        let real = |root: &PathBuf| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+        for python in [alias.join("x/python"), alias.join("python"), alias.join("bin/python"), alias.join("node_modules/py/python"), holder.join("me/python"), holder.join("me/x/python"), holder.join("bin/python"), version.join("x/python"), inside.join("bin/python")] {
+            for (name, text) in [("direct", format!("#!{}\n", python.display())), ("wrapped", format!("#!/bin/sh\n'''exec' {} \"$0\" \"$@\"\n' '''\n", python.display()))] {
+                std::fs::write(bin.join(name), text).unwrap();
+                let roots = program_roots(&bin.join(name), &OsString::new(), std::slice::from_ref(&home));
+                assert!(roots.contains(&bin), "{roots:?}");
+                assert!(!roots.iter().map(real).any(|root| home.starts_with(&root) || root == home.join(".local") || root == home.join("lib")), "{name} {}: {roots:?}", python.display());
+            }
+        }
+        let roots = program_roots(&inside.join("bin/python"), &OsString::new(), std::slice::from_ref(&home));
+        assert!(roots.contains(&inside.join("bin")) && roots.contains(&inside.join("lib")), "its own folder and the lib beside it, as ever: {roots:?}");
+        // Pill's own guarded folders are compared the same way.
+        let secrets = dir.join("data/integrations/secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        symlink(dir.join("data"), dir.join("pill")).unwrap();
+        assert!(holds_one(&dir.join("pill"), std::slice::from_ref(&secrets)) && holds_one(&dir.join("pill/integrations"), std::slice::from_ref(&secrets)));
+        assert!(!holds_one(&bin, std::slice::from_ref(&secrets)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

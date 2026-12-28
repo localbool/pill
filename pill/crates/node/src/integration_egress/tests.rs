@@ -1372,9 +1372,10 @@ fn a_helper_script_whose_interpreter_is_a_shell_refuses_the_run() {
     script("pill-env-tool-helper", "#!/usr/bin/env pill-tool");
     crate::test_files::write_executable(&dir.join("pill-tool"), "a program");
     script("pill-env-missing-helper", "#!/usr/bin/env pill-no-such-program");
+    script("pill-wrapped-helper", &wrapper(&dir.join("pill-tool").display().to_string()));
     let path = std::env::join_paths([dir.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
     let own = dir.join("no-own-bin");
-    for refused in ["pill-sh-helper", "pill-env-bash-helper"] {
+    for refused in ["pill-sh-helper", "pill-env-bash-helper", "pill-wrapped-helper"] {
         let why = helpers_found(&hosts(&[refused]), &own, &path, &[], &[], None).unwrap_err();
         assert!(why.contains("is a script run by") && why.contains("never a helper"), "{refused}: {why}");
     }
@@ -1431,6 +1432,273 @@ fn env_options_and_settings_never_stand_in_for_the_program_env_runs() {
         std::fs::write(&script, format!("#!/usr/bin/env {words}\necho hi\n")).unwrap();
         assert_eq!(shebang_parts(&script, &path).unwrap(), Some((env.clone(), want)), "#!/usr/bin/env {words}");
     }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The `/bin/sh` header `uv`, `pip` and `distlib` give a Python script whose
+/// interpreter no `#!` line can name, `word` its path as the shell reads it.
+#[cfg(unix)]
+fn wrapper(word: &str) -> String {
+    format!("#!/bin/sh\n'''exec' {word} \"$0\" \"$@\"\n' '''")
+}
+
+/// `#81519`: the Python a `/bin/sh` wrapper starts is read however its
+/// installer quotes it, and from a header longer than a `#!` line may be.
+#[cfg(unix)]
+#[test]
+fn a_shell_wrappers_python_is_read_however_it_is_quoted() {
+    let dir = scratch("wrapper");
+    let script = dir.join("tool");
+    let long = format!("/srv/{}/bin/python", "a-long-folder/".repeat(40));
+    assert!(long.len() > 512);
+    let cases = [
+        (long.clone(), long.as_str()),
+        (format!("'{long}'"), long.as_str()),
+        ("/opt/py+3.12/a_b-c@d:e,f~/bin/python".into(), "/opt/py+3.12/a_b-c@d:e,f~/bin/python"),
+        ("'/Users/a/Application Support/bin/python'".into(), "/Users/a/Application Support/bin/python"),
+        (r"'/srv/it'\''s/bin/python'".into(), "/srv/it's/bin/python"),
+        (r#"'/srv/it'"'"'s/$HOME/`id`/bin/python'"#.into(), "/srv/it's/$HOME/`id`/bin/python"),
+        (r#""/Users/a/Application Support/bin/python""#.into(), "/Users/a/Application Support/bin/python"),
+        (r#""/srv/a \"b\" \\c/bin/python""#.into(), r#"/srv/a "b" \c/bin/python"#),
+        ("/opt/venv/bin/python -s".into(), "/opt/venv/bin/python"),
+        ("'/opt/a venv/bin/python' -s -E -Iu".into(), "/opt/a venv/bin/python"),
+    ];
+    for (word, want) in cases {
+        let want = Some((PathBuf::from("/bin/sh"), Some(PathBuf::from(want))));
+        let header = wrapper(&word);
+        for text in [format!("{header}\nimport sys\n"), header.clone(), header.replace('\n', "\r\n") + "\r\n"] {
+            std::fs::write(&script, &text).unwrap();
+            assert_eq!(shebang_parts(&script, &OsString::new()).unwrap(), want, "{text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `#81519`: a header that is not exactly such a wrapper names the shell
+/// alone, so nothing it would start is let run.
+#[cfg(unix)]
+#[test]
+fn a_shell_script_that_is_no_exact_wrapper_names_the_shell_alone() {
+    let py = "/opt/venv/bin/python";
+    let whole = wrapper(py);
+    let mut refused: Vec<String> = [
+        // Its path: relative, none, expanded by the shell, or not one word.
+        "python", "bin/python", "./python", "~/bin/python", "", "''", "\"\"", "$HOME/bin/python", "/opt/$V/python", "/opt/$(id)/python", "/opt/`id`/python", "\"/opt/$V/python\"", "\"/opt/$(id)/python\"", "\"/opt/`id`/python\"", "\"/opt/\\$V/python\"", "\"/opt/\\x/python\"",
+        "/opt/*/python", "/opt/?/python", "/opt/[a]/python", "/opt/{a,b}/python", "/opt/a\\ b/python", "/opt/a b/python", "/opt/a;id", "/opt/a|id", "/opt/a&id", "/opt/a>b", "/opt/a<b", "/opt/(a)", "/opt/a\tb", "/opt/é/python", "/opt/a'b'", "'/opt/a'b", "'/opt/a'\"b\"", "\"/opt/a\"'b'", "'/opt/a", "\"/opt/a",
+        "'/opt/a\u{1}b/python'", "'/opt/a\0b/python'", "\"/opt/a\0b/python\"", "'/opt/a\rb/python'", "'/opt/a\nb/python'", "\"/opt/a\nb/python\"",
+        // Its flags: none but short ones.
+        "/opt/venv/bin/python -", "/opt/venv/bin/python --isolated", "/opt/venv/bin/python -X dev", "/opt/venv/bin/python -W1", "/opt/venv/bin/python  -s", "/opt/venv/bin/python -s ", "/opt/venv/bin/python script.py", "/opt/venv/bin/python -s;id", "/opt/venv/bin/python; id;", "FOO=1 /opt/venv/bin/python",
+    ]
+    .into_iter()
+    .map(wrapper)
+    .collect();
+    refused.extend([
+        // What follows it on its line.
+        whole.replace("\"$@\"", "\"$@\"; id"),
+        whole.replace("\"$@\"", "\"$@\" | cat"),
+        whole.replace("\"$@\"", "\"$@\" && id"),
+        whole.replace("\"$@\"", "\"$@\" extra"),
+        whole.replace("\"$@\"", "\"$@\" "),
+        whole.replace("\"$@\"", "$@"),
+        whole.replace(" \"$@\"", ""),
+        whole.replace("\"$0\" ", ""),
+        // The line that closes it.
+        whole.replace("\n' '''", ""),
+        whole.replace("\n' '''", "\n"),
+        whole.replace("\n' '''", "\n'''"),
+        format!("{whole}; id"),
+        whole.replace("\n' '''", "\n\n' '''"),
+        // The one that starts it, and the shell's own line.
+        whole.replace("'''exec'", "exec"),
+        whole.replace("'''exec'", "'''eval'"),
+        whole.replace("'''exec' ", " '''exec' "),
+        whole.replace("'''exec' ", "'''exec'  "),
+        whole.replace("/bin/sh\n", "/bin/sh\nid\n"),
+        whole.replace("/bin/sh\n", "/bin/sh -e\n"),
+        whole.replace("/bin/sh\n", "/bin/sh -\n"),
+        // Cut short where the read ends: what closes it may go on.
+        {
+            let fill = SCRIPT_HEAD - wrapper("/").len();
+            wrapper(&format!("/{}", "a".repeat(fill)))
+        },
+        wrapper(&format!("/{}", "a".repeat(SCRIPT_HEAD))),
+    ]);
+    for text in refused {
+        assert_eq!(shebang_of(&text.as_bytes()[..text.len().min(SCRIPT_HEAD)], &OsString::new()), Some((PathBuf::from("/bin/sh"), None)), "{text:?}");
+    }
+    let bytes = [b"#!/bin/sh\n'''exec' '/opt/\xff/python'".as_slice(), b" \"$0\" \"$@\"\n' '''\n"].concat();
+    assert_eq!(shebang_of(&bytes, &OsString::new()), Some((PathBuf::from("/bin/sh"), None)), "not text");
+    // Another shell's is no wrapper any installer writes.
+    let bash = whole.replace("/bin/sh", "/bin/bash");
+    assert_eq!(shebang_of(bash.as_bytes(), &OsString::new()), Some((PathBuf::from("/bin/bash"), None)));
+}
+
+/// `#81519`: a wrapper's Python in a folder the run writes, or a temporary
+/// one, is never let run: named there, or by a link that leads there.
+#[cfg(unix)]
+#[test]
+fn a_wrappers_python_never_runs_from_a_folder_written_or_a_temporary_one() {
+    let dir = beside("wrapper-kept");
+    let temporary = scratch("wrapper-kept");
+    let (data, run) = (dir.join("data"), dir.join("data/integrations/runs/x"));
+    let bin = data.join("integrations/installs/example/1/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&run).unwrap();
+    let kept = dir.join("python");
+    for file in [&kept, &run.join("python"), &temporary.join("python")] {
+        crate::test_files::write_executable(file, "a program");
+    }
+    let program = bin.join("tool");
+    let allowed = |python: &Path| {
+        crate::test_files::write_executable(&program, wrapper(&python.display().to_string()));
+        exec_allow(&program, &[], &OsString::from("/usr/bin:/bin"), &data, None, std::slice::from_ref(&run))
+    };
+    let link = bin.join("python");
+    for (python, runs) in [(&kept, true), (&run.join("python"), false), (&temporary.join("python"), false)] {
+        let named = allowed(python);
+        assert!(named.program_chain.contains(python), "read all the same, for what checks the chain: {named:?}");
+        assert_eq!(named.files.contains(python), runs, "{named:?}");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(python, &link).unwrap();
+        let linked = allowed(&link);
+        assert_eq!((linked.files.contains(&link), linked.files.contains(python)), (runs, runs), "{linked:?}");
+        assert!(linked.files.contains(&program) && linked.files.contains(&PathBuf::from("/bin/sh")), "{linked:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(temporary);
+}
+
+/// `#83714` P2-1: nothing is let run by way of a folder the run writes, or a
+/// temporary one: not what a link there leads to, nor what a script there
+/// names, however the program comes to name it. Nor is it read.
+#[cfg(unix)]
+#[test]
+fn what_a_folder_written_or_a_temporary_one_names_is_never_let_run() {
+    use std::os::unix::fs::symlink;
+    let dir = beside("wrapper-through");
+    let temporary = scratch("wrapper-through");
+    let (data, run) = (dir.join("data"), dir.join("data/integrations/runs/x"));
+    let bin = data.join("integrations/installs/example/1/bin");
+    let host = dir.join("host/bin");
+    for folder in [&bin, &run, &host] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    // A program of the machine's own, in a package's folder of its own.
+    let kept = host.join("ssh");
+    std::fs::write(dir.join("host/pyvenv.cfg"), "").unwrap();
+    crate::test_files::write_executable(&kept, "a program");
+    let program = bin.join("tool");
+    let path = OsString::from("/usr/bin:/bin");
+    let writable = std::slice::from_ref(&run);
+    for (at, written) in [&run, &temporary].into_iter().enumerate() {
+        // Links out of it: to the program, to its folder, and to a script.
+        symlink(&kept, written.join("link")).unwrap();
+        symlink(&host, written.join("folder")).unwrap();
+        // Scripts in it that name the program.
+        crate::test_files::write_executable(&written.join("script"), format!("#!{}\n", kept.display()));
+        crate::test_files::write_executable(&written.join("wrapped"), wrapper(&kept.display().to_string()));
+        crate::test_files::write_executable(&written.join("env"), format!("#!/usr/bin/env {}\n", kept.display()));
+        // Links of the install's own that lead there, and on out of it.
+        let through = bin.join(format!("through-{at}"));
+        symlink(written.join("link"), &through).unwrap();
+        let folder = bin.join(format!("folder-{at}"));
+        symlink(written, &folder).unwrap();
+        let script = bin.join(format!("script-{at}"));
+        symlink(written.join("script"), &script).unwrap();
+        // More links than are followed, the last of them in it.
+        let mut many = written.join("link");
+        for hop in 0..20 {
+            let next = bin.join(format!("many-{at}-{hop}"));
+            symlink(&many, &next).unwrap();
+            many = next;
+        }
+        let up = PathBuf::from(format!("{}/../{}/link", written.display(), written.file_name().unwrap().to_str().unwrap()));
+        for named in [written.join("link"), written.join("folder/ssh"), written.join("script"), written.join("wrapped"), written.join("env"), through, folder.join("link"), folder.join("folder/ssh"), folder.join("script"), script, many, up] {
+            for text in [format!("#!{}\n", named.display()), format!("#!/usr/bin/env {}\n", named.display()), wrapper(&named.display().to_string())] {
+                crate::test_files::write_executable(&program, &text);
+                let allowed = exec_allow(&program, &[], &path, &data, None, writable);
+                assert!(!allowed.files.contains(&kept) && !allowed.files.contains(&named), "{text}: {allowed:?}");
+                assert_eq!(allowed.dirs, vec![data.join("integrations/installs/example/1")], "{text}: nor its folder");
+                assert!(allowed.files.contains(&program), "{text}: {allowed:?}");
+                assert!(allowed.program_chain.contains(&named), "{text}: named all the same, for what checks the chain: {allowed:?}");
+                assert!(!chain_let_run(&program, &path, writable).iter().any(|file| *file == kept || *file == named), "{text}: nor read");
+            }
+            // A helper program's own chain is held the same way.
+            crate::test_files::write_executable(&program, "a program");
+            let helper = bin.join("helper");
+            crate::test_files::write_executable(&helper, format!("#!{}\n", named.display()));
+            let allowed = exec_allow(&program, std::slice::from_ref(&helper), &path, &data, None, writable);
+            assert!(allowed.files.contains(&helper) && !allowed.files.contains(&kept) && !allowed.files.contains(&named), "{allowed:?}");
+        }
+    }
+    // Named by no such way, it runs, and its package's folder with it.
+    let clean = bin.join("clean");
+    symlink(&kept, &clean).unwrap();
+    crate::test_files::write_executable(&program, wrapper(&clean.display().to_string()));
+    let allowed = exec_allow(&program, &[], &path, &data, None, writable);
+    assert!(allowed.files.contains(&kept) && allowed.files.contains(&clean) && allowed.dirs.contains(&dir.join("host")), "{allowed:?}");
+    assert_eq!(chain_let_run(&program, &path, writable), vec![program.clone(), PathBuf::from("/bin/sh"), clean]);
+    // The program itself is run from where it was found.
+    let mine = temporary.join("mine");
+    crate::test_files::write_executable(&mine, format!("#!{}\n", kept.display()));
+    assert!(exec_allow(&mine, &[], &path, &data, None, writable).files.contains(&kept));
+    assert_eq!(chain_let_run(&mine, &path, writable), vec![mine, kept]);
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(temporary);
+}
+
+/// `#81519`: Telegram's MCP server as `uv` installs it: its wrapper, its
+/// virtualenv's `python` and the Python that is linked to, in the person's
+/// home, by way of the link `uv` keeps to its newest patch release. That
+/// Python runs and its own folder is read, and nothing around it is.
+#[cfg(unix)]
+#[test]
+fn a_uv_tools_own_python_runs_and_its_folder_alone_is_read() {
+    let dir = beside("uv-tool");
+    let (data, home, run) = (dir.join("data"), dir.join("home"), dir.join("data/integrations/runs/x"));
+    let install = data.join("integrations/installs/dev.pill.telegram/3.5.33+36a598f5abd1.c-0fc4c169fb4d.w-c6260076c4b5.py312");
+    let bin = install.join("tools/telegram-mcp/bin");
+    let pythons = home.join(".local/share/uv/python");
+    let cpython = pythons.join("cpython-3.12.8-macos-aarch64-none");
+    let minor = pythons.join("cpython-3.12-macos-aarch64-none");
+    for folder in [&bin, &run, &cpython.join("bin")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let real = cpython.join("bin/python3.12");
+    crate::test_files::write_executable(&real, "a program");
+    std::os::unix::fs::symlink(&cpython, &minor).unwrap();
+    let python = bin.join("python");
+    std::os::unix::fs::symlink(minor.join("bin/python3.12"), &python).unwrap();
+    let program = bin.join("telegram-mcp");
+    crate::test_files::write_executable(&program, format!("{}\nimport sys\n", wrapper(&format!("'{}'", python.display()))));
+
+    let path = OsString::from("/usr/bin:/bin");
+    let exec = exec_allow(&program, &[], &path, &data, Some(&home), std::slice::from_ref(&run));
+    for file in [&program, &PathBuf::from("/bin/sh"), &python, &real] {
+        assert!(exec.files.contains(file), "{}: {exec:?}", file.display());
+    }
+    assert!(exec.program_chain.contains(&python), "{exec:?}");
+    assert_eq!(exec.dirs, vec![install.clone()], "no folder of the home");
+
+    let roots = crate::integrations::program_roots(&program, &path, std::slice::from_ref(&home));
+    for root in [&bin, &install.join("tools/telegram-mcp"), &cpython, &cpython.join("bin")] {
+        assert!(roots.contains(root), "{}: {roots:?}", root.display());
+    }
+    assert!(!roots.iter().any(|root| pythons.starts_with(root)), "never what holds every Python, nor the home: {roots:?}");
+
+    let confine = crate::integrations::Confine { write: vec![run], read: roots, private: vec![home.clone(), data], exec_files: exec.files, exec_dirs: exec.dirs, ..Default::default() };
+    let profile = crate::integrations::seatbelt_profile(&confine);
+    let rule = |starts: &str| profile.lines().find(|line| line.starts_with(starts)).unwrap();
+    let literal = |file: &Path| format!("(literal {})", quoted(file));
+    let subpath = |folder: &Path| format!("(subpath {})", quoted(folder));
+    let looked_up = rule("(allow file-read-metadata ");
+    for hop in [&python, &minor, &real] {
+        assert!(looked_up.contains(&literal(hop)), "{}: {looked_up}", hop.display());
+    }
+    let read = rule("(allow file-read* ");
+    assert!(read.contains(&subpath(&cpython)) && !read.contains(&subpath(&pythons)) && !read.contains(&subpath(&home)), "{read}");
+    let runs = rule("(allow process-exec* ");
+    assert!(runs.contains(&literal(&real)) && runs.contains(&literal(&python)) && !runs.contains(&subpath(&cpython)), "{runs}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
