@@ -13,7 +13,10 @@ import { Ic, str } from "../ui";
 import { choicesOf, notePlace, refWhere } from "./format";
 import type { Attached, ResolvedRef, SentFile, SentNodeFile } from "./format";
 import { blocksOf, piecesOf } from "./userText";
-import { PASTE_KIND_ICON, detectPasteKind, hidePastes, lineCount } from "../thread/sentPaste";
+import { PASTE_KIND_ICON, detectPasteKind, hidePastes, kindSaid, lineCount, linesSaid } from "../thread/sentPaste";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 import { openSentPaste } from "../thread/sentPasteView";
 import type { Block, Piece } from "./userText";
 import { cardsIn, namesCard } from "../md/split";
@@ -178,7 +181,7 @@ function SentFileChip(props: { file: SentFile; thread?: string; messageable: boo
         type="button"
         class="acb"
         data-file={fileKind(props.file.name, props.file.mime)}
-        title={stagingOf(drag, src()) ? "Preparing file…" : props.file.name}
+        title={stagingOf(drag, src()) ? t("thread.attach.preparing") : props.file.name}
         data-drag-out={drag.available ? "" : undefined}
         aria-busy={stagingOf(drag, src()) ? "true" : undefined}
         onPointerDown={(ev) => drag.down(ev, src())}
@@ -202,7 +205,7 @@ function SentNodeFileChip(props: { file: SentNodeFile; thread?: string; messagea
         type="button"
         class="acb"
         data-file={fileKind(name())}
-        title={stagingOf(drag, src()) ? "Preparing file…" : props.file.path}
+        title={stagingOf(drag, src()) ? t("thread.attach.preparing") : props.file.path}
         disabled={!props.thread}
         data-drag-out={drag.available && props.thread ? "" : undefined}
         aria-busy={stagingOf(drag, src()) ? "true" : undefined}
@@ -223,7 +226,7 @@ function SentNodeFileChip(props: { file: SentNodeFile; thread?: string; messagea
 export function SentFiles(props: { files: SentFile[]; thread?: string; messageable?: boolean }): JSX.Element {
   return (
     <Show when={props.files.length > 0}>
-      <ul class="acs sent" aria-label="Files">
+      <ul class="acs sent" aria-label={t("thread.attach.files")}>
         <For each={props.files}>{(f) => <SentFileChip file={f} thread={props.thread} messageable={props.messageable ?? true} />}</For>
       </ul>
     </Show>
@@ -241,18 +244,18 @@ export function SentAttached(props: { attached: Attached; inline?: ReadonlySet<s
   return (
     <>
       <Show when={refs().length > 0}>
-        <ul class="acs sent" aria-label="References">
+        <ul class="acs sent" aria-label={t("threadBoot.attach.refs")}>
           <For each={refs()}>{(r) => <SentRef r={r} />}</For>
         </ul>
       </Show>
       <Show when={files().length + nodeFiles().length > 0}>
-        <ul class="acs sent" aria-label="Files">
+        <ul class="acs sent" aria-label={t("thread.attach.files")}>
           <For each={files()}>{(f) => <SentFileChip file={f} thread={props.thread} messageable={props.messageable ?? true} />}</For>
           <For each={nodeFiles()}>{(f) => <SentNodeFileChip file={f} thread={props.thread} messageable={props.messageable ?? true} />}</For>
         </ul>
       </Show>
       <Show when={props.attached.notes.length > 0}>
-        <ol class="anl" aria-label="Comments">
+        <ol class="anl" aria-label={t("thread.attach.comments")}>
           <For each={props.attached.notes}>
             {(n) => (
               <li>
@@ -324,17 +327,15 @@ function SentFileRefChip(props: { p: Extract<Piece, { t: "file" }>; thread?: str
  */
 export function SentPasteChip(props: { id: string; text: string }): JSX.Element {
   const kind = createMemo(() => detectPasteKind(props.text));
-  const lines = createMemo(() => {
-    const n = lineCount(props.text);
-    return `${n} ${n === 1 ? "line" : "lines"}`;
-  });
+  const count = createMemo(() => lineCount(props.text));
+  const lines = () => linesSaid(count());
   return (
     <button
       type="button"
       class="ech"
       data-paste={kind()}
       aria-haspopup="dialog"
-      aria-label={`Open pasted ${kind()}, ${lines()}`}
+      aria-label={t("thread.attach.openPasted", { kind: kindSaid(kind()), lines: lines() })}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -343,7 +344,7 @@ export function SentPasteChip(props: { id: string; text: string }): JSX.Element 
     >
       <Ic i={PASTE_KIND_ICON[kind()]} class="ic s" />
       <span class="echt">
-        {kind()}
+        {kindSaid(kind())}
         <span class="echt-m"> {lines()}</span>
       </span>
     </button>

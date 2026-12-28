@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { inEnglish } from "./said.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const RUNS = readFileSync(resolve(SRC, "runs/Runs.tsx"), "utf8");
+const RUNS = (await inEnglish("jobs"))(readFileSync(resolve(SRC, "runs/Runs.tsx"), "utf8"));
 const T = await load("runs/target");
 const W = await load("runs/words");
 
@@ -162,9 +163,9 @@ test("a wake on a thread it names keeps a ceiling set another way: never dropped
 });
 
 test("gate first: what a check saves is said once, under its switch, for every way a routine starts", () => {
-  assert.equal(T.CHECK_HINT, "A small program skips runs with nothing new, so they use no tokens.");
+  assert.equal(T.CHECK_HINT(), "A small program skips runs with nothing new, so they use no tokens.");
   const sec = RUNS.slice(RUNS.indexOf('<FormSec title="Check first"'), RUNS.indexOf('<FormSec title="Limits"'));
-  assert.match(sec, /<Toggle label="Check before each run" hint=\{CHECK_HINT\}/);
+  assert.match(sec, /<Toggle label="Check before each run" hint=\{CHECK_HINT\(\)\}/);
   assert.equal((sec.match(/CHECK_HINT/g) ?? []).length, 1);
   assert.doesNotMatch(sec, /<Note|tokens/, "no second line that says it again");
 });

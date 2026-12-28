@@ -14,9 +14,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(here, "../src", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(here, "../src", rel), "utf8"), { tr: "" });
 const J = JSON.stringify;
 const live = !!process.env.CHROME;
 const HUB = resolve(here, "../../../target/release/pill-hub");

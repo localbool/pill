@@ -83,7 +83,7 @@ test("the words: the title names another machine, never this computer; red only 
   for (const p of ["unknown", "offline", "off", "checking", "no_driver", "needs", "restart", "ready"]) assert.equal(A.phaseHead(p, "Mac Studio", false).fault, undefined, p);
   assert.equal(A.phaseLine("ready", "Mac Studio"), "The agent can use the screen now", "never the button's own words (V-P2-2)");
   assert.equal(A.phaseLine("restart", "Mac Studio"), "", "said once, beside its button");
-  assert.equal(A.RESTART_LINE, "Restart computer use to apply the new access");
+  assert.equal(A.RESTART_LINE(), "Restart computer use to apply the new access");
   assert.equal(A.CUA_ACT.restart, "Restart computer use");
   assert.equal(A.CUA_ACT.restarting, "Restarting");
   assert.equal(A.CUA_ACT.settings, "Computer use settings");
@@ -93,9 +93,9 @@ test("the words: none says Node or Needs you, none has a mid-dot or a full stop 
   const all = [
     ...["unknown", "offline", "off", "checking", "no_driver", "restart", "driver_error", "needs", "ready"].flatMap((p) => [A.phaseHead(p, "Mac Studio", false).title, A.phaseLine(p, "Mac Studio")]),
     ...Object.values(A.CUA_ACT),
-    A.RESTART_LINE,
-    A.ASKED_LINE,
-    A.DRIVER_FALLBACK,
+    A.RESTART_LINE(),
+    A.ASKED_LINE(),
+    A.DRIVER_FALLBACK(),
     RA.CUA_ROW(),
     RA.cuaRowWords("Mac Studio"),
   ].filter(Boolean);

@@ -20,6 +20,10 @@ import { announce } from "../shell/Announcer";
 import { Ic } from "../ui";
 import { KIND, MODE, STATE, trayHeaderWords, traySayer } from "./blocks";
 import type { TrayItem } from "./blocks";
+import { t } from "../i18n/t";
+import { pair } from "./pair";
+import "../i18n/catalogs/en/composer";
+import "../i18n/catalogs/en/thread";
 
 let made = 0;
 
@@ -114,7 +118,7 @@ export function Tray(props: {
   };
   return (
     <Show when={props.items.length > 0}>
-      <section class="tray" aria-label="In the background" onFocusIn={onFocusIn} onFocusOut={onFocusOut} data-open={open() ? "" : undefined} data-waiting={props.waiting ? "" : undefined}>
+      <section class="tray" aria-label={t("thread.wait.background")} onFocusIn={onFocusIn} onFocusOut={onFocusOut} data-open={open() ? "" : undefined} data-waiting={props.waiting ? "" : undefined}>
         <div class="tray-bar">
           <button
             type="button"
@@ -131,7 +135,7 @@ export function Tray(props: {
             <button
               type="button"
               class="btn tray-stop"
-              aria-label="Stop this turn"
+              aria-label={t("thread.box.stopTurn")}
               onFocus={() => (stopFocused = true)}
               onBlur={(e) => {
                 // Moved to another control, or to plain text (no `relatedTarget`, the Stop still there a moment later and
@@ -147,7 +151,7 @@ export function Tray(props: {
                 props.onStop?.();
               }}
             >
-              Stop
+              {t("composer.box.stop")}
             </button>
           </Show>
         </div>
@@ -164,7 +168,7 @@ export function Tray(props: {
                       type="button"
                       class="tray-r"
                       aria-haspopup={item().job ? "dialog" : undefined}
-                      aria-label={`${item().name}, ${item().who}, ${word()}`}
+                      aria-label={pair(pair(item().name, item().who), word())}
                       onClick={(e) => press(item(), e.currentTarget)}
                     >
                       <Ic i={item().icon ?? KIND[item().kind].icon} class="ic s tray-i" />

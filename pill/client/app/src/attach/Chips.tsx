@@ -29,6 +29,9 @@ import { raisesKeyboard } from "../shell/focusBack";
 import { outcomeWhere, pickableOutcomes } from "../outcome/pickable";
 import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
 import { citableViews, iconOf, titleOf, viewMark, viewWhere, type ViewOwnIcon } from "../views/model";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
 /** A new discussion in a project (a new thread from Home) that starts with a reference. */
 export function startWith(project: string | null, ref: PendingRef): void {
@@ -68,7 +71,7 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
             <button
               type="button"
               class="acb"
-              aria-label={`Edit the comment on ${where()}`}
+              aria-label={t("threadBoot.attach.comment.edit", { where: where() })}
               onClick={() => {
                 // What another open comment holds is kept before this one opens; never from under a recording.
                 if (!flushNoteEdits(props.draft)) return;
@@ -83,7 +86,7 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
               </span>
               <span class="acm">{props.note.text}</span>
             </button>
-            <button type="button" class="ib" data-tip="Remove" aria-label={`Remove the comment on ${where()}`} onClick={remove}>
+            <button type="button" class="ib" data-tip={t("threadBoot.attach.remove")} aria-label={t("threadBoot.attach.comment.remove", { where: where() })} onClick={remove}>
               <Ic i="i-x" class="ic s" />
             </button>
           </>
@@ -98,8 +101,8 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
               <span class="nec-w">{where()}</span>
             </span>
           }
-          label={`Comment on ${where()}`}
-          removeLabel={`Remove the comment on ${where()}`}
+          label={t("threadBoot.attach.comment.on", { where: where() })}
+          removeLabel={t("threadBoot.attach.comment.remove", { where: where() })}
           onSave={(text, spoken, how) => {
             changeNote(props.draft, props.note.id, text, spoken ? true : undefined);
             setEditing(false);
@@ -117,33 +120,37 @@ function NoteChip(props: { draft: string; note: PendingNote }): JSX.Element {
 
 function RefChip(props: { draft: string; item: PendingRef }): JSX.Element {
   const m = useModel();
-  const title = () => props.item.title || (props.item.kind === "project" ? str(m.projects().find((p) => p.id === props.item.id)?.name) : "") || KIND_WORDS[props.item.kind];
+  const title = () => shownTitle(props.item) || (props.item.kind === "project" ? str(m.projects().find((p) => p.id === props.item.id)?.name) : "") || t(KIND_WORDS[props.item.kind]);
   return (
     <li class="ach chr">
       <button type="button" class="acb" title={title()} onClick={() => void openEntity(props.item.kind, props.item.id)}>
         <RefMark kind={props.item.kind} id={props.item.id} />
         <span class="acw">{title()}</span>
       </button>
-      <button type="button" class="ib" data-tip="Remove" aria-label={`Remove the reference to ${title()}`} onClick={() => dropRef(props.draft, props.item)}>
+      <button type="button" class="ib" data-tip={t("threadBoot.attach.remove")} aria-label={t("threadBoot.attach.ref.remove", { title: title() })} onClick={() => dropRef(props.draft, props.item)}>
         <Ic i="i-x" class="ic s" />
       </button>
     </li>
   );
 }
 
-const KIND_WORDS: Record<PendingRef["kind"], string> = {
-  project: "A project",
-  thread: "A thread",
-  outcome: "An outcome",
-  item: "A task",
-  ask: "An ask",
-  page: "A deliverable",
-  wiki: "A wiki doc",
-  routine: "A routine",
-  board_post: "A board post",
-  notice: "A notice",
-  view: "A view",
-};
+const KIND_WORDS = {
+  project: "threadBoot.attach.a.project",
+  thread: "threadBoot.attach.a.thread",
+  outcome: "threadBoot.attach.a.outcome",
+  item: "threadBoot.attach.a.task",
+  ask: "threadBoot.attach.a.ask",
+  page: "threadBoot.attach.a.deliverable",
+  wiki: "threadBoot.attach.a.wiki",
+  routine: "threadBoot.attach.a.routine",
+  board_post: "threadBoot.attach.a.post",
+  notice: "threadBoot.attach.a.notice",
+  view: "threadBoot.attach.a.view",
+} as const satisfies Record<PendingRef["kind"], Key>;
+
+/** What a reference to a thread with no title is kept as; drawn in the app's language. */
+const UNTITLED = "New thread";
+const shownTitle = (r: PendingRef): string => (r.title === UNTITLED ? t("threadBoot.attach.newThread") : r.title);
 
 /** Whether a draft carries chips (`AttachedChips` draws them). */
 export const carriesChips = (draft: string): boolean => refsFor(draft).length + notesFor(draft).length > 0;
@@ -154,7 +161,7 @@ export function AttachedChips(props: { draft: string }): JSX.Element {
   const notes = () => notesFor(props.draft);
   return (
     <Show when={carriesChips(props.draft)}>
-      <ul class="acs" aria-label="Attached">
+      <ul class="acs" aria-label={t("threadBoot.attach.attached")}>
         <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
           {(r) => <RefChip draft={props.draft} item={r()} />}
         </For>
@@ -257,7 +264,7 @@ export function RefPicker(props: {
     const list: RefHit[] = stableOrder(threads.rows(), id, frozen.threads)
       .filter((t) => str(t.id) !== props.self && str(t.state) !== "archived" && !hubCheckIn((t.origin as Row | undefined)?.hidden) && scope.thread(t) && has(str(t.title)))
       .slice(0, 20)
-      .map((t) => ({ value: `thread:${str(t.id)}`, ref: { kind: "thread", id: str(t.id), title: str(t.title) || "New thread" }, icon: "i-bubble", where: scope.where(t, projectName) }));
+      .map((t) => ({ value: `thread:${str(t.id)}`, ref: { kind: "thread", id: str(t.id), title: str(t.title) || UNTITLED }, icon: "i-bubble", where: scope.where(t, projectName) }));
     const projects: RefHit[] = stableOrder(m.projects(), id, frozen.projects)
       .filter((p) => scope.project(p) && has(str(p.name)))
       .slice(0, 8)
@@ -269,7 +276,7 @@ export function RefPicker(props: {
     const tasks: RefHit[] = stableOrder(items.rows(), id, frozen.tasks)
       .filter((i) => !["closed", "dropped"].includes(str(i.state)) && scope.item(i) && has(str(i.title)))
       .slice(0, 12)
-      .map((i) => ({ value: `item:${str(i.id)}`, ref: { kind: "item", id: str(i.id), title: str(i.title) }, icon: "i-allow", where: projectName.get(str(i.project)) ?? "Home" }));
+      .map((i) => ({ value: `item:${str(i.id)}`, ref: { kind: "item", id: str(i.id), title: str(i.title) }, icon: "i-allow", where: projectName.get(str(i.project)) ?? t("threadBoot.attach.home") }));
     // This project's own first (Home's from Home), each place's pinned before its suggested; never a pin nor one hidden.
     const boards: RefHit[] = (viewRefOffered() ? stableOrder(citableViews(views.rows(), props.project || str(props.threadRow?.project) || null, scope.view), (v) => v.id, frozen.views) : [])
       .filter((v) => has(titleOf(v)))
@@ -333,11 +340,11 @@ export function RefPicker(props: {
           <Show when={phone()}>
             <SheetGrab onDismiss={close} scrim={(sheet) => sheet.closest(".rfw")?.querySelector<HTMLElement>(".veil") ?? null} />
           </Show>
-          <DialogTitle class="sr">Attach</DialogTitle>
+          <DialogTitle class="sr">{t("threadBoot.attach.picker.title")}</DialogTitle>
           <Command class="pcm" query={query()} onQueryChange={(q: string) => setQuery(q)} filter={() => true} onAction={pick}>
             <div class="pf">
               <Ic i="i-link" class="ic s" />
-              <CommandInput aria-label="Attach reference" placeholder={viewRefOffered() ? "Thread, project, outcome, task or view" : "Thread, project, outcome or task"} autocomplete="off" autocorrect="off" spellcheck="false" />
+              <CommandInput aria-label={t("threadBoot.attach.picker.field")} placeholder={t(viewRefOffered() ? "threadBoot.attach.picker.hintViews" : "threadBoot.attach.picker.hint")} autocomplete="off" autocorrect="off" spellcheck="false" />
             </div>
             <Show when={props.onFiles}>
               <FileInput
@@ -354,21 +361,21 @@ export function RefPicker(props: {
               >
                 <FileInputTrigger class="rfu">
                   <Ic i="i-clip" class="ic s" />
-                  <span class="rn one">Upload files</span>
+                  <span class="rn one">{t("threadBoot.attach.picker.upload")}</span>
                 </FileInputTrigger>
               </FileInput>
             </Show>
-            <CommandList class="res" aria-label="References" aria-busy={ready() ? "false" : "true"}>
+            <CommandList class="res" aria-label={t("threadBoot.attach.refs")} aria-busy={ready() ? "false" : "true"}>
               <For each={GROUPS}>
                 {(g, i) => (
                   <Show when={hits()[i()]!.length > 0}>
                     <CommandGroup class="rg">
-                      <CommandGroupLabel class="rgl">{g}</CommandGroupLabel>
+                      <CommandGroupLabel class="rgl">{t(g)}</CommandGroupLabel>
                       <For each={hits()[i()]} keyed={(h) => h.value}>
                         {(h) => (
-                          <CommandItem class={h().where === undefined ? "rr" : "rr r2"} value={h().value} label={h().ref.title}>
+                          <CommandItem class={h().where === undefined ? "rr" : "rr r2"} value={h().value} label={shownTitle(h().ref)}>
                             <RefIcon symbol={h().icon} own={h().own} />
-                            <span class="rn one">{h().ref.title}</span>
+                            <span class="rn one">{shownTitle(h().ref)}</span>
                             <Show when={h().where !== undefined}>
                               <span class="rw one">{h().where}</span>
                             </Show>
@@ -383,7 +390,7 @@ export function RefPicker(props: {
                 )}
               </For>
               <Show when={ready()}>
-                <CommandEmpty class="nil">Nothing found</CommandEmpty>
+                <CommandEmpty class="nil">{t("threadBoot.attach.picker.none")}</CommandEmpty>
               </Show>
             </CommandList>
           </Command>
@@ -394,4 +401,4 @@ export function RefPicker(props: {
 }
 
 /** The picker's groups, in the order they stand: the order `hits` gives them in. */
-const GROUPS = ["Threads", "Projects", "Outcomes", "Tasks", "Views"] as const;
+const GROUPS = ["threadBoot.attach.picker.threads", "threadBoot.attach.picker.projects", "threadBoot.attach.picker.outcomes", "threadBoot.attach.picker.tasks", "threadBoot.attach.picker.views"] as const;

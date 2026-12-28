@@ -17,6 +17,8 @@ import { backgroundOf, backgroundThreadLabels, helperMode, peerMode, trayOrder }
 import type { BgJob, TrayItem, Turn } from "./blocks";
 import { peerTitle } from "./PeerCard";
 import { peek } from "./keptRows";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 export { KEPT_ROWS_MOST, keptRows, peek } from "./keptRows";
 
@@ -141,11 +143,11 @@ export function useTrayRows(o: {
     const r = o.row();
     const running = o.running();
     const on = r?.waiting_on as Row | null | undefined;
-    if (on && running) peer = peerTitle(threadOf(str(on.thread)), "", "another thread");
+    if (on && running) peer = peerTitle(threadOf(str(on.thread)), "", say("threadBoot.note.anotherThread"));
     if (!on)
       for (const t of o.turns()) {
         if (t.kind !== "ag") continue;
-        for (const b of t.blocks) if (b.kind === "peer_ask" && peerMode(b, r, running) === "holds") peer = peerTitle(threadOf(b.peerThread), b.peerLabel, "another thread");
+        for (const b of t.blocks) if (b.kind === "peer_ask" && peerMode(b, r, running) === "holds") peer = peerTitle(threadOf(b.peerThread), b.peerLabel, say("threadBoot.note.anotherThread"));
       }
     return peer;
   });

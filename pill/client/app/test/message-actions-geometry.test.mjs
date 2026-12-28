@@ -113,14 +113,14 @@ test("a member's message draws its words in a bubble of their own (.me-b), its r
   const versions = readFileSync(resolve(SRC, "thread/Versions.tsx"), "utf8");
   // The words (a dictated message's mark under them) or the edit's field in the bubble; the row (time, switcher, Copy,
   // Edit, Fork) after it, outside it, typed or dictated alike.
-  assert.match(versions, /<div class="me-b" data-dict=\{[^{}]*\}>\s*<Show\s+when=\{editing\(\)\}\s+fallback=\{\s*<>\s*\{props\.children\}\s*<MeDictated when=\{!!props\.dictated\} \/>\s*<\/>\s*\}\s*>[\s\S]*?<\/Show>\s*<\/div>\s*<Show when=\{!editing\(\)\}>\s*<span class="me-tl"[^>]*>/);
+  assert.match(versions, /<div class="me-b" data-dict=\{[^{}]*\}[^>]*>\s*<Show\s+when=\{editing\(\)\}\s+fallback=\{\s*<>\s*\{props\.children\}\s*<MeDictated when=\{!!props\.dictated\} \/>\s*<\/>\s*\}\s*>[\s\S]*?<\/Show>\s*<\/div>\s*<Show when=\{!editing\(\)\}>\s*<span class="me-tl"[^>]*>/);
   assert.doesNotMatch(versions, /MeFoot|me-foot/);
   // A message on its way is drawn as it will settle: its words in the same bubble, so nothing moves when it lands.
   const thread = readFileSync(resolve(SRC, "thread/Thread.tsx"), "utf8");
   // (Its words, or a discussion's first message's brief drawn as its copy's will be: `BriefedWords`, #39137 N1.)
   // Its words come in as the reader sends it: rising under the top of the thread (`me-in`, Prompt-to-Top), or its bubble
   // growing (`arriveSent`, on `.me-b`). Never its own box, which the thread reads its place from.
-  assert.match(thread, /<article class=\{entering \? "me me-snt me-in" : "me me-snt"\} data-bub="" data-pending=\{p\(\)\.id\}>\s*<h3 class="sr">You<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\} ref=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
+  assert.match(thread, /<article class=\{entering \? "me me-snt me-in" : "me me-snt"\} data-bub="" data-pending=\{p\(\)\.id\}>\s*<h3 class="sr">\{youSaid\(\)\}<\/h3>[\s\S]*?<div class="me-b" data-dict=\{[^{}]*\} lang=\{bodyLang\(raw\(\)\)\} ref=\{[^{}]*\}>\s*<Show\s+when=\{briefed\(\) && splitBrief\(raw\(\)\)\}\s+fallback=\{\s*<Said\s/);
   const css = readFileSync(resolve(SRC, "design/message-actions.css"), "utf8");
   assert.match(css, /^article\.me\[data-bub\]\{display:flex;flex-direction:column;align-items:flex-end;padding:0;border-radius:0;background:none;/m);
   assert.match(css, /^\.me-b\{max-width:100%;min-width:0;padding:12px 16px;border-radius:12px;background:var\(--panel\);/m);

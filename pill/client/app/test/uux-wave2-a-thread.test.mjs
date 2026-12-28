@@ -13,10 +13,11 @@ import { SYNC_FRAMES, load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
+/** `say`: `t` by another name, where a source has a `t` of its own. */
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 
 const B = await load("thread/blocks", SYNC_FRAMES);
-const { sysHeading } = await load("thread/systemMessage");
+const { sysHeading } = await load("thread/systemSaid");
 
 const ME = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const PEER = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -33,7 +34,6 @@ const peerAsk = (more = {}) => ({ kind: "peer_ask", ask_id: "pask_1", direction:
 test("T1: one vocabulary for state, mode and kind, as the lab's STATE, MODE and KIND", () => {
   assert.deepEqual({ ...B.MODE }, { holds: "Waiting on it", you: "Waiting on you", background: "In the background" });
   for (const [k, w] of Object.entries({ running: "Running", queued: "Queued", done: "Done", failed: "Failed", stuck: "Stuck", stopped: "Stopped", stopping: "Stopping", timed_out: "Timed out", waiting: "No reply yet", open: "Waiting on you", settled: "Settled", idle: "Idle" })) assert.equal(B.STATE[k], w, k);
-  assert.equal(B.OPEN_THREAD, "Open thread");
   assert.equal(B.KIND.subagent.stop, "Stop sub-agent");
   assert.equal(B.KIND.helper.stop, "Stop thread");
   assert.equal(B.KIND.job.stop, "Stop job");
@@ -49,12 +49,12 @@ test("T1: the sub-agent card and the ask card stand on one shell, with the shell
   assert.equal((card.match(/<MindCard\b/g) ?? []).length, 1, "the sub-agent card");
   const crew = source("thread/CrewCard.tsx");
   assert.doesNotMatch(crew, /<MindCard\b/, "one card for the helpers a turn started, never a card each");
-  assert.match(crew, /aria-label=\{`\$\{OPEN_THREAD\}: \$\{name\(\)\}/, "a row opens its thread, in the shell's words");
+  assert.match(crew, /aria-label=\{`Open thread: \$\{name\(\)\}/, "a row opens its thread, in the shell's words");
   assert.doesNotMatch(crew, /\bMODE\b|In the background|Waiting on you|Waiting on it/, "and says no mode word");
   assert.doesNotMatch(card, />\s*Open\s*</, "Open became Open thread (the shell's)");
   assert.doesNotMatch(card, /Show in lineage|>\s*Inspect\s*</);
   const shell = source("thread/MindCard.tsx");
-  assert.match(shell, /OPEN_THREAD/);
+  assert.match(shell, /`Open thread: \$\{/);
   assert.doesNotMatch(shell, /\bMODE\b/, "the shell says no mode word (owner, 20 Dec 2026)");
   // #11: since T8 the sub-agent's Open thread opens its run as a thread, no dialog: neither the shell nor a card (nor a
   // nested run's row) says one opens, and the inspector's keys are gone. Another popup (a menu) stays free to say so.
@@ -75,7 +75,7 @@ test("T1: a card opens from anywhere on its face, says no mode word, and has a f
   assert.doesNotMatch(shell, /\bMODE\b/, "the shell reads no mode word");
   assert.doesNotMatch(shell, /shownMode|modeWord\(\)|class="mc-m/, "no mode word, on the foot or the phone's link");
   assert.doesNotMatch(shell, /In the background"|Waiting on you"|Waiting on it"/, "the card says no mode word");
-  assert.match(shell, /aria-label=\{`\$\{props\.label\}\$\{props\.status && props\.state \? `, \$\{props\.state\}` : ""\}\. \$\{OPEN_THREAD\}`\}/, "the phone's link: its name, how it stands, then Open thread");
+  assert.match(shell, /aria-label=\{props\.status && props\.state \? `\$\{props\.label\}, \$\{props\.state\}\. Open thread` : `\$\{props\.label\}\. Open thread`\}/, "the phone's link: its name, how it stands, then Open thread");
   assert.match(shell, /<Show when=\{props\.line \|\| \(props\.status \? "" : props\.state\)\}>\{\(line\) => <span class="mc-l one q">\{line\(\)\}<\/span>\}<\/Show>/, "how it stands is said once: at the end, else on the second line");
   assert.match(shell, /const stop = \(\) => \(props\.mode === "holds"/, "Stop thread still while it holds the turn");
   assert.match(shell, /data-mode=\{props\.mode \?\? undefined\}/);
@@ -83,7 +83,7 @@ test("T1: a card opens from anywhere on its face, says no mode word, and has a f
   // No "Open the thread" button in the foot: one stretched button over the face, a sibling before what the card shows.
   assert.doesNotMatch(shell, /mc-open/);
   assert.match(shell, /<div class="mc-b" data-openable=\{props\.onOpen \? "" : undefined\}>\s*<Show when=\{props\.onOpen\}>\s*<button\s+type="button"\s+class="mc-hit"/);
-  assert.match(shell, /class="mc-hit"[\s\S]*?aria-label=\{`\$\{OPEN_THREAD\}: \$\{props\.name \|\| props\.label\}`\}[\s\S]*?\/>\s*<\/Show>\s*\{props\.children\}\s*<\/div>/, "self-closing: it wraps nothing, so no button inside a button");
+  assert.match(shell, /class="mc-hit"[\s\S]*?aria-label=\{`Open thread: \$\{props\.name \|\| props\.label\}`\}[\s\S]*?\/>\s*<\/Show>\s*\{props\.children\}\s*<\/div>/, "self-closing: it wraps nothing, so no button inside a button");
   assert.match(shell, /<Show when=\{stop\(\) \|\| props\.actions\}>\s*<div class="mc-f">/, "no empty foot");
   const css = readFileSync(resolve(SRC, "design/thread-unified.css"), "utf8");
   assert.doesNotMatch(css, /\.mc-m\b/, "no dead mode-word rule");
@@ -253,7 +253,7 @@ test("Phase 3b: the consult's Pause and Stop stand in the shell's foot, and ask 
   assert.match(card, /if \(id !== seq\) return;/);
   assert.match(card, /import \{[^}]*\bisPauseStillSettling\b[^}]*\} from "\.\/peerConsultBlocks";/, "a pause still settling is read as the hub says it");
   assert.match(card, /if \(id !== seq\) return;\s*const settling = name === "consult\.pause" && isPauseStillSettling\(reason\);\s*if \(!settling\) rest\(\);\s*props\.onRefused\(/, "a pause still settling keeps resting as Pausing; every other refusal gives both back");
-  assert.match(source("thread/peerConsultBlocks.ts"), /\[PAUSE_STILL_SETTLING_RE, "Still pausing on its machine\."\]/, "one pattern for its words and its rest");
+  assert.match(source("thread/peerConsultBlocks.ts"), /\[PAUSE_STILL_SETTLING_RE, "thread\.consult\.refused\.settling"\]/, "one pattern for its words and its rest");
   assert.doesNotMatch(card, /role="status"/, "no live region in the card: the column holds none");
   assert.match(card, /role="timer" aria-live="off"/);
 });
@@ -556,7 +556,7 @@ test("T4: both of the pane's thread rows read the title and the role from their 
   const tray = source("thread/Tray.tsx");
   // A job titled by what it does is words, its raw command code (AN-3 `TrayItem.code`).
   assert.match(tray, /class=\{item\(\)\.kind === "job" && item\(\)\.code !== false \? "tray-1 one code" : "tray-1 one"\} title=\{item\(\)\.name\}/);
-  assert.match(tray, /aria-label=\{`\$\{item\(\)\.name\}, \$\{item\(\)\.who\}, \$\{word\(\)\}`\}/);
+  assert.match(tray, /aria-label=\{pair\(pair\(item\(\)\.name, item\(\)\.who\), word\(\)\)\}/);
 });
 
 test("T4: the group starts folded, the job sheet is built on the shipped output, and the pane draws both", () => {
@@ -583,7 +583,7 @@ test("T5: the message lines join the activity family, and the thread's first suc
   assert.equal(sysHeading("System message"), "System message");
   assert.equal(sysHeading(" system update "), "System message");
   assert.equal(sysHeading(""), "System message");
-  assert.match(thread, /import \{ sysHeading \} from "\.\/systemMessage";/);
+  assert.match(thread, /import \{ sysHeading, systemSaid \} from "\.\/systemSaid";/);
   assert.match(thread, /<h3 class="sr">\{heading\(\)\}<\/h3>/);
   // Icon first, chevron last; the agent's name before its tag; "Open thread" for a sender with no name.
   assert.match(thread, /<Ic i=\{props\.icon \?\? "i-pulse"\} class="ic s act-i" \/>\s*<span class="sys-sum">/);
@@ -635,7 +635,7 @@ test("T11: More holds one Move to item, which opens one window and sends the shi
   assert.doesNotMatch(thread, /Move out of the project|`Move to \$\{/);
   const mv = source("thread/MoveTo.tsx");
   assert.match(mv, /title="Move to"/);
-  assert.match(mv, /label=\{`Move \$\{named\(\)\} to`\}/);
+  assert.match(mv, /label=\{named\(\) \? `Move \$\{named\(\)\} to` : "Move this thread to"\}/);
   assert.match(mv, /label="Find a project"/);
   assert.match(mv, /No match/);
   assert.match(mv, /Here now/);
@@ -675,7 +675,7 @@ test("T11: More holds one Move to item, which opens one window and sends the shi
   assert.match(mv, /const tid = toast\(\{ text: `Moved to/);
   // The lead, then why, ended once whether the hub's words came with a last stop or not (said live: move-thread-follow).
   assert.match(mv, /toast\(\{ id: tid, text: moveRefused\(lead, said\), subtitle: title, tone: "fault", actions: \[\] \}\)/);
-  assert.match(mv, /const moveRefused = \(lead: string, said: string\): string => \(said \? `\$\{lead\} \$\{\/\[\.!\?\]\$\/\.test\(said\) \? said : `\$\{said\}\.`\}` : lead\);/);
+  assert.match(mv, /const moveRefused = \(lead: string, said: string\): string => \(said \? `\$\{lead\} \$\{\/\[\.!\?。！？\]\$\/\.test\(said\) \? said : `\$\{said\}\.`\}` : lead\);/);
   // The one alert is the resume question's own refusal (#30792), inside its open sheet; a move's refusal is a toast.
   assert.equal((mv.match(/role="alert"/g) ?? []).length, 1);
   assert.match(mv, /<p class="u-note fault mvr-why" role="alert">\s*<Ic i="i-fault" class="u-ic" \/>\s*<span>\{why\(\)\}<\/span>/);
@@ -839,7 +839,7 @@ test("S6: only an agent's or Pill's Hive discussion says how to keep it, until i
   const thread = source("thread/Thread.tsx");
   assert.match(thread, /aria-label=\{`Pin \$\{str\(row\(\)\?\.title\) \|\| "this thread"\}`\}/);
   assert.match(thread, /const keeps = !!row\(\) && agentsDiscussion\(discussionFacts\(\)\) && !joined\(\);/, "the toast follows the same rule as the line");
-  assert.match(thread, /"Added to Discussions"/);
+  assert.match(thread, /keeps \? "Added to Discussions" : "Pinned"/);
   assert.match(thread, /"Removed from Discussions"/);
   // #14: U1-Nav's noteJoined, called where a reply is taken (Stage 2 seam).
   assert.match(source("thread/Composer.tsx"), /if \(a\.ok\) noteJoined\(thread\);/);

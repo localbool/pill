@@ -26,6 +26,8 @@ import { growField } from "./NoteEditCard";
 import { useTouchOnlyPointer } from "./composerKeys";
 import { samePick, type Span } from "./samePick";
 import { shownRect } from "./shownRect";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 interface Picked extends Span {
   /** The selection's middle, and its top or foot. */
@@ -112,10 +114,10 @@ function dockOf(root: HTMLElement, words: DOMRect): Docked {
 /** A reason a vocabulary term was not added, as the member reads it. */
 function notAdded(a: { ok: boolean; output?: unknown; reason?: unknown }): string {
   const said = JSON.stringify(a.output ?? a.reason ?? "").toLowerCase();
-  if (said.includes("already") || said.includes("exists")) return "Already in vocabulary";
-  if (said.includes("at most")) return "The vocabulary is full";
-  if (said.includes("members only") || said.includes("not allowed")) return "Only a member can add terms";
-  return "Not added";
+  if (said.includes("already") || said.includes("exists")) return t("thread.select.vocab.already");
+  if (said.includes("at most")) return t("thread.select.vocab.full");
+  if (said.includes("members only") || said.includes("not allowed")) return t("thread.select.vocab.members");
+  return t("thread.select.vocab.notAdded");
 }
 
 /**
@@ -486,11 +488,11 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     if (!p || adding === turn) return;
     const mine = (adding = turn);
     let added = false;
-    let words = "Not added";
+    let words = t("thread.select.vocab.notAdded");
     try {
       const a = (await send("dictation.vocab_add", { term: p.text.trim() }).answer) as { ok: boolean; output?: { kind?: string }; reason?: unknown };
       added = a.ok && a.output?.kind !== "skipped";
-      words = added ? "Added to vocabulary" : notAdded(a);
+      words = added ? t("thread.select.vocab.added") : notAdded(a);
     } catch {
       // Not sent: "Not added".
     }
@@ -589,17 +591,17 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
           <Show
             when={citing()}
             fallback={
-              <div class="slb" role="toolbar" aria-label="Selection">
+              <div class="slb" role="toolbar" aria-label={t("thread.select.selection")}>
                 <Show when={props.onCite}>
                   <button type="button" class="btn ton" onClick={() => cite(picked())}>
                     <Ic i="i-words" class="ic s" />
-                    Cite
+                    {t("thread.select.cite")}
                   </button>
                 </Show>
                 <Show when={termable(p().text)}>
                   <button type="button" class="btn ton" onClick={() => void toVocab(picked())}>
                     <Ic i="i-book" class="ic s" />
-                    Add to vocabulary
+                    {t("thread.select.vocab.add")}
                   </button>
                 </Show>
                 <Show when={said()}>
@@ -612,7 +614,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
           >
             <form
               class="slc"
-              aria-label="Cite"
+              aria-label={t("thread.select.cite")}
               onSubmit={(e) => {
                 e.preventDefault();
                 attach();
@@ -625,17 +627,17 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
               <div class="slq">
                 <q class="ctq">{excerptOf(p().text)}</q>
                 {/* While it records, the bar's own Cancel is the only one. */}
-                <button type="button" class="ib slx" aria-label="Cancel" title="Cancel" disabled={voice.on()} onClick={cancel}>
+                <button type="button" class="ib slx" aria-label={t("thread.select.cancel")} title={t("thread.select.cancel")} disabled={voice.on()} onClick={cancel}>
                   <Ic i="i-x" class="ic s" />
                 </button>
               </div>
               <div class={{ slr: true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined}>
                 <label class="fld">
-                  <span class="sr">Comment</span>
+                  <span class="sr">{t("thread.select.comment")}</span>
                   <textarea
                     ref={(el) => (field = el)}
                     rows="1"
-                    placeholder="Comment"
+                    placeholder={t("thread.select.comment")}
                     autocomplete="off"
                     onInput={(e) => (growField(e.currentTarget, CITE_FIELD_MOST), voice.clearNotice())}
                     onKeyDown={(e) => {
@@ -645,7 +647,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
                   />
                 </label>
                 <VoiceButton id={voice.mic} quiet onText={(w) => field && (insertAt(field, w), growField(field, CITE_FIELD_MOST), field.focus())} />
-                <button type="submit" class="ib fil" aria-label="Attach">
+                <button type="submit" class="ib fil" aria-label={t("thread.select.attach")}>
                   <Ic i="i-check" />
                 </button>
                 <VoiceBar host={voice} field={() => field} />

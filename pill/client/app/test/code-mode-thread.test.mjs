@@ -832,9 +832,9 @@ test("pictures are drawn under their line, keyed by file and called by the line'
   const pics = T.slice(T.indexOf("function LinePictures("), T.indexOf("/** A script's steps past those"));
   assert.match(pics, /<For each=\{props\.item\.images\} keyed=\{\(path\) => path\}>/);
   assert.match(pics, /<LocalImage thread=\{props\.thread\} src=\{pictureSrc\(path\(\)\)\} alt=\{called\(at\(\)\)\} title=\{called\(at\(\)\)\}/);
-  assert.match(pics, /pictureName\(shownLabel\(props\.item\), at, props\.item\.images\?\.length \?\? 0\)/);
+  assert.match(pics, /pictureName\(saidLabel\(props\.item\), at, props\.item\.images\?\.length \?\? 0\)/);
   // Several are a group with a name; a bare span would keep its name to itself.
-  assert.match(pics, /<span class="al-pics".* role=\{n\(\) > 1 \? "group" : undefined\} aria-label=\{picturesName\(shownLabel\(props\.item\), n\(\)\)\}>/);
+  assert.match(pics, /<span class="al-pics".* role=\{n\(\) > 1 \? "group" : undefined\} aria-label=\{picturesName\(saidLabel\(props\.item\), n\(\)\)\}>/);
   // Its class is its own: `.alp` is the assistant's list panel, whose padding and ground it would take.
   assert.match(pics, /class="al-pics"/);
   assert.doesNotMatch(source("design/assistant.css"), /\.al-pics\b/);

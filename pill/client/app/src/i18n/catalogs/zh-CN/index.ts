@@ -21,6 +21,7 @@ import { wiki } from "./wiki";
 import { roles } from "./roles";
 import { project } from "./project";
 import { thread } from "./thread";
+import { threadBoot } from "./threadBoot";
 import { composer } from "./composer";
 import { actions } from "./actions";
 import { voice } from "./voice";
@@ -61,6 +62,7 @@ export const words: { readonly [N in keyof English]: Translated<English[N]> } = 
   roles,
   project,
   thread,
+  threadBoot,
   composer,
   actions,
   voice,

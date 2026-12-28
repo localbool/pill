@@ -12,9 +12,11 @@ import { Btn } from "../kit/Button";
 import { CopyButton } from "../kit/Code";
 import { Ic } from "../ui";
 import { useTouchOnlyPointer } from "./composerKeys";
-import { PASTE_KIND_ICON, detectPasteKind, pasteMetrics } from "./sentPaste";
+import { PASTE_KIND_ICON, detectPasteKind, kindSaid, pasteMetrics } from "./sentPaste";
 import type { PasteWords } from "./sentPaste";
 import { closeSentPaste, sentPasteOpen } from "./sentPasteView";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 import "../design/composer-superpowers.css";
 
 /**
@@ -68,15 +70,15 @@ export function PasteModal(props: {
   return (
     <Sheet
       open={!!props.paste}
-      label={`Paste: ${kind()}`}
+      label={t("composer.paste.label", { kind: kindSaid(kind()) })}
       title={
         <span class="pm-h">
           <Ic i={PASTE_KIND_ICON[kind()]} class="ic s pm-ic" />
           <span class="pm-n">
-            <span class="pm-k">{kind()}</span>
+            <span class="pm-k">{kindSaid(kind())}</span>
             <span class="pm-m num">{pasteMetrics(edited())}</span>
           </span>
-          <CopyButton class="pm-cp" text={() => editedNow} label="Copy text" />
+          <CopyButton class="pm-cp" text={() => editedNow} label={t("composer.paste.copy")} />
         </span>
       }
       onClose={close}
@@ -87,7 +89,7 @@ export function PasteModal(props: {
     >
       <Show when={props.paste && props.readOnly}>
         <div class="pm-comp pm-ro u-on-float">
-          <pre class="pm-t" tabindex="0" role="region" aria-label="Pasted text">
+          <pre class="pm-t" tabindex="0" role="region" aria-label={t("composer.paste.words")}>
             {props.paste!.text}
           </pre>
         </div>
@@ -100,7 +102,7 @@ export function PasteModal(props: {
               fill(el, untrack(() => editedNow || opening()));
             }}
             class="pm-t"
-            aria-label="Pasted text"
+            aria-label={t("composer.paste.words")}
             autocorrect="off"
             autocapitalize="off"
             spellcheck="false"
@@ -114,17 +116,17 @@ export function PasteModal(props: {
           />
           <div class="pm-a">
             <Btn kind="quiet" class="pm-rm" icon="i-trash" onClick={() => props.onRemove?.()}>
-              Remove
+              {t("composer.box.remove")}
             </Btn>
             <span class="pm-sp" />
             <Btn class="pm-inl" onClick={() => props.onExpand?.(editedNow)}>
-              Expand inline
+              {t("composer.paste.expand")}
             </Btn>
             <Btn kind="quiet" class="pm-no" onClick={close}>
-              Cancel
+              {t("composer.box.cancel")}
             </Btn>
             <Btn kind="pri" class="pm-save" onClick={() => props.onSave?.(editedNow)}>
-              Save
+              {t("composer.box.save")}
             </Btn>
           </div>
         </div>

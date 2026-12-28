@@ -10,6 +10,8 @@
 // a page of callouts nested hundreds deep is read a bounded number of times, never once a level.
 
 import { codeRanges, fencedBlocks } from "./codeRanges";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export type Piece =
   | { kind: "md"; text: string }
@@ -65,7 +67,14 @@ export function cardsIn(text: string): Array<{ kind: "md"; text: string } | { ki
 
 /** A callout's kind, as GitHub writes it: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`. */
 export type Tone = "note" | "tip" | "important" | "warning" | "caution";
-export const TONES: Readonly<Record<Tone, string>> = { note: "Note", tip: "Tip", important: "Important", warning: "Warning", caution: "Caution" };
+/** What each is titled where its writer gave none, in the app's language as it is read. */
+export const TONES: Readonly<Record<Tone, string>> = {
+  get note() { return t("thread.md.tone.note"); },
+  get tip() { return t("thread.md.tone.tip"); },
+  get important() { return t("thread.md.tone.important"); },
+  get warning() { return t("thread.md.tone.warning"); },
+  get caution() { return t("thread.md.tone.caution"); },
+};
 
 /** A wiki page's own blocks, by the word after their fence. */
 const WIKI_BLOCKS: Readonly<Record<string, "mermaid" | "palette" | "typography" | "gallery">> = {

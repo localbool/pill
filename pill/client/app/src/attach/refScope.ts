@@ -9,6 +9,8 @@
 
 import type { Row } from "@pill/sync";
 import { isAssistantThread } from "./format";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -89,9 +91,9 @@ export function refScope(target: { project?: string | null; threadRow?: Row | nu
     outcome: (o) => fits(sealedOfProject(s(o.project) || null)),
     item: (i) => fits(sealedOfProject(s(i.project) || null)),
     view: (v) => !(receiver && isAssistantThread(receiver, own) && !ownerTier(receiver)) && fits(sealedOfProject(s(v.project) || null)),
-    where: (t, projectName) => {
-      if (isAssistantThread(t, own)) return ownerTier(t) ? "Assistant" : s((t.assistant as Row | null | undefined)?.contact_name) || "Assistant";
-      return projectName.get(s(t.project)) ?? "Home";
+    where: (thread, projectName) => {
+      if (isAssistantThread(thread, own)) return (ownerTier(thread) ? "" : s((thread.assistant as Row | null | undefined)?.contact_name)) || t("threadBoot.attach.assistant");
+      return projectName.get(s(thread.project)) ?? t("threadBoot.attach.home");
     },
   };
 }

@@ -13,11 +13,16 @@ import { SELF_SENT, systemSummary, templateSummary } from "./systemMessage";
 import { parseConsult, parsePeerAnswer, parsePeerAsk } from "./peerConsultBlocks";
 import type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
 import { took } from "../times";
-import { PASCAL_LEAD, bareToolId, humanizeJobCommand, isBoilerplate, isInternalAction, jobTitleIsCode, readCategory, readToolId, readVisibility, settleProgressiveLabel, summarizeWork } from "./actionLanguage";
+import { PASCAL_LEAD, bareToolId, humanizeJobCommand, isBoilerplate, isInternalAction, jobTitleIsCode, readCategory, readToolId, readVisibility, saidJob, settleProgressiveLabel, summarizeWork } from "./actionLanguage";
 import type { ActionCategory, ActionVisibility } from "./actionLanguage";
 import { codeModeSource, isCodeModeCall, readCodeModeCalls, readCreatedEntities, readImages, readInnerCalls, readInnerPast, readInnerTools, readIntegration, stripScriptWrapper, unsettledError } from "./codeMode";
 import { creatingTool, kindOfId, madeKinds } from "../attach/entityIds";
 import type { CodeModeCall, CodeModeStep } from "./codeMode";
+import { stateWords } from "./lineage";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
 export type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultBlocks";
 
@@ -286,6 +291,8 @@ export type Turn = TurnSeq &
 
 /** What a session divider says: a context cleared, or a session rotated. */
 export type DividerLabel = "Context cleared" | "Session rotated";
+/** A divider's words as they are drawn: its label is kept on the turn in English, whatever the app speaks. */
+export const dividerSaid = (label: DividerLabel): string => (label === "Context cleared" ? say("thread.note.divider.cleared") : say("thread.note.divider.rotated"));
 
 /** One end of a handoff (`HandoffEnd`): a model (in a harness, at an effort), a place or an account. */
 export type HandoffEndOf = { kind: "model"; model: string; harness: string | null; effort: string | null } | { kind: "place"; place: string } | { kind: "account"; account: string } | { kind: "unknown" };
@@ -1145,7 +1152,7 @@ export function stepDetailOf(detail: ActionDetail | null | undefined, step: Pick
   // ended well returned is no reason (a call it never waited for). What the call itself kept comes first.
   const scriptError = () => (step.scriptState === "failed" && stripScriptWrapper(s(detail.output)).trim()) || null;
   const failedQuietly = !!call && call.ok === false && !call.output && unsettledError(call.error);
-  const out: ActionDetail = { output: call ? (failedQuietly ? (scriptError() ?? (call.error ? "Stopped before it returned" : null)) : ((unsettledError(call.error) ? undefined : call.error) ?? call.output ?? null)) : null };
+  const out: ActionDetail = { output: call ? (failedQuietly ? (scriptError() ?? (call.error ? say("thread.note.fail.stoppedFirst") : null)) : ((unsettledError(call.error) ? undefined : call.error) ?? call.output ?? null)) : null };
   const tool = call?.toolId || step.toolId || detail.tool;
   if (tool) out.tool = tool;
   const input = call?.input ?? (step.stepPath ? { path: step.stepPath } : undefined);
@@ -1473,8 +1480,8 @@ export function failReason(detail: ActionDetail | null | undefined): string {
     .filter((l) => l && !/^[\s{}\[\](),]*$/.test(l));
   const line = [...lines].reverse().find((l) => WRONG.test(l)) ?? lines[lines.length - 1] ?? "";
   if (line) return clipped(line, REASON);
-  if (detail.closed_by_node) return "The turn ended before it returned";
-  if (typeof detail.exit_code === "number" && detail.exit_code !== 0) return `Exit code ${detail.exit_code}`;
+  if (detail.closed_by_node) return say("thread.note.fail.endedFirst");
+  if (typeof detail.exit_code === "number" && detail.exit_code !== 0) return say("thread.note.fail.exitCode", { code: String(detail.exit_code) });
   return "";
 }
 
@@ -1752,7 +1759,6 @@ export function safeGoogleVerificationActionHref(url: unknown): string {
 /** Every link in `text` without its query or fragment: a verification's holds a one-time sign-in. */
 const cutLinks = (text: string): string => text.replace(/(https?:\/\/[^\s"'<>`?#]*)[?#][^\s"'<>`]*/gi, "$1");
 
-const VERIFY_REASON = "Verify your account to continue.";
 
 /**
  * Google asking for Antigravity's account to be verified, from a failed turn's error: the banner's own two lines, as the
@@ -1767,7 +1773,7 @@ function verificationOf(raw: string): TurnVerification | null {
   if (!banner && !safeGoogleVerificationHref(refusal?.[2]?.replace(/[.,;\]]+$/, ""))) return null;
   const said = (banner ? lines.find((l) => /^reason:/i.test(l))?.slice("reason:".length) : undefined) ?? /Reason:([\s\S]*)/i.exec(refusal?.[1] ?? "")?.[1] ?? "";
   const reason = cutLinks(said).replace(/\s+/g, " ").replace(/\.{2,}/g, ".").trim();
-  return { harness: "antigravity", reason: clipped(reason || VERIFY_REASON, REASON), credentialsCleared: /Cleared credential file/i.test(raw) || (!banner && /isn['’]t signed in/i.test(raw)) };
+  return { harness: "antigravity", reason: clipped(reason || say("thread.verify.reason"), REASON), credentialsCleared: /Cleared credential file/i.test(raw) || (!banner && /isn['’]t signed in/i.test(raw)) };
 }
 
 /**
@@ -1780,11 +1786,11 @@ export function turnFailure(turn: Pick<Extract<Turn, { kind: "ag" }>, "live" | "
   if (turn.live || turn.how !== "failed") return null;
   const raw = (turn.error ?? "").trim();
   const verification = raw ? verificationOf(raw) : null;
-  if (verification) return { head: "Verification required", reason: verification.reason, detail: cutLinks(shownOutput(raw)), verification };
+  if (verification) return { head: say("thread.verify.head"), reason: verification.reason, detail: cutLinks(shownOutput(raw)), verification };
   const reason = raw ? errorLine(raw) : "";
   const shown = raw ? shownOutput(raw) : "";
   const detail = shown && shown.replace(/\s+/g, " ").trim() !== reason ? shown : "";
-  const head = reason ? "Turn failed" : turn.blocks.length ? "Turn failed before it finished" : "Turn failed before replying";
+  const head = reason ? say("thread.note.fail.turn") : turn.blocks.length ? say("thread.note.fail.turnUnfinished") : say("thread.note.fail.turnUnsaid");
   return { head, reason, detail };
 }
 
@@ -1900,50 +1906,57 @@ export function ownMessage(from: Row | null | undefined, me: string | null | und
 // read them as they are (`test/uux-wave2-a-thread.test.mjs`).
 
 /** Every state word a card, a row or a line says: the lab's `STATE` (`lab/public/exec/exec.js:11-15`). */
-export const STATE: Readonly<Record<string, string>> = {
-  running: "Running",
-  queued: "Queued",
-  starting: "Starting",
-  sending: "Sending",
-  unsent: "Waiting to send",
-  done: "Done",
-  failed: "Failed",
-  stuck: "Stuck",
-  stopped: "Stopped",
-  stopping: "Stopping",
-  timed_out: "Timed out",
-  waiting: "No reply yet",
-  answered: "Answered",
-  sent: "Sent",
-  ended: "Ended",
-  open: "Waiting on you",
-  withdrawn: "Withdrawn",
-  dismissed: "Dismissed",
-  idle: "Idle",
-  no_model: "Waiting for a model",
-  settled: "Settled",
-};
+export const STATE: Readonly<Record<string, string>> = stateWords({
+  running: "threadBoot.note.state.running",
+  queued: "threadBoot.note.state.queued",
+  starting: "threadBoot.note.state.starting",
+  sending: "thread.note.state.sending",
+  unsent: "thread.note.state.unsent",
+  done: "threadBoot.note.state.done",
+  failed: "threadBoot.note.state.failed",
+  stuck: "threadBoot.note.state.stuck",
+  stopped: "threadBoot.note.state.stopped",
+  stopping: "threadBoot.note.state.stopping",
+  timed_out: "threadBoot.note.state.timedOut",
+  waiting: "threadBoot.note.state.waiting",
+  answered: "threadBoot.note.state.answered",
+  sent: "threadBoot.note.state.sent",
+  ended: "threadBoot.note.state.ended",
+  open: "thread.note.state.open",
+  withdrawn: "thread.note.state.withdrawn",
+  dismissed: "thread.note.state.dismissed",
+  idle: "threadBoot.note.state.idle",
+  no_model: "thread.note.state.noModel",
+  settled: "threadBoot.note.state.settled",
+});
 
 /** The two modes, in one word each, and a question for the member that holds the turn. */
-export const MODE = { holds: "Waiting on it", you: "Waiting on you", background: "In the background" } as const;
+export const MODE = {
+  get holds() {
+    return say("thread.note.holds");
+  },
+  get you() {
+    return say("thread.note.state.open");
+  },
+  get background() {
+    return say("thread.note.inBackground");
+  },
+};
 export type Mode = keyof typeof MODE;
 
 /** The kinds of mind a thread meets: one icon a kind, the same on a card and on a row; its word; what its Stop says. */
 export const KIND = {
-  subagent: { icon: "i-fork", word: "Sub-agent", stop: "Stop sub-agent" },
-  helper: { icon: "i-fork", word: "Helper thread", stop: "Stop thread" },
-  made: { icon: "i-fork", word: "Thread for another role", stop: "Stop thread" },
-  discussion: { icon: "i-bubble", word: "Discussion with Hive", stop: "" },
-  consult: { icon: "i-users", word: "Second opinion", stop: "" },
-  peer: { icon: "i-users", word: "Question to another thread", stop: "" },
-  ask: { icon: "i-ask", word: "Question for you", stop: "" },
-  job: { icon: "i-term", word: "Tool call in the background", stop: "Stop job" },
-  render: { icon: "i-layers", word: "Render", stop: "Cancel" },
-} as const;
+  subagent: { icon: "i-fork", get word() { return say("threadBoot.note.subAgent"); }, get stop() { return say("thread.note.stopSubAgent"); } },
+  helper: { icon: "i-fork", get word() { return say("threadBoot.note.helperThread"); }, get stop() { return say("thread.note.stopThread"); } },
+  made: { icon: "i-fork", get word() { return say("threadBoot.note.otherRoleThread"); }, get stop() { return say("thread.note.stopThread"); } },
+  discussion: { icon: "i-bubble", get word() { return say("thread.note.hiveDiscussion"); }, stop: "" },
+  consult: { icon: "i-users", get word() { return say("thread.note.secondOpinion"); }, stop: "" },
+  peer: { icon: "i-users", get word() { return say("thread.note.peerQuestion"); }, stop: "" },
+  ask: { icon: "i-ask", get word() { return say("thread.note.askQuestion"); }, stop: "" },
+  job: { icon: "i-term", get word() { return say("thread.note.jobInBackground"); }, get stop() { return say("thread.note.stopJob"); } },
+  render: { icon: "i-layers", get word() { return say("thread.note.render"); }, get stop() { return say("thread.note.cancel"); } },
+};
 export type MindKind = keyof typeof KIND;
-
-/** "Inspect" became this; "Show in lineage" went with nothing in its place. */
-export const OPEN_THREAD = "Open thread";
 
 /** States a fault colour is for: nothing else on a card or a row has a hue. */
 export const BAD_STATES: ReadonlySet<string> = new Set(["failed", "stuck", "timed_out"]);
@@ -2020,10 +2033,10 @@ export function askMode(ask: Row | null | undefined, row: Row | null | undefined
 }
 
 /** The background group's own line, folded: "2 in the background". */
-export const backgroundWords = (n: number): string => `${n} in the background`;
+export const backgroundWords = (n: number): string => say("thread.note.backgroundCount", { n: String(n) });
 
 /** The group's own line while the thread waits on it (at rest, or a turn held by a row of it): its whole count. */
-export const waitingOnBackground = (n: number): string => `Waiting on ${n} in the background`;
+export const waitingOnBackground = (n: number): string => say("thread.note.waitingOnBackground", { n: String(n) });
 
 /** The background group's one line: "Waiting on 2 in the background" while the thread waits on it, else "2 in the background". */
 export const trayHeaderWords = (count: number, waiting: boolean): string => (waiting ? waitingOnBackground(count) : backgroundWords(count));
@@ -2159,14 +2172,14 @@ export type LiveEndKind = "stopping" | "you" | "ended" | "stuck" | "peer" | "hol
  * Null: nothing to say.
  */
 export function liveEndSays(f: LiveEndFacts): { kind: LiveEndKind; text: string } | null {
-  if (f.stopping) return { kind: "stopping", text: "Stopping" };
-  if (f.askHolds) return { kind: "you", text: "Waiting for your answer" };
-  if (!f.running && f.ended) return { kind: "ended", text: f.ended === "failed" ? "This turn failed." : f.ended === "stopped" ? "It was stopped." : "Queued" };
-  if (f.stuck) return { kind: "stuck", text: "Stuck" };
-  if (f.peer && f.running) return { kind: "peer", text: `Waiting for ${f.peer} to reply` };
+  if (f.stopping) return { kind: "stopping", text: STATE.stopping! };
+  if (f.askHolds) return { kind: "you", text: say("thread.note.live.yourAnswer") };
+  if (!f.running && f.ended) return { kind: "ended", text: f.ended === "failed" ? say("thread.note.live.failed") : f.ended === "stopped" ? say("thread.note.live.stopped") : STATE.queued! };
+  if (f.stuck) return { kind: "stuck", text: STATE.stuck! };
+  if (f.peer && f.running) return { kind: "peer", text: say("thread.note.live.peer", { name: f.peer }) };
   const holds = (f.holding.subagents ?? 0) + (f.holding.threads ?? 0) + (f.holding.consults ?? 0);
   if (holds > 0 && f.running) return { kind: "holding", text: waitingOnBackground(f.background) };
-  if (f.running) return { kind: "doing", text: f.doing || "Thinking" };
+  if (f.running) return { kind: "doing", text: f.doing || say("threadBoot.note.thinking") };
   if (f.background > 0) return { kind: "rest", text: waitingOnBackground(f.background) };
   return null;
 }
@@ -2197,23 +2210,43 @@ export interface HeadFacts {
  * "Stopped" comes before "Settled".
  */
 export function headWord(f: HeadFacts): string {
-  if (f.stopping) return STATE.stopping!;
+  if (f.stopping) return "Stopping";
   if (f.runWord) return f.runWord;
-  if (f.askHolds) return STATE.open!;
-  if (f.stuck) return STATE.stuck!;
-  if (f.queued) return STATE.queued!;
-  if (f.running) return STATE.running!;
-  if (f.waits === "sending" || f.waits === "unsent" || f.waits === "starting") return STATE[f.waits]!;
-  if (f.waits === "queued") return STATE.queued!;
-  if (f.waits === "model") return STATE.no_model!;
+  if (f.askHolds) return "Waiting on you";
+  if (f.stuck) return "Stuck";
+  if (f.queued) return "Queued";
+  if (f.running) return "Running";
+  if (f.waits === "sending" || f.waits === "unsent" || f.waits === "starting") return f.waits === "sending" ? "Sending" : f.waits === "unsent" ? "Waiting to send" : "Starting";
+  if (f.waits === "queued") return "Queued";
+  if (f.waits === "model") return "Waiting for a model";
   // Ruling 33: "Stopped" comes before "Settled"; B8 makes the one exception, an archived thread whose last turn
   // failed, which reads "Settled" until the owner says otherwise.
-  if (f.lastHow === "interrupted") return STATE.stopped!;
-  if (f.settled) return STATE.settled!;
-  if (f.lastHow === "failed") return STATE.failed!;
-  if (f.waits) return STATE.queued!;
-  return STATE.idle!;
+  if (f.lastHow === "interrupted") return "Stopped";
+  if (f.settled) return "Settled";
+  if (f.lastHow === "failed") return "Failed";
+  if (f.waits) return "Queued";
+  return "Idle";
 }
+
+/** The key of each word `headWord` says of its own. */
+const HEAD_SAYS = {
+  Stopping: "threadBoot.note.state.stopping",
+  "Waiting on you": "thread.note.state.open",
+  Stuck: "threadBoot.note.state.stuck",
+  Queued: "threadBoot.note.state.queued",
+  Running: "threadBoot.note.state.running",
+  Sending: "thread.note.state.sending",
+  "Waiting to send": "thread.note.state.unsent",
+  "Waiting for a model": "thread.note.state.noModel",
+  Starting: "threadBoot.note.state.starting",
+  Stopped: "threadBoot.note.state.stopped",
+  Settled: "threadBoot.note.state.settled",
+  Failed: "threadBoot.note.state.failed",
+  Idle: "threadBoot.note.state.idle",
+} as const satisfies Readonly<Record<string, Key>>;
+
+/** A thread's head word as it is drawn: `headWord` says it in English, which the head is compared by; any other as it is. */
+export const headSaid = (word: string): string => (Object.hasOwn(HEAD_SAYS, word) ? say(HEAD_SAYS[word as keyof typeof HEAD_SAYS]) : word);
 
 /** Whether two pieces of plain data (what the wire carries: lists, objects, words, numbers) say the same. */
 export function sameData(a: unknown, b: unknown): boolean {
@@ -2302,6 +2335,12 @@ export function jobLabel(command: string): string {
   return humanizeJobCommand(command);
 }
 
+/** The label of a job whose command says nothing. It is kept on a turn's lines in English, as every job's label is. */
+const A_COMMAND = "A command";
+
+/** A job's label (`BgJob.label`) as it is drawn, in the app's language. */
+export const jobSaid = (label: string): string => (label === A_COMMAND ? say("thread.job.aCommand") : saidJob(label));
+
 /**
  * The jobs a thread's agent started, from its job rows: what a member ran from the terminal is no tool call of the
  * agent's, so it is left out. Oldest first.
@@ -2313,7 +2352,7 @@ export function bgJobs(rows: Row[]): BgJob[] {
     if (!id) continue;
     if (s((r.by as Row | null | undefined)?.kind) === "member") continue;
     const at = n(r.at) || n(r.started);
-    out.push({ id, label: jobLabel(s(r.command)) || "A command", command: s(r.command), state: s(r.state), at, ended: n(r.ended) || null, exit: typeof r.exit_code === "number" ? r.exit_code : null, log: s(r.log) || null });
+    out.push({ id, label: jobLabel(s(r.command)) || A_COMMAND, command: s(r.command), state: s(r.state), at, ended: n(r.ended) || null, exit: typeof r.exit_code === "number" ? r.exit_code : null, log: s(r.log) || null });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -2321,18 +2360,28 @@ export function bgJobs(rows: Row[]): BgJob[] {
 /** Whether a job is still alive. */
 export const jobAlive = (state: string): boolean => state === "queued" || state === "running";
 
-/** How a tool call in the background ended, in its word. */
-export function bgEndWord(state: string, log: string | null = null): string {
+/** How a tool call in the background ended, in its word: in English, by which its line is picked (`BG_ENDED`). */
+export function bgEndWord(state: string, log: string | null = null): "Finished" | "Failed" | "Stopped" | "Timed out" {
   if (state === "stopped") return /time(d)? ?out|timeout/i.test(log ?? "") ? "Timed out" : "Stopped";
   if (state === "failed") return /time(d)? ?out|timeout/i.test(log ?? "") ? "Timed out" : "Failed";
   return "Finished";
 }
 
+/** The line of a tool call that ended, by how: with nothing said of its time, then with it. */
+const BG_ENDED = {
+  Finished: ["thread.job.finished", "thread.job.finishedIn"],
+  Failed: ["thread.job.failed", "thread.job.failedIn"],
+  Stopped: ["thread.job.stopped", "thread.job.stoppedIn"],
+  "Timed out": ["thread.job.timedOut", "thread.job.timedOutIn"],
+} as const;
+
 /** The words of a background line: where it started, or how and after how long it ended (ruling 27's `dur`). */
 export function backgroundLine(b: Pick<Extract<Block, { kind: "background" }>, "edge" | "state" | "label" | "took"> & { log?: string | null }): string {
-  if (b.edge === "start") return `Started in the background: ${b.label}`;
+  const name = jobSaid(b.label);
+  if (b.edge === "start") return say("thread.job.started", { name });
   const time = took(b.took);
-  return `${bgEndWord(b.state, b.log ?? null)} in the background: ${b.label}${time ? `, ${time}` : ""}`;
+  const [ended, endedIn] = BG_ENDED[bgEndWord(b.state, b.log ?? null)];
+  return time ? say(endedIn, { name, time }) : say(ended, { name });
 }
 
 /** When a block began: a run of work by its first piece, every other block by its own start. */
@@ -2395,7 +2444,7 @@ export function withBackground(turns: Turn[], jobs: BgJob[]): Turn[] {
 export const DISCUSSION_ACTION = /^(Start a discussion with a project's Hive|Started a discussion|Opened a discussion)/i;
 
 /** The words of a discussion's line in the flow. */
-export const discussionLine = (title: string): string => `Opened a discussion with Hive: ${title || "New discussion"}`;
+export const discussionLine = (title: string): string => (title ? say("thread.note.discussion", { title }) : say("thread.note.discussionNew"));
 
 /**
  * Whether a turn of the thread opened a discussion (an action `withDiscussions` pairs a line onto): only then is it worth
@@ -2487,9 +2536,9 @@ export function trayOrder(items: TrayItem[]): TrayItem[] {
 export function backgroundThreadLabels(title: string, role: string, made: boolean): { name: string; who: string } {
   const t = title.trim();
   const r = role.trim();
-  const kind = made ? "Thread for another role" : "Helper thread";
+  const kind = made ? say("threadBoot.note.otherRoleThread") : say("threadBoot.note.helperThread");
   if (t) return { name: t, who: r && r.toLowerCase() !== t.toLowerCase() ? r : kind };
-  return { name: r || "New thread", who: kind };
+  return { name: r || say("threadBoot.note.newThread"), who: kind };
 }
 
 /**
@@ -2499,14 +2548,14 @@ export function backgroundThreadLabels(title: string, role: string, made: boolea
  */
 export function backgroundOf(turns: Turn[], jobs: BgJob[], helpers: (thread: string, fallback: string) => { state: string; title: string; role: string; made: boolean; project: string | null }, row: Row | null | undefined, running: boolean, waitingByAction: boolean): TrayItem[] {
   const out: TrayItem[] = [];
-  for (const j of jobs) if (jobAlive(j.state)) out.push({ key: `job:${j.id}`, kind: "job", name: j.label, who: "Tool call", state: j.state, at: j.at, job: j.id, code: jobTitleIsCode(j.command) });
+  for (const j of jobs) if (jobAlive(j.state)) out.push({ key: `job:${j.id}`, kind: "job", name: jobSaid(j.label), who: say("thread.note.toolCall"), state: j.state, at: j.at, job: j.id, code: jobTitleIsCode(j.command) });
   const seen = new Set<string>();
   for (const t of turns) {
     if (t.kind !== "ag") continue;
     for (const b of t.blocks) {
       if (b.kind === "agent") {
         const mode = subagentMode(b.item, b.run, running, b.background);
-        if (mode) out.push({ key: `run:${b.key}`, kind: "subagent", blocking: mode === "holds", name: b.run.task || "Sub-agent", who: "Sub-agent", state: "running", at: b.at, block: b.key });
+        if (mode) out.push({ key: `run:${b.key}`, kind: "subagent", blocking: mode === "holds", name: b.run.task || say("threadBoot.note.subAgent"), who: say("threadBoot.note.subAgent"), state: "running", at: b.at, block: b.key });
       }
       if (b.kind === "helper" && !seen.has(b.thread)) {
         seen.add(b.thread);
@@ -2516,7 +2565,7 @@ export function backgroundOf(turns: Turn[], jobs: BgJob[], helpers: (thread: str
       }
       if (b.kind === "consult") {
         const mode = consultMode(b, running);
-        if (mode) out.push({ key: `cns:${b.consultId}:t${b.turn}`, kind: "consult", blocking: mode === "holds", name: b.question, who: "Second opinion", state: "running", at: b.at, block: b.key });
+        if (mode) out.push({ key: `cns:${b.consultId}:t${b.turn}`, kind: "consult", blocking: mode === "holds", name: b.question, who: say("thread.note.secondOpinion"), state: "running", at: b.at, block: b.key });
       }
     }
   }
@@ -2539,7 +2588,7 @@ export interface MoveRow {
 export function moveRows(projects: Row[], current: string | null): MoveRow[] {
   const open = projects.filter((p) => s(p.id) && p.state !== "archived");
   open.sort((a, b) => s(a.name).localeCompare(s(b.name), undefined, { sensitivity: "base" }) || (s(a.id) < s(b.id) ? -1 : 1));
-  return [{ id: null, name: "Home", here: !current, project: null }, ...open.map((p) => ({ id: s(p.id), name: s(p.name) || "Project", here: s(p.id) === current, project: p }))];
+  return [{ id: null, name: say("thread.note.move.home"), here: !current, project: null }, ...open.map((p) => ({ id: s(p.id), name: s(p.name) || say("thread.note.move.project"), here: s(p.id) === current, project: p }))];
 }
 
 /** The rows a find field leaves: those whose name holds what was typed, case aside; all of them for nothing typed. */
@@ -2549,7 +2598,7 @@ export function findMoveRows(rows: MoveRow[], query: string): MoveRow[] {
 }
 
 /** What a refused move says, at the window's foot. */
-export const moveRefusedLead = (home: boolean): string => (home ? "Couldn't move this thread out." : "Couldn't move this thread.");
+export const moveRefusedLead = (home: boolean): string => (home ? say("thread.note.move.notOut") : say("thread.note.move.not"));
 
 /** What says whether a thread is an agent's or Pill's discussion that a pin or a reply would list (S6; gap G15). */
 export interface UnlistedFacts {
@@ -2589,5 +2638,5 @@ export function agentsDiscussion(f: Omit<UnlistedFacts, "pinned" | "joined" | "o
 export function unlistedLine(f: UnlistedFacts): string | null {
   if (f.setup || !agentsDiscussion(f) || f.pinned || f.joined) return null;
   const who = f.origin === "hub" ? "Pill" : f.opener || "Hive";
-  return `Started by ${who}${f.projectName ? ` in ${f.projectName}` : ""}. Reply or pin to add it to Discussions.`;
+  return f.projectName ? say("thread.note.unlistedIn", { who, project: f.projectName }) : say("thread.note.unlisted", { who });
 }

@@ -343,7 +343,7 @@ test("The composer's citations, a finger's button for them and its expanded draf
   // Measured only with it, and never while the box is opened.
   assert.match(src, /if \(!el \|\| !uxV2\(\) \|\| opened\(\) \|\| !text\(\)\) return;/);
   assert.equal((src.match(/\b(?:longDraft|opened)\(\)/g) ?? []).length, 3, "never read past it");
-  assert.equal((src.match(/(?<!-)\buxV2\b/g) ?? []).length, 9, "its own line and eight readers");
+  assert.equal((src.match(/(?<!-)\buxV2\b/g) ?? []).length, 10, "its own line and eight readers, the @ list's name asking once for each of its two pairs");
 });
 
 test("Inbox History's address is the Inbox until a welcome says otherwise, and what reads it follows each welcome", () => {

@@ -12,6 +12,8 @@ import { Ic, str } from "../ui";
 import { effectiveThreadRole, execWhereLocation, hasMultipleTargetsFromRows, sameLocation, showExecIndicator, targetWords } from "./execLocation";
 import type { AgentManagedAt, ExecLocation } from "./execLocation";
 import { FailoverBadge } from "./FailoverBadge";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 /** What every indicator on a screen reads: the nodes, places and workspace, and whether there is a choice of where. */
 export interface ExecEnv {
@@ -84,7 +86,7 @@ export function AgentManagedPill(props: { at: AgentManagedAt; detail: string; co
         {props.at.label}
       </span>
       <span class="exl-b" aria-hidden="true">
-        Agent Managed
+        {t("composer.place.managed")}
       </span>
     </span>
   );

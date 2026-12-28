@@ -147,7 +147,7 @@ test("The phone's fold names the driven machine once, on its own line; the Tile 
   assert.equal(C.foldSecond("MacBook Pro", "MacBook Pro", false), "", "a head that is the machine has no second line");
   assert.match(pv, /const second = \(\) => foldSecond\(head\(\), props\.machine, props\.here\);/);
   assert.match(pv, /<Show when=\{second\(\)\}>\s*<span class="one q">\{second\(\)\}<\/span>/);
-  assert.match(pv, /aria-label=\{`\$\{head\(\)\}\$\{second\(\) \? `, \$\{second\(\)\}` : ""\}/);
+  assert.match(pv, /aria-label=\{foldOpen\(\) \? `\$\{second\(\) \? `\$\{head\(\)\}, \$\{second\(\)\}` : head\(\)\}\. Hide preview`/);
 });
 
 test("A machine that went away with the thread's lease on its row gives way to an online one that holds it", () => {

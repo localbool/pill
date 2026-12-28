@@ -22,6 +22,9 @@ import { buildResendCommand, messageThatOpened, sendResume } from "./moveResume"
 import { droppedHere } from "./pending";
 import type { Turn } from "./blocks";
 import { cardDone, heldVerification, markCard, reconnectedSince, verificationOverAt, verifyStep } from "./verification";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 import "../design/thread-tools.css";
 
 /** Google's own page for Antigravity: where the account is looked at with no address of its own to open. */
@@ -106,7 +109,7 @@ export default function VerificationCard(props: {
     const cmd = buildResendCommand(props.thread, last, props.project, (id) => roles().find((r: Row) => r.id === id));
     const { ok, reason } = await sendResume(cmd, { send, droppedHere });
     setSending(false);
-    if (!ok) return void setWhy(plainWords(reason, "Not sent"));
+    if (!ok) return void setWhy(plainWords(reason, t("threadBoot.attach.notSent")));
     markCard(failed, { dismissed: true });
     onSent();
   };
@@ -117,23 +120,23 @@ export default function VerificationCard(props: {
   const title = () => {
     switch (step()) {
       case "verify":
-        return "Verify with Google, then reconnect";
+        return t("thread.verify.step.verify");
       case "lapsed":
-        return "Reconnect to continue";
+        return t("thread.verify.step.lapsed");
       case "return":
-        return "Reconnect once you've verified";
+        return t("thread.verify.step.back");
       case "signin":
-        return ended() ? "Antigravity not reconnected" : "Reconnecting Antigravity";
+        return ended() ? t("thread.verify.step.ended") : t("thread.verify.step.signIn");
       default:
-        return "Antigravity reconnected";
+        return t("thread.verify.step.done");
     }
   };
   /** What went wrong, if anything did: said in the fault's colour. */
   const fault = () => why() || (step() === "signin" ? capture().why : "");
-  const line = () => fault() || (step() !== "signin" ? "" : byHand() ? "Sign in, then finish in Settings" : capture().word);
+  const line = () => fault() || (step() !== "signin" ? "" : byHand() ? t("thread.verify.byHand") : capture().word);
   const reconnectButton = (primary: boolean) => (
-    <button type="button" class={primary ? "u-btn pri" : "u-btn"} aria-label="Reconnect Antigravity" disabled={starting()} onClick={() => void reconnect()}>
-      Reconnect
+    <button type="button" class={primary ? "u-btn pri" : "u-btn"} aria-label={t("thread.verify.reconnectName")} disabled={starting()} onClick={() => void reconnect()}>
+      {t("thread.verify.reconnect")}
     </button>
   );
   const verifyLink = (href: string, words: string, primary: boolean) => (
@@ -143,7 +146,7 @@ export default function VerificationCard(props: {
   );
   return (
     <Show when={!pooled() && !done().dismissed}>
-      <section class="th-verify u-kit u-on-panel" role="region" aria-label="Antigravity verification" data-step={step()}>
+      <section class="th-verify u-kit u-on-panel" role="region" aria-label={t("thread.verify.region")} data-step={step()}>
         {/* How it stands is told as it changes, title and line; the controls are beside it, never in the live region. */}
         <div class="th-verify-w" role="status">
           <b>{title()}</b>
@@ -152,18 +155,18 @@ export default function VerificationCard(props: {
         <div class="th-verify-a">
           <Switch>
             <Match when={step() === "verify"}>
-              {verifyLink(held()?.href ?? "", "Complete verification", true)}
+              {verifyLink(held()?.href ?? "", t("thread.verify.complete"), true)}
               {reconnectButton(false)}
             </Match>
             <Match when={step() === "lapsed"}>
               {reconnectButton(true)}
               <a class="u-btn" href={ANTIGRAVITY_SITE} target="_blank" rel="noopener noreferrer">
-                Open Antigravity
+                {t("thread.verify.openSite")}
               </a>
             </Match>
             <Match when={step() === "return"}>
               {reconnectButton(true)}
-              <Show when={held()}>{(v) => verifyLink(v().href, "Verify again", false)}</Show>
+              <Show when={held()}>{(v) => verifyLink(v().href, t("thread.verify.again"), false)}</Show>
             </Match>
             <Match when={step() === "signin"}>
               <Switch
@@ -172,13 +175,13 @@ export default function VerificationCard(props: {
                     when={!starting() && link()}
                     fallback={
                       <button type="button" class="u-btn pri" disabled>
-                        Open Google sign-in
+                        {t("thread.verify.openGoogle")}
                       </button>
                     }
                   >
                     {(page) => (
                       <a class="u-btn pri" href={page()} target="_blank" rel="noopener noreferrer" onClick={(e) => openSignIn(e, page())}>
-                        Open Google sign-in
+                        {t("thread.verify.openGoogle")}
                       </a>
                     )}
                   </Show>
@@ -186,7 +189,7 @@ export default function VerificationCard(props: {
               >
                 <Match when={ended()}>
                   <button type="button" class="u-btn pri" onClick={() => void reconnect()}>
-                    Try again
+                    {t("thread.verify.tryAgain")}
                   </button>
                 </Match>
                 <Match when={capture().phase === "finishing"}>{null}</Match>
@@ -194,19 +197,19 @@ export default function VerificationCard(props: {
               {/* Nothing here can catch its return: its page in Settings takes the address it lands on. */}
               <Show when={byHand() || (!starting() && capture().help)}>
                 <button type="button" class="u-btn" onClick={finishInSettings}>
-                  Finish in Settings
+                  {t("thread.verify.finish")}
                 </button>
               </Show>
             </Match>
             {/* Nothing of the member's own to send again (a channel's message, a routine's), or the hub does: no Retry. */}
             <Match when={step() === "retry" && failedOn()}>
               <button type="button" class="u-btn pri" disabled={sending()} onClick={() => void retry()}>
-                Retry
+                {t("thread.verify.retry")}
               </button>
             </Match>
           </Switch>
         </div>
-        <button type="button" class="ib th-verify-x" aria-label="Dismiss" title="Dismiss" onClick={dismiss}>
+        <button type="button" class="ib th-verify-x" aria-label={t("thread.verify.dismiss")} title={t("thread.verify.dismiss")} onClick={dismiss}>
           <Ic i="i-x" class="ic s" />
         </button>
       </section>

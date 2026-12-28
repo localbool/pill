@@ -282,7 +282,7 @@ test("a dragged Tile is held inside its pane with 8px on every side, and Dock pu
   assert.match(cua, /aria-label="Dock preview"/);
   assert.match(cua, /"inset-inline-end": `\$\{tileEnd\(gutter\(\) \?\? 0\)\}px`, \.\.\.drag\.style\(\)/);
   const live = liveSource();
-  assert.match(live, /import \{ useTileDrag \} from "\.\/CuaPreview";/);
+  assert.match(live, /import \{ stepSaid, useTileDrag \} from "\.\/CuaPreview";/);
   assert.match(live, /onDblClick=\{\(\) => drag\.dock\(\)\}/);
 });
 
@@ -660,7 +660,7 @@ test("N4: the fold draws, says and mounts by one word (`foldShown`), and another
   assert.match(t, /const tapFold = \(\) => \{\s*const show = !foldShown\(\);\s*foldRoom = props\.room;\s*setFoldOpen\(show\);\s*setFoldSuppressed\(false\);\s*\};/);
   assert.match(t, /\(\) => \(\{ open: foldOpen\(\), fits: room\(\), room: props\.room \}\),\s*\(now\) => \{\s*const next = foldStep\(\{ suppressed: untrack\(foldSuppressed\), room: foldRoom \}, now\);\s*foldRoom = next\.room;\s*setFoldSuppressed\(next\.suppressed\);/);
   assert.match(t, /class="cua cua-fold lsp" [^>]*?=> \(rootEl = el\)\} data-open=\{foldShown\(\) \? "" : undefined\}>/);
-  assert.match(t, /aria-expanded=\{foldShown\(\) \? "true" : "false"\} aria-label=\{`\$\{head\(\)\}\. \$\{foldShown\(\) \? "Hide preview" : "Show preview"\}`\} onClick=\{tapFold\}/);
+  assert.match(t, /aria-expanded=\{foldShown\(\) \? "true" : "false"\} aria-label=\{foldShown\(\) \? `\$\{head\(\)\}\. Hide preview` : `\$\{head\(\)\}\. Show preview`\} onClick=\{tapFold\}/);
   assert.match(t, /setFoldOpen\(false\);\s*setFoldSuppressed\(false\);\s*setTakeover\(false\);/, "another thread");
   assert.equal(t.match(/foldOpen\(\)/g)?.length, 2, "what was asked for is read by foldShown and foldStep alone");
 });

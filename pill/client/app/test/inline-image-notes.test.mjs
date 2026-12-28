@@ -439,7 +439,7 @@ test("a picture whose replies wait with its deliverable counts only its own, and
 
 test("only a picture is counted by the document: a file that is no picture has no data-note-base, linked or not (M3)", () => {
   const img = src("md/LocalImage.tsx");
-  assert.match(img, /<span class="limg-x">\{label\(\)\}<\/span>/);
+  assert.match(img, /<span class="limg-x">\{drawnName\(label\(\)\)\}<\/span>/);
   assert.doesNotMatch(img, /class="lk limg-f"[^>]*data-note-base/);
   // Every state of a picture is counted where it stands: shown, linked, still read, failed, refused inside a link.
   assert.equal((img.match(/data-note-base=\{noteLabel\(\)\}/g) ?? []).length, 5);

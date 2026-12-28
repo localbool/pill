@@ -20,6 +20,7 @@ import type { wiki } from "./wiki";
 import type { roles } from "./roles";
 import type { project } from "./project";
 import type { thread } from "./thread";
+import type { threadBoot } from "./threadBoot";
 import type { composer } from "./composer";
 import type { actions } from "./actions";
 import type { voice } from "./voice";
@@ -60,6 +61,7 @@ export interface English {
   roles: typeof roles;
   project: typeof project;
   thread: typeof thread;
+  threadBoot: typeof threadBoot;
   composer: typeof composer;
   actions: typeof actions;
   voice: typeof voice;

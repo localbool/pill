@@ -290,7 +290,7 @@ test("Task 1: the eight shipped things stay", () => {
 // ------------------------------------------------------------------ Task 5: check-ins
 
 test("Task 5: the state words are Running, Queued, Settled, Failed, Idle", () => {
-  assert.deepEqual(["running", "queued", "done", "failed", "waiting"].map(hive.statusLabel), ["Running", "Queued", "Settled", "Failed", "Idle"]);
+  assert.deepEqual(["running", "queued", "done", "failed", "waiting"].map(hive.workerSaid), ["Running", "Queued", "Settled", "Failed", "Idle"]);
 });
 
 test("Task 5: with 0, 1, 5 and 8 check-ins: no fold; 1 check-in; five rows and no Show more; five rows and Show 3 more", () => {

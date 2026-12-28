@@ -834,7 +834,7 @@ test("Search.tsx wiring: Move thread to… inside the palette; Escape and the ph
   assert.match(search, /moveThreadSaid\(\{ thread: t\.id, to: r, from, backTo: from \? from\.id : t\.project, title: t\.title \|\| undefined, follow: sc\.kind === "thread" && sc\.id === t\.id \}\);/);
   const moveTo = read("thread/MoveTo.tsx");
   assert.match(moveTo, /export function moveThreadSaid\(/);
-  assert.match(moveTo, /if \(from\) actions\.push\(\{ label: "Undo", undo: true, run: \(\) => \(\(undone = true\), o\.onUndo\?\.\(\), moveBack\(thread, from, title, moved, to\.id\)\) \}\);/, "Undo moves it back, an Open where the screen went elsewhere");
+  assert.match(moveTo, /if \(from\) actions\.push\(\{ label: t\("composer\.box\.undo"\), undo: true, run: \(\) => \(\(undone = true\), o\.onUndo\?\.\(\), moveBack\(thread, from, title, moved, to\.id\)\) \}\);/, "Undo moves it back, an Open where the screen went elsewhere");
   assert.match(moveTo, /const title = o\.title && !RAW_ID\.test\(o\.title\) \? o\.title : undefined;/, "never an id in the toast");
   assert.match(moveTo, /if \(showingThread\(to\.id, thread\)\) go\(threadIn\(o\.backTo, thread\), \{ replace: true \}\);/);
   assert.match(search, /const fx: PaletteEffects = \{ \.\.\.EFFECTS, moveThread: enterMove \};/);

@@ -28,6 +28,8 @@ import { formHolds } from "./target";
 import { GATHERING, STARTING, compared, testRun } from "./testRun";
 import { hubText, put } from "./words";
 import type { Names } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 export type Act = "run" | "pause" | "resume" | "edit" | "duplicate" | "test" | "remove";
 
@@ -60,19 +62,25 @@ export function actLines(r: Row, at: "list" | "page"): MenuLine[] {
   const own = changeable(r);
   const list = at === "list";
   const test: MenuLine[] =
-    r.state === "test" ? [] : testsOnce(r) ? [{ value: "test", label: "Test run", icon: "i-pass", disabled: !!r.running }] : list ? [] : [{ value: "stay", label: "Test without running", icon: "i-pass" }];
+    r.state === "test" ? [] : testsOnce(r) ? [{ value: "test", label: t("jobs.screen.testRun"), icon: "i-pass", disabled: !!r.running }] : list ? [] : [{ value: "stay", label: t("jobs.screen.testWithoutRunning"), icon: "i-pass" }];
   const groups: MenuLine[][] = [
     list
       ? [
-          { value: "run", label: "Run now", icon: "i-play", disabled: !!r.running },
-          r.state === "on" ? { value: "pause", label: "Pause", icon: "i-pause" } : { value: "resume", label: "Resume", icon: "i-power" },
+          { value: "run", label: t("jobs.screen.runNow"), icon: "i-play", disabled: !!r.running },
+          r.state === "on" ? { value: "pause", label: t("jobs.screen.pause"), icon: "i-pause" } : { value: "resume", label: t("jobs.screen.resume"), icon: "i-power" },
         ]
       : [],
-    [...(list && own ? [{ value: "edit", label: "Edit", icon: "i-edit" }] : []), ...(copies(r) ? [{ value: "duplicate", label: "Duplicate", icon: "i-copy" }] : []), ...test],
-    [{ value: "remove", label: "Remove routine", icon: "i-trash", danger: true }],
+    [...(list && own ? [{ value: "edit", label: t("jobs.screen.edit"), icon: "i-edit" }] : []), ...(copies(r) ? [{ value: "duplicate", label: t("jobs.screen.duplicate"), icon: "i-copy" }] : []), ...test],
+    [{ value: "remove", label: t("jobs.screen.removeRoutine"), icon: "i-trash", danger: true }],
   ];
   return groups.filter((g) => g.length).flatMap((g, i): MenuLine[] => (i ? ["-", ...g] : g));
 }
+
+/**
+ * Why a press was refused, as it is drawn: `useAct` takes its fallback once, so it is given the fallback's key, said here
+ * in the language spoken now.
+ */
+export const whySaid = (why: string, fallback: "jobs.screen.notRemoved" | "jobs.screen.notRun" | "jobs.screen.notDone" | "jobs.screen.notSaved" | "jobs.screen.notMade"): string => (why === fallback ? t(fallback) : why);
 
 export interface ActsHost {
   edit: (r: Row) => void;
@@ -94,10 +102,10 @@ export function useActs(host: ActsHost): { press: (v: string, r: Row) => void; a
   const press = (v: string, r: Row) => {
     const routine = { routine: str(r.id) } as Record<string, Json>;
     if (v === "run") {
-      if (r.running) toast("A run is going. Run it again when that one ends.");
-      else void sendSaid("routine.run_now", routine, "Not run");
-    } else if (v === "pause") void sendSaid("routine.turn_off", routine, "Not paused");
-    else if (v === "resume") void sendSaid("routine.turn_on", routine, "Not resumed");
+      if (r.running) toast(t("jobs.screen.running"));
+      else void sendSaid("routine.run_now", routine, t("jobs.screen.notRun"));
+    } else if (v === "pause") void sendSaid("routine.turn_off", routine, t("jobs.screen.notPaused"));
+    else if (v === "resume") void sendSaid("routine.turn_on", routine, t("jobs.screen.notResumed"));
     else if (v === "edit") host.edit(r);
     // Asked again here: a menu may still be open as its hub stops offering what it lists.
     else if (v === "duplicate") copies(r) && host.duplicate(r);
@@ -113,7 +121,7 @@ export function ActSheets(props: { asking: Asking | null; now: (id: string) => R
     const a = props.asking;
     return a ? (props.now(str(a.r.id)) ?? a.r) : ({} as Row);
   };
-  const rm = useAct("Not removed", (why) => hubText(why));
+  const rm = useAct("jobs.screen.notRemoved", (why) => hubText(why));
   // Its own memo: the sheet starts afresh as it opens, never as the routine's row changes under it (a test changes it).
   const testing = createMemo(() => props.asking?.what === "test" && testsOnce(r()));
   const close = () => {
@@ -129,12 +137,12 @@ export function ActSheets(props: { asking: Asking | null; now: (id: string) => R
       <TestSheet open={testing()} r={r()} names={props.names} close={props.close} quiet={props.quiet} />
       <Confirm
         open={props.asking?.what === "remove"}
-        title="Remove routine?"
-        lead={`${str(r().name) || "This routine"} stops for good. Its runs stay in the log.`}
-        ok="Remove routine"
+        title={t("jobs.screen.removeAsk")}
+        lead={str(r().name) ? t("jobs.screen.removeLead", { name: str(r().name) }) : t("jobs.screen.removeLeadThis")}
+        ok={t("jobs.screen.removeRoutine")}
         danger
         busy={rm.busy()}
-        why={rm.why()}
+        why={whySaid(rm.why(), "jobs.screen.notRemoved")}
         onOk={() => void remove()}
         onCancel={close}
       />
@@ -158,7 +166,7 @@ function TestSheet(props: { open: boolean; r: Row; names: Names; close: () => vo
     },
   );
   // Nothing went wrong: its next run comes first.
-  const waits = () => why() === STARTING || why() === GATHERING;
+  const waits = () => why() === STARTING() || why() === GATHERING();
   const run = async () => {
     if (busy()) return;
     const r = props.r;
@@ -176,12 +184,12 @@ function TestSheet(props: { open: boolean; r: Row; names: Names; close: () => vo
     }
     if (here) props.close();
     // Its page draws the run in its list; elsewhere nothing shows it.
-    if (!props.quiet) toast({ text: "Test run logged", subtitle: name });
+    if (!props.quiet) toast({ text: t("jobs.screen.testLogged"), subtitle: name });
   };
   return (
     <Sheet
       open={props.open}
-      title="Test run"
+      title={t("jobs.screen.testRun")}
       onClose={props.close}
       class="rt-test"
       initialFocus=".rt-test-go"
@@ -189,10 +197,10 @@ function TestSheet(props: { open: boolean; r: Row; names: Names; close: () => vo
         <>
           {/* Once it is sent there is nothing left to cancel. */}
           <Btn onClick={props.close} disabled={busy()}>
-            Cancel
+            {t("jobs.screen.cancel")}
           </Btn>
           <Btn kind="pri" class="rt-test-go" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void run()}>
-            Test run
+            {t("jobs.screen.testRun")}
           </Btn>
         </>
       }
@@ -206,8 +214,8 @@ function TestSheet(props: { open: boolean; r: Row; names: Names; close: () => vo
                 {put(props.r.name)}
               </span>
             </td>
-            <th scope="col">Run now</th>
-            <th scope="col">Test run</th>
+            <th scope="col">{t("jobs.screen.runNow")}</th>
+            <th scope="col">{t("jobs.screen.testRun")}</th>
           </tr>
         </thead>
         <tbody>
@@ -222,7 +230,7 @@ function TestSheet(props: { open: boolean; r: Row; names: Names; close: () => vo
           </For>
         </tbody>
       </table>
-      <Toggle label="Stay on test" hint="Every run is a test until it is resumed" checked={stay()} disabled={busy()} onChange={setStay} />
+      <Toggle label={t("jobs.screen.stayOnTest")} hint={t("jobs.screen.stayHint")} checked={stay()} disabled={busy()} onChange={setStay} />
       <Show when={why()}>
         <p class={waits() ? "u-note" : "u-note fault"} role="alert">
           <Ic i={waits() ? "i-clock" : "i-fault"} class="u-ic" />

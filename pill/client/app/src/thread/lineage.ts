@@ -4,6 +4,9 @@
 // (`Thread.tsx`) both step this way.
 
 import type { Row } from "@pill/sync";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -80,26 +83,33 @@ export const LINEAGE_ICON: Readonly<Record<LineageKind, string>> = {
   job: "i-term",
 };
 
+/** The key of a state's word: none of them has anything to fill. */
+type StateKey = Extract<Key, `thread.note.state.${string}` | `threadBoot.note.state.${string}`>;
+
+/** A table of state words, each in the language the app speaks as it is read, so never read to be kept. */
+export const stateWords = (keys: Readonly<Record<string, StateKey>>): Readonly<Record<string, string>> =>
+  Object.defineProperties<Record<string, string>>({}, Object.fromEntries(Object.entries(keys).map(([state, key]) => [state, { enumerable: true, get: () => say(key) }])));
+
 /** The thread view's own state words: the only words a row ends in. */
-export const ROW_STATE: Readonly<Record<string, string>> = {
-  running: "Running",
-  queued: "Queued",
-  starting: "Starting",
-  done: "Done",
-  failed: "Failed",
-  stuck: "Stuck",
-  stopped: "Stopped",
-  stopping: "Stopping",
-  timed_out: "Timed out",
+export const ROW_STATE: Readonly<Record<string, string>> = stateWords({
+  running: "threadBoot.note.state.running",
+  queued: "threadBoot.note.state.queued",
+  starting: "threadBoot.note.state.starting",
+  done: "threadBoot.note.state.done",
+  failed: "threadBoot.note.state.failed",
+  stuck: "threadBoot.note.state.stuck",
+  stopped: "threadBoot.note.state.stopped",
+  stopping: "threadBoot.note.state.stopping",
+  timed_out: "threadBoot.note.state.timedOut",
   // A second opinion paused with its session kept for a follow-up (Detachable Ops Phase 3b): settled, so Idle.
-  paused: "Paused",
-  waiting: "No reply yet",
-  answered: "Answered",
-  sent: "Sent",
-  ended: "Ended",
-  idle: "Idle",
-  settled: "Settled",
-};
+  paused: "threadBoot.note.state.paused",
+  waiting: "threadBoot.note.state.waiting",
+  answered: "threadBoot.note.state.answered",
+  sent: "threadBoot.note.state.sent",
+  ended: "threadBoot.note.state.ended",
+  idle: "threadBoot.note.state.idle",
+  settled: "threadBoot.note.state.settled",
+});
 
 /** Only these take the fault colour; a live word is in the text colour, a settled one quiet. */
 export const FAULT_STATES: ReadonlySet<string> = new Set(["failed", "stuck", "timed_out"]);
@@ -180,14 +190,14 @@ export function peerThreadsOf(turns: ReadonlyArray<{ kind: string; blocks?: Read
  * link to that thread in its own project. `peer`: the asked thread's row, as watched (`peerThreadsOf`).
  */
 export function peerNode(b: PeerAskRow, peer: Row | null | undefined): LineageNode {
-  const name = (typeof peer?.title === "string" && peer.title) || b.peerLabel || "another thread";
+  const name = (typeof peer?.title === "string" && peer.title) || b.peerLabel || say("threadBoot.note.anotherThread");
   const project = typeof peer?.project === "string" && peer.project ? peer.project : null;
   return {
     key: `peer:${b.key}`,
     kind: "peer",
     name: b.question,
     question: true,
-    who: `Question to ${name}`,
+    who: say("threadBoot.lineage.questionTo", { name }),
     state: PEER_STATE[b.state] ?? "sent",
     at: b.at,
     end: b.answeredAt,
@@ -214,7 +224,7 @@ export const PANEL_KEY = "pill.lineage.open";
 export const READ_EVERY_MS = 1000;
 
 /** "N more inside", the one link under a third-level row that started something. */
-export const moreInside = (n: number): string => `${n} more inside`;
+export const moreInside = (n: number): string => say("threadBoot.lineage.moreInside", { n: String(n) });
 
 /** How many rows a node holds at every depth below it. */
 export function underCount(node: Pick<LineageNode, "children" | "under">): number {
@@ -223,7 +233,7 @@ export function underCount(node: Pick<LineageNode, "children" | "under">): numbe
 
 /** A row read out as one name: "Run the tests, Sub-agent, Builder, Running". */
 export function rowName(node: Pick<LineageNode, "name" | "who" | "state">): string {
-  return `${node.name}, ${node.who}, ${ROW_STATE[node.state] ?? ROW_STATE.done}`;
+  return say("threadBoot.lineage.row", { name: node.name, who: node.who, state: ROW_STATE[node.state] ?? ROW_STATE.done! });
 }
 
 /** A branch with something live in it starts open; a settled one starts closed. After that it stays as it was left. */
@@ -269,8 +279,8 @@ export function splitLineageNodes<T extends Pick<LineageNode, "state">>(nodes: r
  * any only waits (queued, no reply yet, stuck), so a queued row is never said to run; the other group is "Idle".
  */
 export function lineageGroupName(key: "running" | "idle", rows: readonly Pick<LineageNode, "state">[]): string {
-  if (key === "idle") return "Idle";
-  return rows.every((r) => isActivelyRunning(r.state)) ? "Running" : "Active";
+  if (key === "idle") return say("threadBoot.note.state.idle");
+  return rows.every((r) => isActivelyRunning(r.state)) ? say("threadBoot.note.state.running") : say("threadBoot.note.state.active");
 }
 
 /** "Started by" of more than four rows shows the first, "Show N more", the last two and the own row. */
@@ -281,7 +291,7 @@ export function chainShown<T>(chain: readonly T[], all = false): { first: T[]; h
 
 /** The words the lineage control is named by: "Lineage", or "Lineage, 6 started" (said, never drawn). */
 export function controlName(started: number): string {
-  return started > 0 ? `Lineage, ${started} started` : "Lineage";
+  return started > 0 ? say("threadBoot.lineage.started", { n: String(started) }) : say("threadBoot.lineage.title");
 }
 
 // ── The panel's one saved choice (ruling 10) ────────────────────────────────────────────────────────────────────────
@@ -387,9 +397,9 @@ export function countUnder(id: string, kids: ReadonlyMap<string, readonly IndexT
 
 /** What a thread under another is to it, in words: its helper, a fork of it (`thread.fork`), or a thread for a role. */
 export function threadWho(parentAs: string | null | undefined, role: string | null | undefined): string {
-  if (parentAs === "helper") return "Helper thread";
-  if (parentAs === "fork") return "Forked thread";
-  return role ? `Thread for ${role}` : "Thread for another role";
+  if (parentAs === "helper") return say("threadBoot.note.helperThread");
+  if (parentAs === "fork") return say("threadBoot.note.forkedThread");
+  return role ? say("threadBoot.note.roleThread", { role }) : say("threadBoot.note.otherRoleThread");
 }
 
 /**
@@ -403,7 +413,7 @@ export function threadNode(t: IndexThread, kids: ReadonlyMap<string, readonly In
   return {
     key: `thr:${t.thread}`,
     kind: helper ? "helper" : "made",
-    name: t.title || t.role || "New thread",
+    name: t.title || t.role || say("threadBoot.note.newThread"),
     who: threadWho(t.parentAs, t.role),
     state: indexState(t),
     at: t.at,
@@ -414,7 +424,7 @@ export function threadNode(t: IndexThread, kids: ReadonlyMap<string, readonly In
 }
 
 /** A harness sub-agent's run as a row, its runs under it; `thread` opens it at `…/in/<run>`. */
-export function runNode(run: { id?: string | null; task: string; model: string | null; state?: string | null; children?: unknown[] }, key: string, thread: string, project: string | null, at: number, state: string, depth: number, who = "Sub-agent", screen = false): LineageNode {
+export function runNode(run: { id?: string | null; task: string; model: string | null; state?: string | null; children?: unknown[] }, key: string, thread: string, project: string | null, at: number, state: string, depth: number, who = say("threadBoot.note.subAgent"), screen = false): LineageNode {
   type R = { id?: string | null; task: string; model: string | null; state?: string | null; children?: R[] };
   const r = run as R;
   const kids = (r.children ?? []) as R[];
@@ -423,8 +433,8 @@ export function runNode(run: { id?: string | null; task: string; model: string |
   return {
     key,
     kind: screen ? "screen" : "subagent",
-    name: r.task || "Sub-agent",
-    who: r.model ? `${who}, ${r.model}` : who,
+    name: r.task || say("threadBoot.note.subAgent"),
+    who: r.model ? say("threadBoot.note.pair", { a: who, b: r.model }) : who,
     state,
     at,
     target: r.id ? { kind: "run", thread, project, run: r.id } : { kind: "none" },

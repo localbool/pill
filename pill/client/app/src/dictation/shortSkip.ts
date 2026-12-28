@@ -1,3 +1,6 @@
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
+
 /**
  * Short dictations skip cleanup (Settings > Voice > Cleanup): under `short_max_words` words, while `skip_short` is on,
  * the hub keeps the words as spoken without asking the cleanup model. Its bounds and default, as the hub keeps them
@@ -33,4 +36,4 @@ export function shortWords(row: ShortSkipCleanup | null | undefined): number {
 }
 
 /** The count's unit, as many as it says: "word" for one, else "words". */
-export const wordsUnit = (n: number): string => (n === 1 ? "word" : "words");
+export const wordsUnit = (n: number): string => t(n === 1 ? "voice.dictation.unitOne" : "voice.dictation.unitMany");

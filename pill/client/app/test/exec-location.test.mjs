@@ -439,7 +439,12 @@ test("execLocation says Machine, never Node, in every word a member reads", () =
   const code = src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   const literals = [...code.matchAll(/"([^"\\]*)"|`([^`]*)`/g)].map((m) => m[1] ?? m[2]);
   for (const l of literals) assert.doesNotMatch(l, /\bNode\b|Remote node/, l);
-  assert.match(code, /"Remote machine"/);
+  // Its words are the catalog's: the same of each it says.
+  const words = readFileSync(resolve(here, "../src/i18n/catalogs/en/composer.ts"), "utf8");
+  const said = [...code.matchAll(/"composer\.([\w.]+)"/g)].map((m) => new RegExp(`^ {2}"${m[1].replaceAll(".", "\\.")}": "(.*)",$`, "m").exec(words)?.[1]);
+  assert.ok(said.length > 20 && said.every(Boolean), `each is in the catalog: ${said.length}`);
+  for (const w of said) assert.doesNotMatch(w, /\bNode\b|Remote node/, w);
+  assert.ok(said.includes("Remote machine"));
 });
 
 // ------------------------------------------------------------ against a real hub

@@ -8,6 +8,8 @@
 import type { Block, Turn, WorkItem } from "./blocks";
 import { threadColumn } from "../appearance/metrics";
 import { THREAD_COL } from "./turnScrubberModel";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 type Rec = Record<string, unknown>;
@@ -54,8 +56,12 @@ export interface CuaNote {
 export const NOTE_STOPPED = "Computer use stopped for this turn";
 export const NOTE_NO_DRIVER = "Computer use couldn't start";
 
-/** The two stops, never mixed: this one frees the screen and the turn goes on. */
+/** A note as it is drawn. The two above are what it is kept as. */
+const noteSaid = (text: string): string => (text === NOTE_STOPPED ? t("thread.cua.noteStopped") : text === NOTE_NO_DRIVER ? t("thread.cua.noteNoDriver") : text);
+
+/** The two stops, never mixed: this one frees the screen and the turn goes on. In English; `stopCuaWord` is what is drawn. */
 export const STOP_CUA = "Stop computer use";
+export const stopCuaWord = (): string => t("thread.cua.stop");
 
 interface Piece {
   seq: number;
@@ -195,7 +201,7 @@ export function withCua(turns: Turn[], steps: readonly CuaStep[], notes: readonl
   flush();
   for (const n of notes) {
     const idx = turnAt(n.at);
-    if (idx >= 0) place(idx, { kind: "note", key: n.key, text: n.text, at: n.at, end: n.at });
+    if (idx >= 0) place(idx, { kind: "note", key: n.key, text: noteSaid(n.text), at: n.at, end: n.at });
   }
   return out;
 }
@@ -204,29 +210,30 @@ export function withCua(turns: Turn[], steps: readonly CuaStep[], notes: readonl
 
 /** "<thread> is using it, #2 in queue". */
 export function waitLine(holder: string, position: number): string {
-  return `${holder || "Another thread"} is using it, #${Math.max(1, position)} in queue`;
+  const n = String(Math.max(1, position));
+  return holder ? t("thread.cua.waiting", { name: holder, n }) : t("thread.cua.waitingOther", { n });
 }
 
 /** The line shown while the preview is hidden (CU 3.3): the machine is named where it is not this computer. */
 export function screenLine(machine: string, here: boolean): string {
-  return here || !machine ? "Using the screen" : `Using the screen on ${machine}`;
+  return here || !machine ? t("thread.cua.using") : t("thread.cua.usingOn", { machine });
 }
 
 /** The picture's name for a screen reader (CU 4.6). */
 export function screenName(machine: string, here: boolean): string {
-  return here || !machine ? "The screen" : `${machine}'s screen`;
+  return here || !machine ? t("thread.cua.screen") : t("thread.cua.screenOf", { machine });
 }
 
 /** The preview's head: the app alone, and the machine only where no app is known (CU 4.3). */
 export function headOf(app: string, machine: string, elsewhere = false): string {
   // Driven from another place: the head names the machine too, whatever the thread's own header says.
   if (elsewhere && app && machine) return `${app} · ${machine}`;
-  return app || machine || "Computer use";
+  return app || machine || t("thread.cua.computerUse");
 }
 
 /** Under a stop that waits for a machine that is away (CU 3.3; A13 kept it). */
 export function stopWaitLine(machine: string): string {
-  return `${machine || "The machine"} is offline. Computer use stops when it reconnects.`;
+  return machine ? t("thread.cua.stopWaits", { machine }) : t("thread.cua.stopWaitsNoName");
 }
 
 // ── The live frame (C5): the client's three rules for distance ──────────────────────────────────────────────────────

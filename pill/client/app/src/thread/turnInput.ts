@@ -18,6 +18,8 @@ import type { ModelCaps } from "../settings/authModel";
 import { VENDOR_FAMILIES, modelFamily } from "./modelFamily";
 import { pillRouterServesFor, speaksWith } from "./modelHarnesses";
 import type { Value } from "./composerModel";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const MIB = 1024 * 1024;
@@ -205,8 +207,8 @@ export function byPath(files: readonly CarriedFile[], input: TurnInput | null): 
     const k = fileKind(f.name, f.mime);
     if (k === "file") continue;
     const kind: Medium = k === "picture" ? "image" : k;
-    if (input[kind] === false) out.set(f.id, "sent by path");
-    else if (kind === "pdf" && f.size !== null && f.size > input.pdfMost) out.set(f.id, `over ${mb(input.pdfMost)}, sent by path`);
+    if (input[kind] === false) out.set(f.id, t("composer.box.sentByPath"));
+    else if (kind === "pdf" && f.size !== null && f.size > input.pdfMost) out.set(f.id, t("composer.box.overByPath", { size: mb(input.pdfMost) }));
   }
   return out;
 }

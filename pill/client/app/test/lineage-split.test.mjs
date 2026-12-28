@@ -8,13 +8,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inEnglish } from "./said.mjs";
 import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
 const L = await load("thread/lineage");
 const F = await load("thread/lineageFocus");
-const lin = source("thread/Lineage.tsx");
+const lin = (await inEnglish("thread"))(source("thread/Lineage.tsx"));
 const lrow = source("thread/LineageRow.tsx");
 const css = source("thread/thread-lineage.css");
 

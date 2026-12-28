@@ -5,6 +5,8 @@
 import { jobAlive } from "./blocks";
 import type { Block } from "./blocks";
 import type { CardState } from "./SubagentCard";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export type HelperBlock = Extract<Block, { kind: "helper" }>;
 
@@ -67,8 +69,6 @@ export function restsFolded(b: LaidBlock, now: Standing): boolean {
   }
 }
 
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-
 /**
  * Work as counts, each its own token ("5 steps", "3 helpers", "3 files"): what stands in for the blocks that rest
  * folded. Never a failure, as a folded run's line never says one (the action language's locked rule).
@@ -93,12 +93,12 @@ export function receiptOf(blocks: readonly LaidBlock[], visible: (items: Extract
     else if (b.kind === "changes") files += Number(/\d+/.exec(b.summary)?.[0] ?? 0);
   }
   return [
-    steps ? count(steps, "step") : "",
-    helpers ? count(helpers, "helper") : "",
-    agents ? count(agents, "sub-agent") : "",
-    opinions ? count(opinions, "second opinion") : "",
-    questions ? count(questions, "question") : "",
-    late ? count(late, "late answer") : "",
-    files ? count(files, "file") : "",
+    steps ? (steps === 1 ? t("thread.crew.receipt.step.one") : t("thread.crew.receipt.step.many", { n: String(steps) })) : "",
+    helpers ? (helpers === 1 ? t("thread.crew.receipt.helper.one") : t("thread.crew.receipt.helper.many", { n: String(helpers) })) : "",
+    agents ? (agents === 1 ? t("thread.crew.receipt.agent.one") : t("thread.crew.receipt.agent.many", { n: String(agents) })) : "",
+    opinions ? (opinions === 1 ? t("thread.crew.receipt.opinion.one") : t("thread.crew.receipt.opinion.many", { n: String(opinions) })) : "",
+    questions ? (questions === 1 ? t("thread.crew.receipt.question.one") : t("thread.crew.receipt.question.many", { n: String(questions) })) : "",
+    late ? (late === 1 ? t("thread.crew.receipt.late.one") : t("thread.crew.receipt.late.many", { n: String(late) })) : "",
+    files ? (files === 1 ? t("thread.crew.receipt.file.one") : t("thread.crew.receipt.file.many", { n: String(files) })) : "",
   ].filter(Boolean);
 }

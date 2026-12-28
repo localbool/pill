@@ -11,6 +11,7 @@ import { noticeRefOfferedBy } from "./attach/noticeRef";
 import { viewRefOfferedBy } from "./attach/viewRef";
 import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
+import { chineseOfferedBy } from "./i18n/offered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
@@ -118,6 +119,8 @@ outwardDraftsOfferedBy(() => hasFeature("outward_email_cal_drafts"));
 archivesOfferedBy(() => hasFeature("deliverable_archive_browser"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
+// So does what sets a Chinese text in its own type: null until the hub has said what it offers.
+chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.

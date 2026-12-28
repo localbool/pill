@@ -12,6 +12,7 @@ import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
 
 const M = await load("attach/entityMeta");
+const { scheduleWords } = await load("runs/scheduleWords");
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -104,12 +105,12 @@ test("a card's words: times, schedules, states, and no raw id or mid-dot", () =>
   assert.equal(M.agoWords(now - 2 * 86_400_000, now), "2 d ago");
   assert.match(M.agoWords(now - 30 * 86_400_000, now), /^\d{1,2} [A-Z][a-z]{2,3}$/);
   assert.equal(M.agoWords(0, now), "");
-  assert.equal(M.scheduleWords({ kind: "every", interval: 86_400_000 }), "Every day");
-  assert.equal(M.scheduleWords({ kind: "every", interval: 2 * 3_600_000 }), "Every 2 h");
-  assert.equal(M.scheduleWords({ kind: "at", at: { times: [540], days: ["mon", "fri"] } }), "Mon, Fri at 09:00");
-  assert.equal(M.scheduleWords({ kind: "manual" }), "By hand");
-  assert.equal(M.scheduleWords({ kind: "at", at: { times: [480] } }), "Daily at 08:00");
-  assert.equal(M.scheduleWords({ kind: "on", event: "item.closed" }), "On item.closed");
+  assert.equal(scheduleWords({ kind: "every", interval: 86_400_000 }), "Every day");
+  assert.equal(scheduleWords({ kind: "every", interval: 2 * 3_600_000 }), "Every 2 h");
+  assert.equal(scheduleWords({ kind: "at", at: { times: [540], days: ["mon", "fri"] } }), "Mon, Fri at 09:00");
+  assert.equal(scheduleWords({ kind: "manual" }), "By hand");
+  assert.equal(scheduleWords({ kind: "at", at: { times: [480] } }), "Daily at 08:00");
+  assert.equal(scheduleWords({ kind: "on", event: "item.closed" }), "On item.closed");
   assert.equal(M.projectStateLabel("paused"), "Paused");
   assert.equal(M.outcomeStateLabel("done"), "Closed");
   assert.equal(M.askStateLabel("open"), "Waiting on you");

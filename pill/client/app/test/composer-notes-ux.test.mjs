@@ -101,7 +101,7 @@ test("source: no blur trap, one shared editor (a quote's popover and a file's no
   assert.match(sm, /Math\.max\(EDGE, Math\.min\(p\.below \? p\.y : p\.foot \+ 8, window\.innerHeight - EDGE - CITE_TALLEST\)\)/, "the cite box below a tall selection is held whole on the screen (m1)");
   assert.match(SRC("thread/NoteEditCard.tsx"), /if \(closed\) return;\n\s*if \(words\(\) !== original && keepable\(words\(\)\)\) save\("flush"\);/, "a flush judges against what it opened with (P1-A, m4)");
   assert.match(sm, /queueMicrotask\(\(\) => \{\n\s*if \(!field\) return;\n\s*growField\(field, CITE_FIELD_MOST\);\n\s*field\.focus\(\);/, "the cite's comment is measured as it opens");
-  assert.match(sm, /aria-label="Cancel" title="Cancel" disabled=\{voice\.on\(\)\} onClick=\{cancel\}/, "a way out for a finger, never from under a recording");
+  assert.match(sm, /aria-label=\{t\("thread\.select\.cancel"\)\} title=\{t\("thread\.select\.cancel"\)\} disabled=\{voice\.on\(\)\} onClick=\{cancel\}/, "a way out for a finger, never from under a recording");
   const app = SRC("design/app.css");
   assert.match(app, /\.bd \.app\.r27>\.th>\.cmp>:is\(\.qs,\.acs\)\{flex:0 1 auto;min-height:32px;overflow-y:auto;/);
   const css = SRC("design/dictation.css");

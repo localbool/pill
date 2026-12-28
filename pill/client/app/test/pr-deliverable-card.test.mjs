@@ -764,8 +764,8 @@ describe("the wiring", () => {
     assert.match(card, /<Show when=\{!pr\(\)\} fallback=\{<span class="dlc-name">\{prCardWord\(props\.deliverable\)\}<\/span>\}>/);
     assert.match(card, /aria-label=\{pr\(\) \? prCardWord\(props\.deliverable\) : undefined\}/, "its name to a reader, drawn or not");
     assert.match(code("deliverables/pullRequest/PrLiveCard.tsx"), /<article [^>]*aria-label=\{props\.word\}/);
-    assert.match(card, /aria-label=\{pr\(\) \? action\(\) : undefined\}/, "its one control an icon with its name");
-    assert.match(card, /<Show when=\{pr\(\)\} fallback=\{action\(\)\}>\s*<Ic i=\{action\(\) === "Beside" \? "i-beside" : "i-full"\} class="u-ic" \/>/, "every other card's its word, as before");
+    assert.match(card, /aria-label=\{pr\(\) \? actionSaid\(\) : undefined\}/, "its one control an icon with its name");
+    assert.match(card, /<Show when=\{pr\(\)\} fallback=\{actionSaid\(\)\}>\s*<Ic i=\{action\(\) === "Beside" \? "i-beside" : "i-full"\} class="u-ic" \/>/, "every other card's its word, as before");
   });
 
   test("a notice's card in Inbox draws it live in its own card; every other file as before", () => {

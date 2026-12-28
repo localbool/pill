@@ -8,6 +8,9 @@
 // Only a message that may carry the app's inline pointers (`mayCarryInline`) is read for pastes: anywhere else the marks
 // are its sender's words. The hub reads the same marks the same way (`sent_pastes` in `pill_proto::attach`). Pure.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
+
 export type PasteKind = "Log" | "JSON" | "Code" | "Markdown" | "Text";
 
 /** Line ends as one kind: `\r\n` and a lone `\r` made `\n`. */
@@ -58,9 +61,13 @@ export function sizeWord(bytes: number): string {
 
 /** A paste's facts for its chip: `84 lines, 4.2 KB`. */
 export function pasteMetrics(text: string): string {
-  const n = lineCount(text);
-  return `${n} ${n === 1 ? "line" : "lines"}, ${sizeWord(new TextEncoder().encode(text).length)}`;
+  return t("composer.box.and", { a: linesSaid(lineCount(text)), b: sizeWord(new TextEncoder().encode(text).length) });
 }
+
+/** A paste's lines and its kind as they are drawn; `pasteLabel` keeps its English, as it is put among a message's words. */
+export const linesSaid = (n: number): string => (n === 1 ? t("composer.paste.line") : t("composer.paste.lines", { n: String(n) }));
+export const kindSaid = (kind: PasteKind): string => (kind === "Log" ? t("composer.paste.log") : kind === "Code" ? t("composer.paste.code") : kind === "Text" ? t("composer.paste.text") : kind);
+export const pasteSaid = (text: string): string => t("composer.box.and", { a: kindSaid(detectPasteKind(text)), b: linesSaid(lineCount(text)) });
 
 /** The first line with words in it, cut to `most` characters: what a chip is known by. */
 export function pastePreview(text: string, most = 80): string {

@@ -14,13 +14,17 @@ import { STARTED_BY_MOST, hydrator, link, threadsStartedBy, useRow, useRowsLoade
 import { directChildrenMissing } from "../paging";
 import { indexThread } from "./lineage";
 import type { IndexThread } from "./lineage";
-import { Ic, Pg, ago, cap, isoTime, markOf, now, ran, spanTitle, str } from "../ui";
+import { Ic, Pg, cap, isoTime, markOf, now, ran, spanTitle, str } from "../ui";
+import { agoSaid } from "./agoSaid";
 import { threadMark } from "../shell/grouping";
 import { modelWords } from "./modelWords";
 import { Inline } from "../md/inline";
 import type { Mode, SubagentRun, WorkItem } from "./blocks";
 import { MindCard } from "./MindCard";
-import { cleanActionLabel } from "./actionLanguage";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
+import { saidStep } from "./actionLanguage";
 
 /** The nested lists drawn open: depth 1 (what the card's agent started) and 2. A deeper list waits behind its fold. */
 export const OPEN_DEPTH = 2;
@@ -74,11 +78,11 @@ export function cardStateOf(t: Row | null | undefined, fallback: string | null =
 
 /**
  * What a run does now or did last, for its card: cleaned when it comes from before the node narrated it (a stale
- * "Running " on a run that ended, a thread's folder in a path, a raw tool name). Its state is the card's
+ * "Running " on a run that ended, a thread's folder in a path, a raw tool name), in the app's language. Its state is the card's
  * (`runStateOf`): a run from before the node said one reads as its call does. "" when it says nothing.
  */
 export function lastSaid(run: SubagentRun, item?: WorkItem | null): string {
-  return run.last ? cleanActionLabel(run.last, runStateOf(run, item)) : "";
+  return run.last ? saidStep(run.last, runStateOf(run, item)) : "";
 }
 
 /** A harness subagent's state: its own when the node says it, else its call's. */
@@ -89,9 +93,10 @@ export function runStateOf(run: SubagentRun, item?: WorkItem | null): CardState 
 
 /** How far a harness subagent has got, in words: its steps, and how many failed. "" before its first. */
 export function stepsWords(run: SubagentRun): string {
-  if (run.steps <= 0) return run.failed > 0 ? `${run.failed} failed` : "";
-  const steps = `${run.steps} ${run.steps === 1 ? "step" : "steps"}`;
-  return run.failed > 0 ? `${steps}, ${run.failed} failed` : steps;
+  const failed = run.failed > 0 ? say("thread.sub.stepsFailed", { n: String(run.failed) }) : "";
+  if (run.steps <= 0) return failed;
+  const steps = run.steps === 1 ? say("thread.crew.receipt.step.one") : say("thread.crew.receipt.step.many", { n: String(run.steps) });
+  return failed ? say("threadBoot.note.pair", { a: steps, b: failed }) : steps;
 }
 
 /**
@@ -109,20 +114,20 @@ export function threadTimes(state: CardState, t: Row | null | undefined, at: num
 /** A thread's state in a card's words: how long it has run, Queued, Failed, Stuck, or how long ago it last spoke. */
 export function threadStatusWords(state: CardState, t: Row | null | undefined, at: number, end: number, clock: number): string {
   const { from, to } = threadTimes(state, t, at, end);
-  if (state === "running") return from ? `Running ${ran(clock - from)}` : "Running";
-  if (state === "queued") return "Queued";
-  if (state === "failed") return "Failed";
-  if (state === "stuck") return "Stuck";
-  return ago(to || from, clock);
+  if (state === "running") return from ? say("thread.crew.runningFor", { time: ran(clock - from) }) : say("threadBoot.note.state.running");
+  if (state === "queued") return say("threadBoot.note.state.queued");
+  if (state === "failed") return say("threadBoot.note.state.failed");
+  if (state === "stuck") return say("threadBoot.note.state.stuck");
+  return agoSaid(to || from, clock);
 }
 
 /** A harness subagent's state in a card's words. `top`: the card itself, which says Done rather than nothing. */
 export function runStatusWords(state: CardState, run: SubagentRun, top: boolean): string {
-  if (state === "failed") return "Failed";
-  if (state === "queued") return "Queued";
+  if (state === "failed") return say("threadBoot.note.state.failed");
+  if (state === "queued") return say("threadBoot.note.state.queued");
   const steps = stepsWords(run);
-  if (state === "running") return steps || "Running";
-  return steps || (top ? "Done" : "");
+  if (state === "running") return steps || say("threadBoot.note.state.running");
+  return steps || (top ? say("threadBoot.note.state.done") : "");
 }
 
 /** What a thread is doing, in a line: its latest line, else its title where that says more than its name. */
@@ -137,7 +142,7 @@ export function activityOf(t: Row | null | undefined, name: string): string {
 function modelSaid(t: Row | null | undefined, models: Row[]): string {
   const model = modelWords(str(t?.model), models);
   const effort = str(t?.effort).trim();
-  return model && effort ? `${model}, ${effort} effort` : model;
+  return model && effort ? say("thread.sub.modelEffort", { model, effort }) : model;
 }
 
 /** A thread's name on its card: its role's, else its title. */
@@ -317,7 +322,7 @@ function Nest<T>(props: { id: string; items: T[]; keyOf: (t: T) => string; depth
     <>
       <Show when={flat()}>
         <span class="hb-by" id={byId}>
-          Started by {props.from}
+          {say("thread.crew.startedBy", { name: props.from })}
         </span>
       </Show>
       <ul
@@ -334,7 +339,7 @@ function Nest<T>(props: { id: string; items: T[]; keyOf: (t: T) => string; depth
         <Show when={rest() > 0}>
           <li class="hb-mo">
             <button type="button" class="lk hb-f" aria-expanded={all() ? "true" : "false"} aria-controls={props.id} onClick={() => toggleAll()}>
-              {all() ? "Show less" : `Show ${rest()} more`}
+              {all() ? say("thread.note.showLess") : say("thread.note.showMore", { n: String(rest()) })}
             </button>
           </li>
         </Show>
@@ -359,7 +364,7 @@ function Branch(props: { count: number; depth: number; folds?: Folds; fold: stri
       <Show when={folds()}>
         <button type="button" class="lk hb-f" aria-expanded={open() ? "true" : "false"} aria-controls={open() ? id : undefined} onClick={() => toggle()}>
           <Ic i="i-chev" class="ic s chv" />
-          {open() ? "Hide nested" : `Show nested (${props.count})`}
+          {open() ? say("thread.sub.hideNested") : say("thread.sub.showNested", { n: String(props.count) })}
         </button>
       </Show>
       <Show when={!folds() || open()}>{props.render(id)}</Show>
@@ -413,7 +418,7 @@ function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<stri
     const r = str(props.t.role);
     const title = str(props.t.title).trim();
     if (props.byWork && title) return title;
-    return r && (props.shared.get(r) ?? 0) > 1 && title ? title : nameOf(props.t, role(), "Helper");
+    return r && (props.shared.get(r) ?? 0) > 1 && title ? title : nameOf(props.t, role(), say("thread.crew.helper"));
   };
   // Named by its work, it says who does it too.
   const who = () => (props.byWork ? cap(str(role()?.name)) : "");
@@ -430,7 +435,7 @@ function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<stri
   const roles = useSiblingRoles(kids);
   return (
     <li data-state={state()}>
-      <button type="button" class="hb-r" aria-label={`${name()}, ${words()}. Open thread`} onClick={() => openThread(id(), str(props.t.project) || null)}>
+      <button type="button" class="hb-r" aria-label={say("thread.note.namedStateOpenThread", { name: name(), state: words() })} onClick={() => openThread(id(), str(props.t.project) || null)}>
         <Mark harness={str(props.t.harness)} />
         <span class="hb-w">
           <b>{name()}</b>
@@ -454,7 +459,7 @@ function ChildThread(props: { t: Row; depth: number; ancestors: ReadonlySet<stri
         folds={props.folds}
         fold={`${props.scope}:b:${props.path}`}
         render={(nid) => (
-          <Nest id={nid} items={kids()} keyOf={(t) => str(t.id)} depth={props.depth + 1} label={`Started by ${name()}`} from={name()} folds={props.folds} fold={`${props.scope}:m:${props.path}`}>
+          <Nest id={nid} items={kids()} keyOf={(t) => str(t.id)} depth={props.depth + 1} label={say("thread.crew.startedBy", { name: name() })} from={name()} folds={props.folds} fold={`${props.scope}:m:${props.path}`}>
             {(t) => <ChildThread t={t()} depth={props.depth + 1} ancestors={below()} folds={props.folds} scope={props.scope} path={`${props.path}/${str(t().id)}`} shared={roles()} byWork={props.byWork} />}
           </Nest>
         )}
@@ -476,7 +481,7 @@ export type OpenRun = (target: string | null) => void;
 function RunRow(props: { run: SubagentRun; depth: number; harness: string | null; folds?: Folds; scope: string; path: string; onOpen?: OpenRun }): JSX.Element {
   const m = useModel();
   const state = () => runStateOf(props.run);
-  const name = () => props.run.task || "Subagent";
+  const name = () => props.run.task || say("thread.note.subagent");
   const kids = createMemo(() => keyedRuns(props.run.children));
   const words = () => runStatusWords(state(), props.run, false);
   const inner = () => (
@@ -497,7 +502,7 @@ function RunRow(props: { run: SubagentRun; depth: number; harness: string | null
         <button
           type="button"
           class="hb-r"
-          aria-label={`${name()}${words() ? `, ${words()}` : ""}. Open thread`}
+          aria-label={words() ? say("thread.note.namedStateOpenThread", { name: name(), state: words() }) : say("thread.note.namedOpenThread", { name: name() })}
           onClick={() => props.onOpen!(props.run.id ?? null)}
         >
           {inner()}
@@ -512,7 +517,7 @@ function RunRow(props: { run: SubagentRun; depth: number; harness: string | null
         folds={props.folds}
         fold={`${props.scope}:b:${props.path}`}
         render={(id) => (
-          <Nest id={id} items={kids()} keyOf={(k) => k.key} depth={props.depth + 1} label={`Started by ${name()}`} from={name()} folds={props.folds} fold={`${props.scope}:m:${props.path}`}>
+          <Nest id={id} items={kids()} keyOf={(k) => k.key} depth={props.depth + 1} label={say("thread.crew.startedBy", { name: name() })} from={name()} folds={props.folds} fold={`${props.scope}:m:${props.path}`}>
             {(k) => <RunRow run={k().run} depth={props.depth + 1} harness={props.harness} folds={props.folds} scope={props.scope} path={`${props.path}/${k().key}`} onOpen={props.onOpen} />}
           </Nest>
         )}
@@ -540,14 +545,14 @@ export function HarnessSubagentCard(props: {
 }): JSX.Element {
   const m = useModel();
   const state = () => runStateOf(props.run, props.item);
-  const name = () => props.run.task || "Subagent";
+  const name = () => props.run.task || say("thread.note.subagent");
   const kids = createMemo(() => keyedRuns(props.run.children));
   const listId = nextId("hbn");
   return (
     <MindCard
       kind="subagent"
       mode={props.mode ?? null}
-      label={`Sub-agent: ${name()}`}
+      label={say("thread.sub.named", { name: name() })}
       name={name()}
       line={lastSaid(props.run, props.item)}
       state={runStatusWords(state(), props.run, true)}
@@ -572,7 +577,7 @@ export function HarnessSubagentCard(props: {
       </div>
       <Status class="hb-t" state={state()} words={runStatusWords(state(), props.run, true)} from={props.item.at} to={props.item.end} />
       <Show when={kids().length > 0}>
-        <Nest id={listId} items={kids()} keyOf={(k) => k.key} depth={1} label={`Started by ${name()}`} from={name()} folds={props.folds} fold={`${props.scope}:m:`}>
+        <Nest id={listId} items={kids()} keyOf={(k) => k.key} depth={1} label={say("thread.crew.startedBy", { name: name() })} from={name()} folds={props.folds} fold={`${props.scope}:m:`}>
           {(k) => <RunRow run={k().run} depth={1} harness={props.harness} folds={props.folds} scope={props.scope} path={k().key} onOpen={props.onOpen} />}
         </Nest>
       </Show>

@@ -25,11 +25,13 @@ import { status } from "../sync";
 import { Ic } from "../ui";
 import { FOLD_SLOT_PAD, TILE_ROOM_WAITING, fitBand, fits, formFor, switchH, tileEnd, usableGutter, viewportEndRoom } from "./cua";
 import type { Band } from "./cua";
-import { useTileDrag } from "./CuaPreview";
-import { FAILED_WORD, actionWord, foldStep, liveEmbedOrigin, liveProviderOf, openableLiveUrl, refreshSpent, runCloudMessage, isDevice, liveEmbedUrl, screenshotCount, isFailed, isPending, kindName, pendingWord, safeLiveUrl, threadScreens } from "./liveSession";
+import { stepSaid, useTileDrag } from "./CuaPreview";
+import { actionWord, failedWord, foldStep, liveEmbedOrigin, liveProviderOf, openableLiveUrl, refreshSpent, runCloudMessage, isDevice, liveEmbedUrl, screenshotCount, isFailed, isPending, kindName, pendingWord, safeLiveUrl, threadScreens } from "./liveSession";
 import type { EmbedOpts, SessionRow, ShownFrame } from "./liveSession";
 import { clearLiveUrl, deadFixtureViews, framesRefused, harnessEmbedUrl, hearRefusal, hydrateFrames, liveMoved, refreshed, refreshLiveUrl, sessionFixture as fixture, stopSession, useFramesOnWake, useLiveViewRetry, useLiveViewUrl, usePending, useReadFull, useSessionFrames, useSessionRows, viewerEnded } from "./sessionStore";
 import { sizesDrawn } from "../appearance/active";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "./cua-preview.css";
 
 // ── The preview ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -229,7 +231,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   // Turned on its side, or back: the Tile's own size changes, so it docks rather than run past the pane's foot.
   createEffect(upright, (_, was) => void (was !== undefined && drag.dock()));
   const bigBox = () => fitBand(props.band, slotLeft() === undefined ? undefined : { slotLeft: slotLeft()!, pane: props.pane });
-  const line = () => frame()?.label || "";
+  const line = () => stepSaid(frame()?.label || "");
   const stopping = () => {
     const s = current();
     return !!s && isPending(s, pending());
@@ -251,8 +253,8 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   );
   const failedEl = () => (
     <Show when={failed()}>
-      <span class="cua-pill lsp-failed" role="status" title={current()?.error || undefined} aria-label={current()?.error ? `${FAILED_WORD}: ${current()!.error}` : FAILED_WORD}>
-        {FAILED_WORD}
+      <span class="cua-pill lsp-failed" role="status" title={current()?.error || undefined} aria-label={current()?.error ? t("thread.live.failedWhy", { why: current()!.error! }) : failedWord()}>
+        {failedWord()}
       </span>
     </Show>
   );
@@ -306,7 +308,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
       onClick={() => props.onShots(props.shotsOpen === sessionId() ? null : sessionId())}
     >
       <span class="lsp-shots-t">
-        Screenshots <span class="num">({count()})</span>
+        {t("thread.live.screenshots")} <span class="num">({count()})</span>
       </span>
     </button>
   );
@@ -314,7 +316,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     <Show when={openUrl()}>
       {(u) => (
         <a class="btn lsp-live" href={u()} target="_blank" rel="noopener noreferrer">
-          Open live view
+          {t("thread.live.openView")}
         </a>
       )}
     </Show>
@@ -334,7 +336,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   };
   const switcher = () => (
     <Show when={screens().length > 1}>
-      <div class="lsp-sw" role="radiogroup" aria-label="Live sessions" onKeyDown={onSwitchKey}>
+      <div class="lsp-sw" role="radiogroup" aria-label={t("thread.live.sessions")} onKeyDown={onSwitchKey}>
         <For each={screens()} keyed={(s) => s.id}>
           {(s) => (
             <button
@@ -359,15 +361,15 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     <Show when={watchSrc()} keyed>
       {(src) => (
         <div class="lsp-live-wrap" inert data-device={device() ? "" : undefined} data-streaming={device() && streaming() ? "" : undefined}>
-          <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={`${head()} live view`} tabindex="-1" sandbox={WATCH_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
+          <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={t("thread.live.view", { name: head() })} tabindex="-1" sandbox={WATCH_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
         </div>
       )}
     </Show>
   );
   const picture = (cls: string, live?: () => JSX.Element) => (
     <div class={cls} data-device={device() ? "" : undefined} data-orientation={device() ? (orientation() ?? undefined) : undefined} style={shapeVars()}>
-      <Show when={frame()} fallback={<span class="cua-none q">No picture yet</span>}>
-        {(f) => <img class="cua-img" src={f().src} width={f().width} height={f().height} alt={`${name()} screen`} draggable="false" />}
+      <Show when={frame()} fallback={<span class="cua-none q">{t("thread.cua.noPicture")}</span>}>
+        {(f) => <img class="cua-img" src={f().src} width={f().width} height={f().height} alt={t("thread.live.screen", { name: name() })} draggable="false" />}
       </Show>
       {live?.()}
     </div>
@@ -440,11 +442,11 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
         <>
           {takeover() ? (
             <div class="lsp-live-wrap" data-takeover="" data-device={device() ? "" : undefined} data-streaming={device() && streaming() ? "" : undefined}>
-              <iframe ref={(el) => ((bigFrame = el), (liveFrame = el))} class="lsp-frame" src={src} title={`${head()} live view, taken over`} sandbox={LIVE_SANDBOX} referrerpolicy="no-referrer" allow="autoplay; clipboard-read; clipboard-write" />
+              <iframe ref={(el) => ((bigFrame = el), (liveFrame = el))} class="lsp-frame" src={src} title={t("thread.live.viewTaken", { name: head() })} sandbox={LIVE_SANDBOX} referrerpolicy="no-referrer" allow="autoplay; clipboard-read; clipboard-write" />
             </div>
           ) : (
             <div class="lsp-live-wrap" inert data-device={device() ? "" : undefined} data-streaming={device() && streaming() ? "" : undefined}>
-              <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={`${head()} live view`} tabindex="-1" sandbox={WATCH_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
+              <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={t("thread.live.view", { name: head() })} tabindex="-1" sandbox={WATCH_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
             </div>
           )}
         </>
@@ -454,7 +456,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
   const takeoverBtn = () => (
     <Show when={embeddable()}>
       <button type="button" class="btn lsp-takeover" aria-pressed={takeover() ? "true" : "false"} onClick={() => setTakeover(!takeover())}>
-        Take over
+        {t("thread.live.takeOver")}
       </button>
     </Show>
   );
@@ -464,7 +466,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     <Show when={device() && bigSrc()}>
       <button type="button" class="btn lsp-audio" aria-pressed={muted() ? "false" : "true"} onClick={toggleSound}>
         <Ic i={muted() ? "i-speak-off" : "i-speak"} class="ic s" />
-        <span>Sound</span>
+        <span>{t("thread.live.sound")}</span>
       </button>
     </Show>
   );
@@ -476,7 +478,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
           // Closed until the member opens it: a tap opens it whatever the room (the fold rule decides nothing by itself).
           <div class="cua cua-fold lsp" ref={(el) => (rootEl = el)} data-open={foldShown() ? "" : undefined}>
             <div class="cua-fh">
-              <button type="button" class="cua-fb" aria-expanded={foldShown() ? "true" : "false"} aria-label={`${head()}. ${foldShown() ? "Hide preview" : "Show preview"}`} onClick={tapFold}>
+              <button type="button" class="cua-fb" aria-expanded={foldShown() ? "true" : "false"} aria-label={t(foldShown() ? "thread.cua.foldHide" : "thread.cua.foldShow", { name: head() })} onClick={tapFold}>
                 <Ic i="i-cloud" class="ic s" />
                 <span class="cua-ft">
                   <span class="one">{name()}</span>
@@ -502,7 +504,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
                     {liveLink()}
                     <Show when={embeddable()}>
                       <button type="button" class="btn lsp-expand" aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
-                        Expand
+                        {t("thread.live.expand")}
                       </button>
                     </Show>
                   </div>
@@ -515,12 +517,12 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
         <Show
           when={!asBar()}
           fallback={
-            <div class="cua cua-bar lsp" role="group" aria-label={`${name()} live session`} ref={(el) => (rootEl = el)}>
+            <div class="cua cua-bar lsp" role="group" aria-label={t("thread.live.sessionOf", { name: name() })} ref={(el) => (rootEl = el)}>
               <Ic i="i-cloud" class="ic s" />
               <span class="cua-h one">{head()}</span>
               {failedEl()}
               <Show when={minimized() && room() && !props.underCua}>
-                <button type="button" class="ib cua-max" aria-label="Show preview" title="Show preview" onClick={() => setMinimized(false)}>
+                <button type="button" class="ib cua-max" aria-label={t("thread.cua.showPreview")} title={t("thread.cua.showPreview")} onClick={() => setMinimized(false)}>
                   <Ic i="i-full" class="ic s" />
                 </button>
               </Show>
@@ -533,7 +535,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
             class="cua cua-pv lsp"
             data-form={form()}
             role="group"
-            aria-label={`${name()} live session`}
+            aria-label={t("thread.live.sessionOf", { name: name() })}
             inert={big() ? true : undefined}
             ref={(el) => ((rootEl = el), (tileEl = el))}
             style={form() === "tile" ? { "inset-inline-end": `${tileEnd(gutter() ?? 0)}px`, ...drag.style(), ...shapeVars() } : shapeVars()}
@@ -548,18 +550,18 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
               {failedEl()}
               <span class="cua-tools">
                 <Show when={drag.moved()}>
-                  <button type="button" class="ib cua-dock" aria-label="Dock preview" title="Dock preview" onClick={() => drag.dock()}>
+                  <button type="button" class="ib cua-dock" aria-label={t("thread.cua.dock")} title={t("thread.cua.dock")} onClick={() => drag.dock()}>
                     <Ic i="i-beside" class="ic s" />
                   </button>
                 </Show>
-                <button type="button" class="ib cua-min" aria-label="Minimize preview" title="Minimize preview" onClick={() => setMinimized(true)}>
+                <button type="button" class="ib cua-min" aria-label={t("thread.cua.minimize")} title={t("thread.cua.minimize")} onClick={() => setMinimized(true)}>
                   <Ic i="i-small" class="ic s" />
                 </button>
               </span>
             </div>
             {switcher()}
             <div class="lsp-stage">
-              <button type="button" class="cua-open" aria-label={`Expand ${name()} screen`} aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
+              <button type="button" class="cua-open" aria-label={t("thread.live.expandScreen", { name: name() })} aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
                 {picture("cua-pic")}
               </button>
               {watchFrame()}
@@ -584,7 +586,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
           class="cua-big lsp-big"
           role="dialog"
           aria-modal="false"
-          aria-label={`${name()} screen`}
+          aria-label={t("thread.live.screen", { name: name() })}
           ref={(el) => (bigEl = el)}
           style={bigBox() ? { left: `${bigBox()!.left}px`, width: `${bigBox()!.width}px`, height: `${bigBox()!.height}px` } : undefined}
         >
@@ -598,7 +600,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
               {takeoverBtn()}
               {liveLink()}
               {stop()}
-              <button type="button" class="ib cua-big-x" aria-label="Close expanded view" title="Close expanded view" onClick={() => closeBig()}>
+              <button type="button" class="ib cua-big-x" aria-label={t("thread.cua.closeBig")} title={t("thread.cua.closeBig")} onClick={() => closeBig()}>
                 <Ic i="i-x" class="ic s" />
               </button>
             </span>

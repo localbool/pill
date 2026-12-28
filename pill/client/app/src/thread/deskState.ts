@@ -2,11 +2,13 @@
 
 import type { Row } from "@pill/sync";
 import type { PalClip } from "../board/pillPal/state";
-import type { Block } from "./blocks";
+import type { Block, WorkItem } from "./blocks";
 import { plainWords } from "../shell/refusals";
 import { routerWords } from "../settings/harnessAuth";
 import { leaseWaitTitle, parseLeaseWait } from "./leaseWait";
 import { sandboxStatusTitle } from "./sandboxStatus";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 export type DeskState = "new" | "rest" | "waiting" | "thinking" | "tool" | "needs" | "done" | "error";
 
@@ -80,7 +82,7 @@ function lastWork(turn: DeskTurn | null | undefined) {
   return b?.kind === "work" ? b : undefined;
 }
 
-const REACH_WORDS = plainWords("hub unreachable", "");
+const reachWords = () => plainWords("hub unreachable", "");
 
 /**
  * The hub quotes a name in its refusals in backticks (Claude Code's sign-in `work` is switched off): the name is
@@ -105,10 +107,13 @@ function leaseCause(reason: string): string {
   return AT_ROUTER.test(cause) ? cause : "";
 }
 
+/** An action's line as it is drawn (`actionLanguage.ts` `saidLabel`, which is not on the first screen's path as this is). */
+export type SaidAction = (item: WorkItem) => string;
+
 /** What stopped the owner's last turn, in plain words, or "" when nothing on the row or the turn says. */
-function whatStopped(row: Row | null | undefined, turn: DeskTurn | null | undefined): string {
+function whatStopped(row: Row | null | undefined, turn: DeskTurn | null | undefined, said: SaidAction): string {
   const quiet = rec(row?.quiet);
-  if ((row?.turn || row?.state === "running") && quiet?.stuck_at) return "Stuck";
+  if ((row?.turn || row?.state === "running") && quiet?.stuck_at) return t("threadBoot.note.state.stuck");
   const last = rec(row?.last_turn);
   const reason = s(last?.reason).trim();
   if (reason) {
@@ -116,15 +121,15 @@ function whatStopped(row: Row | null | undefined, turn: DeskTurn | null | undefi
     const lease = leaseCause(reason);
     const router = lease && routerWords(lease);
     if (router) return router;
-    const said = plainWords(unquoted(reason), "") || (lease && plainWords(unquoted(lease.replace(AT_ROUTER, "")), ""));
+    const words = plainWords(unquoted(reason), "") || (lease && plainWords(unquoted(lease.replace(AT_ROUTER, "")), ""));
     // The hub's reach words are about the hub: a turn that timed out on its own machine is not that.
-    if (said && !(said === REACH_WORDS && !/\bhub\b/i.test(reason))) return plainLine(said);
+    if (words && !(words === reachWords() && !/\bhub\b/i.test(reason))) return plainLine(words);
   }
   const items = lastWork(turn)?.items ?? [];
   const end = items[items.length - 1];
   if (end?.kind === "action" && end.state === "failed") {
-    const label = plainLine(end.text);
-    if (label && !/[{}[\]<>]/.test(label)) return `${label} failed`;
+    const label = plainLine(said(end));
+    if (label && !/[{}[\]<>]/.test(label)) return t("threadBoot.desk.actionFailed", { action: label });
   }
   return "";
 }
@@ -133,10 +138,10 @@ function whatStopped(row: Row | null | undefined, turn: DeskTurn | null | undefi
  * The line beside the owner on the Desk: the thought it is on while it thinks (or the account lease the hub holds its
  * turn for, `Thread.lease_wait`, or its cloud sandbox being made ready, `Thread.sandbox_status`), the action it runs,
  * why it waits for a slot (`wait`, the slot-wait line's reason), Done, or what stopped it. Plain words only: never raw
- * JSON, ids or a stack. "" in the other states.
+ * JSON, ids or a stack. "" in the other states. `said`: how an action's line is drawn, the transcript's English else.
  */
-export function deskStatus(state: DeskState, turn: DeskTurn | null | undefined, row?: Row | null, wait = ""): string {
-  if (state === "waiting") return wait || "Waiting for a slot";
+export function deskStatus(state: DeskState, turn: DeskTurn | null | undefined, row?: Row | null, wait = "", said: SaidAction = (item) => item.text): string {
+  if (state === "waiting") return wait || t("threadBoot.desk.slot");
   if (state === "thinking") {
     const items = turn?.live ? (lastWork(turn)?.items ?? []) : [];
     const end = items[items.length - 1];
@@ -147,16 +152,16 @@ export function deskStatus(state: DeskState, turn: DeskTurn | null | undefined, 
     }
     // Held by the hub for its harness's account lease, or waiting on its cloud sandbox: the live end's own words, in its
     // order, never a silent Thinking.
-    return leaseWaitTitle(parseLeaseWait(row?.lease_wait)) || sandboxStatusTitle(row?.sandbox_status) || "Thinking";
+    return leaseWaitTitle(parseLeaseWait(row?.lease_wait)) || sandboxStatusTitle(row?.sandbox_status) || t("threadBoot.note.thinking");
   }
   if (state === "tool") {
     const items = lastWork(turn)?.items ?? [];
     const end = items[items.length - 1];
-    const label = end?.kind === "action" && end.state === "running" ? plainLine(end.text) : "";
-    return label || "Working";
+    const label = end?.kind === "action" && end.state === "running" ? plainLine(said(end)) : "";
+    return label || t("threadBoot.desk.working");
   }
-  if (state === "done") return "Done";
-  if (state === "error") return whatStopped(row, turn) || "Stopped";
+  if (state === "done") return t("threadBoot.note.state.done");
+  if (state === "error") return whatStopped(row, turn, said) || t("threadBoot.note.state.stopped");
   return "";
 }
 

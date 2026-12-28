@@ -170,7 +170,7 @@ test("every Stop goes through requestStop and rests while stopping", () => {
   const c = source("thread/Composer.tsx");
   assert.match(c, /requestStop\(props\.thread, turnId\(\), send, /);
   assert.match(c, /isStopping\(props\.thread, !!props\.running, turnId\(\), props\.openSeq\)/);
-  assert.match(c, /aria-label=\{stopping\(\) \? "Stopping" : "Stop"\}/);
+  assert.match(c, /aria-label=\{t\(stopping\(\) \? "composer\.box\.stopping" : "composer\.box\.stop"\)\}/);
   assert.match(c, /disabled=\{stopping\(\)\}/);
   const t = source("thread/Thread.tsx");
   assert.match(t, /isStopping\(props\.id, running\(\), turnId\(\), activeOpenSeq\(\)\)/);
@@ -178,7 +178,7 @@ test("every Stop goes through requestStop and rests while stopping", () => {
   assert.match(t, /row\(\) === undefined \? null/, "never settled before the row is read");
   assert.match(t, /settleStop\(state\[0\], state\[1\], state\[2\], state\[3\]\)/);
   // Stopping wins over a sandbox's waking words (readying() is empty while stopping), and both over Thinking.
-  assert.match(t, /props\.stopping \? "Stopping" : readying\(\) \|\| "Thinking"/);
+  assert.match(t, /props\.stopping \? t\("thread\.pane\.stopping"\) : readying\(\) \|\| t\("thread\.pane\.thinking"\)/);
   assert.match(t, /const readying = \(\) => \(props\.running && !props\.stopping && /, "no waking words while stopping");
   for (const s of [c, t]) assert.doesNotMatch(s, /send\("thread\.interrupt"/, "no Stop sends the interrupt itself");
   assert.equal((t.match(/disabled=\{props\.stopping\}/g) ?? []).length, 3, "the live line's three Stops");

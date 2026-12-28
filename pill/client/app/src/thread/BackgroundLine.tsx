@@ -13,13 +13,15 @@ import { openThread } from "../route";
 import { Ic, Stamp } from "../ui";
 import { backgroundLine, discussionLine } from "./blocks";
 import type { Block } from "./blocks";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 export function BackgroundLine(props: { block: Extract<Block, { kind: "background" }>; onOpen: (job: string, from: HTMLElement) => void }): JSX.Element {
   const bad = () => props.block.edge === "end" && props.block.state === "failed";
   const words = () => backgroundLine(props.block);
   return (
     <div class="act bgl" data-k={props.block.key} data-edge={props.block.edge} data-state={props.block.state}>
-      <button type="button" class="act-b" aria-haspopup="dialog" aria-label={`${words()}. Open its output`} onClick={(e) => props.onOpen(props.block.job, e.currentTarget)}>
+      <button type="button" class="act-b" aria-haspopup="dialog" aria-label={t("thread.job.openOutput", { line: words() })} onClick={(e) => props.onOpen(props.block.job, e.currentTarget)}>
         <Ic i={bad() ? "i-fault" : "i-term"} class={bad() ? "ic s act-i bad" : "ic s act-i"} />
         <span class="act-t one">{words()}</span>
         <Stamp at={props.block.at} class="act-ts" />
@@ -33,7 +35,7 @@ export function DiscussionLine(props: { block: Extract<Block, { kind: "discussio
   const words = () => discussionLine(props.block.title);
   return (
     <div class="act dsl" data-k={props.block.key}>
-      <button type="button" class="act-b" aria-label={`${words()}. Open the discussion`} onClick={() => openThread(props.block.thread, props.block.project)}>
+      <button type="button" class="act-b" aria-label={t("thread.note.discussionOpen", { line: words() })} onClick={() => openThread(props.block.thread, props.block.project)}>
         <Ic i="i-bubble" class="ic s act-i" />
         <span class="act-t one">{words()}</span>
         <Show when={props.block.at}>

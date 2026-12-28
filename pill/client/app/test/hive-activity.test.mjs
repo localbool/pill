@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
 const { listedThread, hubCheckIn, canMessageThread } = await load("thread/messageable");
-const { hiveActivitySpec, isHiveWorker, workerScope, scopeLabel, workerStatus, statusLabel, workerAt, newestFirst, workersForOutcome, groupByScope, liveCount, HIVE_ACTIVITY_LIMIT } =
+const { hiveActivitySpec, isHiveWorker, workerScope, scopeLabel, workerStatus, workerSaid, workerAt, newestFirst, workersForOutcome, groupByScope, liveCount, HIVE_ACTIVITY_LIMIT } =
   await load("thread/hive-activity");
 
 const ROLES = { hive: new Set(["rol_hive"]), workspace: new Set() };
@@ -77,11 +77,11 @@ test("a worker's scope reads from its origin, one from before scopes is the proj
 test("where a worker stands is a word, and when it last moved", () => {
   const states = ["running", "queued", "warm", "asleep", "archived"].map((state) => workerStatus(worker("thr", 1, PROJECT, { state })));
   assert.deepEqual(states, ["running", "queued", "waiting", "waiting", "done"]);
-  assert.deepEqual(states.map(statusLabel), ["Running", "Queued", "Idle", "Idle", "Settled"]);
+  assert.deepEqual(states.map(workerSaid), ["Running", "Queued", "Idle", "Idle", "Settled"]);
   // Its last turn failed, its message back at the head to try again: failed, and no longer under way.
   const failed = worker("thr_f", 1, PROJECT, { last_turn: { how: "failed", at: 5 }, queued: [{ id: "failed-01", text: "x" }] });
   assert.equal(workerStatus(failed), "failed");
-  assert.equal(statusLabel("failed"), "Failed");
+  assert.equal(workerSaid("failed"), "Failed");
   // Told something new since: open again.
   assert.equal(workerStatus({ ...failed, queued: [{ id: "failed-01" }, { id: "told:02" }] }), "waiting");
   // Running or done is as it says, whatever its last turn did.

@@ -1,6 +1,10 @@
 // What Play reads aloud, as words: markdown as it sounds, cut into pieces
 // an engine reads whole, and an ask as a question with its options.
 
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
+
 /**
  * Markdown as it should sound: no code, no link targets, no marks; the
  * attachments block and fenced blocks are left out.
@@ -39,6 +43,8 @@ export function pieces(text: string, most = 220): string[] {
   return out.filter(Boolean);
 }
 
+const ended = (said: string): string => t("voice.aloud.ended", { said });
+
 /** An ask as it should be read: its title, then each open part's question and options. */
 export function askSpoken(ask: Record<string, unknown> | undefined): string {
   if (!ask) return "";
@@ -49,7 +55,9 @@ export function askSpoken(ask: Record<string, unknown> | undefined): string {
     const spec = (p.spec ?? {}) as Record<string, unknown>;
     for (const k of ["question", "action", "does", "what", "where", "text"]) if (s(spec[k])) out.push(s(spec[k]));
     const options = ((spec.options as Record<string, unknown>[] | undefined) ?? []).map((o) => s(o.label)).filter(Boolean);
-    if (options.length) out.push(`${options.length > 1 ? `${options.slice(0, -1).join(", ")} or ${options.at(-1)}` : options[0]}.`);
+    if (!options.length) continue;
+    const last = options.at(-1)!;
+    out.push(ended(options.length > 1 ? t("voice.aloud.or", { options: options.slice(0, -1).reduce((a, b) => t("voice.aloud.comma", { a, b })), last }) : last));
   }
-  return out.filter(Boolean).map((x) => (/[.!?]$/.test(x) ? x : `${x}.`)).join("\n");
+  return out.filter(Boolean).map((x) => (/[.!?]$/.test(x) || (localeNow() !== "en" && /[。！？]$/.test(x)) ? x : ended(x))).join("\n");
 }

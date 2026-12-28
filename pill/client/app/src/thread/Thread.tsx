@@ -31,7 +31,8 @@ import { read as hubRead, link, send, status, the, useHealth, useRow, useRows, u
 import { latestGen, threadOrFetched } from "../paging";
 import { findThreadOpener, holderName, peek, sameStarted, startedLines, useChildRoles, useTrayRows } from "./threadRows";
 import { sendSaid } from "../shell/sendSaid";
-import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, ago, cap, clock, dur, fullTime, isoDuration, isoTime, now, ran, spanTitle, str } from "../ui";
+import { ASSISTANT_NAME, Ic, Pg, Span, Stamp, cap, clock, dur, fullTime, isoDuration, isoTime, now, ran, spanTitle, str } from "../ui";
+import { agoSaid } from "./agoSaid";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
 import { dayClock, known as knownAt } from "../times";
 import { PromptCacheItems } from "./PromptCacheItems";
@@ -40,6 +41,8 @@ import { usePickerData } from "./pickerData";
 import { SETUP_WAITING, isSetupOpening, setupUnbegun, setupWaits } from "./setupWaits";
 import { useStartModel } from "./startModel";
 import { hasFeature } from "../features";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "../design/advanced.css";
 import { presets, restore, setAutoSettleSaid, settleSaid, snooze, snoozeSaid, snoozedUntil, wakeLabel } from "../shell/settle";
 import { threadTitle } from "../shell/threadOrder";
@@ -49,6 +52,7 @@ import { announce } from "../shell/Announcer";
 import { arriveSent } from "../kit/motion";
 import { lessMotion } from "../appearance/motion";
 import { LocalImage } from "../md/LocalImage";
+import { bodyLang } from "../md/bodyLang";
 import { Reply } from "../md/Reply";
 import { mayCarryAttached, mayCarryDictated, mayCarryInline, readAttached } from "../attach/format";
 import { SentAttached, SentFiles, SentText, inlineIds } from "../attach/Sent";
@@ -56,7 +60,7 @@ import type { SentFile } from "../attach/format";
 import { EntityChip } from "../attach/EntityChip";
 import { createdIds, createdInScript, creatingInside, creatingTool, madeIds } from "../attach/entityIds";
 import type { CreatingTool, FoundId } from "../attach/entityIds";
-import { sysHeading } from "./systemMessage";
+import { sysHeading, systemSaid } from "./systemSaid";
 import { Terminal, openFor, toggleTerminal } from "../jobs/Terminal";
 import { terminalOffered } from "../terminal/offered";
 import { useIsolated } from "../jobs/Play";
@@ -87,6 +91,7 @@ import { ExecWhere } from "./ExecBadge";
 import { canMessageThread, joinedHere, movedIn } from "./messageable";
 import { forgetThread } from "../chat/cardsData";
 import { PANEL_WIDTH, controlName, runNode, runState } from "./lineage";
+import { pair } from "./pair";
 import type { LineageNode, LineageTarget } from "./lineage";
 import { LineagePanel, useThreadLineage } from "./Lineage";
 import type { ThreadLineage } from "./Lineage";
@@ -125,7 +130,7 @@ import { QUICK_MOST, keepPlacement, placeDeliverables, quickMeta, settledWrites,
 import type { DeliverablePlacement as FilesPlaced, PlacedDeliverable } from "./deliverablePlacement";
 import { LineageScreen } from "./LineageScreen";
 import { CuaPreview } from "./CuaPreview";
-import { HIDDEN_KEY, STOP_CUA, formFor, hiddenSet, holdOf, isCuaItem, leaseFromNode, readCua, screenLine, stopWaitLine, waitLine, withCua, withHidden } from "./cua";
+import { HIDDEN_KEY, formFor, hiddenSet, holdOf, isCuaItem, leaseFromNode, readCua, screenLine, stopCuaWord, stopWaitLine, waitLine, withCua, withHidden } from "./cua";
 import { useThisComputer } from "./thisComputer";
 import { LiveSessionPreview, useThreadScreens } from "./LiveSessionPreview";
 import { SessionScreenshotStrip } from "./SessionScreenshotStrip";
@@ -160,6 +165,8 @@ import {
   givenOf,
   stepDetailOf,
   stepReadOn,
+  dividerSaid,
+  headSaid,
   headWord,
   lastActive,
   liveEnd,
@@ -244,7 +251,8 @@ import type { ConsultBlock, PeerAnswerBlock, PeerAskBlock } from "./peerConsultB
 import { parseQueuedPeerAnswer } from "./peerConsultBlocks";
 import { briefDeliverable, mayCarryBrief, splitBrief, stripBriefContext, type BriefDeliverableTarget } from "./brief";
 import { fileIcon, fileKind } from "../attach/fileIcon";
-import { categoryIcon, cleanActionLabel, effectiveCategory, internalStepsWords, isInternalAction, shownLabel, summarizeTraceSteps, summarizeWork } from "./actionLanguage";
+import { actionsTranslated } from "./actionWords";
+import { categoryIcon, cleanActionLabel, effectiveCategory, internalStepsWords, isInternalAction, saidLabel, saidStep, saidVerb, shownLabel, summarizeTraceSteps, summarizeWork } from "./actionLanguage";
 import { fileActionParts, fileKindIcon, fileTargetOfInput, fileTargetsOfInput, resolveActionNode } from "./actionFile";
 import type { ActionFileTarget, FileActionParts } from "./actionFile";
 import { collectThreadHistoryPage } from "./composerHistory";
@@ -274,12 +282,12 @@ function VerifyHere(props: { thread: string }): JSX.Element {
         <Show when={heldVerification(props.thread)}>
           {(v) => (
             <a class="u-btn pri" href={v().href} target="_blank" rel="noopener noreferrer">
-              Complete verification
+              {t("thread.verify.complete")}
             </a>
           )}
         </Show>
-        <button type="button" class="u-btn" aria-label="Open Antigravity settings" onClick={() => go(settingsAt("models", "antigravity"))}>
-          Open settings
+        <button type="button" class="u-btn" aria-label={t("thread.verify.openSettingsName")} onClick={() => go(settingsAt("models", "antigravity"))}>
+          {t("thread.verify.openSettings")}
         </button>
       </div>
     </Show>
@@ -333,7 +341,7 @@ function Tag(props: { mention: Row }): JSX.Element {
       }
     >
       {(id) => (
-        <button type="button" class="mnt mnt-btn" data-kind="project" title={`Open project ${name()}`} onClick={() => void openEntity("project", id())}>
+        <button type="button" class="mnt mnt-btn" data-kind="project" title={t("thread.pane.openProject", { name: name() })} onClick={() => void openEntity("project", id())}>
           {mark()}
           <span>@{name()}</span>
         </button>
@@ -379,13 +387,13 @@ function BriefedWords(props: {
         }
       >
         {(d) => (
-          <ul class={props.brief.words ? "acs sent brs-c" : "acs sent brs-c brs-c-solo"} aria-label="Deliverable">
+          <ul class={props.brief.words ? "acs sent brs-c" : "acs sent brs-c brs-c-solo"} aria-label={t("thread.pane.deliverable")}>
             <li class="ach chf">
               <button
                 type="button"
                 class="acb"
                 data-file={fileKind(d().name)}
-                aria-label={`Open ${d().kind === "deliverable" ? "deliverable " : ""}${d().name}`}
+                aria-label={t(d().kind === "deliverable" ? "thread.pane.openDeliverable" : "thread.pane.openNamed", { name: d().name })}
                 onClick={() => props.onOpen(d())}
               >
                 <Ic i={fileKind(d().name) === "file" ? "i-doc" : fileIcon(d().name)} class="ic s" />
@@ -417,7 +425,7 @@ function SaidQuote(props: { excerpt: string; comment: string }): JSX.Element {
       </blockquote>
       <Show when={clamp.long() || open()}>
         <button type="button" class="lk cte-more" aria-expanded={open() ? "true" : "false"} aria-controls={id} onClick={() => setOpen((v) => !v)}>
-          {open() ? "Show less" : "Show full quote"}
+          {t(open() ? "thread.pane.showLess" : "thread.pane.showFullQuote")}
         </button>
       </Show>
       <Show when={props.comment}>
@@ -622,8 +630,11 @@ function openActionFile(thread: string, target: ActionFileTarget, messageable: b
   return openThreadFile(thread, target.path, messageable, node ? { node } : {});
 }
 
+/** Who a message of the member's is from, for who hears it (said apart: `t` is a turn where they are drawn). */
+const youSaid = (): string => t("thread.pane.you");
+
 /** Said when a line's file can't be placed: never a press that does nothing. */
-const couldNotOpen = (file: string) => toast({ text: `Couldn't open ${file}`, tone: "fault" });
+const couldNotOpen = (file: string) => toast({ text: t("thread.pane.notOpened", { file }), tone: "fault" });
 
 /**
  * A line's file, as a chip of its own beside its verb: pressed, it opens the file; the rest of the line still opens
@@ -656,7 +667,7 @@ function FileChip(props: { file: string; onOpen: () => Promise<void> | void }): 
     }
   };
   return (
-    <button type="button" class="alf" aria-label={`Open ${props.file}`} title={`Open ${props.file}`} aria-busy={busy() ? "true" : undefined} onClick={press}>
+    <button type="button" class="alf" aria-label={t("thread.pane.openNamed", { name: props.file })} title={t("thread.pane.openNamed", { name: props.file })} aria-busy={busy() ? "true" : undefined} onClick={press}>
       <span class="alft">{props.file}</span>
       <span class="alfi" aria-hidden="true">
         <Show when={busy()} fallback={<Ic i="i-open" />}>
@@ -672,11 +683,11 @@ function FileChip(props: { file: string; onOpen: () => Promise<void> | void }): 
 /** An opened line's file, its whole path, as a bar that opens it. */
 function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; onOpen: () => void }): JSX.Element {
   return (
-    <button type="button" class="ald-file" aria-label={`Open ${props.target.path}`} title={props.target.path} onClick={() => props.onOpen()}>
+    <button type="button" class="ald-file" aria-label={t("thread.pane.openNamed", { name: props.target.path })} title={props.target.path} onClick={() => props.onOpen()}>
       <Ic i={fileKindIcon(props.target.path, props.kind)} class="ic ald-fi" />
       <span class="ald-fp">{props.target.path}</span>
       <span class="ald-fo">
-        Open
+        {t("thread.pane.open")}
         <Ic i="i-open" />
       </span>
     </button>
@@ -687,7 +698,7 @@ function FileBar(props: { target: ActionFileTarget; kind: "read" | "edit"; onOpe
 function PatchFiles(props: { thread: string; targets: ActionFileTarget[]; messageable: boolean }): JSX.Element {
   return (
     <div class="ald-files">
-      <span class="ald-h">Files</span>
+      <span class="ald-h">{t("thread.pane.files")}</span>
       <div class="ald-chips">
         {/* Keyed by path: read again every RUN_REFRESH_MS in RunStep, each chip keeps its node, focus, and in-flight guard. */}
         <For each={props.targets} keyed={(t) => t.path}>
@@ -731,9 +742,9 @@ function ActionBody(props: { item: WorkItem; detail: ActionDetail | null | undef
   const shown = createMemo(() => (all() ? { text: rest(), lines: 0, cut: false } : outputClip(rest(), given().code || isFailed())));
   const exit = () => (typeof d()?.exit_code === "number" ? (d()!.exit_code as number) : null);
   const status = () => {
-    if (running()) return props.agent ? "Working" : "Running";
-    if (d()?.closed_by_node && !isFailed()) return "Ended with its turn";
-    return exit() !== null && exit() !== 0 ? `Done, exit code ${exit()}` : "Done";
+    if (running()) return t(props.agent ? "thread.pane.working" : "thread.pane.running");
+    if (d()?.closed_by_node && !isFailed()) return t("thread.pane.endedWithTurn");
+    return exit() !== null && exit() !== 0 ? t("thread.pane.doneExit", { code: String(exit()) }) : t("thread.pane.done");
   };
   return (
     <div class="ald" id={props.id}>
@@ -746,7 +757,7 @@ function ActionBody(props: { item: WorkItem; detail: ActionDetail | null | undef
         )}
       </Show>
       <Show when={d() !== undefined || props.failed} fallback={<p class="ald-w" aria-busy="true" />}>
-        <Show when={!props.failed} fallback={<p class="ald-n">Couldn't load this</p>}>
+        <Show when={!props.failed} fallback={<p class="ald-n">{t("thread.pane.notLoaded")}</p>}>
           <Show
             when={isFailed()}
             fallback={
@@ -756,7 +767,7 @@ function ActionBody(props: { item: WorkItem; detail: ActionDetail | null | undef
             <div class="ald-err">
               <Ic i="i-fault" class="ic s" />
               <div>
-                <b>{exit() !== null && exit() !== 0 ? `Failed, exit code ${exit()}` : "Failed"}</b>
+                <b>{exit() !== null && exit() !== 0 ? t("thread.pane.failedExit", { code: String(exit()) }) : t("thread.pane.failed")}</b>
                 <Show when={reason()}>
                   <p>{reason()}</p>
                 </Show>
@@ -797,17 +808,17 @@ function ActionBody(props: { item: WorkItem; detail: ActionDetail | null | undef
           </Show>
           <Show when={rest()}>
             <div class="ald-out">
-              <span class="ald-h">{props.agent ? "Result" : "Output"}</span>
+              <span class="ald-h">{t(props.agent ? "thread.pane.result" : "thread.pane.output")}</span>
               <pre class="ald-o">{shown().text}</pre>
               <Show when={shown().cut || all()}>
                 <button type="button" class="lk ald-all" aria-expanded={all() ? "true" : "false"} onClick={() => setAll(!all())}>
-                  {all() ? "Show less" : `Show all ${shown().lines} lines`}
+                  {all() ? t("thread.pane.showLess") : t("thread.pane.showAllLines", { n: String(shown().lines) })}
                 </button>
               </Show>
             </div>
           </Show>
           <Show when={!given().lead && !fields().length && !target() && !patchTargets().length && !rest() && !isFailed() && !running()}>
-            <p class="ald-n">Nothing returned</p>
+            <p class="ald-n">{t("thread.pane.nothingReturned")}</p>
           </Show>
         </Show>
       </Show>
@@ -831,7 +842,7 @@ function ScriptSource(props: { source: string; id: string }): JSX.Element {
       </pre>
       <Show when={long()}>
         <button type="button" class="lk ald-all" aria-expanded={open() ? "true" : "false"} aria-controls={props.id} onClick={() => setOpen(!open())}>
-          {open() ? "Show less" : `Show all ${shown().lines} lines`}
+          {open() ? t("thread.pane.showLess") : t("thread.pane.showAllLines", { n: String(shown().lines) })}
         </button>
       </Show>
     </div>
@@ -902,11 +913,11 @@ function Made(props: { thread: string; item: WorkItem }): JSX.Element {
  * Several are a group called by the line's words, for who hears them.
  */
 function LinePictures(props: { item: WorkItem; thread: string; messageable?: boolean }): JSX.Element {
-  const called = (at: number) => pictureName(shownLabel(props.item), at, props.item.images?.length ?? 0);
+  const called = (at: number) => pictureName(saidLabel(props.item), at, props.item.images?.length ?? 0);
   return (
     <Show when={props.item.images?.length}>
       {(n) => (
-        <span class="al-pics" data-many={n() > 1 ? "" : undefined} role={n() > 1 ? "group" : undefined} aria-label={picturesName(shownLabel(props.item), n())}>
+        <span class="al-pics" data-many={n() > 1 ? "" : undefined} role={n() > 1 ? "group" : undefined} aria-label={picturesName(saidLabel(props.item), n())}>
           {/* Keyed by its file: a piece streamed in with the same pictures never draws one again. */}
           <For each={props.item.images} keyed={(path) => path}>
             {(path, at) => <LocalImage thread={props.thread} src={pictureSrc(path())} alt={called(at())} title={called(at())} messageable={props.messageable} />}
@@ -930,7 +941,7 @@ function MoreSteps(props: { item: WorkItem }): JSX.Element {
           </Show>
         </span>
         <span class="ax">
-          <span class="alt one num">{props.item.text}</span>
+          <span class="alt one num">{saidLabel(props.item)}</span>
         </span>
       </span>
     </li>
@@ -939,8 +950,8 @@ function MoreSteps(props: { item: WorkItem }): JSX.Element {
 
 /** How far a subagent has got, in words: its steps, and how many failed. */
 function stepsSaid(run: SubagentRun): string {
-  const steps = `${run.steps} ${run.steps === 1 ? "step" : "steps"}`;
-  return run.failed > 0 ? `${steps}, ${run.failed} failed` : steps;
+  const steps = run.steps === 1 ? t("thread.pane.steps.one") : t("thread.pane.steps.many", { n: String(run.steps) });
+  return run.failed > 0 ? t("thread.pane.stepsFailed", { steps, n: String(run.failed) }) : steps;
 }
 
 /**
@@ -958,13 +969,13 @@ function CuaStepBody(props: { item: CuaItem; step: CuaItem["cua"]; id: string })
         )}
       </Show>
       <Show when={props.step.app}>
-        <p class="ald-s">{`In ${props.step.app}`}</p>
+        <p class="ald-s">{t("thread.pane.inApp", { app: props.step.app })}</p>
       </Show>
       <Show when={props.step.status === "failed" && props.step.error}>
         <div class="ald-err">
           <Ic i="i-fault" class="ic s" />
           <div>
-            <b>Failed</b>
+            <b>{t("thread.pane.failed")}</b>
             <p>{props.step.error}</p>
           </div>
         </div>
@@ -1067,13 +1078,13 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
                 <Show
                   when={!isAction()}
                   fallback={
-                    <Show when={props.agent} fallback={shownLabel(props.item)}>
+                    <Show when={props.agent} fallback={saidLabel(props.item)}>
                       {(a) => (
                         <>
-                          <b>{a().task || "Subagent"}</b>
+                          <b>{a().task || t("thread.pane.subagent")}</b>
                           <Show when={a().last && (running() || !open())}>
                             {" "}
-                            <span class="sal">{cleanActionLabel(a().last, running() ? "running" : "done")}</span>
+                            <span class="sal">{saidStep(a().last, running() ? "running" : "done")}</span>
                           </Show>
                         </>
                       )}
@@ -1081,7 +1092,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
                   }
                 >
                   {/* A reasoning summary opens with its subject in bold: that is the line; its asterisks never show. */}
-                  <Show when={thought().title} fallback={<><b>Thought</b> <Inline text={open() ? "" : firstLine(thought().rest)} /></>}>
+                  <Show when={thought().title} fallback={<><b>{t("thread.pane.thought")}</b> <Inline text={open() ? "" : firstLine(thought().rest)} /></>}>
                     {(t) => (
                       <>
                         <b>{t()}</b>
@@ -1096,7 +1107,7 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
               </span>
             </span>
             <Show when={bad()} fallback={<Show when={props.agent && props.agent.steps > 0}>{<span class="as num">{stepsSaid(props.agent!)}</span>}</Show>}>
-              <span class="as st bad">Failed</span>
+              <span class="as st bad">{t("thread.pane.failed")}</span>
             </Show>
             {/* Quiet until hovered, focused or opened; out of the button's name (the opened detail says it in words). */}
             <Span from={props.item.at} to={props.item.end} running={running()} class="alts" hidden />
@@ -1110,11 +1121,12 @@ function WorkLine(props: { item: WorkItem; thread: string; agent?: SubagentRun; 
           <div class="alh alh-file" onClick={(e) => !(e.target as Element | null)?.closest?.(".alf") && toggle()}>
             <span class="ax">
               <span class={open() ? "alt" : "alt one"}>
-                <button type="button" class="alh-t" aria-expanded={open() ? "true" : "false"} aria-controls={id} aria-label={shownLabel(props.item)}>
+                <button type="button" class="alh-t" aria-expanded={open() ? "true" : "false"} aria-controls={id} aria-label={saidLabel(props.item)}>
                   {mark()}
-                  <span class="alv">{p().verb}</span>
+                  <span class="alv">{saidVerb(p().verb).verb}</span>
                 </button>{" "}
                 <FileChip file={p().file} onOpen={openFile} />
+                {saidVerb(p().verb).after}
               </span>
             </span>
             <Span from={props.item.at} to={props.item.end} running={running()} class="alts" hidden />
@@ -1277,7 +1289,7 @@ function AskInThread(props: { id: string; parent: Row | null | undefined; runnin
   // Its last title: the copy lets an answered ask go while its card still takes a part answered late (`AskCard`).
   const title = createMemo((was: string = "") => str(ask()?.title) || was);
   return (
-    <MindCard kind="ask" mode={askMode(ask(), props.parent, props.running)} label={`Asked you: ${title()}`} scope={`ask:${props.id}`} class="mc-ask">
+    <MindCard kind="ask" mode={askMode(ask(), props.parent, props.running)} label={t("thread.pane.askedYou", { title: title() })} scope={`ask:${props.id}`} class="mc-ask">
       <AskCard id={props.id} inThread />
     </MindCard>
   );
@@ -1291,7 +1303,7 @@ function Consult(props: { block: ConsultBlock; running: boolean; modelName?: str
   // Made once and put in the foot only while it runs, so a press's rest is never lost to a redraw.
   const controls = <ConsultControls block={props.block} modelName={props.modelName} send={send} onRefused={(words) => toast({ text: words, icon: "i-warn" })} />;
   return (
-    <MindCard kind="consult" mode={consultMode(props.block, props.running)} label={`Second opinion: ${props.block.question}`} scope={props.block.key} actions={props.block.state === "running" ? controls : undefined}>
+    <MindCard kind="consult" mode={consultMode(props.block, props.running)} label={t("thread.pane.secondOpinion", { question: props.block.question })} scope={props.block.key} actions={props.block.state === "running" ? controls : undefined}>
       <ConsultCard block={props.block} modelName={props.modelName} renderAnswer={props.renderAnswer} inMindCard />
     </MindCard>
   );
@@ -1309,9 +1321,9 @@ function PeerAsk(props: {
   renderAnswer?: (text: string) => JSX.Element;
 }): JSX.Element {
   const peer = useRow("thread", () => props.block.peerThread || null);
-  const name = () => peerTitle(peer(), props.block.peerLabel, "another thread");
+  const name = () => peerTitle(peer(), props.block.peerLabel, t("thread.pane.anotherThread"));
   // Who asked whom, never the question's own words: its code and ids would reach a screen reader as backticks and raw ids.
-  const label = () => (props.block.direction === "incoming" ? `${name()} asked` : `Asked ${name()}`);
+  const label = () => t(props.block.direction === "incoming" ? "thread.pane.peerAsked" : "thread.pane.askedPeer", { name: name() });
   return (
     <MindCard kind="peer" mode={peerMode(props.block, props.parent, props.running)} label={label()} scope={props.block.key}>
       <PeerAskCard block={props.block} renderQuestion={props.renderQuestion} renderAnswer={props.renderAnswer} />
@@ -1323,7 +1335,7 @@ function PeerAsk(props: {
 function PeerAnswer(props: { block: PeerAnswerBlock; renderAnswer?: (text: string) => JSX.Element }): JSX.Element {
   const peer = useRow("thread", () => props.block.peerThread || null);
   return (
-    <MindCard kind="peer" mode={null} label={`Late reply from ${peerTitle(peer(), props.block.peerLabel, "another thread")}`} scope={props.block.key}>
+    <MindCard kind="peer" mode={null} label={t("thread.pane.lateReply", { name: peerTitle(peer(), props.block.peerLabel, t("thread.pane.anotherThread")) })} scope={props.block.key}>
       <PeerAnswerCard block={props.block} renderAnswer={props.renderAnswer} />
     </MindCard>
   );
@@ -1355,20 +1367,21 @@ function withOwnModels(turns: Turn[]): Turn[] {
  * its routine, never from here.
  */
 function SessionDivider(props: { turn: Extract<Turn, { kind: "divider" }> }): JSX.Element {
+  const label = () => dividerSaid(props.turn.label);
   const at = () => props.turn.at;
   return (
     // The rule is the separator, never focused; the time beside it, outside that role (a separator's children are
     // presentational), is the tab stop and says the label and the full time once, its drawn words hidden from a reader.
     <div class="tdiv" data-k={props.turn.key}>
-      <span class="tdiv-r" role="separator" aria-label={props.turn.label} />
+      <span class="tdiv-r" role="separator" aria-label={label()} />
       <time
         class="tdiv-l num"
         tabindex="0"
         datetime={at() > 0 ? isoTime(at()) : undefined}
-        aria-label={at() > 0 ? `${props.turn.label}, ${fullTime(at())}` : props.turn.label}
-        title={at() > 0 ? `${props.turn.label} · ${fullTime(at())}` : props.turn.label}
+        aria-label={at() > 0 ? pair(label(), fullTime(at())) : label()}
+        title={at() > 0 ? `${label()} · ${fullTime(at())}` : label()}
       >
-        <span class="tdiv-a" aria-hidden="true">{props.turn.label}</span>
+        <span class="tdiv-a" aria-hidden="true">{label()}</span>
         <Show when={at() > 0}>
           <span class="tdiv-c" aria-hidden="true">{clock(at(), now())}</span>
         </Show>
@@ -1380,14 +1393,14 @@ function SessionDivider(props: { turn: Extract<Turn, { kind: "divider" }> }): JS
 
 /** Where the member had read to: a hairline, "New" and how much, under it what came since. */
 function FreshSeam(props: { turn: Extract<Turn, { kind: "fresh" }> }): JSX.Element {
-  const replies = () => `${props.turn.count} ${props.turn.count === 1 ? "reply" : "replies"}`;
+  const replies = () => (props.turn.count === 1 ? t("thread.pane.replies.one") : t("thread.pane.replies.many", { n: String(props.turn.count) }));
   return (
-    <div class="fsh num" data-k={props.turn.key} role="separator" aria-label={`New since ${dayClock(props.turn.at, now())}, ${replies()}`}>
-      <b aria-hidden="true">New</b>
+    <div class="fsh num" data-k={props.turn.key} role="separator" aria-label={t("thread.pane.newSince", { when: dayClock(props.turn.at, now()), replies: replies() })}>
+      <b aria-hidden="true">{t("thread.pane.new")}</b>
       <span aria-hidden="true">{replies()}</span>
       <span class="fsh-r" aria-hidden="true" />
       <time datetime={isoTime(props.turn.at)} title={fullTime(props.turn.at)} aria-hidden="true">
-        since {dayClock(props.turn.at, now())}
+        {t("thread.pane.since", { when: dayClock(props.turn.at, now()) })}
       </time>
     </div>
   );
@@ -1498,7 +1511,7 @@ function AgentTurn(props: {
         {/* How long ago; on hover or focus (a tap, where nothing hovers) the exact time it ended, in the same place. */}
         <time class="rt num ts hdt" tabindex="0" datetime={isoTime(props.turn.end)} title={fullTime(props.turn.end)}>
           <span class="hdt-a" aria-hidden="true">
-            {ago(props.turn.end)}
+            {agoSaid(props.turn.end)}
           </span>
           <span class="hdt-c">{clock(props.turn.end, now())}</span>
         </time>
@@ -1510,7 +1523,7 @@ function AgentTurn(props: {
       <Show when={receipt().length > 0}>
         <div class="btw rcp" data-work={receiptKey()}>
           <div class="wkh">
-            <button type="button" class="fold wk num" aria-expanded={receiptOpen() ? "true" : "false"} aria-label={`${receiptOpen() ? "Hide" : "Show"} the work: ${receipt().join(", ")}`} onClick={() => props.onToggleWork(receiptKey())}>
+            <button type="button" class="fold wk num" aria-expanded={receiptOpen() ? "true" : "false"} aria-label={t(receiptOpen() ? "thread.pane.hideWork" : "thread.pane.showWork", { what: receipt().reduce(pair) })} onClick={() => props.onToggleWork(receiptKey())}>
               <Ic i="i-chev" class="ic s chv" />
               <span class="wkt rcp-t">
                 <For each={receipt()}>{(w) => <span>{w}</span>}</For>
@@ -1617,7 +1630,7 @@ function AgentTurn(props: {
           // Said by the app's announcer, never by an alert here: the notice holds a control (Error details), and a control
           // in a live region is never made inert behind a modal, nor is the pane that holds it.
           const told = untrack(() => props.tellFailure(props.turn.ended));
-          if (told) untrack(() => announce([f().head, f().reason].filter(Boolean).join(". "), { urgent: true }));
+          if (told) untrack(() => announce([f().head, f().reason].filter(Boolean).reduce((head, reason) => (head ? t("thread.pane.faultSaid", { head, reason }) : reason), ""), { urgent: true }));
           return (
             <div class="tfail" data-told={told ? "" : undefined}>
               <Ic i="i-fault" class="ic s" />
@@ -1629,7 +1642,7 @@ function AgentTurn(props: {
                 <Show when={f().detail}>
                   <details class="tfail-d">
                     {/* Named by what failed, so several failed turns' disclosures are told apart by ear. */}
-                    <summary aria-label={`Error details: ${f().reason || f().head}`}>Error details</summary>
+                    <summary aria-label={t("thread.pane.errorDetailsOf", { what: f().reason || f().head })}>{t("thread.pane.errorDetails")}</summary>
                     <pre class="tfail-o">{f().detail}</pre>
                   </details>
                 </Show>
@@ -1679,8 +1692,8 @@ function RemoveQueued(props: { onRemove?: () => void }): JSX.Element {
       <button
         type="button"
         class="ib sys-go"
-        aria-label="Remove from queue"
-        title="Remove from queue"
+        aria-label={t("thread.pane.removeFromQueue")}
+        title={t("thread.pane.removeFromQueue")}
         onClick={(e) => {
           e.stopPropagation();
           props.onRemove?.();
@@ -1702,7 +1715,7 @@ function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: st
   const opens = () => hasBody(props.turn);
   // The row's heading says the line (T5): "System message: Scheduled wake fired", or no more than "System message";
   // one still waiting for a later turn says so first ("Queued system message: …").
-  const heading = () => (props.waiting ? `Queued ${sysHeading(props.turn.summary).replace(/^S/, "s")}` : sysHeading(props.turn.summary));
+  const heading = () => sysHeading(props.turn.summary, props.waiting);
   return (
     <div class="sys act" data-k={props.queued ? undefined : props.turn.key} data-q={props.queued ? props.turn.key : undefined} data-q-wait={props.waiting ? "" : undefined} data-open={props.open && opens() ? "" : undefined}>
       <h3 class="sr">{heading()}</h3>
@@ -1712,14 +1725,14 @@ function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: st
           fallback={
             <span class="sys-btn sys-still">
               <Ic i={props.icon ?? "i-pulse"} class="ic s act-i" />
-              <span class="sys-sum">{props.turn.summary}</span>
+              <span class="sys-sum">{systemSaid(props.turn.summary)}</span>
               <Stamp at={props.turn.at} class="sys-ts" />
             </span>
           }
         >
           <button type="button" class="fold sys-btn" aria-label={heading()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
             <Ic i={props.icon ?? "i-pulse"} class="ic s act-i" />
-            <span class="sys-sum">{props.turn.summary}</span>
+            <span class="sys-sum">{systemSaid(props.turn.summary)}</span>
             <span class="sys-at" id={`${body()}-at`}>
               <Stamp at={props.turn.at} class="sys-ts" />
             </span>
@@ -1781,16 +1794,20 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
   const roleName = () => cap(str(role()?.name).trim());
   const known = () => title() || roleName();
   // The name leads (T5): its title, else its role, else "Agent".
-  const name = () => known() || "Agent";
+  const name = () => known() || t("thread.pane.agent");
   // The tag after it: the role where the title is known and does not say it already; "Agent" where a name is known and
   // no role is told beside it; none where neither is known.
   const shownRole = () => {
     if (!known()) return "";
     if (title() && roleName() && !title().toLowerCase().includes(roleName().toLowerCase())) return roleName();
-    return "Agent";
+    return t("thread.pane.agent");
   };
   // One still waiting for a later turn says so first ("Queued agent message from …").
-  const said = () => `${props.waiting ? "Queued agent message" : "Agent message"}${known() ? ` from ${known()}` : ""}`;
+  const said = () => {
+    const from = known();
+    if (!from) return t(props.waiting ? "thread.pane.queuedAgentMessage" : "thread.pane.agentMessage");
+    return t(props.waiting ? "thread.pane.queuedAgentMessageFrom" : "thread.pane.agentMessageFrom", { name: from });
+  };
   // A peer's answer that came back as a message: its words alone, drawn as an agent's reply (never the framing the
   // agent is told, with the question's id); any other message an agent sent is drawn as it was.
   const peer = createMemo(() => parseQueuedPeerAnswer(props.turn.text));
@@ -1812,7 +1829,7 @@ function AgentMessage(props: { turn: Extract<Turn, { kind: "agent" }>; thread: s
       </Show>
     </>
   );
-  const go = () => (known() ? `Open ${known()}` : "Open thread");
+  const go = () => (known() ? t("thread.pane.openNamed", { name: known() }) : t("thread.pane.openThread"));
   return (
     <div class="sys sys-ag act" data-k={props.queued ? undefined : props.turn.key} data-q={props.queued ? props.turn.key : undefined} data-q-wait={props.waiting ? "" : undefined} data-open={props.open && opens() ? "" : undefined}>
       <h3 class="sr">{said()}</h3>
@@ -1939,7 +1956,7 @@ function Live(props: {
                 <Ic i={sandboxStatusIcon(props.sandbox)} class="ic s tk-i" />
               </Show>
               <span class="pls" role={readying() || sent() ? "status" : undefined}>
-                <Show when={sent()} fallback={props.stopping ? "Stopping" : readying() || "Thinking"}>
+                <Show when={sent()} fallback={props.stopping ? t("thread.pane.stopping") : readying() || t("thread.pane.thinking")}>
                   {(s) => (
                     <>
                       <Show when={s().line}>
@@ -1952,7 +1969,7 @@ function Live(props: {
               </span>
               <Show when={props.stop && !action() && !sent()}>
                 <button type="button" class="btn" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
-                  Stop
+                  {t("thread.pane.stop")}
                 </button>
               </Show>
             </p>
@@ -1961,7 +1978,7 @@ function Live(props: {
           <Show when={props.stop && agentWorks() && !thought().length}>
             <p class="tk">
               <button type="button" class="btn" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
-                {props.stopping ? "Stopping" : "Stop"}
+                {t(props.stopping ? "thread.pane.stopping" : "thread.pane.stop")}
               </button>
             </p>
           </Show>
@@ -1982,7 +1999,7 @@ function Live(props: {
                 <span class="run mv">
                   <i />
                 </span>
-                <span class="one">{shownLabel(a())}</span>
+                <span class="one">{saidLabel(a())}</span>
                 <Span from={a().at} to={a().end} running class="aruns" />
                 {/* Its Stop only where the thread has no composer: one with a composer stops from there, a single Stop
                     on screen; pressed there, "Stopping" says so here too, words and no second button. */}
@@ -1991,7 +2008,7 @@ function Live(props: {
                   fallback={
                     <Show when={props.stopping}>
                       <span class="q" role="status">
-                        Stopping
+                        {t("thread.pane.stopping")}
                       </span>
                     </Show>
                   }
@@ -1999,12 +2016,12 @@ function Live(props: {
                   <button
                     type="button"
                     class="btn"
-                    aria-label={props.stopping ? `Stopping ${shownLabel(a())}` : `Stop ${shownLabel(a())}`}
+                    aria-label={t(props.stopping ? "thread.pane.stoppingNamed" : "thread.pane.stopNamed", { what: saidLabel(a()) })}
                     disabled={props.stopping}
                     aria-busy={props.stopping ? "true" : undefined}
                     onClick={() => props.onStop()}
                   >
-                    {props.stopping ? "Stopping" : "Stop"}
+                    {t(props.stopping ? "thread.pane.stopping" : "thread.pane.stop")}
                   </button>
                 </Show>
               </div>
@@ -2028,8 +2045,8 @@ function TitleRename(props: { id: string; title: string; discussion: boolean; on
       class="th-title-in"
       type="text"
       value={first}
-      placeholder={props.discussion ? "New discussion" : "New thread"}
-      aria-label={props.discussion ? "Rename discussion" : "Rename thread"}
+      placeholder={t(props.discussion ? "thread.pane.newDiscussion" : "thread.pane.newThread")}
+      aria-label={t(props.discussion ? "thread.pane.renameDiscussion" : "thread.pane.renameThread")}
       autocomplete="off"
       enterkeyhint="done"
       ref={(el: HTMLInputElement) => (unbind = bindRename(el, () => first, (how) => props.onEnd(id, how)))}
@@ -2088,15 +2105,15 @@ function treeWords(run: SubagentRun, depth = 0): string {
 }
 
 /** Words cut to `most` lines, the rest a press away. */
-function RunClipped(props: { text: string; most: number; tail?: boolean; label: string }): JSX.Element {
+function RunClipped(props: { text: string; most: number; tail?: boolean; what: string }): JSX.Element {
   const [all, setAll] = createSignal(false, { ownedWrite: true });
   const clip = createMemo(() => outputClip(props.text, !!props.tail, props.most));
   return (
     <>
       <pre class="ald-o">{all() ? props.text : clip().text}</pre>
       <Show when={clip().cut}>
-        <button type="button" class="lk ald-all" aria-expanded={all() ? "true" : "false"} aria-label={`${all() ? "Show less of" : "Show all of"} ${props.label}`} onClick={() => setAll(!all())}>
-          {all() ? "Show less" : `Show all ${clip().lines} lines`}
+        <button type="button" class="lk ald-all" aria-expanded={all() ? "true" : "false"} aria-label={t(all() ? "thread.pane.lessOfOutput" : "thread.pane.allOfOutput", { what: props.what })} onClick={() => setAll(!all())}>
+          {all() ? t("thread.pane.showLess") : t("thread.pane.showAllLines", { n: String(clip().lines) })}
         </button>
       </Show>
     </>
@@ -2129,7 +2146,12 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
   // A call from before the node narrated it is cleaned for its line; its kind is read from its words and tool then.
   const label = () => {
     const c = call();
-    return c ? (c.category ? c.label : cleanActionLabel(c.label, waiting() ? "running" : "done")) : "Thought";
+    return c ? (c.category ? c.label : cleanActionLabel(c.label, waiting() ? "running" : "done")) : "";
+  };
+  /** The same line as it is drawn, in the app's language: never what the line is read by (`label`). */
+  const saidRow = () => {
+    const c = call();
+    return c ? saidStep(label(), waiting() ? "running" : "done", { category: c.category, toolId: c.tool || undefined }) : t("thread.pane.thought");
   };
   const icon = () => {
     const c = call();
@@ -2192,13 +2214,13 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
             {mark()}
             <span class="ax">
               <span class={open() ? "alt" : "alt one"}>
-                <Show when={call()} fallback={<><b>Thought</b> <Inline text={open() ? "" : firstLine(text())} /></>}>
-                  {label()}
+                <Show when={call()} fallback={<><b>{t("thread.pane.thought")}</b> <Inline text={open() ? "" : firstLine(text())} /></>}>
+                  {saidRow()}
                 </Show>
               </span>
             </span>
             <Show when={failed()}>
-              <span class="as st bad">Failed</span>
+              <span class="as st bad">{t("thread.pane.failed")}</span>
             </Show>
           </button>
         }
@@ -2208,11 +2230,12 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
           <div class="alh alh-file" onClick={(e) => !(e.target as Element | null)?.closest?.(".alf") && toggle()}>
             <span class="ax">
               <span class={open() ? "alt" : "alt one"}>
-                <button type="button" class="alh-t" aria-expanded={open() ? "true" : "false"} aria-controls={id} aria-label={label()}>
+                <button type="button" class="alh-t" aria-expanded={open() ? "true" : "false"} aria-controls={id} aria-label={saidRow()}>
                   {mark()}
-                  <span class="alv">{p().verb}</span>
+                  <span class="alv">{saidVerb(p().verb).verb}</span>
                 </button>{" "}
                 <FileChip file={p().file} onOpen={openFile} />
+                {saidVerb(p().verb).after}
               </span>
             </span>
           </div>
@@ -2251,12 +2274,12 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
             </Show>
             <Show when={out()}>
               <div class="ald-out">
-                <span class="ald-h">{failed() ? "Error" : "Output"}</span>
-                <RunClipped text={out()} most={RUN_OUT_LINES} tail={given().code || failed()} label={`the output of ${label()}`} />
+                <span class="ald-h">{t(failed() ? "thread.pane.error" : "thread.pane.output")}</span>
+                <RunClipped text={out()} most={RUN_OUT_LINES} tail={given().code || failed()} what={saidRow()} />
               </div>
             </Show>
             <Show when={!out() && call()?.result && !failed()}>
-              <p class="ald-n">Nothing returned</p>
+              <p class="ald-n">{t("thread.pane.nothingReturned")}</p>
             </Show>
           </Show>
         </div>
@@ -2269,10 +2292,10 @@ function RunStep(props: { row: TraceRow; running: boolean; thread: string; onOpe
 function runLineage(thread: string, row: Row | null | undefined, at: RunAt, state: string): ThreadLineage {
   const project = str(row?.project) || null;
   const up: LineageNode[] = [
-    { key: `up:${thread}`, kind: "up", name: str(row?.title) || "New thread", who: "Thread", state: runsNow(row ?? {}) ? "running" : "idle", at: 0, target: { kind: "thread", thread, project }, children: [], under: 0 },
-    ...at.path.map((p, i): LineageNode => ({ key: `upr:${p.id ?? i}`, kind: "subagent", name: p.task || "Sub-agent", who: "Sub-agent", state: runState(p), at: 0, target: p.id ? { kind: "run", thread, project, run: p.id } : { kind: "none" }, children: [], under: 0 })),
+    { key: `up:${thread}`, kind: "up", name: str(row?.title) || t("thread.pane.newThread"), who: t("thread.lineage.thread"), state: runsNow(row ?? {}) ? "running" : "idle", at: 0, target: { kind: "thread", thread, project }, children: [], under: 0 },
+    ...at.path.map((p, i): LineageNode => ({ key: `upr:${p.id ?? i}`, kind: "subagent", name: p.task || t("thread.pane.subAgent"), who: t("thread.pane.subAgent"), state: runState(p), at: 0, target: p.id ? { kind: "run", thread, project, run: p.id } : { kind: "none" }, children: [], under: 0 })),
   ];
-  const own: LineageNode = { key: `self:run:${at.run.id ?? at.block.key}`, kind: "subagent", name: at.run.task || "Sub-agent", who: "This sub-agent", state, at: at.block.at, target: { kind: "none" }, children: [], under: 0 };
+  const own: LineageNode = { key: `self:run:${at.run.id ?? at.block.key}`, kind: "subagent", name: at.run.task || t("thread.pane.subAgent"), who: t("thread.pane.thisSubAgent"), state, at: at.block.at, target: { kind: "none" }, children: [], under: 0 };
   const nodes = (at.run.children ?? []).map((c, i) => runNode(c, `run:${c.id ?? i}`, thread, project, at.block.at, runState(c), 1));
   return { up: () => up, own: () => own, byPill: () => false, nodes: () => nodes, loading: () => false, started: () => nodes.length };
 }
@@ -2411,14 +2434,14 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const startLost = () => detail() !== undefined && trace().length > 0 && !askedWords() && mine()[0]?.kind !== "prompt";
   const output = createMemo(() => (top() ? shownOutput(str(detail()?.output)) : ""));
   const [stepsOpen, setStepsOpen] = createSignal(false, { ownedWrite: true });
-  const parentName = () => (top() ? str(props.row?.title) || "the thread" : held().path[held().path.length - 1]!.task || "Sub-agent");
+  const parentName = () => (top() ? str(props.row?.title) || t("thread.pane.theThread") : held().path[held().path.length - 1]!.task || t("thread.pane.subAgent"));
   const word = () => STATE[state()] ?? STATE.done!;
   const kids = createMemo(() => (run().children ?? []).filter((c) => !!c.id));
   const openKid = (id: string) => go({ project: str(props.row?.project) || null, screen: { kind: "thread", id: props.thread, run: id } });
   const ended = () => {
     if (live()) return null;
-    if (state() === "failed") return { bad: true, text: "This turn failed.", why: errors()[errors().length - 1]?.text || (end()?.failed ? end()!.text : "") || run().last || "" };
-    if (end()?.status === "interrupted" || str(run().state) === "stopped") return { bad: false, text: "It was stopped.", why: "" };
+    if (state() === "failed") return { bad: true, text: t("thread.pane.turnFailed"), why: errors()[errors().length - 1]?.text || (end()?.failed ? end()!.text : "") || run().last || "" };
+    if (end()?.status === "interrupted" || str(run().state) === "stopped") return { bad: false, text: t("thread.pane.wasStopped"), why: "" };
     return null;
   };
   return (
@@ -2427,8 +2450,8 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
         <ScreenTrail shape="stacked" frame={() => ({ split: props.split })} />
         <div class="who u-trail-who">
           <h1 id="th-run-title">
-            <span class="th-title-btn" title={run().task || "Sub-agent"}>
-              <span class="th-title-tx">{run().task || "Sub-agent"}</span>
+            <span class="th-title-btn" title={run().task || t("thread.pane.subAgent")}>
+              <span class="th-title-tx">{run().task || t("thread.pane.subAgent")}</span>
             </span>
           </h1>
           <p class="sub th-q">
@@ -2455,16 +2478,16 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
       <div class="msgs th-run-flow" ref={(el) => (flow = el)} data-find-host="" aria-busy={detail() === undefined && !failedRead() ? "true" : undefined}>
         <Show when={startLost()}>
           <p class="tnote" role="note">
-            The start of this trace was not kept.
+            {t("thread.pane.startLost")}
           </p>
         </Show>
         {/* What it was asked, opened: the screen's own line, drawn as the hub's line is. */}
         <div class="sys act run-asked" data-open="">
-          <h3 class="sr">{`Asked by ${parentName()}`}</h3>
+          <h3 class="sr">{t("thread.pane.askedBy", { name: parentName() })}</h3>
           <div class="sys-h">
             <span class="sys-btn sys-still">
               <Ic i="i-from" class="ic s act-i" />
-              <span class="sys-sum">{`Asked by ${parentName()}`}</span>
+              <span class="sys-sum">{t("thread.pane.askedBy", { name: parentName() })}</span>
             </span>
           </div>
           <Show when={askedWords()}>
@@ -2474,7 +2497,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
           </Show>
         </div>
         <Show when={failedRead()}>
-          <p class="nil">Couldn't load this</p>
+          <p class="nil">{t("thread.pane.notLoaded")}</p>
         </Show>
         <Show when={steps().length > 0}>
           {/* One list, kept mounted as the run grows from one call into a fold: a call the reader opened while it was
@@ -2518,9 +2541,9 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
         </Show>
         <For each={kids()} keyed={(c) => str(c.id)}>
           {(c) => (
-            <MindCard kind="subagent" mode={runStateOf(c()) === "running" ? "holds" : null} label={`Sub-agent: ${c().task || "Sub-agent"}`} name={c().task || "Sub-agent"} state={STATE[runStateOf(c())]} onOpen={() => openKid(str(c().id))}>
+            <MindCard kind="subagent" mode={runStateOf(c()) === "running" ? "holds" : null} label={t("thread.pane.subAgentNamed", { task: c().task || t("thread.pane.subAgent") })} name={c().task || t("thread.pane.subAgent")} state={STATE[runStateOf(c())]} onOpen={() => openKid(str(c().id))}>
               <p class="run-kid">
-                <b>{c().task || "Sub-agent"}</b> <span class="q">{STATE[runStateOf(c())]}</span>
+                <b>{c().task || t("thread.pane.subAgent")}</b> <span class="q">{STATE[runStateOf(c())]}</span>
               </p>
             </MindCard>
           )}
@@ -2547,7 +2570,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
           </div>
         </Show>
         <Show when={detail() !== undefined && !timeline().length && !output() && !live()}>
-          <p class="q">No steps were kept for this agent</p>
+          <p class="q">{t("thread.pane.noSteps")}</p>
         </Show>
         <Show when={ended()}>
           {(e) => (
@@ -2567,7 +2590,7 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
         <Show when={live()}>
           <div class="live in">
             <p class="tk">
-              <span class="pls">{cleanActionLabel(run().last, "running") || "Working"}</span>
+              <span class="pls">{saidStep(run().last, "running") || t("thread.pane.working")}</span>
             </p>
           </div>
         </Show>
@@ -2741,7 +2764,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     } catch {
       // The hub could not be asked: as a refusal, the choice goes back to what it keeps.
     }
-    if (!ok) toast({ text: "Not saved", tone: "fault" });
+    if (!ok) toast({ text: t("thread.pane.notSaved"), tone: "fault" });
   };
   // The hub's and other agents' messages the reader opened, by turn key: held here, as the runs are, so a row the
   // virtual list draws again keeps it; another thread opened in the pane starts with every one folded.
@@ -3058,7 +3081,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // Taken off the queue from its row: as the composer's Remove does.
   const removeQueued = (qid: string) => {
     droppedHere(qid);
-    sendSaid("thread.queued_cancel", { thread: props.id, message: qid }, "Couldn't take it off the queue");
+    sendSaid("thread.queued_cancel", { thread: props.id, message: qid }, t("thread.pane.notUnqueued"));
   };
   const inlineRow = (t: () => InlineTurn) => {
     const remove = () => {
@@ -3149,7 +3172,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const fresh = () => emptyThread({ row: !!row(), running: running(), queued: queued(), turns: turns().length + inlineQueued().length, ask: !!attachedAsk(), window: window() });
   const desk = () => deskState(deskClip(), fresh(), queued());
   // The line beside the owner: the thought it is on, the action it runs, why it waits, Done, or what stopped it.
-  const deskLine = () => deskStatus(desk(), lastAg(), row(), queued() ? slotWait().reason : "");
+  const deskLine = () => deskStatus(desk(), lastAg(), row(), queued() ? slotWait().reason : "", (item) => (actionsTranslated() ? saidLabel(item) : item.text));
   // A role's own words under its pal on a new thread. A new discussion with Hive starts clean: its pal and name only.
   const purpose = () => {
     if (role()?.project_role === "hive" || (row()?.project && !role())) return "";
@@ -3612,7 +3635,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       const queued = (row()?.queued as Row[] | undefined) ?? [];
       return sentWait(queued, sentAhead(), aheadNow(queued), str(row()?.state), takesTurn(), hubLine());
     },
-    { equals: (a, b) => a.waits === b.waits && a.says?.kind === b.says?.kind && a.says?.line === b.says?.line },
+    // By its words too: they are the app's, so a language switch says them again.
+    { equals: (a, b) => a.waits === b.waits && a.says?.kind === b.says?.kind && a.says?.line === b.says?.line && a.says?.text === b.says?.text },
   );
   const sentSays = () => (live() ? null : sentStage().says);
   // The head's one word (ruling 33).
@@ -3717,8 +3741,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     const keeps = !!row() && agentsDiscussion(discussionFacts()) && !joined();
     const fromLine = !!unlisted();
     // Said at once; a refusal says so in the same toast, as the row goes back.
-    const said = toast(on ? (keeps ? "Added to Discussions" : "Pinned") : keeps ? "Removed from Discussions" : "Unpinned");
-    sendSaid("thread.pin", { thread: props.id, on }, on ? "Couldn't pin" : "Couldn't unpin", said);
+    const said = toast(t(on ? (keeps ? "thread.pane.addedToDiscussions" : "thread.pane.pinned") : keeps ? "thread.pane.removedFromDiscussions" : "thread.pane.unpinned"));
+    sendSaid("thread.pin", { thread: props.id, on }, t(on ? "thread.pane.notPinned" : "thread.pane.notUnpinned"), said);
     if (on && fromLine) requestAnimationFrame(() => moreBtn?.focus({ preventScroll: true }));
   };
   // Don't auto settle (`thread.set_auto_settle`): offered while the workspace settles quiet threads, on one its sweep
@@ -3841,7 +3865,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       const run = runParam();
       if (!at || !run) return null;
       const address = (i: number) => (i === 0 ? runAddress(at.block, null) : (at.path[i]!.id ?? runAddress(at.block, null)));
-      return { project: shownPlace().project, run, task: at.run.task || "Sub-agent", up: at.path.map((r, i) => ({ run: address(i), task: r.task || "Sub-agent" })).reverse() };
+      return { project: shownPlace().project, run, task: at.run.task || t("thread.pane.subAgent"), up: at.path.map((r, i) => ({ run: address(i), task: r.task || t("thread.pane.subAgent") })).reverse() };
     },
     { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
@@ -3911,7 +3935,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     <Show
       when={!phone()}
       fallback={
-        <button type="button" class="ib lnc" aria-label={controlName(shownLineage().started())} title="Lineage" onClick={() => go({ project: routeProject(), screen: { ...withoutLineage().screen, lineage: true } })}>
+        <button type="button" class="ib lnc" aria-label={controlName(shownLineage().started())} title={t("thread.pane.lineage")} onClick={() => go({ project: routeProject(), screen: { ...withoutLineage().screen, lineage: true } })}>
           <Ic i="i-layers" />
         </button>
       }
@@ -3920,7 +3944,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         type="button"
         class={layout.mode() !== "closed" ? "ib lnc on" : "ib lnc"}
         aria-label={controlName(shownLineage().started())}
-        title="Lineage"
+        title={t("thread.pane.lineage")}
         aria-pressed={layout.mode() !== "closed" ? "true" : "false"}
         ref={(el: HTMLElement) => layout.control(el, run)}
         onClick={(e) => pressLineage(e)}
@@ -3996,7 +4020,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       (a) => {
         if (!a.ok) {
           setCuaStopping(false);
-          toast({ text: plainWords((a as { reason?: unknown }).reason, "Couldn't stop computer use."), icon: "i-warn" });
+          toast({ text: plainWords((a as { reason?: unknown }).reason, t("thread.pane.cuaNotStopped")), icon: "i-warn" });
           return;
         }
         if ((a.output as Row | undefined)?.queued_offline) return void setStopWaits(true);
@@ -4555,7 +4579,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   createEffect(
     () => hasEarlier() && busy(),
     (loading, was) => {
-      if (loading && !was) announce("Loading earlier…");
+      if (loading && !was) announce(t("thread.pane.loadingEarlier"));
     },
   );
   let earlierBar: HTMLDivElement | undefined;
@@ -4949,7 +4973,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     thread: () => props.id,
     // A hidden check-in the hub opened with Hive is not the member's to search (the hub refuses it): nothing is asked.
     origin: () => (searchableThread(row()) ? props.id : null),
-    title: () => str(row()?.title) || "New thread",
+    title: () => str(row()?.title) || t("thread.pane.newThread"),
     scroller: () => scroller,
     root: () => sectionEl,
     active: () => !covered() && !paneIdle(),
@@ -5531,7 +5555,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   };
   const jumpToLandmark = (l: Landmark) => {
     landUnder = l.kind === "prompt" ? 0 : DOCK - 8;
-    void goTo(l.turnKey, l.place, markFind(l), `${KIND_WORD[l.kind]}, ${l.label}`, l.id);
+    void goTo(l.turnKey, l.place, markFind(l), pair(KIND_WORD[l.kind], l.label), l.id);
   };
   /** A chart, table or view in its turn, by its place among the turn's own of that kind. */
   const VIZ = { chart: "figure.viz:not(.vtbl):not(.vhv)", table: "figure.viz.vtbl", view: ".viz.vhv, p.fdv" } as const;
@@ -5549,7 +5573,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       if (o.kind === "deliverable") return turn.querySelector<HTMLElement>(`.dlc[data-deliverable="${CSS.escape(o.id)}"]`) ?? turn;
       return turn;
     };
-    void goTo(key, key ? "turn" : "bottom", find, `${a.type}, ${a.name}`, null);
+    void goTo(key, key ? "turn" : "bottom", find, pair(a.type, a.name), null);
   };
   /** A row of the drawer pressed: opened as its own card or chip opens it; a chart, a table or a view is gone to. */
   const openAsset = (a: Asset) => {
@@ -5655,7 +5679,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                   type="button"
                   class="th-title-btn"
                   title={threadTitle(row()?.title)}
-                  aria-description={row()?.project ? "Rename discussion" : "Rename thread"}
+                  aria-description={t(row()?.project ? "thread.pane.renameDiscussion" : "thread.pane.renameThread")}
                   onClick={startNaming}
                 >
                   <span class="th-title-tx">{threadTitle(row()?.title)}</span>
@@ -5667,7 +5691,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           </h1>
           {/* A settled thread says so once, as its quiet line's state word below. */}
           <Show when={!settled() && wake()}>
-            <p class="sub tst">{`Snoozed until ${wakeLabel(wake() ?? now(), now())}`}</p>
+            <p class="sub tst">{t("thread.pane.snoozedUntil", { when: wakeLabel(wake() ?? now(), now()) })}</p>
           </Show>
           <Show when={nameWhy()}>{(why) => <p class="sub th-mvw">{why()}</p>}</Show>
           <Show when={forkParent()}>{(parent) => <ForkedFrom parent={parent()} />}</Show>
@@ -5675,11 +5699,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           <Show when={row()}>
             <p class="sub th-q">
               <span class="th-word" data-bad={word() === "Failed" || word() === "Stuck" ? "" : undefined}>
-                {word()}
+                {headSaid(word())}
               </span>
               <Show when={word() === "Running" && Number(row()?.running_since)}>
                 {(since) => (
-                  <time class="th-el num" datetime={isoDuration(now() - since())} title={`Since ${fullTime(since())}`}>
+                  <time class="th-el num" datetime={isoDuration(now() - since())} title={t("thread.pane.sinceTime", { when: fullTime(since()) })}>
                     {ran(now() - since())}
                   </time>
                 )}
@@ -5737,15 +5761,15 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             }
           }}
         >
-          <MenuTrigger class="ib" aria-label="More" ref={(el: HTMLElement) => (moreBtn = el)}>
+          <MenuTrigger class="ib" aria-label={t("thread.menu.more")} ref={(el: HTMLElement) => (moreBtn = el)}>
             <Ic i="i-more" />
           </MenuTrigger>
           <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8} finalFocus={naming() ? "none" : "trigger"}>
             <MenuItem class="mi" value="rename">
-              Rename
+              {t("thread.menu.rename")}
             </MenuItem>
             <MenuItem class="mi" value="find">
-              <span>Find</span>
+              <span>{t("thread.menu.find")}</span>
               {/* A phone has no keyboard to press it on; an iPad or a desktop does. */}
               <Show when={!mobile()}>
                 <span class="mt num">{findKeyLabel()}</span>
@@ -5754,7 +5778,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             {/* The Turn Outline (Wave N13) where the pane has no gutter for its rail: a narrow pane, a phone. */}
             <Show when={!railOn() && !covered() && landmarks().length >= 2}>
               <MenuItem class="mi" value="outline">
-                <span>Turn outline</span>
+                <span>{t("thread.menu.outline")}</span>
                 <Show when={!mobile()}>
                   <span class="mt num">{onMac() ? "⌘↑ ⌘↓" : "Ctrl+↑ Ctrl+↓"}</span>
                 </Show>
@@ -5762,37 +5786,37 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             </Show>
             <Show when={offersAnswers()}>
               <MenuCheckboxItem class="mi chk" value="answers" closeOnSelect checked={wantsAnswers()} onCheckedChange={(on: boolean) => void saveAnswers(on)}>
-                <span>Answers only</span>
+                <span>{t("thread.menu.answersOnly")}</span>
                 <MenuItemIndicator class="mt chk-i">
                   <Ic i="i-check" class="ic s" />
                 </MenuItemIndicator>
               </MenuCheckboxItem>
             </Show>
             <MenuItem class="mi" value="pin">
-              {row()?.pinned ? "Unpin" : "Pin"}
+              {t(row()?.pinned ? "thread.menu.unpin" : "thread.menu.pin")}
             </MenuItem>
             <Show when={!settled() && autoSettles()}>
               {/* A tick when it is kept out; toggled, it says so in a toast. */}
               <MenuCheckboxItem class="mi chk" value="no-auto-settle" closeOnSelect checked={row()?.no_auto_settle === true} onCheckedChange={(on: boolean) => setAutoSettleSaid(props.id, !on)}>
-                <span>Don’t auto settle</span>
+                <span>{t("thread.menu.noAutoSettle")}</span>
                 <MenuItemIndicator class="mt chk-i">
                   <Ic i="i-check" class="ic s" />
                 </MenuItemIndicator>
               </MenuCheckboxItem>
             </Show>
             <MenuItem class="mi" value="copy">
-              Copy thread ID
+              {t("thread.menu.copyId")}
             </MenuItem>
             {/* Its own window (Wave N3): the desktop app's, or the browser's; never on a phone, nor in its own pop-out. */}
             <Show when={offersPopout(`thread:${props.id}`)}>
               <MenuItem class="mi" value="popout">
-                <span>Open in new window</span>
+                <span>{t("thread.menu.newWindow")}</span>
                 <span class="mt num">{popoutShortcutLabel()}</span>
               </MenuItem>
             </Show>
             <Show when={canFork()}>
               <MenuItem class="mi" value="fork" disabled={forking()}>
-                Fork thread
+                {t("thread.menu.fork")}
               </MenuItem>
             </Show>
             <Show when={caches()}>
@@ -5800,18 +5824,18 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             </Show>
             {/* One item however many projects there are; a sub-agent's run is part of its thread and has none. */}
             <MenuItem class="mi sep" value="move">
-              Move to
+              {t("thread.menu.moveTo")}
             </MenuItem>
             <Show when={!isolated() && !terminalOffered()}>
               <MenuItem class="mi" value="terminal">
-                Terminal
+                {t("thread.menu.terminal")}
               </MenuItem>
             </Show>
             <Show when={!settled()}>
               <Show when={wake()}>
                 {(w) => (
                   <MenuItem class="mi sep snzi" value="wake">
-                    <span>Unsnooze</span>
+                    <span>{t("thread.menu.unsnooze")}</span>
                     <span class="mt num">{wakeLabel(w(), now())}</span>
                   </MenuItem>
                 )}
@@ -5819,20 +5843,20 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               <For each={presets(now())} keyed={(c) => c.id}>
                 {(c, i) => (
                   <MenuItem class={i() === 0 && !wake() ? "mi sep snzi" : "mi snzi"} value={`snooze:${c().id}`}>
-                    <span>Snooze {c().label.charAt(0).toLowerCase() + c().label.slice(1)}</span>
+                    <span>{t("thread.menu.snooze", { when: c().label.charAt(0).toLowerCase() + c().label.slice(1) })}</span>
                     <span class="mt num">{wakeLabel(c().until, now())}</span>
                   </MenuItem>
                 )}
               </For>
             </Show>
             <MenuItem class="mi sep" value={settled() ? "restore" : "settle"}>
-              {settled() ? "Restore" : "Settle"}
+              {t(settled() ? "thread.menu.restore" : "thread.menu.settle")}
             </MenuItem>
             {/* The thread's files, newest first, a choice away wherever their cards are (one above Show earlier too):
                 opened as a card opens them. The head keeps its two tools. */}
             <Show when={placed().all.length > 0}>
               <div class="mi-lbl" aria-hidden="true">
-                Deliverables
+                {t("thread.menu.deliverables")}
               </div>
             </Show>
             <For each={placed().all.slice(0, QUICK_MOST)} keyed={(d) => d.id}>
@@ -5848,7 +5872,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             </For>
             <Show when={placed().all.length > QUICK_MOST}>
               <MenuItem class="mi dlmi dlmi-more" value="deliverable-more" disabled>
-                {`${placed().all.length - QUICK_MOST}${threadFiles.more() ? "+" : ""} more`}
+                {t("thread.menu.moreFiles", { n: `${placed().all.length - QUICK_MOST}${threadFiles.more() ? "+" : ""}` })}
               </MenuItem>
             </Show>
             {/* Two panes side by side (a desktop, an iPad held sideways) and the mini pill, which floats on every screen. */}
@@ -5857,7 +5881,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                 when={props.split}
                 fallback={
                   <MenuItem class="mi sep" value="split-open">
-                    <span>Open split pane</span>
+                    <span>{t("thread.menu.splitOpen")}</span>
                     <Show when={!mobile()}>
                       <span class="mt num">{splitKeyLabel()}</span>
                     </Show>
@@ -5866,21 +5890,21 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
               >
                 <Show when={shownSecondary()}>
                   <MenuItem class="mi sep" value="split-swap">
-                    Swap panes
+                    {t("thread.menu.splitSwap")}
                   </MenuItem>
                 </Show>
                 <MenuItem class={shownSecondary() ? "mi" : "mi sep"} value="split-close">
-                  Close split pane
+                  {t("thread.menu.splitClose")}
                 </MenuItem>
               </Show>
             </Show>
             <MenuItem class={props.split || (canSplitPane() && !splitShown()) ? "mi" : "mi sep"} value="mini">
-              Detach to mini pill
+              {t("thread.menu.mini")}
             </MenuItem>
             {/* C8: only while this thread has the screen and the live preview is on; remembered on this device only. */}
             <Show when={cuaActive() && pipOn()}>
               <MenuItem class="mi sep" value={previewHidden() ? "cua-show" : "cua-hide"}>
-                {previewHidden() ? "Show preview" : "Hide preview"}
+                {t(previewHidden() ? "thread.menu.showPreview" : "thread.menu.hidePreview")}
               </MenuItem>
             </Show>
           </MenuContent>
@@ -5911,8 +5935,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           <div class="th-unl" role="note">
             <Ic i="i-pin" class="ic s" />
             <span class="th-unl-t">{line()}</span>
-            <button type="button" class="btn" aria-label={`Pin ${str(row()?.title) || "this thread"}`} onClick={() => pin(true)}>
-              Pin
+            <button type="button" class="btn" aria-label={t("thread.pane.pinNamed", { title: str(row()?.title) || t("thread.pane.thisThread") })} onClick={() => pin(true)}>
+              {t("thread.menu.pin")}
             </button>
           </div>
         )}
@@ -5984,8 +6008,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         {/* A thread the device does not hold yet: what is known of it, until its window comes. */}
         <Show when={turns().length === 0 && !attachedAsk() && (window()?.loading || window()?.failed)}>
           <div class="th-wait" aria-busy={window()?.loading ? "true" : undefined}>
-            <Show when={window()?.failed} fallback={<p class="th-wait-line">{str(row()?.last_line) || "Loading…"}</p>}>
-              <p class="nil">Couldn't open this thread</p>
+            <Show when={window()?.failed} fallback={<p class="th-wait-line">{str(row()?.last_line) || t("thread.pane.loading")}</p>}>
+              <p class="nil">{t("thread.pane.threadNotOpened")}</p>
             </Show>
           </div>
         </Show>
@@ -6001,7 +6025,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
           >
             <button type="button" class="lk more" aria-disabled={busy() ? "true" : undefined} onClick={showEarlier}>
               {/* Its words alone pulse while it loads: the focus ring around them stays whole. */}
-              <span class="th-earlier-l">{busy() ? "Loading earlier…" : "Show earlier"}</span>
+              <span class="th-earlier-l">{t(busy() ? "thread.pane.loadingEarlier" : "thread.pane.showEarlier")}</span>
             </button>
           </div>
         </Show>
@@ -6056,7 +6080,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                   // A message of files alone (a line's photo) is drawn too: only one with neither is nothing.
                   <Show when={meText().length > 0 || (meFiles()?.length ?? 0) > 0} fallback={<div class="me-nil" data-k={t().key} aria-hidden="true" />}>
                     <article class="me" data-bub="" data-k={t().key} data-vsw={versioned() ? "" : undefined}>
-                      <h3 class="sr">You</h3>
+                      <h3 class="sr">{youSaid()}</h3>
                       <EditableMessage
                         thread={props.id}
                         seq={seqOf(t().key)}
@@ -6193,8 +6217,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             });
             return (
               <article class={entering ? "me me-snt me-in" : "me me-snt"} data-bub="" data-pending={p().id}>
-                <h3 class="sr">You</h3>
-                <div class="me-b" data-dict={sentDictated() ? "" : undefined} ref={(el: HTMLElement) => (bubble = el)}>
+                <h3 class="sr">{youSaid()}</h3>
+                <div class="me-b" data-dict={sentDictated() ? "" : undefined} lang={bodyLang(raw())} ref={(el: HTMLElement) => (bubble = el)}>
                   <Show
                     when={briefed() && splitBrief(raw())}
                     fallback={
@@ -6303,7 +6327,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                   {waiting()}
                 </span>
                 <button type="button" class="btn" aria-disabled={cuaStopping() ? "true" : undefined} aria-busy={cuaStopping() ? "true" : undefined} onClick={() => !cuaStopping() && cuaStop()}>
-                  Cancel wait
+                  {t("thread.pane.cancelWait")}
                 </button>
               </p>
             </Show>
@@ -6313,11 +6337,11 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                 <span class="cua-wl-t">{screenLine(machine(), hereMachine())}</span>
                 <Show when={pipOn()}>
                   <button type="button" class="lk" onClick={() => setPreviewHidden(false)}>
-                    Show preview
+                    {t("thread.menu.showPreview")}
                   </button>
                 </Show>
                 <button type="button" class="btn" aria-disabled={cuaStopping() ? "true" : undefined} aria-busy={cuaStopping() ? "true" : undefined} onClick={() => !cuaStopping() && cuaStop()}>
-                  {cuaStopping() ? "Stopping" : STOP_CUA}
+                  {cuaStopping() ? t("thread.pane.stopping") : stopCuaWord()}
                 </button>
                 <Show when={stopWaits()}>
                   <p class="cua-wait q" role="status">
@@ -6340,7 +6364,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     {said().text}
                   </span>
                   <Show when={said().kind === "stuck"}>
-                    <span class="q le-s">No activity for a while.</span>
+                    <span class="q le-s">{t("thread.pane.noActivity")}</span>
                   </Show>
                   {/* Its Stop only where the thread has no composer (as the running line's): one with a composer stops
                       from there, a single Stop on screen; pressed there, "Stopping" says so here too, no second button. */}
@@ -6349,13 +6373,13 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
                     fallback={
                       <Show when={live() && stopping()}>
                         <span class="q" role="status">
-                          Stopping
+                          {t("thread.pane.stopping")}
                         </span>
                       </Show>
                     }
                   >
-                    <button type="button" class="btn" aria-label="Stop this turn" disabled={stopping()} aria-busy={stopping() ? "true" : undefined} onClick={() => stop()}>
-                      {stopping() ? "Stopping" : "Stop"}
+                    <button type="button" class="btn" aria-label={t("thread.pane.stopTurn")} disabled={stopping()} aria-busy={stopping() ? "true" : undefined} onClick={() => stop()}>
+                      {t(stopping() ? "thread.pane.stopping" : "thread.pane.stop")}
                     </button>
                   </Show>
                 </p>

@@ -111,7 +111,11 @@ test("UX-34: \"at\" is held to its word, and Automatic says its ceiling in one s
   }
   const words = source("runs/words.ts");
   assert.doesNotMatch(words, /Past this, the next run clears context in place/);
-  assert.match(words, /"Automatic", `Up to \$\{put\(CONTEXT_DEFAULT\)\} tokens, or the model's limit if lower`/);
+  assert.match(words, /"Automatic", `Up to \$\{CONTEXT_DEFAULT\} tokens, or the model/);
+  const jobs = source("i18n/catalogs/en/jobs.ts");
+  assert.match(jobs, /"runs\.context\.automatic": "Automatic"/);
+  assert.match(jobs, /"runs\.context\.upTo": "Up to \{n\} tokens, or the model's limit if lower"/);
+  assert.doesNotMatch(jobs, /Past this, the next run clears context in place/);
 });
 
 test("UX-41: the New project form keeps 16-24px under the roles' floor", () => {

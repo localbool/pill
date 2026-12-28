@@ -103,6 +103,9 @@ function value(e) {
   return { icon: false, words: true };
 }
 
+/** Whether an expression is a line of the catalogue, by its own key: `t("...")`, with or without slots to fill. */
+const said = (e) => ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === "t" && e.arguments.length > 0 && ts.isStringLiteralLike(e.arguments[0]);
+
 /** Whether a label is words written in the source, whichever of them is said: never put together from data. */
 function fixed(e) {
   if (!e) return true;
@@ -111,13 +114,15 @@ function fixed(e) {
   if (ts.isConditionalExpression(e)) return fixed(e.whenTrue) && fixed(e.whenFalse);
   if (ts.isBinaryExpression(e) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) return fixed(e.left) && fixed(e.right);
   if (ts.isIdentifier(e) && e.text === "undefined") return true;
+  // Words of the catalogue with nothing to fill (`t("thread.menu.more")`): written once, in each language the app speaks.
+  if (said(e)) return e.arguments.length === 1;
   // A screen's own table of words (`W.close`, `PDF_EDIT_WORDS.undo`, `TAPBACK_NAMES[t]`).
   if ((ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && /^[A-Z][A-Z0-9_]*$/.test(e.expression.getText())) return true;
   return false;
 }
 
 /** Whether a label is put together from data where it stands, and is no way back: `Back to Payments` says where to. */
-const composed = (e) => !!e && ((ts.isTemplateExpression(e) && !e.head.text.startsWith("Back to ")) || (ts.isConditionalExpression(e) && (composed(e.whenTrue) || composed(e.whenFalse))) || (ts.isParenthesizedExpression(e) && composed(e.expression)));
+const composed = (e) => !!e && ((ts.isTemplateExpression(e) && !e.head.text.startsWith("Back to ")) || (ts.isConditionalExpression(e) && (composed(e.whenTrue) || composed(e.whenFalse))) || (ts.isParenthesizedExpression(e) && composed(e.expression)) || (said(e) && e.arguments.length > 1));
 
 /** Every icon-only control in `text`, with what is wrong with it (null when nothing is). */
 export function iconControls(text, file = "x.tsx") {
@@ -172,6 +177,9 @@ test("the guard sees an icon with no words, and tells it from one that shows som
     ['<button aria-label={open() ? "Hide" : `Show ${n()}`}><Ic i="i-x" /></button>', "a label built from data"],
     ["<IconBtn icon=\"i-x\" label={`Remove ${name()}`} />", "a label built from data"],
     ["<IconBtn icon=\"i-x\" label={on() ? `Hide ${name()}` : \"Show\"} />", "a label built from data"],
+    ['<IconBtn icon="i-x" label={t("a.remove", { name: name() })} />', "a label built from data"],
+    ['<button aria-label={t("a.remove", { name: name() })}><Ic i="i-x" /></button>', "a label built from data"],
+    ['<button aria-label={t(key())}><Ic i="i-x" /></button>', "a label built from data"],
     ['<button title="Close"><Ic i="i-x" /></button>', "named only by its title"],
     ['<button data-tip="Close"><Ic i="i-x" /></button>', "named only by its title"],
   ])
@@ -179,6 +187,8 @@ test("the guard sees an icon with no words, and tells it from one that shows som
   for (const jsx of [
     '<button aria-label="Close"><Ic i="i-x" /></button>',
     '<button aria-label={open() ? "Hide" : "Show"}><Ic i="i-x" /></button>',
+    '<button aria-label={t("a.close")}><Ic i="i-x" /></button>',
+    '<button aria-label={open() ? t("a.hide") : t("a.show")}><Ic i="i-x" /></button>',
     '<button aria-label={W.close}><Ic i="i-x" /></button>',
     "<button data-tip=\"Remove\" aria-label={`Remove ${name()}`}><Ic i=\"i-x\" /></button>",
     "<button title={full()} aria-label={`Remove ${name()}`}><Ic i=\"i-x\" /></button>",

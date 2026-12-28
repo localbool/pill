@@ -2,7 +2,10 @@
 // and writes them. Pure, so the units test it without a page.
 
 import type { Row } from "@pill/sync";
-import { clockText, listedRoutine, scheduleWords } from "./scheduleWords";
+import "../i18n/catalogs/en/jobs";
+import { t } from "../i18n/t";
+import { listedRoutine } from "./listed";
+import { clockText, scheduleWords } from "./scheduleWords";
 
 export { clockText, listedRoutine, scheduleWords };
 
@@ -50,22 +53,23 @@ export function targetReady(t: Target): boolean {
 }
 
 /** Where its runs go, in words. `names` gives a row's title by its id. */
-export function targetWords(t: Target | null, inProject: boolean, names: (id: string) => string): string {
-  if (!t) return "";
+export function targetWords(to: Target | null, inProject: boolean, names: (id: string) => string): string {
+  if (!to) return "";
   const named = (id: string | undefined, fallback: string) => (id && names(id)) || fallback;
-  switch (t.kind) {
+  const outcome = () => named(to.outcome, t("jobs.runs.goes.anOutcome"));
+  switch (to.kind) {
     case "new_thread":
-      return inProject ? "A new discussion" : "A new thread";
+      return inProject ? t("jobs.runs.goes.aNewDiscussion") : t("jobs.runs.goes.aNewThread");
     case "same_thread":
-      return inProject ? "The same discussion" : "The same thread";
+      return inProject ? t("jobs.runs.goes.theSameDiscussion") : t("jobs.runs.goes.theSameThread");
     case "thread":
-      return named(t.thread, inProject ? "A discussion" : "A thread");
+      return named(to.thread, inProject ? t("jobs.runs.goes.aDiscussion") : t("jobs.runs.goes.aThread"));
     case "new_task":
-      return t.outcome ? `A new task in ${named(t.outcome, "an outcome")}` : "A new task";
+      return to.outcome ? t("jobs.runs.goes.aNewTaskIn", { outcome: outcome() }) : t("jobs.runs.goes.aNewTask");
     case "same_task":
-      return t.outcome ? `The same task in ${named(t.outcome, "an outcome")}` : "The same task";
+      return to.outcome ? t("jobs.runs.goes.theSameTaskIn", { outcome: outcome() }) : t("jobs.runs.goes.theSameTask");
     case "task":
-      return named(t.item, "A task");
+      return named(to.item, t("jobs.runs.goes.aTask"));
   }
 }
 
@@ -481,13 +485,13 @@ export const rotates = (d: Draft, target: Target | null | undefined): boolean =>
 
 /** A same-thread wake's ceiling: past it, the next run clears the context in place. A discussion's, in a project. "at"
  * is held to the word before it (a no-break space), so a narrow label column never leaves it alone on a line. */
-export const rotateLabel = (inProject: boolean): string => (inProject ? "Clear discussion context\u00a0at" : "Clear context\u00a0at");
+export const rotateLabel = (inProject: boolean): string => (inProject ? t("jobs.runs.context.clearDiscussionAt") : t("jobs.runs.context.clearAt"));
 
 /** The hint under `rotateLabel`: its unit, and the default it is left at (only the hub knows each model's limit). */
-export const rotateHint = (_inProject: boolean): string => "Tokens. Empty is Automatic: up to 120K, or the model's limit if lower.";
+export const rotateHint = (_inProject: boolean): string => t("jobs.runs.context.hint");
 
 /** The one line under "Check before each run": what a check is, and what it saves. */
-export const CHECK_HINT = "A small program skips runs with nothing new, so they use no tokens.";
+export const CHECK_HINT = (): string => t("jobs.runs.check.hint");
 
 /** The programs a draft runs, in the order they run. */
 export function draftSlots(d: Draft): Slot[] {
@@ -521,15 +525,15 @@ function seconds(text: string, min: number, max: number): number | null | false 
 /** The first thing wrong with what a program can read, or null. */
 function canReadRefusal(text: string): string | null {
   const names = namesOf(text);
-  if (names.length > LIMITS.envKeys) return `A program can read ${LIMITS.envKeys} secrets at most`;
+  if (names.length > LIMITS.envKeys) return t("jobs.runs.refuse.secrets", { n: LIMITS.envKeys });
   for (let i = 0; i < names.length; i++) {
     const k = names[i]!;
-    if (k.length > LIMITS.envKeyLen || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return `${k.slice(0, 40)} is not a name: use letters, digits and _, not starting with a digit. Name a secret, never give its value`;
+    if (k.length > LIMITS.envKeyLen || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return t("jobs.runs.refuse.secretName", { name: k.slice(0, 40) });
     const upper = k.toUpperCase();
-    if (upper.startsWith("PILL_")) return `${k}: names starting with PILL_ are set by pill.dev itself`;
-    if (ENV_DENIED.has(upper) || ENV_DENIED_PREFIXES.some((p) => upper.startsWith(p))) return `${k} changes what a shell or loader runs, so a program is never given it`;
+    if (upper.startsWith("PILL_")) return t("jobs.runs.refuse.secretOurs", { name: k, prefix: "PILL_" });
+    if (ENV_DENIED.has(upper) || ENV_DENIED_PREFIXES.some((p) => upper.startsWith(p))) return t("jobs.runs.refuse.secretDenied", { name: k });
     // In any case, as the hub does: Windows reads `gh_token` as `GH_TOKEN`.
-    if (names.slice(0, i).some((n) => n.toUpperCase() === upper)) return `${k} is named twice`;
+    if (names.slice(0, i).some((n) => n.toUpperCase() === upper)) return t("jobs.runs.refuse.secretTwice", { name: k });
   }
   return null;
 }
@@ -537,23 +541,26 @@ function canReadRefusal(text: string): string | null {
 /** A full path: from the root, a home folder, or a drive. */
 const fullPath = (p: string): boolean => /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(p);
 
+const WRITE = { watcher: "jobs.runs.refuse.writeWatcher", check: "jobs.runs.refuse.writeCheck", script: "jobs.runs.refuse.writeScript" } as const;
+const LONG = { watcher: "jobs.runs.refuse.longWatcher", check: "jobs.runs.refuse.longCheck", script: "jobs.runs.refuse.longScript" } as const;
+
 /** Every refusal of one program, in its editor's order. */
 function progRefusals(slot: Slot, p: ProgDraft): Refusal[] {
   const out: Refusal[] = [];
   if (p.kind === "inline") {
-    if (!p.content.trim()) out.push({ field: `${slot}.content`, text: `Write the ${slot}` });
-    else if (bytes(p.content) > LIMITS.scriptBytes) out.push({ field: `${slot}.content`, text: `The ${slot} is ${n0(bytes(p.content) - LIMITS.scriptBytes)} bytes too long. ${n0(LIMITS.scriptBytes)} at most` });
+    if (!p.content.trim()) out.push({ field: `${slot}.content`, text: t(WRITE[slot]) });
+    else if (bytes(p.content) > LIMITS.scriptBytes) out.push({ field: `${slot}.content`, text: t(LONG[slot], { over: bytes(p.content) - LIMITS.scriptBytes, most: LIMITS.scriptBytes }) });
   } else {
     const prog = p.program;
     if (!prog.trim() || prog.trim() !== prog || !fullPath(prog) || bytes(prog) > LIMITS.programBytes || /[\u0000-\u001f]/.test(prog))
-      out.push({ field: `${slot}.program`, text: "Give the program’s full path, with no spaces around it" });
-    if (linesOf(p.args).length > LIMITS.args) out.push({ field: `${slot}.args`, text: `A program takes ${LIMITS.args} arguments at most` });
+      out.push({ field: `${slot}.program`, text: t("jobs.runs.refuse.path") });
+    if (linesOf(p.args).length > LIMITS.args) out.push({ field: `${slot}.args`, text: t("jobs.runs.refuse.args", { n: LIMITS.args }) });
   }
   const read = canReadRefusal(p.canRead);
   if (read) out.push({ field: `${slot}.canRead`, text: read });
   if (slot !== "watcher") {
     const max = slot === "check" ? LIMITS.checkSeconds : LIMITS.scriptSeconds;
-    if (seconds(p.stopAfter, 1, max) === false) out.push({ field: `${slot}.stopAfter`, text: `Stop the ${slot} after 1 to ${max} seconds` });
+    if (seconds(p.stopAfter, 1, max) === false) out.push({ field: `${slot}.stopAfter`, text: slot === "check" ? t("jobs.runs.refuse.stopCheck", { n: max }) : t("jobs.runs.refuse.stopScript", { n: max }) });
   }
   return out;
 }
@@ -564,59 +571,59 @@ function progRefusals(slot: Slot, p: ProgDraft): Refusal[] {
  */
 export function refusals(d: Draft, ctx: { target?: Target | null; inProject?: boolean; creating?: boolean } = {}): Refusal[] {
   const out: Refusal[] = [];
-  if (!d.name.trim()) out.push({ field: "name", text: "Give the routine a name" });
-  if (d.starts === "schedule" && d.runs === "at" && timesOf(d.times) === null) out.push({ field: "times", text: "Write the times like 9:00 or 13:30" });
+  if (!d.name.trim()) out.push({ field: "name", text: t("jobs.runs.refuse.name") });
+  if (d.starts === "schedule" && d.runs === "at" && timesOf(d.times) === null) out.push({ field: "times", text: t("jobs.runs.refuse.times") });
   if (d.starts === "schedule" && d.runs === "every") {
     const ms = everyMs(d.every);
-    if (ms === null || ms < LIMITS.everyMs) out.push({ field: "every", text: "A routine runs once a minute at most. Write it like 15 minutes or 6 hours" });
+    if (ms === null || ms < LIMITS.everyMs) out.push({ field: "every", text: t("jobs.runs.refuse.every") });
   }
-  if (d.starts === "event" && labelsOf(d.labels).length > LIMITS.labels) out.push({ field: "labels", text: `${LIMITS.labels} labels at most` });
-  if (d.starts !== "schedule" && seconds(d.wait, 1, LIMITS.waitSeconds) === false) out.push({ field: "wait", text: "Wait from 1 second to 1 hour" });
+  if (d.starts === "event" && labelsOf(d.labels).length > LIMITS.labels) out.push({ field: "labels", text: t("jobs.runs.refuse.labels", { n: LIMITS.labels }) });
+  if (d.starts !== "schedule" && seconds(d.wait, 1, LIMITS.waitSeconds) === false) out.push({ field: "wait", text: t("jobs.runs.refuse.wait") });
   if (d.starts === "watch") out.push(...progRefusals("watcher", d.watcher));
   if (d.check) out.push(...progRefusals("check", d.gate));
   if (d.script) out.push(...progRefusals("script", d.prog));
-  if (!d.script && !d.wake) out.push({ field: "does", text: "Choose what it does: a script, an agent, or both" });
-  if (d.wake && !d.says.trim()) out.push({ field: "says", text: "Say what the agent should do" });
+  if (!d.script && !d.wake) out.push({ field: "does", text: t("jobs.runs.refuse.does") });
+  if (d.wake && !d.says.trim()) out.push({ field: "says", text: t("jobs.runs.refuse.says") });
   if (d.wake && !d.script && ctx.target && !targetReady(ctx.target))
-    out.push({ field: "target", text: ctx.target.kind === "task" ? "Choose a task" : ctx.inProject ? "Choose a discussion" : "Choose a thread" });
+    out.push({ field: "target", text: ctx.target.kind === "task" ? t("jobs.runs.refuse.task") : ctx.inProject ? t("jobs.runs.refuse.discussion") : t("jobs.runs.refuse.thread") });
   // Under "Goes to" in Wakes, so before the day's limit in Limits.
   if (rotates(d, ctx.target) && d.maxContext.trim()) {
     const n = tokensOf(d.maxContext);
-    if (n === null || n < LIMITS.contextTokens) out.push({ field: "maxContext", text: `Write it in tokens, like 80K. ${n0(LIMITS.contextTokens)} at least` });
+    if (n === null || n < LIMITS.contextTokens) out.push({ field: "maxContext", text: t("jobs.runs.refuse.context", { n: LIMITS.contextTokens }) });
   }
   // A new routine that runs programs says how often it may run: the approval card states that limit, and the hub gives
   // a member's routine none of its own.
   const perDay = d.perDay.trim();
-  if (perDay ? !/^\d+$/.test(perDay) || Number(perDay) < 1 : !!ctx.creating && draftSlots(d).length > 0) out.push({ field: "perDay", text: "A limit is 1 at least" });
-  else if (perDay && Number(perDay) > LIMITS.perDay) out.push({ field: "perDay", text: `A limit is ${n0(LIMITS.perDay)} at most` });
+  if (perDay ? !/^\d+$/.test(perDay) || Number(perDay) < 1 : !!ctx.creating && draftSlots(d).length > 0) out.push({ field: "perDay", text: t("jobs.runs.refuse.limitLeast") });
+  else if (perDay && Number(perDay) > LIMITS.perDay) out.push({ field: "perDay", text: t("jobs.runs.refuse.limitMost", { n: LIMITS.perDay }) });
   if (d.check && d.script) {
     const c = seconds(d.gate.stopAfter, 1, LIMITS.checkSeconds);
     const sc = seconds(d.prog.stopAfter, 1, LIMITS.scriptSeconds);
-    if (c !== false && sc !== false && (c ?? 30) + (sc ?? 60) > LIMITS.programsSeconds) out.push({ field: "foot", text: `The check and the script together may take ${LIMITS.programsSeconds} seconds at most` });
+    if (c !== false && sc !== false && (c ?? 30) + (sc ?? 60) > LIMITS.programsSeconds) out.push({ field: "foot", text: t("jobs.runs.refuse.together", { n: LIMITS.programsSeconds }) });
   }
   return out;
 }
 
 /** The foot's count of refusals: "1 thing to fix before this can be saved". */
-export const toFix = (n: number): string => (n === 1 ? "1 thing to fix before this can be saved" : `${n0(n)} things to fix before this can be saved`);
+export const toFix = (n: number): string => (n === 1 ? t("jobs.runs.form.toFix.one") : t("jobs.runs.form.toFix.many", { n }));
 
 /** The foot's saving button: "Review 3 programs" for a new routine with programs, else "Make routine" or "Save". */
 export function saveLabel(d: Draft, changing: boolean): string {
   const n = draftSlots(d).length;
-  if (changing) return "Save";
-  if (!n) return "Make routine";
-  return n === 1 ? "Review 1 program" : `Review ${n} programs`;
+  if (changing) return t("jobs.runs.form.save");
+  if (!n) return t("jobs.runs.form.make");
+  return n === 1 ? t("jobs.runs.form.review.one") : t("jobs.runs.form.review.many", { n });
 }
 
 /** The sentence over the foot of a new routine with programs. */
-export const REVIEW_NEXT = "This routine runs programs on your machines. Next you review and approve it before anything runs.";
+export const REVIEW_NEXT = (): string => t("jobs.runs.form.reviewNext");
 
 /** The line under "Wake an agent" that says what the two switches come to together. */
 export function doesLine(d: Draft): string {
-  if (d.script && d.wake) return "With both on, the agent is woken only if the script fails.";
-  if (d.script) return "Runs the script and wakes nobody.";
-  if (d.wake) return "Wakes the agent on every run.";
-  return "Turn on a script, an agent, or both.";
+  if (d.script && d.wake) return t("jobs.runs.form.doesBoth");
+  if (d.script) return t("jobs.runs.form.doesScript");
+  if (d.wake) return t("jobs.runs.form.doesWake");
+  return t("jobs.runs.form.doesNone");
 }
 
 /**

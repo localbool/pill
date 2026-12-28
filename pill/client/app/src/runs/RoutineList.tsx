@@ -31,6 +31,8 @@ import { KIND_ICON, KIND_NAME, cadence, grouped, kindOf, lands, lastCell, nextCe
 import type { Kind } from "./standing";
 import { put } from "./words";
 import type { Names } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 /** The fewest routines worth filtering by what sets them off. */
 const FILTER_FROM = 6;
@@ -54,7 +56,7 @@ export interface RoutineListProps {
 }
 
 export function RoutineList(props: RoutineListProps): JSX.Element {
-  const all = createMemo(() => props.rows.map((r) => ({ r, s: standing(r, props.runsOf(str(r.id)), props.names), name: put(r.name, "Untitled routine") })));
+  const all = createMemo(() => props.rows.map((r) => ({ r, s: standing(r, props.runsOf(str(r.id)), props.names), name: put(r.name, t("jobs.screen.untitled")) })));
   // What sets them off, where there is more than one way to choose between.
   const [kind, setKind] = createSignal<Kind | "all">("all");
   const kinds = createMemo(() => (["schedule", "event", "watch", "hand"] as Kind[]).filter((k) => props.rows.some((r) => kindOf(r) === k)));
@@ -80,7 +82,7 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
     if (e.shiftKey || phone() || !matchMedia("(hover: hover)").matches) return;
     e.preventDefault();
     openContextMenu({
-      label: "Routine actions",
+      label: t("jobs.screen.routineActions"),
       x: e.clientX,
       y: e.clientY,
       lines: actLines(r, "list").map((l) => (l === "-" ? l : { id: (l as MenuChoice).value, label: (l as MenuChoice).label, icon: (l as MenuChoice).icon, danger: (l as MenuChoice).danger, disabled: (l as MenuChoice).disabled, run: () => acts.press((l as MenuChoice).value, r) })),
@@ -91,25 +93,25 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
   const kept = keepListScroll(`runs ${untrack(() => props.project) ?? ""}`);
   return (
     <Page
-      title="Routines"
+      title={t("jobs.screen.routines")}
       titleId="b-h"
       layout="wide"
       class="rt-pane rt-listpg"
       trail={<ScreenTrail />}
       tools={
-        <Show when={phone()} fallback={<Btn icon="i-plus" onClick={props.make}>New routine</Btn>}>
-          <IconBtn icon="i-plus" label="New routine" onClick={props.make} />
+        <Show when={phone()} fallback={<Btn icon="i-plus" onClick={props.make}>{t("jobs.screen.newRoutine")}</Btn>}>
+          <IconBtn icon="i-plus" label={t("jobs.screen.newRoutine")} onClick={props.make} />
         </Show>
       }
     >
-      <Show when={!props.failed} fallback={<Fail text="Routines did not load. Check the connection and try again." onRetry={props.retry} />}>
+      <Show when={!props.failed} fallback={<Fail text={t("jobs.screen.listNotLoaded")} onRetry={props.retry} />}>
         <Show when={scopes() || filters()}>
           <div class="rt-tools">
             <Show when={scopes()}>
-              <Seg label="Where" value={props.everywhere ? "all" : "home"} options={[{ value: "home", name: "Home" }, { value: "all", name: "All projects" }]} onChange={(v) => props.setEverywhere(v === "all")} />
+              <Seg label={t("jobs.screen.where")} value={props.everywhere ? "all" : "home"} options={[{ value: "home", name: t("jobs.screen.home") }, { value: "all", name: t("jobs.screen.allProjects") }]} onChange={(v) => props.setEverywhere(v === "all")} />
             </Show>
             <Show when={filters()}>
-              <Seg label="Starts" value={picked()} options={[{ value: "all" as Kind | "all", name: "Any" }, ...kinds().map((k) => ({ value: k as Kind | "all", name: KIND_NAME[k] }))]} onChange={(v) => setKind(v)} />
+              <Seg label={t("jobs.screen.starts")} value={picked()} options={[{ value: "all" as Kind | "all", name: t("jobs.screen.any") }, ...kinds().map((k) => ({ value: k as Kind | "all", name: KIND_NAME[k] }))]} onChange={(v) => setKind(v)} />
             </Show>
           </div>
         </Show>
@@ -119,11 +121,11 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
             fallback={
               <Empty
                 icon="i-rout"
-                title="No routines yet"
-                text="A routine does something for you at set times, when something happens, or when a watcher sees a change."
+                title={t("jobs.screen.none")}
+                text={t("jobs.screen.noneText")}
                 actions={
                   <Btn kind={phone() ? "pri" : ""} icon="i-plus" onClick={props.make}>
-                    New routine
+                    {t("jobs.screen.newRoutine")}
                   </Btn>
                 }
               />
@@ -131,10 +133,10 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
           >
             <div class="rt-head" aria-hidden="true">
               <span />
-              <span>Routine</span>
-              <span>Does</span>
-              <span>Last run</span>
-              <span>Next run</span>
+              <span>{t("jobs.screen.routine")}</span>
+              <span>{t("jobs.screen.does")}</span>
+              <span>{t("jobs.screen.lastRun")}</span>
+              <span>{t("jobs.screen.nextRun")}</span>
             </div>
             <div ref={(el: HTMLDivElement) => kept(el)}>
               <For each={groups()} keyed={(g) => g.key}>
@@ -153,7 +155,7 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
                           const from = () => (props.everywhere ? whose(r(), props.names) : "");
                           // What a narrow row ends with: the trouble it is in, else when it runs next; its last run where no
                           // clock says when the next is (an event's, one run by hand).
-                          const end = () => (x().s.trouble ? { word: x().s.word, sub: x().s.detail || last().sub, fault: x().s.fault } : r().state === "off" ? { word: "Paused", sub: "", fault: false } : { word: (byClock() ? next() : last()).word, sub: (byClock() ? next() : last()).sub, fault: false });
+                          const end = () => (x().s.trouble ? { word: x().s.word, sub: x().s.detail || last().sub, fault: x().s.fault } : r().state === "off" ? { word: t("jobs.screen.paused"), sub: "", fault: false } : { word: (byClock() ? next() : last()).word, sub: (byClock() ? next() : last()).sub, fault: false });
                           return (
                             <li class="rt-li" data-s={str(r().state)} data-trouble={x().s.trouble ?? undefined}>
                               <a class="rt-row" href={addr(r())} onClick={(e) => open(e, r())} onContextMenu={(e) => context(e, r())}>
@@ -165,13 +167,13 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
                                   <span class="rt-q rt-1l">{iso([from(), cadence(r())].filter(Boolean).join(" \u00b7 "))}</span>
                                 </span>
                                 <span class="rt-c2">
-                                  <span class="u-sr">Does: </span>
+                                  <span class="u-sr">{t("jobs.screen.doesIs")} </span>
                                   <Steps r={r()} names={props.names} />
                                   <Show when={lands(r(), props.names)}>{(w) => <span class="rt-q rt-1l">{iso(w())}</span>}</Show>
                                 </span>
                                 <span class="rt-c3">
                                   <span class="rt-1l" data-fault={last().fault ? "word" : undefined} data-none={last().quiet ? "" : undefined}>
-                                    <span class="u-sr">Last run: </span>
+                                    <span class="u-sr">{t("jobs.screen.lastRunIs")} </span>
                                     {last().word}
                                   </span>
                                   <Show when={last().sub}>
@@ -180,7 +182,7 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
                                 </span>
                                 <span class="rt-c4">
                                   <span class="rt-1l num" data-none={next().quiet ? "" : undefined}>
-                                    <span class="u-sr">Next run: </span>
+                                    <span class="u-sr">{t("jobs.screen.nextRunIs")} </span>
                                     {iso(next().word)}
                                   </span>
                                   <Show when={next().sub}>
@@ -197,7 +199,7 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
                                 </span>
                               </a>
                               <span class="rt-m">
-                                <Menu label={`Actions for ${x().name}`} trigger={<Ic i="i-more" class="u-ic" />} align="end" items={actLines(r(), "list")} onSelect={(v) => acts.press(v, r())} />
+                                <Menu label={t("jobs.screen.actionsFor", { name: x().name })} trigger={<Ic i="i-more" class="u-ic" />} align="end" items={actLines(r(), "list")} onSelect={(v) => acts.press(v, r())} />
                               </span>
                             </li>
                           );

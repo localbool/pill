@@ -18,8 +18,10 @@ import { targetOf } from "./target";
 import { Block, KeyedFacts, OUTCOME_ICON } from "./RoutineParts";
 import { runClock, runDays, wokeOf } from "./standing";
 import type { One, Skips } from "./standing";
-import { LEDGER_PAGE, SHOW_MORE, at, count, ledgerCount, ledgerTotal, outcome, runDetail, runError, setOffShort, took } from "./words";
+import { LEDGER_PAGE, SHOW_MORE, at, ledgerCount, ledgerTotal, outcome, runDetail, runError, setOffShort, took } from "./words";
 import type { Names } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 /** A list that has not answered in this long did not load (ruling 30). */
 const LOAD_MS = 8_000;
@@ -122,7 +124,7 @@ export function Ledger(props: LedgerProps): JSX.Element {
   const line = (run: () => Row, within = false) => <RunLine {...props} run={run()} open={open() === str(run().id)} toggle={toggle} within={within} />;
   return (
     <>
-      <Show when={listed().length} fallback={<Show when={!read.loading()} fallback={<Skeleton lines={3} />}><p class="rt-none">Not run yet</p></Show>}>
+      <Show when={listed().length} fallback={<Show when={!read.loading()} fallback={<Skeleton lines={3} />}><p class="rt-none">{t("jobs.screen.notRunYet")}</p></Show>}>
         <div class={listed().some((x) => props.threadOf(x)) ? "rt-days-l rt-linked" : "rt-days-l"} ref={(el: HTMLDivElement) => (list = el)}>
           <For each={days()} keyed={(d) => d.key}>
             {(d) => (
@@ -152,7 +154,7 @@ export function Ledger(props: LedgerProps): JSX.Element {
                 setShown(shown() + LEDGER_PAGE);
               }}
             >
-              {SHOW_MORE}
+              {SHOW_MORE()}
             </Btn>
           </Show>
           <span class="rt-q">{iso(ledgerCount(listed().length, total()))}</span>
@@ -177,10 +179,10 @@ function SkipLines(props: { runs: Row[]; open: boolean; toggle: (el: HTMLElement
                 <Ic i="i-minus" class="u-ic" />
               </span>
               <span class="u-row-t">
-                <span class="u-row-n">{iso(`${count(props.runs.length, "run")} skipped`)}</span>
+                <span class="u-row-n">{iso(t("jobs.screen.skipped", { n: props.runs.length }))}</span>
               </span>
               <span class="u-row-e">
-                <span class="num">Since {runClock(first()?.started)}</span>
+                <span class="num">{t("jobs.screen.since", { time: runClock(first()?.started) })}</span>
                 <Ic i="i-chev" class="u-ic rt-chev" />
               </span>
             </button>
@@ -190,9 +192,9 @@ function SkipLines(props: { runs: Row[]; open: boolean; toggle: (el: HTMLElement
             <span class="rt-rw num">{runClock(props.runs[0]?.started)}</span>
             <span class="rt-ro">
               <Ic i="i-minus" class="u-ic" />
-              <span>{iso(`${count(props.runs.length, "run")} skipped`)}</span>
+              <span>{iso(t("jobs.screen.skipped", { n: props.runs.length }))}</span>
             </span>
-            <span class="rt-rs num">Since {runClock(first()?.started)}</span>
+            <span class="rt-rs num">{t("jobs.screen.since", { time: runClock(first()?.started) })}</span>
             <Ic i="i-chev" class="u-ic rt-chev" />
           </button>
         </Show>
@@ -262,7 +264,7 @@ function RunLine(props: LedgerProps & { run: Row; open: boolean; toggle: (id: st
 }
 
 /** "Open discussion" in a project, "Open thread" at Home. */
-const openLabel = (r: Row): string => (str(((r.scope ?? {}) as Row).project) ? "Open discussion" : "Open thread");
+const openLabel = (r: Row): string => (str(((r.scope ?? {}) as Row).project) ? t("jobs.screen.openDiscussion") : t("jobs.screen.openThread"));
 
 /** How long a run took, where it took long enough to tell: a wake is sent at once, and says nothing. */
 function lasted(run: Row): string {
@@ -294,10 +296,10 @@ export function RunDetailView(props: { run: Row; r: Row; names: Names; thread: s
         items={rows()}
         key={(x) => x.label}
         long={(x) => x.text !== undefined}
-        label="This run"
+        label={t("jobs.screen.thisRun")}
         value={(x) => (
           <Show when={x().text !== undefined} fallback={<>{iso(x().value)}</>}>
-            <Block text={x().text ?? ""} caption={x().caption ?? ""} copy={x().copy ?? "Copy"} name={x().label} wrap={x().label === "Error"} />
+            <Block text={x().text ?? ""} caption={x().caption ?? ""} copy={x().copy ?? t("jobs.screen.copy")} name={x().label} wrap={x().text === runError(props.run)} />
           </Show>
         )}
       />
@@ -312,12 +314,12 @@ export function RunDetailView(props: { run: Row; r: Row; names: Names; thread: s
           </Show>
           <Show when={part() && props.edit}>
             <Btn icon="i-edit" onClick={() => props.edit!(part())}>
-              {part() === "check" ? "Edit check" : "Edit script"}
+              {part() === "check" ? t("jobs.screen.editCheck") : t("jobs.screen.editScript")}
             </Btn>
           </Show>
           <Show when={failed()}>
             <Btn icon="i-play" aria-disabled={props.r.running ? "true" : undefined} onClick={() => props.again()}>
-              Run again
+              {t("jobs.screen.runAgain")}
             </Btn>
           </Show>
         </div>
@@ -327,7 +329,7 @@ export function RunDetailView(props: { run: Row; r: Row; names: Names; thread: s
 }
 
 /** What is drawn in place over a routine's page (a run, its form) has no address of its own: the way back to the page. */
-export const routineStep = (r: Row, run: () => void): Above => ({ to: { project: place().project, screen: { kind: "runs", id: str(r.id) } }, run, label: str(r.name) || "Routine" });
+export const routineStep = (r: Row, run: () => void): Above => ({ to: { project: place().project, screen: { kind: "runs", id: str(r.id) } }, run, label: str(r.name) || t("jobs.screen.routine") });
 
 /** One run as a screen of its own (the phone's step in from the ledger): how it went leads, then the facts, what to do. */
 export function RunScreen(props: { r: Row; run: string; names: Names; back: () => void; threadOf: ThreadOf; edit?: (part: string) => void; again: () => void }): JSX.Element {
@@ -348,9 +350,9 @@ export function RunScreen(props: { r: Row; run: string; names: Names; back: () =
   // Back puts the focus on the run it came from.
   onCleanup(() => requestAnimationFrame(() => document.getElementById(`rt-run-${props.run}`)?.focus()));
   return (
-    <Page title={run() ? `Run, ${at(run()!.started)}` : "Run"} layout="reading" class="rt-pane rt-runpg" trail={<ScreenTrail here={() => [routineStep(props.r, props.back)]} />}>
-      <Show when={run() !== undefined} fallback={<Show when={!late()} fallback={<Fail text="This run did not load. Check the connection and try again." onRetry={() => setAttempt(attempt() + 1)} />}><Skeleton lines={4} /></Show>}>
-        <Show when={o()} fallback={<Empty icon="i-rout" title="Run not found" text="Old runs are not kept for ever." />}>
+    <Page title={run() ? t("jobs.screen.runAt", { time: at(run()!.started) }) : t("jobs.screen.run")} layout="reading" class="rt-pane rt-runpg" trail={<ScreenTrail here={() => [routineStep(props.r, props.back)]} />}>
+      <Show when={run() !== undefined} fallback={<Show when={!late()} fallback={<Fail text={t("jobs.screen.runNotLoaded")} onRetry={() => setAttempt(attempt() + 1)} />}><Skeleton lines={4} /></Show>}>
+        <Show when={o()} fallback={<Empty icon="i-rout" title={t("jobs.screen.runNotFound")} text={t("jobs.screen.runNotFoundText")} />}>
           {(x) => (
             <>
               <div class="rt-lead">

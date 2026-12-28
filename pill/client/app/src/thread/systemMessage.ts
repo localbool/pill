@@ -235,9 +235,3 @@ export function systemSummary(said: unknown, text: string): string {
   }
   return summarizeSystemMessage(text);
 }
-
-/** The heading of the hub's line (T5): the line itself, or only "System message" where the line says no more than that. */
-export function sysHeading(summary: string): string {
-  const said = summary.trim();
-  return !said || /^system (message|update)$/i.test(said) ? "System message" : `System message: ${said}`;
-}

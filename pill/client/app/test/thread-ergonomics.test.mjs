@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { inEnglish } from "./said.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -37,6 +38,7 @@ function restingFades(rules) {
   return out;
 }
 const SRC = resolve(here, "../src");
+const said = await inEnglish("thread");
 const read = (f) => readFileSync(resolve(SRC, f), "utf8");
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -249,7 +251,7 @@ describe("the Turn Scrubber", () => {
     assert.equal(S.scrubSlop("touch"), TAP_SLOP);
     assert.equal(S.scrubSlop("pen"), TAP_SLOP);
     // The drag is counted from where it became one, so past either slop it is still on the row it set out from.
-    const scrub = read("thread/TurnScrubber.tsx");
+    const scrub = said(read("thread/TurnScrubber.tsx"));
     assert.match(scrub, /const dy = e\.clientY - d\.y;\s*if \(!d\.moved\) \{\s*if \(Math\.abs\(dy\) < d\.slop\) return;\s*d\.moved = true;/);
     assert.match(scrub, /const pull = scrubPull\(dy, d\.slop\);\s*const at = scrubTo\(d\.from, pull, d\.rows\.length\);/);
     assert.doesNotMatch(scrub, /d\.y [-+]?=/, "where it was pressed never moves");
@@ -397,9 +399,9 @@ describe("the Turn Scrubber", () => {
 
   // dec_01MAN2HKA8RV27ZAKDEA0XT70J (ask_01MAN22CGHVJMABMD7E1DGW7WK): the owner chose "Switch to No numbers".
   test("the capsule draws no number: which of how many is its name, however long the thread", () => {
-    const scrub = read("thread/TurnScrubber.tsx");
+    const scrub = said(read("thread/TurnScrubber.tsx"));
     const rules = read("thread/thread-ergonomics.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    assert.match(scrub, /aria-label=\{place\(\)\.at \? `Turn outline, \$\{place\(\)\.at\} of \$\{place\(\)\.of\}` : "Turn outline"\}/, "read aloud in full");
+    assert.match(scrub, /aria-label=\{place\(\)\.at \? t\("thread\.scrub\.outlineAt", \{ at: String\(place\(\)\.at\), of: String\(place\(\)\.of\) \}\) : "Turn outline"\}/, "read aloud in full");
     // Forty turns, a hundred, a thousand: the place is counted whole, and nothing of the capsule is set by how many.
     for (const n of [2, 40, 150, 1240]) {
       const many = Array.from({ length: n }, (_, i) => ({ id: `p:${i}` }));
@@ -690,8 +692,8 @@ describe("the one side region", () => {
 describe("the wiring, read from its source", () => {
   const thread = code(read("thread/Thread.tsx"));
   const layout = code(read("thread/ThreadLayout.tsx"));
-  const drawer = read("thread/ThreadAssetsDrawer.tsx");
-  const scrub = read("thread/TurnScrubber.tsx");
+  const drawer = said(read("thread/ThreadAssetsDrawer.tsx"));
+  const scrub = said(read("thread/TurnScrubber.tsx"));
   const css = read("thread/thread-ergonomics.css");
 
   test("the drawer holds the one side region: the lineage steps aside, Find's results and screenshots give way, a file steps out first", () => {

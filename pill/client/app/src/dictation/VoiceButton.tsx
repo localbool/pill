@@ -4,6 +4,8 @@ import { Show, createEffect, createMemo, createSignal, flush, onCleanup } from "
 import type { JSX } from "@solidjs/web";
 import { place } from "../route";
 import { link, useRow } from "../sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
 import { Ic } from "../ui";
 import { cancel, clearSaid, liveLevel, owner, phase, registerMic, said, setSetupHint, since, toggle } from "./record";
 import { escapeIsBars } from "./escape";
@@ -187,7 +189,7 @@ export function VoiceButton(props: {
       });
     },
   );
-  const label = () => (on() ? "Stop and write it down" : busy() ? "Writing it down" : "Speak");
+  const label = () => t(on() ? "voice.dictation.stopWrite" : busy() ? "voice.dictation.writing" : "voice.dictation.speak");
   return (
     <span ref={own} class={{ vb: true, on: on(), busy: busy() }} data-mic={me}>
       <Show when={on()}>
@@ -198,7 +200,7 @@ export function VoiceButton(props: {
         <span class="vbt num" role="timer" aria-live="off">
           {clock(now() - since())}
         </span>
-        <button type="button" class="ib" aria-label="Cancel recording" onClick={() => cancel()}>
+        <button type="button" class="ib" aria-label={t("voice.dictation.cancelRecording")} onClick={() => cancel()}>
           <Ic i="i-x" class="ic s" />
         </button>
       </Show>

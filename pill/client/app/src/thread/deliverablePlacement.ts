@@ -6,6 +6,8 @@
 import type { DeliverableRecord, ThreadDeliverableRevision } from "../deliverables/types";
 import type { Block, Turn } from "./blocks";
 import { bareToolId } from "./actionLanguage";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 type AgTurn = Extract<Turn, { kind: "ag" }>;
 type Placeable = Pick<DeliverableRecord, "id" | "name" | "rev" | "revision_count" | "created_at" | "updated_at"> & { thread_revision?: ThreadDeliverableRevision };
@@ -250,9 +252,9 @@ export function keepPlacement<D extends Placeable>(was: DeliverablePlacement<D> 
 
 /** What a file's row in More says beside its name: Beside while it is open beside the thread, else its revision. */
 export function quickMeta(d: Pick<Placeable, "revision_count" | "thread_revision">, beside: boolean): string {
-  if (beside) return "Beside";
+  if (beside) return t("thread.deliverable.beside");
   const seq = threadRevisionSeq(d);
-  return seq > 1 ? `Rev ${seq}` : "";
+  return seq > 1 ? t("thread.deliverable.rev", { n: String(seq) }) : "";
 }
 
 /** How many files More lists by name; the rest are counted. */

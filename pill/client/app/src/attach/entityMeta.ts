@@ -6,6 +6,11 @@
 // the card (`EntityHover`) draw the same state the same way, and the tests
 // read it without a page.
 
+import { localeNow } from "../i18n/current";
+import { dayWords as dayIn, timeWords } from "../i18n/timeWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
+import { ago } from "../kit/say";
 import type { Entity } from "./entityIds";
 
 type Row = Record<string, unknown>;
@@ -27,14 +32,14 @@ export interface StateLook {
 }
 
 export const TASK_LOOK: Record<TaskStatus, StateLook> = {
-  in_progress: { label: "In progress", tone: "active", icon: null },
-  queued: { label: "Queued", tone: "muted", icon: "i-clock" },
-  waiting: { label: "Waiting", tone: "muted", icon: "i-pause" },
-  you: { label: "On you", tone: "attention", icon: "i-ask" },
-  stuck: { label: "Stuck", tone: "bad", icon: "i-fault" },
-  later: { label: "Later", tone: "muted", icon: "i-clock" },
-  closed: { label: "Done", tone: "done", icon: "i-check" },
-  dropped: { label: "Dropped", tone: "done", icon: "i-x" },
+  in_progress: { get label() { return t("threadBoot.entity.state.inProgress"); }, tone: "active", icon: null },
+  queued: { get label() { return t("threadBoot.entity.state.queued"); }, tone: "muted", icon: "i-clock" },
+  waiting: { get label() { return t("threadBoot.entity.state.waiting"); }, tone: "muted", icon: "i-pause" },
+  you: { get label() { return t("threadBoot.entity.state.onYou"); }, tone: "attention", icon: "i-ask" },
+  stuck: { get label() { return t("threadBoot.entity.state.stuck"); }, tone: "bad", icon: "i-fault" },
+  later: { get label() { return t("threadBoot.entity.state.later"); }, tone: "muted", icon: "i-clock" },
+  closed: { get label() { return t("threadBoot.entity.state.done"); }, tone: "done", icon: "i-check" },
+  dropped: { get label() { return t("threadBoot.entity.state.dropped"); }, tone: "done", icon: "i-x" },
 };
 
 const STATUSES = new Set(Object.keys(TASK_LOOK));
@@ -84,11 +89,11 @@ export function threadLive(state: string, needsYou = false): ThreadLive {
 }
 
 export const THREAD_LOOK: Record<ThreadLive, StateLook> = {
-  running: { label: "Running", tone: "active", icon: null },
-  queued: { label: "Queued", tone: "muted", icon: "i-clock" },
-  needs: { label: "Waiting on you", tone: "attention", icon: "i-ask" },
-  quiet: { label: "Idle", tone: "muted", icon: "i-bubble" },
-  archived: { label: "Archived", tone: "done", icon: "i-check" },
+  running: { get label() { return t("threadBoot.entity.state.running"); }, tone: "active", icon: null },
+  queued: { get label() { return t("threadBoot.entity.state.queued"); }, tone: "muted", icon: "i-clock" },
+  needs: { get label() { return t("threadBoot.entity.state.waitingOnYou"); }, tone: "attention", icon: "i-ask" },
+  quiet: { get label() { return t("threadBoot.entity.state.idle"); }, tone: "muted", icon: "i-bubble" },
+  archived: { get label() { return t("threadBoot.entity.state.archived"); }, tone: "done", icon: "i-check" },
 };
 
 /** What kind of thread it is: a project's discussion, a worker in one of its other roles, or one outside every project. */
@@ -106,9 +111,9 @@ export const capName = (name: string): string => (name ? name.charAt(0).toUpperC
 
 /** What a thread's card calls it: `Discussion`, `Thread`, or `Workhorse thread`. */
 export function threadKindLabel(kind: ThreadKind, roleName: string): string {
-  if (kind === "discussion") return "Discussion";
-  if (kind === "worker") return roleName ? `${capName(roleName)} thread` : "Thread";
-  return "Thread";
+  if (kind === "discussion") return t("threadBoot.entity.kind.discussion");
+  if (kind === "worker" && roleName) return t("threadBoot.entity.kind.roleThread", { role: capName(roleName) });
+  return t("threadBoot.entity.kind.thread");
 }
 
 /** When a thread last spoke: its last turn's end, else its last line. */
@@ -150,13 +155,13 @@ export function countCells(c: OutcomeCounts): Array<{ key: keyof OutcomeCounts; 
   const total = c.in_progress + c.queued + c.waiting + c.stuck + c.closed + c.dropped;
   if (!total) return [];
   const cells: Array<{ key: keyof OutcomeCounts; label: string; value: number; strong: boolean }> = [
-    { key: "in_progress", label: "In progress", value: c.in_progress, strong: false },
-    { key: "queued", label: "Queued", value: c.queued, strong: false },
-    { key: "waiting", label: "Waiting", value: c.waiting, strong: false },
-    { key: "stuck", label: "Stuck", value: c.stuck, strong: c.stuck > 0 },
-    { key: "closed", label: "Closed", value: c.closed, strong: false },
+    { key: "in_progress", label: t("threadBoot.entity.state.inProgress"), value: c.in_progress, strong: false },
+    { key: "queued", label: t("threadBoot.entity.state.queued"), value: c.queued, strong: false },
+    { key: "waiting", label: t("threadBoot.entity.state.waiting"), value: c.waiting, strong: false },
+    { key: "stuck", label: t("threadBoot.entity.state.stuck"), value: c.stuck, strong: c.stuck > 0 },
+    { key: "closed", label: t("threadBoot.entity.state.closed"), value: c.closed, strong: false },
   ];
-  if (c.dropped) cells.push({ key: "dropped", label: "Dropped", value: c.dropped, strong: false });
+  if (c.dropped) cells.push({ key: "dropped", label: t("threadBoot.entity.state.dropped"), value: c.dropped, strong: false });
   return cells;
 }
 
@@ -167,6 +172,7 @@ const DAY = 24 * HOUR;
 /** How long ago, in words a card reads: `just now`, `4 min ago`, `3 h ago`, `2 d ago`, then the date. */
 export function agoWords(at: number | null | undefined, nowMs = Date.now()): string {
   if (!at) return "";
+  if (localeNow() !== "en") return ago(at, nowMs);
   const ms = Math.max(0, nowMs - at);
   if (ms < MINUTE) return "just now";
   if (ms < HOUR) return `${Math.floor(ms / MINUTE)} min ago`;
@@ -179,12 +185,16 @@ export function agoWords(at: number | null | undefined, nowMs = Date.now()): str
 export function dayWords(at: number, nowMs = Date.now()): string {
   const d = new Date(at);
   const sameYear = d.getFullYear() === new Date(nowMs).getFullYear();
+  const say = timeWords(localeNow());
+  if (say) return dayIn(say, d, !sameYear);
   return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) });
 }
 
 /** The moment in full, for a time's own title: `9 Dec 2026, 14:32`. */
 export function fullTime(at: number): string {
   const d = new Date(at);
+  const say = timeWords(localeNow());
+  if (say) return `${dayIn(say, d, true)} ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
   return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
@@ -221,64 +231,63 @@ export function cleanWords(text: string | null | undefined, titleOf: (id: string
 
 /** What a chip's words say of its state, for a screen reader: `Fix drag, task, in progress`. */
 export function chipLabel(title: string, kindWord: string, state: string | null): string {
-  return state ? `${title}, ${kindWord}, ${state.toLowerCase()}` : `${title}, ${kindWord}`;
+  return state ? t("threadBoot.entity.chipState", { title, kind: kindWord, state: state.toLowerCase() }) : t("threadBoot.entity.chip", { title, kind: kindWord });
 }
 
 /** What the card calls a project's state. */
 export function projectStateLabel(state: string): string {
-  return ({ active: "Active", paused: "Paused", stopped: "Stopped", archived: "Archived" } as Record<string, string>)[state] ?? "";
+  return state === "active" ? t("threadBoot.entity.state.active") : state === "paused" ? t("threadBoot.entity.state.paused") : state === "stopped" ? t("threadBoot.entity.state.stopped") : state === "archived" ? t("threadBoot.entity.state.archived") : "";
 }
 
 /** What the card calls an outcome's state. */
 export function outcomeStateLabel(state: string): string {
-  return ({ open: "Open", later: "Later", done: "Closed" } as Record<string, string>)[state] ?? "";
+  return state === "open" ? t("threadBoot.entity.state.open") : state === "later" ? t("threadBoot.entity.state.later") : state === "done" ? t("threadBoot.entity.state.closed") : "";
 }
 
 /** What the card calls an ask's state. */
 export function askStateLabel(state: string): string {
-  return ({ open: "Waiting on you", answered: "Answered", withdrawn: "Withdrawn" } as Record<string, string>)[state] ?? "";
+  return state === "open" ? t("threadBoot.entity.state.waitingOnYou") : state === "answered" ? t("threadBoot.entity.state.answered") : state === "withdrawn" ? t("threadBoot.entity.state.withdrawn") : "";
 }
 
 /** What the card calls a notice's state: withdrawn and superseded are dismissed too. One not past says nothing, as on its page. */
 export function noticeStateLabel(state: string): string {
-  return state === "dismissed" ? "Dismissed" : "";
+  return state === "dismissed" ? t("threadBoot.entity.state.dismissed") : "";
 }
 
 /** What the card calls a routine's state. */
 export function routineStateLabel(state: string): string {
-  return ({ on: "On", off: "Off", test: "Test", proposed: "Proposed" } as Record<string, string>)[state] ?? "";
+  return state === "on" ? t("threadBoot.entity.state.on") : state === "off" ? t("threadBoot.entity.state.off") : state === "test" ? t("threadBoot.entity.state.test") : state === "proposed" ? t("threadBoot.entity.state.proposed") : "";
 }
 
 /** What the card calls a wiki page's freshness: pinned first, then stale or due a review, else its version. */
 export function wikiStateLabel(w: { pinned?: boolean | null; stale?: boolean | null; needs_review?: boolean | null; version?: number | null }): string {
-  if (w.stale) return "Stale";
-  if (w.needs_review) return "Needs review";
-  if (w.pinned) return "Pinned";
+  if (w.stale) return t("threadBoot.entity.state.stale");
+  if (w.needs_review) return t("threadBoot.entity.state.needsReview");
+  if (w.pinned) return t("threadBoot.entity.state.pinned");
   return w.version ? `v${w.version}` : "";
 }
 
 /** What the card calls where a View stands: on the sidebar, suggested by an agent, or hidden from it (All views' words). */
 export function viewStateLabel(status: string): string {
-  return ({ pinned: "Pinned", draft: "Suggested", archived: "Hidden" } as Record<string, string>)[status] ?? "";
+  if (status === "pinned") return t("threadBoot.entity.state.pinned");
+  if (status === "draft") return t("threadBoot.entity.state.suggested");
+  return status === "archived" ? t("threadBoot.entity.state.hidden") : "";
 }
 
-/** When a routine runs, in words: the one helper the routines' page uses too. */
-export { scheduleWords } from "../runs/scheduleWords";
-
-/** The kind of entity as a card's first line names it. */
+/** The kind of entity as a card's first line names it, in the app's language as it is read. */
 export const KIND_LABEL: Record<string, string> = {
-  item: "Task",
-  task: "Task",
-  outcome: "Outcome",
-  project: "Project",
-  ask: "Ask",
-  page: "Deliverable",
-  wiki: "Wiki",
-  routine: "Routine",
-  board_post: "Board",
-  notice: "Notice",
-  view: "View",
-  thread: "Thread",
+  get item() { return t("threadBoot.entity.kind.task"); },
+  get task() { return t("threadBoot.entity.kind.task"); },
+  get outcome() { return t("threadBoot.entity.kind.outcome"); },
+  get project() { return t("threadBoot.entity.kind.project"); },
+  get ask() { return t("threadBoot.entity.kind.ask"); },
+  get page() { return t("threadBoot.entity.kind.deliverable"); },
+  get wiki() { return t("threadBoot.entity.kind.wiki"); },
+  get routine() { return t("threadBoot.entity.kind.routine"); },
+  get board_post() { return t("threadBoot.entity.kind.board"); },
+  get notice() { return t("threadBoot.entity.kind.notice"); },
+  get view() { return t("threadBoot.entity.kind.view"); },
+  get thread() { return t("threadBoot.entity.kind.thread"); },
 };
 
 /** A chip's state: its key (`data-state`), how it looks, and whether its label is written beside the title. */

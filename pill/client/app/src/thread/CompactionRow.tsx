@@ -6,6 +6,8 @@ import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { fullTime } from "../ui";
 import type { Block } from "./blocks";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 type Compaction = Extract<Block, { kind: "compaction" }>;
 
@@ -26,6 +28,14 @@ const exact = (n: number): string => Math.round(n).toLocaleString("en-US");
 /** What a compaction's counts read as: the words before them, then the count before (`from`), after (`to`), or both. */
 export type CompactionDelta = { lead: string; from: string | null; to: string | null; text: string; title: string; label: string };
 
+/** The whole of a compaction's words, by which of its counts are known. Their counts stand last in every language: what comes before them is the lead (`leadOf`). */
+const compacted = (from: string | null, to: string | null, tokens: string): string =>
+  from !== null && to !== null ? t("thread.compact.both", { tokens }) : from !== null ? t("thread.compact.from", { tokens }) : t("thread.compact.to", { tokens });
+const leadOf = (from: string | null, to: string | null, tokens: string): string => {
+  const words = compacted(from, to, tokens);
+  return words.slice(0, words.length - tokens.length);
+};
+
 /**
  * How far a compaction brought the context down, as the divider says it: "Compacted: 437k → 23k"; "Compacted from
  * 437k" while the after is not known (the harness says it with the next figure, or never); "Compacted to 23k" with no
@@ -37,10 +47,11 @@ export function compactionDelta(block: Pick<Compaction, "before" | "after">): Co
   const from = before === null ? null : formatCompactionTokens(before);
   const to = after === null ? null : formatCompactionTokens(after);
   if (before !== null && after !== null) {
-    return { lead: "Compacted:", from, to, text: `${from} \u2192 ${to}`, title: `${exact(before)} \u2192 ${exact(after)} tokens`, label: `${from} to ${to} tokens` };
+    const text = `${from} \u2192 ${to}`;
+    return { lead: leadOf(from, to, text).trimEnd(), from, to, text, title: t("thread.compact.tokensFromTo", { from: exact(before), to: exact(after) }), label: t("thread.compact.fromTo", { from: from!, to: to! }) };
   }
-  if (before !== null) return { lead: "Compacted from", from, to, text: `${from}`, title: `${exact(before)} tokens before compaction`, label: `${from} tokens` };
-  if (after !== null) return { lead: "Compacted to", from, to, text: `${to}`, title: `${exact(after)} tokens after compaction`, label: `${to} tokens` };
+  if (before !== null) return { lead: leadOf(from, to, from!).trimEnd(), from, to, text: `${from}`, title: t("thread.compact.tokensBefore", { n: exact(before) }), label: t("thread.compact.tokens", { n: from! }) };
+  if (after !== null) return { lead: leadOf(from, to, to!).trimEnd(), from, to, text: `${to}`, title: t("thread.compact.tokensAfter", { n: exact(after) }), label: t("thread.compact.tokens", { n: to! }) };
   return null;
 }
 
@@ -49,10 +60,10 @@ export function compactionLabel(block: Pick<Compaction, "before" | "after" | "at
   const d = compactionDelta(block);
   const time = block.at > 0 ? when(block.at) : null;
   return {
-    lead: d ? `${d.lead} ` : "Compacted",
-    text: d ? `${d.lead} ${d.text}` : "Compacted",
-    label: d ? `${d.lead} ${d.label}` : "Compacted",
-    title: [d ? d.title : "Compacted", time].filter(Boolean).join(" \u00b7 "),
+    lead: d ? leadOf(d.from, d.to, d.text) : t("thread.compact.done"),
+    text: d ? compacted(d.from, d.to, d.text) : t("thread.compact.done"),
+    label: d ? compacted(d.from, d.to, d.label) : t("thread.compact.done"),
+    title: [d ? d.title : t("thread.compact.done"), time].filter(Boolean).join(" \u00b7 "),
   };
 }
 

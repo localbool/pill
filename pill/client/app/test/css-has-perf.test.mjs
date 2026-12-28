@@ -727,7 +727,7 @@ test("each attribute a thread's rule reads is set by the condition that draws th
   assert.match(versions, /<Show when=\{props\.switcher\}>\{\(s\) => <VersionSwitch/);
   assert.match(versions, /<Show when=\{props\.copy\}>[\s\S]*?<Show when=\{props\.editable\}>[\s\S]*?<Show when=\{props\.fork\}>\{\(at\) => <ForkButton at=\{at\} class="me-fork" \/>\}<\/Show>\s*<\/span>/);
   assert.match(versions, /\(\) => !!props\.switcher && !editing\(\),\s*\(on\) => void props\.onVersions\?\.\(on\)/, "the article says it while the row that holds the switcher is drawn");
-  assert.match(versions, /<div class="me-b" data-dict=\{props\.dictated && !editing\(\) \? "" : undefined\}>/);
+  assert.match(versions, /<div class="me-b" data-dict=\{props\.dictated && !editing\(\) \? "" : undefined\} lang=\{bodyLang\(props\.text\)\}>/);
   // A work line's own words at its end, and Stop on the lease card, the band's words.
   assert.match(thread, /data-as=\{bad\(\) \|\| \(props\.agent && props\.agent\.steps > 0\) \? "" : undefined\}/);
   assert.match(thread, /<Show when=\{bad\(\)\} fallback=\{<Show when=\{props\.agent && props\.agent\.steps > 0\}>/);

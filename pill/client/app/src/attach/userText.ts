@@ -8,8 +8,11 @@
 
 import { codeSpans, idPattern, isEntityId, kindOfId } from "./entityIds";
 import type { EntityKind } from "./entityIds";
-import { KIND_WORDS, baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
+import { baseName, readToken, tokensIn, vaultNameOf } from "../thread/composerModel";
 import { hidePastes, pasteParts, pastesAsLabels, sentPastes } from "../thread/sentPaste";
+import { kindWord } from "./kindWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 export type Block = { t: "text"; s: string } | { t: "code"; lang: string; s: string };
 
@@ -230,7 +233,7 @@ export function idsToResolve(text: string): string[] {
  */
 function plainBlocks(full: string, title: (id: string) => string): { code: boolean; s: string }[] {
   const text = pastesAsLabels(full);
-  const named = (kind: string, id: string) => title(id) || KIND_WORDS[kind] || "Reference";
+  const named = (kind: string, id: string) => title(id) || kindWord(kind) || t("threadBoot.entity.reference");
   // What a chip is called is one line, whatever its name holds: the lines are the message's own.
   const line = (s: string) => s.replace(/\s+/g, " ");
   const { marked, restore } = markTokens(text, (tok) =>
@@ -279,9 +282,12 @@ export function plainLinesOf(full: string, title: (id: string) => string = title
     .trim();
 }
 
+/** What a carried file with no name is. */
+const unnamed = (image: boolean): string => (image ? t("threadBoot.attach.file.image") : t("threadBoot.attach.file.attachment"));
+
 /** A carried file as one line names it: its name, else what it is; never its id. */
 function fileName(name: string, image: boolean): string {
-  return carriedName(name) || (image ? "Image" : "Attachment");
+  return carriedName(name) || unnamed(image);
 }
 
 /** What a long paste's chip is called (`thread/smartPaste.ts` registers it): `Log, 84 lines`, else `Pasted text`. */
@@ -289,7 +295,7 @@ let pasteLabelOf: (id: string) => string = () => "";
 export function setPasteLabel(of: (id: string) => string): void {
   pasteLabelOf = of;
 }
-const pasteName = (id: string): string => pasteLabelOf(id) || "Pasted text";
+const pasteName = (id: string): string => pasteLabelOf(id) || t("threadBoot.attach.pastedText");
 
 /** What an id is called, when the caller knows (`setTitles`); pure until then. */
 let titleOf: (id: string) => string = () => "";
@@ -333,7 +339,7 @@ export function gistOf(full: string, title: (id: string) => string = (id) => tit
   // A token's words where it stands (a file carried: where it stood).
   const { marked, toks, read, restore } = markTokens(text, (tok) => {
     if (tok.t === "att") return (carry(tok.start, tok.id, tok.name, looksLikeImage(tok.name)), GONE);
-    if (tok.t === "ref") return title(tok.id) || KIND_WORDS[tok.kind] || "Reference";
+    if (tok.t === "ref") return title(tok.id) || kindWord(tok.kind) || t("threadBoot.entity.reference");
     if (tok.t === "paste") return pasteName(tok.id);
     if (tok.t === "vault") return tok.label;
     return baseName(tok.path);
@@ -352,7 +358,7 @@ export function gistOf(full: string, title: (id: string) => string = (id) => tit
     let out = "";
     for (const p of piecesOf(b.s)) {
       if (p.t === "text" || p.t === "code") out += restore(p.s);
-      else if (p.t === "ref") out += said(p.label) || title(p.id) || KIND_WORDS[p.kind] || "Reference";
+      else if (p.t === "ref") out += said(p.label) || title(p.id) || kindWord(p.kind) || t("threadBoot.entity.reference");
       else if (p.t === "id") out += title(p.id) || p.id;
       else if (p.t === "file") out += said(p.name) || baseName(p.path);
       else if (p.t === "vault") out += said(p.label) || p.name;
@@ -440,7 +446,7 @@ const ATT_IN_NAME = /att_[0-9A-HJKMNP-TV-Z]{26}/;
 /** What a list of carried files is called on one line: one by its name; more by how many, and of what. */
 export function carriedLabel(files: readonly Carried[]): string {
   if (!files.length) return "";
-  if (files.length === 1) return files[0]!.name || (files[0]!.image ? "Image" : "Attachment");
-  const n = files.length;
-  return files.every((f) => f.image) ? `${n} images` : files.every((f) => !f.image) ? `${n} files` : `${n} attachments`;
+  if (files.length === 1) return files[0]!.name || unnamed(files[0]!.image);
+  const n = String(files.length);
+  return files.every((f) => f.image) ? t("threadBoot.attach.file.images", { n }) : files.every((f) => !f.image) ? t("threadBoot.attach.file.files", { n }) : t("threadBoot.attach.file.attachments", { n });
 }

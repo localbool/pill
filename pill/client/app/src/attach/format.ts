@@ -6,6 +6,8 @@
 // block, which `readAttached` reads back to draw them.
 
 import type { Json } from "@pill/sync";
+import { t, tIn } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 import { pctWord as pct, regionToken } from "../deliverables/types";
 import { withoutNoticeRefs } from "./noticeRef";
 import { withoutViewRefs } from "./viewRef";
@@ -89,18 +91,22 @@ export function clock(ms: number): string {
   return h > 0 ? `${h}:${two(m)}:${two(sec)}` : `${m}:${two(sec)}.${Math.floor((ms % 1000) / 100)}`;
 }
 
+/** What a place is said in: the app's language on screen (`t`), English in what is sent (`inEnglish`). */
+type Say = typeof t;
+const inEnglish: Say = (key, ...params) => tIn("en", key, ...params);
+
 /** An element of a page as a person reads it: its page's name, then its words or its kind, never a selector or an id. */
-function elementPlace(a: Extract<Anchor, { on: "element" }>): string {
+function elementPlace(a: Extract<Anchor, { on: "element" }>, say: Say): string {
   const named = a.name.replace(/\s*\(view [^)]*\)\s*$/, "").trim();
-  const page = !named || /^view\b/i.test(named) ? "View" : named;
+  const page = !named || /^view\b/i.test(named) ? say("threadBoot.attach.place.view") : named;
   const words = (a.quote ?? "").replace(/\s+/g, " ").trim();
-  const what = words ? `“${words.length > 40 ? `${words.slice(0, 40)}…` : words}”` : (/^<([a-z0-9-]+)/i.exec(a.html ?? "")?.[1]?.toLowerCase() ?? "an element");
-  return `${page}, ${what}`;
+  const what = words ? say("threadBoot.attach.place.quoted", { words: words.length > 40 ? `${words.slice(0, 40)}…` : words }) : (/^<([a-z0-9-]+)/i.exec(a.html ?? "")?.[1]?.toLowerCase() ?? say("threadBoot.attach.place.element"));
+  return say("threadBoot.attach.place.in", { page, what });
 }
 
 /** Choices a view sent, said without its names: "1 choice from a view". */
 export function choicesOf(n: number): string {
-  return n === 1 ? "1 choice from a view" : `${n} choices from a view`;
+  return n === 1 ? t("threadBoot.attach.choices.one") : t("threadBoot.attach.choices.many", { n: String(n) });
 }
 
 /** Ids as the hub writes them (`thr_01J…`): never shown. */
@@ -127,13 +133,13 @@ export function isAssistantThread(t: { id?: unknown; assistant?: unknown; origin
 
 /** What a refused `thread.send_attached` says when a reference was refused as nothing: never an id. */
 export const ATTACH_REASONS = {
-  projectAssistant: "Project threads can’t reference assistant conversations",
-  thread: "This thread can’t access that conversation",
-  boardPost: "This thread can’t access that board post",
-  view: "This thread can’t access that view",
-  node: "That machine is no longer available",
-  other: "This thread can’t access one of the attached references",
-} as const;
+  get projectAssistant() { return t("threadBoot.attach.refused.projectAssistant"); },
+  get thread() { return t("threadBoot.attach.refused.thread"); },
+  get boardPost() { return t("threadBoot.attach.refused.boardPost"); },
+  get view() { return t("threadBoot.attach.refused.view"); },
+  get node() { return t("threadBoot.attach.refused.node"); },
+  get other() { return t("threadBoot.attach.refused.other"); },
+};
 
 /**
  * Why a message with references was not sent, in plain words. A reference the receiver may not see comes back as one
@@ -148,7 +154,7 @@ export function attachReason(answer: unknown, opts?: { inProject?: boolean; isAs
     const kind = typeof r.row.kind === "string" ? r.row.kind : "";
     const id = typeof r.row.id === "string" ? r.row.id : "";
     // The thread written to is gone: no reference of it was refused.
-    if (kind === "thread" && id && id === opts?.receiver) return plainReason(undefined, "Not sent");
+    if (kind === "thread" && id && id === opts?.receiver) return plainReason(undefined, t("threadBoot.attach.notSent"));
     if (kind === "thread") return opts?.inProject && id && opts.isAssistant?.(id) ? ATTACH_REASONS.projectAssistant : ATTACH_REASONS.thread;
     if (kind === "board_post") return ATTACH_REASONS.boardPost;
     if (kind === "sidebar_page") return ATTACH_REASONS.view;
@@ -156,7 +162,7 @@ export function attachReason(answer: unknown, opts?: { inProject?: boolean; isAs
     if (kind === "node") return ATTACH_REASONS.node;
     return ATTACH_REASONS.other;
   }
-  return plainReason(a?.reason, "Not sent");
+  return plainReason(a?.reason, t("threadBoot.attach.notSent"));
 }
 
 /** An attachment the hub keeps, as a picture's anchor names it (`pill-att://att_…`): never shown. */
@@ -176,20 +182,29 @@ const said = (name: string, title: string | undefined, fallback: string): string
 
 /**
  * Where a comment is, in a few words, for its chip: a picture by `title` when it has one (what it is called on
- * screen), and an attachment's never by its id.
+ * screen), and an attachment's never by its id. In English whatever the app speaks, as it goes to an asker with an
+ * answer's notes (`asks/askNotes.ts`): on screen, `placeShown`.
  */
-export function placeOf(a: Anchor, title?: string): string {
+export const placeOf = (a: Anchor, title?: string): string => placeIn(a, title, inEnglish);
+/** `placeOf` as it is drawn, in the app's language. */
+export const placeShown = (a: Anchor, title?: string): string => placeIn(a, title, t);
+
+/** What a picture with no name of its own is titled, never a name. */
+const PICTURE = "Picture";
+
+function placeIn(a: Anchor, titled: string | undefined, say: Say): string {
+  const title = titled === PICTURE ? say("threadBoot.attach.place.picture") : titled;
   switch (a.on) {
     case "diff":
       return `${a.path}:${a.line}${a.end_line && a.end_line !== a.line ? `–${a.end_line}` : ""}`;
     case "image":
-      return said(a.name, title, "Picture");
+      return said(a.name, title, say("threadBoot.attach.place.picture"));
     case "pdf":
-      return `${said(a.name, title, "Document")}, page ${a.page}`;
+      return say("threadBoot.attach.place.page", { name: said(a.name, title, say("threadBoot.attach.place.document")), page: String(a.page) });
     case "media":
-      return `${said(a.name, title, "Recording")} at ${clock(a.at_ms)}`;
+      return say("threadBoot.attach.place.time", { name: said(a.name, title, say("threadBoot.attach.place.recording")), time: clock(a.at_ms) });
     case "element":
-      return elementPlace(a);
+      return elementPlace(a, say);
     case "check":
       return `${a.path}:${a.line}`;
   }
@@ -208,9 +223,9 @@ export function shapeToken(s: Shape): string {
       // The Deliverable Surface's own words for a region (`regionToken`): one helper, so a chip and a rail never differ.
       return regionToken(s);
     case "circle":
-      return `Circle (${pct(s.cx)}, ${pct(s.cy)} · r ${pct(s.r)})`;
+      return t("threadBoot.attach.shape.circle", { x: pct(s.cx), y: pct(s.cy), r: pct(s.r) });
     case "path":
-      return s.points.length === 1 ? "Drawing (1 point)" : `Drawing (${s.points.length} points)`;
+      return s.points.length === 1 ? t("threadBoot.attach.shape.drawing.one") : t("threadBoot.attach.shape.drawing.many", { n: String(s.points.length) });
   }
 }
 
@@ -230,12 +245,12 @@ export function notePlace(a: Anchor, title?: string): string {
  */
 export function notePlaceParts(a: Anchor, title?: string): { name: string; token: string } {
   const shape = a.on === "image" || a.on === "pdf" || a.on === "media" ? a.shape : undefined;
-  if (!shape) return { name: placeOf(a, title), token: "" };
+  if (!shape) return { name: placeShown(a, title), token: "" };
   const token = shapeToken(shape);
   // "Picture" is what an unnamed picture is called on screen, never a name: the token stands alone.
   const named = title?.trim();
-  if (a.on === "image") return { name: said(a.name, named && named !== "Picture" ? named : undefined, ""), token };
-  return { name: placeOf(a, title), token };
+  if (a.on === "image") return { name: said(a.name, named && named !== PICTURE ? named : undefined, ""), token };
+  return { name: placeShown(a, title), token };
 }
 
 /** Shares from 0 to 1, rounded to what a region needs, and kept inside. */

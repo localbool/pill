@@ -2,6 +2,8 @@
 // how often that is in a day, and whether that passes the limit it is given. Pure, so the units test it with no page
 // (test/routines-schedule.test.mjs). `target.ts` keeps the draft and what is sent; nothing here is.
 
+import "../i18n/catalogs/en/jobs";
+import { t } from "../i18n/t";
 import { WEEKDAYS, everyMs, typedTime } from "./target";
 import type { Draft } from "./target";
 import { moment, parts } from "./standing";
@@ -71,8 +73,12 @@ export function pressDay(days: readonly string[], day: string): string[] {
 
 // ------------------------------------------------------------------------------------------------- an interval
 
-/** The intervals offered at a press: what the field is set to, and how the choice reads. */
-export const INTERVALS: ReadonlyArray<readonly [text: string, name: string]> = [["15 minutes", "15 min"], ["30 minutes", "30 min"], ["1 hour", "1 h"], ["6 hours", "6 h"], ["1 day", "24 h"]];
+const OFFERED = [["15 minutes", "jobs.runs.interval.minutes15"], ["30 minutes", "jobs.runs.interval.minutes30"], ["1 hour", "jobs.runs.interval.hour"], ["6 hours", "jobs.runs.interval.hours6"], ["1 day", "jobs.runs.interval.day"]] as const;
+/**
+ * The intervals offered at a press: what the field is set to (`everyMs` reads it, so it is English in every language),
+ * and how the choice reads, said as it is read.
+ */
+export const INTERVALS: ReadonlyArray<readonly [text: string, name: string]> = OFFERED.map(([text, key]) => Object.defineProperty([text, ""] as [string, string], 1, { enumerable: true, get: () => t(key) }));
 
 /** The interval in force, by its `INTERVALS` text, or "" for one that is typed. */
 export const intervalOf = (every: string): string => INTERVALS.find(([t]) => everyMs(t) === everyMs(every))?.[0] ?? "";

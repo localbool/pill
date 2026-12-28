@@ -12,6 +12,8 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 let made = 0;
 
@@ -73,7 +75,7 @@ export function QueuedNext<T extends { key: string }>(props: {
   };
   return (
     <Show when={props.items.length > 0}>
-      <section class="th-qnext" aria-label="Queued" onFocusIn={onFocusIn} onFocusOut={onFocusOut} data-open={open() ? "" : undefined}>
+      <section class="th-qnext" aria-label={t("composer.box.queued")} onFocusIn={onFocusIn} onFocusOut={onFocusOut} data-open={open() ? "" : undefined}>
         <button
           type="button"
           class="th-qnext-h"
@@ -85,7 +87,7 @@ export function QueuedNext<T extends { key: string }>(props: {
           <Ic i="i-chev" class="ic s chv" />
           {/* One run of text, so the line and its name say "Queued 2", never "Queued2". */}
           <span class="th-qnext-t">
-            Queued <span class="th-qnext-n num">{props.items.length}</span>
+            {t("composer.box.queued")} <span class="th-qnext-n num">{props.items.length}</span>
           </span>
         </button>
         <Show when={open()}>

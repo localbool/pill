@@ -233,7 +233,7 @@ test("a member's reply pins an agent's or the hub's discussion, so it moves into
   assert.equal(needsPinOnReply(undefined), false);
   // Every way the composer gives words to an existing thread pins it once taken, never on a refusal.
   const composer = readFileSync(new URL("../src/thread/Composer.tsx", import.meta.url), "utf8");
-  assert.match(composer, /let pin = needsPinOnReply\(row\);[\s\S]{0,120}if \(a\.ok && pin\) \{\s*pin = false;\s*send(?:Said)?\("thread\.pin", \{ thread, on: true \}(?:, "[^"]*")?\);/);
+  assert.match(composer, /let pin = needsPinOnReply\(row\);[\s\S]{0,120}if \(a\.ok && pin\) \{\s*pin = false;\s*send(?:Said)?\("thread\.pin", \{ thread, on: true \}(?:, t\("[^"]*"\))?\);/);
   assert.equal((composer.match(/const pinOnOk = pinOnReply\(thread, props\.row\);/g) ?? []).length, 3, "the uploading, attached and plain paths");
   assert.match(composer, /\(attached\(steer\)\.answer as unknown as Promise<SteerAnswer>\)\.then\(pinOnOk\)/, "a steer with attachments, and its fallback");
   assert.match(composer, /\(a\) => done\(pinOnOk\(a\)\.ok \? null : reason\(a\)\)/, "an uploading message with attachments");

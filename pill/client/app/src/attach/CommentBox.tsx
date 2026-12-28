@@ -10,6 +10,9 @@ import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
 import { shouldSubmitOnEnter, useTouchOnlyPointer } from "../thread/composerKeys";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 /** `noun`: what is written, as the box names it ("Comment" on a message, "Note" on a page or a picture under review). */
 export function CommentBox(props: {
@@ -30,16 +33,16 @@ export function CommentBox(props: {
   /** Told the words as they change, so whoever holds the box can draw it again with them. */
   onDraftChange?: (text: string, spoken: boolean) => void;
 }): JSX.Element {
-  const noun = () => props.noun ?? "Comment";
+  const noun = () => t(props.noun === "Note" ? "thread.attach.note.word" : "thread.attach.comment.word");
   let field: HTMLTextAreaElement | undefined;
   // What is written is told on as it changes, from the values written (a signal read straight after it is set may
   // still give the one before).
   let now = { text: untrack(() => props.initialText) ?? "", spoken: untrack(() => props.initialSpoken) ?? false };
   const [text, setTextNow] = createSignal(now.text);
   const [spoken, setSpokenNow] = createSignal(now.spoken);
-  const setText = (t: string) => {
-    now = { ...now, text: t };
-    setTextNow(t);
+  const setText = (words: string) => {
+    now = { ...now, text: words };
+    setTextNow(words);
     props.onDraftChange?.(now.text, now.spoken);
   };
   const setSpoken = (on: boolean) => {
@@ -54,13 +57,13 @@ export function CommentBox(props: {
   let disposed = false;
   onCleanup(() => (disposed = true));
   const add = async () => {
-    const t = text().trim();
+    const typed = text().trim();
     // While the mic records or writes down, Enter belongs to the bar (Done): nothing is added from under it.
-    if (!t || saving() || voice.on()) return;
+    if (!typed || saving() || voice.on()) return;
     setSaving(true);
     let taken: void | boolean = undefined;
     try {
-      taken = await props.onAdd(t, spoken());
+      taken = await props.onAdd(typed, spoken());
     } catch {
       taken = false;
     } finally {
@@ -70,7 +73,7 @@ export function CommentBox(props: {
     // says nothing more, so its emptying never reaches the words its host now holds for the next one.
     if (disposed || taken === false) return;
     // Taken: the box empties, unless more was typed while it was sent (that stays).
-    if (text().trim() !== t) return;
+    if (text().trim() !== typed) return;
     setText("");
     setSpoken(false);
   };
@@ -78,7 +81,7 @@ export function CommentBox(props: {
     <form
       class={`cmb ${props.class ?? ""}${voice.on() ? " vcb-rec" : ""}`}
       data-voice-phase={voice.on() ? voice.phase() : undefined}
-      aria-label={`${noun()} on ${props.where}`}
+      aria-label={t(props.noun === "Note" ? "thread.attach.note.on" : "threadBoot.attach.comment.on", { where: props.where })}
       onSubmit={(e) => (e.preventDefault(), void add())}
       onKeyDown={(e) => {
         // Escape while it records is the recording's (dropped, the words kept; or a menu's over it); the next one
@@ -114,10 +117,10 @@ export function CommentBox(props: {
           }}
         />
         <button type="button" class="btn ghost" onClick={() => props.onCancel()}>
-          Cancel
+          {t("thread.attach.comment.cancel")}
         </button>
         <button type="submit" class="btn pri" disabled={!text().trim() || saving()}>
-          {props.noun === "Note" ? "Add note" : "Add"}
+          {t(props.noun === "Note" ? "thread.attach.note.add" : "thread.attach.comment.add")}
         </button>
       </span>
       <VoiceBar host={voice} field={() => field} />

@@ -4,6 +4,8 @@
 
 import { harnessName } from "../settings/authModel";
 import { routerWords } from "../settings/harnessAuth";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 export type LeaseWaitKind = "quota" | "broker" | "unavailable";
 
@@ -76,10 +78,13 @@ function harnessLabel(harness: string): string {
 export function leaseWaitTitle(w: LeaseWaitInfo | null | undefined): string {
   if (!w) return "";
   const who = harnessLabel(w.harness);
-  if (w.kind === "quota") return `${who || "Account"} quota limit`;
-  if (w.kind === "broker") return `${who || "Account"} broker unreachable`;
-  return who ? `${who} account busy` : "Account busy";
+  if (w.kind === "quota") return t("composer.wait.quota", { who: who || t("composer.wait.account") });
+  if (w.kind === "broker") return t("composer.wait.broker", { who: who || t("composer.wait.account") });
+  return who ? t("composer.wait.busyOf", { who }) : t("composer.wait.busy");
 }
+
+/** Hours, with the minutes past them. */
+const hours = (h: number, m: number): string => (m ? t("composer.wait.hm", { h: String(h), m: String(m) }) : t("composer.wait.h", { h: String(h) }));
 
 /** A span left, compact and tabular: `14s`, `1m 20s`, `2h 5m`. Never below one second. */
 export function formatCountdown(ms: number): string {
@@ -87,22 +92,22 @@ export function formatCountdown(ms: number): string {
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h > 0) return m ? `${h}h ${m}m` : `${h}h`;
-  if (m > 0) return s ? `${m}m ${s}s` : `${m}m`;
-  return `${s}s`;
+  if (h > 0) return hours(h, m);
+  if (m > 0) return s ? t("composer.wait.ms", { m: String(m), s: String(s) }) : t("composer.wait.m", { m: String(m) });
+  return t("composer.wait.s", { s: String(s) });
 }
 
 /** A span waited or to wait, in whole minutes: `3m`, `1h 5m`. */
 function minutes(ms: number): string {
   const m = Math.max(1, Math.floor(ms / 60_000));
-  if (m < 60) return `${m}m`;
-  return m % 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m / 60}h`;
+  if (m < 60) return t("composer.wait.m", { m: String(m) });
+  return hours(Math.floor(m / 60), m % 60);
 }
 
 /** When it asks again, beside the title: `Retry in 14s`, `Retrying…` once that time is past; "" when it said no time. */
 export function leaseCountdown(w: LeaseWaitInfo | null | undefined, now: number): string {
   if (!w || w.retryAt === null) return "";
-  return w.retryAt > now ? `Retry in ${formatCountdown(w.retryAt - now)}` : "Retrying…";
+  return w.retryAt > now ? t("composer.wait.retryIn", { time: formatCountdown(w.retryAt - now) }) : t("composer.wait.retrying");
 }
 
 /**
@@ -155,9 +160,9 @@ function redundant(reason: string, kind: LeaseWaitKind): boolean {
 export function leaseWaitMeta(w: LeaseWaitInfo | null | undefined, now: number): string[] {
   if (!w) return [];
   const out: string[] = [];
-  if (w.resetAt !== null && w.resetAt > now && (w.retryAt === null || w.resetAt > w.retryAt)) out.push(`Reset in ${minutes(w.resetAt - now)}`);
-  if (now - w.since >= 60_000) out.push(`Waited ${minutes(now - w.since)}`);
-  if (w.attempt > 1) out.push(`Attempt ${w.attempt}`);
+  if (w.resetAt !== null && w.resetAt > now && (w.retryAt === null || w.resetAt > w.retryAt)) out.push(t("composer.wait.resetIn", { time: minutes(w.resetAt - now) }));
+  if (now - w.since >= 60_000) out.push(t("composer.wait.waited", { time: minutes(now - w.since) }));
+  if (w.attempt > 1) out.push(t("composer.wait.attempt", { n: String(w.attempt) }));
   const reason = leaseReasonShown(w);
   if (reason) out.push(reason);
   return out;

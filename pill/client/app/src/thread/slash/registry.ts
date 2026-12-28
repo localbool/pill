@@ -5,6 +5,9 @@
 // by the composer (`Composer.tsx`), which hands each command what it may do (`SlashEffects`).
 
 import type { Chip } from "../composerModel";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/composer";
+import type { Key } from "../../i18n/types";
 
 /** Where the `/` was typed: the composer's thread (none on a new discussion) and place, read as the list opens. */
 export interface SlashContext {
@@ -132,7 +135,7 @@ export const BUILT_IN_SLASH: readonly SlashCommand[] = [
     describe: (c) => (c.inProject ? { title: "Where it runs", meta: "Role-managed" } : {}),
     run: (c, fx) => {
       if (fx.openModelPicker()) return;
-      fx.toast(c.inProject ? "Role-managed model, tag @role" : "Model picker unavailable");
+      fx.toast(t(c.inProject ? "composer.slash.byRoleTag" : "composer.slash.noPicker"));
     },
   },
   {
@@ -184,6 +187,25 @@ export const BUILT_IN_SLASH: readonly SlashCommand[] = [
     },
   },
 ];
+
+/** The app's own commands' names and tokens as they are drawn, by the English they are also found by. */
+const SAYS = {
+  "Switch model & effort": "composer.slash.model",
+  "Where it runs": "composer.place.where",
+  "Role-managed": "composer.slash.byRole",
+  "Insert handoff brief": "composer.slash.handoff",
+  "Insert structured brief": "composer.slash.brief",
+  "Attach from vault": "composer.slash.vault",
+  "Pin thread": "composer.slash.pin",
+  "Unpin thread": "composer.slash.unpin",
+  Pinned: "composer.box.pinned",
+  "Settle thread": "composer.slash.settle",
+  "Settle idle threads": "composer.slash.settleIdle",
+  "Restore thread": "composer.slash.restore",
+  Settled: "composer.slash.settled",
+} as const satisfies Record<string, Key>;
+/** A command's title or token as the list draws it: the app's own in its language, a feature's as it gave it. */
+export const slashSaid = (words: string): string => (Object.hasOwn(SAYS, words) ? t(SAYS[words as keyof typeof SAYS]) : words);
 
 /**
  * Every command offered in `ctx`, each once (a registered command over a built-in of its id, a provider's over both),

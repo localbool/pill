@@ -17,10 +17,12 @@ import { chipLabel, chipState } from "./entityMeta";
 import type { ChipState } from "./entityMeta";
 import { viewRefOffered } from "./viewRef";
 import { status, the } from "../sync";
-import { KIND_WORDS } from "../thread/composerModel";
+import { kindWord } from "./kindWords";
 import { go } from "../route";
 import { turns } from "../turns";
 import { onOwnIcons, ownIconNode } from "../views/ViewIcon";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -84,12 +86,12 @@ function watchIcons(): void {
 
 /** A chip's insides: its state's mark (or its kind's icon), its title, and a task's status after it. */
 function fill(el: HTMLElement, kind: string, title: string, state: ChipState | null = stateOfChip(kind, el.dataset.entity ?? "")): void {
-  const t = document.createElement("span");
-  t.className = "echt";
-  t.textContent = title;
+  const words = document.createElement("span");
+  words.className = "echt";
+  words.textContent = title;
   const lead = state && state.look.icon === null ? ring() : state?.look.icon ? icon(state.look.icon) : markFor(kind, el.dataset.entity ?? "");
   if (kind === "view") watchIcons();
-  const parts: Node[] = [lead, t];
+  const parts: Node[] = [lead, words];
   if (state?.labelled) {
     const l = document.createElement("span");
     l.className = "echs";
@@ -101,7 +103,7 @@ function fill(el: HTMLElement, kind: string, title: string, state: ChipState | n
   el.removeAttribute("title");
   if (state) el.dataset.state = state.key;
   else delete el.dataset.state;
-  el.setAttribute("aria-label", chipLabel(title, (KIND_WORDS[kind] ?? "reference").toLowerCase(), state && (state.labelled || state.key === "running") ? state.look.label : null));
+  el.setAttribute("aria-label", chipLabel(title, (kindWord(kind) || t("threadBoot.entity.reference")).toLowerCase(), state && (state.labelled || state.key === "running") ? state.look.label : null));
 }
 
 /** Draws a chip again when its state changed (a task moved, a thread started or stopped running). */
@@ -111,8 +113,18 @@ export function refreshChip(el: HTMLElement): void {
   if (!kind || !id) return;
   const state = stateOfChip(kind, id);
   if ((state?.key ?? "") === (el.dataset.state ?? "")) return;
-  const title = el.querySelector(".echt")?.textContent || entityOf(id)?.title || KIND_WORDS[kind] || "Reference";
+  const title = el.querySelector(".echt")?.textContent || entityOf(id)?.title || kindWord(kind) || t("threadBoot.entity.reference");
   fill(el, kind, title, state);
+}
+
+/** Says each chip under `root` again: the app's language changed, which nothing they name tells of. */
+export function resayChips(root: HTMLElement): void {
+  for (const el of root.querySelectorAll<HTMLElement>(".ech[data-entity][data-kind]")) fill(el, el.dataset.kind!, el.querySelector(".echt")?.textContent ?? "");
+  for (const el of root.querySelectorAll<HTMLElement>(".ech[data-person]")) {
+    const said = el.querySelector(":scope > .u-sr");
+    if (said) said.textContent = personLabel("");
+    else el.setAttribute("aria-label", personLabel(el.querySelector(".echt")?.textContent ?? ""));
+  }
 }
 
 function chip(kind: string, id: string, title: string): HTMLButtonElement {
@@ -150,7 +162,7 @@ export function refOfHref(href: string): { kind: string; id: string } | null {
 const PERSON_KINDS = new Set(["person", "member"]);
 
 /** What a person's chip is read as: "Person: <name>" (UNIFIED_SPEC 7.9). */
-export const personLabel = (name: string): string => `Person: ${name}`;
+export const personLabel = (name: string): string => t("threadBoot.entity.person", { name });
 
 /** The member reading, by id; none before the app knows. */
 function meNow(): string | null {
@@ -171,7 +183,7 @@ function personName(id: string, words: string): string {
   } catch {
     // No sync yet: the words stand.
   }
-  return "Person";
+  return t("threadBoot.entity.aPerson");
 }
 
 /**
@@ -195,7 +207,7 @@ export function personChip(id: string, name: string, me: string | null = meNow()
     // Not a control: its name is read from its words, the kind said first.
     const said = document.createElement("span");
     said.className = "u-sr";
-    said.textContent = "Person: ";
+    said.textContent = personLabel("");
     el.prepend(said);
   }
   return el;
@@ -299,7 +311,7 @@ export function markEntities(root: HTMLElement, again: () => void = () => markEn
       a.dataset.kind = ref.kind;
       a.classList.add("ech");
       a.setAttribute("role", "button");
-      fill(a, ref.kind, known?.title || a.textContent?.trim() || KIND_WORDS[ref.kind] || "Reference");
+      fill(a, ref.kind, known?.title || a.textContent?.trim() || kindWord(ref.kind) || t("threadBoot.entity.reference"));
     } else if (known?.title) {
       const t = a.querySelector(".echt");
       if (t && t.textContent !== known.title) fill(a, ref.kind, known.title);
@@ -326,7 +338,7 @@ export function markEntities(root: HTMLElement, again: () => void = () => markEn
     if (!isEntityId(id)) continue;
     const known = entityOf(id);
     if (known === undefined) unknown.add(id);
-    if (known) c.replaceWith(chip(known.kind || kindOfId(id)!, id, known.title || KIND_WORDS[kindOfId(id)!] || id));
+    if (known) c.replaceWith(chip(known.kind || kindOfId(id)!, id, known.title || kindWord(kindOfId(id)!) || id));
   }
   // Bare ids in the words.
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -345,7 +357,7 @@ export function markEntities(root: HTMLElement, again: () => void = () => markEn
       if (known === undefined) unknown.add(h.id);
       if (!known) continue;
       if (h.start > at) parts.push(words.slice(at, h.start));
-      parts.push(chip(known.kind || h.kind, h.id, known.title || KIND_WORDS[h.kind] || h.id));
+      parts.push(chip(known.kind || h.kind, h.id, known.title || kindWord(h.kind) || h.id));
       at = h.end;
     }
     if (!parts.length) continue;

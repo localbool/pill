@@ -2,6 +2,9 @@
 // under it, and its buttons, read from the hub's status alone. Kept apart
 // from the screen so every state is tested without a browser.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
+
 export type RunnerState = "available" | "auto_installable" | "downloading" | "failed" | "missing";
 
 export interface CatalogItem {
@@ -51,8 +54,8 @@ const RUNNER: Record<string, string> = { parakeet_onnx: "Parakeet", whisper_ggml
  * yet a percent in. "" once a percent says more, and where nothing is on its way.
  */
 export function setupSays(m: Pick<CatalogItem, "state">, v: Pick<ModelView, "runner" | "fetching" | "pct">): string {
-  if (m.state === "installed" && v.runner === "downloading") return "Setting up runner";
-  return v.fetching && v.pct === 0 ? "Downloading" : "";
+  if (m.state === "installed" && v.runner === "downloading") return t("voice.models.settingUpRunner");
+  return v.fetching && v.pct === 0 ? t("voice.models.downloading") : "";
 }
 
 export const pct = (a: number, b: number) => (b ? Math.min(100, Math.floor((a / b) * 100)) : 0);
@@ -63,12 +66,12 @@ export function runnerWhy(error: string | undefined): string {
   if (e.includes("does not start")) {
     const lib = /(lib[\w+-]+\.so[\w.]*|glibc(?:xx)?_[\d.]+)/i.exec(error ?? "")?.[1];
     // A library there but not what the runner wants: none is named as missing.
-    if (!lib || e.includes("symbol")) return "The runner can't start on the hub";
-    return e.includes("not found (required by") ? `The runner can't start on the hub: it needs a newer ${lib}` : `The runner can't start on the hub: it needs ${lib}`;
+    if (!lib || e.includes("symbol")) return t("voice.models.cannotStart");
+    return e.includes("not found (required by") ? t("voice.models.needsNewer", { lib }) : t("voice.models.needsLib", { lib });
   }
-  if (e.includes("pinned checksum") || e.includes("larger than its pinned size")) return "The runner download didn't match";
-  if (["could not be reached", "did not answer", "answered", "no data for", "too many redirects", "client error", "connect", "dns"].some((w) => e.includes(w))) return "The runner download didn't finish";
-  return "The runner didn't install";
+  if (e.includes("pinned checksum") || e.includes("larger than its pinned size")) return t("voice.models.mismatch");
+  if (["could not be reached", "did not answer", "answered", "no data for", "too many redirects", "client error", "connect", "dns"].some((w) => e.includes(w))) return t("voice.models.unfinished");
+  return t("voice.models.notInstalled");
 }
 
 /**
@@ -79,41 +82,42 @@ export function modelView(m: CatalogItem, inUse: boolean, runners: Record<string
   const runner: RunnerState = m.runner ?? (runners?.[m.runtime] ?? runners?.command ? "available" : "missing");
   const installed = m.state === "installed";
   const fetching = m.state === "downloading" || (installed && runner === "downloading");
-  const hint = { text: `Needs a ${RUNNER[m.runtime] ?? "model"} runner on the hub`, error: false };
+  const named = RUNNER[m.runtime];
+  const hint = { text: named ? t("voice.models.needsRunner", { runner: named }) : t("voice.models.needsModelRunner"), error: false };
   // No runner here and none the hub can install: download only, never put in use.
   const manual = runner === "missing";
   const view: ModelView = { runner, fetching, pct: pct(m.received ?? 0, m.total_bytes ?? m.bytes), line: null, tag: false, actions: [] };
   const add = (label: string, act: ModelAct, look: ModelAction["look"]) => view.actions.push({ label, act, look });
   switch (m.state) {
     case "not_installed":
-      if (manual) (view.line = hint), add("Download", "download", "btn");
-      else add("Install and use", "install", "btn");
+      if (manual) (view.line = hint), add(t("voice.models.download"), "download", "btn");
+      else add(t("voice.models.installUse"), "install", "btn");
       break;
     case "failed":
-      view.line = { text: "Download failed", error: true };
-      add("Try again", manual ? "download" : "install", "btn");
+      view.line = { text: t("voice.models.downloadFailed"), error: true };
+      add(t("voice.models.tryAgain"), manual ? "download" : "install", "btn");
       break;
     case "downloading":
-      add("Cancel", "cancel", "lk");
+      add(t("voice.models.cancel"), "cancel", "lk");
       break;
     case "installed":
       if (runner === "downloading") {
-        add("Cancel", "cancel_runner", "lk");
+        add(t("voice.models.cancel"), "cancel_runner", "lk");
         break;
       }
       if (runner === "failed") {
         view.line = { text: runnerWhy(m.runner_error), error: true };
-        add("Try again", "install", "pri");
-        if (!inUse) add("Remove", "remove", "lk");
+        add(t("voice.models.tryAgain"), "install", "pri");
+        if (!inUse) add(t("voice.models.remove"), "remove", "lk");
         break;
       }
       if (manual) view.line = hint;
       if (inUse) {
-        if (runner === "auto_installable") add("Install runner", "install", "pri");
+        if (runner === "auto_installable") add(t("voice.models.installRunner"), "install", "pri");
         else view.tag = true;
       } else {
-        if (!manual) add("Use", "use", "pri");
-        add("Remove", "remove", "lk");
+        if (!manual) add(t("voice.models.use"), "use", "pri");
+        add(t("voice.models.remove"), "remove", "lk");
       }
       break;
   }

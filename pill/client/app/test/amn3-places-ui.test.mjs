@@ -404,10 +404,11 @@ test("FU: a thread's target the targets do not list is said: a pool of cloud san
   // The composer's picker: the chip says it, never Any place; the listbox keeps it as a row after the first choice.
   const src = source("thread/Picker.tsx");
   assert.match(src, /const unlisted = \(\) => \(waiting\(\) \? \(before\(\)\?\.unlisted \?\? null\) : hasTargets\(\) \? unlistedTarget\(targets\(\), props\.value\.target, m\.workspace\(\)\) : null\);/);
-  assert.match(src, /const placeName = \(\) => \(hasTargets\(\) \? \(unlisted\(\) \?\? \(targetName\(\) \|\| inheritedName\(\) \|\| "Any place"\)\)/, "the chip says it, never Any place");
-  assert.match(src, /<Show when=\{unlisted\(\)\}>\s*\{\(label\) => \(\s*<ListboxItem value=\{props\.value\.target!\}[^>]*>\s*<PlaceWords label=\{label\(\)\} /);
-  assert.ok(src.indexOf("<PlaceWords label={label()}") > src.indexOf('hint="Where new runs start"'), "after Anywhere with room");
-  assert.doesNotMatch(src, /"No longer available"|lostTarget/);
+  assert.match(src, /const placeName = \(\) => \(hasTargets\(\) \? targetSaid\(unlisted\(\) \?\? \(targetName\(\) \|\| inheritedName\(\)\)\) \|\| "Any place"/, "the chip says it, never Any place");
+  assert.match(src, /<Show when=\{unlisted\(\)\}>\s*\{\(label\) => \(\s*<ListboxItem value=\{props\.value\.target!\}[^>]*>\s*<PlaceWords label=\{targetSaid\(label\(\)\)\} /);
+  assert.ok(src.indexOf("<PlaceWords label={targetSaid(label())}") > src.indexOf('hint="Where new runs start"') && src.includes('hint="Where new runs start"'), "after Anywhere with room");
+  // As written: those words are the `LOST_TARGET` it is given, said once, never a phrase of the picker's own.
+  assert.doesNotMatch(readFileSync(resolve(SRC, "thread/Picker.tsx"), "utf8"), /"No longer available"|lostTarget/);
   // Settings' picker says it the same way.
   const ptp = source("settings/PlaceTargetPicker.tsx");
   assert.match(ptp, /import \{ unlistedTarget \} from "\.\.\/thread\/execLocation";/);

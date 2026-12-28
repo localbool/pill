@@ -12,12 +12,14 @@ import type { Brief } from "../route";
 import { setBrief } from "../route";
 import { briefContextLine } from "./brief";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 export function BriefHeader(props: { brief: Brief; fallbackTitle: string; forHive: boolean }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const facts = () => props.brief.facts.filter(([, v]) => v.trim());
   return (
-    <section class="brc" aria-label="Brief">
+    <section class="brc" aria-label={t("threadBoot.note.brief.title")}>
       <Collapsible class="brcc" open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
         <header class="brh">
           <span class="brk">{props.brief.chip?.kind ?? props.brief.kind}</span>
@@ -28,8 +30,8 @@ export function BriefHeader(props: { brief: Brief; fallbackTitle: string; forHiv
               <Ic i="i-chev" class="ic s brv" />
             </CollapsibleTrigger>
           </h2>
-          <span class="brn">Not sent</span>
-          <button type="button" class="ib" aria-label="Remove the brief" onClick={() => setBrief(null)}>
+          <span class="brn">{t("threadBoot.note.brief.notSent")}</span>
+          <button type="button" class="ib" aria-label={t("threadBoot.note.brief.remove")} onClick={() => setBrief(null)}>
             <Ic i="i-x" />
           </button>
         </header>
@@ -47,7 +49,7 @@ export function BriefHeader(props: { brief: Brief; fallbackTitle: string; forHiv
             </dl>
           </Show>
           <span class="brl" id="brc-l">
-            {props.forHive ? "Brief for Hive" : "Brief for the agent"}
+            {props.forHive ? t("threadBoot.note.brief.forHive") : t("threadBoot.note.brief.forAgent")}
           </span>
           <div id="brc-e" class="bre" role="region" aria-labelledby="brc-l" tabindex="0">
             {props.brief.instruction}

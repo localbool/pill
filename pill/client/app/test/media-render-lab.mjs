@@ -137,6 +137,8 @@ export async function labServer({ ssr = false, port = 0 } = {}) {
     logLevel: "error",
     appType: ssr ? "custom" : "spa",
     server: ssr ? { middlewareMode: true, hmr: false, ws: false } : { port, strictPort: !!port, host: "127.0.0.1", hmr: false, fs: { allow: [resolve(APP, "../..")] } },
+    // One module of the package (`@pill/sync/uiPrefs`, the app's language) is its own source; the whole of it is stood in.
+    resolve: { alias: SYNC_ALIAS.slice(0, 1) },
     plugins: [labStubs(), solid()],
     ssr: { noExternal: true },
     css: { postcss: { plugins: [] } },

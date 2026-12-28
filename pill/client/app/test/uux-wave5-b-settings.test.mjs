@@ -323,7 +323,7 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 });
 
 /** `since` and the `ago` it hands over to from a minute on, as the app has them. */
-const [{ since, saysDate, lastSince, agoWithin }, { ago }, { ruleUse }, { localeReadBy }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current"]);
+const [{ since, saysDate, lastSince, agoWithin }, { ago }, { ruleUse }, { localeNow, localeReadBy }, { dayWords: dayIn, timeWords }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current", "i18n/timeWords"]);
 
 /** What is read while the app speaks `locale`. */
 const speaking = (locale, read) => {
@@ -340,7 +340,7 @@ const deviceSays = () => {
   const state = read("settings/deviceState.ts");
   const body = `${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
   const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, mayBeMachine, linkableMachines, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("ago", "saysDate", js)(ago, saysDate);
+  return new Function("ago", "saysDate", "localeNow", "dayIn", "timeWords", js)(ago, saysDate, localeNow, dayIn, timeWords);
 };
 
 test("how long ago in Settings: the seconds of the first minute, then the words every other screen says", () => {
@@ -473,8 +473,8 @@ test("a device's own page: how long ago over the moment in full, and from a week
   // In Chinese too: how long ago is never taken for the date.
   for (const [locale, min, days] of [["zh-CN", "14 分钟前", "6 天前"], ["zh-TW", "14 分鐘前", "6 天前"]])
     speaking(locale, () => {
-      for (const [ms, text, full] of [[14 * MIN, min, "27 Dec 2026, 11:20"], [7 * D - MIN, days, "20 Dec 2026, 11:35"]]) assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
-      assert.deepEqual(gone(14 * D), { active: false, text: "13 Dec 2026, 11:34" });
+      for (const [ms, text, full] of [[14 * MIN, min, "2026年12月27日 11:20"], [7 * D - MIN, days, "2026年12月20日 11:35"]]) assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
+      assert.deepEqual(gone(14 * D), { active: false, text: "2026年12月13日 11:34" });
     });
   assert.deepEqual(page({ id: "a", last_seen: now }, true, now, true), { active: true, text: "Active now" });
   assert.deepEqual(page({ id: "a", connected: true, last_seen: now - 14 * D }, false, now, true), { active: true, text: "Active now" });

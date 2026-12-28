@@ -10,6 +10,8 @@
 import { createSignal, runWithOwner, untrack, type Accessor, type Setter } from "solid-js";
 import { fingerprint } from "../../draftJournal";
 import { RESERVED_SLUGS } from "./registry";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/composer";
 
 const PREFIX = "pill:snippets:";
 /** The longest slug: what follows `/` stays short. */
@@ -171,7 +173,7 @@ export const snippetLines = (body: string): number => (body ? body.replace(/\r\n
 /** `6 lines`, `1 line`: a snippet's token in the lists. */
 export const linesWord = (body: string): string => {
   const n = snippetLines(body);
-  return `${n} ${n === 1 ? "line" : "lines"}`;
+  return n === 1 ? t("composer.paste.line") : t("composer.paste.lines", { n: String(n) });
 };
 
 let made = 0;

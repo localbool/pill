@@ -393,6 +393,7 @@ describe("no popup shows a file; a name is text; a link goes to Files", () => {
   test("a link to a file is a real link to its Files address, hinted Open in Files", () => {
     const words = code(read("md/Words.tsx"));
     assert.match(words, /a\.title = "Open in Files"/);
+    assert.match(read("i18n/catalogs/en/threadBoot.ts"), /"md\.openInFiles": "Open in Files"/);
     assert.match(words, /a\.setAttribute\("href", filesHashOf\(at\.node, at\.path\)\)/);
     assert.equal(links.filesHashOf("nod_1", "/work/site/lamp.svg"), "#/files/nod_1/%2Fwork%2Fsite%2Flamp.svg");
     assert.equal(links.absoluteIn("/work/site", "out/../lamp.svg"), "/work/site/lamp.svg");
