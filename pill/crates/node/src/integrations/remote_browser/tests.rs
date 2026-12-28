@@ -1068,11 +1068,64 @@ fn ask_whom_to_trust(der: &[u8]) {
     }
 }
 
+/// The first line each caller waiting at `listener` says, in the order they
+/// came: empty for one that says nothing.
+fn first_lines(listener: &std::net::TcpListener) -> Vec<String> {
+    use std::io::{BufRead as _, Read as _};
+    listener.set_nonblocking(true).unwrap();
+    let mut lines = Vec::new();
+    loop {
+        match listener.accept() {
+            Ok((caller, _)) => {
+                // (A Mac's is as its listener is: it would not wait.)
+                caller.set_nonblocking(false).unwrap();
+                caller.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                let mut line = Vec::new();
+                let _ = std::io::BufReader::new(caller.take(4096)).read_until(b'\n', &mut line);
+                lines.push(String::from_utf8_lossy(&line).trim_end().to_owned());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return lines,
+            Err(err) => {
+                lines.push(format!("not known: {err}"));
+                return lines;
+            }
+        }
+    }
+}
+
+/// Whether `line` is what a program that looks for servers asks of each port
+/// that opens on its machine, as a live node's was seen to on a Mac. Nothing in
+/// these tests says it; any other caller, a silent one too, is somebody.
+fn looks_for_servers(line: &str) -> bool {
+    line.starts_with("HEAD / HTTP/")
+}
+
+#[test]
+fn only_what_looks_for_servers_is_passed_over() {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(first_lines(&listener).is_empty());
+    let at = listener.local_addr().unwrap();
+    // The one that says nothing stays open: it is waited for, and not for ever.
+    let _callers = ["HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n", "", "a mark\n", "HEAD /made.der HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\n\r\n"].map(|said| {
+        let mut caller = std::net::TcpStream::connect(at).unwrap();
+        caller.write_all(said.as_bytes()).unwrap();
+        caller
+    });
+    let mut lines = first_lines(&listener);
+    assert_eq!(lines.len(), 5, "{lines:?}");
+    lines.retain(|line| !looks_for_servers(line));
+    assert_eq!(lines, ["", "a mark", "HEAD /made.der HTTP/1.1", "GET / HTTP/1.1"]);
+    assert!(first_lines(&listener).is_empty(), "each is heard once");
+}
+
 /// macOS: a certificate made for this test alone, whose issuer it says is to be
-/// fetched from this machine's own `port`.
+/// fetched from this machine's own `port`; and the path it names there, which
+/// no other does.
 #[cfg(target_os = "macos")]
-fn certificate_that_names(port: u16, dir: &Path) -> Vec<u8> {
-    let settings = format!("[req]\ndistinguished_name=n\nprompt=no\n[n]\nCN=pill.example.com\n[e]\nbasicConstraints=CA:FALSE\nsubjectAltName=DNS:pill.example.com\nextendedKeyUsage=serverAuth\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:{port}/{}.der\n", uuid::Uuid::new_v4().simple());
+fn certificate_that_names(port: u16, dir: &Path) -> (Vec<u8>, String) {
+    let path = format!("/{}.der", uuid::Uuid::new_v4().simple());
+    let settings = format!("[req]\ndistinguished_name=n\nprompt=no\n[n]\nCN=pill.example.com\n[e]\nbasicConstraints=CA:FALSE\nsubjectAltName=DNS:pill.example.com\nextendedKeyUsage=serverAuth\nauthorityInfoAccess=caIssuers;URI:http://127.0.0.1:{port}{path}\n");
     std::fs::write(dir.join("x.cnf"), settings).unwrap();
     for line in [
         "req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 -subj /CN=pill-test",
@@ -1083,7 +1136,7 @@ fn certificate_that_names(port: u16, dir: &Path) -> Vec<u8> {
         let made = std::process::Command::new("/usr/bin/openssl").args(line.split(' ')).current_dir(dir).output().unwrap();
         assert!(made.status.success(), "{line}: {}", String::from_utf8_lossy(&made.stderr));
     }
-    std::fs::read(dir.join("own.der")).unwrap()
+    (std::fs::read(dir.join("own.der")).unwrap(), path)
 }
 
 /// macOS: stands in for Agent Browser where a test wants something of its left
@@ -1299,7 +1352,8 @@ fn stands_in_for_agent_browser() {
         tried("udp", done(libc::sendto(socket, c"x".as_ptr().cast(), 1, 0, (&to as *const libc::sockaddr_in).cast(), std::mem::size_of_val(&to) as u32) as libc::c_int));
     }
     tried("unix_path", std::os::unix::net::UnixStream::connect(host["unix"]).map(drop));
-    let tcp = |port: &str| std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).map(drop);
+    // (Where it gets through it says who it is, for whoever listens there.)
+    let tcp = |port: &str| std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())).map(|mut there| drop(std::io::Write::write_all(&mut there, format!("{}\n", host["mark"]).as_bytes())));
     tried("tcp_host", tcp(host["tcp"]));
     tried("tcp_other_node", tcp(host["other_node"]));
     tried("tcp_other_chrome", tcp(host["other_chrome"]));
@@ -1350,25 +1404,31 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
     let mut victim = std::process::Command::new("/bin/sleep").arg("120").env("SECRET", "theirs").spawn().unwrap();
     // What asks for the issuer the certificate names. It is asked for where no
     // sandbox is, so that nothing asks from in there is the sandbox's doing.
+    // Each certificate names a path of its own, so that whoever else comes to
+    // the port (see `looks_for_servers`) is not taken for what fetches it.
     let issuer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    issuer.set_nonblocking(true).unwrap();
-    let asked = || {
+    let asked = |path: &str| {
         let since = Instant::now();
-        while since.elapsed() < Duration::from_secs(3) {
-            if issuer.accept().is_ok() {
+        loop {
+            // Looked at before who waits is heard, so that all who came in time are.
+            let last = since.elapsed() >= Duration::from_secs(3);
+            if first_lines(&issuer).iter().any(|line| line.contains(path)) {
                 return true;
+            }
+            if last {
+                return false;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        false
     };
     let made = dir.join("certificate");
     std::fs::create_dir_all(&made).unwrap();
     let port = issuer.local_addr().unwrap().port();
-    ask_whom_to_trust(&certificate_that_names(port, &made));
-    assert!(asked(), "macOS's own service fetches what a certificate names");
-    while asked() {}
-    let certificate: String = certificate_that_names(port, &made).iter().map(|byte| format!("{byte:02x}")).collect();
+    let (certificate, path) = certificate_that_names(port, &made);
+    ask_whom_to_trust(&certificate);
+    assert!(asked(&path), "macOS's own service fetches what a certificate names");
+    let (certificate, path) = certificate_that_names(port, &made);
+    let certificate: String = certificate.iter().map(|byte| format!("{byte:02x}")).collect();
     // Another profile's browser, held as this one is, and left running.
     let stays = IntegrationRunSpec {
         integration_id: AGENT_BROWSER.into(),
@@ -1384,7 +1444,7 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
     let theirs = beside.state().sessions[0].clone();
     let neighbour = macos::marked(&theirs.mark)[0];
     let other = format!("other={};other_socket={};other_node={};other_chrome={};neighbour={neighbour};certificate={certificate}", beside.dirs.tmp.display(), beside.dirs.sockets.join("stays.sock").display(), theirs.node(), theirs.chrome);
-    let said = format!("{other};file={};shared={};unix={};tcp={};victim={};profile={}", file.display(), shared.display(), socket.display(), host_tcp.local_addr().unwrap().port(), victim.id(), runner.profile_dir(AGENT_BROWSER, "work").unwrap().display());
+    let said = format!("{other};mark=confined-{id};file={};shared={};unix={};tcp={};victim={};profile={}", file.display(), shared.display(), socket.display(), host_tcp.local_addr().unwrap().port(), victim.id(), runner.profile_dir(AGENT_BROWSER, "work").unwrap().display());
     let run = IntegrationRunSpec {
         integration_id: AGENT_BROWSER.into(),
         profile: "work".into(),
@@ -1400,7 +1460,7 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
         other => panic!("{other:?}"),
     };
     let untouched = victim.try_wait().unwrap().is_none() && macos::marked(&theirs.mark) == [neighbour] && !beside.dirs.tmp.join("work/planted").exists();
-    let fetched = asked();
+    let fetched = asked(&path);
     let _ = (victim.kill(), victim.wait());
     let planted = PathBuf::from(format!("{}.planted", shared.display())).exists();
     for path in [&file, &shared, &socket] {
@@ -1419,9 +1479,10 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
     assert_eq!((results["env"], results["layer_server"]), ("0", "true surface=false"), "none of the person's either");
     assert!(untouched && !planted);
     assert!(!fetched, "nothing outside fetched what a certificate named for it");
-    host_tcp.set_nonblocking(true).unwrap();
+    let mut reached = first_lines(&host_tcp);
+    reached.retain(|line| !looks_for_servers(line));
     host_unix.set_nonblocking(true).unwrap();
-    assert!(host_tcp.accept().is_err() && host_unix.accept().is_err(), "nothing of this Mac's was ever reached");
+    assert!(reached.is_empty() && host_unix.accept().is_err(), "nothing of this Mac's was ever reached: {reached:?}");
     drop(beside);
     for profile in ["work", "other"] {
         end_profile(&runner.data, AGENT_BROWSER, profile, &runner.profile_dir(AGENT_BROWSER, profile).unwrap()).unwrap();
