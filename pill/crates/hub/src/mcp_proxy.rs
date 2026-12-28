@@ -134,6 +134,7 @@ use zeroize::Zeroizing;
 
 use crate::access_policy::{self, Audience};
 use crate::custom_plugins::{CustomPlugins, Known};
+use crate::files::{Starting, Starts};
 use crate::keys::Keys;
 use crate::integrations::{media_render, outward_email_cal, run_cloud_guard};
 use crate::outward_draft::ApprovedOutwardDraft;
@@ -2726,10 +2727,10 @@ impl McpHub {
         }
     }
 
-    /// Whether `host`'s last catalog left out a server of `integration` (of
-    /// that profile's slug, where given) for what a removed one had there.
-    fn left_out(&self, host: &NodeId, integration: &str, slug: Option<&str>) -> bool {
-        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && slug.is_none_or(|slug| slug == profile)))
+    /// Whether `host`'s last catalog left out a server of `integration` of that
+    /// profile's slug for what a removed one had there.
+    fn left_out(&self, host: &NodeId, integration: &str, slug: &str) -> bool {
+        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && slug == profile))
     }
 
     /// Before a `stdio_mcp` server's session is opened on `host`: what a
@@ -2737,12 +2738,10 @@ impl McpHub {
     /// ([`crate::files::Files::ensure_profile_clean`]), and `host` told of the
     /// server, which was left out of its catalog until then
     /// ([`McpHub::push_catalogs`]). Refused where it could not be: its server
-    /// would start signed in as the one removed.
+    /// would start signed in as the one removed. And the place is noted as used
+    /// ([`crate::files::Files::may_start`]), as before an order of a CLI's.
     async fn clean_start(&self, integration: &str, profile: Option<&IntegrationProfileId>, host: &NodeId) -> Result<(), Refusal> {
         let Some(files) = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned()) else { return Ok(()) };
-        if !files.wipes_pending_of(host, integration) && !self.left_out(host, integration, None) {
-            return Ok(());
-        }
         let slug = match profile.cloned() {
             Some(wanted) => {
                 let row = self.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
@@ -2751,15 +2750,19 @@ impl McpHub {
             None => pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(),
         };
         let key = (host.clone(), integration.to_owned(), slug);
-        if !files.wipe_pending(&key) && !self.left_out(host, integration, Some(&key.2)) {
-            return Ok(());
+        let waited = match crate::reads::built_on_heap(|| files.may_start(&key, profile)).await {
+            Ok(Some(waited)) => waited,
+            // Removed, or moved off it, since it was asked for.
+            Ok(None) => return Err((MCP_HOST_OFFLINE, NOT_READY)),
+            Err(why) => {
+                eprintln!("pill-hub: {integration}'s MCP server was not opened: {}", why.into_message());
+                return Err((MCP_HOST_OFFLINE, NOT_CLEAN));
+            }
+        };
+        if waited || self.left_out(host, integration, &key.2) {
+            // On its line ahead of the message that opens it.
+            self.push_catalogs(Some(host), false).await;
         }
-        if let Err(why) = files.ensure_profile_clean(&key).await {
-            eprintln!("pill-hub: {integration}'s MCP server was not opened: {}", why.into_message());
-            return Err((MCP_HOST_OFFLINE, NOT_CLEAN));
-        }
-        // On its line ahead of the message that opens it.
-        self.push_catalogs(Some(host), false).await;
         Ok(())
     }
 
@@ -3619,19 +3622,46 @@ impl McpHub {
             // why, by the hub ([`McpHub::resolve_turn`]).
             // One whose profile's name a removed one still has there is not:
             // it would start signed in as that one. Looked at after the
-            // record: a removal is pending before the record says so.
+            // record: a removal is pending before the record says so. Any
+            // other is noted as used there: its host may start it from here
+            // on, for a thread of its own.
             let mut integrations = integrations.get(&host).cloned().unwrap_or_default();
             let mut left_out = HashSet::new();
             if let Some(files) = &files {
-                integrations.retain(|spec| {
-                    let Some(run) = &spec.integration else { return true };
-                    let pending = files.wipe_pending(&(host.clone(), run.integration_id.clone(), run.profile.clone()));
-                    if pending {
-                        left_out.insert((run.integration_id.clone(), run.profile.clone()));
+                let place = |spec: &McpHostSpec| spec.integration.as_ref().map(|run| (host.clone(), run.integration_id.clone(), run.profile.clone()));
+                // Each once: a server of its own for each level is one place.
+                let mut of: Vec<Starting> = Vec::new();
+                for (spec, profile) in &integrations {
+                    if let Some(key) = place(spec).filter(|key| !of.iter().any(|(known, _)| known == key)) {
+                        of.push((key, profile.clone()));
                     }
-                    !pending
+                }
+                let starts = crate::reads::built_on_heap(|| files.starts(&of)).await.unwrap_or_else(|err| {
+                    eprintln!("pill-hub: whether a removed profile's sign-in is still on {host} could not be read, so it is told of no integration's MCP server: {err}");
+                    of.iter().map(|_| Starts::Owed(None)).collect()
+                });
+                // Found so only now, nothing else may be seeing to it: wiped in
+                // a task of its own, and told of as that ends.
+                for ((key, profile), _) in of.iter().zip(&starts).filter(|(_, found)| matches!(found, Starts::Owed(Some(_)))) {
+                    let (files, key, profile) = (files.clone(), key.clone(), profile.clone());
+                    tokio::spawn(async move {
+                        if let Err(why) = files.may_start(&key, profile.as_ref()).await {
+                            eprintln!("pill-hub: {}'s MCP server is not hosted yet: {}", key.1, why.into_message());
+                        }
+                    });
+                }
+                let starts: HashMap<_, _> = of.into_iter().map(|(key, _)| key).zip(starts).collect();
+                integrations.retain(|(spec, _)| match place(spec).and_then(|key| starts.get(&key)) {
+                    None | Some(Starts::Clean) => true,
+                    Some(Starts::Owed(_)) => {
+                        left_out.extend(place(spec).map(|(_, integration, slug)| (integration, slug)));
+                        false
+                    }
+                    // Its host is another's by now: told as that is.
+                    Some(Starts::Gone) => false,
                 });
             }
+            let integrations = integrations.into_iter().map(|(spec, _)| spec).collect();
             let servers = catalog_servers(own, integrations, said);
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
             let print = fingerprint(&catalog.servers);
@@ -7705,6 +7735,10 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
     Ok(out)
 }
 
+/// An Integration's `stdio_mcp` server as its host is told of it, and the
+/// profile it runs as; none for its connection's own use.
+type HostedSpec = (McpHostSpec, Option<IntegrationProfileId>);
+
 /// The Integrations' `stdio_mcp` servers each of `hosts` runs: every
 /// enabled connection's profile (or, with none, its whole use) kept on that
 /// machine (the profile's, else the connection's), the machine paired and
@@ -7714,8 +7748,8 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
 /// ([`integration_tier_server_id`]). A server starts only when a session
 /// opens it. Its `transport` names no command and it carries no secret
 /// ([`McpHostSpec::integration`]).
-fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<McpHostSpec>>, StoreError> {
-    let mut out: HashMap<NodeId, Vec<McpHostSpec>> = HashMap::new();
+fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<HostedSpec>>, StoreError> {
+    let mut out: HashMap<NodeId, Vec<HostedSpec>> = HashMap::new();
     let connections = store.all::<IntegrationConnectionRow>()?;
     if !connections.iter().any(|connection| connection.enabled && catalog.get(&connection.integration_id).is_some_and(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp)) {
         return Ok(out);
@@ -7741,7 +7775,7 @@ fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -
                         continue;
                     }
                 };
-                out.entry(host.clone()).or_default().push(McpHostSpec {
+                let spec = McpHostSpec {
                     id: match tier {
                         Some(tier) => integration_tier_server_id(&connection.integration_id, key, tier),
                         None => integration_server_id(&connection.integration_id, key),
@@ -7750,7 +7784,8 @@ fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -
                     transport: McpTransport::Stdio { command: String::new(), args: Vec::new(), cwd: None, env: std::collections::BTreeMap::new() },
                     secrets: std::collections::BTreeMap::new(),
                     integration: Some(run),
-                });
+                };
+                out.entry(host.clone()).or_default().push((spec, profile.map(|p| p.id.clone())));
             }
         }
     }
@@ -10328,7 +10363,7 @@ mod tests {
         // Its host is sent both, apart in the switch alone.
         let (catalog, hosts) = (hub.bridge().catalog, vec![node.clone()]);
         let hosted = record.read(move |store| hosted_integrations(store, &catalog, &hosts)).await.unwrap().remove(&node).unwrap();
-        let run = |id: &McpServerId| hosted.iter().find(|spec| spec.id == *id).and_then(|spec| spec.integration.clone()).unwrap_or_else(|| panic!("{id} hosted: {hosted:?}"));
+        let run = |id: &McpServerId| hosted.iter().find(|(spec, _)| spec.id == *id).and_then(|(spec, _)| spec.integration.clone()).unwrap_or_else(|| panic!("{id} hosted: {hosted:?}"));
         assert_eq!(hosted.len(), 2, "no server for a level that pins nothing: {hosted:?}");
         assert_eq!((run(&pinned).prefix_args, run(&base).prefix_args), (vec!["--read-only".to_owned()], Vec::new()));
         assert_eq!(run(&base).profile_env.get("MS365_MCP_ORG_MODE").map(String::as_str), Some("true"));
@@ -17026,7 +17061,7 @@ mod tests {
         // Removed as the machine is slow to wipe it, and added again.
         machine.wipes(Wiping::Holds);
         made("integration.profile_remove", json!({ "profile": old })).await;
-        let (_, server) = added().await;
+        let (new, server) = added().await;
         let told = machine.told();
         mail.push_catalogs(Some(&host), true).await;
         machine.told_since(told).await;
@@ -17054,6 +17089,43 @@ mod tests {
         assert_eq!(opened["result"]["serverInfo"]["name"], "nothing", "{opened}");
         assert!(machine.may_start("work") && machine.starts() == 2);
         assert!(!machine.seen().iter().skip_while(|seen| *seen != "start work: secret-P").skip(1).any(|seen| seen.contains("secret-P")), "{:?}", machine.seen());
+
+        // It ran there through its server alone: known all the same. Gone with
+        // no wipe reserved for it, what it kept is found as the next one of its
+        // name is to start: that one is left out while it is wiped.
+        let files = hub.way.files().unwrap().clone();
+        let place = (host.clone(), "perplexity".to_owned(), "work".to_owned());
+        let used = |by: &IntegrationProfileId| files.used_places().contains(&crate::integrations::used_places::Used::of(&place, by.as_str()));
+        assert!(used(&new), "{:?}", files.used_places());
+        machine.keep("perplexity", "work", "secret-Q");
+        machine.wipes(Wiping::Holds);
+        let remove = serde_json::from_value::<pill_proto::Command>(json!({ "name": "integration.profile_remove", "args": { "profile": new } })).unwrap();
+        hub.record.apply(pill_proto::Envelope::new("remove-unreserved", me.clone(), remove)).await.unwrap();
+        let (last, server) = added().await;
+        let told = machine.told();
+        mail.push_catalogs(Some(&host), true).await;
+        machine.told_since(told).await;
+        assert!(!machine.may_start("work") && !used(&last), "left out, though nothing said it is to be wiped");
+        open(&server, "unreserved");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(machine.starts(), 2, "it waits: {:?}", machine.seen());
+        machine.wipes(Wiping::Does);
+        let opened = reply_to(&mut at_caller, "unreserved").await.message.expect("opened");
+        assert_eq!(opened["result"]["serverInfo"]["name"], "nothing", "{opened}");
+        assert!(machine.may_start("work") && machine.starts() == 3 && used(&last), "{:?}", machine.seen());
+
+        // Moved, then removed: wiped off the machine it left.
+        machine.keep("perplexity", "work", "secret-R");
+        let attic = made("node.pair", json!({ "name": "Attic", "public_key": crate::keys::digest("an-attics-key") })).await;
+        made("integration.profile_update", json!({ "profile": last, "node": attic })).await;
+        made("integration.profile_remove", json!({ "profile": last })).await;
+        for _ in 0..4_000 {
+            if machine.kept("perplexity", "work").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(machine.kept("perplexity", "work"), None, "{:?}", machine.seen());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

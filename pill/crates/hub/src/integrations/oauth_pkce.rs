@@ -1815,6 +1815,9 @@ async fn pay_back(way: &WayIn, spot: &Spot, envs: &[String], noted: bool) -> Gav
 /// Not what is to be handed over there now, which is another's.
 pub(crate) fn wiped(way: &WayIn, (node, integration, slug): &crate::files::ProfileOnNode, gone: &[String]) {
     let spot = Spot { integration: integration.clone(), slug: slug.clone(), node: node.clone() };
+    // Handed anything there, it has it no more: whoever is next is handed it
+    // anew, one given that slug again too.
+    way.remote_mcp_oauth.cli.forget_at(&spot);
     let paid = way.remote_mcp_oauth.cli.ledger.change(&way.keys, way.clock.now(), |all| {
         all.retain(|kept| kept.place.spot() != spot || !gone.contains(&kept.profile));
         let owed: Vec<Place> = all.iter().filter(|kept| kept.owed && kept.place.spot() == spot).map(|kept| kept.place.clone()).collect();
@@ -2472,7 +2475,7 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationPro
 /// An update that may move `profiles` ([`may_move`]), or that leaves `renaming`
 /// under an old slug ([`super::renaming`]), applied, then settled
 /// ([`settle_changed`]).
-pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(IntegrationProfileId, bool)>, renaming: Vec<super::WipeTarget>) -> Result<Applied, Rejected> {
+pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) -> Result<Applied, Rejected> {
     let applied = way.apply_now(envelope).await?;
     settle_changed(way, &applied, profiles, renaming).await;
     Ok(applied)
@@ -2482,7 +2485,7 @@ pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(I
 /// ([`settle_moves`]), and what is under an old slug wiped. That is known to be
 /// wiped still before anything is asked back from under it, so a machine is
 /// asked to wipe it, whole, and for nothing after.
-pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, profiles: Vec<(IntegrationProfileId, bool)>, renaming: Vec<super::WipeTarget>) {
+pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, profiles: Vec<(IntegrationProfileId, bool)>, renaming: super::Renaming) {
     let renamed = super::renamed(way, applied, renaming).await;
     settle_moves(way, applied, profiles).await;
     super::spawn_renamed_wipes(way, renamed);
@@ -3655,6 +3658,24 @@ pub(crate) mod tests {
         files.answered(&new.spot.node, NodeFrame::IntegrationAnswer(IntegrationAnswer { id: back.id, result: IntegrationResult::SecretsCleared { cleared: v(&[ENV]) } }));
         assert_eq!(clearing.await.unwrap(), Ok(None), "gone from its machine");
         assert!(way.remote_mcp_oauth.cli.ledger.read(&way.keys).unwrap().is_empty());
+    }
+
+    /// A machine wiped under a slug has nothing it was handed there: a profile
+    /// given that slug again is handed its sign-in anew, whatever the list said
+    /// of it. What another slug there was handed stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_wiped_machine_was_handed_is_handed_over_again() {
+        let keeping = Keeping::new("wiped-marks", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, node) = (keeping.hub.way.clone(), keeping.flow.node.clone());
+        let flows = &way.remote_mcp_oauth.cli;
+        for slug in ["work", "site"] {
+            flows.mark_delivered(&keeping.key, &node, slug, "a-payload");
+        }
+        assert!(flows.ledger.read(&way.keys).unwrap().is_empty(), "the premise: the list says nothing of it");
+        super::wiped(&way, &(node.clone(), "zoho-cliq".into(), "work".into()), &[]);
+        assert!(!flows.was_delivered(&keeping.key, &node, "work", "a-payload"));
+        assert!(flows.was_delivered(&keeping.key, &node, "site", "a-payload"));
+        let _ = std::fs::remove_dir_all(&keeping.dir);
     }
 
     /// A machine that keeps what it was handed owes nothing any more of what

@@ -1031,8 +1031,17 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
         tokio::select! {
             biased;
             _ = cancel.changed() => {}
-            _turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
-                super::local_signin::signed_in_anew(&runner, &session.integration, &session.profile, &shared);
+            turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
+                // Off this thread: it waits for whatever else reads the
+                // database. The turn goes with it, held until it is done.
+                let (runner, integration, profile) = (runner.clone(), session.integration.clone(), session.profile.clone());
+                let anew = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    super::local_signin::signed_in_anew(&runner, &integration, &profile, &shared);
+                });
+                if let Err(err) = anew.await {
+                    tracing::warn!(integration = %session.integration, profile = %session.profile, "whether a profile signed in anew still shares this machine's own sign-in could not be settled: {err}");
+                }
             }
         }
     }

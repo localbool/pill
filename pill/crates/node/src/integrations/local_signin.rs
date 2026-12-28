@@ -1815,6 +1815,8 @@ pub(super) fn shared_before(runner: &Runner, integration: &str, profile: &str, s
 ///
 /// Under the profile's lock. A profile removed, signed out or adopted for
 /// again meanwhile has another mark or none, and is left alone.
+///
+/// Blocks, for as long as [`LOG_EMPTIED_WITHIN`]: never on an async thread.
 pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, Shared(mark): &Shared) {
     let let_go = || -> Result<(), String> {
         let dir = runner.profile_dir(integration, profile)?;

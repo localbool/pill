@@ -522,9 +522,10 @@ pub(crate) fn profile_update(ctx: &mut Ctx, a: &IntegrationProfileUpdate) -> R<O
     let mut row: IntegrationProfileRow = ctx.need(a.profile.as_str())?;
     // Where it runs (its own machine, else the connection's) and the way
     // it signs in, before: a move of either is told apart from a field
-    // given as it was.
+    // given as it was. Its slug too, which its machine keeps its sign-in by.
     let connection_node = if a.reset_unchecked { connection_of(ctx, &row.integration_id)?.and_then(|c| c.default_node_id) } else { None };
     let (node_before, provider_before) = (row.node_id.clone().or_else(|| connection_node.clone()), row.provider.clone());
+    let slug_before = row.slug.clone();
     let mut changed = Vec::new();
     let mut kept: Vec<IntegrationProfileField> = Vec::new();
     for field in &a.clear {
@@ -631,11 +632,11 @@ pub(crate) fn profile_update(ctx: &mut Ctx, a: &IntegrationProfileUpdate) -> R<O
         row.allow_agent_managed_nodes = allow;
         changed.push("allow_agent_managed_nodes");
     }
-    // Moved to another machine or way in, where its way signs in (the
+    // Moved to another machine, slug or way in, where its way signs in (the
     // hub's word: `reset_unchecked`): its sign-in is not where it runs now,
     // so it is not checked yet, never said to be signed in until a check of
     // it passes.
-    let moved = row.node_id.clone().or(connection_node) != node_before || row.provider != provider_before;
+    let moved = row.node_id.clone().or(connection_node) != node_before || row.provider != provider_before || row.slug != slug_before;
     if a.reset_unchecked && moved && unchecked_again(&mut row) {
         changed.push("auth_state");
     }

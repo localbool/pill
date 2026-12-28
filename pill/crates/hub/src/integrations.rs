@@ -9325,8 +9325,8 @@ impl WipeTarget {
 /// How long is waited before each time a wipe is tried again that was
 /// refused, or that its machine did not answer. Then what is left is told.
 const WIPE_BACKOFF: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
-/// The most of a machine's reason told.
-const WIPE_REASON_MOST: usize = 300;
+/// The most of a machine's reason told: room for the paths of several folders.
+const WIPE_REASON_MOST: usize = 2_000;
 
 /// One wipe, with what is said where it fails.
 struct Wipe {
@@ -9340,7 +9340,8 @@ pub(crate) struct LeftAlert {
     /// The integration's name, and its machine's.
     name: String,
     machine: String,
-    /// The one command its alert is sent under.
+    /// The one command it is told that the wipe was not done under. What was
+    /// only left beside is another alert, of its own ([`tell_left`]).
     alert_id: String,
 }
 
@@ -9417,15 +9418,30 @@ fn removal_wipe(way: &WayIn, files: &crate::files::Files, target: WipeTarget, tu
 /// before the record is told of it, and noted as used there. An order of
 /// another's under that slug has it wiped first by itself, from the moment the
 /// record says so ([`crate::files::Files::may_go`]).
-pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Vec<WipeTarget> {
-    let (Command::IntegrationProfileUpdate(update), Some(files)) = (command, way.files()) else { return Vec::new() };
+pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Renaming {
+    let (Command::IntegrationProfileUpdate(update), Some(files)) = (command, way.files()) else { return Renaming::default() };
     if update.slug.is_none() {
-        return Vec::new();
+        return Renaming::default();
     }
     let (command, used) = (command.clone(), files.used_places());
     let targets = way.record.read(move |store| wipe_targets(store, &command, &used)).await.unwrap_or_default();
-    files.note_used(targets.iter().map(WipeTarget::used).collect());
-    targets
+    let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
+    Renaming { targets, noted }
+}
+
+/// What a profile given another slug leaves under its old one ([`renaming`]).
+#[derive(Default)]
+pub(crate) struct Renaming {
+    targets: Vec<WipeTarget>,
+    /// Whether each was noted as used: only then does one noted no more say
+    /// that it was wiped.
+    noted: bool,
+}
+
+impl Renaming {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.targets.is_empty()
+    }
 }
 
 /// What a new slug leaves, known not to be wiped yet ([`renamed`]).
@@ -9436,14 +9452,16 @@ pub(crate) struct RenamedWipes(Wipes);
 /// a machine under it. No turn is held on to: a sign-in being handed over under
 /// the old slug would wait for it, with the lock of that sign-in, which settling
 /// the change takes next ([`oauth_pkce::settle_moves`]).
-pub(crate) async fn renamed(way: &WayIn, applied: &pill_proto::Applied, targets: Vec<WipeTarget>) -> RenamedWipes {
+pub(crate) async fn renamed(way: &WayIn, applied: &pill_proto::Applied, Renaming { targets, noted }: Renaming) -> RenamedWipes {
     let mut wipes = Vec::with_capacity(targets.len());
     let files = way.files().filter(|_| !applied.replayed && matches!(applied.output, pill_proto::Output::Done));
     for target in targets.into_iter().filter(|_| files.is_some()) {
         let Some(files) = files else { break };
         let turn = files.wipe_turn(&target.key()).await;
-        // Unless another's first use of it had it wiped already.
-        if files.still_used(&target.used()) {
+        // Unless another's first use of it had it wiped already: known only
+        // where it was noted, and the list still reads.
+        let wiped = noted && files.still_used(&target.used()) == Ok(false);
+        if !wiped {
             wipes.push(removal_wipe(way, files, target, None));
         }
         drop(turn);
@@ -9579,10 +9597,17 @@ async fn wipe_one<F: std::future::Future<Output = Result<IntegrationResult, Stri
 }
 
 /// A machine's reason, as it is told and logged: on one line, with no secret,
-/// at most [`WIPE_REASON_MOST`].
+/// at most [`WIPE_REASON_MOST`]. A longer one is cut in its middle: it ends in
+/// where the machine put what it could not delete.
 fn told_why(why: &str) -> String {
     let why = pill_record::redact::secrets(why).split_whitespace().collect::<Vec<_>>().join(" ");
-    why.chars().take(WIPE_REASON_MOST).collect()
+    let long = why.chars().count();
+    if long <= WIPE_REASON_MOST {
+        return why;
+    }
+    let half = WIPE_REASON_MOST / 2;
+    let (start, end): (String, String) = (why.chars().take(half - 1).collect(), why.chars().skip(long - half).collect());
+    format!("{start}\u{2026}{end}")
 }
 
 /// What came of wipes that did not do all they were for, all of one
@@ -9638,12 +9663,15 @@ async fn alert_not_wiped(record: &crate::record::Record, said: &LeftAlert, slugs
 
 /// What a removed profile left on its machine, said as another's first use of
 /// its slug had it wiped ([`crate::files::Files::ensure_profile_clean`]): that
-/// one goes on, and this is told in a task of its own. `alert`: none where the
-/// owner's assistant may not be told, or a hub started since no longer knows.
-pub(crate) fn tell_left(way: Option<&WayIn>, (_, integration, slug): &crate::files::ProfileOnNode, alert: Option<LeftAlert>, left: &str) {
+/// one goes on, and this is told in a task of its own, under a command of its
+/// own: that the wipe was not done may have been told under `alert`'s. `alert`:
+/// none where the owner's assistant may not be told, or a hub started since no
+/// longer knows.
+pub(crate) fn tell_left(way: Option<&WayIn>, (node, integration, slug): &crate::files::ProfileOnNode, alert: Option<LeftAlert>, left: &str) {
     let left = told_why(left);
     eprintln!("pill-hub: profile {integration}/{slug} was wiped from its machine, but for some of it: {left}");
     let (Some(way), Some(alert)) = (way, alert) else { return };
+    let alert = LeftAlert { alert_id: way.command_id("integration-wipe-left", &format!("{node}:{integration}:{slug}")), ..alert };
     let (record, slug) = (way.record.clone(), slug.clone());
     tokio::spawn(async move { alert_not_wiped(&record, &alert, &[&slug], &left, true).await });
 }
@@ -15969,6 +15997,22 @@ pub(crate) mod tests {
         let again = send(&hub, &actor, "profile-wacli-again", Command::IntegrationProfileUpdate(update)).await.unwrap();
         assert!(matches!(again.output, Output::Skipped { .. }), "{:?}", again.output);
         assert_eq!(state_of(&hub, &profiles, "wacli").await, ProfileAuthState::Ok);
+
+        // Given another slug: its machine kept its sign-in under the old one. A
+        // hosted server's is the hub's own, whatever its slug.
+        let renames = async |integration: &str, slug: &str| {
+            let update: pill_proto::IntegrationProfileUpdate = serde_json::from_value(json!({ "profile": profiles[integration], "slug": slug })).unwrap();
+            send(&hub, &actor, &format!("rename-{integration}-{slug}"), Command::IntegrationProfileUpdate(update)).await.unwrap_or_else(|why| panic!("{integration}: {why:?}"));
+        };
+        let slug = row(&hub, &profiles["wacli"]).await.slug;
+        renames("wacli", &slug).await;
+        assert_eq!(state_of(&hub, &profiles, "wacli").await, ProfileAuthState::Ok, "named as it is");
+        for integration in ["wacli", "comfyui", "coingecko"] {
+            renames(integration, "renamed").await;
+        }
+        assert_eq!(state_of(&hub, &profiles, "wacli").await, ProfileAuthState::Unchecked, "renamed");
+        assert_eq!(state_of(&hub, &profiles, "comfyui").await, ProfileAuthState::Ok);
+        assert_eq!(state_of(&hub, &profiles, "coingecko").await, ProfileAuthState::Ok, "a hosted server's sign-in goes by no slug");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -17499,20 +17543,24 @@ pub(crate) mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_in_an_older_hub_kept_is_not_wiped_for_the_one_before_it() {
         use super::used_places::{settled, Settled, Used};
+        use std::collections::HashSet;
         let (dir, hub, actor, node, row) = wiped_hub("used-older").await;
         let at = work_on(&node);
         let gone = Used::of(&at, "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1");
         let finds = |used: Vec<Used>, hosted: bool| {
             let record = hub.record.clone();
-            async move { record.read(move |store| settled(store, &used, |_| hosted)).await.unwrap() }
+            async move { record.read(move |store| settled(store, &used, &HashSet::new(), |_| hosted)).await.unwrap() }
         };
         let owed = Settled { owed: vec![at.clone()], anothers: vec![] };
         assert_eq!(finds(vec![gone.clone()], false).await, owed, "never found signed in");
         let checked = pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None);
         hub.record.hub("checked".to_owned(), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
-        assert_eq!(finds(vec![gone.clone()], false).await, Settled { owed: vec![], anothers: vec![at.clone()] });
-        assert_eq!(finds(vec![gone.clone()], true).await, owed);
         let own = Used::of(&at, row.id.as_str());
+        assert_eq!(finds(vec![gone.clone()], false).await, Settled { owed: vec![], anothers: vec![own.clone()] });
+        assert_eq!(finds(vec![gone.clone()], true).await, owed);
+        // One this hub knew it was to wipe is, however that one was found.
+        let (known, used) = (HashSet::from([at.clone()]), vec![gone.clone()]);
+        assert_eq!(hub.record.read(move |store| settled(store, &used, &known, |_| false)).await.unwrap(), owed);
         assert_eq!(finds(vec![gone.clone(), own.clone()], false).await, owed, "it was used by this hub, so not there");
         assert_eq!(finds(vec![own.clone()], false).await, Settled::default(), "its own");
         // Its connection's own use, there while that is.
@@ -17523,6 +17571,149 @@ pub(crate) mod tests {
         assert_eq!(finds(vec![connections.clone()], false).await.owed, [connections.place()]);
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What an older hub had it sign in with is known to be that profile's own
+    /// from the hub's start on: moved before it runs anything here, and then
+    /// removed, it is wiped off the machine it left.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_an_older_hub_kept_is_wiped_with_its_own_profile() {
+        use super::used_places::Used;
+        let (dir, hub, _, node, row) = wiped_hub("used-older-own").await;
+        let at = work_on(&node);
+        assert!(hub.way.files().unwrap().note_used(vec![Used::of(&at, "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1")]));
+        let checked = pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None);
+        hub.record.hub("checked".to_owned(), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+        let hub = started_again(hub, &dir).await;
+        let files = hub.way.files().unwrap();
+        assert!(!files.wipe_pending(&at));
+        assert_eq!(files.used_places(), [Used::of(&at, row.id.as_str())]);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn told_at_least(hub: &crate::Hub, least: usize) -> Vec<String> {
+        let mut told = Vec::new();
+        for _ in 0..4_000 {
+            told = told_wiped(hub).await;
+            if told.len() >= least {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        told
+    }
+
+    /// Given a removed profile's name while that one's wipe is still to be done,
+    /// a profile found signed in before is not taken for one an older hub signed
+    /// in there, though the hub starts again before it runs: the removed one's
+    /// sign-in is wiped first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_renamed_profile_never_starts_on_a_removed_ones_sign_in() {
+        let (dir, hub, actor, node, row) = wiped_hub("used-renamed-onto").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        send_wiped(&hub, &actor, "add-home", json!({ "name": "integration.profile_add", "args": { "integration_id": "github", "name": "Home", "slug": "home", "capability_tier": "standard" } })).await;
+        let home = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|p| p.slug == "home").unwrap();
+        signs_in_as(&hub, &node, "home", Some(&home.id), "secret-Q").await.unwrap();
+        let checked = pill_proto::IntegrationProfileChecked::found(home.id.clone(), ProfileAuthState::Ok, None);
+        hub.record.hub("checked".to_owned(), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+        assert!(hub.way.outbox.take(&node, 1));
+        removes(&hub, &actor, &row).await;
+        assert_eq!(told_at_least(&hub, 1).await.len(), 1);
+        machine.back(&hub, &node, 2);
+        on_the_way_in(&hub, &actor, "rename", json!({ "name": "integration.profile_update", "args": { "profile": home.id, "slug": "work" } })).await;
+        let old = (node.clone(), "github".to_owned(), "home".to_owned());
+        until_so("the old name's wipe", || machine.kept("github", "home").is_none() && !hub.way.files().unwrap().wipe_pending(&old)).await;
+        let hub = started_again(hub, &dir).await;
+        assert!(hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+        machine.back(&hub, &node, 3);
+        assert_eq!(runs_as(&hub, &node, "work", Some(&home.id)).await.as_deref(), Ok("nothing"));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The wipe told of as not done, and done as another first uses that name:
+    /// what it left beside is told too, on its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_left_is_told_though_the_failed_wipe_was_told_before() {
+        let (dir, hub, actor, node, row) = wiped_hub("used-left-again").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        assert!(hub.way.outbox.take(&node, 1));
+        removes(&hub, &actor, &row).await;
+        assert_eq!(told_at_least(&hub, 1).await.len(), 1);
+        machine.wipes(Wiping::Leaves);
+        machine.back(&hub, &node, 2);
+        let again = add_wiped(&hub, &actor, "add-again").await;
+        assert_eq!(runs(&hub, &node, &again).await.as_deref(), Ok("nothing"));
+        let told = told_at_least(&hub, 2).await;
+        assert!(told.len() == 2 && told.iter().any(|text| text.starts_with("Pill removed the profile")), "{told:?}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Where the old name could not be noted as used, that it is not noted does
+    /// not say it was wiped: it is, all the same.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_renamed_profiles_old_name_is_wiped_though_it_could_not_be_noted() {
+        let (dir, hub, actor, node, row) = wiped_hub("used-unnoted").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        machine.keep("github", "work", "secret-P");
+        let keys = rusqlite::Connection::open(dir.join("keys.db")).unwrap();
+        keys.busy_timeout(Duration::from_secs(10)).unwrap();
+        keys.execute_batch("CREATE TRIGGER unnoted BEFORE INSERT ON secret WHEN NEW.name = 'remote_mcp:@used' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+        let files = hub.way.files().unwrap().clone();
+        assert!(!files.note_used(vec![super::used_places::Used::of(&work_on(&node), row.id.as_str())]), "the premise");
+        on_the_way_in(&hub, &actor, "rename", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "slug": "home" } })).await;
+        until_so("the wipe", || machine.kept("github", "work").is_none()).await;
+        until_so("its end", || !files.wipe_pending(&work_on(&node))).await;
+        assert_eq!(machine.wiped(), 1);
+        drop(keys);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Git account removed takes the profile made for it, with no wipe
+    /// reserved: what that kept is known to be wiped still, and stays so though
+    /// the account is added and found good again, and the hub starts again,
+    /// before the new profile runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_git_accounts_profile_kept_is_wiped_before_the_next_ones() {
+        let (dir, hub, actor, node) = connected_hub("used-git-account").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        let added = async |n: u8| {
+            let add = json!({ "name": "git_account.add", "args": { "forge": "github", "login": "octo", "sign_in": { "kind": "cli", "node": node } } });
+            let pill_proto::Output::Created { row: account } = send_wiped(&hub, &actor, &format!("git-add-{n}"), add).await else { panic!("no account") };
+            let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "github").expect("its profile");
+            let checked = pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None);
+            hub.record.hub(format!("checked-{n}"), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
+            (account.id, row)
+        };
+        let (account, old) = added(1).await;
+        signs_in(&hub, &node, &old, "secret-P").await.unwrap();
+        on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+        let place = (node.clone(), "github".to_owned(), old.slug.clone());
+        until_so("what it left known", || hub.way.files().unwrap().wipe_pending(&place)).await;
+        let (_, new) = added(2).await;
+        assert!(new.id != old.id && new.slug == old.slug);
+        let hub = started_again(hub, &dir).await;
+        machine.back(&hub, &node, 2);
+        assert_eq!(runs(&hub, &node, &new).await.as_deref(), Ok("nothing"));
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a machine says it could not delete ends in where that is: a long one
+    /// loses its middle, never that.
+    #[test]
+    fn a_long_reason_keeps_where_a_folder_was_moved() {
+        let path = format!("/Users/ana/{}/left-behind/0123abcd", "a-long-folder/".repeat(30));
+        let said = format!("part of its folder could not be deleted: it was moved to {path}");
+        assert_eq!(told_why(&said), said);
+        let cut = told_why(&format!("{} it was moved to /data/left-behind/0123abcd", "word ".repeat(2_000)));
+        assert_eq!(cut.chars().count(), WIPE_REASON_MOST);
+        assert!(cut.starts_with("word ") && cut.ends_with("it was moved to /data/left-behind/0123abcd"), "{cut}");
     }
 
     /// Wiped, but for a part its machine could not delete: that is told, once,

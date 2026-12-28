@@ -2535,8 +2535,9 @@ there, and keeps that list across its own restarts.
 
 - **Removed, or its integration disconnected:** what it kept goes from every one
   of those machines, the ones it was moved off included.
-- **Given another slug:** what it kept under the old one goes the same way. It
-  signs in again under the new one.
+- **Given another slug:** what it kept under the old one goes the same way. It is
+  not checked any more, and signs in again under the new one. A sign-in the hub
+  itself keeps stays, and is handed over again.
 - **Moved to another machine:** its sign-in stays on the machine it left until
   the profile is removed. Nothing runs there under it any more, but for what ends
   or asks after something it began there (a cloud session, a spend request).

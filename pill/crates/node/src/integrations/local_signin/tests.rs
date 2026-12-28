@@ -1715,6 +1715,36 @@ async fn a_log_that_cannot_be_emptied_keeps_a_profile_marked() {
     assert!(!live.join(SHARED).exists());
 }
 
+/// Waiting for another program that reads the database holds up nothing else
+/// this machine does.
+#[tokio::test]
+async fn a_wait_to_empty_the_log_holds_nothing_else_up() {
+    let (_dir, runner, live) = shares_gcloud("log-waits").await;
+    gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
+    let reads = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+    reads.pragma_update(None, "journal_mode", "wal").unwrap();
+    reads.execute_batch("BEGIN; SELECT count(*) FROM credentials;").unwrap();
+    // On the one thread everything here runs on.
+    let longest = std::sync::Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    let ticks = tokio::spawn({
+        let longest = longest.clone();
+        async move {
+            loop {
+                let began = std::time::Instant::now();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let mut longest = longest.lock().unwrap();
+                *longest = (*longest).max(began.elapsed());
+            }
+        }
+    });
+    let began = std::time::Instant::now();
+    signs_in(&runner, true, 0).await;
+    assert!(began.elapsed() >= LOG_EMPTIED_WITHIN && live.join(SHARED).exists(), "the premise: it waited");
+    ticks.abort();
+    let longest = *longest.lock().unwrap();
+    assert!(longest < LOG_EMPTIED_WITHIN, "{longest:?}");
+}
+
 /// A live sign-out refused for its session, one of that name running or as
 /// many as may run, has removed nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

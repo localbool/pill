@@ -1598,7 +1598,7 @@ impl WayIn {
         // one's is.
         let renaming = match &envelope.command {
             Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await,
-            _ => Vec::new(),
+            _ => crate::integrations::Renaming::default(),
         };
         // A profile whose sign-in the hub hands its machine, moved to
         // another one, renamed or given another way in: where it is signed
@@ -1851,7 +1851,10 @@ impl WayIn {
     /// profile moved to another machine or way in (or its own machine or
     /// way cleared) where its way in, as it is once moved, signs in to
     /// anything ([`crate::integrations::moved_unchecked`]: a hosted
-    /// server's machine moves nothing of its sign-in); and, for a
+    /// server's machine moves nothing of its sign-in); one given another
+    /// slug, whose machine keeps its sign-in under the old one, which is
+    /// wiped, unless the hub keeps that sign-in and hands it over again
+    /// ([`crate::integrations::oauth_pkce::signs_in`]); and, for a
     /// connection's machine moved or cleared, each of its profiles that
     /// follows it (no machine of its own) and signs in there. The record
     /// holds it to what moved: a field given as it was moves nothing.
@@ -1862,7 +1865,10 @@ impl WayIn {
             Command::IntegrationProfileUpdate(update) => {
                 update.reset_unchecked = false;
                 let cleared = update.clear.contains(&IntegrationProfileField::Provider);
-                if update.node.is_none() && !update.clear.contains(&IntegrationProfileField::Node) && update.provider.is_none() && !cleared {
+                let to_connections = update.clear.contains(&IntegrationProfileField::Node);
+                let slug = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok());
+                let moves = update.node.is_some() || to_connections || update.provider.is_some() || cleared;
+                if !moves && slug.is_none() {
                     return Ok(());
                 }
                 let id = update.profile.clone();
@@ -1870,10 +1876,17 @@ impl WayIn {
                     // No such profile: the record says so.
                     return Ok(());
                 };
+                let renamed = slug.is_some_and(|slug| slug != row.slug);
+                let same_machine = !to_connections && update.node.as_ref().is_none_or(|node| row.node_id.as_ref() == Some(node));
                 let trimmed = |p: Option<String>| p.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
                 let was = trimmed(row.provider.clone());
                 let provider = trimmed(if cleared { None } else { update.provider.clone().or(row.provider) });
-                update.reset_unchecked = crate::integrations::moved_unchecked(&self.custom_plugins.for_owner(), &row.integration_id.to_lowercase(), provider.as_deref(), provider != was);
+                let (known, integration) = (self.custom_plugins.for_owner(), row.integration_id.to_lowercase());
+                let handed = known.get(&integration).is_some_and(|entry| crate::integrations::oauth_pkce::signs_in(entry, provider.as_deref()));
+                // Renamed alone, whatever else is given as it was, one the hub
+                // hands its sign-in stays signed in.
+                let stays = renamed && handed && same_machine && provider == was;
+                update.reset_unchecked = (moves || renamed) && !stays && crate::integrations::moved_unchecked(&known, &integration, provider.as_deref(), provider != was);
             }
             Command::IntegrationUpdate(update) => {
                 update.reset_unchecked = Vec::new();
@@ -4012,6 +4025,15 @@ impl WayIn {
         // on it is over, and the link it gave out claims nothing.
         if applied.as_ref().is_ok_and(|done| !done.replayed) && pairing_ended(&command) {
             self.end_pairing_of(&command).await;
+        }
+        // A Git account removed, by whatever command did it, takes the
+        // profile made for it, with no wipe reserved: what that left on its
+        // machines is known to be wiped still, in a task of its own.
+        if let (Ok(done), Some(files)) = (&applied, self.files()) {
+            if !done.replayed && done.events.iter().any(|event| event.kind == pill_proto::EventKind::GitAccountRemoved) {
+                let files = files.clone();
+                tokio::spawn(async move { files.mark_gone().await });
+            }
         }
         // A skill deleted, or its files changed (by the member's command or
         // his yes to a thread's ask): files no live skill names any more are

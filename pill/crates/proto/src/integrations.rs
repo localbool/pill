@@ -1203,6 +1203,10 @@ pub struct IntegrationProfileUpdate {
     pub profile: IntegrationProfileId,
     #[serde(default)]
     pub name: Option<String>,
+    // Said in the command's own line, not here (the tool's schema has a byte
+    // budget): a new slug signs the profile out. What its machines kept under
+    // the old one is wiped, and it is to be signed in and tested again; only a
+    // sign-in the hub itself keeps is handed over again.
     #[serde(default)]
     pub slug: Option<String>,
     #[serde(default)]
@@ -1230,8 +1234,9 @@ pub struct IntegrationProfileUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_agent_managed_nodes: Option<bool>,
     /// Its way in (as it is once the update is done) signs in to anything
-    /// (any flow but `none`): a move to another machine, or to another way
-    /// in (or the way cleared), makes it [`ProfileAuthState::Unchecked`]
+    /// (any flow but `none`): a move to another machine, to another way in
+    /// (or the way cleared), or to another slug (but where the hub keeps its
+    /// sign-in and hands it over again), makes it [`ProfileAuthState::Unchecked`]
     /// again, never said to be signed in until a check of it passes. The
     /// hub sets it, whatever the caller sent, as it does
     /// [`IntegrationProfileAdd::start_unchecked`]; never offered to a
