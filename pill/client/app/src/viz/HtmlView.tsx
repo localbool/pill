@@ -41,7 +41,7 @@ import { announce } from "../shell/Announcer";
 import { KEEP_LIVE, inertAround } from "../asks/PinFrame";
 import { toast } from "../kit/Toast";
 import { openAsk } from "../asks/openAsk";
-import { onPark, useParked } from "../thread/parked";
+import { onPark, onUnpark, useParked } from "../thread/parked";
 import { middleOf, panTo, zoomFit } from "./zoomFit";
 import { keepRefusedPageNote, refusedPageRev, takeRefusedPageNote } from "./refusedPageNotes";
 
@@ -442,6 +442,13 @@ export function HtmlView(props: { spec: unknown; raw?: string; thread: string; m
     if (!untrack(full)) return;
     freeAround();
     setFull(false);
+  });
+  // Come back to, one that closed (its frame never started, or it left its page) is loaded again, as a view drawn anew is.
+  onUnpark(parked, () => {
+    if (!closed) return;
+    closed = false;
+    setStalled(false);
+    setGone(false);
   });
   // A host with a bar of its own is told how the view is drawn, and handed full screen and its Pick.
   createEffect(

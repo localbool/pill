@@ -1202,8 +1202,12 @@ export interface ThreadWindow {
   reading(seq: number | null): void;
 }
 
-/** A thread's window: its last pieces, then each as it comes. */
-export function useThread(id: () => string | null | undefined, limit = 200): ThreadWindow {
+/**
+ * A thread's window: its last pieces, then each as it comes. `resting`: the screen only keeps the thread for now (a pane
+ * out of sight, `thread/parked.ts`), so the hub is not left to take it as watched; the same watch all along, where it
+ * reads with it.
+ */
+export function useThread(id: () => string | null | undefined, limit = 200, resting: Accessor<boolean> = () => false): ThreadWindow {
   const [value, setValue] = createSignal<Window | undefined>(undefined, { ownedWrite: true });
   let watch: ReturnType<Pill["watchThread"]> | null = null;
   // The watch this pane last told it is read up (`reading` with a piece): told the reader is gone again as the pane
@@ -1220,7 +1224,7 @@ export function useThread(id: () => string | null | undefined, limit = 200): Thr
       }
       const p = the();
       setValue(() => p.thread(t));
-      const w = p.watchThread(t, (win) => setValue(() => win), limit);
+      const w = p.watchThread(t, (win) => setValue(() => win), limit, { resting: untrack(resting) });
       watch = w;
       return () => {
         if (up === w) {
@@ -1232,6 +1236,8 @@ export function useThread(id: () => string | null | undefined, limit = 200): Thr
       };
     },
   );
+  // A watch begins as the screen stands then: told only as that changes.
+  createEffect(resting, (rests, was) => void (was !== undefined && rests !== was && watch?.rest(rests)));
   return {
     window: value,
     more: () => watch?.more(200),
@@ -1255,12 +1261,13 @@ export function useHealth(): Accessor<Row | null | undefined> {
  * Threads the pointer rests on or the keyboard reaches are put on the worker's screen a moment early, so opening one
  * draws what is already here (`hive/warm.ts`): at most sixteen held, each for a minute after it was last warmed. A
  * pointer passing over waits 65ms (`warmIntent`) before it warms, so a sweep across the list opens nothing; focus and a
- * press warm at once (`warm`).
+ * press warm at once (`warm`). None of them shows the thread, so each rests: read ahead whole, but never taken by the hub
+ * as watched.
  */
 const warmer = createWarmer({
   watch: (thread) => {
     const p = pill;
-    return p ? p.watchThread(thread, () => {}, 200) : null;
+    return p ? p.watchThread(thread, () => {}, 200, { resting: true }) : null;
   },
 });
 export function warm(thread: string): void {

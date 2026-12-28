@@ -2734,10 +2734,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     const watched = role();
     return canMessageThread(r, watched && str(watched.id) === id ? watched : id ? the().row("role", id) : undefined);
   });
-  const { window: windowNow, more, jumpTo, moreNewer, jumpToLatest, reading } = useThread(tid);
+  const { window: windowNow, more, jumpTo, moreNewer, jumpToLatest, reading } = useThread(tid, 200, parked);
   // Out of sight the pane keeps the transcript it was left with: a reply streaming there is read and drawn for no one, and
-  // several at once would be the page's time taken from the thread on screen. The window itself comes in all the while, so
-  // back on screen all that came is drawn in the same step.
+  // several at once would be the page's time taken from the thread on screen. The window itself comes in once in a while
+  // (its watch rests, `useThread`), so back on screen nearly all that came is drawn in the same step, the rest just after.
   const window = createMemo<Window | undefined>((was) => (parked() && was !== undefined ? was : windowNow()));
   const outcome = useRow("outcome", () => str((row()?.outcomes as string[] | undefined)?.[0]) || null);
   // A thread run again from an edited message shows one version at a time:
@@ -4840,7 +4840,20 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     // Sized while it was away (its box is laid out all the while, thread-lineage.css): measured once it is on screen.
     if (unmeasured) scheduleMeasurePane();
     unmeasured = false;
-    return () => first?.disconnect();
+    // The dock and the Outline's mark are read last (made last), the scroll where it stays: never drawn as they were left.
+    let last: ResizeObserver | undefined;
+    if (scroller && typeof ResizeObserver !== "undefined") {
+      last = new ResizeObserver(() => {
+        last?.disconnect();
+        readDock();
+        if (untrack(railOn) || untrack(outlineOpen)) readActive();
+      });
+      last.observe(scroller);
+    }
+    return () => {
+      first?.disconnect();
+      last?.disconnect();
+    };
   };
   // A pushed screen over the thread (a run opened as a thread, the phone's "Lineage"): the thread's own parts stay
   // mounted under it, hidden, so its place in the flow and what it watches are kept for Back.

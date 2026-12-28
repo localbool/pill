@@ -22,6 +22,8 @@ async function goThread(app, id) {
 }
 /** Where the pane on screen stands: how far from its end, and the first turn in sight with where its top is. */
 const STANDS = `(() => { const s = ${PANE}?.querySelector('.msgs'); if (!s) return null; const top = s.getBoundingClientRect().top; const t = [...s.querySelectorAll(':scope>[data-k]')].find((e) => e.getBoundingClientRect().bottom > top + 1); return { gap: Math.round(s.scrollHeight - s.clientHeight - s.scrollTop), key: t?.dataset.k ?? null, at: t ? Math.round(t.getBoundingClientRect().top - top) : null, tall: s.scrollHeight > s.clientHeight * 2 }; })()`;
+/** Of a thread watched: whether it rests in the worker (a pane out of sight, a row read ahead), or is shown. */
+const RESTS = (id) => `(__pill.the().watched.get(${J(`t:${id}`)})?.resting ?? false)`;
 const mark = (app, name) => app.run(`(${PANE}.__kept = ${J(name)}, true)`);
 const marked = (app) => app.run(`${PANE}?.__kept ?? null`);
 const atEnd = (app) => app.until(`(${STANDS})?.gap <= 1`, 15_000);
@@ -95,8 +97,10 @@ test("desktop: a thread gone back to is the same pane where it was left, and out
       await wait(1600);
       const left = await app.run(STANDS);
       assert.ok(left.gap > 600, `scrolled up: ${J(left)}`);
+      const sub = await app.run(`__pill.the().watched.get(${J(`t:${a}`)}).sub`);
       await goThread(app, b);
       assert.equal(await marked(app), "b");
+      assert.deepEqual(await app.run(`[${RESTS(a)}, ${RESTS(b)}]`), [true, false], "out of sight it rests, on screen it is shown");
       await wait(300);
       const frames = await framesOf(app, a);
       assert.equal(await marked(app), "a");
@@ -104,6 +108,7 @@ test("desktop: a thread gone back to is the same pane where it was left, and out
       await wait(700);
       const later = await app.run(STANDS);
       assert.ok(later.key === left.key && Math.abs(later.at - left.at) <= 1, `and once settled: ${J({ left, later })}`);
+      assert.deepEqual(await app.run(`[${RESTS(a)}, ${RESTS(b)}, __pill.the().watched.get(${J(`t:${a}`)}).sub]`), [false, true, sub], "shown again, the same watch all along");
       assert.equal(await app.run(`!!${PANE}.querySelector('.desk-dn')`), true, "Jump to latest still offered");
       await app.run(`${PANE}.querySelector('.desk-dn').click()`);
       await atEnd(app);

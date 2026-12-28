@@ -212,6 +212,21 @@ test("a page of a thread's own is let go of with it, and comes back in the room 
       assert.deepEqual(tall, [room.card], `drawn at its height on every frame: ${J(said)}`);
     });
 
+    await t.test("a page that closed is loaded again on the way back, as a view drawn anew is", async () => {
+      const leaver = await worker(app, project, "A page that leaves");
+      // It goes elsewhere once: the state it kept says it has.
+      const html = `<p>Here.</p><script>if (!pill.state) { pill.save({ left: true }); setTimeout(() => (location.href = "about:blank"), 300); }</script>`;
+      const told = await post(app, "/__demo/say", { thread: leaver, chunk: 4000, entries: [{ kind: "text", text: `A view.\n\n\`\`\`html-view\n${J({ id: "leaver", title: "Leaver", height: 120, html })}\n\`\`\`` }] });
+      assert.ok(told.ok, J(told));
+      await goThread(app, leaver);
+      await app.until(`${PANE}.querySelector('.vgo')?.textContent.includes('closed')`, 30_000);
+      await goThread(app, other);
+      await goThread(app, leaver);
+      await app.until(`!${PANE}.querySelector('.vgo') && !!${PANE}.querySelector('.vhv iframe')`, 10_000);
+      await sleep(1_000);
+      assert.equal(await app.run(`!!${PANE}.querySelector('.vhv iframe') && !${PANE}.querySelector('.vgo')`), true, "and stays");
+    });
+
     await t.test("the Attach window of an ask's comment goes with its thread, and leaves the next one live", async () => {
       const title = "Ship the release notes";
       const out = cmd(app.hub, "ask.raise", { title, context: "They are ready to go out.", parts: [{ id: "a", kind: "approve", action: "Send the release notes", does: "Sends them to the beta list.", where: "The team's mail account", undo: "They cannot be unsent." }] }, thread);

@@ -4,7 +4,7 @@
 // Chrome spoken to over its own debugging protocol (no other library).
 //
 //   CHROME=/path/to/chrome-headless-shell node bench/switch.mjs [--threads 1000] [--times 300]
-//        [--passes 1|3] [--long 2] [--entries 2000]
+//        [--passes 1|3] [--long 2] [--entries 2000] [--back 0]
 //
 // Up to three passes over the same threads: the first open of each (its
 // window comes from the hub), the second (from the device's copy), and the
@@ -12,6 +12,9 @@
 // does). Then the long threads, each of `--entries` entries at least:
 // switching between them and a short one, and scrolling one from its end to
 // its first entry (frame times, and how many turns are drawn at most).
+// `--back N`: last, going back and forth N times, each move from a page at
+// rest: two threads, two long ones, a thread and Agent Activity, Home and a
+// project; from asking to the frame that shows it, painted.
 
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -31,6 +34,7 @@ const PORT = Number(arg("port", "8797"));
 const PASSES = Number(arg("passes", "1"));
 const LONG = Number(arg("long", "2"));
 const ENTRIES = Number(arg("entries", "2000"));
+const BACK = Number(arg("back", "0"));
 const chrome = process.env.CHROME;
 if (!chrome) throw new Error("CHROME is not set: the path to a headless Chrome");
 
@@ -151,7 +155,7 @@ try {
       __pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "thread", id: ${JSON.stringify(id)} } });
       for (let i = 0; i < 400 && __pill.marks.shown === 0; i++) await new Promise(r => requestAnimationFrame(r));
       await new Promise(r => setTimeout(r, 300));
-      const el = document.querySelector('.th .msgs');
+      const el = document.querySelector('.th:not([data-parked]) .msgs');
       const frames = []; let drawn = 0; let last = performance.now(); let top = 0;
       for (let i = 0; i < 3000; i++) {
         el.scrollTop = Math.max(0, el.scrollTop - 600);
@@ -166,6 +170,39 @@ try {
     })()`);
     results.scroll_to_first = { frames: stat(scroll.frames), long_frames: scroll.frames.filter((f) => f > 50).length, frames_to_top: scroll.top, pieces: scroll.pieces, most_turns_drawn: scroll.drawn };
     console.log(`scroll_to_first: ${JSON.stringify(results.scroll_to_first)}`);
+  }
+  if (BACK > 0) {
+    // One kind of move: to each place in turn, `n` times over, both opened once before any is timed.
+    const back = async (name, places) => {
+      const took = await run(`(async () => {
+        const places = ${JSON.stringify(places)}; const took = places.map(() => []);
+        const painted = () => new Promise((done) => requestAnimationFrame(() => { const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0); }));
+        const there = (p) => p.thread ? __pill.marks.thread === p.thread && __pill.marks.shown > 0 : [...document.querySelectorAll(p.at)].some((e) => e.checkVisibility());
+        for (let n = 0; n <= ${BACK}; n++) for (const [i, p] of places.entries()) {
+          await new Promise((r) => setTimeout(r, 150));
+          await painted();
+          const t0 = performance.now();
+          __pill.go(p.to);
+          let end = NaN;
+          for (let f = 0; f < 400; f++) { await painted(); if (there(p)) { end = performance.now(); break; } }
+          if (n > 0) took[i].push(end - t0);
+        }
+        return took;
+      })()`);
+      places.forEach((p, i) => {
+        const key = places.every((q) => q.thread) ? name : `${name}_${p.name}`;
+        const xs = places.every((q) => q.thread) ? took.flat() : took[i];
+        if (results[key]) return;
+        results[key] = { ...stat(xs), painted: xs.filter(Number.isFinite).length };
+        console.log(`${key}: ${JSON.stringify(results[key])}`);
+      });
+    };
+    const thread = (id) => ({ name: "thread", thread: id, to: { project, screen: { kind: "thread", id } } });
+    const [a, b] = threads;
+    await back("back_threads", [thread(a), thread(b)]);
+    if ((world.long ?? []).length > 1) await back("back_long_threads", world.long.slice(0, 2).map(thread));
+    await back("back_activity", [{ name: "activity", at: ".ags-r", to: { project, screen: { kind: "agent-discussions" } } }, thread(a)]);
+    await back("back_home", [{ name: "home", at: ".home-th", to: { project: null, screen: { kind: "none" } } }, { name: "project", at: ".main.pjo", to: { project, screen: { kind: "none" } } }]);
   }
   console.log(JSON.stringify(results));
 } finally {

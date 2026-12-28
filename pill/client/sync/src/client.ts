@@ -118,6 +118,10 @@ interface Watched {
   moved?: boolean;
   /** Of a thread: how often its view was put back as it was left (`rest`). A window from before the last is not taken. */
   gen?: number;
+  /** Of a thread: the watches that show it, each by a token of its own. With none, those left only keep it: it rests. */
+  shows?: Set<object>;
+  /** Of a thread: the worker was last told that it rests (`rest`), not that it is shown (`wake`). */
+  resting?: boolean;
 }
 
 /**
@@ -165,6 +169,12 @@ export interface ThreadWatch {
   moreNewer(): void;
   /** Back to the live tail, with every piece that came meanwhile. */
   jumpToLatest(): void;
+  /**
+   * Whether this watch only keeps the thread for now (a pane out of sight), or shows it. While every watch of a thread
+   * only keeps it, it rests: its window comes once in a while, and the hub is not left to take it as watched (its screen
+   * captured and sent). The view stays where it is, its reader's place with it, and is as it was once shown.
+   */
+  rest(resting: boolean): void;
   stop(): void;
 }
 
@@ -874,7 +884,8 @@ export class Pill {
     }
   }
 
-  private watch<T>(key: string, what: Want, fn: Listener<T>): () => void {
+  /** `shows`: of a thread, this watch's token where it shows the thread rather than only keeps it (`Watched.shows`). */
+  private watch<T>(key: string, what: Want, fn: Listener<T>, shows?: object): () => void {
     let w = this.watched.get(key);
     if (!w) {
       w = { sub: this.nextSub++, key, value: undefined, has: false, pending: false, cut: false, sent: false, listeners: new Set() };
@@ -882,6 +893,7 @@ export class Pill {
       this.bySub.set(w.sub, w);
       if ("thread" in what) w.limit = what.limit ?? 200;
       this.subLater(w.sub, what);
+      if ("thread" in what) this.showing(w, shows);
     } else {
       const kept = this.poolOf(key)?.take(key) === true;
       // Kept for fewer pieces than are asked for now: the same subscription, asked again for as many.
@@ -889,7 +901,7 @@ export class Pill {
         w.limit = what.limit ?? 200;
         this.subLater(w.sub, what);
       }
-      if (kept && "thread" in what) this.post({ op: "wake", sub: w.sub });
+      if ("thread" in what) this.showing(w, shows);
       if (w.has) fn(w.value as T, w.pending, w.cut);
     }
     w.listeners.add(fn as Listener<never>);
@@ -901,8 +913,23 @@ export class Pill {
       if (stopped) return;
       stopped = true;
       held.listeners.delete(fn as Listener<never>);
-      if (held.listeners.size === 0 && this.watched.get(held.key) === held) this.leave(held);
+      if (this.watched.get(held.key) !== held) return;
+      if (held.listeners.size === 0) this.leave(held);
+      // A thread those left may only keep: it rests then, its view as it is for them.
+      else if (held.shows) this.showing(held);
     };
+  }
+
+  /**
+   * Tells the worker a thread is shown (`wake`) or at rest (`rest`), once, as the first watch that shows it comes or the
+   * last goes. Never with `gen`: a watch at rest still holds its view, which stays where its reader left it.
+   */
+  private showing(w: Watched, shows?: object) {
+    if (shows) (w.shows ??= new Set()).add(shows);
+    const resting = !w.shows?.size;
+    if (resting === (w.resting ?? false)) return;
+    w.resting = resting;
+    this.post({ op: resting ? "rest" : "wake", sub: w.sub });
   }
 
   /** Where a watch nothing listens to is kept, by its key; nowhere for one that asks more of the hub (`keepThreadWhole`). */
@@ -923,13 +950,14 @@ export class Pill {
       this.release(w.key);
       return;
     }
-    if (pool === this.kept.threads && !w.moved) this.post({ op: "rest", sub: w.sub });
+    if (pool === this.kept.threads && !w.moved) this.showing(w);
     else if (w.moved) {
       // Opened again, a thread is at its live tail with the pieces a watch asks for, never where it was left: the worker
       // puts its view back so. A window away from the tail, or one saying where it jumped, is not shown again meanwhile,
       // nor is one still on its way from before (`gen`).
       w.moved = false;
       w.gen = (w.gen ?? 0) + 1;
+      w.resting = true;
       this.post({ op: "rest", sub: w.sub, gen: w.gen });
       const value = w.value as Window;
       if (value.detached || value.jumping !== undefined || value.jumped !== undefined || value.jumpFailed !== undefined) {
@@ -1053,10 +1081,14 @@ export class Pill {
    * sub's one `readSeq`, the last told winning. The engine tells readers apart only across subs (`reading`'s
    * `othersUp`), and `splitPane.ts` never shows one thread in both panes today; two panes on the same thread would
    * need a `readSeq` kept per pane here and in `useThread` (or a sub each) rather than one overwriting the other's.
+   * `resting`: it only keeps the thread, ahead of being opened or while its pane is out of sight (`ThreadWatch.rest`).
    */
-  watchThread(thread: string, fn: Listener<Window>, limit = 200): ThreadWatch {
+  watchThread(thread: string, fn: Listener<Window>, limit = 200, { resting = false }: { resting?: boolean } = {}): ThreadWatch {
     const key = `t:${thread}`;
-    const stop = this.watch(key, { thread, limit }, fn);
+    const token = {};
+    const letGo = this.watch(key, { thread, limit }, fn, resting ? undefined : token);
+    const held = this.watched.get(key);
+    let stopped = false;
     const self = this;
     // Only while something shows the thread: a watch let go of never moves the view kept of it.
     const shown = () => {
@@ -1092,7 +1124,17 @@ export class Pill {
       jumpToLatest() {
         if (shown()) self.post({ op: "latest", thread });
       },
-      stop,
+      rest(resting: boolean) {
+        // One let go of says nothing more, of the thread watched anew either.
+        if (stopped || !held || self.watched.get(key) !== held) return;
+        if (resting) held.shows?.delete(token);
+        self.showing(held, resting ? undefined : token);
+      },
+      stop() {
+        stopped = true;
+        held?.shows?.delete(token);
+        letGo();
+      },
     };
   }
 

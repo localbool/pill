@@ -281,6 +281,11 @@ interface Sub {
   tail?: { from: number; timer: ReturnType<typeof setTimeout> };
   /** Of a thread: the page shows it nowhere for now (`putToRest`), so its window goes only once in a while (`REST_EVERY`). */
   resting?: boolean;
+  /**
+   * Of a thread: the page was sent all it asked for, live, or that the hub refused it. Until then its window goes as it
+   * comes, at rest or not: one read ahead of being opened is there by the time it is.
+   */
+  settled?: boolean;
   /** Of a thread at rest that moved since its window was last sent: when it goes next. */
   restTimer?: ReturnType<typeof setTimeout>;
   /** Of a thread: the last `rest` that moved its view, said with each window since (`Value.gen`). */
@@ -2964,6 +2969,7 @@ export class Engine {
       // known of it, and the page is never sent less than it draws.
       was.what = what;
       was.limit = Math.max(was.limit ?? 200, what.limit ?? 200);
+      was.settled = false;
       this.lastLoad = now();
       this.wholeNow(was);
       this.touchedThreads.add(was.thread);
@@ -3518,6 +3524,7 @@ export class Engine {
     } else if (this.undrawn.get(thread) !== "slow" && !this.ahead(thread)) return;
     this.sentNow(sub);
     const value = this.firstPaint(sub, thread, this.window(thread, sub.limit ?? 200, sub));
+    if (value.failed !== undefined || (value.live && !value.loading && !value.hydrating)) sub.settled = true;
     out.push({ sub: sub.sub, value, ...(sub.gen !== undefined ? { gen: sub.gen } : {}) });
   }
 
@@ -4052,13 +4059,17 @@ export class Engine {
     sub.resting = true;
   }
 
-  /** The page shows the thread again (`ToWorker` `wake`): what moved while it was at rest goes now. */
+  /**
+   * The page shows the thread again (`ToWorker` `wake`): what moved while it was at rest goes now. Nothing older is asked
+   * for at rest, so what its view lacks since (a new line sent the hub's own tail, shorter than the view) is asked for.
+   */
   private wake(id: number) {
     const sub = this.subs.get(id);
     if (!sub?.thread) return;
     sub.resting = false;
     this.unpark(sub.thread);
-    if (!sub.restTimer) return;
+    if (!this.heldBack(sub.thread)) this.fill(sub.thread, sub.limit ?? 200);
+    if (!sub.restTimer && !this.pagingThread.has(sub.thread)) return;
     this.touchedThreads.add(sub.thread);
     this.flush();
   }
@@ -4168,7 +4179,7 @@ export class Engine {
         const held = this.heldBack(thread);
         for (const id of this.threadSubs.get(thread) ?? []) {
           const sub = this.subs.get(id);
-          if (sub?.resting) this.restLater(sub, thread);
+          if (sub?.resting && sub.settled) this.restLater(sub, thread);
           else if (sub) {
             if (!held) this.fill(thread, sub.limit ?? 200);
             this.threadValue(sub, thread, out);

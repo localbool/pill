@@ -111,6 +111,72 @@ test("page: a thread switched away from is held as fresh as on screen, and switc
   void p.pill.stop();
 });
 
+test("page: a thread only kept rests, its view as it is, until something shows it, and again once nothing does", async () => {
+  const p = page();
+  const rest = (sub: number) => ({ op: "rest", sub });
+  const wake = (sub: number) => ({ op: "wake", sub });
+  // Read ahead of being opened: at rest from the first, its window come all the same.
+  const got: Window[] = [];
+  const warm = p.pill.watchThread(A, (w) => got.push(w), 200, { resting: true });
+  const sub = p.subs().at(-1)!.sub;
+  assert.deepEqual([p.sent[0]!.op, ...p.told()], ["sub", rest(sub)], "subscribed, then at rest");
+  p.give(sub, win(A, 3));
+  assert.equal(got.at(-1)?.last, 3);
+  // Shown by one pane, then by two: told once.
+  const seen: Window[] = [];
+  const pane = p.pill.watchThread(A, (w) => seen.push(w));
+  const other = p.pill.watchThread(A, () => {});
+  assert.deepEqual(p.told(1), [rest(sub), wake(sub)]);
+  assert.equal(seen.at(-1)?.last, 3, "what was read ahead is drawn in the same tick");
+  // The reader up in it, older pieces read in. Out of sight, one pane still shows it; then none does.
+  pane.more(100);
+  pane.reading(2);
+  let at = p.sent.length;
+  pane.rest(true);
+  pane.rest(true);
+  assert.deepEqual(p.told(at), [], "the other pane shows it still");
+  other.stop();
+  assert.deepEqual(p.told(at), [rest(sub)], "never with `gen`: the view stays where its reader left it");
+  assert.equal(p.pill.thread(A)?.last, 3, "and is held");
+  p.give(sub, win(A, 4, { after: 7 }));
+  assert.deepEqual([seen.at(-1)?.last, seen.at(-1)?.after], [4, 7], "its listener is told still");
+  // Back on screen, then away again: the same subscription all along.
+  at = p.sent.length;
+  pane.rest(false);
+  pane.rest(false);
+  pane.rest(true);
+  assert.deepEqual(p.sent.slice(at), [wake(sub), rest(sub)]);
+  assert.deepEqual([p.subs().length, p.unsubs()], [1, []]);
+  // The pane let go of while the reading ahead goes on: it rests as it did, nothing said again; nor by a watch stopped.
+  at = p.sent.length;
+  pane.stop();
+  pane.rest(false);
+  assert.deepEqual(p.told(at), []);
+  // The last of them: its view was moved, so it is put back, as any thread left is.
+  warm.stop();
+  assert.deepEqual(p.told(at), [{ op: "rest", sub, gen: 1 }]);
+  // Read ahead again while kept: it rests already. Opened: shown. Closed: at rest, for the one that reads ahead.
+  at = p.sent.length;
+  const again = p.pill.watchThread(A, () => {}, 200, { resting: true });
+  assert.deepEqual(p.told(at), []);
+  const back = p.pill.watchThread(A, () => {});
+  back.rest(true);
+  back.rest(false);
+  back.stop();
+  assert.deepEqual(p.told(at), [wake(sub), rest(sub), wake(sub), rest(sub)]);
+  // One made at rest and shown since counts as shown until it stops, whatever else keeps the thread.
+  at = p.sent.length;
+  const turned = p.pill.watchThread(A, () => {}, 200, { resting: true });
+  turned.rest(false);
+  turned.stop();
+  assert.deepEqual(p.told(at), [wake(sub), rest(sub)]);
+  // Never moved, let go of by the last: at rest already, nothing more to say.
+  again.stop();
+  assert.equal(p.told(at).length, 2);
+  assert.deepEqual(p.unsubs(), []);
+  void p.pill.stop();
+});
+
 test("page: past the most, the thread left longest ago is let go of; past its time, each is", async () => {
   const p = page();
   const subs: number[] = [];
@@ -686,17 +752,91 @@ test("worker: a thread at rest is sent once in a while, whatever comes; shown ag
     r.engine.handle({ op: "wake", sub: a });
     await r.settle();
     assert.equal(r.windows(a).length, n + 3);
-    // Let go of, signed out or stopped with one owed: it never goes.
-    for (const end of [r.unsub, () => r.inside.signOut("revoked"), () => r.engine.stop()]) {
+  } finally {
+    r.engine.stop();
+  }
+  // Let go of, signed out or stopped with one owed: it never goes.
+  for (const how of ["unsub", "signOut", "stop"] as const) {
+    const r = rig({ hydrateAfter: 0 });
+    try {
       const sub = r.watch(A);
+      r.live(A, 0, 5);
+      await r.settle();
       r.engine.handle({ op: "rest", sub });
-      r.read({ t: "failed", req: 0, thread: A, reason: "no" } as HubFrame);
+      r.read({ t: "piece", thread: A, p: piece(6) } as HubFrame);
       await r.settle();
       const s = (r.engine as unknown as { subs: Map<number, { restTimer?: unknown }> }).subs.get(sub)!;
-      assert.ok(s.restTimer);
-      end(sub);
-      assert.equal(s.restTimer, undefined);
+      assert.ok(s.restTimer, how);
+      if (how === "unsub") r.unsub(sub);
+      else if (how === "signOut") r.inside.signOut("revoked");
+      else r.engine.stop();
+      assert.equal(s.restTimer, undefined, how);
+    } finally {
+      r.engine.stop();
     }
+  }
+});
+
+test("worker: a thread at rest from the first is sent whole as it comes, older pieces asked for, and only then once in a while", async () => {
+  const r = rig({ restEvery: 60_000 });
+  try {
+    const a = r.watch(A);
+    r.engine.handle({ op: "rest", sub: a });
+    // The hub's tail is shorter than the watch asks for, and is cut for a first paint.
+    r.live(A, 900, 100);
+    await r.settle();
+    assert.equal(r.windows(a).at(-1)!.last, 1_000, "its first window at once, at rest or not");
+    assert.equal(r.pages().length, 1, "the older pieces asked for");
+    r.read({ t: "pieces", req: r.pages()[0]!.req, thread: A, after: 780, pieces: range(781, 900) } as HubFrame);
+    await r.settle();
+    await until(() => !r.windows(a).at(-1)!.hydrating, 2_000, "the whole window");
+    const whole = r.windows(a).at(-1)!;
+    assert.deepEqual([whole.live, whole.loading, whole.pieces.length >= 200, whole.last], [true, false, true, 1_000]);
+    const n = r.windows(a).length;
+    r.read({ t: "piece", thread: A, p: piece(1_001) } as HubFrame);
+    await r.settle();
+    assert.equal(r.windows(a).length, n, "there now: what moves waits its turn");
+    r.engine.handle({ op: "wake", sub: a });
+    assert.deepEqual([r.windows(a).length, r.windows(a).at(-1)!.last], [n + 1, 1_001]);
+  } finally {
+    r.engine.stop();
+  }
+});
+
+test("worker: a new line opens the threads at rest as those shown, but not one the hub was told nobody sees; none is shown by it", async () => {
+  const r = rig({ hydrateAfter: 0, restEvery: 20 });
+  const pip = (thread: string) => r.read({ t: "cua_pip", thread_id: thread, seq: 1 } as unknown as HubFrame);
+  const pips = () => r.ops.filter((o) => o === "cua_pip").length;
+  try {
+    const [a, b] = [r.watch(A), r.watch(B)];
+    const c = r.watch(thr(3));
+    for (const t of [A, B, thr(3)]) r.live(t, 0, 300);
+    await r.settle();
+    r.engine.handle({ op: "rest", sub: a });
+    r.engine.handle({ op: "rest", sub: b });
+    pip(A);
+    assert.deepEqual(r.said("close"), [A]);
+    r.line.up = false;
+    r.inside.lineState("offline");
+    await r.settle();
+    r.line.up = true;
+    r.sent.length = 0;
+    const opened = r.inside.greet(false).filter((f) => f.t === "open").map((f) => (f as { thread: string }).thread);
+    assert.deepEqual(opened, [B, thr(3)]);
+    // Still at rest on the new line: a picture of it is seen by nobody.
+    pip(B);
+    assert.deepEqual([pips(), r.said("close")], [0, [B]]);
+    pip(thr(3));
+    assert.equal(pips(), 1, "the one shown is shown still");
+    assert.ok(c);
+    // The hub's own tail since, shorter than the view: shown again, what its view lacks is asked for.
+    r.engine.handle({ op: "wake", sub: b });
+    r.engine.handle({ op: "rest", sub: b });
+    r.live(B, 5_000, 50);
+    await until(() => r.windows(b).at(-1)!.last === 5_050, 2_000, "sent in its turn");
+    assert.deepEqual(r.pages(), [], "nothing older is asked for at rest");
+    r.engine.handle({ op: "wake", sub: b });
+    assert.deepEqual(r.pages().map((f) => [f.thread, f.before]), [[B, 5_001]]);
   } finally {
     r.engine.stop();
   }
@@ -904,6 +1044,48 @@ test("page and worker together: switched back to, a thread is there in the same 
     assert.equal(drawn?.last, 301);
     await sleep(30);
     assert.deepEqual(sent.map((f) => f.t), ["open", "open"]);
+  } finally {
+    await close();
+  }
+});
+
+test("page and worker together: a pane out of sight beside a reading ahead is closed on the hub at the first picture, and back it is where its reader was", async () => {
+  const { pill, engine, close } = await startLocal({ url: "ws://127.0.0.1:1/", token: "t", offline: true, locks: null });
+  const sent: ClientFrame[] = [];
+  Object.defineProperty(engine.line, "open", { get: () => true });
+  (engine.line as unknown as { send(f: ClientFrame): boolean }).send = (f) => sent.push(f) > 0;
+  const read = (f: object) => (engine as unknown as { frame(f: object, s: typeof SIZE): void }).frame(f, SIZE);
+  const picture = () => read({ t: "cua_pip", thread_id: A, seq: 1 });
+  let pictures = 0;
+  pill.onCuaPip(() => pictures++);
+  try {
+    const pane = pill.watchThread(A, () => {});
+    await until(() => sent.length > 0, 2_000, "the open");
+    read({ t: "pieces", thread: A, after: 0, pieces: range(1, 900), live: true });
+    await until(() => pill.thread(A)?.pieces.length === 200, 2_000, "its window whole");
+    pane.more(200);
+    await until(() => pill.thread(A)?.pieces.length === 400, 2_000, "older pieces");
+    pane.reading(510);
+    pill.watchThread(A, () => {}, 200, { resting: true });
+    await sleep(20);
+    picture();
+    await until(() => pictures === 1, 2_000, "seen on screen");
+    pane.rest(true);
+    await sleep(20);
+    picture();
+    picture();
+    await sleep(20);
+    assert.deepEqual([pictures, sent.map((f) => f.t)], [1, ["open", "close"]], "nobody sees it: closed on the hub, once");
+    const w = pill.thread(A)!;
+    assert.deepEqual([w.after, w.pieces.length, w.detached], [500, 400, undefined], "its view as its reader left it");
+    pane.rest(false);
+    await until(() => sent.length === 3, 2_000, "opened again");
+    assert.deepEqual(sent[2], { t: "open", thread: A, have: 900 });
+    read({ t: "pieces", thread: A, after: 900, pieces: range(901, 905), live: true });
+    await until(() => pill.thread(A)?.last === 905, 2_000, "what came meanwhile");
+    assert.equal(pill.thread(A)!.after, 500, "and still where its reader was");
+    picture();
+    await until(() => pictures === 2, 2_000, "seen again");
   } finally {
     await close();
   }
