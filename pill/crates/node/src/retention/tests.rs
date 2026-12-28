@@ -3272,7 +3272,7 @@ fn a_dry_run_asks_git_of_only_so_many_worktrees_at_a_time() {
 
     // No limit on what a sweep takes: a dry run has its own.
     let unlimited = Config { worktree_reap_limit: 0, ..config() };
-    let asked = |asked: usize, config: &Config, mode: SweepMode| TreeTally { taken: 0, asked }.may_ask(&fake, config, mode);
+    let asked = |asked: usize, config: &Config, mode: SweepMode| TreeTally { asked, ..TreeTally::default() }.may_ask(&fake, config, mode);
     assert!(asked(DRY_RUN_ASKS - 1, &unlimited, SweepMode::DryRun) && !asked(DRY_RUN_ASKS, &unlimited, SweepMode::DryRun));
     assert!(asked(DRY_RUN_ASKS, &unlimited, SweepMode::Apply) && asked(2, &limited, SweepMode::Apply) && !asked(2, &limited, SweepMode::DryRun));
 }
@@ -4892,6 +4892,25 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// A thread here archived five hours ago, that worked in `folder`.
+    fn archived_in(&self, ids: &mut IdGen, folder: &Path) -> ThreadRow {
+        let row = self.thread_in(ids.id(1), folder);
+        self.store.mark_archived(&row.thread, ms_ago(5 * AN_HOUR)).unwrap();
+        row
+    }
+
+    /// The worktrees a dry run counts and a sweep takes, `at`; neither with an
+    /// error.
+    fn worktrees_taken(&self, at: SystemTime) -> [usize; 2] {
+        [SweepMode::DryRun, SweepMode::Apply].map(|mode| {
+            let swept = sweep_with_mode(self, &config(), at, mode);
+            assert_eq!(swept.errors, 0, "{mode:?}: {swept:?}");
+            swept.worktrees
+        })
+    }
+}
+
 /// Whether git was asked of the worktree and it was kept for what is in it.
 fn is_kept_in_mind(tree: &Path) -> bool {
     kept_worktrees().contains_key(tree)
@@ -4933,7 +4952,8 @@ fn no_git_runs_for_a_worktree_where_a_vm_writes() {
     for thread in [&archived, &gone, &open] {
         fake.keep_in_vm(thread);
     }
-    assert_eq!(looked(&fake), ([0, 0], [true; 3]), "each in a VM itself");
+    fake.live_vms.insert(archived.as_str().to_owned());
+    assert_eq!(looked(&fake), ([0, 0], [true; 3]), "each in a VM itself, the archived one's there still");
     for thread in [&archived, &gone, &open] {
         fake.let_out(thread);
     }
@@ -4990,7 +5010,9 @@ fn a_stopped_nodes_worktrees_stay_where_its_vms_wrote() {
     let mut ids = IdGen::new();
     let repo = repository(&fake, "app");
     let trees = fake.worktrees_to_take(&mut ids, &repo);
-    let in_repo = fake.thread_in(ids.id(1), &repo).thread;
+    // Archived, which a running node takes for having ended its VM: with none to
+    // ask it is not told.
+    let in_repo = fake.archived_in(&mut ids, &repo).thread;
     let host = OfflineHost::new(&fake.data, Store::open(&fake.data.join("node.sqlite3")).unwrap()).unwrap();
     assert!(host.live_vm_keys().is_empty());
     let taken = |mode: SweepMode| sweep_with_mode(&host, &config(), later(5 * AN_HOUR), mode).worktrees;
@@ -5090,4 +5112,179 @@ fn a_removed_threads_clean_worktree_is_gits_and_one_gone_or_here_again_is_let_be
     assert!(clean_tree.symlink_metadata().is_err() && !branch_there(&repo, &crate::drive::worktree_branch(&clean)));
     assert_eq!(std::fs::read_to_string(again_tree.join("page.ts")).unwrap(), "not committed\n");
     assert_eq!(fake.store.deferred_worktree_removals().unwrap(), [again]);
+}
+
+/// No git runs in the folder a worktree was made from where a VM writes that
+/// alone: a folder in the repository, or another checkout of it. One not there
+/// holds nothing back, though a VM is elsewhere.
+#[test]
+fn no_git_runs_in_the_folder_a_worktree_was_made_from_where_a_vm_writes() {
+    if !has_git() {
+        return;
+    }
+    for what in ["a folder in it", "another checkout"] {
+        let fake = Fake::new("worktrees-vm-source");
+        let mut ids = IdGen::new();
+        let repo = repository(&fake, "app");
+        let source = if what == "another checkout" {
+            let beside = fake.data.join("beside");
+            git(&repo, &["worktree", "add", "-q", "-b", "member/beside", beside.to_str().unwrap()]);
+            beside
+        } else {
+            repo.join("src")
+        };
+        let made_from = |thread: &ThreadId, source: &Path| {
+            let worktree = ThreadWorktree { source: source.to_string_lossy().into_owned(), repo_root: repo.to_string_lossy().into_owned(), branch: None };
+            fake.store.set_worktree(thread, &worktree).unwrap();
+        };
+        let (thread, tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
+        made_from(&thread, &source);
+        let (other, other_tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
+        made_from(&other, &fake.data.join("not-there"));
+        let in_source = fake.thread_in(ids.id(1), &source).thread;
+        fake.keep_in_vm(&in_source);
+        assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1], "{what}: the one made from a folder not there");
+        assert!(other_tree.symlink_metadata().is_err(), "{what}");
+        assert!(tree.join("page.ts").is_file() && !is_kept_in_mind(&tree), "{what}: git ran where a VM writes");
+        fake.let_out(&in_source);
+        assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1], "{what}: once none does");
+    }
+}
+
+/// On a running node an archived thread kept in an Isolated VM holds back no
+/// worktree of the repository it worked in, once it is settled: not while it has
+/// a VM, is open, followed, busy, drains a slot or waits for the hub.
+#[test]
+fn an_archived_threads_vm_holds_back_no_worktree_once_it_is_settled() {
+    if !has_git() {
+        return;
+    }
+    let mut fake = Fake::new("worktrees-vm-over");
+    let mut ids = IdGen::new();
+    let repo = repository(&fake, "app");
+    let (own, tree) = fake.worktree_thread(&mut ids, &repo, "", Some(5 * AN_HOUR));
+    let whats = ["has a VM", "is open", "is followed", "is busy", "drains a slot", "waits for the hub", "settled"];
+    for what in whats {
+        let row = fake.archived_in(&mut ids, &repo);
+        match what {
+            "has a VM" => drop(fake.live_vms.insert(row.thread.as_str().to_owned())),
+            "is open" => fake.store.touch_active(&row.thread, now_ms()).unwrap(),
+            "is followed" => drop(fake.followed.insert(row.thread.clone())),
+            "is busy" => drop(fake.busy.insert(row.chat.clone())),
+            "drains a slot" => slot(&fake, &row.thread, "slot-1", "chat-draining", "draining"),
+            "waits for the hub" => spool(&fake, &row.thread, &[(1, false)]),
+            _ => {}
+        }
+        fake.keep_in_vm(&row.thread);
+        if what != "settled" {
+            assert_eq!(fake.worktrees_taken(two_hours_on()), [0, 0], "{what}");
+            assert!(tree.join("page.ts").is_file() && !is_kept_in_mind(&tree), "{what}: git ran");
+            fake.let_out(&row.thread);
+            fake.live_vms.clear();
+        }
+    }
+    // The worktree's own thread too.
+    fake.keep_in_vm(&own);
+    assert_eq!(fake.worktrees_taken(two_hours_on()), [1, 1]);
+    assert!(tree.symlink_metadata().is_err() && fake.kept_in_vm(&own).is_file());
+}
+
+/// A removed thread's folder does not go from around its worktree while a VM
+/// writes in that, whatever a guest made of it: without its `.git`, closed, or no
+/// folder at all. Once none does both go, and a dry run counts it once.
+#[cfg(unix)]
+#[test]
+fn a_removed_threads_folder_stays_around_a_worktree_a_vm_writes_in() {
+    use std::os::unix::fs::PermissionsExt;
+    if !has_git() {
+        return;
+    }
+    for what in ["without its .git", "closed", "a file"] {
+        let fake = Fake::new("worktrees-removed-odd");
+        let mut ids = IdGen::new();
+        let repo = repository(&fake, "app");
+        let (removed, tree) = fake.worktree_thread(&mut ids, &repo, "", None);
+        let link = fake.data.join("link");
+        std::os::unix::fs::symlink(tree.join("src"), &link).unwrap();
+        let in_tree = fake.thread_in(ids.id(1), &link).thread;
+        std::fs::remove_file(tree.join(".git")).unwrap();
+        match what {
+            "closed" => std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o000)).unwrap(),
+            "a file" => {
+                std::fs::remove_dir_all(&tree).unwrap();
+                std::fs::write(&tree, "a guest's\n").unwrap();
+            }
+            _ => {}
+        }
+        fake.store.defer_worktree_removal(&removed).unwrap();
+        fake.keep_in_vm(&in_tree);
+        // Well past the keep of a folder of no thread's.
+        let now = later(3 * DAY);
+        for mode in [SweepMode::DryRun, SweepMode::Apply] {
+            let swept = sweep_with_mode(&fake, &config(), now, mode);
+            assert_eq!((swept.worktrees, swept.thread_dirs, swept.bytes, swept.errors), (0, 0, 0, 0), "{what}, {mode:?}: {swept:?}");
+            assert!(tree.symlink_metadata().is_ok(), "{what}, {mode:?}: it went where a VM writes");
+        }
+        fake.let_out(&in_tree);
+        let dry = sweep_with_mode(&fake, &config(), now, SweepMode::DryRun);
+        assert_eq!((dry.worktrees, dry.thread_dirs, dry.errors), (1, 0, 0), "{what}: {dry:?}");
+        let swept = sweep(&fake, &config(), now);
+        assert_eq!((swept.worktrees, swept.errors), (1, 0), "{what}: {swept:?}");
+        assert!(tree.parent().unwrap().symlink_metadata().is_err(), "{what}: its folder stays");
+        assert!(fake.store.deferred_worktree_removals().unwrap().is_empty(), "{what}");
+    }
+}
+
+/// A thread's folder with one in it that cannot be read is never taken for one
+/// with no repository in it.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_may_hold_a_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    // SAFETY: geteuid reads the process's user and touches no memory.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let fake = Fake::new("closed-folder");
+    let gone: ThreadId = IdGen::new().id(1);
+    let dir = fake.data.join("threads").join(gone.as_str());
+    let shut = dir.join("shut");
+    write(&shut.join("repo/.git/HEAD"), 10);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let swept = sweep(&fake, &config(), later(3 * DAY));
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(swept.thread_dirs, 0, "{swept:?}");
+    assert!(shut.join("repo/.git/HEAD").is_file());
+}
+
+/// A removed thread's worktree passed over because the round took as many as it
+/// may is left for git, which takes its branch too; one git takes none of goes
+/// all the same.
+#[test]
+fn a_removed_threads_worktree_past_the_limit_is_left_for_git() {
+    if !has_git() {
+        return;
+    }
+    let fake = Fake::new("worktrees-removed-limit");
+    let mut ids = IdGen::new();
+    let repo = repository(&fake, "app");
+    let trees = [(); 3].map(|()| fake.worktree_thread(&mut ids, &repo, "", None));
+    let (bare, bare_tree) = fake.worktree_thread(&mut ids, &repo, "", None);
+    std::fs::remove_file(bare_tree.join(".git")).unwrap();
+    for thread in trees.iter().map(|(thread, _)| thread).chain([&bare]) {
+        fake.store.defer_worktree_removal(thread).unwrap();
+    }
+    let one = Config { worktree_reap_limit: 1, ..config() };
+    let now = later(5 * AN_HOUR);
+    for (round, taken) in [2, 1, 1].into_iter().enumerate() {
+        for mode in [SweepMode::DryRun, SweepMode::Apply] {
+            let swept = sweep_with_mode(&fake, &one, now, mode);
+            assert_eq!((swept.worktrees, swept.errors), (taken, 0), "round {round}, {mode:?}: {swept:?}");
+        }
+        let left = trees.iter().filter(|(_, tree)| tree.symlink_metadata().is_ok()).count();
+        let branches = trees.iter().filter(|(thread, _)| branch_there(&repo, &crate::drive::worktree_branch(thread))).count();
+        assert_eq!((left, branches), (2 - round, 2 - round), "one went without its branch");
+        assert!(bare_tree.symlink_metadata().is_err());
+    }
+    assert!(fake.store.deferred_worktree_removals().unwrap().is_empty());
 }

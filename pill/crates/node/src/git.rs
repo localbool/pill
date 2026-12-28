@@ -608,8 +608,8 @@ pub fn worktree_common_pin(worktree: &Path) -> PathBuf {
 pub(crate) fn pinned_common(worktree: &Path) -> Result<Option<PathBuf>, String> {
     use std::io::Read;
     let pin = worktree_common_pin(worktree);
-    if pin.symlink_metadata().is_err() {
-        return Ok(None);
+    if let Err(err) = pin.symlink_metadata() {
+        return if err.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(format!("{}: {err}", pin.display())) };
     }
     let said = (|| {
         let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &pin, true)?;
@@ -1873,6 +1873,8 @@ mod tests {
         std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
         assert!(root.join("loop/tree").symlink_metadata().is_err());
         assert!(remove_path(&root.join("loop/tree")).is_err());
+        assert_eq!(pinned_common(&root.join("tree")), Ok(None));
+        assert!(pinned_common(&root.join("loop/tree")).is_err(), "what cannot be looked at was taken for none noted");
         assert_eq!(remove_path(&root.join("loop")), Ok(()), "the link itself goes");
         std::fs::remove_dir(&root).unwrap();
     }

@@ -2314,10 +2314,12 @@ impl VmLooks {
 
     /// [`VmLooks::look`] off Tokio, and with no node running: of the threads in
     /// `store`, those kept in an Isolated VM on the node whose folder is `data`,
-    /// and those of `live_vms`, which have one now.
-    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, place: &Path) -> bool {
+    /// but for those whose VM `is_over` says will write no more, and those of
+    /// `live_vms`, which have one now.
+    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, is_over: impl Fn(&str) -> bool, place: &Path) -> bool {
         let looked = threads_now(store, (self.version, self.threads.clone())).and_then(|(version, threads)| {
             let mut direct = crate::vm::isolated_keys_at(data).map_err(kept_untold)?;
+            direct.retain(|key| !is_over(key));
             direct.extend(live_vms.iter().cloned());
             let kept = crate::node::isolated_among_with(&threads, &direct);
             Ok((version, threads, kept, Some(direct)))
@@ -2374,8 +2376,12 @@ impl VmLooks {
         self.reached(place, found)
     }
 
-    /// [`VmLooks::told`] off Tokio, for the node whose folder is `data`.
+    /// [`VmLooks::told`] off Tokio, for the node whose folder is `data`: every
+    /// place is a VM's where the last [`VmLooks::look_sync`] did not tell.
     fn told_sync(&mut self, data: &Path, place: &Path, tell: fn(&Path, &[PathBuf]) -> Reach) -> Reach {
+        if self.direct.is_none() {
+            return Reach::Protected;
+        }
         let named = self.named();
         if named.is_empty() {
             return Reach::Safe;
@@ -2670,8 +2676,9 @@ static SWEEP_TURN: AtomicUsize = AtomicUsize::new(0);
 
 /// The places of a sweep in the order it looks at them, each with whether it is
 /// one a removal `left`: one that threads work in (`active`), then one left,
-/// and so on, then the rest of the longer; each beginning `turn` places on. So
-/// no slow or failing few come first in every sweep and keep it from the rest.
+/// and so on, then the rest of the longer; each beginning `turn` places on, and
+/// one left first at every other turn. So no slow or failing few, nor one alone,
+/// come first in every sweep and keep it from the rest.
 fn by_turns<'a>(mut active: Vec<&'a PathBuf>, mut left: Vec<&'a PathBuf>, turn: usize) -> Vec<(&'a PathBuf, bool)> {
     for places in [&mut active, &mut left] {
         if !places.is_empty() {
@@ -2682,7 +2689,10 @@ fn by_turns<'a>(mut active: Vec<&'a PathBuf>, mut left: Vec<&'a PathBuf>, turn: 
     let mut order = Vec::with_capacity(active.len() + left.len());
     let (mut active, mut left) = (active.into_iter(), left.into_iter());
     loop {
-        let next = [active.next().map(|place| (place, false)), left.next().map(|place| (place, true))];
+        let mut next = [active.next().map(|place| (place, false)), left.next().map(|place| (place, true))];
+        if turn % 2 == 1 {
+            next.reverse();
+        }
         if next == [None, None] {
             return order;
         }
@@ -4101,9 +4111,12 @@ mod tests {
         std::fs::create_dir_all(&kept).unwrap();
         let (data, none) = (place.data(), HashSet::new());
 
+        let never = |_: &str| false;
+
         let mut looks = VmLooks::default();
         assert!(looks.thread_in_a_vm(&three.thread), "nothing was looked at yet");
-        assert!(looks.look_sync(&data, &store, &none, &at("one")));
+        assert_eq!([looks.reach_sync(&data, &at("three")), looks.overlaps_sync(&data, &at("three"))], [Reach::Protected; 2], "nothing was looked at yet");
+        assert!(looks.look_sync(&data, &store, &none, never, &at("one")));
         assert!([&one.thread, &two.thread, &three.thread, &gone].iter().all(|thread| !looks.thread_in_a_vm(thread)));
         assert_eq!([looks.reach_sync(&data, &at("one")), looks.overlaps_sync(&data, &at("gone"))], [Reach::Safe; 2], "no VM: any place is safe");
 
@@ -4111,28 +4124,43 @@ mod tests {
         for thread in [&one.thread, &gone] {
             std::fs::write(kept.join(thread.as_str()), "").unwrap();
         }
-        assert!(looks.look_sync(&data, &store, &none, &at("one")));
+        assert!(looks.look_sync(&data, &store, &none, never, &at("one")));
         assert!(Arc::ptr_eq(&read, &looks.threads), "the threads were read again with nothing written");
         assert!([&one.thread, &two.thread, &gone].iter().all(|thread| looks.thread_in_a_vm(thread)) && !looks.thread_in_a_vm(&three.thread));
         for (name, reach, overlap) in [("one/sub", Reach::Protected, Reach::Protected), ("two", Reach::Protected, Reach::Protected), ("three", Reach::Safe, Reach::Safe), ("gone", Reach::Missing, Reach::Missing), ("", Reach::Safe, Reach::Protected)] {
             assert_eq!((looks.reach_sync(&data, &at(name)), looks.overlaps_sync(&data, &at(name))), (reach, overlap), "{name:?}");
         }
 
+        // One whose VM is over is in none, nor is one under it; but for a VM it
+        // has now.
+        let one_over = |key: &str| key == one.thread.as_str();
+        assert!(looks.look_sync(&data, &store, &none, one_over, &at("one")));
+        assert!(looks.thread_in_a_vm(&gone) && ![&one.thread, &two.thread].iter().any(|thread| looks.thread_in_a_vm(thread)));
+        assert_eq!(looks.reach_sync(&data, &at("one")), Reach::Safe);
+        assert!(looks.look_sync(&data, &store, &HashSet::from([one.thread.as_str().to_owned()]), one_over, &at("one")));
+        assert!(looks.thread_in_a_vm(&one.thread) && looks.thread_in_a_vm(&two.thread));
+
         // By the VM it has alone.
-        assert!(looks.look_sync(&data, &store, &HashSet::from([three.thread.as_str().to_owned()]), &at("three")));
+        assert!(looks.look_sync(&data, &store, &HashSet::from([three.thread.as_str().to_owned()]), never, &at("three")));
         assert!(looks.thread_in_a_vm(&three.thread));
         assert_eq!(looks.reach_sync(&data, &at("three")), Reach::Protected);
 
         std::fs::remove_dir_all(&kept).unwrap();
         std::fs::write(&kept, "").unwrap();
+        #[cfg(unix)]
         let heard = Heard::default();
+        #[cfg(unix)]
         let _here = tracing::subscriber::set_default(heard.clone());
         for name in ["one", "two", "three"] {
-            assert!(!looks.look_sync(&data, &store, &none, &at(name)), "which are kept in one does not read");
+            assert!(!looks.look_sync(&data, &store, &none, never, &at(name)), "which are kept in one does not read");
             assert!(looks.thread_in_a_vm(&gone) && looks.thread_in_a_vm(&three.thread));
+            assert_eq!([looks.reach_sync(&data, &at(name)), looks.overlaps_sync(&data, &at(name))], [Reach::Protected; 2]);
         }
-        let said: Vec<_> = heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect();
-        assert!(said.len() == 1 && said[0].contains("which threads are kept in one"), "{said:?}");
+        #[cfg(unix)]
+        {
+            let said: Vec<_> = heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect();
+            assert!(said.len() == 1 && said[0].contains("which threads are kept in one"), "{said:?}");
+        }
     }
 
     /// Where which threads are kept in a VM does not read, a place is taken for
@@ -4146,14 +4174,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&kept);
         std::fs::create_dir_all(place.data().join("vm")).unwrap();
         std::fs::write(&kept, "").unwrap();
+        #[cfg(unix)]
         let heard = Heard::default();
+        #[cfg(unix)]
         let _here = tracing::subscriber::set_default(heard.clone());
         let mut looks = VmLooks::default();
         for _ in 0..3 {
             assert_eq!(looks.reach(&node, &place.work()).await, Reach::Protected);
         }
-        let said: Vec<_> = heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect();
-        assert!(said.len() == 1 && said[0].contains("which threads are kept in one"), "{said:?}");
+        #[cfg(unix)]
+        {
+            let said: Vec<_> = heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect();
+            assert!(said.len() == 1 && said[0].contains("which threads are kept in one"), "{said:?}");
+        }
         assert!(a_vm_writes_in_other(&node, &place.work(), &node.new_id()).await);
         node.engine.shutdown().await;
     }
@@ -4196,10 +4229,12 @@ mod tests {
         let (active, left) = (paths(&["a", "b", "c", "d"]), paths(&["x", "y"]));
         let order = |active: &[PathBuf], left: &[PathBuf], turn: usize| by_turns(active.iter().collect(), left.iter().collect(), turn).into_iter().map(|(place, left)| format!("{}{}", place.display(), if left { "!" } else { "" })).collect::<Vec<_>>().join(" ");
         assert_eq!(order(&active, &left, 0), "a x! b y! c d");
-        assert_eq!(order(&active, &left, 1), "b y! c x! d a");
+        assert_eq!(order(&active, &left, 1), "y! b x! c d a");
         assert_eq!(order(&active, &left, 2), "c x! d y! a b");
-        assert_eq!(order(&active, &left, usize::MAX), "d y! a x! b c");
+        assert_eq!(order(&active, &left, usize::MAX), "y! d x! a b c");
         assert_eq!(order(&left, &active, 0), "x a! y b! c! d!");
+        // One alone that takes all of a sweep's time does not in the next.
+        assert_eq!([0, 1, 2].map(|turn| order(&active[..1], &left, turn)), ["a x! y!", "y! a x!", "a x! y!"]);
         assert_eq!((order(&active, &[], 5), order(&[], &left, 5), order(&[], &[], 5)), ("b c d a".into(), "y! x!".into(), String::new()));
     }
 

@@ -5257,8 +5257,9 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
 /// writes the worktree or a repository it is of, by its files or as noted
 /// ([`crate::checkpoints::a_vm_writes`]), nor where which that is cannot be
 /// read: its branch stays, and the worktree goes without git where nothing
-/// writes in it any more ([`remove_walled_worktree`]). One that stays is left
-/// for the retention sweep. One whose repository is gone, where no VM writes the
+/// writes in it any more ([`remove_walled_worktree`]), as one goes whose `.git`
+/// a guest took away. One that stays, or cannot be looked into, is left for the
+/// retention sweep. One whose repository is gone, where no VM writes the
 /// worktree itself, is only a leftover folder: it goes with no git run
 /// ([`crate::git::remove_leftover_worktree`]).
 async fn remove_own_worktree(node: &Node, thread: &ThreadId) -> bool {
@@ -5269,14 +5270,22 @@ async fn remove_own_worktree(node: &Node, thread: &ThreadId) -> bool {
     let _worktree = lock.lock().await;
     let noted = node.store().worktree(thread).map(|noted| noted.map(|noted| crate::sessions::expand(&noted.repo_root)));
     let dot_git = tree.join(".git").symlink_metadata();
-    // Never said to be gone where a guest may only have closed it.
     if let Err(err) = &dot_git
-        && err.kind() != std::io::ErrorKind::NotFound
         && tree.symlink_metadata().is_ok()
-        && in_a_vm(node, thread)
     {
-        tracing::warn!(%thread, tree = %tree.display(), error = %err, "the removed thread's worktree stays: it could not be looked into");
-        return false;
+        // Never said to be gone where a guest, whosever, may only have closed it.
+        if err.kind() != std::io::ErrorKind::NotFound {
+            tracing::warn!(%thread, tree = %tree.display(), error = %err, "the removed thread's worktree stays: it could not be looked into");
+            return false;
+        }
+        // Nor where one may have taken its `.git` away.
+        if in_a_vm(node, thread) || a_vm_writes_in(node, &tree).await {
+            if let Err(err) = &noted {
+                tracing::warn!(%thread, error = %err, "where the removed thread's worktree was made from could not be read: it stays");
+                return false;
+            }
+            return remove_walled_worktree(node, thread, &tree).await;
+        }
     }
     if dot_git.is_ok() {
         let root = match &noted {
@@ -9608,11 +9617,86 @@ mod tests {
             std::fs::rename(&tree, &aside).unwrap();
             std::fs::write(&tree, "").unwrap();
             assert!(!remove_own_worktree(&node, &row.thread).await, "one that cannot be looked into was said to be gone");
+            // Whether the thread is in a VM itself or not: another's may be why.
+            vm.let_out(row.thread.as_str()).unwrap();
+            assert!(!remove_own_worktree(&node, &row.thread).await, "one that cannot be looked into was said to be gone, of a thread in no VM");
             std::fs::remove_file(&tree).unwrap();
             std::fs::rename(&aside, &tree).unwrap();
+
+            // Its `.git` taken away by another's guest, or by its own.
+            let dot_git = std::fs::read(tree.join(".git")).unwrap();
+            std::fs::remove_file(tree.join(".git")).unwrap();
+            vm.keep_in(in_tree.as_str()).unwrap();
+            stays("a VM writes in it, and took its .git away").await;
+            vm.let_out(in_tree.as_str()).unwrap();
+            vm.keep_in(row.thread.as_str()).unwrap();
+            std::fs::create_dir_all(tree.join("vendored/.git")).unwrap();
+            assert!(remove_own_worktree(&node, &row.thread).await);
+            assert!(tree.symlink_metadata().is_err(), "said to be gone, and there");
+            assert!(git_in(&repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", worktree_branch(&row.thread))]).0, "git ran");
+            vm.let_out(row.thread.as_str()).unwrap();
+            // (There again, for what follows.)
+            std::fs::create_dir(&tree).unwrap();
+            std::fs::write(tree.join(".git"), dot_git).unwrap();
         }
         assert!(remove_own_worktree(&node, &row.thread).await);
         assert!(tree.symlink_metadata().is_err());
+        node.engine.shutdown().await;
+    }
+
+    /// Archived, a thread that ran in an Isolated VM has none that writes: once it
+    /// is settled the sweep takes its worktree, and others of the repository it
+    /// worked in, though it is kept that it runs in one. Not while it is open, nor
+    /// by a look with no node running, which cannot tell.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_isolated_thread_archived_holds_no_worktree_back() {
+        use crate::retention::{Config, NodeHost, OfflineHost, SweepMode, sweep_with_mode};
+        if !git_in(&std::env::temp_dir(), &["--version"]).0 {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("archived-isolated");
+        let node = place.node().await;
+        let mut at = Reopening::on(place.work(), place.data());
+        let repo = at.repo.clone();
+        let [(own, own_tree), (_, other_tree)] = [at.thread(&repo, "").await, at.thread(&repo, "").await];
+        // In the repository itself, as one that only reads works.
+        let reader = ThreadRow { thread: node.new_id(), chat: uuid::Uuid::new_v4().to_string(), folder: repo.to_string_lossy().into_owned(), ..thread_on("claude-code", None, None) };
+        at.store.add_thread(&reader).unwrap();
+        for row in [&own, &reader] {
+            node.shared.vm.keep_in(row.thread.as_str()).unwrap();
+        }
+        let now = std::time::SystemTime::now() + Duration::from_secs(5 * 3600);
+        let sweep = async |node: &Arc<Node>| {
+            let host = NodeHost(node.clone());
+            tokio::task::spawn_blocking(move || sweep_with_mode(&host, &Config::default(), now, SweepMode::Apply).worktrees).await.unwrap()
+        };
+        assert_eq!(sweep(&node).await, 0, "one open works in the repository");
+        let live = |row: &ThreadRow| at.store.lifecycle_dirs().unwrap().iter().any(|line| line.thread == row.thread && line.live);
+        for row in [&own, &reader] {
+            archive(&node, ArchiveThread { id: uuid::Uuid::new_v4().to_string(), thread: row.thread.clone(), remove: false }).await.unwrap();
+            assert!(at.store.archived_at(&row.thread).unwrap().is_some());
+            // Ending it has it followed, for a while yet: let go here as the
+            // follower does once it is asleep, and the node started again.
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !live(row) && std::time::Instant::now() < until {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        assert_eq!(sweep(&node).await, 0, "they are followed still");
+        node.engine.shutdown().await;
+        drop(node);
+        for row in [&own, &reader] {
+            at.store.set_live(&row.thread, false).unwrap();
+            assert!(!at.store.has_unacked_or_open(&row.thread).unwrap());
+        }
+        let node = place.node().await;
+        assert!([&own, &reader].iter().all(|row| node.shared.vm.is_kept_in(row.thread.as_str())), "archiving lets none out");
+        let offline = OfflineHost::new(&place.data(), Store::open(&place.data().join("node.sqlite3")).unwrap()).unwrap();
+        let counted = tokio::task::spawn_blocking(move || sweep_with_mode(&offline, &Config::default(), now, SweepMode::DryRun).worktrees).await.unwrap();
+        assert_eq!(counted, 0, "with no node to ask");
+        assert!(own_tree.is_dir() && other_tree.is_dir());
+        assert_eq!(sweep(&node).await, 2);
+        assert!(own_tree.symlink_metadata().is_err() && other_tree.symlink_metadata().is_err());
         node.engine.shutdown().await;
     }
 
