@@ -380,7 +380,7 @@ test("a sheet drawn in the page's column stands over the window: none of the col
   const css = read("design/settings-surfaces.css").replace(/\/\*[\s\S]*?\*\//g, "");
   const none = css.indexOf('html[data-u-at] .us-page .u-set-col > :is(.u-scrim, .u-sheet) {\n  margin-top: 0;\n}');
   // It ties with the phone's 32px over every part: the later one holds.
-  const room = css.indexOf('html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child):where(');
+  const room = css.indexOf('html[data-u-at="phone"] .us-page .u-set-col > :not(:first-child) {');
   assert.ok(room > 0 && none > room, `${room} ${none}`);
 });
 
