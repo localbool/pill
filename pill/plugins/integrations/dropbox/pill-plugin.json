@@ -10,6 +10,10 @@
   "icon": "icon.svg",
   "summary": "Files, folders, shared links and file requests",
   "about": "Finds, reads and organizes files, brings back earlier versions, and collects files other people send you.",
+  "instead": {
+    "id": "dev.pill.dropbox-sign",
+    "says": "To get documents signed, use"
+  },
   "tags": [
     "dropbox",
     "files",
