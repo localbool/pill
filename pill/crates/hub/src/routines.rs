@@ -4934,6 +4934,12 @@ mod tests {
             let failed = poll_result(Err(IntegrationCallError::Transport(why.into()))).unwrap_err();
             assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {why}"), infra: true });
         }
+        // Nor one never sent, for its machine was away as what a removed
+        // profile left was to be wiped first; refused by it, it is not.
+        for transport in [true, false] {
+            let failed = poll_result(Err(IntegrationCallError::NotSent { why: "Studio is away".into(), transport })).unwrap_err();
+            assert_eq!(failed, PollFailed { why: "its integration call did not run: Studio is away".into(), infra: transport });
+        }
         let older = "Studio runs a pill.dev from before integrations run for other machines: update this machine's pill.dev, then retry";
         let failed = poll_result(Err(IntegrationCallError::Other(older.into()))).unwrap_err();
         assert_eq!(failed, PollFailed { why: format!("its integration call did not run: {older}"), infra: false });

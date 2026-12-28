@@ -2360,20 +2360,16 @@ async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &st
         return Err(NODE_GONE.into());
     }
     let entry = way.custom_plugins.for_agents().get(integration).cloned().ok_or_else(|| format!("{integration} is not in the catalog"))?;
-    // With no profile, its connection's own use, as it is now: a session does
-    // not say which it began under. None is left to stop it by once that is
-    // disconnected, and a stop opens nothing: it is tried all the same.
-    let (id, of) = (session.profile_id.clone(), integration.to_owned());
-    let (profile, planned) = way
-        .record
-        .read(move |store| {
-            let profile = id.map(|id| store.find::<IntegrationProfileRow>(id.as_str())).transpose()?.flatten();
-            let connection = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == of);
-            let planned = super::Planned::of(profile.as_ref(), connection.as_ref());
-            Ok((profile, planned))
-        })
-        .await
-        .map_err(|err| err.to_string())?;
+    // With no profile, held to no connection: a session does not say which it
+    // began under, and a stop opens nothing. It is tried all the same once that
+    // is disconnected, or some profile has its slug.
+    //
+    // With one, that very profile's, gone or not: once it is removed, its stop
+    // is refused rather than run under the slug and sign-in of another, which
+    // would find no such session and say it had stopped it.
+    let planned = session.profile_id.clone().map_or(super::Planned::Unconnected, super::Planned::Profile);
+    let id = session.profile_id.clone();
+    let profile = way.record.read(move |store| Ok(id.map(|id| store.find::<IntegrationProfileRow>(id.as_str())).transpose()?.flatten())).await.map_err(|err| err.to_string())?;
     let slug = profile.as_ref().map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     let run = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;

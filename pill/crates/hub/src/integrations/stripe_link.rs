@@ -392,8 +392,11 @@ struct Watch {
     ask: Option<AskId>,
     outward: Option<OutwardActionId>,
     profile: Option<IntegrationProfileRow>,
-    /// What it is asked after under: with no profile, the connection it was
-    /// made under, never one connected since.
+    /// What it is asked after under, `profile` and `node` with it: as the
+    /// latest call that reached it was ([`SpendWatchRegistry::watch`]), or,
+    /// found again from its ask ([`from_ask`]), as the ask's profile, else the
+    /// connection there is now. Once that is gone, asking after it is refused
+    /// until a later call reaches it.
     planned: Planned,
     node: NodeId,
     deadline: Instant,
@@ -1545,6 +1548,21 @@ mod tests {
         reg.watch("lsrq_1", watch()).unwrap();
         let kept = reg.get("lsrq_1").unwrap();
         assert_eq!((kept.card_label.as_deref(), kept.merchant.as_deref()), (Some("Visa 4242"), Some("Shop")), "a later watch that says less never forgets them");
+        // Asked after as the latest call that reached it was, whole: its
+        // profile, what it was planned for and its machine, and back to none.
+        let link: IntegrationProfileRow = serde_json::from_value(json!({
+            "id": "ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1", "integration_id": INTEGRATION, "name": "Work", "slug": "work", "capability_tier": "standard", "created_at": 1, "updated_at": 1, "created_rev": 1, "rev": 1,
+        }))
+        .unwrap();
+        let attic: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap();
+        let connection = Planned::Connection("icn_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap());
+        for (profile, planned, node) in [(Some(link.clone()), Planned::Profile(link.id.clone()), attic), (None, connection, watch().node)] {
+            let moved = Watch { profile: profile.clone(), planned: planned.clone(), node: node.clone(), ..watch() };
+            assert_eq!(reg.watch("lsrq_1", moved), Some((epoch, false)), "followed on, not anew");
+            let kept = reg.get("lsrq_1").unwrap();
+            assert_eq!((kept.profile.map(|p| p.id), kept.planned, kept.node), (profile.map(|p| p.id), planned, node));
+            assert_eq!((kept.epoch, kept.ask.is_some(), kept.card_label.as_deref(), kept.merchant.as_deref()), (epoch, true, Some("Visa 4242"), Some("Shop")), "what it knew stays");
+        }
         for i in 1..SPEND_WATCH_MOST {
             assert!(reg.watch(&format!("lsrq_x{i}"), watch()).is_some());
         }
