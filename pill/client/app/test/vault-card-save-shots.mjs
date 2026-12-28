@@ -8,6 +8,7 @@
 //
 // `--extra` draws what that walk leaves out, measured alike: the longest words an asker may give, a wrong password, a phone
 // with its keyboard up, a 360px phone, a member who is not the owner, and both Chinese catalogs on a phone.
+// Chinese needs a font that has it (fonts-noto-cjk): without one, every word is drawn as an empty box.
 //
 //   CHROME=… node test/vault-card-save-shots.mjs --out /tmp/card-save [--frames desk,tablet,phone] [--modes ink,paper] [--extra]
 
@@ -185,7 +186,8 @@ for (const { frames, finger, locales } of RUNS) {
         const keys = async (scope) => {
           await app.run(`(document.querySelector(${J(`${scope} .vpf-in`)}).focus(), true)`);
           await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height - KEYS, deviceScaleFactor: 2, mobile: true });
-          await sleep(200);
+          // The browser brings the field it was typing in back into view a moment after the page shrinks: scrolled before that, it is undone.
+          await sleep(1_000);
           await app.run(`(document.querySelector(${J(`${scope} ${YES}`)}).scrollIntoView({ block: "end" }), true)`);
         };
         const drop = (ask) => cmd(app.hub, "ask.withdraw", { ask, note: "Drawn" }, thread);
