@@ -56,7 +56,7 @@ import { lastOn, moved, placesList, unplacedNodes } from "./projectPlaces";
 import { integrationRows, useCatalog, useMachines } from "./integrations/api";
 import { ActiveLinks, PUBLIC_LINKS_HINT, PUBLIC_LINKS_NAME } from "../chat/SharedLinks";
 import { cardsOnHub } from "../chat/cardsData";
-import { accessSays, entryOf, machineName, policyFor, profileMachine, withReason, accessAcross, accessInRow, shownAs, shownProfiles, unifiedIds } from "./integrations/catalog";
+import { accessSays, entryOf, machineName, policyFor, profileMachine, withReason, accessAcross, accessInRow, shownAs, shownProfiles, unifiedIds, profilesNow } from "./integrations/catalog";
 import type { Entry, ProfileRow } from "./integrations/types";
 import { openIntegrations } from "./integrations/launch";
 import { gitLeft, gitState } from "./integrations/Area";
@@ -348,7 +348,7 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
     ints.connections().flatMap((k) => {
       const e = entryOf(catalog(), k.integration_id);
       if (!e) return [];
-      const profiles = shownProfiles(e.id, ints.profiles().filter((p) => p.integration_id === k.integration_id));
+      const profiles = shownProfiles(e.id, profilesNow(e, k, ints.profiles().filter((p) => p.integration_id === k.integration_id), machines()));
       const policy = policyFor(ints.policies(), { kind: "project", project: id() }, k.integration_id);
       // Your Browser's and Dia's: a Dia on one of two Macs is told by its machine.
       const on = unifiedIds(shownAs(e.id)).length > 1 ? (p: ProfileRow) => machineName(machines(), profileMachine(k, p)) : undefined;

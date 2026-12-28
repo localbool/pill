@@ -76,7 +76,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, namedEntry, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, profileSignsIn, settingsPathOf, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, labelStands, levelWord, machineIn, machineName, mayPasteCode, namedEntry, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, profileSignsIn, settingsPathOf, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf, profilesNow } from "./catalog";
 import { BrowserChips } from "./BrowserChips";
 import type { BrowserPicking } from "./BrowserChips";
 import { fillWords } from "./ExtensionPairSetup";
@@ -831,7 +831,9 @@ function Frame(props: FrameProps): JSX.Element {
   /** Profiles this sheet made and removed to make again: the rows may still list one for a moment. */
   const removedDrafts = new Set<string>();
   const profiles = () => profilesOf(rows.profiles(), e.id).filter((p) => !removedDrafts.has(p.id));
-  const again = req.again ? profilesOf(rows.profiles(), e.id).find((p) => p.id === req.again || p.slug === req.again) : undefined;
+  // By what its machine is called now: allowed again after a rename, its label then reads as it was, and is left with the name.
+  const againRow = req.again ? profilesOf(rows.profiles(), e.id).find((p) => p.id === req.again || p.slug === req.again) : undefined;
+  const again = againRow && profilesNow(e, connectionOf(rows.connections(), e.id), [againRow], untrack(props.machines))[0];
   const first = !conn();
   /**
    * Whether the integration had a profile when the sheet opened: read once, so the title stays put while the sheet's own
@@ -1597,7 +1599,7 @@ function Frame(props: FrameProps): JSX.Element {
     const id = m.profile ?? ours.profile;
     // The account that answered is kept on the profile, a first sign-in's and one signed in again alike (the account
     // behind a refreshed token may be another, or named now where it was not before).
-    if (id && m.account && !m.accountKept && (!again || m.account !== again.account_label)) await profileUpdate({ profile: id, account_label: m.account });
+    if (id && m.account && !m.accountKept && (!again || !labelStands(e, again, m.account))) await profileUpdate({ profile: id, account_label: m.account });
     // Closed or stopped meanwhile: taken back, so its project is never given it.
     if (!live(my)) return;
     // A raise agreed to here is kept only now that its sign-in has answered. A hosted server's was raised by the hub as it

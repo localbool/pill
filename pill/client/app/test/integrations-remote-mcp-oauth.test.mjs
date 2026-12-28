@@ -2712,12 +2712,13 @@ async function againSheet(setup, fields, provider) {
     "./launch": { setupRequest: () => request, closeSetup: () => {} },
     "./api": {
       useCatalog: () => Object.assign(() => [entry], { loaded: () => true, failed: () => false, reload: () => {} }),
+      useMachines: () => Object.assign(() => [], { loaded: () => true }),
       integrationRows: () => ({ connections: () => [{ id: "con_1", integration_id: entry.id }], profiles: () => [row], profilesLoaded: () => true }),
       connectionOf: (all) => all[0],
       profilesOf: (all) => all,
       profileUpdate: async (args) => (updates.push(args), { ok: true, output: {} }),
     },
-    "./catalog": { entryOf: (all) => all[0], namedEntry: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
+    "./catalog": { entryOf: (all) => all[0], namedEntry: (all) => all[0], startLevel: (_, asked) => asked, keptValues: C.keptValues, profilesNow: C.profilesNow, raiseNeeded: C.raiseNeeded, unifiedParentOf: C.unifiedParentOf, unifiedChildrenOf: C.unifiedChildrenOf },
     "./SetupFields": { waysMode: () => "seg", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
@@ -2727,8 +2728,11 @@ async function againSheet(setup, fields, provider) {
     "./SetupKinds": { KindBody },
   }, h);
   S.SetupHost();
+  const close = () => ends.forEach((end) => end());
+  // Its timers would keep this file running for good.
+  if (!x) close();
   assert.ok(x, "the kind was drawn");
-  return { x, updates, close: () => ends.forEach((end) => end()) };
+  return { x, updates, close };
 }
 
 test("signed in again on a way that asks for nothing, the sheet hands on and sends none of what the profile kept", async () => {

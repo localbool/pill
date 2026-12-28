@@ -431,7 +431,16 @@ const I = await loadTsx("settings/Integrations", {
   "./integrations/api": {
     useCatalog: () => () => CAT,
     usePlugins: () => () => [plugin],
-    integrationRows: () => ({ profiles: () => [{ id: "p1", integration_id: "github", name: "Work", slug: "work" }], loaded: () => true }),
+    integrationRows: () => ({
+      profiles: () => [
+        { id: "p1", integration_id: "github", name: "Work", slug: "work" },
+        { id: "p2", integration_id: "imessage", name: "Mac Studio", slug: "mac-studio", account_label: "iMessage on Mac Studio" },
+      ],
+      connections: () => [{ id: "k2", integration_id: "imessage", default_node_id: "nod_a" }],
+      loaded: () => true,
+    }),
+    connectionOf: (rows, integration) => rows.find((c) => c.integration_id === integration),
+    useMachines: () => () => [{ id: "nod_a", name: "Northfield" }],
     profileBySlug: (rows, integration, slug) => rows.find((p) => p.integration_id === integration && (p.slug === slug || p.id === slug)),
   },
   "./areaPage": { shared: (make) => () => make(), titleOf: (rows, loaded, id, loading, name) => rows.find((r) => r.id === id) ? name(rows.find((r) => r.id === id)) : loaded ? "Not found" : loading },
@@ -471,6 +480,7 @@ test("the pages' names: the area, a category's address, Add custom plugin, a plu
   assert.equal(t(["github"]), "GitHub");
   assert.equal(t(["dev.pill.github"]), "GitHub", "by its manifest id too");
   assert.equal(t(["github", "work"]), "Work");
+  assert.equal(t(["imessage", "mac-studio"]), "Northfield", "a profile named after its Mac, by what the Mac is called now");
   assert.equal(t(["github", "nobody"]), "Not found");
   assert.equal(t(["github", "work", "x"]), "Not found");
   assert.equal(t(["con_1"]), "Deploy tool");

@@ -37,8 +37,8 @@ import { IntegrationDetail } from "./integrations/Detail";
 import { ProfilePage } from "./integrations/Profile";
 import { PluginDetail } from "./integrations/PluginDetail";
 import { SetupHost } from "./integrations/SetupSheet";
-import { integrationRows, profileBySlug, useCatalog, usePlugins } from "./integrations/api";
-import { CATEGORIES, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, shownProfileName, unifiedParentOf } from "./integrations/catalog";
+import { connectionOf, integrationRows, profileBySlug, useCatalog, useMachines, usePlugins } from "./integrations/api";
+import { CATEGORIES, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, profilesNow, shownProfileName, unifiedParentOf } from "./integrations/catalog";
 import { replaceIntegrations } from "./integrations/launch";
 import { TierChip } from "./integrations/parts";
 import type { Health } from "./integrations/types";
@@ -440,7 +440,8 @@ function integrationsTitle(path: string[]): string {
     if (!b) return entryOf(useCatalog()(), unifiedParentOf(e.id))?.name ?? e.name;
     if (rest.length) return "Not found";
     const r = integrationRows();
-    const p = profileBySlug(r.profiles(), e.id, b) ?? profileBySlug(r.profiles(), e.manifestId, b);
+    const row = profileBySlug(r.profiles(), e.id, b) ?? profileBySlug(r.profiles(), e.manifestId, b);
+    const p = row && profilesNow(e, connectionOf(r.connections(), e.id), [row], useMachines()())[0];
     return p ? shownProfileName(e.id, p) : r.loaded() ? "Not found" : e.name;
   }
   return b ? "Not found" : titleOf(connRows().connections(), connRows().loaded(), a, "Integration", (c) => str(c.name));

@@ -27,11 +27,12 @@ import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailP
 import type { GoTo } from "../areaPage";
 import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
-import { plainWords } from "../../shell/refusals";
+import { plainWords, asSentence } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, seenFacts } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raiseNeeded, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, profilesNow, seenFacts } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
+import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
 import { openIntegrations, openSetup } from "./launch";
 import { ErrorDetailsRow, FactRows, Scopes, permissionsFor } from "./parts";
 import { FULL, NONE, levelOption, levelsUpTo, namedLevel, setProfileAccess, usePlaces, wroteOf } from "./AccessSheet";
@@ -286,11 +287,13 @@ function AgentSandboxesRow(props: { p: ProfileRow }): JSX.Element {
 export function ProfilePage(props: { id: string; profile: string; go: GoTo }): JSX.Element {
   const catalog = useCatalog();
   const rows = integrationRows();
+  const machines = useMachines();
   const entry = createMemo(() => entryOf(catalog(), props.id));
   // By the name its row in the list and this page's title say it by: a Dia made as "Default", or named after its machine,
-  // is "Dia" in every line and button here too.
+  // is "Dia" in every line and button here too; and by what its machine is called now.
   const profile = createMemo(() => {
-    const p = entry() && profileBySlug(rows.profiles(), entry()!.id, props.profile);
+    const row = entry() && profileBySlug(rows.profiles(), entry()!.id, props.profile);
+    const p = row && profilesNow(entry()!, connectionOf(rows.connections(), entry()!.id), [row], machines())[0];
     const name = p ? shownProfileName(entry()!.id, p) : "";
     return p && name !== p.name ? { ...p, name } : p;
   });
@@ -336,7 +339,10 @@ function Page(props: { entry: Entry; p: ProfileRow; go: GoTo }): JSX.Element {
       <Show when={git()}>
         <Git entry={e()} p={p()} here={here()} />
       </Show>
-      <Remove entry={e()} k={k()} p={p()} here={here()} places={places()} go={props.go} />
+      {/* Its own for each profile: a removal still on its way answers for the one it was pressed on. */}
+      <Show when={p().id} keyed>
+        <Remove entry={e()} k={k()} p={p()} here={here()} places={places()} go={props.go} />
+      </Show>
     </LPage>
   );
 }
@@ -483,7 +489,7 @@ function CanDo(props: { entry: Entry; p: ProfileRow; places: readonly PlaceRef[]
     setBusy(true);
     const said = await lowerNow(to);
     setBusy(false);
-    if (said) return void setWhy(said);
+    if (said) return void setWhy(asSentence(said));
     setLowering(null);
     toast(`${props.p.name} lowered to ${levelWord(to)}`);
   };
@@ -638,7 +644,7 @@ function Git(props: { entry: Entry; p: ProfileRow; here: string }): JSX.Element 
     setBusy(true);
     const a = await save({ clone_mode: "ssh" });
     setBusy(false);
-    if (!a.ok) return void setWhy(plainWords(a.reason, "Not saved") || "Not saved");
+    if (!a.ok) return void setWhy(whySays(a.reason, "Not saved"));
     setAskSsh(false);
     toast("Clones with SSH");
   };
@@ -699,28 +705,38 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
       })
       .map((pl) => pl.name);
   const groups = () => profileStops(uses(), wakes(), props.p, last());
+  const late = lateAnswer({ id: () => refusedId(props.p.id), open: asking });
   const go = async () => {
     // Read before the call: the profiles change under the page as soon as it is answered.
+    const { entry, k, p, here } = props;
     const wasLast = last();
-    const [entry, k, p, at] = [props.entry, props.k, props.p, props.here];
+    const paired = pair();
     setBusy(true);
-    const node = profileMachine(props.k, props.p);
+    const stayed = late.pressed();
+    const node = profileMachine(k, p);
     // The pairing revoked and the sign-in's secrets forgotten on its machine first, then the row (P1-2).
-    const a = wasLast && props.k ? await disconnectAll(props.entry.id, props.k.id, [props.p], { pair: pair(), node }) : await removeProfile(props.entry.id, props.p, { pair: pair(), node });
+    const a = wasLast && k ? await disconnectAll(entry.id, k.id, [p], { pair: paired, node }) : await removeProfile(entry.id, p, { pair: paired, node });
+    const still = stayed();
     setBusy(false);
-    if (!a.ok) return void setWhy(plainWords(a.reason, "Not removed") || "Not removed");
+    if (!a.ok) {
+      setWhy(whySays(a.reason, wasLast ? "Not disconnected" : paired ? "Not revoked" : "Not removed"));
+      return late.refused([p.id], refusedToast(wasLast ? `${entry.name} did not disconnect.` : paired ? `${p.name}'s pairing not revoked.` : `The ${p.name} profile was not removed.`, plainWords(a.reason, "")));
+    }
     setAsking(false);
-    const done = wasLast ? `${props.entry.name} disconnected` : pair() ? `${props.p.name}'s pairing revoked` : `${props.p.name} removed`;
-    const left = leftAfter(entry, k, [p], a, at);
+    // The last one takes the integration with it, and so what its own Disconnect was refused.
+    late.done(...(wasLast ? [refusedId(entry.id)] : []));
+    const done = wasLast ? `${entry.name} disconnected` : paired ? `${p.name}'s pairing revoked` : `${p.name} removed`;
+    const left = leftAfter(entry, k, [p], a, here);
     toast(left ? `${done}.${left}` : done);
-    props.go("integrations", wasLast ? [] : [props.entry.id]);
+    if (still) props.go("integrations", wasLast ? [] : [entry.id]);
   };
   return (
     <>
       <LDanger
         label={pair() ? "Revoke pairing" : `Remove ${props.p.name}`}
         onPress={() => {
-          setWhy("");
+          // Opened again while it runs, it is the same press; one refused while this was closed says why once.
+          if (!late.opened([props.p.id]) && !busy()) setWhy("");
           setAsking(true);
         }}
       />

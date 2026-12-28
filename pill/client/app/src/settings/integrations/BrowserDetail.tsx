@@ -11,15 +11,17 @@
 
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Confirm, Spin, dismissToast, toast } from "../../kit";
+import { Confirm, Spin, toast } from "../../kit";
 import { useRows } from "../../sync";
 import { LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
 import { asSentence, plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
-import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
+import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
 import { openSetup } from "./launch";
+import { lateAnswer, refusedToast, whySays } from "./lateAnswer";
+import type { Refused } from "./lateAnswer";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
@@ -79,6 +81,15 @@ export function sidesFix(sides: readonly Side[]): { label: string; integration: 
   return null;
 }
 
+/**
+ * Whether Health's fix is to pair a first browser: the very sheet "Add browser" opens. Then it is the page's one way to
+ * it, and Profiles offers no second.
+ */
+export function pairsFirst(sides: readonly Side[]): boolean {
+  const f = sidesFix(sides);
+  return !!f && !f.profile && sides.some((s) => s.e.id === f.integration && s.e.auth === "extension_pair" && !s.ps.length);
+}
+
 /** What disconnecting one backend left behind: its browsers' names, and `leftSays`'s sentence ("" where nothing was). */
 export interface Gone {
   /** "" for Your Browser with none paired yet: there is no browser to say is gone. */
@@ -132,15 +143,9 @@ export function stoppedSays(gone: readonly Gone[], names: string, reason: string
  * A refusal that came once the confirm was closed (Cancel, or the page left, while it ran), as a toast: how things
  * stand, then any sign-in left behind and why. `name`: Your Browser, where nothing had gone yet.
  */
-export function refusedSays(name: string, gone: readonly Gone[], names: string, reason: string): { text: string; subtitle?: string; heard: string } {
-  const text = gone.length ? standSays(gone, names) : `${name} did not disconnect.`;
-  const subtitle = [leftAcross(gone, true).trim(), reason ? asSentence(reason) : ""].filter(Boolean).join(" ");
-  return { text, ...(subtitle ? { subtitle } : {}), heard: [text, subtitle].filter(Boolean).join(" ") };
+export function refusedSays(name: string, gone: readonly Gone[], names: string, reason: string): Refused {
+  return refusedToast(gone.length ? standSays(gone, names) : `${name} did not disconnect.`, leftAcross(gone, true), reason);
 }
-/** That toast's id: taken down once the confirm, which says the same, is opened again. */
-const REFUSED_TOAST = "your-browser-refused";
-/** Longer than a word's: where the page was left, nothing else says it. */
-const REFUSED_MS = 10_000;
 
 // ------------------------------------------------------------------ the page
 
@@ -153,7 +158,7 @@ export function BrowserDetail(props: { entry: Entry; go: GoTo }): JSX.Element {
     [props.entry, ...kids()].flatMap((e) => {
       const k = connectionOf(rows.connections(), e.id);
       if (!k) return [];
-      const ps = shownProfiles(e.id, profilesOf(rows.profiles(), e.id));
+      const ps = shownProfiles(e.id, profilesNow(e, k, profilesOf(rows.profiles(), e.id), machines()));
       const named = namedApart(ps, (p) => machineName(machines(), profileMachine(k, p)));
       return [{ e, k, ps, named, h: health(e, k, named, machines(), Date.now(), (p) => browserOnline(e.id, p)) }];
     }),
@@ -222,10 +227,13 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
     else if (mute.length) toast({ text: plainWords(why.trim(), "Not tested") || "Not tested", tone: "fault" });
     else if (tried.length) toast(`${said(tried.map(name), "browsers")} answered`);
   };
+  /** No browser is known of before the profiles have come: until then none is said to be missing. */
+  const reading = () => !all().length && !rows.profilesLoaded();
+  const firstPair = () => pairsFirst(props.sides);
   const action = () => {
-    if (testing()) return undefined;
+    if (testing() || reading()) return undefined;
     const f = sidesFix(props.sides);
-    if (f) return { label: f.label, onPress: () => openSetup({ integration: f.integration, ...(f.profile ? { again: f.profile } : {}) }) };
+    if (f) return { label: firstPair() ? "Pair browser" : f.label, onPress: () => openSetup({ integration: f.integration, ...(f.profile ? { again: f.profile } : {}) }) };
     if (all().length) return { label: "Test connection", onPress: () => void test() };
     return undefined;
   };
@@ -257,10 +265,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const [stopped, setStopped] = createSignal<Stopped | null>(null);
   /** What went before it stopped, kept while the confirm is open: a second refusal, or the end, says it too. */
   let gone: Gone[] = [];
-  /** A refusal that came with the confirm closed, kept until it is opened once: the connections that press was over. */
-  let unseen: ReadonlySet<string> | null = null;
-  let left = false;
-  onCleanup(() => (left = true));
+  const late = lateAnswer({ id: () => "your-browser-refused", open: asking });
   const [busy, setBusy] = createSignal(false);
   /** The browsers' machines; with none paired and no Dia, the connection's own. */
   const host = () => {
@@ -271,6 +276,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const groups = () => stopsWith([...new Set(props.sides.flatMap((s) => placesUsing(places(), rows.policies(), s.e.id, s.ps).map((pl) => pl.name)))], wakes());
   const leave = async () => {
     setBusy(true);
+    const stayed = late.pressed();
     const over = props.sides;
     for (const s of over) {
       const names = browsersSay([s]);
@@ -279,24 +285,22 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       // Each browser's pairing revoked and each profile's secrets forgotten on its machine, then its connection.
       const a = await disconnectAll(s.e.id, s.k.id, s.ps, { pair: s.e.auth === "extension_pair", node: s.k.default_node_id });
       if (!a.ok) {
+        stayed();
         setBusy(false);
         const reason = plainWords(a.reason, "");
         const part = gone.length ? stoppedSays(gone, names, reason) : null;
         setStopped(part);
-        setWhy(part?.why ?? (reason || "Not disconnected"));
-        if (left || !asking()) {
-          unseen = new Set(over.map((x) => x.k.id));
-          toast({ id: REFUSED_TOAST, ...refusedSays(e().name, gone, names, reason), tone: "fault", duration: REFUSED_MS, data: { full: "1" } });
-        }
-        return;
+        setWhy(part?.why ?? whySays(a.reason, "Not disconnected"));
+        return late.refused(over.map((x) => x.k.id), refusedSays(e().name, gone, names, reason));
       }
       gone.push({ names, one, left: leftSays(a, at, one) });
     }
     const behind = leftAcross(gone);
+    const still = stayed();
     setBusy(false);
     setAsking(false);
     toast(behind ? `${e().name} disconnected.${behind}` : `${e().name} disconnected`);
-    props.go("integrations");
+    if (still) props.go("integrations");
   };
 
   return (
@@ -306,12 +310,12 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         <LRows label="Health">
           <LRow
             name="Status"
-            line={testing() ? undefined : healthDetailLine(h(), all().length)}
-            value={testing() ? <Spin label="Testing" /> : h().word}
-            fault={!testing() && h().fault}
+            line={testing() || reading() ? undefined : healthDetailLine(h(), all().length)}
+            value={testing() ? <Spin label="Testing" /> : reading() ? undefined : h().word}
+            fault={!testing() && !reading() && h().fault}
           />
-          <FactRows facts={h().facts ?? []} />
-          <LRow name="Last checked" value={testing() ? undefined : checked()} />
+          <FactRows facts={reading() ? [] : (h().facts ?? [])} />
+          <LRow name="Last checked" value={testing() || reading() ? undefined : checked()} />
           <Show when={!testing() && lastErrorOf(all())}>
             {(x) => (
               <>
@@ -324,8 +328,8 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
           <Show when={accessLevelSays(e(), all())}>{(l) => <LRow name="Access level" value={l()} />}</Show>
         </LRows>
       </LSection>
-      <LSection name="Profiles" id="int-profiles" action={can() ? { label: "Add browser", add: true, onPress: () => openSetup({ integration: e().id }) } : undefined}>
-        <Show when={listed().length} fallback={<LEmpty text="None paired yet" />}>
+      <LSection name="Profiles" id="int-profiles" action={can() && !reading() && !firstPair() ? { label: "Add browser", add: true, onPress: () => openSetup({ integration: e().id }) } : undefined}>
+        <Show when={listed().length} fallback={reading() ? null : <LEmpty text="None paired yet" />}>
           <LRows label="Profiles">
             <For each={listed()} keyed={(r) => r.key}>
               {(r) => {
@@ -379,9 +383,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         onPress={() => {
           // Cancelled and opened again while it runs: it is the same disconnect, and its end still says what was left. One
           // refused while this was closed says so now, unless a browser was connected since: that is another disconnect.
-          const news = unseen && props.sides.every((s) => unseen!.has(s.k.id));
-          unseen = null;
-          dismissToast(REFUSED_TOAST);
+          const news = late.opened(props.sides.map((s) => s.k.id));
           if (!busy() && !news) {
             setWhy("");
             setStopped(null);

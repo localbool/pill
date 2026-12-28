@@ -475,7 +475,11 @@ test("a profile at or above the one level offered is told its level, with nothin
 test("the four entries that keep a machine for each profile show it under the profile's name", () => {
   for (const id of ["your-browser", "docker", "tailscale", "imessage"]) assert.equal(D.keepsEach(byId(id)), true, id);
   for (const id of ["github", "notion", "agent-browser"]) assert.equal(D.keepsEach(byId(id)), false, id);
-  assert.match(detail, /const line = \(p: ProfileRow\) => \(each\(\) \? machineName\(machines\(\), profileMachine\(props\.k, p\)\) :/);
+  assert.match(detail, /const line = \(p: ProfileRow\) => \(each\(\) \? machineUnder\(p\.name, machineName\(machines\(\), profileMachine\(props\.k, p\)\)\) :/);
+  // iMessage's is named after its machine: said once. One the member named keeps the machine under it, and a warning is said either way.
+  assert.deepEqual([D.machineUnder("Editing Mac", "Editing Mac"), D.machineUnder("Work", "Editing Mac")], ["", "Editing Mac"]);
+  assert.equal(C.withReason(D.machineUnder("Editing Mac", "Editing Mac"), "Full Disk Access is off"), "Full Disk Access is off");
+  assert.match(detail, /line=\{withReason\(line\(p\(\)\), s\(\)\.detail\) \|\| undefined\}/);
   const k = { id: "k", integration_id: "docker", default_node_id: "hub" };
   const ps = [prof({ id: "a", node_id: "mini" }), prof({ id: "b", node_id: "box" }), prof({ id: "c", node_id: "mini" })];
   assert.deepEqual(D.hostsOf(byId("docker"), k, ps), ["mini", "box"]);
@@ -614,7 +618,7 @@ test("Disconnect says a sign-in goes only where there is one, and where it is ke
   assert.match(detail, /if \(hostedByHub\(props\.entry\)\) return hubIn\(machines\(\)\);\s*const hosts = hostsOf\(/);
   assert.match(profile, /const here = \(\) => \(hostedByHub\(e\(\)\) \? hubIn\(machines\(\)\) : machineIn\(/);
   // What is left behind is said through the one rule for both, of the profiles as they were before the call.
-  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:gone|\[p\]), a, at\);\s*toast\(left \? `\$\{done\}\.\$\{left\}` : done\);/);
+  for (const src of [detail, profile]) assert.match(src, /const left = leftAfter\(entry, k, (?:profiles|\[p\]), a, (?:at|here)\);\s*toast\(left \? `\$\{done\}\.\$\{left\}` : done\);/);
 });
 
 test("Disconnect is last, and its confirm lists what stops", () => {
@@ -627,7 +631,7 @@ test("Disconnect is last, and its confirm lists what stops", () => {
   assert.match(detail, /\.\.\.stopsWith\(placesUsing\(places\(\), rows\.policies\(\), props\.entry\.id, props\.profiles\)\.map\(\(pl\) => pl\.name\), \[\.\.\.props\.wakes\]\)/);
   assert.match(detail, /<p class="us-none">Nothing uses it now\.<\/p>/);
   // Each profile's secrets forgotten (and each browser revoked) before the connection goes (P1-2).
-  assert.match(detail, /const a = await disconnectAll\(props\.entry\.id, props\.k\.id, props\.profiles, /);
+  assert.match(detail, /const a = await disconnectAll\(entry\.id, k\.id, profiles, /);
   const end = detail.indexOf("<WhatRuns entry={e()} k={props.k} profiles={profiles()} go={props.go} />\n      <Leave");
   assert.ok(end > 0, "Disconnect follows What runs");
 });
@@ -819,7 +823,7 @@ test("removing a profile: the last one disconnects, a browser's pairing is revok
   assert.equal(lead("wp-cli", FOLDER, false, "Studio"), "Other WordPress profiles stay.");
   assert.equal(lead("wp-cli", SITE, false, "Studio"), "Its sign-in is removed from Studio. Other WordPress profiles stay.");
   // Revoked by the browser_id the row's fields keep, then its secrets forgotten, then its row (P1-2, P1-4).
-  assert.match(profile, /await removeProfile\(props\.entry\.id, props\.p, \{ pair: pair\(\), node \}\)/);
+  assert.match(profile, /const paired = pair\(\);[^]*?await removeProfile\(entry\.id, p, \{ pair: paired, node \}\)/, "read before the call");
   assert.match(profile, /label=\{pair\(\) \? "Revoke pairing" : `Remove \$\{props\.p\.name\}`\}/);
 });
 
@@ -1283,6 +1287,21 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   assert.deepEqual(facts({ level: undefined, runs: undefined }), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"]]);
 });
 
+test("why a plugin's Approve, Remove or Allow was refused ends as a built-in's does: one full stop", async () => {
+  const L = await load("settings/integrations/lateAnswer", {
+    "solid-js": "const createRoot = (f) => f(() => {}), onCleanup = () => {};",
+    "../../kit": "const toast = () => {}, dismissToast = () => {}, onAddressChange = () => {};",
+  });
+  const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./api": { PLUGINS_NOT_HERE: "not_here" }, "./lateAnswer": L });
+  for (const [reason, says] of [["Mac mini is away", "Mac mini is away."], ["The hub refused it.", "The hub refused it."], ["Still in use. Stop it first.", "Still in use. Stop it first."], ["", "Not approved."]]) {
+    assert.equal(G.refusedSays(reason, "Not approved"), says);
+    assert.equal(G.refusedSays(reason, "Not approved"), L.whySays(reason, "Not approved"));
+  }
+  assert.equal(G.refusedSays("not_here", "Not approved"), "This hub cannot change your own plugins yet. Update Pill on it, then try again.");
+  assert.ok(plugin.includes('setAskWhy(whySays(a.reason, "Not allowed"))'));
+  assert.doesNotMatch(plugin, /plainWords/);
+});
+
 test("R1-P2-1: other machines, in test and approved, for each way the plugin's machine may stand", async () => {
   const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C });
   const caps = { can: { sandboxes_integrations: true, online: true }, cannot: { sandboxes_integrations: false, online: true }, offline: { sandboxes_integrations: false, online: false } };
@@ -1511,7 +1530,7 @@ test("#25724: a plugin's own switch for other machines and sandboxes, as an inte
   // n1: the confirm keeps its own busy and refusal, never Approve's or Remove's.
   assert.ok(plugin.includes("const [askBusy, setAskBusy] = createSignal(false);"));
   assert.ok(plugin.includes("const [askWhy, setAskWhy] = createSignal(\"\");"));
-  assert.ok(plugin.includes('if (!a.ok) return void setAskWhy(plainWords(a.reason, "Not allowed") || "Not allowed");'));
+  assert.ok(plugin.includes('if (!a.ok) return void setAskWhy(whySays(a.reason, "Not allowed"));'));
   // n2: its connection gone while it was open, Allow closes it rather than doing nothing.
   assert.ok(plugin.includes("if (!k) return void setAsking(false);"));
   // m3: the details say what holds now, never "Can use it" under a shut gate's caption.

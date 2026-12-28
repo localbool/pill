@@ -3075,7 +3075,6 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     // A probe from before the install would answer "not installed" over it.
     probes++;
     setInstalling(true);
-    setNotFound(false);
     setProbeError("");
     const gen = x.gen();
     let err: string;
@@ -3089,6 +3088,8 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       }
     }
     if (mine !== installs || !x.live(gen) || x.host() !== targetHost) return;
+    // "Not found" stands while it installs again, under the line that says so; how this install went settles it.
+    setNotFound(false);
     if (err) {
       setNotInstalled(true);
       x.to("failed", err);
@@ -3224,7 +3225,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
    * never looked at. Never red: needing a permission is no fault (kit/permission.ts).
    */
   const permSays = (id: string) =>
-    pane() && !allowed()[id] ? (PANES[id] === pane() || !refusal() ? <StateWord word={PLACE_WORDS.needs_permission} stands /> : AUTH_STATE_WORD.unchecked) : notAsked() ? PLACE_WORDS.unasked : notInstalled() ? "Install first" : allowed()[id] ? "Allowed" : unknown() ? AUTH_STATE_WORD.unchecked : answered() ? "Not allowed yet" : undefined;
+    pane() && !allowed()[id] ? (PANES[id] === pane() || !refusal() ? <StateWord word={PLACE_WORDS.needs_permission} stands /> : AUTH_STATE_WORD.unchecked) : notAsked() ? PLACE_WORDS.unasked : notInstalled() ? (notFound() ? AUTH_STATE_WORD.unchecked : "Install first") : allowed()[id] ? "Allowed" : unknown() ? AUTH_STATE_WORD.unchecked : answered() ? "Not allowed yet" : undefined;
   /** Its second line: what to do about the one refused; none where the pane does not list Pill Node yet. */
   const permLine = (id: string, at: string) => (notAsked() || pane() ? (PANES[id] === pane() ? step() || at : "") : at) || undefined;
   return (

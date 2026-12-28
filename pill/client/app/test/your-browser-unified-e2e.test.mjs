@@ -18,7 +18,10 @@
 // - Both connected: one Runs on (one `#int-host`), Health naming Dia too, and Dia's tool said by Pill.
 // - Disconnect cancelled while it runs and refused then: a toast says how things stand, what was left behind and why, and
 //   the dialog says it once more when opened. Refused with projects using it: the full gap over the fault, every frame.
-// - A tool's row: Not installed, and Not found only once an install went through. A Mac renamed since Dia was allowed.
+// - The page left while Disconnect runs: refused, the toast says what was left behind and outlives the next press; done,
+//   nobody is taken back to Integrations. The same for another integration's Disconnect and a profile's Remove.
+// - A tool's row: Not installed, and Not found only once an install went through. A Mac renamed since Dia was allowed, or
+//   iMessage, or a browser paired on it.
 // - Disconnect refused for Dia after Chrome's went through says both, and the same press then finishes it; cancelled and
 //   opened again before it answers, the toast at its end still says whose sign-in the first press left behind.
 // - Disconnect with nothing paired and no Dia names Your Browser and its machine, no extension, evenly spaced.
@@ -761,6 +764,8 @@ test("Disconnect with nothing paired and no Dia: Your Browser on its own machine
       await app.until(`!!document.querySelector('section[data-sec-name="What runs"]')`, 15_000);
       assert.match(await app.run(`document.querySelector('section[data-sec-name="Profiles"]').innerText`), /None paired yet/, `${frame}: Profiles is never a heading alone`);
       assert.equal(await app.run(`!!document.querySelector('section[data-sec-name="Profiles"] ul')`), false, `${frame}: nor an empty list`);
+      const ways = await app.run(`[...document.querySelectorAll('section[data-sec-name="Health"] button, section[data-sec-name="Profiles"] button')].filter((b) => b.getClientRects().length).map((b) => b.getAttribute('aria-label') || b.textContent.trim())`);
+      assert.deepEqual(ways, ["Pair browser"], `${frame}: one way to pair the first`);
       await sleep(900);
       assert.ok(await until(() => press(app, ".us-page", /^Disconnect Your Browser$/), 15_000), `${frame}: Disconnect Your Browser`);
       assert.ok(await until(async () => /This disconnects/.test(await dialog()), 10_000), `${frame}: the dialog opens`);
@@ -928,8 +933,13 @@ test("a tool not there reads Not installed, and still so where its install fails
     await waitSent(app, "integration.owner_step", 10_000, () => true, from);
     await sleep(500);
     assert.equal(await tool(), "Not found", "still, as the line over it says");
-    await app.run(`(globalThis.__wbFail["integration.install"] = "The download did not finish.", true)`);
-    await again(/^Install & check$/, /The download did not finish/);
+    const permissions = () => app.run(`[...(${SHEET}?.querySelectorAll('.us-row') ?? [])].filter((r) => /^(Full Disk Access|Automation)/.test(r.innerText.trim())).map((r) => r.querySelector('.us-row-v')?.textContent ?? '')`);
+    assert.deepEqual([...new Set(await permissions())], ["Unchecked"], "nothing to install first");
+    await app.run(`(globalThis.__wbFail["integration.install"] = "The download did not finish.", globalThis.__wbHold = { "integration.install": 1500 }, true)`);
+    assert.ok(await until(() => press(app, ".um-int-sheet .u-sheet-f", /^Install & check$/), 10_000), "Install & check, again");
+    assert.ok(await until(async () => /Installing the tool for iMessage/.test(await sheetText(app)), 1_200), "it installs");
+    assert.equal(await tool(), "Not found", "while it does, never Not installed under a line that says it was");
+    assert.ok(await until(async () => /The download did not finish/.test(await sheetText(app)), 15_000), await sheetText(app));
     assert.equal(await tool(), "Not installed", "tried again, and this install failed");
     await closeSheet(app);
   } finally {
@@ -952,6 +962,277 @@ test("a Mac renamed after Dia was allowed on it: Dia's page says the new name al
     assert.doesNotMatch(await signIn(), /Account|Studio server/);
     cmd(app.hub, "integration.profile_update", { profile: id, account_label: "Client work" });
     assert.ok(await until(async () => /Account\s+Client work/.test(await signIn()), 15_000), `a chosen label: ${await signIn()}`);
+  } finally {
+    await app.close();
+  }
+});
+
+// ------------------------------------------------------------------ an answer that comes once the member has moved on
+
+const dialogOf = (app) => app.run(`[...document.querySelectorAll('[role=dialog], [role=alertdialog]')].filter((d) => d.getClientRects().length).at(-1)?.innerText ?? ''`);
+/** The toasts' cards: the line kept for a screen reader stays in the page after its toast has gone. */
+const toastsOf = async (app) => (await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving])')].map((c) => c.innerText).join('\\n')`)).replace(/\s+/g, " ");
+const titleOf = (app) => app.run(`document.querySelector('.us-page #us-t')?.textContent.trim() ?? ''`);
+/** An integration's or a profile's page, once its last button is there and stands still. */
+async function pageOf(app, title, button, ...path) {
+  await settings(app, ...path);
+  assert.ok(await until(async () => (await titleOf(app)) === title, 15_000), `${title}'s page: ${await titleOf(app)}`);
+  await still(app, `[...document.querySelectorAll('.us-page button')].find((b) => b.textContent.trim() === ${J(button)})`);
+}
+/** Its last button pressed, then the confirm's own once it stands: the call it makes is held, on its way. */
+async function pressHeld(app, button, ok, call) {
+  await openConfirm(app, button);
+  const from = (await sentList(app)).length;
+  await app.run(`(globalThis.__wbHold = { ${J(call)}: true }, true)`);
+  assert.ok(await until(() => press(app, "[role=dialog], [role=alertdialog]", ok), 5_000), String(ok));
+  await waitSent(app, call, 10_000, () => true, from);
+}
+async function openConfirm(app, button) {
+  assert.ok(await until(() => press(app, ".us-page", new RegExp(`^${button}$`)), 10_000), button);
+  assert.ok(await until(() => dialogOf(app), 10_000), `${button}: the dialog opens`);
+  await still(app, `[...document.querySelectorAll('.u-confirm')].at(-1)`);
+}
+const cancel = async (app) => {
+  assert.ok(await until(() => press(app, "[role=dialog], [role=alertdialog]", /^Cancel$/), 5_000), "Cancel");
+  assert.ok(await until(async () => !(await dialogOf(app)), 10_000), "the dialog is gone");
+};
+const release = (app) => app.run(`(globalThis.__wbHold = {}, globalThis.__wbRelease())`);
+/** iMessage connected on each of `on`, its profile named after the machine, as its sheet makes it. */
+function seedIMessage(hub, ...on) {
+  assert.ok(createdId(cmd(hub, "integration.connect", { integration_id: "imessage", default_node: on[0].id })), "iMessage connected");
+  return on.map((n, i) => {
+    const o = cmd(hub, "integration.profile_add", { integration_id: "imessage", name: n.name, slug: `mac-${i + 1}`, account_label: `iMessage on ${n.name}`, node: n.id, capability_tier: "read_only" });
+    assert.ok(createdId(o), `iMessage's profile: ${J(o).slice(0, 300)}`);
+    return createdId(o);
+  });
+}
+
+test("the page left while Disconnect runs, then refused for Dia: the toast says what Chrome left, and a press back on the page keeps it", { skip: why || false }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
+  const STANDS = "Chrome is disconnected. Dia is still connected. Chrome's sign-in is still on Studio server, which is not connected. The hub refused it (e2e).";
+  try {
+    const studio = studioOf(app.hub);
+    seedBoth(app.hub, studio, { brave: false });
+    await stub(app, { poll: poll(["chrome", "dia"]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+    await app.run(`(globalThis.__wbRefuse["integration.disconnect"] = { connection: ${J(conns(app.hub, "dia")[0].id)} }, globalThis.__wbFail["integration.profile_secret_clear"] = "Studio server is not connected", true)`);
+    await pageOf(app, "Your Browser", "Disconnect Your Browser", "your-browser");
+    await pressHeld(app, "Disconnect Your Browser", /^Disconnect$/, "integration.disconnect");
+    step("left for Integrations with the dialog open");
+    await settings(app);
+    assert.ok(await until(async () => (await titleOf(app)) === "Integrations" && !(await dialogOf(app)), 10_000), "the list, and no dialog");
+    await release(app);
+    assert.ok(await until(async () => (await toastsOf(app)).includes(STANDS), 10_000), `the toast: ${await toastsOf(app)}`);
+    const at = Date.now();
+    assert.equal(await titleOf(app), "Integrations", "and nothing moves");
+    step("back within its 10 seconds, and Disconnect pressed again");
+    await settings(app, "your-browser");
+    assert.ok(await until(() => press(app, ".us-page", /^Disconnect Your Browser$/), 5_000), "Disconnect Your Browser");
+    assert.ok(await until(async () => /This disconnects Dia on Studio server/.test(await dialogOf(app)), 5_000), `a new press, over Dia alone: ${await dialogOf(app)}`);
+    await sleep(600);
+    assert.ok(Date.now() - at < 9_500, "inside the toast's own time, or this proves nothing");
+    assert.ok((await toastsOf(app)).includes(STANDS), `nothing else says what Chrome left: ${await toastsOf(app)}`);
+  } finally {
+    await app.close();
+  }
+});
+
+test("Disconnect done: Integrations where the member stayed, and nowhere where they had left", { skip: why || false }, async (t) => {
+  for (const leaves of [false, true]) {
+    const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
+    try {
+      const studio = studioOf(app.hub);
+      seedBoth(app.hub, studio, { brave: false });
+      seedIMessage(app.hub, studio);
+      await stub(app, { poll: poll(["chrome", "dia"]), here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+      for (const [id, title] of [["your-browser", "Your Browser"], ["imessage", "iMessage"]]) {
+        await pageOf(app, title, `Disconnect ${title}`, id);
+        await pressHeld(app, `Disconnect ${title}`, /^Disconnect$/, "integration.disconnect");
+        if (leaves) {
+          await settings(app, "github");
+          assert.ok(await until(async () => (await titleOf(app)) === "GitHub", 10_000), "GitHub's page");
+        }
+        await release(app);
+        assert.ok(await until(() => !conns(app.hub, id).length, 15_000), `${title} is gone`);
+        assert.ok(await until(async () => (await toastsOf(app)).includes(`${title} disconnected`), 5_000), `the toast: ${await toastsOf(app)}`);
+        if (!leaves) assert.ok(await until(async () => (await titleOf(app)) === "Integrations", 5_000), `${title}: on to the list, though its rows went first: ${await titleOf(app)}`);
+        else {
+          await sleep(800);
+          assert.equal(await titleOf(app), "GitHub", `${title}: never taken back`);
+        }
+      }
+    } finally {
+      await app.close();
+    }
+  }
+});
+
+test("another integration's Disconnect and a profile's Remove, refused once closed: a toast, then why once on opening again", { skip: why || false }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, alsoNode: `Second Mac|${MAC_OS}`, signal: t.signal });
+  const WHY = "The hub refused it (e2e).";
+  try {
+    const studio = studioOf(app.hub);
+    const second = await until(() => nodes(app.hub).find((n) => n.name === "Second Mac"), 15_000);
+    assert.ok(second, "the second Mac");
+    seedIMessage(app.hub, studio, second);
+    await stub(app, { here: studio.id, record: recordOf((k) => rows(app.hub, k)) });
+    for (const [title, button, ok, call, text, ...path] of [
+      ["iMessage", "Disconnect iMessage", /^Disconnect$/, "integration.disconnect", "iMessage did not disconnect.", "imessage"],
+      ["Second Mac", "Remove Second Mac", /^Remove$/, "integration.profile_remove", "The Second Mac profile was not removed.", "imessage", "mac-2"],
+    ]) {
+      step(title);
+      await app.run(`(globalThis.__wbFail[${J(call)}] = ${J(WHY)}, true)`);
+      await pageOf(app, title, button, ...path);
+      await pressHeld(app, button, ok, call);
+      await cancel(app);
+      await release(app);
+      assert.ok(await until(async () => (await toastsOf(app)).includes(`${text} ${WHY}`), 10_000), `the toast: ${await toastsOf(app)}`);
+      assert.equal(await dialogOf(app), "", "nothing opens by itself");
+      await openConfirm(app, button);
+      assert.ok((await dialogOf(app)).includes(WHY), `why, on opening again: ${await dialogOf(app)}`);
+      assert.ok(await until(async () => !(await toastsOf(app)).includes(text), 5_000), "never said twice");
+      await cancel(app);
+      await openConfirm(app, button);
+      assert.ok(!(await dialogOf(app)).includes(WHY), "seen once: the next press starts afresh");
+      await cancel(app);
+      assert.equal(await titleOf(app), title, "still on its page");
+      step(`${title}: the page left with the dialog open`);
+      await pressHeld(app, button, ok, call);
+      await settings(app);
+      assert.ok(await until(async () => (await titleOf(app)) === "Integrations", 10_000), "the list");
+      await release(app);
+      assert.ok(await until(async () => (await toastsOf(app)).includes(`${text} ${WHY}`), 10_000), `the toast: ${await toastsOf(app)}`);
+      await app.run(`(globalThis.__wbFail = {}, true)`);
+    }
+    assert.deepEqual([conns(app.hub, "imessage").length, profs(app.hub, "imessage").length], [1, 2], "all still there");
+    // Back within the toast's own time, and done now: it says what no longer holds, and goes.
+    const doneNow = async (title, button, ok, text, says, ...path) => {
+      const at = Date.now();
+      await pageOf(app, title, button, ...path);
+      await openConfirm(app, button);
+      assert.ok((await toastsOf(app)).includes(text), `still said: ${await toastsOf(app)}`);
+      assert.ok(await until(() => press(app, "[role=dialog], [role=alertdialog]", ok), 5_000), String(ok));
+      assert.ok(await until(async () => (await toastsOf(app)).includes(says), 5_000), `${says}: ${await toastsOf(app)}`);
+      assert.ok(await until(async () => !(await toastsOf(app)).includes(text), 1_000), `the old one gone: ${await toastsOf(app)}`);
+      assert.ok(Date.now() - at < 9_000, "inside the old toast's own time, or this proves nothing");
+    };
+    step("Second Mac: removed after all");
+    await doneNow("Second Mac", "Remove Second Mac", /^Remove$/, "The Second Mac profile was not removed.", "Second Mac removed", "imessage", "mac-2");
+    step("iMessage: disconnected after all");
+    await app.run(`(globalThis.__wbFail["integration.disconnect"] = ${J(WHY)}, true)`);
+    await pageOf(app, "iMessage", "Disconnect iMessage", "imessage");
+    await pressHeld(app, "Disconnect iMessage", /^Disconnect$/, "integration.disconnect");
+    await settings(app);
+    assert.ok(await until(async () => (await titleOf(app)) === "Integrations", 10_000), "the list");
+    await release(app);
+    assert.ok(await until(async () => (await toastsOf(app)).includes("iMessage did not disconnect."), 10_000), `the toast: ${await toastsOf(app)}`);
+    await app.run(`(globalThis.__wbFail = {}, true)`);
+    await doneNow("iMessage", "Disconnect iMessage", /^Disconnect$/, "iMessage did not disconnect.", "iMessage disconnected", "imessage");
+  } finally {
+    await app.close();
+  }
+});
+
+test("a Mac renamed after iMessage and Chrome were set up on it: every page and Access say its new name; the member's and a vendor's words stay", { skip: why || false }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
+  const page = () => app.run(`document.querySelector('.us-page')?.innerText ?? ''`);
+  const access = async () => {
+    assert.ok(await until(() => press(app, '.us-page section[data-sec-name="Access"]', /Personal & Home/), 10_000), "Personal & Home");
+    await app.until(`!!${SHEET}`, 10_000);
+    await still(app, SHEET);
+    if (await app.run(`${SHEET}.querySelector('[role=switch]')?.getAttribute('aria-checked') === 'true'`)) await pressSwitch(app, ".um-int-sheet", "Every profile");
+    await app.until(`!!${SHEET}?.querySelector('select, [aria-haspopup]')`, 10_000).catch(() => {});
+    const says = await sheetText(app);
+    await closeSheet(app);
+    await app.until(`!${SHEET}`, 10_000);
+    return says;
+  };
+  try {
+    const studio = studioOf(app.hub);
+    const [im] = seedIMessage(app.hub, studio);
+    seedBoth(app.hub, studio, { dia: false, brave: false });
+    cmd(app.hub, "integration.connect", { integration_id: "github", default_node: studio.id });
+    assert.ok(createdId(cmd(app.hub, "integration.profile_add", { integration_id: "github", name: "Northfield", account_label: "GitHub on Northfield", capability_tier: "standard" })), "GitHub's profile");
+    signInSeeded(HUB, app.hub);
+    assert.notEqual(cmd(app.hub, "node.rename", { node: studio.id, name: "Editing Mac" })?.ok, false, "renamed");
+    assert.deepEqual([profs(app.hub, "imessage")[0].name, profs(app.hub, "imessage")[0].account_label], ["Studio server", "iMessage on Studio server"], "the record keeps the old name");
+    await stub(app, { poll: poll(["chrome"]), here: studio.id });
+    await settings(app, "imessage");
+    assert.ok(await until(async () => /Profiles[^]*Editing Mac/i.test(await page()), 15_000), await page());
+    assert.doesNotMatch(await page(), /Studio server/);
+    const listed = () => app.run(`document.querySelector('.us-page section[data-sec-name="Profiles"] .us-row')?.innerText ?? ''`);
+    assert.equal((await listed()).match(/Editing Mac/g)?.length, 1, `named after its machine, which is said once: ${await listed()}`);
+    let says = await access();
+    assert.match(says, /Editing Mac\s+iMessage on Editing Mac/, "iMessage's Access");
+    assert.doesNotMatch(says, /Studio server/);
+    await settings(app, "imessage", "mac-1");
+    assert.ok(await until(async () => (await titleOf(app)) === "Editing Mac" && /Remove Editing Mac/.test(await page()), 15_000), `its own page: ${await titleOf(app)}`);
+    assert.doesNotMatch(await page(), /Studio server/);
+    step("a label and a name the member gave");
+    cmd(app.hub, "integration.profile_update", { profile: im, account_label: "Client work", name: "Work" });
+    assert.ok(await until(async () => (await titleOf(app)) === "Work" && /Account\s+Client work/.test(await page()), 15_000), await page());
+    await settings(app, "imessage");
+    assert.ok(await until(async () => /^Work\s+Editing Mac/.test(await listed()), 15_000), `the machine under a name the member gave: ${await listed()}`);
+    step("Chrome, alone in Your Browser");
+    await settings(app, "your-browser");
+    assert.ok(await until(async () => (await titleOf(app)) === "Your Browser" && /Chrome\s+Editing Mac/.test(await page()), 15_000), await page());
+    says = await access();
+    assert.match(says, /Chrome\s+Chrome on Editing Mac/, "Your Browser's Access");
+    assert.doesNotMatch(says, /Studio server/);
+    step("GitHub's account is its own");
+    await settings(app, "github");
+    assert.ok(await until(async () => /GitHub on Northfield/.test(await page()), 15_000), await page());
+    assert.match(await access(), /Northfield\s+GitHub on Northfield/);
+  } finally {
+    await app.close();
+  }
+});
+
+/** Before the stand-in: the profiles' lists and rows reach the page `ms` after everything else, as on a slow start. */
+const LATE_PROFILES = (ms) => `(() => {
+  const Real = globalThis.Worker;
+  const subs = new Set();
+  const note = (x) => /integration_profile/.test(JSON.stringify(x?.what ?? null)) && subs.add(x.sub);
+  globalThis.Worker = class extends Real {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener("message", (ev) => {
+        const d = ev.data;
+        if (!ev.isTrusted || d?.op !== "values" || !Array.isArray(d.values)) return;
+        const late = d.values.filter((v) => subs.has(v.sub));
+        if (!late.length) return;
+        d.values = d.values.filter((v) => !subs.has(v.sub));
+        globalThis.__lateHeld = (globalThis.__lateHeld ?? 0) + late.length;
+        setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "values", values: late, rev: d.rev } })), ${ms});
+      });
+    }
+    postMessage(m, ...rest) {
+      if (m?.op === "sub") note(m);
+      if (m?.op === "subs") for (const x of m.subs ?? []) note(x);
+      return super.postMessage(m, ...rest);
+    }
+  };
+  // Every word Health and Profiles say, at every change of the page.
+  const said = (globalThis.__pageSaid = []);
+  new MutationObserver(() => {
+    const s = ["Health", "Profiles"].map((n) => document.querySelector('section[data-sec-name="' + n + '"]')?.innerText ?? "").join(" ").replace(/\\s+/g, " ").trim();
+    if (s && said.at(-1) !== s) said.push(s);
+  }).observe(document, { childList: true, subtree: true, characterData: true });
+})()`;
+
+test("reloaded at Your Browser while its profiles are still on their way: nothing says none is paired, or offers to pair a first", { skip: why || false }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, plugins: true, studioOs: MAC_OS, signal: t.signal });
+  try {
+    const studio = studioOf(app.hub);
+    seedBoth(app.hub, studio, { dia: false, brave: false });
+    signInSeeded(HUB, app.hub);
+    await settings(app, "your-browser");
+    await app.until(PAGE, 15_000);
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LATE_PROFILES(1200) });
+    await stub(app, { poll: poll(["chrome"]), here: studio.id });
+    assert.ok(await until(async () => /Chrome/.test(await app.run(`document.querySelector('section[data-sec-name="Profiles"]')?.innerText ?? ''`)), 20_000), "Chrome comes");
+    const said = await app.run("globalThis.__pageSaid");
+    assert.ok((await app.run("globalThis.__lateHeld")) > 0 && said.some((s) => /Profiles/i.test(s) && !/Chrome/.test(s)), `the page was drawn before they came: ${J(said)}`);
+    for (const s of said) assert.doesNotMatch(s, /None paired yet|Not paired|Pair browser|that is gone|Not yet/, s);
   } finally {
     await app.close();
   }

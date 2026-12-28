@@ -37,7 +37,8 @@ import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftAfter, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn } from "./catalog";
+import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -557,7 +558,8 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
   const places = usePlaces();
   const catalog = useCatalog();
   const e = () => props.entry;
-  const profiles = createMemo(() => profilesOf(rows.profiles(), e().id));
+  const kept = createMemo(() => profilesOf(rows.profiles(), e().id));
+  const profiles = createMemo(() => profilesNow(e(), props.k, kept(), machines()));
   const online = (p: ProfileRow) => browserOnline(e().id, p);
   const h = createMemo(() => health(e(), props.k, profiles(), machines(), Date.now(), online, hasFeature("vault_lease")));
   const along = createMemo(() => leaning(catalog(), e(), rows.connections()));
@@ -943,6 +945,9 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
   );
 }
 
+/** The machine under a profile's name in its list: nothing where the profile is named after it, and so says it already. */
+export const machineUnder = (name: string, machine: string): string => (machine === name ? "" : machine);
+
 /** Profiles: each with its account (or its machine, where each keeps its own) and its level. */
 function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: readonly ProfileRow[]; go: GoTo }): JSX.Element {
   const machines = useMachines();
@@ -962,7 +967,7 @@ function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: read
           onPress: () => openSetup(pair() ? { integration: props.entry.id, stage: "working" } : { integration: props.entry.id }),
         }
       : undefined;
-  const line = (p: ProfileRow) => (each() ? machineName(machines(), profileMachine(props.k, p)) : [who(p), p.host].filter(Boolean).join(" on "));
+  const line = (p: ProfileRow) => (each() ? machineUnder(p.name, machineName(machines(), profileMachine(props.k, p))) : [who(p), p.host].filter(Boolean).join(" on "));
   return (
     <Show when={props.profiles.length || legacy()}>
       <LSection name="Profiles" id="int-profiles" action={action()}>
@@ -1001,7 +1006,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
     setAskBusy(true);
     const a = await updateConnection({ connection: props.k.id, proxy_allowed: true });
     setAskBusy(false);
-    if (!a.ok) return void setAskWhy(plainWords(a.reason, "Not allowed") || "Not allowed");
+    if (!a.ok) return void setAskWhy(whySays(a.reason, "Not allowed"));
     setAsking(false);
     toast("Other machines can use it");
   };
@@ -1045,7 +1050,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
     setMoveBusy(true);
     const a = await updateConnection({ connection: props.k.id, default_node: to });
     setMoveBusy(false);
-    if (!a.ok) return void setMoveWhy(plainWords(a.reason, "Not moved") || "Not moved");
+    if (!a.ok) return void setMoveWhy(whySays(a.reason, "Not moved"));
     setMoving(null);
     toast(`${e().name} moved to ${machineIn(machines(), to)}`);
   };
@@ -1157,26 +1162,37 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
     { name: "Integrations", items: props.along.map((x) => x.name) },
     ...stopsWith(placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name), [...props.wakes]),
   ];
+  const late = lateAnswer({ id: () => refusedId(props.entry.id), open: asking });
   const go = async () => {
-    // Read before the call: the profiles change under the page as soon as it is answered.
-    const [entry, k, gone, at] = [props.entry, props.k, props.profiles, host()];
+    // Read before the call: the connection goes from under the page as soon as it is answered.
+    const { entry, k, profiles } = props;
+    const at = host();
+    const signed = profiles.length > 0;
     setBusy(true);
+    const stayed = late.pressed();
     // Each profile's pairing revoked and its secrets forgotten on its machine, then the connection (P1-2).
-    const a = await disconnectAll(props.entry.id, props.k.id, props.profiles, { pair: props.entry.auth === "extension_pair", node: props.k.default_node_id });
+    const a = await disconnectAll(entry.id, k.id, profiles, { pair: entry.auth === "extension_pair", node: k.default_node_id });
+    const still = stayed();
     setBusy(false);
-    if (!a.ok) return void setWhy(plainWords(a.reason, "Not disconnected") || "Not disconnected");
+    if (!a.ok) {
+      setWhy(whySays(a.reason, signed ? "Not disconnected" : "Not removed"));
+      return late.refused([k.id], refusedToast(signed ? `${entry.name} did not disconnect.` : `${entry.name} not removed.`, plainWords(a.reason, "")));
+    }
     setAsking(false);
-    const done = `${entry.name} ${gone.length ? "disconnected" : "removed"}`;
-    const left = leftAfter(entry, k, gone, a, at);
+    // Its profiles went too, and so what a Remove of theirs was refused.
+    late.done(...profiles.map((p) => refusedId(p.id)));
+    const done = `${entry.name} ${signed ? "disconnected" : "removed"}`;
+    const left = leftAfter(entry, k, profiles, a, at);
     toast(left ? `${done}.${left}` : done);
-    props.go("integrations");
+    if (still) props.go("integrations");
   };
   return (
     <>
       <LDanger
         label={`${says().ok} ${props.entry.name}`}
         onPress={() => {
-          setWhy("");
+          // Opened again while it runs, it is the same press; one refused while this was closed says why once.
+          if (!late.opened([props.k.id]) && !busy()) setWhy("");
           setAsking(true);
         }}
       />

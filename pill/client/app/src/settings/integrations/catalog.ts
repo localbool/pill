@@ -1504,6 +1504,52 @@ export const shownProfileName = (integration: string, p: Pick<ProfileRow, "name"
 /** A backend's profiles, each by the name the unified page says it by: read once, so no sentence says "Default". */
 export const shownProfiles = <P extends Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label">>>(integration: string, ps: readonly P[]): P[] => ps.map((p) => ({ ...p, name: shownProfileName(integration, p) }));
 
+/**
+ * The machine's name Pill wrote into a profile's account label as it was made, or "": "iMessage on Mac Studio" for what
+ * is a machine's own (it has no account), "Chrome on Mac Studio" for a paired browser; "Dia Browser on …" too, as Dia's
+ * older sheet wrote it, whichever name Dia goes by here. Any other label is an account, or the member's own words
+ * ("GitHub on Northfield", "Client work"), and names no machine.
+ */
+function machineWritten(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>): string {
+  const label = p.account_label ?? "";
+  // Your Browser runs on the member's machine too, but its labels are each browser's.
+  const titles = e.auth === "extension_pair" ? [p.fields?.browser_name, p.name] : e.local ? [e.name, backendName(e), ...(isUnifiedChild(e.id) ? [`${backendName(e)} Browser`] : [])] : [];
+  const title = titles.find((t) => t && label.startsWith(`${t} on `));
+  return title ? label.slice(title.length + 4) : "";
+}
+
+/**
+ * Profiles as their machines are called now. A rename (`node.rename`) changes the machine's row alone, so the label Pill
+ * wrote, and the name of a profile made under its machine's (iMessage's), keep the old one: each says the new one here.
+ * A name or a label the member gave stays, as does one whose machine is not listed. The same list where none changes.
+ */
+export function profilesNow<P extends Pick<ProfileRow, "name" | "node_id"> & Partial<Pick<ProfileRow, "account_label" | "fields">>>(
+  e: Pick<Entry, "id" | "name" | "local" | "auth">,
+  k: Pick<ConnectionRow, "default_node_id"> | undefined,
+  ps: readonly P[],
+  machines: readonly Pick<Machine, "id" | "name">[],
+): readonly P[] {
+  let changed = false;
+  const now = ps.map((p) => {
+    const was = machineWritten(e, p);
+    const name = was && machines.find((m) => m.id === (p.node_id || k?.default_node_id))?.name;
+    if (!name || name === was) return p;
+    changed = true;
+    return { ...p, account_label: `${p.account_label!.slice(0, -was.length)}${name}`, ...(p.name === was ? { name } : {}) };
+  });
+  return changed ? now : ps;
+}
+
+/**
+ * Whether a profile's label already says what `label` would: the same words, or the same machine in Pill's own ("Dia
+ * Browser on Mac Studio", from Dia's older sheet, for "Dia on Mac Studio"). Left as it is then: a profile named after that
+ * machine is known by its label, and one written without the other would be titled by the machine's old name.
+ */
+export function labelStands(e: Pick<Entry, "id" | "name" | "local" | "auth">, p: Pick<ProfileRow, "name"> & Partial<Pick<ProfileRow, "account_label" | "fields">>, label: string): boolean {
+  const at = machineWritten(e, p);
+  return label === p.account_label || (!!at && at === machineWritten(e, { ...p, account_label: label }));
+}
+
 /** A backend's name as one browser among Your Browser's: "Dia", never "Dia Browser"; Your Browser is itself, never "Your". */
 export const backendName = (e: Pick<Entry, "id" | "name">): string => (isUnifiedChild(e.id) ? e.name.replace(/ Browser$/, "") : e.name);
 
