@@ -280,6 +280,34 @@ async fn xero_drafts_pass_and_a_void_cancels_its_outward_action() {
     assert!(failed);
 }
 
+/// Xero: a payment of the approved amount, but of another invoice, or of one
+/// more, is refused and spends nothing; the approved one then goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_xero_payment_is_of_the_invoice_the_yes_names() {
+    let w = world("ni-w6-xero-pay").await;
+    let part = json!({ "kind": "preflight_approval", "action": "Pay invoice inv-9", "target": "Acme Corp", "undo": "Delete the payment in Xero", "category": "finance", "integration_id": "xero",
+                       "totals": { "currency": "USD", "total": 4900 }, "outward_kind": "payment" });
+    w.approved(w.agent(), part).await;
+    let claim = |args: Value| {
+        let (record, thread) = (w.hub.record.clone(), w.thread.clone());
+        async move {
+            let need = held(preflight::classify_remote("xero", "create_payment", &args));
+            preflight::claim(&record, &thread, need, None, preflight::Call::Remote(&args)).await.map(|_| ())
+        }
+    };
+    for args in [
+        json!({ "InvoiceID": "inv-2", "Amount": 49 }),
+        json!({ "Invoice": { "InvoiceID": "inv-2", "InvoiceNumber": "inv-9" }, "Amount": 49 }),
+        json!({ "Payments": [{ "InvoiceID": "inv-9", "Amount": 24.5 }, { "InvoiceID": "inv-2", "Amount": 24.5 }] }),
+    ] {
+        let refused = claim(args.clone()).await.expect_err("another invoice's");
+        assert!(refused.contains("does not name the record `inv-2`"), "{args}: {refused}");
+    }
+    let right = json!({ "Invoice": { "InvoiceID": "inv-9" }, "Amount": 49 });
+    claim(right.clone()).await.expect("nothing was spent");
+    claim(right).await.expect_err("used once");
+}
+
 /// Stripe's, PandaDoc's, PayPal's, Mercury's, Ramp's and Brex's own hosted
 /// servers: a read, and a draft where the server keeps one, pass; a tool Pill
 /// does not know is held; a change is held until a yes that fits it, two at
