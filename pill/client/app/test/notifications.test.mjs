@@ -488,6 +488,13 @@ test("App lock: its prompt blurring a phone back over a hidden page leaves it in
   }
 });
 
+/** The shell's own lines that keep `visible` once the app is drawn (`shell/BridgeRuntime.tsx`), over the signal here. */
+function followFront(fg, setVisible) {
+  const lines = source("shell/BridgeRuntime.tsx").match(/\n( {4}const offFront = onForegroundEvent\([^]*?)\n {4}\/\/ Locked as the app goes to the back;/)?.[1];
+  assert.ok(lines, "the shell's lines are found");
+  return new Function("onForegroundEvent", "isForeground", "setVisible", `${lines}\nreturn offFront;`)(fg.onEvent, fg.isForeground, setVisible);
+}
+
 /** `standIn` with a page several can listen to, as the app has it: the runtime and the foreground signal over one page. */
 function shared(kind) {
   const s = standIn(kind);
@@ -498,7 +505,7 @@ function shared(kind) {
   const fg = foreground.createForeground(() => ({ document: doc, window: win, platform: phone ? s.deps.platform : null }));
   // As `shell/BridgeRuntime.tsx` holds them.
   const now = { focused: false, visible: fg.isForeground() };
-  const off = fg.onEvent((e) => (now.visible = e.kind !== "background"));
+  const off = followFront(fg, (v) => (now.visible = v));
   const r = rt.startBridgeRuntime({ ...s.deps, onFocus: (f) => (now.focused = f) });
   return {
     ...s,
@@ -533,6 +540,32 @@ test("IM-2 P2-1: the In-app chat is in use on a phone back in front over a page 
   old.see("visible");
   assert.equal(old.inUse(), true, "its page's own word, as ever");
   old.stop();
+});
+
+test("IM-2: the app gone or come back between the shell's setup and its listening is not missed", () => {
+  const { deps, fire } = standIn("ios");
+  const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+  const fg = foreground.createForeground(() => ({ document: doc, window: new EventTarget(), platform: deps.platform }));
+  // Heard from before the first screen, as main.tsx has it.
+  const stop = fg.onEvent(() => {});
+  for (const [was, between, is] of [
+    [false, () => fire.resume({ fromBackground: true }), true],
+    [true, () => fire.background(), false],
+  ]) {
+    let visible = fg.isForeground();
+    assert.equal(visible, was, "as setup reads it");
+    between();
+    const off = followFront(fg, (v) => (visible = v));
+    assert.equal(visible, is, "read again as it is heard");
+    fire.resume({ fromBackground: true });
+    assert.equal(visible, true, "and heard from there on");
+    fire.background();
+    assert.equal(visible, false);
+    off();
+    fire.resume({ fromBackground: true });
+    assert.equal(visible, false, "let go with the app");
+  }
+  stop();
 });
 
 test("IM-2 P2-1: in a browser the In-app chat is in use by its page alone: hidden, left and restored", async () => {

@@ -423,6 +423,10 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
   // In use too (the app in front, `foreground.ts`, and focused, as the runtime tells the hub): only then is it read
   // (`member.mark_in_app_read`, which clears its notifications everywhere), and again each time it comes back into use.
   // In front alone is not enough: an Android app before 1.0.4 never says it is put away, and there the focus holds it.
+  // An iOS app before 1.0.4 (1.0.0, 1.0.2, 1.0.3) says it only as its grace in the back ends (`graceSaveAt`, 22 s,
+  // `AppDelegate.swift`), and is believed over a hidden page from the start (`saysAway`, `bridgeRuntime.ts`): back in
+  // front over a page that still says hidden, then left with no `blur`, both hold for those 22 s, and a message that
+  // comes to the open chat meanwhile may be marked read unseen. The app's 1.0.4 ends it, saying so as it is put away.
   const [focused, setFocused] = createSignal(false, { ownedWrite: true });
   const [visible, setVisible] = createSignal(isForeground(), { ownedWrite: true });
   const chatScreen = () => ({ screen: place().screen.kind, covered: phone() && drawer(), locked: lockState().locked, focused: focused(), visible: visible() });
@@ -478,6 +482,8 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     const p = the();
     lock.start();
     const offFront = onForegroundEvent((e) => void setVisible(e.kind !== "background"));
+    // Read again now it is heard: the app may have come back, or been put away, since `visible` was first read.
+    setVisible(isForeground());
     // Locked as the app goes to the back; asked again as it comes back.
     const offLock = followAppLock(lock, { doc: document, win: window, platform });
     const runtime = startBridgeRuntime({

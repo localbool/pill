@@ -531,8 +531,8 @@ export function resetInApp(): void {
 
 /**
  * Whether the In-app chat is in use on this screen (`chatInUse`: on screen, not under a phone's root list, not behind
- * the App lock, the screen in front, focused and visible). Said by the app's runtime (`shell/BridgeRuntime.tsx`), the
- * same truth it tells the hub with the focus; the stand-in's tests and screenshots set it themselves.
+ * the App lock, the app in front and focused). Said by the app's runtime (`shell/BridgeRuntime.tsx`), the same truth it
+ * tells the hub with the focus; the stand-in's tests and screenshots set it themselves.
  */
 const [inUseSig, setInUseSig] = createSignal(false, { ownedWrite: true });
 export const inAppInUse = (): boolean => inUseSig();
