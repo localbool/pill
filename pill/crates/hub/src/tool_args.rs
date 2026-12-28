@@ -996,7 +996,7 @@ const JOB_START_UNOFFERED: &[&str] = &["id", crate::tools::IDEMPOTENCY_KEY];
 const JOB_START_HUB_KEYS: &[&str] = &["wait_ms", "secret_leases", crate::tools::IDEMPOTENCY_KEY];
 /// `sandbox`'s keys: [`pill_proto::sandbox_jobs::JobSandbox`]'s.
 const JOB_SANDBOX_KEYS: &[&str] = &[
-    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "pull", "provider", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
+    "size", "timeout_s", "ttl_s", "folder", "upload", "keep", "snapshots", "pull", "provider", "sandbox", "image", "from", "os", "vcpu", "ram_gb", "gpu", "overflow", "reuse_verified", "force",
 ];
 /// `sandbox.pull`'s keys: [`pill_proto::sandbox_jobs::JobPull`]'s.
 const JOB_PULL_KEYS: &[&str] = &["paths", "to"];
@@ -2356,6 +2356,7 @@ mod tests {
             ("ttl_s", json!(14400)),
             ("size", json!("xlarge")),
             ("keep", json!(true)),
+            ("snapshots", json!(false)),
             ("pull", json!({ "paths": ["out"] })),
             ("from", json!("warm")),
             ("image", json!("ubuntu")),
@@ -2410,6 +2411,10 @@ mod tests {
         assert!(why.contains("`sandbox` has no key `ttl` (did you mean `ttl_s`, in seconds?)"), "{why}");
         let why = job_refused(json!({ "command": "make", "sandbox": { "unknown": 1, "also": 2 } }));
         assert!(why.contains("`sandbox` has no keys `also`, `unknown`; its keys are "), "both, in order: {why}");
+        let why = job_refused(json!({ "command": "make", "sandbox": { "keep": true, "snapshot": false } }));
+        assert!(why.contains("`sandbox` has no key `snapshot` (did you mean `snapshots`?)"), "{why}");
+        let why = job_refused(json!({ "command": "make", "snapshot": false }));
+        assert!(why.contains("`snapshot` (for `sandbox.snapshots`, send `sandbox: { snapshots: ... }`) is no argument of `job_start`"), "{why}");
 
         let why = job_refused(json!({ "command": "make", "sandbox": { "pull": { "path": "out" } } }));
         assert!(why.ends_with("`sandbox.pull` has no key `path` (did you mean `paths`?); its keys are `paths`, `to`"), "{why}");
@@ -2547,6 +2552,8 @@ mod tests {
             json!({ "command": "make", "thread": thread }),
             json!({ "command": "make", "thread": thread, "sandbox": {} }),
             json!({ "command": "make", "thread": thread, "sandbox": { "timeout_s": null, "pull": null } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "keep": true, "ttl_s": 7200, "snapshots": false } }),
+            json!({ "command": "make", "thread": thread, "sandbox": { "snapshots": null } }),
             json!({ "command": "make", "thread": thread, "node": "nod_01JD0000000000000000000001", "folder": "~/work/app" }),
         ];
         for call in calls {

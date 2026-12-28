@@ -1613,6 +1613,9 @@ pub(crate) fn sandbox_words(ctx: &Ctx, sandbox: &JobSandbox, reaching: Option<&R
             (true, None) => "Keeps the sandbox afterwards: it runs until it is destroyed, unless its provider ends it".into(),
             (false, _) => "Destroys the sandbox afterwards".into(),
         });
+        if sandbox.keep && sandbox.snapshots == Some(false) {
+            lines.push("Background snapshots off (stopping erases the sandbox)".into());
+        }
     }
     let minutes = sandbox.timeout().div_ceil(60);
     lines.push(format!("Stops after {minutes} minute{}", if minutes == 1 { "" } else { "s" }));

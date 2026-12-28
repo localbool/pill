@@ -119,6 +119,34 @@ fn a_sandbox_kept_for_a_bounded_time_on_a_provider_that_ends_it_is_kept_unasked(
     assert_eq!(outcome(&w.ok(World::agent(&hive), in_sandbox(&hive, kept_for(7_200)))), "asked");
 }
 
+/// Background snapshots turned off never change whether a kept sandbox is
+/// asked, and the ask says so, under what becomes of the sandbox, only
+/// where the job turned them off on one it keeps.
+#[test]
+fn snapshots_off_change_no_asking_and_are_said_of_a_kept_sandbox_alone() {
+    const OFF: &str = "Background snapshots off (stopping erases the sandbox)";
+    let mut w = World::new();
+    boat(&mut w);
+    let (_, hive, _) = project(&mut w, "Web");
+    let off = |sandbox: JobSandbox| JobSandbox { snapshots: Some(false), ..sandbox };
+    let ran = ran_job(&mut w, &hive, &hive, off(kept_for(7_200)));
+    assert_eq!(ran.sandbox.and_then(|sandbox| sandbox.snapshots), Some(false), "kept for the hub to make it so");
+    let unbounded = JobSandbox { keep: true, ..JobSandbox::default() };
+    for (sandbox, said) in [(unbounded.clone(), false), (off(unbounded.clone()), true), (JobSandbox { snapshots: Some(true), ..unbounded }, false)] {
+        let applied = w.ok(World::agent(&hive), in_sandbox(&hive, sandbox.clone()));
+        let words = asked_words(&raised_ask(&applied));
+        assert_eq!(words.lines().any(|line| line == OFF), said, "{sandbox:?}: {words}");
+    }
+    // One destroyed with its job goes without them anyway: nothing to say.
+    w.ok(w.member(), Command::WorkspaceSetAsksFirst(SetAsksFirst { asks_first: AsksFirst::Commands }));
+    let t = w.thread(None, "Build");
+    let words = |w: &mut World, sandbox: JobSandbox| asked_words(&raised_ask(&w.ok(World::agent(&t), in_sandbox(&t, sandbox))));
+    let once = words(&mut w, off(JobSandbox::default()));
+    assert!(!once.contains("snapshots") && once.contains("Destroys the sandbox afterwards"), "{once}");
+    let kept = words(&mut w, off(kept_for(5_400)));
+    assert!(kept.contains(&format!("Keeps the sandbox afterwards, for up to 90 minutes from when it is made\n{OFF}\nStops after ")), "{kept}");
+}
+
 /// Narrows who may use `provider` to the work of `project` alone.
 fn only_for(w: &mut World, provider: &SandboxProviderId, project: &ProjectId) {
     let set = ReachSet {

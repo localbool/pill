@@ -510,10 +510,11 @@ pub struct CreateOpts<'a> {
     /// boat.dev's `noEnv`: none of the account's environment, secrets or
     /// credentials, and (with `from`) the base's credential files removed.
     pub isolated: bool,
-    /// Destroyed when its job ends, never resumed, forked or saved:
-    /// boat.dev's `snapshots: false`. Its background snapshots pause every
-    /// running container for a moment, which breaks a job's `docker exec`;
-    /// without them a stop erases the sandbox.
+    /// A job's sandbox never stopped to be resumed, forked or saved: one
+    /// destroyed when its job ends, or one kept with `sandbox.snapshots:
+    /// false`. boat.dev's `snapshots: false`: its background snapshots pause
+    /// every running container for a moment, which breaks a job's `docker
+    /// exec`; without them a stop erases the sandbox.
     pub ephemeral: bool,
     /// v1.2 `--size`: one of [`SIZES`], checked by [`size`]. Given, it is
     /// the size asked, whatever `--image` names; `default` then asks what
