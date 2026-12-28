@@ -3901,8 +3901,10 @@ pub struct ThreadRegister {
     ///
     /// Longer is cut at a word, and the answer says so. Left out (or blank)
     /// after, the registered one stays.
+    // Its most is said in its words alone, never as `maxLength`: a harness
+    // that checks a call against the schema first (Pi's) would refuse what
+    // the record cuts.
     #[serde(default, deserialize_with = "null_as_default")]
-    #[schemars(length(max = 180))]
     pub short_desc: String,
     /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
     /// out, kept; `[]` clears (read-only work); a list replaces.

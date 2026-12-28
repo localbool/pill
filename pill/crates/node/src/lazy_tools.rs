@@ -834,7 +834,8 @@ mod tests {
     /// `LAZY-SIZE` lines, on main at `daaaaaa83`, 2026-12-25). `node_pair`,
     /// which no tier ranks and no `LAZY-SIZE` line says, is as measured at `a0435875d`;
     /// `item_file`, `item_hold`, `thread_register` and `threads_index` are as
-    /// Hill-Climb 5B slimmed them (2026-12-28). `item_file`, `thread_create` and
+    /// Hill-Climb 5B slimmed them (2026-12-28), `thread_register` less the
+    /// `maxLength` 7D dropped. `item_file`, `thread_create` and
     /// `threads_index` are as their tools show them
     /// (`hub::tools::ITEM_FILE_OMITTED`, `THREAD_CREATE_OMITTED`,
     /// `THREADS_INDEX_ADVERTISED`).
@@ -875,7 +876,7 @@ mod tests {
         ("thread_answer_peer", 245, 245, 164),
         ("thread_ask_peer", 464, 464, 399),
         ("thread_create", 2_708, 1_042, 366),
-        ("thread_register", 833, 833, 253),
+        ("thread_register", 817, 817, 253),
         ("thread_send", 1_149, 1_149, 377),
         ("threads_index", 1_263, 1_263, 194),
         ("wiki_check_watch_paths", 324, 324, 128),
