@@ -151,7 +151,7 @@ async function appOn(features, opts) {
 }
 /** With the Views' own icons and badges, as a hub that offers a reference to one does; `PLAIN`: one that keeps neither. */
 const OFFERED = "composer_ux_v2,view_references,sidebar_view_badges";
-const PLAIN = "composer_ux_v2,view_references";
+const PLAIN = "composer_ux_v2,view_references,-sidebar_view_badges";
 const READY = `typeof __pill !== 'undefined' && __pill.the().hasFeature('view_ref')`;
 
 const DEVICES = [
