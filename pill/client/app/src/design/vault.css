@@ -1151,9 +1151,11 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
   width: var(--vt-ctl, 288px);
   max-width: 100%;
 }
-/* `--_c`: the clear edge over and under the fill, where 36 is painted in the 44 a finger meets. */
+/* `--_c`: the clear edge over and under the fill, where 36 is painted in the 44 a finger meets. `--_ink`: the full ink,
+   for the currency's open list while the currency itself is quiet. */
 .vt-cap-in {
   --_c: 0px;
+  --_ink: var(--u-text);
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, max-content) 76px;
   box-sizing: border-box;
@@ -1220,10 +1222,13 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
   height: var(--u-tap);
   background-color: transparent;
 }
-/* No amount yet: its currency is as quiet as "No limit". */
+/* No amount yet: its currency is as quiet as "No limit". The list it opens is not: each currency there can be picked. */
 .vt-amt:placeholder-shown + .vt-cur.vt-cur {
   --u-text: var(--u-text-2);
   --text: var(--u-text-2);
+}
+.vt-cap-in > .vt-cur.sel.pd-sel option {
+  color: var(--_ink);
 }
 /* The currency's own press, shown under a mouse and by the keyboard: 2 inside the pill, as the choice taken is in its track. */
 .vt-cap-in > .vt-cur::before {
@@ -1279,8 +1284,7 @@ html[data-u-at="phone"] .vt-cap-in {
     min-height: 52px;
   }
 }
-/* On a phone a choice goes under its name, the row's whole width; a switch, a value and a limit stay beside it, the limits
-   down one track. */
+/* On a phone a choice goes under its name, the row's whole width; a switch and a value stay beside it. */
 html[data-u-at="phone"] .vt-set-r:has(> .vt-set-e > .vt-seg) {
   flex-wrap: wrap;
   row-gap: 8px;

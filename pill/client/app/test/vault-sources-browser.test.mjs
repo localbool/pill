@@ -350,7 +350,7 @@ test("an entry opens beside the table, the next is a press away, and Close leave
   await click('.vt-ins [aria-label="Next item"]');
   assert.deepEqual((await wentTo()).at(-1)[1], [names[2]]);
   await open({ path: "TRAVEL_CARD" });
-  for (const [sel, what] of [[".vt-head > .vt-mk, .vt-facts dt, .vt-ins .us-sec-h > h2, .vt-set-r:not([data-sub]) .vt-set-n", "names"], [".vt-fact-v", "values"], [".vt-fact-e > .u-btn", "presses"], [".vt-seg, .vt-cap-in", "a grant's controls"], [".vt-cap-n", "what is under a grant"]]) {
+  for (const [sel, what] of [[".vt-head > .vt-mk, .vt-facts dt, .vt-ins .us-sec-h > h2, .vt-set-r .vt-set-n", "names"], [".vt-fact-v", "values"], [".vt-fact-e > .u-btn", "presses"], [".vt-seg, .vt-cap-in", "a grant's controls"], [".vt-cap-n", "what is under a grant"]]) {
     const xs = await lefts(`.vt-ins :is(${sel})`);
     assert.equal(xs.length, 1, `the panel's ${what} start on one edge: ${xs}`);
   }
@@ -1466,6 +1466,47 @@ test("a limit that is not an amount says so till the kept one is back in its pla
   await sleep(150);
   assert.deepEqual(await field(), [kept, null, null]);
   assert.equal((await sent("secret.set_policy"))[0].assistant.max_amount_minor, 50000, "as it was");
+});
+
+test("a limit's name pressed while its amount is typed saves nothing; pressed from elsewhere it goes to the amount", async () => {
+  const cap = "#vt-as-cap";
+  const name = `${ACCESS} label[for="vt-as-cap"]`;
+  const value = () => run(`document.querySelector(${J(cap)}).value`);
+  await open({ path: "TRAVEL_CARD" });
+  assert.ok(await until(`document.querySelector(${J(cap)})`));
+  await click(name);
+  assert.ok(await focused(cap), "the name leads to its amount");
+  await run(`document.querySelector(${J(cap)}).select(), true`);
+  await type("5");
+  await click(name);
+  assert.ok(await focused(cap), "still in the amount");
+  assert.equal(await value(), "5");
+  // Emptied to be typed again: no more a No limit than the 5 was a limit.
+  await run(`document.querySelector(${J(cap)}).select(), true`);
+  await key("Backspace");
+  assert.equal(await value(), "");
+  await click(name);
+  await type("750");
+  await sleep(150);
+  assert.equal(await run(policySent), 0, "nothing saved itself half typed");
+  await enter();
+  assert.ok(await until(`${policySent} === 1`));
+  assert.equal((await sent("secret.set_policy"))[0].assistant.max_amount_minor, 75000);
+});
+
+test("with No limit the currency is quiet, and every one in the list it opens is in full ink", async () => {
+  const inks = () => run(`(() => { const a = document.querySelector("#vt-as-cap"), s = a.parentElement.querySelector(".vt-cur > select"), ink = (e) => getComputedStyle(e).color; return { amount: ink(a), currency: ink(s), name: ink(a.parentElement.querySelector(".vt-cap-n")), list: [...new Set([...s.options].map(ink))] }; })()`);
+  for (const mode of ["ink", "paper"]) {
+    await open({ path: "TRAVEL_CARD", mode });
+    assert.ok(await until(`document.querySelector("#vt-as-cap")`));
+    const kept = await inks();
+    assert.notEqual(kept.amount, kept.name, `${mode}: two inks to tell apart`);
+    assert.deepEqual([kept.currency, kept.list], [kept.amount, [kept.amount]], `${mode}: a limit`);
+    await run(`(() => { const a = document.querySelector("#vt-as-cap"); a.value = ""; a.dispatchEvent(new InputEvent("input", { bubbles: true })); })()`);
+    await sleep(50);
+    const none = await inks();
+    assert.deepEqual([none.currency, none.list], [kept.name, [kept.amount]], `${mode}: No limit`);
+  }
 });
 
 // ---- A project's own page: its cards (AVW-2 follow-up) ----

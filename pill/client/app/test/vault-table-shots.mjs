@@ -103,7 +103,7 @@ const MEASURE = `(() => {
     if (bar.length && Math.max(...bar) - Math.min(...bar) > 1) out.push("the tools take a second line");
     const d = led.querySelector(".vt-ins");
     if (d) {
-      line("the panel's names", [...vis(".vt-head > .vt-mk", d), ...vis(".vt-facts dt", d), ...vis(".us-sec-h > h2", d), ...vis(".vt-set-r:not([data-sub]) .vt-set-n", d)]);
+      line("the panel's names", [...vis(".vt-head > .vt-mk", d), ...vis(".vt-facts dt", d), ...vis(".us-sec-h > h2", d), ...vis(".vt-set-r .vt-set-n", d)]);
       line("the panel's values", vis(".vt-fact-v", d));
       line("the panel's presses, start", vis(".vt-fact-e > .u-btn", d));
       line("the panel's end edge", [...vis(".vt-head-a > .u-ib:last-child > .u-ic", d), ...vis(".vt-fact-e > .u-btn", d), ...vis(".vt-set-e > :last-child", d)], "right", 1.5);
