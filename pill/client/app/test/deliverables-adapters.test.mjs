@@ -1306,8 +1306,8 @@ test("the PDF worker is pdf.js's own build, bundled locally; nothing is fetched 
   assert.equal(pkg.dependencies.three, "0.187.0");
   assert.equal(pkg.devDependencies["@types/three"], "0.187.0");
   assert.equal(pkg.dependencies.mermaid, "13.0.0");
-  assert.equal(pkg.dependencies["@pierre/highlights"], "0.5.1");
-  assert.equal(pkg.dependencies["@pierre/diffs"], "1.6.4");
+  assert.equal(pkg.dependencies["@pierre/highlights"], "0.7.0");
+  assert.equal(pkg.dependencies["@pierre/diffs"], "1.7.3");
 });
 
 test("a PDF's Find is asked for by its glyph on a phone and wherever its row is too narrow for the field", () => {

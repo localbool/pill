@@ -245,6 +245,12 @@ export const SYNC_ALIAS = [
   { find: /^@pill\/sync$/, replacement: fileURLToPath(new URL("../sync/src/index.ts", import.meta.url)) },
 ];
 
+/**
+ * Markdown's parser without TeX, which the app draws none of: `@pierre/words/html` asks for `@pierre/words` whatever it
+ * is told, and the module there is half as large again. The same interface (its README, "Math").
+ */
+export const WORDS_ALIAS = [{ find: /^@pierre\/words$/, replacement: "@pierre/words/no-math" }];
+
 /** `r.toString=i;`, as a minifier writes it: a name `Object.prototype` holds, assigned as a statement of its own. */
 const HELD_NAME = /(?<=[;{}])([\w$]+)\.(constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=([\w$]+)(?=[;}])/g;
 
@@ -291,7 +297,7 @@ export default defineConfig({
   plugins: [cascade(), cascadeInDev(), quietSync(), solid(), frozenPrototype(), buildStamp(), whatsNewFeeds(), normalizeSourceMaps(), brotliAssets()],
   // `__PILL_LICENSES__`: every text in public/licenses, for Open Source Licenses (src/settings/licenses/catalog.ts).
   define: { __PILL_APP_VERSION__: JSON.stringify(APP_VERSION), __PILL_LICENSES__: JSON.stringify(licenseIndex(fileURLToPath(new URL("public/licenses", import.meta.url)))) },
-  resolve: { alias: SYNC_ALIAS },
+  resolve: { alias: [...SYNC_ALIAS, ...WORDS_ALIAS] },
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
   worker: { format: "es" },
   // The app's sheets follow the member's text size and motion (wiki design/appearance-and-theming): said once, there.

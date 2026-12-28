@@ -780,7 +780,7 @@ describe("Tier 1 engine worker", () => {
     const client = asEnglish(readFileSync(resolve(APP, "src/deliverables/office/engineClient.ts"), "utf8"), { tr: "" });
     assert.match(client, /new Worker\(new URL\("\.\/engine\.worker\.ts", import\.meta\.url\), \{ type: "module"/);
     const pkg = JSON.parse(readFileSync(resolve(APP, "package.json"), "utf8"));
-    assert.equal(pkg.dependencies["@p10node/office-engine"], "0.22.0");
+    assert.equal(pkg.dependencies["@p10node/office-engine"], "0.23.1");
   });
 
   test("sheet cells, styles, markers and outlines", () => {

@@ -476,13 +476,13 @@ repository.
 The pill.dev web client (`pill/client/app`) bundles, unmodified and pinned
 exactly in `pill/client/app/package-lock.json`, these packages of
 [pierrecomputer/pierre](https://github.com/pierrecomputer/pierre): `@pierre/diffs`
-1.6.4, `@pierre/highlights` 0.5.1 and 0.4.0, `@pierre/theme` 2.0.0,
-`@pierre/theming` 1.0.2, `@pierre/trees` 1.0.0 and `@pierre/words` 0.1.1. They are
+1.7.3, `@pierre/highlights` 0.7.0, `@pierre/patches` 0.0.1, `@pierre/theme` 2.1.0,
+`@pierre/theming` 1.0.2, `@pierre/trees` 1.5.0 and `@pierre/words` 0.3.0. They are
 Copyright 2025 Pierre Computer Company and licensed under the Apache License,
-Version 2.0 (`licenses/LICENSE-Apache-2.0.txt` in the app). Four of them carry a
+Version 2.0 (`licenses/LICENSE-Apache-2.0.txt` in the app). Five of them carry a
 `NOTICE.md`, given here in full as that license's section 4(d) asks.
 
-### `@pierre/highlights` 0.5.1 and 0.4.0 (the same in both)
+### `@pierre/highlights` 0.7.0
 
 ~~~~text
 # Bundled theme licenses
@@ -644,7 +644,50 @@ individual themes and prunes unused Zed style properties. The full Apache-2.0
 text is included in the package's [`LICENSE.md`](./LICENSE.md).
 ~~~~
 
-### `@pierre/theme` 2.0.0
+### `@pierre/patches` 0.0.1
+
+~~~~text
+This project includes code ported from
+[jsdiff](https://github.com/kpdecker/jsdiff). The Myers diff, the tokenizers,
+and the patch format in `src/` follow jsdiff's logic, so that the results match
+it.
+
+Original license for `jsdiff`:
+
+```
+BSD 3-Clause License
+
+Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com>
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+~~~~
+
+### `@pierre/theme` 2.1.0
 
 ~~~~text
 This theme was built on top of
@@ -681,7 +724,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 ~~~~
 
-### `@pierre/trees` 1.0.0
+### `@pierre/trees` 1.5.0
 
 ~~~~text
 This project includes some code derived from
@@ -719,9 +762,33 @@ COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+The built-in file artwork comes from
+[Pierre VS Code Icons](https://github.com/pierrecomputer/vscode-icons).
+
+MIT License
+
+Copyright (c) 2026 The Pierre Computer Company
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ~~~~
 
-### `@pierre/words` 0.1.1
+### `@pierre/words` 0.3.0
 
 ~~~~text
 # Third-party notices
@@ -729,12 +796,19 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 `@pierre/words` is licensed under Apache 2.0. The material below keeps its
 original license.
 
+## Inline directive parsing
+
+The directive name scanner and allowlist lookup in `src/inline.wat` are adapted
+from T3’s Apache-2.0-licensed
+[Words fork](https://github.com/pingdotgg/pierre/commit/387b15e5089906479786c99ae193b5739135b8c6).
+
 ## Data in the published package
 
-| Data                            | Location                           | Source                                                                         | License                                                   |
-| ------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| HTML named character references | `src/entities.txt`, `dist/md.wasm` | [WHATWG HTML `entities.json`](https://html.spec.whatwg.org/entities.json)      | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| East Asian Width ranges         | `scripts/build.ts`, `dist/md.wasm` | [Unicode `EastAsianWidth.txt`](https://www.unicode.org/Public/UCD/latest/ucd/) | [Unicode License v3](https://www.unicode.org/license.txt) |
+| Data                             | Location                                                     | Source                                                                         | License                                                   |
+| -------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| HTML named character references  | `tables/entities.txt`, `dist/words.wasm`                     | [WHATWG HTML `entities.json`](https://html.spec.whatwg.org/entities.json)      | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| East Asian Width ranges          | `scripts/build.ts`, `dist/words.wasm`                        | [Unicode `EastAsianWidth.txt`](https://www.unicode.org/Public/UCD/latest/ucd/) | [Unicode License v3](https://www.unicode.org/license.txt) |
+| Math glyph metrics and constants | `tables/math-metrics.txt`, `src/math.wat`, `dist/words.wasm` | [STIX Two Math](https://github.com/stipub/stixfonts)                           | [SIL Open Font License 1.1](https://openfontlicense.org)  |
 
 ## Test and benchmark files, not published
 
@@ -1210,7 +1284,7 @@ THE SOFTWARE.
 
 The pill.dev web client bundles [IronCalc](https://github.com/ironcalc/IronCalc)
 (`@ironcalc/wasm-xlsx` 0.9.1, `MIT OR Apache-2.0`, used under MIT) to recalculate
-spreadsheet formulas, and office-engine (`@p10node/office-engine` 0.22.0, MIT) to
+spreadsheet formulas, and office-engine (`@p10node/office-engine` 0.23.1, MIT) to
 draw spreadsheets, presentation slides and a document's text as it is edited, both
 pinned exactly in `pill/client/app/package-lock.json`, unmodified, each loaded in a worker of
 its own only when an Office file needs it. Their licenses are in the published
