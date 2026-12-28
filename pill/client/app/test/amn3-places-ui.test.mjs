@@ -230,6 +230,13 @@ test("D3: a server's facts are words and tokens, never an id, a mid-dot or prose
   assert.equal(A.serverStateWord(a), "Running");
   assert.equal(A.serverStateWord(b), "Paused");
   assert.equal(A.serverStateWord({ ...a, up: false }), "Offline");
+  // Its row in Health says why it is away, and that it is back before the list is read again.
+  const away = { kind: "node", id: a.id, up: false };
+  assert.equal(A.serverStateWord({ ...a, up: false }, { ...away, updating: true }), "Updating");
+  assert.equal(A.serverStateWord({ ...a, up: false }, { ...away, reconnecting: true }), "Reconnecting");
+  assert.equal(A.serverStateWord({ ...a, up: false }, away), "Offline");
+  assert.equal(A.serverStateWord({ ...a, up: false }, { ...away, up: true }), "Running");
+  assert.equal(A.serverStateWord(b, { ...away, up: true }), "Paused");
   assert.equal(A.lifecycleWord(a), "Persistent");
   assert.equal(A.lifecycleWord(b), "Ephemeral");
   assert.equal(A.TRANSPORT_WORDS[a.transport], "SSH tunnel");

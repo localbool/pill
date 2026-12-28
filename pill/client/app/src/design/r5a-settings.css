@@ -42,6 +42,9 @@
 .spk .spk-i{flex:1 1 96px;min-width:96px;height:28px;padding:0 8px;border:0;outline:0;background:transparent;color:var(--text);font:var(--t-ui)}
 .spk .spk-i::placeholder{color:var(--text-2)}
 .spk>.spk-t{flex:none;width:28px;height:28px}
+/* Its arrow is the choices' beside it: their tone, 18 in from the pill's end, not its press's middle. */
+.spk>.spk-t>.ic{color:var(--text-2);translate:-2px}
+.spk>.spk-t:is([dir=rtl],[dir=rtl] *)>.ic{translate:2px}
 .bd .spk-p.upop{width:var(--anchor-width,320px);max-width:calc(100vw - 16px);max-height:min(320px,var(--u-pop-room,calc(var(--app-h,100dvh) - 16px)));overflow-y:auto;padding:4px;border-radius:12px;background:var(--panel);box-shadow:0 1px 2px var(--shade),0 8px 16px -8px var(--shade);--step:var(--control)} /* taste-skill-ignore: a popup list floats over the page */
 /* Below its field on a phone it stops over the Dock (`--u-dock-room`, the root's: the list is drawn inside the page, where
    `--u-dock` is 0; 0 where there is no Dock or the keys are up), whose labels it cut; a field too low for that opens it
@@ -69,6 +72,9 @@
 :is(.phn,.phw) .spk .spk-x{width:44px;height:44px}
 :is(.phn,.phw) .spk .spk-i,:is(.phn,.phw) .spk>.spk-t{height:44px}
 :is(.phn,.phw) .spk>.spk-t{width:44px}
+/* In a finger's 44 its arrow stands where the choices' beside it do, 18 in from the pill's end, not in the middle. */
+:is(.phn,.phw) .spk>.spk-t>.ic{translate:6px}
+:is(.phn,.phw) .spk>.spk-t:is([dir=rtl],[dir=rtl] *)>.ic{translate:-6px}
 
 /* A sheet opened in a row (Who uses it, Change): its fields keep a sheet's measure, its Cancel and Save stand at
    the row's end, under the row's last column, instead of halfway across the card. */

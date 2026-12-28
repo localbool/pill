@@ -9,7 +9,9 @@
 //
 // Read on the machines' list, a machine's own page (its Storage, Computer use and File access say the same word as its
 // State, whose value ends on the line all of that group's do), its place's page (where the fault's red is), Remote commands,
-// Computer use and File access.
+// Computer use and File access; and on every other page that says how a machine stands (itm_01MAWH3T6NQQ6AF4Q73R99KF5R):
+// Isolated VMs, Memory, a harness's own, a project's Places and an Agent-Managed server's, which asks again once it is
+// back. As Places opens, a paired machine is never drawn under "Other machines" for a moment.
 //
 // And the phone's More: a machine's long name in Health's row is cut with an ellipsis, never the "offline" after it, and
 // nothing in the sheet reaches past its edge, at 320 and 390.
@@ -67,8 +69,9 @@ async function read(app, what, expr, ok, ms = 15_000) {
   }
 }
 
-/** The laptop on the hub's own line, as a machine joins it: what it is and holds is told, then it is gone. */
-async function joinOnce(hub, { node, key }) {
+/** The laptop on the hub's own line, as a machine joins it: what it is and holds is told, `then` is done, and it is gone;
+ *  or, with `stay`, it is left up, what lets it go given back. */
+async function joinOnce(hub, { node, key }, { then, stay } = {}) {
   const ws = new WebSocket(`ws://${readFileSync(join(hub, "nodes.addr"), "utf8").trim()}/`);
   const send = (frame) => ws.send(J(frame));
   await new Promise((ok, no) => {
@@ -87,6 +90,8 @@ async function joinOnce(hub, { node, key }) {
     last_sweep: { at: Date.now() - 2 * 3_600_000, dry_run: false, bytes_freed: GB, journals: 40, sessions: 12, thread_dirs: 6, worktrees: 3, packs: 0, docs_pruned: 9, errors: 0 }, last_error: null,
   });
   for (const end = Date.now() + 20_000; !rows(hub, "node").find((n) => n.id === node)?.storage?.measured_at; await new Promise((r) => setTimeout(r, 100))) if (Date.now() > end) throw new Error("the laptop's storage never reached its row");
+  then?.();
+  if (stay) return () => ws.close();
   ws.close();
 }
 
@@ -119,6 +124,19 @@ const PAGE = `(() => {
     words: document.querySelector('.us-page')?.innerText.replace(/\\s+/g, ' ').trim() ?? '',
   };
 })()`;
+/** What an element says, on one line; null while it is not drawn. */
+const TEXT = (el) => `(${el})?.innerText.replace(/\\s+/g, ' ').trim() ?? null`;
+/** A project's Places, by name: each one's state and whether it is drawn as a fault. */
+const PROJECT_PLACES = `Object.fromEntries([...document.querySelectorAll('.pjp .ppl .ppr')].map((li) => [li.querySelector('.ppn b')?.textContent.trim(), { state: li.querySelector('.ppst > span:last-child')?.textContent.trim(), fault: !!li.querySelector('.ppst > .bad') }]))`;
+/** The room between a page's first words and the first section under them. */
+const LEAD_GAP = `(() => { const l = document.querySelector('.us-page .us-lead'), s = document.querySelector('.us-page .us-sec'); return l && s ? { gap: Math.round(s.getBoundingClientRect().top - l.getBoundingClientRect().bottom), words: document.querySelector('.us-page').innerText } : null; })()`;
+/** One Agent-Managed server, as `places.list` says it, standing on `node`: the page's own read answers it. */
+const managedOn = (node) => `(() => {
+  const p = __pill.the(), read = p.__read ?? (p.__read = p.read.bind(p));
+  const server = { id: ${J("ID")}, label: 'web-prod-1', name: ${J(LAPTOP)}, integration_id: 'hetzner-cloud', integration_name: 'Hetzner Cloud', external_id: '4712', host_display: '203.0.113.7', os: 'Ubuntu 24.04', transport: 'ssh_tunnel', persistent: true, state: 'running', up: false, running_threads: 0, created_at: Date.now() - 3600000 };
+  p.read = (name, ...rest) => name === 'places.list' ? read(name, ...rest).then((a) => ({ ...a, agent_managed_sandboxes: [{ integration_id: 'hetzner-cloud', integration_name: 'Hetzner Cloud', nodes: [server] }] })) : read(name, ...rest);
+  return true;
+})()`.replace('"ID"', J(node));
 /** A section of the page on show brought to the top of what scrolls. */
 const toSection = (name) => `(document.querySelector('.us-page section[data-sec-name=${J(name)}]').scrollIntoView({ block: 'start' }), true)`;
 /** Remote commands' list, by machine: its Connection. */
@@ -133,7 +151,12 @@ for (const s of SURFACES) {
       const paired = JSON.parse(execFileSync(HUB, ["pair", LAPTOP, "--data", app.hub], { encoding: "utf8" }));
       const laptop = paired.node;
       assert.ok(laptop && paired.key, "the laptop is paired");
-      await joinOnce(app.hub, paired);
+      // A folder of past sessions on it, so Memory has a source there.
+      const past = "/home/rowan/past-sessions";
+      await joinOnce(app.hub, paired, { then: () => assert.equal(cmd(app.hub, "source.add", { node: laptop, path: past, name: "Rowan's past sessions", format: { kind: "open" } }).ok, true) });
+      const cobalt = rows(app.hub, "project").find((p) => p.name === "Cobalt")?.id;
+      assert.ok(cobalt, "a project");
+      const openProject = () => app.run(`(location.hash = '#/settings/projects/${cobalt}', true)`);
       const placeOf = (node) => rows(app.hub, "place").find((p) => p.node === node)?.id;
       const home = rows(app.hub, "node").find((n) => n.name === HOME)?.id;
       assert.ok(home && placeOf(home) && placeOf(laptop), "each machine has its place");
@@ -188,6 +211,39 @@ for (const s of SURFACES) {
           const list = await read(app, `the ${part} list`, PAGE, (g) => g.values[LAPTOP]);
           assert.match(list.values[LAPTOP], /^Updating/, J(list.values));
         }
+        // The first section stands as far under "On <machine>" on the one as on the other.
+        const gaps = [];
+        for (const [part, words] of [["computer-use", /State/], ["file-access", /machine updating/i]]) {
+          await openPlaces(app, laptop, part);
+          gaps.push((await read(app, `the room over ${part}'s first section`, LEAD_GAP, (g) => words.test(g.words))).gap);
+        }
+        assert.ok(gaps[0] >= 16 && Math.abs(gaps[0] - gaps[1]) <= 1, `Computer use and File access: ${J(gaps)}`);
+
+        // Every other page that says how a machine stands says the same.
+        const area = (a, ...path) => app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: ${J(a)}, path: ${J(path)} } }), true)`);
+        const says = async (what, el, name) => {
+          const got = await read(app, what, `({ words: ${TEXT(el)}, fault: !!(${el})?.querySelector('.fault, .bad') })`, (g) => /Updating/.test(g.words ?? ""));
+          assert.doesNotMatch(got.words, /offline/i, `${what}: ${J(got)}`);
+          assert.equal(got.fault, false, `${what}: calm: ${J(got)}`);
+          await shot(app, `${s.name}-${theme}-${name}-updating`);
+        };
+        await area("isolated-vms");
+        await says("Isolated VMs", `document.querySelector('.us-page li[data-machine=${J(laptop)}]')`, "isolated-vms");
+        await area("memory");
+        await says("Memory", `[...document.querySelectorAll('.us-page .us-rows > li')].find((li) => li.textContent.includes("Rowan's past sessions"))`, "memory");
+        await area("models", "claude-code");
+        await says("Claude Code's page", `document.querySelector('.us-page li[data-node=${J(laptop)}]')`, "harness");
+        await app.run(managedOn(laptop));
+        await area("places", "sandboxes", "managed", "hetzner-cloud");
+        await says("an Agent-Managed server", `document.querySelector('.us-page .amn-srv')`, "agent-managed");
+        await app.run(`(__pill.the().read = __pill.the().__read, true)`);
+        await openProject();
+        const mine = await read(app, "a project's Places", PROJECT_PLACES, (g) => g[LAPTOP] && g[HOME] && g["Studio server"]);
+        assert.deepEqual([mine[LAPTOP], mine["Studio server"]], [{ state: "Updating", fault: false }, { state: "Up", fault: false }], J(mine));
+        assert.notEqual(mine[HOME].state, "Up", `it is away: ${J(mine)}`);
+        assert.equal(mine[HOME].fault, mine[HOME].state === "Offline", J(mine));
+        await app.run(`(document.querySelector('.pjp .ppl').scrollIntoView({ block: 'center' }), true)`);
+        await shot(app, `${s.name}-${theme}-project-places-updating`);
 
         // The Home server's moments over, it is offline: a fault on its place's page, and the laptop's row as it was.
         await openPlaces(app);
@@ -202,7 +258,19 @@ for (const s of SURFACES) {
         assert.match(gone.state, /^Offline( since \d\d:\d\d)?$/, J(gone));
         assert.equal(gone.fault, true, J(gone));
         await shot(app, `${s.name}-${theme}-place-offline`);
+        await openProject();
+        await read(app, "a project's Places, the Home server offline", PROJECT_PLACES, (g) => g[HOME]?.state === "Offline" && g[HOME].fault === true && g[LAPTOP]?.state === "Updating");
+        await app.run(`(document.querySelector('.pjp .ppl').scrollIntoView({ block: 'center' }), true)`);
+        await shot(app, `${s.name}-${theme}-project-places-offline`);
       }
+
+      // The laptop is back while a harness's page is open: what was read of it while it was away is asked again.
+      await app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "models", path: ["claude-code"] } }), true)`);
+      const row = `({ words: ${TEXT(`document.querySelector('.us-page li[data-node=${J(laptop)}]')`)} })`;
+      await read(app, "the laptop's row on Claude Code's page", row, (g) => /Updating/.test(g.words ?? ""));
+      const leave = await joinOnce(app.hub, paired, { stay: true });
+      await read(app, "the laptop's row once it is back", row, (g) => !!g.words && !/Updating|Offline/.test(g.words));
+      leave();
 
       // The hub paused: a machine up waits for it, said once, its State ending where the value under it does.
       const studio = rows(app.hub, "node").find((n) => n.name === "Studio server")?.id;
@@ -217,6 +285,28 @@ for (const s of SURFACES) {
     }
   });
 }
+
+test("Places as it opens: no paired machine is drawn under Other machines, nor No machines yet, for a moment", async (t) => {
+  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  try {
+    // Every name ever drawn under Other machines, and every "No machines yet", from the page's first moment on.
+    await app.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: `window.__drawn = new Set(); new MutationObserver(() => {
+        for (const n of document.querySelectorAll('#pl-away .us-row-n, section[data-sec-name="Other machines"] .us-row-n')) window.__drawn.add(n.textContent.trim());
+        if (document.querySelector('.pls-nodes > .us-none')) window.__drawn.add('No machines yet');
+      }).observe(document, { subtree: true, childList: true });`,
+    });
+    for (let i = 0; i < 8; i++) {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=ink&open=${i}#/settings/places` });
+      await app.until(`document.querySelectorAll('.us-page .nds li.ndr').length >= 2`, 30_000);
+      await new Promise((r) => setTimeout(r, 300));
+      const got = await app.run(`(() => { const kept = new Set([...document.querySelectorAll('section[data-sec-name="Other machines"] .us-row-n')].map((n) => n.textContent.trim())); return [...window.__drawn].filter((n) => !kept.has(n)); })()`);
+      assert.deepEqual(got, [], `open ${i + 1}: drawn, then gone`);
+    }
+  } finally {
+    await app.close();
+  }
+});
 
 for (const [width, height] of [[320, 693], [390, 844]]) {
   test(`More at ${width}x${height}: a machine's long name is cut in Health's row, never its state, and nothing reaches past the sheet`, async (t) => {

@@ -103,7 +103,7 @@ test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws
   const pl = source("settings/Places.tsx");
   assert.match(pl, /<Show when=\{nodeById\(a\)\}>/, "a node is found as its rows come, not tested once untracked");
   assert.doesNotMatch(pl, /untrack\(\(\) => nodeById\(a\)\)/);
-  assert.match(pl, /const \{ rows: nodeRows, loaded: nodeRowsLoaded \} = useRowsLoaded\("node"/);
+  assert.match(pl, /const \{ rows: nodeRows, loaded: nodeRowsLoaded \} = useRowsIn\("node"/);
   // Wide where the page is a table (ruling 25).
   assert.match(pl, /wide: \(path\) => \(path\[0\] === "sandboxes" \? sandboxesWide\(path\.slice\(1\)\) : path\.length === 0\)/);
 });

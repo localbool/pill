@@ -9,7 +9,7 @@ import { For, Show, createEffect, createMemo, createSignal, onSettled } from "so
 import type { JSX } from "@solidjs/web";
 import { useModel } from "../model";
 import { go as goApp } from "../route";
-import { read, send, useRows } from "../sync";
+import { read, send, useHealth, useRows } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { Ic, str } from "../ui";
 import { toast } from "../kit/Toast";
@@ -25,6 +25,7 @@ import { useCatalog } from "./integrations/api";
 import { entryOf } from "./integrations/catalog";
 import { TRANSPORT_WORDS, activeWords, capacityParts, catalogSlug, disconnectSays, disconnectedToast, lifecycleWord, managedGroupsOf, pauseAction, serverStateWord } from "./agentManaged";
 import type { ManagedGroup, ManagedServer } from "./agentManaged";
+import { machineHealth } from "./placesWords";
 import "../design/agent-managed.css";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
@@ -229,7 +230,8 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
   const now = useSecond();
   const s = () => props.s;
   const project = () => m.projects().find((p) => str(p.id) === s().ownerProject);
-  const word = () => serverStateWord(s());
+  const health = useHealth();
+  const word = () => serverStateWord(s(), machineHealth(health(), { id: s().id, name: s().name }));
   const [busy, setBusy] = createSignal(false);
   const [asking, setAsking] = createSignal(false);
   const [why, setWhy] = createSignal("");
