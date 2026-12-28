@@ -459,10 +459,18 @@ fn told(kind: &str, detail: &Value) -> bool {
     }
     match kind {
         "thread.message_queued" | "thread.steered" => return !hub_made(detail),
+        // A turn moves its thread to where the message it takes says as it
+        // starts, under the name of whoever made room for it, and names that
+        // `message`: a handoff somebody asked for names none. Told by that,
+        // never by a `queue.admitted` beside it: a turn that starts as its
+        // thread is let in to a resource has one of the resource's alone,
+        // written before this.
+        "thread.handed_off" => return detail["message"].is_null(),
         // The queue's own, but for what somebody asked of it: only a
-        // resource with no room is waited for by asking for it (any other
-        // wait is a turn's), a move says where `to`, and only a cancel
-        // nobody asked for says `why`.
+        // resource is waited for by asking for it (any other wait is a
+        // turn's), where it has no room, or by a thread of a paused or
+        // stopped project whether it has or not; a move says where `to`,
+        // and only a cancel nobody asked for says `why`.
         "queue.entered" => return detail["waits_for"]["kind"] == "resource",
         "queue.run_next" => return true,
         "queue.moved" => return !detail["to"].is_null(),
@@ -1685,6 +1693,67 @@ mod tests {
         }
     }
 
+    /// A thread its queued message moves to a new target, as room somebody
+    /// made starts its turn, was handed off by nobody: what made
+    /// the room alone is told, whether the turn waited in the queue itself
+    /// or behind the resource its thread waited for. A handoff asked for is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_its_message_moves_as_room_is_made_is_not_told_and_a_handoff_is() {
+        let mut w = World::new("handed").await;
+        w.ok(w.me.clone(), "harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+        // A model is off until an account serves it.
+        w.ok(w.me.clone(), "account.add", json!({ "name": "An account", "kind": "key", "format": "messages", "address": "https://models.example", "credential": "a-key" })).await;
+        w.ok(w.me.clone(), "model.add", json!({ "name": "a-model", "names": { "harnesses": [{ "harness": "a-harness", "name": "a-model" }] }, "efforts": ["low", "high"], "accounts": ["An account"] })).await;
+        let mut places = Vec::new();
+        for (name, at_once) in [("Full", 1), ("Free", 4)] {
+            places.push(made(w.ok(w.me.clone(), "place.add", json!({ "name": name, "where": "here", "at_once": at_once, "when_full": { "then": "queue" } })).await));
+        }
+        let [full, free] = places.as_slice() else { panic!("{places:?}") };
+        let mut threads = Vec::new();
+        for (title, place) in [("Runs", full), ("Queued", full), ("Waits", free), ("Moves", free), ("Gives", free), ("Hands", free)] {
+            let args = json!({ "project": w.project, "title": title, "model": "a-model", "harness": "a-harness", "effort": "high", "place": place });
+            threads.push(made(w.ok(w.me.clone(), "thread.create", args).await));
+        }
+        let [runs, queued, waits, moves, gives, hands] = threads.as_slice() else { panic!("{threads:?}") };
+        let printer = made(w.ok(w.me.clone(), "resource.add", json!({ "name": "Printer", "at_once": 1 })).await);
+        for (thread, started) in [(gives, true), (waits, false)] {
+            let took = w.ok(agent(thread), "resource.take", json!({ "resource": printer })).await.output;
+            assert_eq!(matches!(took, Output::Started), started, "the premise: {took:?}");
+        }
+        for (thread, target) in [(runs, Value::Null), (queued, json!({ "effort": "low" })), (waits, json!({ "effort": "low" }))] {
+            w.ok(w.me.clone(), "thread.send", json!({ "thread": thread, "text": "Go on.", "execution_target": target })).await;
+        }
+        for (thread, started) in [(runs, true), (queued, false)] {
+            let wanted = w.ok(Actor::Hub, "hub.turn_wanted", json!({ "thread": thread })).await.output;
+            assert_eq!(matches!(wanted, Output::Started), started, "the premise: {wanted:?}");
+        }
+        let copy = w.copied();
+        let before = [w.told(queued).await, w.told(waits).await];
+
+        for (by, name, args, moved) in [
+            (moves, "queue.move", json!({ "who": { "kind": "thread", "thread": queued }, "to": { "kind": "place", "place": free } }), queued),
+            (gives, "resource.give_back", json!({ "resource": printer }), waits),
+            (hands, "thread.handoff", json!({ "thread": hands, "effort": "low" }), hands),
+        ] {
+            let applied = w.ok(agent(by), name, args).await;
+            assert!(applied.events.iter().any(|event| event.kind == pill_proto::EventKind::ThreadHandedOff && event.actor == agent(by) && event.row.id == *moved), "the premise: {applied:?}");
+        }
+        w.rolled_back("r1", &copy);
+        w.reconcile().await;
+
+        assert!(w.put_right("r1").await);
+        assert_eq!([w.told(queued).await, w.told(waits).await], before);
+        for (thread, line) in [
+            (moves, format!("- queued threads or jobs moved to wait for something else: `{queued}`")),
+            (gives, format!("- resource.given_back: `{printer}`")),
+            (hands, format!("- thread.handed_off: `{hands}`")),
+        ] {
+            let told = w.told(thread).await;
+            let text = told.last().unwrap_or_else(|| panic!("{line}: told nothing"));
+            assert_eq!(text.lines().filter(|line| line.starts_with("- ")).collect::<Vec<_>>(), [line.as_str()]);
+        }
+    }
+
     /// A helper that settles as the last work it had out goes is no write of
     /// the thread that let it go: a wake cancelled or a board watch removed
     /// is told as itself, and a job stopped not at all.
@@ -2023,6 +2092,10 @@ mod tests {
         for (kind, said) in [("job.ended", None), ("wake.cancelled", Some("wake.cancelled: `x`")), ("board.watch_removed", Some("board.watch_removed: `x`"))] {
             assert_eq!(lines(&[(kind, "x", none()), ("thread.helper_ended", "thr_1", none()), ("thread.resume_queued", "thr_2", none())]), Vec::from_iter(said), "{kind}");
         }
+        // A thread its queued message moved as room was made for its turn,
+        // beside what made the room, however near its point that is.
+        let moved = || json!({ "by": { "kind": "hub" }, "message": "01JD0000000000000000000009" });
+        assert_eq!(lines(&[("wake.cancelled", "wak_1", none()), ("thread.handed_off", "thr_2", moved())]), ["wake.cancelled: `wak_1`"]);
         // A place in line, by who waits and what for.
         let printer = || json!({ "waits_for": { "kind": "resource", "resource": "res_1" } });
         assert_eq!(lines(&[("queue.entered", "job:job_1", printer())]), ["threads or jobs put in line for a resource: `job_1` for `res_1`"]);
@@ -2038,6 +2111,7 @@ mod tests {
         }
         assert!(told("queue.moved", &json!({ "to": { "kind": "resource", "resource": "res_1" } })) && !told("queue.moved", &json!({ "person_waiting": true })));
         assert!(!told("queue.cancelled", &json!({ "why": "the thread no longer waits" })));
+        assert!(told("thread.handed_off", &json!({ "by": { "kind": "hub" } })) && !told("thread.handed_off", &json!({ "by": { "kind": "hub" }, "message": "01JD0000000000000000000009" })));
         assert!(told("queue.entered", &json!({ "waits_for": { "kind": "resource", "resource": "res_1" } })) && !told("queue.entered", &json!({ "waits_for": { "kind": "role", "role": "rol_1" } })));
     }
 }
