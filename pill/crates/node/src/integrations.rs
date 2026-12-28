@@ -916,9 +916,9 @@ struct Prepared {
     enter_on: Option<String>,
     /// Known to its profile's removal, which ends it before the folder goes
     /// ([`owner_step::end_removed`]): for one prepared by
-    /// [`Runner::prepare_giving`]. Any other is an install's, or is ended
-    /// another way (a live session, an MCP server, WhatsApp's sync). Dropped
-    /// last: over only once its own folders are gone.
+    /// [`Runner::prepare_giving`] or [`Runner::mcp_preparing`]. Any other is
+    /// an install's, or is ended another way (a live session, WhatsApp's
+    /// sync). Dropped last: over only once its own folders are gone.
     under_way: Option<owner_step::UnderWay>,
 }
 
@@ -943,6 +943,14 @@ impl Prepared {
     fn removed_while(&self) -> String {
         let name = self.program.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         format!("{name} could not be waited for: {}", owner_step::REMOVED_WHILE)
+    }
+
+    /// Its program, killed and not seen to end in time, known to its profile's
+    /// removal until it has ([`owner_step::reaped_later`]).
+    fn unreaped(&self, child: tokio::process::Child) {
+        if let Some(under_way) = &self.under_way {
+            owner_step::reaped_later(child, under_way.clone());
+        }
     }
 }
 
@@ -1029,6 +1037,12 @@ impl TriggerStream {
             why
         }
     }
+
+    /// Killed, and not seen to end in time: its profile's removal knows of it
+    /// until it has.
+    pub(crate) fn unreaped(self) {
+        self.prepared.unreaped(self.child);
+    }
 }
 
 /// An Integration's `stdio_mcp` server prepared for one session of the
@@ -1060,6 +1074,9 @@ impl McpRun {
         if self.prepared._browser.is_some() {
             return Err("a browser held for another machine is driven by no server: it is never run so".into());
         }
+        if self.prepared.called_off() {
+            return Err(owner_step::REMOVED_BEFORE.into());
+        }
         let mut command = confined_command(&self.prepared, None)?;
         command.env_clear().envs(&self.prepared.env);
         match owner {
@@ -1079,6 +1096,12 @@ impl McpRun {
             Some(egress) => egress.started(),
             None => Ok(()),
         }
+    }
+
+    /// Done once its profile is removed: its session is to end there and
+    /// then, the removal waiting for this to be dropped.
+    pub(crate) async fn removed(&self) {
+        self.prepared.until_called_off().await;
     }
 
     /// Whether it runs in the OS's sandbox behind its own proxy.
@@ -1216,11 +1239,32 @@ impl Runner {
     /// its blocked words, its profile, its secrets from this machine alone),
     /// held in the OS's sandbox and its proxy when `run.proxied`. Its program
     /// and fixed arguments alone: no caller's words.
-    pub(crate) fn prepare_mcp(&self, run: &IntegrationRunSpec) -> Result<McpRun, String> {
+    ///
+    /// What is given prepares it, on whichever thread and whenever that comes
+    /// to run. Its profile's removal knows of it from here on, not from then,
+    /// as it does of any run's ([`Runner::prepare_giving`]): one held up until
+    /// its profile is gone makes no folder. Refused while a removal is under
+    /// way.
+    pub(crate) fn mcp_preparing(&self, run: &IntegrationRunSpec) -> Result<impl FnOnce() -> Result<McpRun, String> + Send + use<>, String> {
         if !run.argv.is_empty() {
             return Err("an MCP server's run takes no caller's words".into());
         }
-        Ok(McpRun { prepared: self.prepare(run, &[], false, true)? })
+        let under_way = owner_step::UnderWay::new(self, run);
+        if local_import::being_removed(self, &run.integration_id, &run.profile) {
+            return Err(owner_step::REMOVED_BEFORE.into());
+        }
+        let (runner, run) = (self.clone(), run.clone());
+        Ok(move || {
+            let mut prepared = runner.prepare_given(&run, &[], false, true, pill_printenv_bin().as_deref(), &input_spool::Given::Nothing, Some(&under_way))?;
+            prepared.under_way = Some(under_way);
+            Ok(McpRun { prepared })
+        })
+    }
+
+    /// [`Runner::mcp_preparing`], here and now.
+    #[cfg(all(test, unix))]
+    pub(crate) fn prepare_mcp(&self, run: &IntegrationRunSpec) -> Result<McpRun, String> {
+        self.mcp_preparing(run)?()
     }
 
     /// The folder of the node's own installs.
@@ -1432,8 +1476,11 @@ impl Runner {
     /// and GitLab, its CLI's own sign-in in the profile's folder
     /// (`gh auth token`, `glab config get token`), run with nothing of this
     /// machine's own sign-in in its environment. Never logged; a reason
-    /// names no token.
+    /// names no token. A removal of the profile ends that CLI before its
+    /// folder goes, as it does an agent's run ([`Runner::let_on`]).
     async fn profile_git_token(&self, integration: &str, profile: &str, host: Option<&str>) -> IntegrationResult {
+        // Before anything is waited for.
+        let wipes = local_import::wipes_over(self, integration, profile);
         let Some((_, names)) = GIT_TOKEN_SECRETS.iter().find(|(id, _)| *id == integration) else {
             return refused(&format!("{integration} is not a forge this machine hands a Git token for"));
         };
@@ -1461,41 +1508,38 @@ impl Runner {
             profile_env: [(config_env.to_owned(), pill_proto::integrations_exec::PROFILE_DIR.to_owned())].into(),
             ..IntegrationRunSpec::default()
         };
-        let mut prepared = match self.prepare(&run, &args, true, false) {
+        let _under_way = match self.let_on(&run, wipes) {
+            Ok(under_way) => under_way,
+            Err(why) => return refused(why),
+        };
+        let mut prepared = match self.prepare_async(&run, &args, true, false).await {
             Ok(prepared) => prepared,
             Err(why) => return refused(&self.redact(&why)),
         };
-        // Never prompted, never this machine's own token in its place.
-        prepared.env.insert("GH_PROMPT_DISABLED".into(), "1".into());
-        prepared.env.insert("GLAB_NO_PROMPT".into(), "true".into());
-        prepared.env.insert("NO_COLOR".into(), "1".into());
-        let mut command = tokio::process::Command::new(&prepared.program);
-        command
-            .args(&prepared.args)
-            .env_clear()
-            .envs(&prepared.env)
-            .current_dir(&prepared.cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        // Started under the spawn lock, waited on outside it.
-        let child = match crate::process::with_spawn_lock(|| command.spawn()) {
-            Ok(child) => child,
-            Err(err) => return refused(&self.redact(&format!("{program} could not be run: {err}"))),
+        // Never prompted, never this machine's own token in its place. Nor
+        // does `glab` look for updates or report its use, as its manifest has
+        // it: noting when it last looked, it writes its config, token and all.
+        for (name, value) in [("GH_PROMPT_DISABLED", "1"), ("GLAB_NO_PROMPT", "true"), ("GLAB_CHECK_UPDATE", "false"), ("GLAB_SEND_TELEMETRY", "false"), ("NO_COLOR", "1")] {
+            prepared.env.insert(name.into(), value.into());
+        }
+        // What it prints is the token itself, and `gh`'s is one its runs are
+        // scrubbed of: read as it is here, its errors scrubbed below.
+        let scrubber = prepared.scrubber();
+        prepared.secret_forms.clear();
+        prepared.secret_longest_form = 0;
+        // Room for the longest token, and to tell a longer one.
+        let ended = match bounded(&prepared, GIT_TOKEN_WAIT, 2 * GIT_TOKEN_MOST, false).await {
+            Ok(ended) if ended.timed_out => return refused(&format!("{program} did not answer within {} s", GIT_TOKEN_WAIT.as_secs())),
+            Ok(ended) => ended,
+            Err(why) => return refused(&self.redact(&scrubber.scrub(&why))),
         };
-        let output = match tokio::time::timeout(GIT_TOKEN_WAIT, child.wait_with_output()).await {
-            Ok(Ok(output)) => output,
-            Ok(Err(err)) => return refused(&self.redact(&format!("{program} could not be run: {err}"))),
-            Err(_) => return refused(&format!("{program} did not answer within {} s", GIT_TOKEN_WAIT.as_secs())),
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stdout = ended.stdout;
         let token = stdout.lines().next().unwrap_or_default().trim().to_owned();
-        if output.status.success() && git_token_ok(&token) {
+        if ended.exit_code == Some(0) && git_token_ok(&token) {
             return IntegrationResult::GitToken { token: SecretString::new(token) };
         }
         // What it said, with anything it printed on its output hidden.
-        let mut said = crate::connections::clean(&String::from_utf8_lossy(&output.stderr));
+        let mut said = scrubber.scrub(&crate::connections::clean(&scrubber.scrub(&ended.stderr)));
         for word in stdout.split_whitespace().filter(|word| word.len() >= 4) {
             said = said.replace(word, REDACTED);
         }
@@ -2278,7 +2322,7 @@ impl Runner {
             IntegrationOp::Exec { run, timeout_ms, max_output_bytes, stdin, raw_stdout, ephemeral_secrets, input_files, input_spool } => {
                 // Read before anything is waited for: a removal that ends
                 // meanwhile is seen too.
-                let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
+                let wipes = local_import::wipes_over(self, &run.integration_id, &run.profile);
                 // Files staged for it are taken before anything else is
                 // looked at: used up by this order, whatever comes of it.
                 // Decoding and removing them blocks: never on this worker.
@@ -2340,14 +2384,30 @@ impl Runner {
                 if !self.on_host(host_proof.as_ref()) {
                     return refused(NOT_ON_HOST);
                 }
+                let wipes = local_import::wipes_of(self, &pair.run.integration_id, &pair.run.profile);
                 let _turn = self.profile_lock(&pair.run.integration_id, &pair.run.profile).lock_owned().await;
+                // Removed while this waited: its folder is never made again.
+                if local_import::wipes_of(self, &pair.run.integration_id, &pair.run.profile) != wipes {
+                    return refused(owner_step::REMOVED_BEFORE);
+                }
                 let _using = helper_service::in_use(self, &pair.run).await;
                 self.pair_start(&pair, replace_browser_id.as_deref()).await
             }
             IntegrationOp::ExtensionPairPoll { pair } => {
+                let wipes = local_import::wipes_over(self, &pair.run.integration_id, &pair.run.profile);
                 let using = helper_service::in_use(self, &pair.run).await;
+                // Every step of it: none is prepared once its profile's
+                // removal is over.
+                let under_way = match self.let_on(&pair.run, wipes) {
+                    Ok(under_way) => under_way,
+                    Err(why) => return refused(why),
+                };
                 let (status, browsers) = self.pair_look(&pair).await;
                 drop(using);
+                if under_way.called_off() {
+                    return refused(owner_step::REMOVED_WHILE);
+                }
+                drop(under_way);
                 helper_service::renew(self, &pair, &status, browsers.as_ref()).await;
                 IntegrationResult::PairStatus(status)
             }
@@ -3758,7 +3818,7 @@ impl Runner {
         if run.terminal_enter_on.is_some() {
             return refused(&format!("{}'s sign-in runs as a live session: retry from Settings, Integrations", run.program));
         }
-        if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
+        if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS), wipes).await {
             return refused(&why);
         }
         let turn = if lock_held { None } else { Some(self.profile_lock(&run.integration_id, &run.profile).lock_owned().await) };
@@ -3887,15 +3947,21 @@ impl Runner {
         if let Err(why) = remote_browser::check_input(run, stdin).and_then(|()| vault_lease::ephemeral_check(run, leased)) {
             return refused(&why);
         }
-        // An IAM Identity Center profile's role credentials, fresh, before
-        // anything runs: or the plain word that it must sign in again.
-        if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
-            return refused(&why);
-        }
-        let under_way = match self.let_on(run, wipes).await {
+        let under_way = match self.let_on(run, wipes) {
             Ok(under_way) => under_way,
             Err(why) => return refused(why),
         };
+        // An IAM Identity Center profile's role credentials, fresh, before
+        // anything runs: or the plain word that it must sign in again. A
+        // removal is never kept waiting for it to get its turn.
+        let ready = tokio::select! {
+            biased;
+            () = under_way.until_called_off() => return refused(owner_step::REMOVED_BEFORE),
+            ready = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS), wipes) => ready,
+        };
+        if let Err(why) = ready {
+            return refused(&why);
+        }
         let mut prepared = match self.prepare_giving(run, &run.argv, false, true, given).await {
             Ok(prepared) => vault_lease::Wiping(prepared),
             Err(why) => return refused(&why),
@@ -3925,16 +3991,7 @@ impl Runner {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),
             Ok(ended) => {
                 use base64::Engine as _;
-                let live_view_url = if ended.exit_code == Some(0) {
-                    tokio::select! {
-                        biased;
-                        // Its profile removed: never held up for this.
-                        () = under_way.until_called_off() => None,
-                        url = browser_use_live::look_up(self, browser_use, run, &prepared) => url,
-                    }
-                } else {
-                    None
-                };
+                let live_view_url = if ended.exit_code == Some(0) { browser_use_live::look_up(self, browser_use, run, &prepared, &under_way).await } else { None };
                 let mut stdout_spool_error = None;
                 let (stdout_base64, stdout_spool) = match ended.stdout_raw {
                     Some(bytes) if bytes.len() > EXEC_OUTPUT_FILE_INLINE_MOST => {
@@ -3971,7 +4028,7 @@ impl Runner {
     /// one. An order that changes the profile meanwhile stops it
     /// ([`Runner::change_turn`]) and it is run once more after, so what it
     /// says is of the profile as it is left; never for a removed one
-    /// (`wipes`: how often it was wiped as the check's order came).
+    /// (`wipes`: how many of its wipes were over as the check's order came).
     async fn probe_mcp(&self, run: &IntegrationRunSpec, mcp: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration, wipes: u64) -> IntegrationResult {
         let mut wanted = self.wanted(&run.integration_id, &run.profile, tokio::sync::watch::Sender::subscribe);
         for again in [false, true] {
@@ -4016,7 +4073,7 @@ impl Runner {
     /// ([`Runner::let_on`]).
     async fn probe(&self, run: &IntegrationRunSpec, timeout_ms: u64, cleanup: &[String], http: Option<&HttpProbe>, mcp: Option<&McpProbe>, expect_json: &BTreeMap<String, Value>) -> IntegrationResult {
         // Before anything is waited for.
-        let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
+        let wipes = local_import::wipes_over(self, &run.integration_id, &run.profile);
         match self.locate(run) {
             // A script whose interpreter is not here (WP-CLI's PHP): what
             // to install, never `env: php: No such file or directory`.
@@ -4064,12 +4121,6 @@ impl Runner {
             }
             return self.probe_mcp(run, mcp, expect_json, wait, wipes).await;
         }
-        // An IAM Identity Center profile is signed in only while its
-        // session mints the role's credentials: one that has ended fails
-        // its check with the word to sign in again.
-        if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
-            return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
-        }
         // What macOS has said already of a built-in's local permission
         // (Calendars write-only, the Messages database closed to Pill
         // Node, a question it has not asked yet): said in Pill's words
@@ -4080,6 +4131,21 @@ impl Runner {
         {
             return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
         }
+        let under_way = match self.let_on(run, wipes) {
+            Ok(under_way) => under_way,
+            Err(why) => return refused(why),
+        };
+        // An IAM Identity Center profile is signed in only while its
+        // session mints the role's credentials: one that has ended fails
+        // its check with the word to sign in again.
+        let ready = tokio::select! {
+            biased;
+            () = under_way.until_called_off() => return refused(owner_step::REMOVED_BEFORE),
+            ready = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS), wipes) => ready,
+        };
+        if let Err(why) = ready {
+            return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
+        }
         if run.argv.is_empty() {
             // A JSON check with no test to read is never passed for want of one.
             if !expect_json.is_empty() {
@@ -4087,14 +4153,14 @@ impl Runner {
             }
             return IntegrationResult::Probed { found: true, ok: true, reason: None };
         }
-        let under_way = match self.let_on(run, wipes).await {
-            Ok(under_way) => under_way,
-            Err(why) => return refused(why),
-        };
         let tested = match self.prepare_async(run, &run.argv, true, true).await {
             Ok(prepared) => bounded_said(&prepared, wait, if expect_json.is_empty() { PROBE_OUTPUT_MOST } else { PROBE_JSON_MOST }, false).await,
             Err(why) => Err(why),
         };
+        // Nothing more of a removed profile is prepared, its cleanup neither.
+        if under_way.called_off() {
+            return refused(owner_step::REMOVED_WHILE);
+        }
         // The cleanup runs whatever the test did (Baku's `session.shutdown`).
         let cleaned = if cleanup.is_empty() {
             None
@@ -7438,10 +7504,8 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
             // returns. One not reaped by then is known to its profile's
             // removal until it is.
             group.fire();
-            if !kill_within(&mut child, REAP).await
-                && let Some(under_way) = &prepared.under_way
-            {
-                owner_step::reaped_later(child, under_way.clone());
+            if !kill_within(&mut child, REAP).await {
+                prepared.unreaped(child);
             }
             if called_off {
                 return Err(prepared.removed_while());
@@ -7517,14 +7581,29 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
         return Err("this Windows machine cannot hold this call from another machine: it is never run unconfined".into());
     }
     let (program, args, env, cwd, feed) = (prepared.program.clone(), prepared.args.clone(), prepared.env.clone(), prepared.cwd.clone(), stdin.is_some());
+    // Its profile's removal knows of it for as long as it is being started,
+    // its caller gone or not.
+    let under_way = prepared.under_way.clone();
     let started = std::time::Instant::now();
     // Profiles, access lists and the spawn are blocking calls.
-    let w0::Started { run, stdin: pipe, stdout, stderr } = tokio::task::spawn_blocking(move || w0::start(&confine.install, &confine, &program, &args, &env, &cwd, feed, ticket))
-        .await
-        .map_err(|_| format!("{} could not start: its start was cut short", prepared.program.display()))??;
+    let begun = tokio::task::spawn_blocking(move || {
+        let called_off = || under_way.as_ref().is_some_and(owner_step::UnderWay::called_off);
+        w0::start(&confine.install, &confine, &program, &args, &env, &cwd, feed, ticket, &called_off)
+    })
+    .await
+    .map_err(|_| format!("{} could not start: its start was cut short", prepared.program.display()))?;
+    let w0::Started { run, stdin: pipe, stdout, stderr } = match begun {
+        Err(_) if prepared.called_off() => return Err(owner_step::REMOVED_BEFORE.into()),
+        begun => begun?,
+    };
     // Killed and torn down, off the runtime's threads, on every way out: an
     // answer below, or this no longer waited on (its caller gives up).
     let run = w0::Guard::new(run);
+    // Removed just as it started: ended before anything of it is read.
+    if prepared.called_off() {
+        run.end().await;
+        return Err(prepared.removed_while());
+    }
     let fed = match (stdin, pipe) {
         (Some(bytes), Some(pipe)) => Some(AbortOnDrop::new(feed_stdin(tokio::fs::File::from_std(pipe), bytes.to_vec()))),
         (Some(_), None) => {
@@ -7549,15 +7628,16 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     let left = wait.saturating_sub(started.elapsed());
     let waited = tokio::select! {
         biased;
-        waited = tokio::task::spawn_blocking(move || waiting.wait(Some(left))) => waited,
         // Its profile removed: ended whole before the folder goes, which
-        // ends that wait too.
+        // ends the wait below too. First, so one that ends at once never
+        // passes for a run of a profile still there.
         () = prepared.until_called_off() => {
             out_abort.abort();
             err_abort.abort();
             run.end().await;
             return Err(prepared.removed_while());
         }
+        waited = tokio::task::spawn_blocking(move || waiting.wait(Some(left))) => waited,
     };
     let code = match waited {
         Ok(Ok(Some(code))) => code,
@@ -19166,6 +19246,25 @@ done
         let runner = runner(&dir, "gh", script);
         let got = runner.answer(token_op("github", Some("GHE.example.com"))).await;
         assert_eq!(git_token(got), "gho_fromTheProfile42");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `gh`'s token kept in the profile's own `hosts.yml` is one its runs are
+    /// scrubbed of: handed over whole all the same, and never in a reason.
+    /// `glab` neither looks for updates nor reports its use.
+    #[tokio::test]
+    async fn a_token_the_cli_keeps_in_its_profile_is_handed_over_whole() {
+        let dir = scratch("git-token-hosts");
+        let runner = runner(&dir, "gh", &format!("#!/bin/sh\n[ -e \"$GH_CONFIG_DIR/fails\" ] && {{ echo \"no: {GH_ACTIVE}\" >&2; exit 1; }}\necho {GH_ACTIVE}\n"));
+        let folder = runner.profile_dir("github", "work").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("hosts.yml"), gh_hosts("octocat")).unwrap();
+        assert_eq!(git_token(runner.answer(token_op("github", None)).await), GH_ACTIVE);
+        std::fs::write(folder.join("fails"), "").unwrap();
+        let IntegrationResult::Refused { reason } = runner.answer(token_op("github", None)).await else { panic!("no token") };
+        assert!(reason.contains("gave no token for github.com") && !reason.contains(GH_ACTIVE), "{reason}");
+        runner_with_program(&runner, "glab", "#!/bin/sh\n[ \"$GLAB_CHECK_UPDATE $GLAB_SEND_TELEMETRY\" = 'false false' ] && echo glpat-quiet0001\n");
+        assert_eq!(git_token(runner.answer(token_op("gitlab", None)).await), "glpat-quiet0001");
         let _ = std::fs::remove_dir_all(dir);
     }
 

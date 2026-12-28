@@ -276,6 +276,14 @@ fn registry() -> &'static Mutex<Registry> {
     SYNCS.get_or_init(Mutex::default)
 }
 
+/// Held while a sync's words are kept or forgotten on the disk, with what
+/// says which it is to be: the file is always of the sync there is. Taken
+/// before the registry's lock, never under it.
+fn files() -> &'static Mutex<()> {
+    static FILES: Mutex<()> = Mutex::new(());
+    &FILES
+}
+
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -411,14 +419,17 @@ pub(crate) fn arm_with(runner: &Runner, run: &IntegrationRunSpec, timing: Timing
             }
         }
     };
-    // Kept outside the lock; forgotten again when it was taken away
-    // meanwhile, so a removed profile's file never comes back.
-    if let Err(why) = keep(runner, &spec) {
-        tracing::warn!(profile = %spec.profile, "{why}");
-    }
+    // Kept outside the registry's lock, and only while it is still the
+    // profile's: one taken away meanwhile leaves no file, nor touches that of
+    // another started since.
+    let _file = locked(files());
     let still = locked(registry()).syncs.get(&key).is_some_and(|kept| Arc::ptr_eq(kept, &managed));
     if !still {
-        forget(runner, &spec.integration_id, &spec.profile);
+        return;
+    }
+    let spec = locked(&managed.spec).clone();
+    if let Err(why) = keep(runner, &spec) {
+        tracing::warn!(profile = %spec.profile, "{why}");
     }
 }
 
@@ -457,13 +468,17 @@ pub(crate) async fn disarm(runner: &Runner, integration: &str, profile: &str, ho
     }
     let key = key_of(runner, integration, profile);
     let managed = {
-        let mut registry = locked(registry());
-        if hold {
-            registry.hold(&key);
-        }
-        registry.syncs.remove(&key)
+        let _file = locked(files());
+        let managed = {
+            let mut registry = locked(registry());
+            if hold {
+                registry.hold(&key);
+            }
+            registry.syncs.remove(&key)
+        };
+        forget(runner, integration, profile);
+        managed
     };
-    forget(runner, integration, profile);
     if let Some(managed) = managed {
         managed.control.send_modify(|control| control.stopped = true);
         ended(&managed).await;
@@ -620,6 +635,7 @@ async fn supervise(runner: Runner, key: Key, managed: Arc<Managed>) {
         };
         if says_signed_out(&said) {
             tracing::info!(profile = %spec.profile, "WhatsApp's background sync stopped: the profile is signed out");
+            let _file = locked(files());
             {
                 let mut registry = locked(registry());
                 registry.hold(&key);
@@ -1273,10 +1289,11 @@ exit 0
         }
     }
 
-    /// A check that comes while the removal waits for the sync to stop starts
-    /// only once the removal is over: the login still there never passes it.
+    /// A check that comes while the removal waits for the sync to stop is of
+    /// the login still there: refused there and then, it never runs, and the
+    /// sync stays held back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_check_that_comes_during_a_removal_waits_it_out() {
+    async fn a_check_that_comes_during_a_removal_never_runs() {
         use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
         let dir = scratch("check-late");
         let runner = fake_wacli(&dir);
@@ -1288,24 +1305,72 @@ exit 0
         let key = key_of(&runner, "wacli", "default");
         let managed = Arc::new(Managed { spec: Mutex::new(sync_spec(&run)), control: watch::Sender::new(Control { running: true, ..Control::default() }), timing: quick(), started_program: Mutex::new(None) });
         locked(registry()).syncs.insert(key.clone(), managed.clone());
-        let order = |op: IntegrationOp| {
+        let removing = {
             let runner = runner.clone();
-            tokio::spawn(async move { runner.answer(op).await })
+            tokio::spawn(async move { runner.answer(IntegrationOp::ProfileWipe { integration_id: "wacli".into(), profile: "default".into() }).await })
         };
-        let removing = order(IntegrationOp::ProfileWipe { integration_id: "wacli".into(), profile: "default".into() });
         until("the removal to stop the sync", || !locked(registry()).syncs.contains_key(&key)).await;
-        let checking = order(IntegrationOp::Probe { run, timeout_ms: 20_000, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() });
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!dir.join("asked").exists() && !checking.is_finished(), "it ran beside the removal");
+        let checked = runner.answer(IntegrationOp::Probe { run, timeout_ms: 20_000, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: Default::default() }).await;
+        assert!(matches!(&checked, IntegrationResult::Refused { reason } if reason.contains("removed before this ran")), "{checked:?}");
+        assert!(!removing.is_finished(), "it waited for the removal");
         managed.control.send_modify(|control| control.running = false);
         let wiped = removing.await.unwrap();
         assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{wiped:?}");
-        let checked = checking.await.unwrap();
-        assert!(matches!(checked, IntegrationResult::Probed { ok: false, .. }), "{checked:?}");
-        assert!(dir.join("asked").exists(), "it ran after");
+        assert!(!dir.join("asked").exists(), "it ran");
         assert!(locked(registry()).held.contains(&key) && !locked(registry()).syncs.contains_key(&key));
+        assert!(!runner.profile_dir("wacli", "default").unwrap().exists());
         disarm(&runner, "wacli", "default", false).await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A sync taken away before its words were kept leaves the file of the one
+    /// started since as it is, and none where there is no other.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sync_taken_away_as_it_is_kept_leaves_anothers_file_alone() {
+        for another in [true, false] {
+            let dir = scratch("kept-late");
+            let runner = fake_wacli(&dir);
+            std::fs::write(store_of(&runner).join(SESSION_DB), b"").unwrap();
+            let run = spec(&["chats", "list"], false);
+            let key = key_of(&runner, "wacli", "default");
+            let file = kept_file(&runner, "wacli", "default").unwrap();
+            let handle = tokio::runtime::Handle::current();
+            // Off the runtime: a lock held here, and the first waiting for it.
+            let of = (runner.clone(), run.clone(), key.clone(), file.clone());
+            tokio::task::spawn_blocking(move || {
+                let (runner, run, key, file) = of;
+                let held = locked(files());
+                let arming = {
+                    let (runner, run, handle) = (runner.clone(), run.clone(), handle.clone());
+                    std::thread::spawn(move || {
+                        let _in = handle.enter();
+                        arm_with(&runner, &run, quick());
+                    })
+                };
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                let first = loop {
+                    if let Some(first) = locked(registry()).syncs.remove(&key) {
+                        break first;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "it was never armed");
+                    std::thread::sleep(Duration::from_millis(5));
+                };
+                first.control.send_modify(|control| control.stopped = true);
+                if another {
+                    let next = Arc::new(Managed { spec: Mutex::new(sync_spec(&run)), control: watch::Sender::new(Control::default()), timing: quick(), started_program: Mutex::new(None) });
+                    locked(registry()).syncs.insert(key.clone(), next);
+                    keep(&runner, &sync_spec(&run)).unwrap();
+                }
+                drop(held);
+                arming.join().unwrap();
+                assert_eq!(file.exists(), another);
+            })
+            .await
+            .unwrap();
+            disarm(&runner, "wacli", "default", false).await;
+            assert!(!file.exists());
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[tokio::test]

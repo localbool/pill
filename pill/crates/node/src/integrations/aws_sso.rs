@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::local_import::wipes_of;
-use super::owner_step::{NativeSession, PROFILE_REMOVED};
+use super::owner_step::{NativeSession, PROFILE_REMOVED, REMOVED_BEFORE};
 use super::{read_secrets, refused, Runner};
 
 /// The kept secret the session is held under: never a variable a program
@@ -382,11 +382,20 @@ impl Runner {
     /// minting: IAM Identity Center may have turned its refresh token over,
     /// and the old one would end the session. Refused with [`EXPIRED`] once
     /// the session is over, never run with what is left. Nothing for any
-    /// other run.
-    pub(super) async fn aws_sso_ready(&self, run: &IntegrationRunSpec, timeout_ms: u64) -> Result<(), String> {
+    /// other run. `wipes`: how often its profile was wiped as its order came.
+    /// Removed since, it is refused ([`REMOVED_BEFORE`]), and nothing is
+    /// minted for a profile added again under the same name.
+    pub(super) async fn aws_sso_ready(&self, run: &IntegrationRunSpec, timeout_ms: u64, wipes: u64) -> Result<(), String> {
         let Some(sso) = &run.aws_sso else { return Ok(()) };
         aws_sso_run_check(sso)?;
+        let removed = || wipes_of(self, &run.integration_id, &run.profile) != wipes;
+        if removed() {
+            return Err(REMOVED_BEFORE.into());
+        }
         let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+        if removed() {
+            return Err(REMOVED_BEFORE.into());
+        }
         let file = self.secrets_file(&run.integration_id, &run.profile)?;
         let mut kept = read_secrets(&file)?;
         let Some(mut session) = kept.get(SESSION_KEY).and_then(|value| serde_json::from_str::<Session>(value).ok()) else { return Err(EXPIRED.into()) };

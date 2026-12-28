@@ -258,6 +258,48 @@ async fn a_daemon_that_never_says_is_waited_on_so_long_alone() {
     assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
 }
 
+/// Its profile removed while its daemon is asked, the program asking it is
+/// ended and reaped before the removal goes on to the folder; while Browser
+/// Use is asked, that is let go of at once. The run, over by then, is answered
+/// with no view.
+#[tokio::test]
+async fn a_removal_waits_for_the_program_that_asks_the_daemon_alone() {
+    let mock = Mock::replying(vec![Reply::Hangs]).await;
+    let asks = "trap '' TERM; echo $$ > \"$0.new\"; mv \"$0.new\" \"$0.pid\"; while :; do sleep 0.05; done";
+    let w = world(OPENS, asks, &keyed());
+    let pid = w.runner.bin().join("agent-browser.pid");
+    let removed = |w: &World| {
+        let runner = w.runner.clone();
+        async move {
+            let started = Instant::now();
+            let left = super::super::owner_step::end_removed(&runner, "agent-browser", "default").await;
+            assert!(left == 0 && started.elapsed() < Duration::from_millis(2500), "{left} {:?}", started.elapsed());
+        }
+    };
+    let run = spec();
+    let (out, ()) = tokio::join!(ran_with(&w, mock.api(), &run, false), async {
+        let pid: i32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid).ok().and_then(|pid| pid.trim().parse().ok()) {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        removed(&w).await;
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert!(unsafe { libc::kill(pid, 0) } != 0, "not reaped as the removal goes on");
+    });
+    assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 0));
+
+    let w = driving(&daemons("a"));
+    let (out, ()) = tokio::join!(ran_with(&w, mock.api(), &run, false), async {
+        while mock.asks() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        removed(&w).await;
+    });
+    assert_eq!((out.exit_code, out.stdout.as_str(), said(&out), mock.asks()), (Some(0), "opened\n", None, 1));
+}
+
 #[tokio::test]
 async fn an_agents_a_stopped_or_a_twice_listed_browser_is_none() {
     let a = browser("a");

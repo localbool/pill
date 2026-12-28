@@ -530,11 +530,13 @@ thread_local! {
 /// then the program spawned in the container, the broker told of its Job
 /// first. Fails closed: anything that cannot be made undoes what was, and
 /// nothing runs; so too where the call's time is up before the program
-/// would start ([`w1::Ticket::within`]). Blocks (for a slot, up to
+/// would start ([`w1::Ticket::within`]), or its run is `called_off` by then
+/// (its profile removed): looked at while it waits for a slot, before each
+/// grant and last of all before the program starts. Blocks (for a slot, up to
 /// [`w1::LEASE_WAIT`]).
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)] // a run's own parts, each named once
-pub(crate) fn start(install: &Path, confine: &Confine, program: &Path, args: &[String], env: &BTreeMap<String, String>, cwd: &Path, stdin: bool, ticket: Option<w1::Ticket>) -> Result<Started, String> {
+pub(crate) fn start(install: &Path, confine: &Confine, program: &Path, args: &[String], env: &BTreeMap<String, String>, cwd: &Path, stdin: bool, ticket: Option<w1::Ticket>, called_off: &dyn Fn() -> bool) -> Result<Started, String> {
     program_ok(program)?;
     let var = node_var;
     let grants = grants_of(confine);
@@ -554,7 +556,7 @@ pub(crate) fn start(install: &Path, confine: &Confine, program: &Path, args: &[S
     let until = ticket.as_ref().and_then(w1::Ticket::until);
     let (slot, profile, dir) = match &ticket {
         Some(ticket) => {
-            let slot = ticket.lease()?;
+            let slot = ticket.lease(called_off)?;
             let profile = slot.profile().clone();
             (Some(slot), profile, w1::ledger_dir(install))
         }
@@ -575,6 +577,7 @@ pub(crate) fn start(install: &Path, confine: &Confine, program: &Path, args: &[S
     let mut run = Run { confined: None, slot, route: None, job: None, profile: name.clone(), sid: profile.sid().clone(), granted: Vec::new(), ledger: ledger.clone() };
     write_ledger(&dir, &book)?;
     for (path, grant) in &grants {
+        w1::still_wanted(called_off())?;
         match appcontainer::grant(path, profile.sid(), grant.access()) {
             Ok(()) => run.granted.push(path.clone()),
             // A folder of the system's, or one this user may not change:
@@ -626,6 +629,7 @@ pub(crate) fn start(install: &Path, confine: &Confine, program: &Path, args: &[S
     // Its grants may have taken what was left of the call's time: never
     // started only to be killed. `run` gives the slot back, clean.
     w1::in_time(until, Instant::now())?;
+    w1::still_wanted(called_off())?;
     run.route = ticket.map(|ticket| ticket.admit(job.clone()));
     let mut confined = appcontainer::spawn_in(&profile, &launch, job).map_err(|err| format!("{} could not start in its AppContainer: {err}", program.display()))?;
     let (stdin, stdout, stderr) = (confined.stdin.take(), confined.stdout.take(), confined.stderr.take());

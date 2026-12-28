@@ -56,7 +56,7 @@ use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Notify};
 
-use super::local_import::{being_removed, wipes_of};
+use super::local_import::wipes_of;
 use super::{confined_command, leader_ended, longest_secret_form, refused, scrub_links, signal_group, standard_out, stdout_of, Keys, Prepared, Runner, Signal, StdoutReader};
 use crate::connections::Ends;
 
@@ -802,7 +802,8 @@ fn steps_of(data: &Path, integration: &str, profile: &str) -> Vec<Arc<Step>> {
 
 impl UnderWay {
     /// Known from here on. Not yet that it may run: its profile may be
-    /// being removed already ([`Runner::let_on`], [`being_removed`]).
+    /// being removed already ([`Runner::let_on`],
+    /// [`super::local_import::being_removed`]).
     pub(super) fn new(runner: &Runner, run: &IntegrationRunSpec) -> UnderWay {
         UnderWay::of(&runner.data, &run.integration_id, &run.profile)
     }
@@ -846,21 +847,19 @@ pub(super) fn reaped_later(mut child: tokio::process::Child, under_way: UnderWay
 
 impl Runner {
     /// Lets on a run that takes no turn of its profile's (an agent's, a
-    /// check's: many may run at once, each for minutes). `wipes`: how often
-    /// its profile was wiped as its order came ([`wipes_of`]).
+    /// check's: many may run at once, each for minutes). `wipes`: how many of
+    /// its profile's wipes were over as its order came
+    /// ([`super::local_import::wipes_over`]).
+    /// Waits for nothing.
     ///
     /// A removal counts itself first and only then looks for what is under
     /// way, and this is known first and only then looks at the count: one of
-    /// the two always sees the other. So a run whose profile was removed since
-    /// its order came never starts, and one let on is ended by a later removal
-    /// before the folder goes. One that comes while a removal is under way
-    /// waits it out: it is for a profile added again under the same name.
-    pub(super) async fn let_on(&self, run: &IntegrationRunSpec, wipes: u64) -> Result<UnderWay, &'static str> {
-        if being_removed(self, &run.integration_id, &run.profile) {
-            // Whoever holds the lock is the removal: nothing else calls this
-            // with it held.
-            drop(self.profile_lock(&run.integration_id, &run.profile).lock_owned().await);
-        }
+    /// the two always sees the other. (No fence is needed for it: a removal that
+    /// did not find this in [`STEPS`] had that lock before this did, its count
+    /// made before that, so this reads that count.) So a run whose profile's
+    /// removal was under way as its order came, or began since, never starts,
+    /// and one let on is ended by a later removal before the folder goes.
+    pub(super) fn let_on(&self, run: &IntegrationRunSpec, wipes: u64) -> Result<UnderWay, &'static str> {
         let under_way = UnderWay::new(self, run);
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return Err(REMOVED_BEFORE);
