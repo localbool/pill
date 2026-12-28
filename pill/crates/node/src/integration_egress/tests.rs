@@ -3290,7 +3290,7 @@ fn every_process_windows_starts_is_started_under_the_spawn_lock() {
         ("main.rs", 1, "a Unix function"),
         ("process.rs", 1, "the harness's own Command: nothing inherited"),
         ("systemd_scope.rs", 2, "Linux alone"),
-        ("test_files.rs", 1, "tests alone"),
+        ("test_files.rs", 2, "tests alone"),
         ("update.rs", 1, "a Unix function"),
         ("vm/linux.rs", 3, "Unix functions"),
     ];
