@@ -1061,7 +1061,7 @@ mod tests {
         );
         assert_eq!(schemas_said(&tiered), 14_935);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
-        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 16_384), "every one said before 5B, and more");
+        assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 16_368), "every one said before 5B, and more");
         for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send"] {
             assert!(tools.iter().any(|tool| tool.name == name), "{name} is offered");
             assert!(pill_proto::command::HIVE_NOTE_LAZY.iter().any(|declared| declared.replace('.', "_") == name), "{name}");
@@ -1088,9 +1088,9 @@ mod tests {
         const WORKER_TIERED: &[&str] = &["tool_find", "tool_run", "board_post", "board_read", "board_reply", "item_claim", "item_close", "item_hold", "item_renew", "item_stuck", "job_start", "record_rows", "thread_answer_peer", "thread_ask_peer", "wiki_read"];
         assert!(pill_proto::command::note_lazy(Core::Home).is_empty() && pill_proto::command::note_lazy(Core::Worker).is_empty());
         for (tier, surface, tools, names, bytes) in [
-            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 15_959),
+            (Core::Home, "full", live_full(Core::Home), HOME_FULL, 15_943),
             (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 16_086),
-            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_382),
+            (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_366),
             (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_679),
         ] {
             let said = note("antigravity", "pill", tier != Core::Home, &tools).unwrap();
