@@ -5929,6 +5929,18 @@ impl JobRollbackJournal {
         Ok(self.read()?.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
     }
 
+    /// [`JobRollbackJournal::jobs`], and those that read of a journal that
+    /// is not whole: the ones [`JobRollbackJournal::begin`] is to go by.
+    /// Only a look: it is left as it is.
+    pub fn jobs_to_begin_with(&self) -> Result<HashMap<String, JournaledJob>, String> {
+        let _held = self.guard();
+        let notes = match self.read() {
+            Err(Unread::Broken(_)) => RollbackNotes::salvaged(&std::fs::read(&self.path).map_err(|e| e.to_string())?),
+            read => read?,
+        };
+        Ok(notes.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
+    }
+
     /// The hub starts after `restore`: noted, before anything is done for
     /// it, and what to do it by. None: its jobs were put right already. Err
     /// where the journal could not be read or written: nothing is known of

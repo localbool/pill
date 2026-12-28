@@ -559,7 +559,7 @@ impl Hub {
         for restore in restores.iter().filter(|restore| restore.recent_at(now_ms()).is_some()) {
             eprintln!("pill-hub: the watchdog put the databases back to an earlier copy (rollback {}, at {})", restore.id, restore.at);
         }
-        transcripts.restored_in_turn(restores);
+        transcripts.restored_in_turn(restores.clone());
         // A newer schema's steps run here, each said on the status pipe.
         stages.enter(phase::Phase::Booting { part: "record" });
         let record = Record::open(&config.record_path(), transcripts.said()?, clock.clone(), tx.clone(), config.forced, config.registry_nudge_ms, config.lease_sweep_ms)
@@ -641,12 +641,13 @@ impl Hub {
         }
 
         stages.part("move_token");
-        // What a restore of the databases undid of the record: the boards
-        // moved past every seq given before it, and the threads that wrote
-        // since the copy told. Before anything is served or given a turn, and
+        // What each restore of the databases undid of the record, but for one
+        // put right already: the boards and the record moved past every seq
+        // and revision given before it, and the threads that wrote since the
+        // copy told. Before anything is served or given a turn, and
         // only once nothing refuses the start: a copy a move left is not
         // written. Its notices wait in queues, so before those are looked at.
-        rollback::reconcile(&record, transcripts.last_restore(), &config.data, &config.record_path(), shadow).await;
+        rollback::reconcile(&record, &restores, &config.data, &config.record_path(), shadow).await;
         // The record may be past the revisions lost with no event at the one
         // it is at: nothing for the runner to take in, so no lag of its.
         if !shadow {
