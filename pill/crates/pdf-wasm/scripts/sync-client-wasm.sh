@@ -4,7 +4,9 @@
 # `pill_pdf_wasm.js`, `pill_pdf_wasm.d.ts`, `pill_pdf_wasm_bg.wasm`, the fonts
 # and their licenses, their SHA256SUMS, and SOURCES (the fingerprint of the
 # sources they were built from, client-wasm-sources.sh). The app then builds
-# with no Rust toolchain.
+# with no Rust toolchain. The functions' names, taken out of the module, go to
+# symbols/ here (symbols.py), with a SHA256SUMS of the map and of the module it
+# is the map of.
 #
 #   bash crates/pdf-wasm/scripts/sync-client-wasm.sh          # write them
 #   bash crates/pdf-wasm/scripts/sync-client-wasm.sh --check  # fail if the
@@ -22,6 +24,7 @@ check=0
 [ "${1:-}" = "--check" ] && check=1
 out="${OUT:-target/pdf-wasm}"
 dest="$crate/../../client/app/src/deliverables/pdf/wasm"
+symbols="$crate/symbols"
 budget="${BROTLI_BUDGET:-4194304}" # 4 MB: loaded only for editing and Compare
 
 OUT="$out" bash "$here/verify.sh"
@@ -46,6 +49,7 @@ if [ "$check" = 1 ]; then
     echo "FAIL: $dest/fonts differs from a fresh build: run sync-client-wasm.sh" >&2
     exit 1
   fi
+  python3 -I "$here/symbols.py" same "$crate/$out/pill_pdf_wasm.symbols.txt.xz" "$symbols/pill_pdf_wasm.symbols.txt.xz"
   if ! (cd "$dest" && sha256sum --quiet -c SHA256SUMS); then
     echo "FAIL: $dest/SHA256SUMS doesn't match the prebuilt files" >&2
     exit 1
@@ -61,6 +65,9 @@ done
 rm -rf "$dest/fonts" && cp -R "$web/fonts" "$dest/fonts"
 # In byte order, whatever the locale: the list then changes only with the files.
 (cd "$dest" && LC_ALL=C && sha256sum "${files[@]}" fonts/*.ttf.z fonts/LICENSE-*.txt >SHA256SUMS)
+mkdir -p "$symbols"
+cp "$crate/$out/pill_pdf_wasm.symbols.txt.xz" "$symbols/"
+(cd "$symbols" && sha256sum pill_pdf_wasm.symbols.txt.xz ../../../client/app/src/deliverables/pdf/wasm/pill_pdf_wasm_bg.wasm >SHA256SUMS)
 bash "$here/client-wasm-sources.sh" >"$dest/SOURCES"
 # What was just written is what the light check expects (its list of files too).
 bash "$here/client-wasm-sources.sh" --check

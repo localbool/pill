@@ -50,6 +50,9 @@ const loadFonts = () =>
 /** Ops whose words are drawn in the bundled faces. */
 const needsFonts = (opsJson: string) => /"op":"stamp"/.test(opsJson);
 
+// A trap in a panic is several frames of the panic's own deep, and Chrome keeps ten.
+Error.stackTraceLimit = 50;
+
 const isTrap = (e: unknown) => (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || e instanceof RangeError;
 
 function run(method: PdfMethod, args: unknown[]): unknown {
@@ -86,6 +89,8 @@ scope.onmessage = (event) => {
     .catch((e: unknown) => {
       if (isTrap(e)) {
         dead = true;
+        // The one place the engine's frames can be read. They are numbers: crates/pdf-wasm/scripts/symbols.py names them.
+        console.error("The PDF engine stopped", e instanceof Error ? e.stack : e);
         scope.postMessage({ id, ok: false, crashed: true, error: e instanceof Error ? e.message : String(e) });
         scope.close();
         return;
