@@ -2366,11 +2366,25 @@ async fn a_file_joining_its_waiting_message_after_a_stop_never_runs_the_words_it
     stopped(hub, dir).await;
 }
 
+/// The last start of `thread` runs `words`, told to be several senders', the
+/// owner's among them, only where his joined the word they open with
+/// (`joined`).
+fn told_whose(node: &StandIn, thread: &ThreadId, words: &str, joined: bool) {
+    let said = node.last_start(thread).expect("started").message;
+    assert!(said.text.starts_with(&format!("{words}\n\n[Attachment ")), "{}", said.text);
+    let context = said.context.unwrap_or_default();
+    let several = "[Multiple queued messages folded together \u{2014} includes words from the member and from another sender; not every part is from the member.]";
+    assert_eq!(context.contains(several), joined, "{context}");
+    assert_eq!(context.contains("Multiple queued messages folded together"), joined, "{context}");
+}
+
 /// A turn on the word that a file of the owner's was opened, held at a limit
 /// with that word unread, and run again: words he steers in meanwhile join
 /// it, and it is his message from then on, also for a hub restarted before
-/// that run ends (it is kept on disk under the word's own id). Put back, it
-/// carries his direct instruction. With none of his it stays the hub's word.
+/// that run ends (it is kept on disk under the word's own id): held at the
+/// limit again there, its next run is told it is the hub's words and his.
+/// Put back, it carries his direct instruction. With none of his it stays
+/// the hub's word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_opened_files_word_held_at_a_limit_is_his_after_a_restart_only_where_his_words_joined_it() {
     for joined in [true, false] {
@@ -2407,18 +2421,130 @@ async fn an_opened_files_word_held_at_a_limit_is_his_after_a_restart_only_where_
         let kept = unread(&hub).expect("kept until that run ends");
         assert!(kept.id == held.id && kept.text == words && kept.opened_file != joined, "{kept:?}");
 
-        // The hub restarts, and that run fails unread too, for good.
+        // The hub restarts, and that run stops unread at the limit too: held
+        // again as kept on disk, and run again.
         let config = (*hub.config).clone();
         hub.stop().await;
         let hub = crate::Hub::start(config, clock).await.unwrap();
         hub.settle().await;
-        marks(&hub, &node, &mine, 6, failed_on("it broke")).await;
+        marks(&hub, &node, &mine, 6, failed_on("429 Too Many Requests")).await;
+        let held = || async { hub.transcripts.view(&mine).and_then(|view| view.retry).filter(|kept| kept.seq == 6)?.unread };
+        assert_eq!(within("it is held again", held).await, kept);
+        // Its node back only now: it says no turn is live on it.
+        let node = StandIn::attach(&hub, node.node.clone(), 2);
+        node.caught_up(&hub).await;
+        tell(&hub, Msg::Retry { thread: mine.clone(), seq: 6 });
+        let again = node.started(&mine, 1).await;
+        told_whose(&node, &mine, &words, joined);
+
+        // And that one fails unread for good.
+        node.answers(&hub, &again, None);
+        marks(&hub, &node, &mine, 7, begun()).await;
+        node.caught_up(&hub).await;
+        marks(&hub, &node, &mine, 8, failed_on("it broke")).await;
         let back = within("it is put back", || async { row_of(&hub, &mine).await.queued.first().cloned() }).await;
         assert!(back.id.starts_with("failed-") && back.text == words && back.by == owner, "{back:?}");
         assert_eq!((back.opened_file, back.directed_by.is_some()), (!joined, joined), "his only where his words joined it: {back:?}");
         assert_eq!(back.word().is_hub(), !joined);
         stopped(hub, dir).await;
     }
+}
+
+/// Such a turn, run again as the hub restarts, its thread then parked with
+/// its project before that run ends: the message kept on disk goes back to
+/// the queue, and once the project is started again its turn is told it is
+/// the hub's words and his, only where his joined it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_files_word_parked_after_a_restart_is_told_as_his_too_only_where_his_words_joined_it() {
+    for joined in [true, false] {
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        // Run again only as the test says.
+        let slow = |config: &mut crate::Config| (config.retry_ms, config.retry_least_ms, config.retry_most_ms) = (600_000, 600_000, 600_000);
+        let (hub, owner, dir) = hub_that_runs_with(&format!("file-parked-{joined}"), "a-harness", clock.clone(), slow).await;
+        let node = StandIn::connect(&hub, &owner, 1).await;
+        let (mine, request) = his_file(&hub, &owner, &node).await;
+        // His assistant thread, moved into a project of his.
+        let create = serde_json::from_value(serde_json::json!({ "name": "Launch" })).unwrap();
+        let made = hub.record.apply(pill_proto::Envelope::new("make-launch", owner.clone(), Command::ProjectCreate(create))).await.unwrap().output;
+        let Output::Created { row: project } = made else { panic!("{made:?}") };
+        owner_does(&hub, &owner, "thread.move", serde_json::json!({ "thread": mine, "project": project.id })).await;
+
+        his_file_opens(&hub, &request, "t1").await;
+        let word = node.started(&mine, 2).await;
+        node.answers(&hub, &word, None);
+        marks(&hub, &node, &mine, 3, begun()).await;
+        marks(&hub, &node, &mine, 4, failed_on("429 Too Many Requests")).await;
+        let unread = |hub: &crate::Hub| hub.transcripts.view(&mine).and_then(|view| view.retry).and_then(|kept| kept.unread);
+        within("it is held, its word unread", || async { unread(&hub) }).await;
+        let mut words = HIS_FILE_OPENED.to_owned();
+        if joined {
+            steer(&hub, &owner, &mine, "also the logs").await;
+            words.push_str("\n\nalso the logs");
+        }
+        node.caught_up(&hub).await;
+        tell(&hub, Msg::Retry { thread: mine.clone(), seq: 4 });
+        let again = node.started(&mine, 3).await;
+        node.answers(&hub, &again, None);
+        marks(&hub, &node, &mine, 5, begun()).await;
+        node.caught_up(&hub).await;
+        hub.transcripts.flush().await;
+        let kept = unread(&hub).expect("kept until that run ends");
+        assert!(kept.text == words && kept.opened_file != joined, "{kept:?}");
+
+        // The hub restarts, and its project is stopped as that run goes on.
+        let config = (*hub.config).clone();
+        hub.stop().await;
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        hub.settle().await;
+        assert_eq!(row_of(&hub, &mine).await.state, ThreadState::Running, "the premise: its turn runs on");
+        assert!(unread(&hub).is_some(), "the premise: its message is on disk alone");
+        owner_does(&hub, &owner, "project.stop", serde_json::json!({ "project": project.id, "reason": "for the night" })).await;
+        let back = within("it is put back", || async { row_of(&hub, &mine).await.queued.first().cloned() }).await;
+        assert!(back.text == words && back.by == owner, "{back:?}");
+        assert_eq!((back.opened_file, back.directed_by.is_some()), (!joined, joined), "his only where his words joined it: {back:?}");
+        assert_eq!(back.word().is_hub(), !joined);
+
+        // Its node back, and the project started again: it runs.
+        let node = StandIn::attach(&hub, node.node.clone(), 2);
+        node.caught_up(&hub).await;
+        assert!(node.starts(&mine).is_empty(), "nothing runs in a stopped project");
+        owner_does(&hub, &owner, "project.start", serde_json::json!({ "project": project.id })).await;
+        node.started(&mine, 1).await;
+        told_whose(&node, &mine, &words, joined);
+        stopped(hub, dir).await;
+    }
+}
+
+/// A turn taken up again after faults and crashes has its whole budget again
+/// once the owner steers it, never for the word that a file of his was
+/// opened, steered in as his: nobody is back at it. The end it was last run
+/// again from is kept either way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_files_word_steered_into_a_turn_never_gives_its_runs_again_back() {
+    let (hub, owner, dir) = hub_that_runs("file-budget").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (mine, request) = his_file(&hub, &owner, &node).await;
+    say(&hub, &owner, &mine, "begin").await;
+    let begin = node.started(&mine, 2).await;
+    node.answers(&hub, &begin, None);
+    marks(&hub, &node, &mine, 3, begun()).await;
+    node.caught_up(&hub).await;
+    let spent = KeptResume { count: 2, seq: 2, crash_count: 1, progress_seq: 1, last_crash_at: 7, total_crashes: 3, rotations: 1, total_rotations: 2, kind: None };
+    hub.transcripts.set(&mine, Meta::Resumed(Some(spent)));
+    let resumed = || hub.transcripts.view(&mine).and_then(|view| view.resumed);
+
+    his_file_opens(&hub, &request, "t1").await;
+    let word = node.steered(&mine).await;
+    assert!(word.message.text.starts_with(HIS_FILE_OPENED), "{}", word.message.text);
+    node.answers(&hub, &word.id, None);
+    node.caught_up(&hub).await;
+    assert_eq!(resumed(), Some(spent), "a file opened is nobody back");
+
+    steer(&hub, &owner, &mine, "and the logs").await;
+    node.caught_up(&hub).await;
+    assert_eq!(node.told(&mine).last().map(String::as_str), Some("steer and the logs"));
+    assert_eq!(resumed(), Some(KeptResume { count: 0, crash_count: 0, total_crashes: 0, rotations: 0, total_rotations: 0, ..spent }), "he is back: its whole budget again");
+    stopped(hub, dir).await;
 }
 
 /// The word that a file of the owner's was opened, steered into a turn he
