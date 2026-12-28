@@ -2140,6 +2140,24 @@
         "A1.integration.profiles"
       ]
     },
+    "integration_remote_mcp_oauth_cancel": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives the owner's own sign-in at a vendor (a hosted server's, or a program's own the hub runs), approved in the owner's browser; needs a person and a browser."
+    },
+    "integration_remote_mcp_oauth_poll": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives the owner's own sign-in at a vendor (a hosted server's, or a program's own the hub runs), approved in the owner's browser; needs a person and a browser."
+    },
+    "integration_remote_mcp_oauth_start": {
+      "kind": "hub",
+      "core": null,
+      "flat": false,
+      "exempt": "Drives the owner's own sign-in at a vendor (a hosted server's, or a program's own the hub runs), approved in the owner's browser; needs a person and a browser."
+    },
     "integration_request_access": {
       "kind": "hub",
       "core": null,

@@ -3317,7 +3317,8 @@ impl Files {
     async fn reveal(&self, record: &Record, actor: &Actor, machines: &Machines, asked: NodeRevealArgs) -> Result<Value, String> {
         // Held to who may show files here as well as to the tool list: a
         // thread only when its tools hold `files_reveal` (the owner's and
-        // Home's), whichever way it calls.
+        // Home's; never a project's Hive, `tools::HIVE_EXCLUDED`), whichever
+        // way it calls.
         if let Actor::Thread { thread } = actor {
             let id = thread.clone();
             let caller = record.read(move |store| crate::tools::caller_in(store, &id)).await.map_err(|err| err.to_string())?;

@@ -62,7 +62,7 @@ use std::time::{Duration, Instant};
 
 use pill_plugin::integration::{check_oauth_authorize_url, check_oauth_extra_params, whole_placeholder, AuthWay, IntegrationOauth, OauthTokenFormat, SecretKind, TokenEndpointAuthMethod, OAUTH_OWN_PARAMS};
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, SecretMap};
-use pill_proto::{Actor, Applied, CapabilityTier, Command, Envelope, Expect, IntegrationConnectionField, IntegrationConnectionId, IntegrationConnectionRow, IntegrationProfileField, IntegrationProfileId, IntegrationProfileRow, MemberId, NodeId, Output, ProfileAuthState, Rejected, RowKind, RowRef};
+use pill_proto::{Actor, Applied, CapabilityTier, Command, Envelope, Expect, IntegrationConnectionField, IntegrationConnectionId, IntegrationConnectionRow, IntegrationProfileField, IntegrationProfileId, IntegrationProfileRow, MemberId, NodeId, Output, ProfileAuthState, Rejected, RowKind, RowRef, ThreadId};
 use serde_json::{json, Value};
 use sha2::Digest as _;
 
@@ -70,7 +70,7 @@ use self::handed::{by_spot, Handed, Handing, Ledger, Place, Spot};
 use super::oauth_broker::{self, Confidential};
 use super::Entry;
 use crate::remote_mcp::{percent_decode, scrub_text, GrantedScope, HttpRequest, KeptGrant, RemoteMcpTokenStore, RemoteMcpTokens, Transport, TOKEN_PREFIX};
-use crate::remote_mcp_oauth::{connected_redirect, lowered_since, mark_signed_out, mark_unless_kept, CallbackMode, FINISH_WITHIN, FLOW_TTL, LOWERED_MEANWHILE, MAX_FLOWS, NARROWED_REASON, PASTE_PORT};
+use crate::remote_mcp_oauth::{connected_redirect, lowered_since, mark_signed_out, mark_unless_kept, CallbackMode, ThreadSlot, FINISH_WITHIN, FLOW_TTL, LEVEL_CHANGED, LOWERED_MEANWHILE, MAX_FLOWS, NARROWED_REASON, PASTE_PORT, THREAD_PASTE_REFUSED, THREAD_SIGNED_IN_REFUSED};
 use crate::way_in::WayIn;
 
 mod handed;
@@ -179,6 +179,10 @@ fn handed_over(token_env: &str, format: OauthTokenFormat, kept: &RemoteMcpTokens
 #[derive(Clone)]
 struct CliFlow {
     member: MemberId,
+    /// The thread that started it for the owner, which alone polls or calls
+    /// it off ([`crate::remote_mcp_oauth::for_thread`]); none for one the
+    /// member's own screen started.
+    thread: Option<ThreadId>,
     integration_id: String,
     profile_id: String,
     slug: String,
@@ -192,6 +196,10 @@ struct CliFlow {
     /// sign-in is to change it. One lowered since, below `tier`, is never
     /// raised back ([`set_level`]).
     started_tier: CapabilityTier,
+    /// The version of the sign-in kept for the profile as this one started
+    /// (none kept: none): a thread's never takes the place of one kept since
+    /// ([`crate::remote_mcp_oauth::would_replace`]).
+    stood: Option<u64>,
     state: String,
     /// None: a confidential client whose server takes no PKCE.
     verifier: Option<String>,
@@ -229,6 +237,7 @@ struct CliFlow {
 impl std::fmt::Debug for CliFlow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CliFlow")
+            .field("thread", &self.thread)
             .field("integration_id", &self.integration_id)
             .field("profile_id", &self.profile_id)
             .field("tier", &self.tier)
@@ -300,6 +309,18 @@ impl CliFlows {
         }
         flows.insert(id.to_owned(), flow);
         Ok(())
+    }
+
+    /// Whether the flow `id` is kept and was started by `thread`.
+    pub(crate) fn started_by(&self, id: &str, thread: &ThreadId) -> bool {
+        self.lock().get(id).is_some_and(|flow| flow.thread.as_ref() == Some(thread))
+    }
+
+    /// How many programs' sign-ins `thread` started are kept.
+    pub(crate) fn kept_for(&self, thread: &ThreadId) -> usize {
+        let mut flows = self.lock();
+        Self::sweep(&mut flows, Instant::now());
+        flows.values().filter(|flow| flow.thread.as_ref() == Some(thread)).count()
     }
 
     /// Puts a browser's return beside the flow whose `state` it carries,
@@ -920,15 +941,33 @@ fn client_id_of(way: &AuthWay<'_>, values: &BTreeMap<String, String>) -> Result<
 }
 
 /// `integration.remote_mcp_oauth_start` on a profile of a CLI integration
-/// whose way the hub signs in ([`signs_in`]).
-pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Result<Output, Rejected> {
-    let target = super::target_of(way, args, true).await?;
+/// whose way the hub signs in ([`signs_in`]). One a `thread` starts for the
+/// owner (by the `slot` it reserved) is of a profile it sees whose sign-in
+/// does not stand ([`crate::remote_mcp_oauth::may_sign_in`]), on a machine it
+/// may set an integration up on (its token is handed there), and comes back
+/// to the hub alone.
+pub(crate) async fn start(way: &WayIn, member: &MemberId, slot: Option<ThreadSlot<'_>>, args: &Value) -> Result<Output, Rejected> {
+    let by = slot.as_ref().map(|slot| slot.thread().clone());
+    let thread = by.as_ref();
+    let target = match thread {
+        Some(thread) => {
+            let target = super::target_for(way, thread, args, true).await?;
+            super::node_for_thread(way, thread, &target.node).await?;
+            target
+        }
+        None => super::target_of(way, args, true).await?,
+    };
     let (entry, row) = (target.entry, target.row.ok_or_else(|| Rejected::invalid("name the `profile_id` to sign in"))?);
     let provider = row.provider.clone().or(super::opt_text(args, "provider")?);
     let auth_way: AuthWay<'_> = entry.manifest.way(provider.as_deref()).map_err(Rejected::invalid)?;
     if !auth_way.hub_pkce() {
         return Err(Rejected::invalid(format!("{} does not sign in through Pill here", entry.name())));
     }
+    // Before anything is asked of the vendor.
+    let stood = match thread {
+        Some(_) => crate::remote_mcp_oauth::may_sign_in(way, Some(row.auth_state), &crate::remote_mcp::token_key(&entry.id, Some(row.id.as_str())))?,
+        None => None,
+    };
     let oauth = auth_way.oauth.ok_or_else(|| Rejected::invalid("auth.oauth is missing"))?;
     let token_env = oauth.token_env.clone().ok_or_else(|| Rejected::invalid("auth.oauth.token_env is missing"))?;
     // Before any browser is opened: a machine that could not keep the sign-in
@@ -1002,6 +1041,9 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
         }
     };
     let oauth_broker::Start { client_id, client_secret, state, vendor_redirect, returns_to: redirect_uri, mode, kept: confidential } = begun;
+    if thread.is_some() && mode != CallbackMode::Hub {
+        return Err(Rejected::invalid(THREAD_PASTE_REFUSED));
+    }
     let scopes = oauth.scopes.for_tier(super::plugin_tier(tier));
     if oauth.scope_in_token_request && scopes.iter().all(|scope| scope.trim().is_empty()) {
         return Err(Rejected::invalid(format!("auth.oauth.scopes names none at {}", tier.as_str())));
@@ -1013,6 +1055,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
     let pinned = hosted(way, row.id.as_str()).await.map_err(|error| Rejected::Failed { error })?.is_some_and(|(_, at)| at.is_some());
     let flow = CliFlow {
         member: member.clone(),
+        thread: thread.cloned(),
         integration_id: entry.id.clone(),
         profile_id: row.id.as_str().to_owned(),
         slug: row.slug.clone(),
@@ -1021,6 +1064,7 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
         pinned,
         tier,
         started_tier: row.capability_tier,
+        stood,
         state,
         verifier,
         redirect_uri: redirect_uri.clone(),
@@ -1040,7 +1084,10 @@ pub(crate) async fn start(way: &WayIn, member: &MemberId, args: &Value) -> Resul
         finishing_until: None,
         outcome: None,
     };
-    way.remote_mcp_oauth.cli.add(&flow_id, flow)?;
+    match slot {
+        Some(slot) => slot.keep(|| way.remote_mcp_oauth.cli.add(&flow_id, flow))?,
+        None => way.remote_mcp_oauth.cli.add(&flow_id, flow)?,
+    }
     Ok(Output::IntegrationRemoteMcpOauthStarted { flow_id, authorize_url: url, redirect_uri, callback_mode: mode.as_str().to_owned(), expires_in_secs: FLOW_TTL.as_secs() })
 }
 
@@ -1209,12 +1256,18 @@ async fn keep(way: &WayIn, id: &str, flow: &CliFlow, kept: &RemoteMcpTokens, sco
         Ok(payload) => payload,
         Err(why) => return Ended::not(format!("{why}: sign in again")),
     };
+    let key = crate::remote_mcp::token_key(&flow.integration_id, Some(&flow.profile_id));
+    // Signed in by the member while a thread's waited: nothing of theirs is
+    // touched, the level before it included.
+    let replaces = || crate::remote_mcp_oauth::would_replace(way, Some(&flow.profile_id), &key, flow.stood);
+    if flow.thread.is_some() && replaces().await {
+        return Ended::not(THREAD_SIGNED_IN_REFUSED);
+    }
     // The profile's level first, then the sign-in kept, then the machine
     // given its token: a profile removed meanwhile keeps nothing.
     if let Err(why) = set_level(way, id, flow, finishing).await {
         return Ended::not(why);
     }
-    let key = crate::remote_mcp::token_key(&flow.integration_id, Some(&flow.profile_id));
     // One at a time with a refresh or a sign-out of the same sign-in: a
     // refresh refused meanwhile never lets this new one go.
     let flows = &way.remote_mcp_oauth.cli;
@@ -1250,6 +1303,11 @@ async fn keep(way: &WayIn, id: &str, flow: &CliFlow, kept: &RemoteMcpTokens, sco
             return never_kept(way, flow, &key, why).await;
         }
     };
+    // Again in this turn, which the member's own sign-in is kept in too.
+    if flow.thread.is_some() && replaces().await {
+        drop(level);
+        return Ended::not(THREAD_SIGNED_IN_REFUSED);
+    }
     let store = RemoteMcpTokenStore::new(way.keys.clone());
     let before = store.load(&key).map(|(tokens, _)| tokens);
     if let Err(why) = store.save(&key, kept, way.clock.now()) {
@@ -1329,7 +1387,7 @@ async fn set_level(way: &WayIn, id: &str, flow: &CliFlow, finishing: &Finishing<
             return Ok(());
         }
         if row.capability_tier != flow.started_tier {
-            return Err("the profile's level was changed while it signed in: sign in again".into());
+            return Err(LEVEL_CHANGED.into());
         }
         #[cfg(test)]
         crate::remote_mcp_oauth::tests::meanwhile(way, &flow.member, crate::remote_mcp_oauth::tests::Seam::Level).await;
@@ -1349,11 +1407,16 @@ async fn set_level(way: &WayIn, id: &str, flow: &CliFlow, finishing: &Finishing<
 }
 
 /// A flow being finished, still to be kept: [`still_there`], at no lower a
-/// level than the flow's. The profile as it is; or why not.
+/// level than the flow's, and a thread's at no higher one either (it was
+/// brought to the flow's by [`set_level`], and a narrower sign-in is never
+/// good for a level raised since). The profile as it is; or why not.
 async fn still_wanted(way: &WayIn, id: &str, flow: &CliFlow) -> Result<IntegrationProfileRow, &'static str> {
     let row = still_there(way, id, flow).await?;
     if row.capability_tier < flow.tier {
         return Err(LOWERED_MEANWHILE);
+    }
+    if flow.thread.is_some() && row.capability_tier != flow.tier {
+        return Err(LEVEL_CHANGED);
     }
     Ok(row)
 }
@@ -2424,7 +2487,7 @@ pub fn spawn_refresher(way: &Arc<WayIn>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn v(items: &[&str]) -> Vec<String> {
@@ -2646,9 +2709,16 @@ mod tests {
         assert_eq!(breach(&said(json!("read write")), &asked, standard, false), None, "as before");
     }
 
+    /// A flow `thread` started, kept in `flows` as `id`.
+    pub(crate) fn add_for(flows: &CliFlows, id: &str, thread: &ThreadId) -> Result<(), Rejected> {
+        let member: MemberId = "mem_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        flows.add(id, CliFlow { thread: Some(thread.clone()), state: format!("state of {id}"), ..flow(&member) })
+    }
+
     fn flow(member: &MemberId) -> CliFlow {
         CliFlow {
             member: member.clone(),
+            thread: None,
             integration_id: "emails".into(),
             profile_id: "ipr_1".into(),
             slug: "work".into(),
@@ -2657,6 +2727,7 @@ mod tests {
             pinned: true,
             tier: CapabilityTier::Standard,
             started_tier: CapabilityTier::Standard,
+            stood: None,
             state: "state-0123456789".into(),
             verifier: Some("verifier-hidden".into()),
             redirect_uri: "http://127.0.0.1:51180/".into(),
@@ -3005,6 +3076,52 @@ mod tests {
             assert_eq!(keeping.keep().await, Ok(true), "{name}");
             assert_eq!(keeping.row().await.capability_tier, tier, "{name}");
             assert_eq!(keeping.access().as_deref(), Some("at-broad"), "{name}");
+        }
+    }
+
+    impl Keeping {
+        /// As one a thread started for the owner, on a profile whose sign-in
+        /// before had ended.
+        async fn for_a_thread(mut self) -> Keeping {
+            let ended = pill_proto::IntegrationProfileChecked::found(self.flow.profile_id.parse().unwrap(), ProfileAuthState::Expired, None);
+            self.hub.record.hub("ended", Command::HubIntegrationProfileChecked(ended)).await.unwrap();
+            self.flow.thread = Some("thr_01ARZ3NDEKTSV4RRFFQ69G5F03".parse().unwrap());
+            self.flow.stood = self.hub.keys.secret_version(&self.key);
+            self
+        }
+    }
+
+    /// Step 4 F6 and MC-2, a program's own: a thread's sign-in finished after
+    /// the member's own leaves it be, and one whose level the member raised
+    /// meanwhile is not kept for it; with neither, it is kept, a legacy level
+    /// held down included.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_threads_program_sign_in_takes_no_place_and_signs_in_no_other_level() {
+        use CapabilityTier::{Admin, ReadOnly, Standard};
+        let store = |keeping: &Keeping| RemoteMcpTokenStore::new(keeping.hub.keys.clone());
+        for before in [false, true] {
+            let keeping = Keeping::new(&format!("thread-meanwhile-{before}"), Standard, Standard).await;
+            if before {
+                store(&keeping).save(&keeping.key, &keeping.token("at-ended", &["read"]), 1).unwrap();
+            }
+            let keeping = keeping.for_a_thread().await;
+            at(&keeping.hub.way, Seam::Turn, Meanwhile::Keep(keeping.key.clone(), Box::new(keeping.token("at-the-members", &["read"]))));
+            assert_eq!(keeping.keep().await, Err(THREAD_SIGNED_IN_REFUSED.to_owned()), "one kept before: {before}");
+            assert_eq!(keeping.access().as_deref(), Some("at-the-members"), "one kept before: {before}");
+        }
+        for seam in [Seam::Turn, Seam::Kept, Seam::Handed] {
+            let keeping = Keeping::new(&format!("thread-raised-{seam:?}"), ReadOnly, ReadOnly).await.for_a_thread().await;
+            keeping.at(seam, json!({ "capability_tier": "standard" }));
+            assert_eq!(keeping.keep().await, Err(LEVEL_CHANGED.to_owned()), "{seam:?}");
+            let row = keeping.row().await;
+            assert_eq!((row.capability_tier, row.auth_state, keeping.access()), (Standard, ProfileAuthState::Expired, None), "{seam:?}");
+        }
+        for (name, started) in [("same", Standard), ("legacy", Admin)] {
+            let keeping = Keeping::new(&format!("thread-kept-{name}"), started, Standard).await;
+            store(&keeping).save(&keeping.key, &keeping.token("at-ended", &["read"]), 1).unwrap();
+            let keeping = keeping.for_a_thread().await;
+            assert_eq!(keeping.keep().await, Ok(true), "{name}");
+            assert_eq!((keeping.row().await.capability_tier, keeping.access().as_deref()), (Standard, Some("at-broad")), "{name}");
         }
     }
 

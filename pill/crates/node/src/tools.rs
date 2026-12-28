@@ -156,6 +156,12 @@ const GIT_REMOTE_REFS_WAIT: Duration = Duration::from_secs(60);
 /// With [`LONG_POLL_GRACE`] past it, a thread is never told a send it
 /// approved is late while the hub is still making it.
 const OUTWARD_SEND_WAIT: Duration = Duration::from_secs(105);
+/// How long the hub may take over a sign-in it runs for the owner, as a
+/// thread starts one (the vendor found, a client registered there) or its
+/// poll finishes one (the code traded, the server tried): the hub's
+/// `remote_mcp_oauth::FINISH_WITHIN`. With [`LONG_POLL_GRACE`] past it, a
+/// thread is never told one is late while the hub is still at it.
+const REMOTE_MCP_SIGN_IN_WAIT: Duration = Duration::from_secs(120);
 /// The saves into a thread's own folder (the hub's `file_save`): waited
 /// for at least [`SAVE_TO_FOLDER_WAIT`], for up to 64 MiB goes through the
 /// hub a chunk at a time.
@@ -1852,6 +1858,8 @@ pub fn wait_for(tool: &str, arguments: &Value, wait: Duration) -> Duration {
         "integration_exec" => wait.max(integration_within(arguments) + LONG_POLL_GRACE),
         // An approved draft sent by the hub: as long as it gives the send.
         "integration_outward_send" => wait.max(OUTWARD_SEND_WAIT + LONG_POLL_GRACE),
+        // A sign-in the hub runs, started or finished with its vendor.
+        "integration_remote_mcp_oauth_start" | "integration_remote_mcp_oauth_poll" => wait.max(REMOTE_MCP_SIGN_IN_WAIT + LONG_POLL_GRACE),
         // An AppDrop build installed for, read and uploaded where it is (up
         // to 500 MB): as long as the hub may take over every step of it.
         "integration_appdrop_publish" => wait.max(Duration::from_millis(pill_proto::integrations_exec::APPDROP_PUBLISH_MOST_MS) + LONG_POLL_GRACE),
@@ -2753,6 +2761,14 @@ mod tests {
         assert_eq!(wait_for("integration_outward_send", &json!({ "ask": "a", "part": "p1" }), settings), Duration::from_secs(135));
         assert_eq!(wait_for(TOOL_RUN, &json!({ "name": "integration_outward_send", "args": {} }), settings), Duration::from_secs(135));
         assert_eq!(wait_for("integration_outward_send", &none, Duration::from_secs(600)), Duration::from_secs(600), "a longer setting still wins");
+        // A sign-in the hub runs, started or polled: past the 120 s it gives
+        // the vendor. One called off is answered at once.
+        for tool in ["integration_remote_mcp_oauth_start", "integration_remote_mcp_oauth_poll"] {
+            assert_eq!(wait_for(tool, &json!({ "flow_id": "rmo_1" }), settings), Duration::from_secs(150), "{tool}");
+            assert_eq!(wait_for(TOOL_RUN, &json!({ "name": tool, "args": {} }), settings), Duration::from_secs(150), "{tool} through tool_run");
+            assert_eq!(wait_for(tool, &none, Duration::from_secs(600)), Duration::from_secs(600), "{tool}: a longer setting still wins");
+        }
+        assert_eq!(wait_for("integration_remote_mcp_oauth_cancel", &json!({ "flow_id": "rmo_1" }), settings), settings);
         let recall = late("recall_ask", RECALL_ASK_WAIT, LinkPhase::Connected, 1, CallKind::Reads, Attempt::default());
         assert!(recall.contains("within 3720 seconds") && recall.contains("recall_search"), "{recall}");
         assert_eq!(late("board_read", settings, LinkPhase::Connected, 2, CallKind::Reads, Attempt { transmitted: true, ..Attempt::default() }), "the hub did not answer within 30 seconds (phase=hub_unresponsive, node_waiting=2)");

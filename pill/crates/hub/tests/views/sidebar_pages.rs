@@ -152,14 +152,15 @@ async fn a_worker_publishes_a_linted_page_and_the_members_page_calls_pill_as_him
     let listed = read(&mut client, "sidebar_page.list", json!({}));
     assert_eq!(listed["pages"][0]["slug"], "release-board", "{listed}");
 
-    // A dataset: kept by the hub, its state read by the worker; its content
-    // by the member's app, and by a Home thread (below): a project worker
-    // is offered it with its caller-tier parity (TP-4).
+    // A dataset: kept by the hub, its state read by the thread; its content
+    // by the member's app, a Home thread (below) and, since its caller-tier
+    // parity (TP-4, `hive_full_lazy`), this project's Hive, found with
+    // `tool_find`.
     command(&mut client, "sidebar_page.dataset_put", json!({ "page": page, "name": "prs", "data": { "open": [101, 102] }, "stale_after_ms": 60000 }));
     let state = read(&mut client, "sidebar_page.read", json!({ "page": page }));
     assert_eq!(state["datasets"][0]["state"], "fresh", "{state}");
-    let not_yet = read_refused(&mut client, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }));
-    assert!(!not_yet.contains("101"), "{not_yet}");
+    let its_own = read(&mut client, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }));
+    assert_eq!(its_own["data"], json!({ "open": [101, 102] }), "{its_own}");
     let data = read(&mut member, "sidebar_page.dataset_get", json!({ "page": page, "name": "prs" }));
     assert_eq!(data["data"], json!({ "open": [101, 102] }), "{data}");
 
@@ -214,8 +215,10 @@ async fn a_worker_publishes_a_linted_page_and_the_members_page_calls_pill_as_him
         let why = read_refused(&mut member, "sidebar_page.call", json!({ "page": page, "tool": tool, "args": {} }));
         assert!(why.contains(said), "{tool}: {why}");
     }
-    // A project worker is offered the bridge with its tier's parity (TP-4).
-    read_refused(&mut client, "sidebar_page.call", json!({ "page": page, "tool": "wiki_index", "args": {} }));
+    // This project's Hive calls through the bridge too since its tier's
+    // parity (TP-4, `hive_full_lazy`), held to what the View may do.
+    let called = read(&mut client, "sidebar_page.call", json!({ "page": page, "tool": "wiki_index", "args": {} }));
+    assert_eq!(called["tool"], "wiki.index", "{called}");
     // A Home thread (a lazy tool since TP-2) reads a Home View's dataset and
     // calls through it as itself; a thread across a sealed wall never.
     let home: ThreadId = made(&apply(&hub, "home-views", me.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "title": "Home views" })).unwrap())).await);
@@ -548,9 +551,25 @@ async fn a_page_sends_as_itself_and_is_held_to_its_scope_s2() {
     assert_eq!(ran["waiting"], "Will refresh when Studio is back");
     let state = read(&mut client, "sidebar_page.read", json!({ "page": page }));
     assert_eq!(state["datasets"][0]["waiting"], "Will refresh when Studio is back", "{state}");
-    // A thread never runs one: the member viewing the page does.
-    let why = read_refused(&mut client, "sidebar_page.action_run", json!({ "page": page, "action": "prs" }));
+    // The project's Hive never does, on a turn nobody may have asked for
+    // (Step 4 F1, `HIVE_EXCLUDED`): by the tool, nor through the View's bridge,
+    // a Home View's as little. Home runs it with the tool alone.
+    let why = read_refused(&mut client, "sidebar_page.action_run", json!({ "page": page, "action": "prs", "args": {} }));
     assert!(why.contains("not one of this thread's tools"), "{why}");
+    let mut home_thread = as_thread(&hub, &made(&apply(&hub, "home-runs", me.clone(), Command::ThreadCreate(serde_json::from_value(json!({ "title": "Home runs" })).unwrap())).await), t0);
+    for (at, thread) in [("the Hive", &mut client), ("Home", &mut home_thread)] {
+        for page in [&page, &home] {
+            for tool in ["sidebar_page.action_run", "sidebar_page_action_run"] {
+                let why = read_refused(thread, "sidebar_page.call", json!({ "page": page, "tool": tool, "args": { "page": page, "action": "prs" } }));
+                assert!(why.contains("is a tool of its own"), "{at}: {why}");
+            }
+        }
+    }
+    let ran = read(&mut home_thread, "sidebar_page.action_run", json!({ "page": page, "action": "prs", "args": {} }));
+    assert_eq!(ran["state"], "waiting", "{ran}");
+    // The member's own View still does, through its bridge.
+    let ran = read(&mut member, "sidebar_page.call", json!({ "page": page, "tool": "sidebar_page.action_run", "args": { "page": page, "action": "prs", "args": {} } }));
+    assert_eq!(ran["answer"]["state"], "waiting", "{ran}");
     drop(hub);
     drop(scratch);
 }

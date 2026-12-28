@@ -1191,3 +1191,83 @@ async fn a_stop_done_on_his_word_is_refused_never_asked_once_his_turn_ended_mean
     assert_eq!((asks().await, stopped()), (1, 1), "one ask, and nothing stopped before his yes");
     hub.stop().await;
 }
+
+/// TP-4 Step 4 (Option B, `ask_01MA4QX3W55PDZ4B34M7AQCB4F`): a project's
+/// Hive reaches the workspace's settings and `rule.mark` lazily. Idle, on
+/// no word of the member's, each is asked of him at the door, nothing
+/// applied; on his own direct word, an open project's Hive has a use of its
+/// own project's rule marked wrong and the hub paused at once, as him, the
+/// hard floor still asked; a sealed project's Hive applies no workspace
+/// setting even then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_hive_applies_workspace_settings_only_on_his_direct_word_and_never_from_a_sealed_side() {
+    let (_scratch, hub, mut member, t0) = started("direct-authority-hive").await;
+    member.harness("a-harness");
+    let launch = member.created("project.create", json!({ "name": "Spring launch" }));
+    let client_a = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    // A project's first thread is its Hive.
+    let hive = member.created("thread.create", json!({ "project": launch, "title": "Spring launch", "harness": "a-harness" }));
+    let vault = member.created("thread.create", json!({ "project": client_a, "title": "Client A", "harness": "a-harness" }));
+    for thread in [&hive, &vault] {
+        let id = ThreadId::parse(thread).unwrap();
+        let caller = hub.record.read(move |store| pill_hub::tools::caller_in(store, &id)).await.unwrap();
+        assert!(matches!(caller, pill_hub::tools::AssistantCaller::Hive), "{thread}: {caller:?}");
+    }
+    let rule = member.created("rule.add", json!({ "scope": { "kind": "project", "project": launch }, "text": "Ask first", "kind": { "kind": "way" } }));
+    // Its use 1, as the judge logs one.
+    let used: pill_proto::Command = serde_json::from_value(json!({ "name": "rule.used", "args": { "rule": rule } })).unwrap();
+    hub.record.hub("direct-authority-hive-rule-used", used).await.unwrap();
+    let node = member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
+    let status = |member: &mut Client| member.get("read", json!({ "name": "hub.status", "args": {} }))["state"].clone();
+
+    // Idle (no turn, no word of his): every one asked, nothing applied.
+    let mut idle = connect_thread(&hub, &ThreadId::parse(&hive).unwrap(), t0);
+    for (name, args) in [("rule.mark", json!({ "rule": rule, "use": 1, "wrong": true })), ("workspace.pause_hub", json!({})), ("node.revoke", json!({ "node": node }))] {
+        let sent = idle.cmd(name, args).unwrap_or_else(|refused| panic!("`{name}` was refused: {refused}"));
+        assert!(asked(&sent), "an idle Hive's `{name}` was not asked: {sent}");
+    }
+    assert_eq!(status(&mut member), "running", "not paused");
+    drop(idle);
+
+    // On his own message to the Hive: applied at once, the floor asked.
+    member.done("thread.send", json!({ "thread": hive, "text": "That rule was wrong; pause the hub, don't ask" }));
+    turn_running(&hub, &mut member, &hive, "member", "direct-authority-hive-turn").await;
+    // As above, no node takes his message: the turn stays his.
+    let mut directed = connect_thread(&hub, &ThreadId::parse(&hive).unwrap(), t0);
+    for (name, args) in [("rule.mark", json!({ "rule": rule, "use": 1, "wrong": true })), ("workspace.pause_hub", json!({}))] {
+        let done = directed.cmd(name, args).unwrap_or_else(|refused| panic!("`{name}` on his word was refused: {refused}"));
+        assert!(!asked(&done), "`{name}` on the member's direct word was asked of a Hive: {done}\n{}", member.thread(&hive).0);
+    }
+    assert_eq!(status(&mut member), "paused", "paused on his word");
+    let uses = member.get("read", json!({ "name": "record.rows", "args": { "collection": "rule_uses" } }));
+    assert!(uses.to_string().contains("\"wrong\":true"), "marked wrong as him: {uses}");
+    member.done("workspace.resume_hub", json!({}));
+    let floor = directed.cmd("node.join_token", json!({ "name": "Another" }));
+    match floor {
+        // A one-time join token is never the Hive's tool (`HIVE_EXCLUDED`).
+        Err(refused) => assert!(refused["error"].as_str().is_some_and(|why| why.contains("not one of this thread's tools")), "{refused}"),
+        Ok(sent) => panic!("a project's Hive sent `node.join_token`: {sent}"),
+    }
+    let paired = directed.cmd("node.pair", json!({ "name": "Another", "public_key": format!("sha256:{}", "8e".repeat(32)) })).unwrap_or_else(|refused| panic!("refused: {refused}"));
+    assert!(asked(&paired), "the hard floor on his word was not asked: {paired}");
+
+    // A sealed project's Hive on his own word: no workspace setting applied.
+    // (Whether its turn runs here depends on a place inside its wall: the
+    // record's `tp4_hive_parity` pins the running turn; here, either way,
+    // nothing is applied from the sealed side.)
+    member.done("thread.send", json!({ "thread": vault, "text": "Pause the hub, don't ask" }));
+    let wanted: pill_proto::Command = serde_json::from_value(json!({ "name": "hub.turn_wanted", "args": { "thread": vault, "person_waiting": true } })).unwrap();
+    let _ = hub.record.hub("direct-authority-vault-turn", wanted).await;
+    let mut inside = connect_thread(&hub, &ThreadId::parse(&vault).unwrap(), t0);
+    for (name, args) in [("workspace.pause_hub", json!({})), ("node.revoke", json!({ "node": node }))] {
+        match inside.cmd(name, args) {
+            Ok(sent) => assert!(asked(&sent), "a sealed Hive applied `{name}` on his word: {sent}"),
+            Err(refused) => assert!(refused["error"].is_string() || refused["rejected"].is_object(), "{refused}"),
+        }
+    }
+    assert_eq!(status(&mut member), "running", "never paused from the sealed side");
+    let nodes = member.get("read", json!({ "name": "record.rows", "args": { "collection": "nodes", "id": node } }));
+    assert_eq!(nodes["rows"][0]["revoked"], false, "{nodes}");
+}

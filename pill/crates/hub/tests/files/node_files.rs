@@ -933,17 +933,29 @@ async fn files_reveal_goes_only_to_a_machine_that_says_it_can_show_files() {
     let (_, answer) = pending.await.unwrap();
     assert_eq!(answer["ok"], true, "{answer}");
 
-    // A project's thread is refused at the read itself, whichever way it
-    // calls: the reveal is the owner's and Home's alone.
-    let mut worker = as_thread(&hub, &thread, t0);
-    let began = std::time::Instant::now();
-    let answer = worker.ask(json!({ "do": "read", "name": "files.reveal", "args": { "node": "the studio", "path": "/tmp" } }));
-    assert_eq!(answer["ok"], false, "{answer}");
-    assert!(answer.to_string().contains("not one of this thread's tools"), "{answer}");
-    assert!(began.elapsed() < Duration::from_secs(5), "told at once: {:?}", began.elapsed());
-    let asked = tokio::time::timeout(Duration::from_millis(300), studio.until("no reveal", reveal_of)).await;
-    assert!(asked.is_err(), "a worker's reveal never reaches the studio");
-    drop(worker);
+    // A project's Hive and its worker are refused at the read itself,
+    // whichever way they call: the reveal acts on the owner's screen, so it
+    // is the owner's and Home's alone (`tools::HIVE_EXCLUDED`, TP-4 Review 1
+    // P1-2), and never reaches the studio.
+    let mut hive = as_thread(&hub, &thread, t0);
+    let roles = member.get("rows", json!({ "kind": "role" }));
+    let workhorse = roles
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["row"]["scope"]["project"] == film.as_str() && row["row"]["project_role"] == "workhorse"))
+        .and_then(|row| row["row"]["id"].as_str())
+        .unwrap_or_else(|| panic!("no workhorse role: {roles}"))
+        .to_owned();
+    let helper = hive.created("thread.create", json!({ "project": film, "title": "Cut the teaser", "role": workhorse }));
+    let worker = as_thread(&hub, &helper, t0);
+    for (who, mut client) in [("the Hive", hive), ("a worker", worker)] {
+        let began = std::time::Instant::now();
+        let answer = client.ask(json!({ "do": "read", "name": "files.reveal", "args": { "node": "the studio", "path": "/tmp" } }));
+        assert_eq!(answer["ok"], false, "{who}: {answer}");
+        assert!(answer.to_string().contains("not one of this thread's tools"), "{who}: {answer}");
+        assert!(began.elapsed() < Duration::from_secs(5), "{who} told at once: {:?}", began.elapsed());
+        let asked = tokio::time::timeout(Duration::from_millis(300), studio.until("no reveal", reveal_of)).await;
+        assert!(asked.is_err(), "{who}'s reveal never reaches the studio");
+    }
 
     studio.close().await;
     server.close().await;

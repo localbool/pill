@@ -96,6 +96,9 @@ pub const HUB_OWN_TOOLS: &[&str] = &[
     "integration_owner_step_cancel",
     "integration_owner_step_input",
     "integration_extension_pair",
+    "integration_remote_mcp_oauth_start",
+    "integration_remote_mcp_oauth_poll",
+    "integration_remote_mcp_oauth_cancel",
     // Metered media and 3D renders (NI-W7).
     "media_render_estimate",
     "media_render_start",

@@ -128,6 +128,18 @@ pub const READS: &[(&str, Scope)] = &[
     ("sidebar_page.action_run", Scope::OwnPage),
 ];
 
+/// What a View's bridge carries for the member viewing it and never for a
+/// thread, which has a tool of its own for it, held to who may call that
+/// tool: an action's run (`sidebar_page_action_run`), walled from a
+/// project's Hive (`tools::HIVE_EXCLUDED`).
+pub const THREADS_OWN_TOOLS: &[&str] = &["sidebar_page.action_run"];
+
+/// Whether a View's bridge carries a command or a read for a thread at all
+/// (`sidebar_page.call`).
+pub fn carried_for_a_thread(name: &str) -> bool {
+    (command_scope(name).is_some() || read_scope(name).is_some()) && !THREADS_OWN_TOOLS.contains(&name)
+}
+
 /// Every other command, refused to a Page, by name. Classify a new command
 /// here or in [`COMMANDS`]: a test fails until it is one or the other.
 /// Refused above all: what is the member's own say (answers, approvals,
@@ -1225,9 +1237,9 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
 /// command to its own authority, a setting asked of the member as its own
 /// call would be). Only a View it sees (`sidebar_page_for_call`: never a
 /// contact's conversation, never across a sealed wall); only what the
-/// bridge carries for a View, and never a member's own store, nor an ask
+/// bridge carries for a View, and never a member's own store, an ask
 /// raised as the View for the member viewing it (the thread raises its own
-/// with `ask_raise`). A command is noted on the View, by no member.
+/// with `ask_raise`), nor what is a tool of its own ([`THREADS_OWN_TOOLS`]). A command is noted on the View, by no member.
 async fn call_as_thread(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let asked: SidebarPageCallArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `sidebar_page.call`: {err}"))?;
     let way = with.way.ok_or("a page's bridge runs on the hub")?;
@@ -1244,6 +1256,9 @@ async fn call_as_thread(record: &Record, with: &ReadWith<'_>, actor: &Actor, arg
     let Some(scope) = scope else {
         return Err(format!("a page's bridge does not {} `{name}`", if is_read { "make" } else { "send" }));
     };
+    if !carried_for_a_thread(name) {
+        return Err(format!("a thread does not do `{name}` through a View: `{}` is a tool of its own, for the threads that have it", crate::tools::tool_name(name)));
+    }
     let inner = if asked.args.is_null() { json!({}) } else { asked.args.clone() };
     if !inner.is_object() {
         return Err("a call's `args` are an object".into());

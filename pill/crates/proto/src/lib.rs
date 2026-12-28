@@ -105,6 +105,7 @@ pub mod node_files;
 pub mod oauth_page;
 pub mod outward;
 pub mod page_icon;
+pub mod parity;
 pub mod decision;
 pub mod session_format;
 pub mod sidebar_page;

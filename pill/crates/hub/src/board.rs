@@ -1962,8 +1962,8 @@ fn read_here<'a>(record: &'a Record, with: &'a crate::registry::ReadWith<'a>, ac
         n if n.starts_with("assistant.") => built_on_heap(|| crate::assistant::read(record, with, actor, name, args)),
         "hub.reset_plan" => built_on_heap(|| crate::quota::reset_plan(record, actor, args, record.now())),
         // Never a secret's value: a key is named, and said to be kept or not.
-        "dictation.status" => built_on_heap(|| answer_dictation_status(with, name, args)),
-        "dictation.vocab" => built_on_heap(|| answer_dictation_vocab(with, name, args)),
+        "dictation.status" => built_on_heap(|| answer_dictation_status(record, with, actor, name, args)),
+        "dictation.vocab" => built_on_heap(|| answer_dictation_vocab(record, with, actor, name, args)),
         // A step of an extension's setup from the owner's screen: the
         // owner's alone, held there (`crate::integrations::client_extension_pair`).
         "integration.extension_pair" => built_on_heap(|| answer_integration_extension_pair(with, actor, args)),
@@ -2735,16 +2735,20 @@ async fn answer_signature_status(record: &Record, with: &crate::registry::ReadWi
     built_on_heap(|| envelopes.read(record, actor, args, record.now())).await
 }
 
-/// `dictation.status`, for [`read_here`].
-async fn answer_dictation_status(with: &crate::registry::ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
+/// `dictation.status`, for [`read_here`]: the member's own prompt, never
+/// across a sealed wall.
+async fn answer_dictation_status(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
     let _: pill_proto::dictation::StatusRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape(name))?;
     let places = with.places.ok_or("dictation is read on the hub")?;
     let status = places.dictation.status().await?;
     serde_json::to_value(status).map_err(|err| err.to_string())
 }
 
-/// `dictation.vocab`, for [`read_here`].
-async fn answer_dictation_vocab(with: &crate::registry::ReadWith<'_>, name: &str, args: Value) -> Result<Value, String> {
+/// `dictation.vocab`, for [`read_here`]: the member's own words and their
+/// notes, never across a sealed wall.
+async fn answer_dictation_vocab(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
+    crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
     let asked: pill_proto::dictation::VocabRead = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(shape(name))?;
     let places = with.places.ok_or("dictation is read on the hub")?;
     places.dictation.vocab(asked.query.as_deref()).await
@@ -3360,6 +3364,87 @@ mod future_sizes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parity ratchet's own reads (TP-4 Step 4 F5): every read [`read`]
+    /// and [`read_here`] answer is declared in `pill_proto::reads` (one of the
+    /// reads, a parity read or the app's own, which the audited kernel holds
+    /// one by one), or is the hub's own tool by the parity tables. Read from
+    /// this file, arm by arm, and a constant an arm names by what it holds:
+    /// one not known here fails until it is said, so none slips by unseen.
+    #[test]
+    fn every_read_answered_here_is_declared() {
+        use pill_proto::reads;
+        // What a constant named in an arm, or before them, holds.
+        let holds = |named: &str| -> Vec<&'static str> {
+            match named {
+                "pill_proto::reads::THREAD_MEMBER_MESSAGES_READ" => vec![reads::THREAD_MEMBER_MESSAGES_READ],
+                "pill_proto::reads::DOWNLOAD_LINK_READ" => vec![reads::DOWNLOAD_LINK_READ],
+                "pill_proto::reads::SIGNATURE_STATUS_READ" => vec![reads::SIGNATURE_STATUS_READ],
+                "pill_proto::reads::SECRET_HISTORY_READ" => vec![reads::SECRET_HISTORY_READ],
+                "pill_proto::reads::VIEW_CONTRACT_READS" => reads::VIEW_CONTRACT_READS.to_vec(),
+                "pill_proto::reads::VIEW_OFFER_READS" => reads::VIEW_OFFER_READS.to_vec(),
+                "pill_proto::reads::PARITY_READS" => reads::PARITY_READS.to_vec(),
+                "pill_proto::media_render::MEDIA_RENDER_READS" => pill_proto::media_render::MEDIA_RENDER_READS.to_vec(),
+                "crate::file_stream::TICKET_READ" => vec![crate::file_stream::TICKET_READ],
+                "crate::file_stream::UPLOAD_TICKET_READ" => vec![crate::file_stream::UPLOAD_TICKET_READ],
+                "crate::sidebar_pages::READS" => crate::sidebar_pages::READS.to_vec(),
+                "crate::deliverable_providers::READS" => crate::deliverable_providers::READS.to_vec(),
+                "crate::cards::app::READS" => crate::cards::app::READS.to_vec(),
+                "crate::integrations::CATALOG_READ" => vec![crate::integrations::CATALOG_READ],
+                "crate::integrations::WALLET_LIST_READ" => vec![crate::integrations::WALLET_LIST_READ],
+                "crate::integrations::SECRETS_STATUS_READ" => vec![crate::integrations::SECRETS_STATUS_READ],
+                other => panic!("say what `{other}` holds here: it names a read this file answers"),
+            }
+        };
+        let quoted = |arm: &'static str| -> Vec<&'static str> { arm.split('"').skip(1).step_by(2).collect() };
+        let source = include_str!("board.rs");
+        let body = |head: &str| -> &'static str {
+            let from = source.find(head).unwrap_or_else(|| panic!("`{head}`"));
+            &source[from..from + source[from..].find("\n}\n").expect("its end")]
+        };
+        let mut answered: Vec<&str> = ANSWERED_BY_READS.iter().chain(PARITY_ANSWERED_HERE).copied().collect();
+        // Those sent on whole before the arms.
+        let mut sent_on = 0;
+        for line in body("pub fn read<'a>(").lines().filter_map(|line| line.strip_prefix("    if ")) {
+            sent_on += 1;
+            let when = line.strip_suffix(" {").unwrap_or_else(|| panic!("a condition on one line: {line}"));
+            match (when.strip_suffix(".contains(&name)"), when.strip_prefix("name == ")) {
+                (Some(list), _) => answered.extend(holds(list)),
+                (_, Some(one)) => answered.extend(holds(one)),
+                // `PARITY_READS` and `ANSWERED_BY_READS`.
+                _ => assert_eq!(when, "sent_to_reads(name)", "say what this sends on"),
+            }
+        }
+        // And each arm.
+        let mut arms = 0;
+        for line in body("fn read_here<'a>(").lines() {
+            let Some(arm) = line.strip_prefix("        ").filter(|arm| !arm.starts_with([' ', '/'])) else { continue };
+            let arm = arm.split_once(" => ").unwrap_or_else(|| panic!("an arm on one line: {arm}")).0;
+            arms += 1;
+            if arm.starts_with('"') {
+                answered.extend(quoted(arm));
+            } else if arm == "n if n.starts_with(\"assistant.\")" {
+                let its = include_str!("assistant.rs").lines().map(str::trim_start).filter(|line| line.starts_with("\"assistant.") && line.contains(" => ") || line.starts_with("if name == \"assistant."));
+                let its: Vec<&str> = its.filter_map(|line| quoted(line).first().copied()).collect();
+                assert!(its.len() > 10, "the assistant's reads were not found: {its:?}");
+                answered.extend(its);
+            } else if let Some((_, when)) = arm.split_once(" if ") {
+                let list = when.split_once(".contains(&").unwrap_or_else(|| panic!("say what this answers: {arm}")).0;
+                answered.extend(holds(list));
+            } else if arm != "other" {
+                answered.extend(holds(arm));
+            }
+        }
+        assert!(sent_on >= 5 && arms > 40, "the reads were not found: {sent_on} sent on, {arms} arms");
+        assert!(answered.contains(&"board.read") && answered.contains(&"integration.wallet_list"), "{answered:?}");
+        let declared: HashSet<&str> = reads::read_names().into_iter().chain(reads::PARITY_READS.iter().copied()).chain(reads::APP_ONLY_READS.iter().copied()).collect();
+        for name in answered {
+            // An extension's pairing, polled from the owner's screen as a
+            // read: the command of the same name, a tool of the hub's own.
+            let bridged = name == "integration.extension_pair" && pill_proto::parity::UNRECORDED_REACH.contains(&(name, pill_proto::parity::Reach::Tool(crate::integrations::EXTENSION_PAIR_TOOL)));
+            assert!(declared.contains(name) || bridged, "`{name}` is answered here and declared nowhere: add it to `pill_proto::reads` (an app's own to `APP_ONLY_READS` and the parity kernel)");
+        }
+    }
 
     /// Wave 21A: a thread's leases, schedules and watches come its own
     /// first, then the newest, held under the cap; only a cut answer says

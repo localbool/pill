@@ -4934,6 +4934,9 @@ async fn a_moved_profile_past_a_threads_reach_is_no_profile_to_its_setup_tools()
             ("integration_profile_secrets_status", json!({ "integration_id": "github", "profile_id": profile })),
             ("integration_profile_secret_set", json!({ "integration_id": "github", "profile_id": profile, "field": "token" })),
             ("integration_profile_secret_clear", json!({ "integration_id": "github", "profile_id": profile, "keys": ["GH_TOKEN"] })),
+            // TP-4 Extra Round 1 (P2-B): a hosted server's sign-in started
+            // for the owner, the same answer word for word.
+            ("integration_remote_mcp_oauth_start", json!({ "integration_id": "github", "profile_id": profile, "callback_origin": "https://hub.tail" })),
         ]
     };
     for (tool, args) in calls("nobody-here") {

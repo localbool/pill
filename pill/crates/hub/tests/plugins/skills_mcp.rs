@@ -130,11 +130,12 @@ async fn skills_and_mcp_servers_are_kept_by_the_hub_and_seen_only_where_their_ac
     for (client, sees, who) in [(&mut writer_client, true, "writer"), (&mut outsider_client, true, "outsider"), (&mut sealed_client, false, "sealed")] {
         let rows = read(client, "record.rows", json!({ "collection": "skills" })).unwrap();
         assert_eq!(ids(&rows).contains(&skill), sees, "{who}: {rows}");
-        // A skill's files are a lazy read since TP-2: a project's Hive
-        // discussion is offered it with its caller-tier parity (TP-4), so
-        // each of these is refused it by its tier, never told its bytes.
+        // A skill's files are a lazy read since TP-2, a project's Hive
+        // discussion's since its caller-tier parity (TP-4): each of these
+        // (none has run anywhere, so none has a runtime the skill reaches)
+        // is told of none, as of a skill not there, never its bytes.
         let file = read(client, "skill.get_file", json!({ "id": skill, "path": "SKILL.md" })).expect_err(who);
-        assert!(file.to_string().contains("not one of this thread's tools") && !file.to_string().contains("Keep them short"), "{who}: {file}");
+        assert!(file.to_string().contains(&format!("no skill {skill}")) && !file.to_string().contains("Keep them short"), "{who}: {file}");
     }
     // A Home thread is offered it, and held to the skills that reach where
     // it runs (`access_policy::allows`: its audience and its runtime): one
@@ -164,7 +165,8 @@ async fn skills_and_mcp_servers_are_kept_by_the_hub_and_seen_only_where_their_ac
     // A Home thread's change of a skill is a setting (Slice 4): asked of
     // the member, never applied by the thread, and its say of `kept` (the
     // hub's to fill) never taken. A project's worker is offered none of
-    // these tools, and a thread with a sealed side is refused them.
+    // these tools, its Hive is asked as Home is (TP-4), and a thread with a
+    // sealed side is refused them.
     let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Set up the workspace" })).unwrap();
     create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "the workspace's setup".into(), hidden: false, scope: None });
     let home = match hub.record.apply(pill_proto::Envelope::new("s4-home", pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap().output {
@@ -178,7 +180,10 @@ async fn skills_and_mcp_servers_are_kept_by_the_hub_and_seen_only_where_their_ac
     assert!(!asked.to_string().contains(&"0".repeat(64)), "its `kept` never taken: {asked}");
     let asked = home_client.cmd("skill.delete", json!({ "id": skill })).unwrap();
     assert!(asked["output"]["ask"]["id"].is_string(), "{asked}");
-    assert!(writer_client.cmd("skill.delete", json!({ "id": skill })).is_err(), "a project's worker is offered none");
+    // A project's Hive (this discussion) finds them since TP-4
+    // (`hive_full_lazy`): asked of the member as a Home thread's are.
+    let asked = writer_client.cmd("skill.delete", json!({ "id": skill })).unwrap();
+    assert!(asked["output"]["ask"]["id"].is_string(), "a project's Hive is asked: {asked}");
     for (name, args) in [("skill.delete", json!({ "id": skill })), ("skill.set_access", json!({ "id": skill, "access": { "audience": { "kind": "all" }, "runtime": { "kind": "all" } } }))] {
         assert!(sealed_client.cmd(name, args).is_err(), "{name}: a sealed thread's is refused");
     }
@@ -311,7 +316,12 @@ async fn skills_and_mcp_servers_are_kept_by_the_hub_and_seen_only_where_their_ac
     assert!(said(&refused).contains("not connected"), "{refused}");
     let stranger: NodeId = IdGen::new().id(9);
     assert!(said(&read(&mut member, "node.detect_local_skills", json!({ "node": stranger })).unwrap_err()).contains("no node"));
-    assert!(read(&mut writer_client, "node.detect_local_skills", json!({ "node": studio })).is_err());
+    // A project's Hive (this discussion) reaches the read since TP-4, never
+    // refused by its tier: told what the member is, the studio not
+    // connected (TP-4 Step 4, P2-4).
+    let hive_said = said(&read(&mut writer_client, "node.detect_local_skills", json!({ "node": studio })).unwrap_err());
+    assert!(!hive_said.contains("not one of this thread's tools") && hive_said.contains("not connected"), "{hive_said}");
+    assert!(said(&read(&mut writer_client, "node.detect_local_skills", json!({ "node": stranger })).unwrap_err()).contains("no node"));
 
     // Removed: its secret goes with it.
     member.done("mcp_server.remove", json!({ "id": server }));

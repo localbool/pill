@@ -230,7 +230,7 @@ const READS_OPEN: &[&str] = &[
     "harness.versions",
     "hub.move_preflight", "hub.reset_plan", "hub.status",
     "inbox.history",
-    "integration.catalog", "integration.profile_secrets_status",
+    "integration.catalog", "integration.profile_secrets_status", "integration.wallet_list",
     "items.closed",
     "job.find_verified", "job.output",
     "lifecycle.preflight",
@@ -353,6 +353,7 @@ const NAMES_A_SECRET: &[(&str, &[&str], Named)] = &[
     ("integration.profile_add", &["secret_ref"], Named::Held),
     ("integration.profile_secret_set", &["secret_ref"], Named::Held),
     ("integration.profile_update", &["secret_ref"], Named::Held),
+    ("integration.remote_mcp_oauth_start", &["secrets"], Named::Held),
     ("job.start", &["secrets"], Named::Held),
     ("mcp_server.add", &["secret_ref", "secrets"], Named::Held),
     ("mcp_server.update", &["secret_ref", "secrets"], Named::Held),
@@ -382,22 +383,30 @@ const SHORTENED: &[(&str, WholeSchema)] = &[
     ("ask.raise", reads::schema_of::<NewPart>),
     ("ask.update", reads::schema_of::<NewPart>),
     ("assistant.routine.upsert", reads::schema_of::<RoutineWhen>),
+    ("integration.remote_mcp_oauth_start", members_sign_in),
     ("sidebar_page.upsert", reads::schema_of::<SidebarPageAction>),
 ];
 
+/// What the member's `integration.remote_mcp_oauth_start` takes and a
+/// thread's tool of that name neither says nor accepts: an OAuth client's
+/// secret, as its sender typed it, never a kept one's name (left empty, the
+/// one that very sign-in kept is used again, for the same client at the same
+/// server alone).
+fn members_sign_in() -> Value {
+    json!({ "properties": { "secrets": { "type": "object" } } })
+}
+
 /// Those whose arguments have no schema to walk: none takes a kept secret's
-/// name, by a reading of what each takes. Two take a value under a word of
+/// name, by a reading of what each takes. One takes a value under a word of
 /// [`SECRET_FIELDS`], as its sender typed it: a vault's password
-/// (`integration.secret_lease_unlock`'s `credential`, held by its name) and
-/// an OAuth client's secret (`integration.remote_mcp_oauth_start`'s
-/// `secrets`, held by its name too; left empty, the one that very sign-in kept
-/// is used again, for the same client at the same server alone). One added here is read so too.
+/// (`integration.secret_lease_unlock`'s `credential`, held by its name). One
+/// added here is read so too.
 #[rustfmt::skip]
 const NO_SCHEMA: &[&str] = &[
     "cards.action", "cards.approval", "cards.approve", "cards.get", "cards.list", "cards.revoke", "cards.share",
     "deliverables.provider_link", "deliverables.provider_purge", "deliverables.provider_status", "deliverables.provider_sync", "deliverables.signature_status",
     "files.stream_ticket", "files.upload_ticket",
-    "integration.local_signin_detect", "integration.open_privacy_pane", "integration.plugin_update", "integration.pr_action", "integration.profile_import", "integration.profile_local_signin_adopt", "integration.profile_local_signin_cancel", "integration.profile_secret_import", "integration.remote_mcp_oauth_cancel", "integration.remote_mcp_oauth_finish", "integration.remote_mcp_oauth_poll", "integration.remote_mcp_oauth_start", "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.secret_lease_unlock", "integration.spend_check", "integration.wallet_update", "integration.web_deploy_promote_ask", "integration.web_deploy_rollback",
+    "integration.local_signin_detect", "integration.open_privacy_pane", "integration.plugin_update", "integration.pr_action", "integration.profile_import", "integration.profile_local_signin_adopt", "integration.profile_local_signin_cancel", "integration.profile_secret_import", "integration.remote_mcp_oauth_finish", "integration.secret_lease_lock", "integration.secret_lease_revoke", "integration.secret_lease_unlock", "integration.spend_check", "integration.wallet_list", "integration.wallet_update", "integration.web_deploy_promote_ask", "integration.web_deploy_rollback",
     "media_render.approve", "media_render.upsert",
     "media_renders.get", "media_renders.list",
     "secret.history",

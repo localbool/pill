@@ -820,10 +820,14 @@ impl CustomPlugins {
     /// Why `manifest`'s install may not link its program into Pill's
     /// installs beside the owner's kept plugins (one of them links or looks
     /// for that name there), if it may not; never itself
-    /// ([`crate::integrations::bin_collision`]).
-    pub fn program_taken(&self, manifest: &IntegrationManifest) -> Option<String> {
+    /// ([`crate::integrations::bin_collision`]). Said to a thread
+    /// (`to_agents`) of the approved ones alone, as [`Self::for_agents`]
+    /// has it: one in test is never named to it, and the owner's add of the
+    /// file still refuses it.
+    pub fn program_taken(&self, manifest: &IntegrationManifest, to_agents: bool) -> Option<String> {
         let inner = self.inner.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        crate::integrations::bin_collision(manifest, inner.kept.entries.values())
+        let said = |id: &str| !to_agents || inner.kept.stored.get(id).is_some_and(|plugin| plugin.state == CustomPluginState::Ok);
+        crate::integrations::bin_collision(manifest, inner.kept.entries.iter().filter(|(id, _)| said(id)).map(|(_, entry)| entry))
     }
 
     /// Keeps a new plugin, checked again first; refused when one of that
@@ -2293,9 +2297,14 @@ mod tests {
         // M2 (#41958): said before it is added, and told from a hub that
         // failed to keep it by its end.
         let shadow = custom_entry(&second.to_string(), catalog()).unwrap();
-        assert!(plugins.program_taken(&shadow.manifest).is_some_and(|why| why.contains("Weatherdesk")));
+        assert!(plugins.program_taken(&shadow.manifest, false).is_some_and(|why| why.contains("Weatherdesk")));
+        // To a thread, one in test is not there; approved, it is.
+        assert_eq!(plugins.program_taken(&shadow.manifest, true), None, "one in test is never named to a thread");
+        plugins.update("com.example.ghost", |plugin| plugin.state = CustomPluginState::Ok).unwrap().expect("kept");
+        assert!(plugins.program_taken(&shadow.manifest, true).is_some_and(|why| why.contains("Weatherdesk")));
+        plugins.update("com.example.ghost", |plugin| plugin.state = CustomPluginState::Test).unwrap().expect("kept");
         let ghost = plugins.kept_as("com.example.ghost").unwrap().unwrap().entry(catalog()).unwrap();
-        assert!(plugins.program_taken(&ghost.manifest).is_none(), "never itself");
+        assert!(plugins.program_taken(&ghost.manifest, false).is_none(), "never itself");
         let why = plugins.add(stored("com.example.shadow", &second.to_string())).unwrap_err();
         assert!(why.contains("Weatherdesk") && why.ends_with(crate::integrations::BIN_COLLISION_FIX), "{why}");
         assert!(plugins.get("com.example.shadow").is_none());

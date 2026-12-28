@@ -6196,6 +6196,10 @@ async fn a_turn_a_sandbox_begins_after_its_thread_moved_runs_no_views_action() {
             let actor = pill_proto::Actor::Thread { thread: thread.clone() };
             said.push(Box::pin(pill_hub::board::read(&hub.record, &with, &actor, name, args)).await.expect_err(name));
         }
+        // That holds back a View's action alone: a cloud sandbox's thread
+        // sets up an integration of the owner's as one on the machine does.
+        let setup = pill_hub::integrations::setup_thread_owner(&hub.way, thread).await;
+        assert!(matches!(setup, Ok(pill_proto::Actor::Member { .. })), "{setup:?}: {said:?}");
         said
     }
     let contained = |said: &[String]| said.iter().all(|why| why == CONTAINED_RUN);

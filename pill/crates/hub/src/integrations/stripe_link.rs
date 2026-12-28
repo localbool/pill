@@ -58,7 +58,7 @@ use crate::way_in::WayIn;
 /// The catalog id of Stripe Link.
 pub const INTEGRATION: &str = "stripe-link";
 /// The owner's read of each Link account's wallet.
-pub const WALLET_LIST_READ: &str = "integration.wallet_list";
+pub const WALLET_LIST_READ: &str = pill_proto::reads::WALLET_LIST_READ;
 /// Where the member manages a Link wallet.
 pub const WALLET_URL: &str = "https://app.link.com";
 /// The most spend requests the hub follows at once.

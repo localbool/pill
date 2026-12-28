@@ -2289,7 +2289,13 @@ pub const APP_ONLY_READS: &[&str] = &[
     "media_renders.get",
     SIGNATURE_STATUS_READ,
     SECRET_HISTORY_READ,
+    WALLET_LIST_READ,
 ];
+
+/// Each connected Stripe Link account's cards, bank accounts and balance,
+/// never a card's number: among [`APP_ONLY_READS`], for the owner's Settings
+/// alone. A thread reads its own account's with `integration_exec`.
+pub const WALLET_LIST_READ: &str = "integration.wallet_list";
 
 /// The earlier versions kept of an agent-made secret, by their metadata
 /// ([`crate::vault::SecretHistoryArgs`]): among [`APP_ONLY_READS`], for
@@ -3471,7 +3477,7 @@ mod tests {
         assert_eq!(&APP_ONLY_READS[6..cards_end], CARD_READS, "pill.link cards in the In-app chat and the shared links ledger: the member's app's alone");
         assert_eq!(&APP_ONLY_READS[cards_end..view_contract_end], VIEW_CONTRACT_READS, "a mounted View's typed data: the host's alone");
         assert_eq!(&APP_ONLY_READS[view_contract_end..view_offer_end], VIEW_OFFER_READS, "a View offer's: the host's alone");
-        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ], "metered renders, a Deliverable's signature, then a secret's earlier versions: the app's alone");
+        assert_eq!(&APP_ONLY_READS[view_offer_end..], ["media_renders.list", "media_renders.get", SIGNATURE_STATUS_READ, SECRET_HISTORY_READ, WALLET_LIST_READ], "metered renders, a Deliverable's signature, a secret's earlier versions, then the owner's wallet: the app's alone");
         // The probe's schema takes no key.
         let probe = reads().into_iter().find(|spec| spec.name == "pill_router.probe").unwrap();
         assert!(probe.args["properties"].get("api_key").is_none() && probe.args["properties"].get("url").is_some(), "{}", probe.args);

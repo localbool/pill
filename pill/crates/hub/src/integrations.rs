@@ -74,6 +74,7 @@ use pill_record::SqliteStore;
 use serde_json::{json, Value};
 
 use crate::projection::{json_bytes, AGENT_READ_BYTE_CAP};
+use crate::reads::built_on_heap;
 use crate::way_in::WayIn;
 
 pub mod appdrop;
@@ -123,6 +124,15 @@ pub const OWNER_STEP_CANCEL_TOOL: &str = "integration_owner_step_cancel";
 pub const OWNER_STEP_INPUT_TOOL: &str = "integration_owner_step_input";
 /// A step of an extension's setup, or its checklist.
 pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
+/// A hosted MCP server's sign-in, or a program's own the hub runs
+/// ([`oauth_pkce`]), started for the owner: its address to hand on, and a
+/// `flow_id` to poll (TP-4).
+pub const REMOTE_MCP_OAUTH_START_TOOL: &str = "integration_remote_mcp_oauth_start";
+/// How a sign-in this thread started stands; ends it once the owner's
+/// browser came back to the hub.
+pub const REMOTE_MCP_OAUTH_POLL_TOOL: &str = "integration_remote_mcp_oauth_poll";
+/// A sign-in this thread started, called off.
+pub const REMOTE_MCP_OAUTH_CANCEL_TOOL: &str = "integration_remote_mcp_oauth_cancel";
 /// The owner's setup steps a thread runs for him unasked
 /// (`architecture/mcp-tool-parity` Wave 1): probes, checks and interactive
 /// sign-ins that change nothing a thread could not undo, each run as the
@@ -132,10 +142,26 @@ pub const EXTENSION_PAIR_TOOL: &str = "integration_extension_pair";
 /// that change what runs or what is kept (an install, a profile's secrets,
 /// his plugins) are typed commands the record asks him about instead
 /// (`pill_proto::INTEGRATION_SETUP_ASKED`).
-pub const SETUP_TOOLS: [&str; 8] = [PLUGIN_CHECK_TOOL, PROFILE_TEST_TOOL, OWNER_STEP_TOOL, OWNER_STEP_START_TOOL, OWNER_STEP_POLL_TOOL, OWNER_STEP_CANCEL_TOOL, OWNER_STEP_INPUT_TOOL, EXTENSION_PAIR_TOOL];
+/// A sign-in the hub runs itself (TP-4: a hosted MCP server's, a program's
+/// `oauth_pkce`) is three of them: started, polled and called off, never
+/// finished from a thread (its return carries the vendor's code:
+/// `crate::remote_mcp_oauth::THREAD_FINISH_REFUSED`).
+pub const SETUP_TOOLS: [&str; 11] = [
+    PLUGIN_CHECK_TOOL,
+    PROFILE_TEST_TOOL,
+    OWNER_STEP_TOOL,
+    OWNER_STEP_START_TOOL,
+    OWNER_STEP_POLL_TOOL,
+    OWNER_STEP_CANCEL_TOOL,
+    OWNER_STEP_INPUT_TOOL,
+    EXTENSION_PAIR_TOOL,
+    REMOTE_MCP_OAUTH_START_TOOL,
+    REMOTE_MCP_OAUTH_POLL_TOOL,
+    REMOTE_MCP_OAUTH_CANCEL_TOOL,
+];
 /// The hub's Layer-2 integration tools, metered renders' among them
 /// ([`media_render::TOOLS`], NI-W7).
-pub const TOOLS: [&str; 26] = [
+pub const TOOLS: [&str; 29] = [
     CATALOG_TOOL,
     EXEC_TOOL,
     SUGGEST_TOOL,
@@ -148,6 +174,9 @@ pub const TOOLS: [&str; 26] = [
     SETUP_TOOLS[5],
     SETUP_TOOLS[6],
     SETUP_TOOLS[7],
+    SETUP_TOOLS[8],
+    SETUP_TOOLS[9],
+    SETUP_TOOLS[10],
     appdrop::TOOLS[0],
     appdrop::TOOLS[1],
     appdrop::TOOLS[2],
@@ -2575,6 +2604,37 @@ fn base_specs() -> Vec<ToolSpec> {
             "Set up an extension",
             false,
         ),
+        tool(
+            REMOTE_MCP_OAUTH_START_TOOL,
+            "Start the owner's sign-in to a hosted MCP server, or to a program Pill signs in itself, at the profile's own level: answered with the `authorize_url` to hand the owner and a `flow_id` to poll. The browser comes back to the hub at `callback_origin`, the address the owner opens Pill on. One whose return is pasted is the owner's, from Settings. Never a client secret.",
+            json!({
+                "integration_id": integration,
+                "profile_id": profile,
+                "provider": text("The way in, for an integration with several."),
+                "fields": { "type": "object", "description": "Only for a sign-in without a profile: the values its way in asks for. A named profile signs in with its own." },
+                "callback_origin": text("One of this hub's own addresses, e.g. `https://hub.example.com`."),
+            }),
+            &["integration_id", "callback_origin"],
+            "Started a sign-in",
+            false,
+        ),
+        tool(
+            REMOTE_MCP_OAUTH_POLL_TOOL,
+            "How a sign-in started with `integration_remote_mcp_oauth_start` stands (`pending`, `expired`, `done`); ends it once the owner's browser came back to the hub.",
+            json!({ "flow_id": text("Its `flow_id`.") }),
+            &["flow_id"],
+            "Checked a sign-in",
+            // Ending it keeps the sign-in and marks the profile.
+            false,
+        ),
+        tool(
+            REMOTE_MCP_OAUTH_CANCEL_TOOL,
+            "Call off a sign-in started with `integration_remote_mcp_oauth_start`.",
+            json!({ "flow_id": text("Its `flow_id`.") }),
+            &["flow_id"],
+            "Called off a sign-in",
+            false,
+        ),
     ];
     let mut out = core;
     out.append(&mut setup);
@@ -2586,7 +2646,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (
     let done = match tool {
         CATALOG_TOOL if args.get("setup").and_then(Value::as_bool) == Some(true) => catalog_for_thread(way, thread, args).await,
         CATALOG_TOOL => list(way, thread, args).await,
-        setup if SETUP_TOOLS.contains(&setup) => Box::pin(setup_tool(way, thread, setup, args)).await,
+        setup if SETUP_TOOLS.contains(&setup) => built_on_heap(|| setup_tool(way, thread, setup, args)).await,
         SUGGEST_TOOL => suggest(way, thread, args).await,
         EXEC_TOOL => exec(way, thread, args).await,
         REQUEST_ACCESS_TOOL => request_access(way, thread, args).await,
@@ -7833,7 +7893,7 @@ fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
 /// is not paired, is away or runs a pill.dev from before plugins of one's
 /// own, and for a file that machine or the hub refuses. `of`: the plugin it
 /// must be the file of (an update's).
-async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>) -> Result<PluginRead, pill_proto::Rejected> {
+async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>, to_agents: bool) -> Result<PluginRead, pill_proto::Rejected> {
     use pill_proto::integrations_exec::plugin_path_check;
     use pill_proto::Rejected;
     let file = opt_text(args, "file")?.ok_or_else(|| Rejected::invalid("name the plugin's `file`"))?;
@@ -7867,8 +7927,9 @@ async fn plugin_read(way: &WayIn, args: &Value, of: Option<&str>) -> Result<Plug
         return Err(Rejected::invalid(format!("{canonical_file} is the file of {} now, not {id}: add it as a plugin of its own", entry.id)));
     }
     // Nor another kept plugin's program in Pill's installs (N1): said at
-    // the check already, never first when it is added (M2 #41958).
-    if let Some(why) = way.custom_plugins.program_taken(&entry.manifest) {
+    // the check already, never first when it is added (M2 #41958); to a
+    // thread, of an approved one alone.
+    if let Some(why) = way.custom_plugins.program_taken(&entry.manifest, to_agents) {
         return Err(Rejected::invalid(why));
     }
     // Its icon, only when its manifest names one, held to the hub's own
@@ -7933,35 +7994,44 @@ fn plugin_command<'a>(way: &'a WayIn, actor: &'a Actor, name: &'a str, args: &'a
     Box::pin(plugin_step(way, actor, name, args))
 }
 
+/// `integration.plugin_check`'s answer: what the plugin's file at `args` is.
+/// To a thread (`to_agents`) nothing of the owner's other plugins: none in
+/// test is named to it, nor what an update of one kept would change.
+async fn plugin_checked(way: &WayIn, args: &Value, to_agents: bool) -> Result<pill_proto::Output, pill_proto::Rejected> {
+    use crate::custom_plugins::{execution_of, plugin_kind, sha256_of};
+    let read = plugin_read(way, args, None, to_agents).await?;
+    // What an update of a plugin a thread may not use would change, and
+    // whether profiles it may not see stand in its way, is the owner's to
+    // know: he alone may update it.
+    let update = if to_agents { None } else { update_preview(way, &read).await?.map(Box::new) };
+    let manifest = &read.entry.manifest;
+    Ok(pill_proto::Output::IntegrationPluginChecked {
+        id: read.entry.id.clone(),
+        name: manifest.name.clone(),
+        plugin_kind: plugin_kind(manifest).to_owned(),
+        category: read.entry.raw.get("category").as_ref().and_then(Value::as_str).map(str::to_owned),
+        subcategory: manifest.subcategory.clone(),
+        program: manifest.binary_name.clone().or_else(|| manifest.runtime.command.clone()),
+        summary: Some(read.entry.summary().to_owned()).filter(|line| !line.is_empty()),
+        file: read.canonical_file,
+        manifest_sha256: sha256_of(&read.manifest_json),
+        execution: Some(Box::new(execution_of(manifest))),
+        icon_svg: read.icon_svg,
+        update,
+    })
+}
+
 async fn plugin_step(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Result<pill_proto::Applied, pill_proto::Rejected> {
-    use crate::custom_plugins::{execution_of, pin_matches, plugin_kind, sha256_of, CustomPluginState, StoredCustomPlugin};
+    use crate::custom_plugins::{pin_matches, sha256_of, CustomPluginState, StoredCustomPlugin};
     use pill_proto::{Applied, Output, Rejected};
     owner_only(way, actor, name).await?;
     let output = match name {
-        PLUGIN_CHECK_COMMAND => {
-            let read = plugin_read(way, args, None).await?;
-            let update = update_preview(way, &read).await?.map(Box::new);
-            let manifest = &read.entry.manifest;
-            Output::IntegrationPluginChecked {
-                id: read.entry.id.clone(),
-                name: manifest.name.clone(),
-                plugin_kind: plugin_kind(manifest).to_owned(),
-                category: read.entry.raw.get("category").as_ref().and_then(Value::as_str).map(str::to_owned),
-                subcategory: manifest.subcategory.clone(),
-                program: manifest.binary_name.clone().or_else(|| manifest.runtime.command.clone()),
-                summary: Some(read.entry.summary().to_owned()).filter(|line| !line.is_empty()),
-                file: read.canonical_file,
-                manifest_sha256: sha256_of(&read.manifest_json),
-                execution: Some(Box::new(execution_of(manifest))),
-                icon_svg: read.icon_svg,
-                update,
-            }
-        }
+        PLUGIN_CHECK_COMMAND => plugin_checked(way, args, false).await?,
         PLUGIN_ADD_COMMAND => {
             let from = plugin_said(args, "from")?.unwrap_or_else(|| "file".to_owned());
             let written_by = plugin_said(args, "written_by")?;
             let pinned = plugin_pin(args)?;
-            let read = plugin_read(way, args, None).await?;
+            let read = plugin_read(way, args, None, false).await?;
             // What was checked is what is added: a file changed on its
             // machine since `integration.plugin_check` read it is refused,
             // never added unseen.
@@ -8173,7 +8243,7 @@ async fn plugin_update(way: &WayIn, args: &Value) -> Result<pill_proto::Output, 
     if !(node && file) {
         return Err(Rejected::invalid(format!("{} is updated from its own file, {}: to use another, remove it, then add that one", was.id, was.file)));
     }
-    let read = plugin_read(way, &json!({ "file": was.file, "node": was.node }), Some(&was.id)).await?;
+    let read = plugin_read(way, &json!({ "file": was.file, "node": was.node }), Some(&was.id), false).await?;
     if !pin_matches(&pinned, &read.manifest_json) {
         return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then update", read.canonical_file)));
     }
@@ -8341,7 +8411,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
     owner_only(way, actor, name).await?;
     // A hosted server's API key is the hub's to keep and test, never a
     // machine's ([`crate::remote_mcp_key`]).
-    if let Some(output) = crate::remote_mcp_key::setup(way, actor, name, args).await? {
+    if let Some(output) = built_on_heap(|| crate::remote_mcp_key::setup(way, actor, name, args)).await? {
         return Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false });
     }
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
@@ -9551,13 +9621,24 @@ pub const SETUP_REFUSED: &str = "an integration's setup is done only by a thread
 /// one. The same words whatever it names.
 pub const SETUP_VM_REFUSED: &str = "an integration's setup is refused to a thread in an isolated VM: it acts on a machine outside it. Tell the owner, who does it from Settings";
 
+/// Why a thread kept as strictly as one in an Isolated VM, though not in one
+/// by its own row (`pill_record::Kept::Vm`: on an Agent-Managed server, or
+/// helping a thread that is kept so or is not there), is refused the owner's
+/// integration setup as one in an Isolated VM is.
+pub const SETUP_CONTAINED_REFUSED: &str = "an integration's setup is refused to a thread kept as one in an isolated VM is (it, or a thread it helps, runs on an Agent-Managed server or in an isolated VM, or the thread it helps is not there): it acts on a machine outside it. Tell the owner, who does it from Settings";
+
 /// The owner a thread runs the owner's integration setup for, as an actor
 /// ([`setup_command`] and the rest hold each step to him): only for a
 /// thread that writes, outside any sealed compartment and never a
 /// contact's conversation (`tools::kept_from_skills`, fails closed), and
-/// never in an Isolated VM (`file_write::runs_in_vm`, [`SETUP_VM_REFUSED`]),
-/// nor on a turn that goes back to the hub's local key
-/// ([`Thread::local_key`], [`pill_record::LOCAL_KEY_REFUSED`]: that key sets
+/// never in an Isolated VM (`file_write::runs_in_vm`, [`SETUP_VM_REFUSED`])
+/// or kept as strictly, itself or through the thread it helps
+/// (`SqliteStore::thread_kept_with_helped`, [`SETUP_CONTAINED_REFUSED`]: an
+/// Agent-Managed server; fails closed). One in a cloud sandbox may: it is
+/// held off a View's action (`sidebar_page_actions::contained`), not off
+/// setup, where an install, a secret or a plugin is still asked of the owner
+/// (`pill_proto::INTEGRATION_SETUP_ASKED`). Nor on a turn that goes back to
+/// the hub's local key ([`Thread::local_key`], [`pill_record::LOCAL_KEY_REFUSED`]: that key sets
 /// none up itself, `socket::HELD_BY_NAME`), in a workspace with an owner (the
 /// one with the lowest id).
 pub async fn setup_thread_owner(way: &WayIn, thread: &ThreadId) -> Result<Actor, String> {
@@ -9570,6 +9651,9 @@ pub async fn setup_thread_owner(way: &WayIn, thread: &ThreadId) -> Result<Actor,
             }
             if crate::file_write::runs_in_vm(store, &row)? {
                 return Ok(Err(SETUP_VM_REFUSED.to_owned()));
+            }
+            if store.thread_kept_with_helped(&row)? == Some(pill_record::Kept::Vm) {
+                return Ok(Err(SETUP_CONTAINED_REFUSED.to_owned()));
             }
             if crate::tools::kept_from_skills(store, &row)? {
                 return Ok(Err(SETUP_REFUSED.to_owned()));
@@ -9752,8 +9836,8 @@ pub const DESTRUCTIVE_SETUP_REFUSED: &str = "signing a profile out, or revoking 
 /// and not revoked, not a cloud sandbox, every place on it one the thread
 /// is told of (`files::place_seen_in`: nothing kept for a sealed
 /// compartment it is outside), and connected now. None for a thread in an
-/// Isolated VM, or one the record does not hold, whoever calls this. Any
-/// other reads alike.
+/// Isolated VM or kept as strictly ([`setup_thread_owner`]), or one the
+/// record does not hold, whoever calls this. Any other reads alike.
 async fn node_for_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -> Result<(), Rejected> {
     if !node_visible_to_thread(way, thread, node).await? {
         return Err(Rejected::invalid(format!("{node} is no machine this thread may set an integration up on")));
@@ -9773,7 +9857,7 @@ async fn node_visible_to_thread(way: &WayIn, thread: &ThreadId, node: &NodeId) -
     way.record
         .read(move |store| {
             let Some(caller) = store.find::<Thread>(of.as_str())? else { return Ok(false) };
-            if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? {
+            if caller.local_key || crate::file_write::runs_in_vm(store, &caller)? || store.thread_kept_with_helped(&caller)? == Some(pill_record::Kept::Vm) {
                 return Ok(false);
             }
             let Some(row) = store.find::<pill_proto::Node>(id.as_str())? else { return Ok(false) };
@@ -9891,7 +9975,7 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
             // the member's test checks it: no machine keeps it, so none is
             // asked for; a profile the thread does not see is none.
             if tool == PROFILE_TEST_TOOL {
-                if let Some(output) = health::manual_remote_test(way, &args, Some(thread)).await.map_err(|why| why.to_string())? {
+                if let Some(output) = built_on_heap(|| health::manual_remote_test(way, &args, Some(thread))).await.map_err(|why| why.to_string())? {
                     let applied = pill_proto::Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false };
                     return Ok(crate::tools::command_answer(&applied));
                 }
@@ -9914,7 +9998,12 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
         }
         _ => {}
     }
+    // Each step's future is built in a frame of its own (`built_on_heap`):
+    // this one's stays small on an unoptimised 2 MiB worker stack.
     let applied = match tool {
+        // A sign-in the hub runs itself, bound to this thread and weighed
+        // there, a program's machine too (`remote_mcp_oauth::for_thread`).
+        REMOTE_MCP_OAUTH_START_TOOL | REMOTE_MCP_OAUTH_POLL_TOOL | REMOTE_MCP_OAUTH_CANCEL_TOOL => built_on_heap(|| crate::remote_mcp_oauth::for_thread(way, &owner, thread, &name, &args)).await,
         // A thread reads the checklist of the machine its setup is bound
         // to, never one it names.
         EXTENSION_PAIR_TOOL if step == "poll" => {
@@ -9923,22 +10012,14 @@ async fn setup_tool(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) ->
                 map.remove("node");
                 map.remove("node_id");
             }
-            return client_extension_pair(way, &owner, &args).await;
+            return built_on_heap(|| client_extension_pair(way, &owner, &args)).await;
         }
-        EXTENSION_PAIR_TOOL => pair_command(way, &owner, &args).await,
+        EXTENSION_PAIR_TOOL => built_on_heap(|| pair_command(way, &owner, &args)).await,
         // Bound to this thread: it polls or calls off only what it started.
-        OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => owner_step::command_by(way, &owner, Some(thread), &name, &args).await,
-        PLUGIN_CHECK_TOOL => plugin_command(way, &owner, PLUGIN_CHECK_COMMAND, &args).await.map(|mut applied| {
-            // What an update of a plugin it may not use would change, and
-            // whether profiles it may not see stand in its way, is the
-            // owner's to know: he alone may update it.
-            if let pill_proto::Output::IntegrationPluginChecked { update, .. } = &mut applied.output {
-                *update = None;
-            }
-            applied
-        }),
-        OWNER_STEP_TOOL if step == "open_privacy_pane" => open_privacy_pane(way, &owner, &args).await,
-        PROFILE_TEST_TOOL | OWNER_STEP_TOOL => setup_command(way, &owner, &name, &args).await,
+        OWNER_STEP_START_TOOL | OWNER_STEP_POLL_TOOL | OWNER_STEP_CANCEL_TOOL | OWNER_STEP_INPUT_TOOL => built_on_heap(|| owner_step::command_by(way, &owner, Some(thread), &name, &args)).await,
+        PLUGIN_CHECK_TOOL => built_on_heap(|| plugin_checked(way, &args, true)).await.map(|output| pill_proto::Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false }),
+        OWNER_STEP_TOOL if step == "open_privacy_pane" => built_on_heap(|| open_privacy_pane(way, &owner, &args)).await,
+        PROFILE_TEST_TOOL | OWNER_STEP_TOOL => built_on_heap(|| setup_command(way, &owner, &name, &args)).await,
         other => return Err(format!("`{other}` is not an integration setup tool")),
     };
     applied.map(|applied| crate::tools::command_answer(&applied)).map_err(|why| why.to_string())
@@ -10078,7 +10159,7 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             // Read now, so the member's ask says what it runs, and pinned to
             // what was read: his yes adds that file or none
             // (`plugin_step`).
-            let read = plugin_read(way, &args, None).await?;
+            let read = plugin_read(way, &args, None, true).await?;
             if pinned.is_some_and(|pinned| !pin_matches(&pinned, &read.manifest_json)) {
                 return Err(Rejected::conflict(format!("{} changed since it was checked: check it again, then add it", read.canonical_file)));
             }
@@ -15006,9 +15087,11 @@ pub(crate) mod tests {
     }
 
     /// No machine is one a thread in an Isolated VM may set an integration
-    /// up on, nor one for a thread the record does not hold, past
-    /// [`setup_thread_owner`]'s own refusal; one on the machine gets as far
-    /// as the machine being away.
+    /// up on, nor one for a thread kept as strictly (on an Agent-Managed
+    /// server, helping either, or helping one that is not there) or that the
+    /// record does not hold, past [`setup_thread_owner`]'s own refusal; one
+    /// on the machine, or in a cloud sandbox, gets as far as the machine
+    /// being away.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_machine_is_a_vm_threads_to_set_an_integration_up_on() {
         use pill_proto::{Envelope, Output};
@@ -15046,6 +15129,33 @@ pub(crate) mod tests {
         // Seen or not, whether it is connected: this one never was.
         for (thread, sees) in [(threads[0].clone(), false), ("thr_01JD0000000000000000000099".parse().unwrap(), false), (threads[1].clone(), true)] {
             assert_eq!(super::node_visible_to_thread(&hub.way, &thread, &node).await, Ok(sees), "{thread}");
+        }
+        // The rest by their rows, as each is kept.
+        let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: "Staging".into(), public_key: format!("sha256:{}", "2b".repeat(32)) });
+        let server = created(hub.record.apply(Envelope::new("pair-server", actor.clone(), pair)).await.unwrap());
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let patch = |table: &str, id: &str, with: Value| {
+            assert_eq!(raw.execute(&format!("UPDATE {table} SET body = json_patch(body, ?1) WHERE id = ?2"), [with.to_string().as_str(), id]).unwrap(), 1, "{table} {id}");
+        };
+        patch("r_node", &server, json!({ "agent_managed": { "integration_id": "hetzner-cloud", "integration_name": "Hetzner Cloud", "profile_id": "ipf_01M9A5T4XQ0S44Q5BAK8ENDVZC", "label": "Staging", "created_at": 1 } }));
+        let on_server = json!({ "node": server, "target": format!("node:{server}") });
+        let helps = |thread: &str| json!({ "parent": { "thread": thread, "as": "helper" } });
+        let mut served = None;
+        for (what, with, sees) in [
+            ("on a server", on_server, false),
+            ("helps one on a server", json!(null), false),
+            ("helps one in a VM", helps(threads[0].as_str()), false),
+            ("helps one not there", helps("thr_01JD0000000000000000000099"), false),
+            ("helps one on the machine", helps(threads[1].as_str()), true),
+            ("in a cloud sandbox", json!({ "target": "sandbox:auto" }), true),
+        ] {
+            let create: Command = serde_json::from_value(json!({ "name": "thread.create", "args": { "title": what, "target": format!("node:{node}") } })).unwrap();
+            let id: ThreadId = created(hub.record.apply(Envelope::new(format!("thread-{}", what.replace(' ', "-")), actor.clone(), create)).await.unwrap()).parse().unwrap();
+            let with = if with.is_null() { helps(served.as_ref().map(ThreadId::as_str).unwrap()) } else { with };
+            patch("r_thread", id.as_str(), with);
+            assert_eq!(super::node_visible_to_thread(&hub.way, &id, &node).await, Ok(sees), "{what}");
+            served.get_or_insert(id);
         }
     }
 

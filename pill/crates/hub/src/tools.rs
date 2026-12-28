@@ -1988,8 +1988,9 @@ pub fn hub_tools(only: Option<&[String]>) -> Vec<ToolSpec> {
     // record's, so no View or Sidebar Page writes a disk.
     tools.extend(crate::file_write::agent_write_specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, &tool.name.replacen('_', ".", 1)))));
     // A harness's own sign-in and its CLI on the member's machines, and his
-    // sign-ins for Views (`crate::sign_in_tools`): the owner's assistant's
-    // and Home's alone ([`allowed`]), none core, each found with
+    // sign-ins for Views (`crate::sign_in_tools`): the owner's assistant's,
+    // Home's and, lazily since TP-4, a project's Hive's ([`allowed`]), none
+    // core, each found with
     // `tool_find`; each the one entry for the setting it sends
     // (`pill_proto::SENT_THROUGH_HUB_TOOLS`).
     tools.extend(crate::sign_in_tools::specs().into_iter().filter(|tool| only.is_none_or(|only| named(only, crate::sign_in_tools::configured_name(&tool.name)))));
@@ -2301,12 +2302,13 @@ pub enum AssistantCaller {
     /// [`HOME_BOARD_TOOLS`]), as it has no project whose board to use.
     Work,
     /// A project's Hive, its coordinator: the worker's tools and the
-    /// project's orchestration ([`HIVE_TOOLS`], [`HIVE_PREFIXES`]), and
-    /// registering, updating and testing its project's connections; none
-    /// of the workspace's setup (nodes, accounts, providers, plugins,
-    /// dictation, devices, compartments, Git accounts, signing a
-    /// connection in or removing one, contacts), which stays the owner's
-    /// and Home's.
+    /// project's orchestration ([`HIVE_TOOLS`], [`HIVE_PREFIXES`]), and,
+    /// lazily (TP-4, `hive_full_lazy`), every workspace, integration,
+    /// skill, node, harness and settings tool Home has, each still asked
+    /// of the member or refused by the record as for any thread; never the
+    /// owner's own ([`OWNER_ONLY_TOOLS`]) nor its walls ([`HIVE_EXCLUDED`]:
+    /// compartments, folder access, contacts, one-time pairing secrets, what
+    /// would be done at once as the owner or unasked).
     Hive,
     /// A project's thread in a role that is not its Hive (a reader too):
     /// the tools focused work uses ([`WORKER_TOOLS`]); and, when its role
@@ -2751,14 +2753,15 @@ pub const WORKER_TOOLS: &[&str] = &[
     "deliverable_note_update",
     // And the record's own revision, proposal and note commands beside
     // the hub's (DL-3A): a revision added by its bytes' hash, a proposal
-    // accepted or rejected, a note left as a draft (and sent, or one of
-    // its own drafts discarded), and a deliverable archived or brought
-    // back. The record holds each to who may edit the deliverable; all
+    // accepted or rejected, a note left as a draft, its own drafts sent
+    // as one batch (TP-4) or one discarded, and a deliverable archived or
+    // brought back. The record holds each to who may edit the deliverable; all
     // held from a thread that only reads (`READS_ONLY_HELD`). Answering
     // an ask's review is the Hive's (`HIVE_TOOLS`).
     "deliverable_commit_revision",
     "deliverable_resolve_proposal",
     "deliverable_note_add",
+    "deliverable_note_send_batch",
     "deliverable_note_discard",
     "deliverable_archive",
     // And a cloud provider's documents (DL-4, `deliverable_providers`): a
@@ -2987,25 +2990,99 @@ pub const HIVE_TOOLS: &[&str] = &[
     "deliverable_answer_review",
 ];
 
-/// Under the Hive's prefixes, and still the owner's: which compartment a
-/// project is in, which folders its threads read and write on machines, and
-/// the usage settings. A wiki picture's bytes are the
-/// Hive's and a worker's (`wiki_asset_read`: the read keeps each to the
-/// wikis it may read). The member's past messages in a thread it sees are the Hive's
-/// (`thread_member_messages`: the read keeps a thread's sight, its sealed
-/// walls, a contact's conversation out and Memory's floor).
+/// What a project's Hive is never offered though Home is, since its
+/// caller-tier parity (TP-4, `architecture/mcp-tool-parity` §1.2,
+/// `hive_full_lazy`). A project's Hive runs on many turns no word of the
+/// member's starts (a routine's, a check-in's, a peer's or a worker's
+/// message, a reply it awaited coming back), so it has none of these:
+///
+/// - the walls between compartments, which a project's own coordinator
+///   never moves;
+/// - which folders threads read and write on machines ([`FOLDER_ACCESS_TOOLS`]),
+///   and the usage settings, the owner's (ask_01MAA0Z0XNARZZETKACVMH992Y);
+/// - the owner's own contacts, the Personal Assistant's (their tiers let
+///   people into the workspace);
+/// - what mints a one-time secret that lets a screen or a machine in;
+/// - what the hub runs at once as the owner on one of their machines, in
+///   their browser or on their screen, with no ask answered and no direct
+///   word of theirs weighed: a View's action too (refused through a View's
+///   bridge as well, `sidebar_page_bridge::THREADS_OWN_TOOLS`);
+/// - what fills the Memory every open project, Home and the owner's
+///   assistant recall from, unasked;
+/// - the member's own dictation: his words, their notes and his prompt;
+/// - the workspace's settings anyone may send (`Caller::Anyone`): the record
+///   asks the member only of another project's (`setting::routes_through`),
+///   so one of no project is applied at once, unasked. Held here by
+///   `nothing_the_hive_gained_is_applied_unasked`.
+///
+/// Every other workspace, integration, skill, node, harness and settings
+/// tool is the Hive's lazily (found with `tool_find`, in no core list),
+/// still asked of the member or refused by the record as for any thread, and
+/// applied at once only on the member's own direct word (`pill_record`'s
+/// `would_apply_directly`).
 pub const HIVE_EXCLUDED: &[&str] = &[
     "project_set_compartment",
+    "compartment_create",
+    "compartment_update",
+    "compartment_remove",
     "project_set_folder_access",
+    "node_set_folder_access",
+    "workspace_set_folder_access",
     "usage_set_settings",
-    // TP-3: the member's own marks, order and notifications, under the
-    // Hive's prefixes; a project's Hive is given them, if at all, with the
-    // rest of its lazy tools in Wave 4 (TP-4), never by a prefix's chance.
-    "thread_seen",
-    "thread_reorder",
-    "rule_mark",
-    "project_set_notifications",
+    "contact_add",
+    "contact_update",
+    "contact_remove",
+    "contact_channel_style_set",
+    "contact_channel_voice_set",
+    "contact_channel_cards_set",
+    "device_pair_link",
+    "node_join_token",
+    // Run at once as the owner on their machine (TP-4 Review 1 P1-2).
+    crate::integrations::PROFILE_TEST_TOOL,
+    crate::integrations::OWNER_STEP_TOOL,
+    crate::integrations::OWNER_STEP_START_TOOL,
+    crate::integrations::OWNER_STEP_POLL_TOOL,
+    crate::integrations::OWNER_STEP_CANCEL_TOOL,
+    crate::integrations::OWNER_STEP_INPUT_TOOL,
+    crate::integrations::EXTENSION_PAIR_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_START_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_CANCEL_TOOL,
+    // Reads a file on the owner's machine, by any path, held to no folder's
+    // access: `files_read_from_node` is.
+    crate::integrations::PLUGIN_CHECK_TOOL,
+    // Runs a View's approved script on its machine at once, Home's Views'
+    // too, with the secrets the hub gives it.
+    "sidebar_page_action_run",
+    // Written straight to the Memory all of the workspace's work recalls.
+    "memory_import_sessions",
+    // The member's own words and prompt, Home's and the owner's.
+    "dictation_status",
+    "dictation_vocab",
+    // Acts on the owner's own screen.
+    "files_reveal",
+    // Anyone's to send, of no project: applied at once, never asked.
+    "workspace_rename",
+    "workspace_name_assistant",
+    "workspace_set_assistant_picture",
+    "member_rename",
+    "model_add",
+    "model_update",
+    "model_remove",
+    "place_remove",
+    "provider_install",
 ];
+
+/// The integration setup tools (`integrations::SETUP_TOOLS`) a project's
+/// Hive may call, audited one by one (TP-4 Review 1 P1-2): none. Even a
+/// plugin's check reads a file on the owner's machine past its folder access.
+pub const HIVE_ALLOWED_SETUP_TOOLS: &[&str] = &[];
+
+/// Every integration setup tool, each either a project's Hive's
+/// ([`HIVE_ALLOWED_SETUP_TOOLS`]) or walled from it ([`HIVE_EXCLUDED`]): one
+/// added to `integrations::SETUP_TOOLS` in neither fails
+/// `every_setup_tool_is_classified_for_the_hive`.
+pub const HIVE_SETUP_TOOLS_CLASSIFIED: &[&[&str]] = &[HIVE_ALLOWED_SETUP_TOOLS, HIVE_EXCLUDED];
 
 /// What a worker whose role writes outside is offered beside its own:
 /// sending on a channel, and reading what was sent.
@@ -3073,13 +3150,16 @@ pub const READS_ONLY_HELD: &[&str] = &[
     crate::integrations::git_forge::REFRESH_TOOL,
     // Nor does it send an approved email or invite.
     crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL,
-    // Nor does it add a deliverable's revision, settle a proposal, leave
-    // or discard a note, or archive one.
+    // Nor does it add a deliverable's revision, settle a proposal, leave,
+    // send or discard a note, archive one, or say what an answer to an ask
+    // showing them carried (a Hive that only reads).
     "deliverable_commit_revision",
     "deliverable_resolve_proposal",
     "deliverable_note_add",
+    "deliverable_note_send_batch",
     "deliverable_note_discard",
     "deliverable_archive",
+    "deliverable_answer_review",
     // Nor does it take a resource or give one back, nor pin or mute a
     // board channel: it reads who holds a lease (`board_leases`) alone.
     "resource_take",
@@ -3184,6 +3264,9 @@ pub const VM_HELD: &[&str] = &[
     crate::integrations::OWNER_STEP_CANCEL_TOOL,
     crate::integrations::OWNER_STEP_INPUT_TOOL,
     crate::integrations::EXTENSION_PAIR_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_START_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL,
+    crate::integrations::REMOTE_MCP_OAUTH_CANCEL_TOOL,
     "integration_profile_secrets_status",
     "integration_install",
     "integration_profile_secret_set",
@@ -3266,8 +3349,9 @@ pub const READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thre
 /// The tools of the skills the hub keeps (Slice 4 of
 /// `architecture/centralized-skills-and-mcp`): settings, each asked of the
 /// member and done as him once he says yes (`pill_proto::hub_finishes`),
-/// offered to the owner's assistant and Home's threads ([`allowed`]: never
-/// a project's Hive or worker, never a contact's conversation). Never to a
+/// offered to the owner's assistant, Home's threads and, lazily, a
+/// project's Hive ([`allowed`]: never a worker, never a contact's
+/// conversation). Never to a
 /// thread [`kept_from_skills`] holds back, which the hub refuses one
 /// too, however it calls (by name, through `tool_run`, or over the socket:
 /// `WayIn::apply`). The MCP servers the hub keeps have no tool here:
@@ -3422,11 +3506,15 @@ pub fn allowed(name: &str, caller: &AssistantCaller) -> bool {
         AssistantCaller::Owner => !HIVE_ONLY_TOOLS.contains(&name),
         AssistantCaller::Work => !OWNER_ONLY_TOOLS.contains(&name) && !HIVE_ONLY_TOOLS.contains(&name) && (!name.starts_with("board_") || HOME_BOARD_TOOLS.contains(&name)) && (!name.starts_with("assistant_") || A2A_TOOLS.contains(&name)),
         // `ask_` is one of the Hive's prefixes: the owner's own ask tools
-        // are taken out first.
+        // are taken out first. Beside its orchestration, everything Home
+        // has (TP-4, `hive_full_lazy`) but its walls ([`HIVE_EXCLUDED`]).
         AssistantCaller::Hive => {
             !OWNER_ONLY_TOOLS.contains(&name)
                 && !HIVE_EXCLUDED.contains(&name)
-                && (WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)))
+                && (WORKER_TOOLS.contains(&name)
+                    || HIVE_TOOLS.contains(&name)
+                    || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+                    || allowed(name, &AssistantCaller::Work))
         }
         AssistantCaller::Worker { drafts_outward } => WORKER_TOOLS.contains(&name) || (*drafts_outward && OUTWARD_TOOLS.contains(&name)),
         AssistantCaller::Contact(caps) => contact_may(name, caps),
@@ -4158,6 +4246,10 @@ pub const WAIT_ON_BACKGROUND: &str = "wait_on_background";
 /// What `tool_find`'s own description (its index of the caller's other
 /// tools) may come to, in bytes.
 pub const FIND_INDEX_BYTES: usize = 1_536;
+/// [`FIND_INDEX_BYTES`] for a project's Hive (TP-4): it finds Home's tools
+/// besides its own, so its index says each family by name alone, and its core
+/// list is no larger than before it found them.
+pub const HIVE_FIND_INDEX_BYTES: usize = 1_000;
 /// The most tools one `tool_find` answers with.
 pub const FIND_MOST: usize = 8;
 /// The most tools one `tool_find` answers with when a `family` is named:
@@ -4302,7 +4394,7 @@ pub fn listed_for_with(held: Vec<ToolSpec>, caller: &AssistantCaller, surface: c
     if surface == crate::config::ToolSurface::Full || tier_of(caller).is_none() {
         return held;
     }
-    advertised(split_with(held, caller, promoted))
+    advertised(split_with(held, caller, promoted), caller)
 }
 
 /// [`listed_for`], as `listing` lists it ([`split_as`]).
@@ -4310,7 +4402,7 @@ pub fn listed_for_as(held: Vec<ToolSpec>, caller: &AssistantCaller, surface: cra
     if surface == crate::config::ToolSurface::Full || tier_of(caller).is_none() {
         return held;
     }
-    let mut list = advertised(split_as(held, caller, listing));
+    let mut list = advertised(split_as(held, caller, listing), caller);
     for tool in &mut list {
         without_properties(&mut tool.input, listing.hides(&tool.name));
     }
@@ -4320,7 +4412,7 @@ pub fn listed_for_as(held: Vec<ToolSpec>, caller: &AssistantCaller, surface: cra
 /// A split list as it is advertised: [`TOOL_FIND`] and [`TOOL_RUN`] first,
 /// where anything is left to find, then the listed tools by name, each
 /// schema whole.
-fn advertised((mut listed, unlisted): (Vec<ToolSpec>, Vec<ToolSpec>)) -> Vec<ToolSpec> {
+fn advertised((mut listed, unlisted): (Vec<ToolSpec>, Vec<ToolSpec>), caller: &AssistantCaller) -> Vec<ToolSpec> {
     listed.sort_by(|a, b| a.name.cmp(&b.name));
     for tool in &mut listed {
         tool.input = without_refs(&tool.input);
@@ -4328,7 +4420,7 @@ fn advertised((mut listed, unlisted): (Vec<ToolSpec>, Vec<ToolSpec>)) -> Vec<Too
     if unlisted.is_empty() {
         return listed;
     }
-    let mut out = vec![tool_find_spec(&unlisted), tool_run_spec()];
+    let mut out = vec![tool_find_spec(&unlisted, find_index_bytes(caller)), tool_run_spec()];
     out.extend(listed);
     out
 }
@@ -4404,15 +4496,16 @@ const FIND_SAYS: &str = "Find a tool you may call that is not listed here, by wh
 
 /// `tool_find`'s description: what it is for, and an index of the caller's
 /// unlisted tools, one line a family (`board (12): delete, edit, …`), the
-/// same for the same tools and never over [`FIND_INDEX_BYTES`]. Each line
-/// shows as many of its family's tools (the family's prefix left off) as
+/// same for the same tools and never over `most` bytes
+/// ([`find_index_bytes`]). Each line shows as many of its family's tools (the family's prefix left off) as
 /// its share of the room holds. Where every family's head with its count
-/// is more than the room (Home's and the owner's many families), each is
-/// said by its name alone, so every family is still said, `u`..`z` too.
-pub fn find_index(unlisted: &[ToolSpec]) -> String {
+/// is more than the room (Home's, the owner's and a Hive's many families),
+/// each is said by its name alone, so every family is still said, `u`..`z`
+/// too.
+pub fn find_index(unlisted: &[ToolSpec], most: usize) -> String {
     let families = families(unlisted);
     let mut heads: Vec<String> = families.iter().map(|(family, names)| format!("{family} ({})", names.len())).collect();
-    let mut room = FIND_INDEX_BYTES.saturating_sub(FIND_SAYS.len());
+    let mut room = most.saturating_sub(FIND_SAYS.len());
     let mut lines: Vec<String> = Vec::new();
     // Every family's head first, as many as fit, so none is left unsaid
     // while another lists its tools.
@@ -4458,11 +4551,20 @@ pub fn find_index(unlisted: &[ToolSpec]) -> String {
     said
 }
 
-/// `tool_find`, for a caller whose unlisted tools are `unlisted`.
-pub fn tool_find_spec(unlisted: &[ToolSpec]) -> ToolSpec {
+/// What `tool_find`'s description may come to for `caller`, in bytes.
+pub fn find_index_bytes(caller: &AssistantCaller) -> usize {
+    match caller {
+        AssistantCaller::Hive => HIVE_FIND_INDEX_BYTES,
+        _ => FIND_INDEX_BYTES,
+    }
+}
+
+/// `tool_find`, for a caller whose unlisted tools are `unlisted`, its index
+/// within `most` bytes.
+pub fn tool_find_spec(unlisted: &[ToolSpec], most: usize) -> ToolSpec {
     ToolSpec {
         name: TOOL_FIND.into(),
-        description: find_index(unlisted),
+        description: find_index(unlisted, most),
         input: json!({
             "type": "object",
             "properties": {
@@ -6186,6 +6288,8 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         // A file carried into the thread's folder may take minutes.
         _ if SAVES_TO_FOLDER.contains(&tool) => true,
+        // A sign-in the hub runs, finished on its poll, waits for its trade.
+        crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -9551,7 +9655,7 @@ fn split_images(tool: &str, content: &mut String) -> Vec<ToolResultImage> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A hub whose tool list is still being made (its first thread starts)
@@ -9829,8 +9933,10 @@ mod tests {
 
     /// MCP tool parity Wave 1: every integration management tool, setup
     /// tool and read is offered once, never in any tier's core list (found
-    /// with `tool_find`), never to a project's Hive or worker yet; answering
-    /// a thread's request is the owner's assistant family's alone.
+    /// with `tool_find`), never to a project's worker; a project's Hive
+    /// lazily since TP-4, but the setup tools run as the owner on his
+    /// machine (`HIVE_EXCLUDED`); answering a thread's request is the
+    /// owner's assistant family's alone.
     #[test]
     fn integrations_wave_1_tools_are_lazy_and_held_to_their_callers() {
         let catalog = Catalog::build(None);
@@ -9858,15 +9964,20 @@ mod tests {
             "integration_resolve_access_request",
             "integration_profile_secrets_status",
         ];
-        let workers = [AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }];
+        let workers = [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Worker { drafts_outward: true }];
         for name in managed.iter().copied().chain(crate::integrations::SETUP_TOOLS) {
             assert!(names.contains(&name), "{name} is offered");
             for caller in [AssistantCaller::Owner, AssistantCaller::Work, AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: false }] {
                 assert!(!listed(name, &caller), "{name} is in no core list");
             }
             for caller in &workers {
-                assert!(!allowed(name, caller), "{name} is not a project's Hive's or worker's yet");
+                assert!(!allowed(name, caller), "{name} is not a project's worker's");
             }
+            // A project's Hive finds them since TP-4 (`hive_full_lazy`), but
+            // the answer to an access request, the owner's own, and the
+            // setup tools run as the owner on his machine (`HIVE_EXCLUDED`).
+            let walled = name == "integration_resolve_access_request" || (crate::integrations::SETUP_TOOLS.contains(&name) && !HIVE_ALLOWED_SETUP_TOOLS.contains(&name));
+            assert_eq!(allowed(name, &AssistantCaller::Hive), !walled, "{name}");
         }
         assert!(allowed("integration_resolve_access_request", &AssistantCaller::Owner));
         assert!(!allowed("integration_resolve_access_request", &AssistantCaller::Work));
@@ -11299,8 +11410,9 @@ mod tests {
 
     /// A harness's sign-in and updates on the member's machines and his
     /// sign-ins for Views (`crate::sign_in_tools`): the hub's own tools,
-    /// the owner's assistant's and Home's alone, in no tier's core list
-    /// (found with `tool_find`), never a project's thread's or a contact's,
+    /// the owner's assistant's, Home's and, lazily since TP-4, a project's
+    /// Hive's, in no tier's core list (found with `tool_find`), never a
+    /// project's worker's or a contact's,
     /// each the one entry for its setting (no command tool beside it), and
     /// `sidebar_page_auth` never takes a View's sign-in to connect.
     #[test]
@@ -11318,9 +11430,11 @@ mod tests {
                 assert!(allowed(name, &caller), "{name}: {caller:?}");
                 assert!(!listed(name, &caller), "{name} is core for {caller:?}");
             }
-            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, contact.clone()] {
+            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, contact.clone()] {
                 assert!(!allowed(name, &caller) && !listed(name, &caller), "{name} is offered to {caller:?}");
             }
+            // A project's Hive finds them (TP-4, `hive_full_lazy`), never listed.
+            assert!(allowed(name, &AssistantCaller::Hive) && !listed(name, &AssistantCaller::Hive), "{name}");
             assert!(!WORKER_TOOLS.contains(&name) && !HIVE_TOOLS.contains(&name), "{name}");
             assert!(surface_specs().get(name).is_none_or(|(core, _)| core.is_none()), "{name} has a core tier");
         }
@@ -11598,7 +11712,8 @@ mod tests {
     }
 
     /// `files_reveal` acts on a machine's desktop, so it is the owner's and
-    /// Home's alone: never a project's worker, writer or Hive, nor a
+    /// Home's alone: never a project's worker, writer or Hive (TP-4 Review 1
+    /// P1-2: `HIVE_EXCLUDED`, it acts on his screen unasked), nor a
     /// contact's, whatever their access.
     #[test]
     fn files_reveal_is_the_owners_and_homes_alone() {
@@ -11648,7 +11763,7 @@ mod tests {
             .chain([named(crate::integrations::SECRETS_STATUS_READ)])
             .chain(pill_proto::INTEGRATION_SETUP_ASKED.iter().map(|command| named(command)))
             .collect();
-        assert_eq!(setup.len(), 15);
+        assert_eq!(setup.len(), 18);
         let kept = held_to_vm(all_registered());
         for tool in &setup {
             assert!(VM_HELD.contains(&tool.as_str()), "{tool} is not held");
@@ -11670,6 +11785,47 @@ mod tests {
         assert_eq!(held, ["harness_sign_in", "harness_updates"]);
         assert_eq!(stay, ["sidebar_page_auth"]);
         assert!(held.iter().all(|name| VM_HELD.contains(name)));
+    }
+
+    /// Every integration setup tool is classified for a project's Hive
+    /// (TP-4 Review 1 P1-2): in [`HIVE_ALLOWED_SETUP_TOOLS`] (audited: it
+    /// changes nothing and reads no more than any thread does) or walled in
+    /// [`HIVE_EXCLUDED`], never both, never neither; so a new setup tool
+    /// that acts as the owner on his machine never reaches an autonomous
+    /// Hive by chance. The owner-machine ones, the hosted server's sign-in
+    /// and `files_reveal` are refused to it, Home's still.
+    #[test]
+    fn every_setup_tool_is_classified_for_the_hive() {
+        for name in crate::integrations::SETUP_TOOLS {
+            let classes = HIVE_SETUP_TOOLS_CLASSIFIED.iter().filter(|class| class.contains(&name)).count();
+            assert_eq!(classes, 1, "`{name}` is a setup tool in {classes} of the Hive's classes: add it to `HIVE_ALLOWED_SETUP_TOOLS` (audited) or `HIVE_EXCLUDED`");
+            assert_eq!(allowed(name, &AssistantCaller::Hive), HIVE_ALLOWED_SETUP_TOOLS.contains(&name), "{name}");
+            assert!(allowed(name, &AssistantCaller::Work) && allowed(name, &AssistantCaller::Owner), "{name} stays Home's");
+        }
+        for name in HIVE_ALLOWED_SETUP_TOOLS {
+            assert!(crate::integrations::SETUP_TOOLS.contains(name), "{name} is no setup tool");
+        }
+        for name in [
+            "integration_owner_step",
+            "integration_owner_step_start",
+            "integration_owner_step_poll",
+            "integration_owner_step_cancel",
+            "integration_owner_step_input",
+            "integration_extension_pair",
+            "integration_profile_test",
+            "integration_remote_mcp_oauth_start",
+            "integration_remote_mcp_oauth_poll",
+            "integration_remote_mcp_oauth_cancel",
+            "integration_plugin_check",
+            "files_reveal",
+        ] {
+            assert!(HIVE_EXCLUDED.contains(&name) && !allowed(name, &AssistantCaller::Hive), "{name} is walled from the Hive");
+            assert!(allowed(name, &AssistantCaller::Work), "{name} stays Home's");
+        }
+        // The finish, whose return carries the vendor's code, is no tool.
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
+        assert!(all.iter().any(|tool| tool.name == "integration_remote_mcp_oauth_start"), "the start is a tool");
+        assert!(!all.iter().any(|tool| tool.name == "integration_remote_mcp_oauth_finish"), "the finish is no thread's tool");
     }
 
     /// `files_grep` is held as `files_read_from_node` is: every tier's,
@@ -12534,8 +12690,9 @@ mod tests {
     }
 
     /// Slice 4: the skills the hub keeps are tools, each within the 2 KB
-    /// budget, offered to the owner's assistant and Home's threads alone
-    /// (never a project's Hive or worker, never a contact's conversation);
+    /// budget, offered to the owner's assistant, Home's threads and, lazily
+    /// since TP-4, a project's Hive (never a worker, never a contact's
+    /// conversation; the hub keeps them from a sealed or read-only thread);
     /// none takes a secret's value. Its MCP servers are no thread's tools
     /// (`unify_clean`): Integrations manages them.
     #[test]
@@ -12547,7 +12704,10 @@ mod tests {
             secret_fields(&tool.input, &mut fields);
             assert!(fields.is_empty() && !tool.input.to_string().contains("\"value\""), "{name} takes a secret's value: {}", tool.input);
             assert!(allowed(name, &AssistantCaller::Owner) && allowed(name, &AssistantCaller::Work), "{name}");
-            for caller in [AssistantCaller::Hive, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Contact(ContactCaller::default())] {
+            // A project's Hive finds them (TP-4); the hub still keeps them
+            // from a sealed or read-only thread (`kept_from_skills`).
+            assert!(allowed(name, &AssistantCaller::Hive) && !listed(name, &AssistantCaller::Hive), "{name}");
+            for caller in [AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Contact(ContactCaller::default())] {
                 assert!(!allowed(name, &caller), "{name} is offered to {caller:?}");
             }
         }
@@ -13411,7 +13571,7 @@ mod tests {
     #[test]
     fn a_worker_is_offered_what_the_record_lets_it_do_and_a_reader_none_of_its_writes() {
         let reads = ["board_leases", "attachment_file", "attachment_picture"];
-        let writes = ["resource_take", "resource_give_back", "board_channel_pref", "deliverable_commit_revision", "deliverable_resolve_proposal", "deliverable_note_add", "deliverable_note_discard", "deliverable_archive"];
+        let writes = ["resource_take", "resource_give_back", "board_channel_pref", "deliverable_commit_revision", "deliverable_resolve_proposal", "deliverable_note_add", "deliverable_note_send_batch", "deliverable_note_discard", "deliverable_archive"];
         let named: HashSet<String> = offered(None).into_iter().chain(read_tools(None)).map(|(tool, _)| tool.name).collect();
         let writer = AssistantCaller::Worker { drafts_outward: true };
         for name in reads.iter().chain(&writes) {
@@ -13470,7 +13630,7 @@ mod tests {
         for name in ["plugins_available", "channels_catalog"] {
             assert!(HIVE_TOOLS.contains(&name) && !allowed(name, &WORKER), "{name} is the Hive's, never a worker's");
         }
-        for name in ["sidebar_page_delete", "sidebar_page_call", "sidebar_page_dataset_get", "skill_create", "source_add", "deliverable_note_send_batch", "ask_escalate", "picture_upload", "notice_post"] {
+        for name in ["sidebar_page_delete", "sidebar_page_call", "sidebar_page_dataset_get", "skill_create", "source_add", "ask_escalate", "picture_upload", "notice_post"] {
             assert!(!allowed(name, &WORKER) && !allowed(name, &writer), "{name} is no worker's");
         }
         for name in OWNER_ONLY_TOOLS {
@@ -13788,8 +13948,8 @@ mod tests {
     }
 
     /// The tiers of a project's threads: a worker's allowlist, every name
-    /// in it a tool; the Hive's a superset with orchestration and none of
-    /// the workspace's setup.
+    /// in it a tool; the Hive's a superset with orchestration and, lazily,
+    /// the workspace's setup but its walls.
     #[test]
     fn a_projects_threads_have_the_tools_of_their_tier() {
         let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
@@ -13824,7 +13984,17 @@ mod tests {
             assert!(allowed(wanted, &WORKER) && allowed(wanted, &AssistantCaller::Worker { drafts_outward: true }), "{wanted} is a worker's");
             assert!(allowed(wanted, &AssistantCaller::Hive), "{wanted} stays the Hive's too");
         }
-        for never in ["node_pair", "workspace_rename", "account_add", "api_provider_set_model", "dictation_set_cleanup", "device_revoke", "provider_add", "plugin_install", "compartment_create", "git_account_add", "connection_sign_in", "connection_remove", "contact_add", "harness_set", "model_add", "assistant_contact_approve"] {
+        // The workspace's setup is the Hive's lazily since TP-4
+        // (`hive_full_lazy`): found with `tool_find`, never in its core
+        // list, still asked of the member by the record.
+        for lazy in ["node_pair", "workspace_set_timezone", "account_add", "api_provider_set_model", "dictation_set_cleanup", "device_revoke", "provider_add", "plugin_install", "git_account_add", "connection_sign_in", "connection_remove", "harness_set", "harness_set_sources", "skill_create", "integration_install", "node_gc_run", "workspace_set_idle_compact"] {
+            assert!(allowed(lazy, &AssistantCaller::Hive) && !listed(lazy, &AssistantCaller::Hive), "{lazy} is the Hive's, lazily");
+            assert!(allowed(lazy, &AssistantCaller::Work), "{lazy} stays Home's");
+        }
+        // Never its walls: compartments, folder access, the owner's contacts,
+        // his assistant's management, a one-time pairing secret, a workspace
+        // setting applied unasked.
+        for never in ["compartment_create", "project_set_compartment", "node_set_folder_access", "workspace_set_folder_access", "usage_set_settings", "contact_add", "contact_channel_cards_set", "assistant_contact_approve", "device_pair_link", "node_join_token", "workspace_rename", "model_add"] {
             assert!(!allowed(never, &AssistantCaller::Hive), "{never} is not the Hive's");
             assert!(allowed(never, &AssistantCaller::Work) || never.starts_with("assistant_"), "{never} stays Home's");
         }
@@ -13864,7 +14034,7 @@ mod tests {
                 assert!(!allowed(name, &caller) && !listed(name, &caller), "{name} is offered to {caller:?}");
             }
         }
-        // Under the Hive's prefixes, still the owner's.
+        // The Hive's walls, Home's and the owner's still.
         for name in HIVE_EXCLUDED {
             assert!(names.contains(name), "`{name}` is no tool");
             assert!(!allowed(name, &AssistantCaller::Hive), "{name} is not the Hive's");
@@ -13880,6 +14050,189 @@ mod tests {
         // a worker reads them and uses them, and registers none.
         for name in ["connection_make", "connection_update", "connection_test"] {
             assert!(allowed(name, &AssistantCaller::Hive) && !allowed(name, &WORKER), "{name}");
+        }
+    }
+
+    /// TP-4 (`architecture/mcp-tool-parity` §1.2): the seven deliverable
+    /// commands of the record are threads' tools, deferred (in no tier's core
+    /// list) and held from a thread that only reads: six every project
+    /// thread's, an answer's review the Hive's (`reduce::deliverable`).
+    #[test]
+    fn the_records_deliverable_commands_are_a_project_threads_lazily() {
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).collect();
+        let review = "deliverable_answer_review";
+        for name in ["deliverable_commit_revision", "deliverable_resolve_proposal", "deliverable_note_add", "deliverable_note_send_batch", "deliverable_note_discard", "deliverable_archive", review] {
+            assert!(all.iter().any(|tool| tool.name == name), "`{name}` is a tool");
+            assert!(READS_ONLY_HELD.contains(&name), "`{name}` writes");
+            for caller in [WORKER, AssistantCaller::Worker { drafts_outward: true }, AssistantCaller::Hive, AssistantCaller::Work, AssistantCaller::Owner] {
+                let wanted = name != review || !matches!(caller, AssistantCaller::Worker { .. });
+                assert_eq!(allowed(name, &caller), wanted, "`{name}`: {caller:?}");
+                assert!(!listed(name, &caller), "`{name}` is deferred: {caller:?}");
+            }
+            assert!(!allowed(name, &AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into())), "{name}");
+        }
+    }
+
+    /// TP-4 (`hive_full_lazy`): a project's Hive is offered everything Home
+    /// is but its walls ([`HIVE_EXCLUDED`]), the owner's own
+    /// ([`OWNER_ONLY_TOOLS`]) never; and nothing it gained is in its core
+    /// list, so no unrelated turn of its grows.
+    #[test]
+    fn the_hive_reaches_all_home_reaches_but_its_walls_and_lists_none_of_it() {
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
+        let before = |name: &str| WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        let mut gained = 0;
+        for tool in &all {
+            let name = tool.name.as_str();
+            if allowed(name, &AssistantCaller::Work) && !HIVE_EXCLUDED.contains(&name) {
+                assert!(allowed(name, &AssistantCaller::Hive), "the Hive is not offered `{name}`, which Home is");
+            }
+            if allowed(name, &AssistantCaller::Hive) {
+                assert!(!OWNER_ONLY_TOOLS.contains(&name), "`{name}` is the owner's");
+                assert!(name.starts_with("board_") || HIVE_ONLY_TOOLS.contains(&name) || allowed(name, &AssistantCaller::Work), "the Hive is offered `{name}`, which Home is not");
+                if !before(name) {
+                    gained += 1;
+                    assert!(!listed(name, &AssistantCaller::Hive), "`{name}` came to the Hive with TP-4 and is in its core list");
+                }
+            }
+        }
+        assert!(gained > 100, "{gained} tools came to the Hive lazily");
+        // Each wall is a tool Home has: a real wall, not a name.
+        for name in HIVE_EXCLUDED {
+            assert!(all.iter().any(|tool| tool.name == *name), "`{name}` is no tool");
+            assert!(allowed(name, &AssistantCaller::Work) && !allowed(name, &AssistantCaller::Hive), "{name}");
+        }
+        // What TP-2 and TP-3 held for this wave is the Hive's now.
+        for name in ["wiki_asset_read", "thread_member_messages", "thread_seen", "thread_reorder", "rule_mark", "project_set_notifications"] {
+            assert!(allowed(name, &AssistantCaller::Hive) && !listed(name, &AssistantCaller::Hive), "{name}");
+        }
+        // Folder access is walled whole.
+        for name in FOLDER_ACCESS_TOOLS {
+            assert!(HIVE_EXCLUDED.contains(&name), "{name}");
+        }
+    }
+
+    /// Each command the Hive gained with TP-4 is one the record asks the
+    /// member about (`Caller::Member`, `setting::by_thread`). One anyone may
+    /// send (`Caller::Anyone`) that names no project is applied at once,
+    /// from a turn no word of theirs started too: a new one that is Home's is
+    /// walled ([`HIVE_EXCLUDED`]), or this fails.
+    #[test]
+    fn nothing_the_hive_gained_is_applied_unasked() {
+        // Walled until TP-4 though one of the Hive's own prefixes names them:
+        // gained all the same, and held to the same.
+        const UNWALLED: [&str; 4] = ["thread_seen", "thread_reorder", "rule_mark", "project_set_notifications"];
+        let before = |name: &str| !UNWALLED.contains(&name) && (WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix)));
+        let mut unwalled = 0;
+        let mut gained = 0;
+        for spec in registry() {
+            let name = tool_name(spec.name);
+            if !pill_proto::offered_to_threads(spec.name, spec.caller) || before(&name) || !allowed(&name, &AssistantCaller::Hive) {
+                continue;
+            }
+            gained += 1;
+            unwalled += usize::from(UNWALLED.contains(&name.as_str()));
+            assert_eq!(spec.caller, pill_proto::Caller::Member, "`{name}` is applied with nobody asked: wall it from the Hive (`HIVE_EXCLUDED`)");
+            assert!(pill_proto::thread_may_send(spec.name), "`{name}` is a setting the member is asked about");
+        }
+        assert!(gained > 100, "{gained} commands came to the Hive");
+        assert_eq!(unwalled, UNWALLED.len(), "each is a command the Hive has now");
+        // What the hub does itself, none of it a command: each weighed by
+        // hand. A sign-in or an update goes to the record as the thread's
+        // own command, asked of the member.
+        let commands: HashSet<String> = registry().into_iter().map(|spec| tool_name(spec.name)).collect();
+        let mut acts: Vec<String> = hub_tools(None).into_iter().map(|tool| tool.name).filter(|name| !META_TOOLS.contains(&name.as_str()) && !commands.contains(name) && !before(name) && allowed(name, &AssistantCaller::Hive)).collect();
+        acts.sort_unstable();
+        assert_eq!(acts, [crate::sign_in_tools::HARNESS_UPDATES, crate::sign_in_tools::SIDEBAR_PAGE_AUTH]);
+        // And the reads it gained that change something, each held to the
+        // thread that calls (`board::read`).
+        let mut writes: Vec<&str> = pill_proto::reads::READS_THAT_WRITE.iter().copied().filter(|name| !before(&tool_name(name)) && allowed(&tool_name(name), &AssistantCaller::Hive)).collect();
+        writes.sort_unstable();
+        assert_eq!(writes, ["sandbox.destroy", "sandbox.preview_revoke", "sidebar_page.call"]);
+        // And what `sidebar_page.call` carries for a View is no way round a
+        // wall: nothing walled from the Hive, nor the owner's own.
+        for name in pill_proto::COMMAND_NAMES.iter().copied().chain(crate::sidebar_page_bridge::READS.iter().map(|(read, _)| *read)) {
+            let tool = tool_name(name);
+            if HIVE_EXCLUDED.contains(&tool.as_str()) || OWNER_ONLY_TOOLS.contains(&tool.as_str()) {
+                assert!(!crate::sidebar_page_bridge::carried_for_a_thread(name), "`{name}` is walled from the Hive and a View's bridge carries it for one");
+            }
+        }
+    }
+
+    /// The reads that came to a project's Hive with TP-4, none a tool of its
+    /// before, in order: each held to its caller by its own handler
+    /// (`reads::held_from_threads`).
+    pub(crate) fn reads_the_hive_gained() -> Vec<&'static str> {
+        let before = |name: &str| WORKER_TOOLS.contains(&name) || HIVE_TOOLS.contains(&name) || HIVE_PREFIXES.iter().any(|prefix| name.starts_with(prefix));
+        let mut reads: Vec<&str> = pill_proto::read_names().into_iter().chain(pill_proto::reads::PARITY_READS.iter().copied()).filter(|name| !before(&tool_name(name)) && allowed(&tool_name(name), &AssistantCaller::Hive)).collect();
+        reads.sort_unstable();
+        reads.dedup();
+        reads
+    }
+
+    /// Step 4 F1, F2, F3 and F4: what a Hive would have run on the owner's
+    /// machine, read of the member's own or written to the Memory of all the
+    /// workspace's work, on a turn nobody asked for, is Home's and the
+    /// owner's alone.
+    #[test]
+    fn what_a_hive_would_do_or_read_of_the_owners_unasked_is_homes_alone() {
+        for name in ["sidebar_page_action_run", "integration_plugin_check", "memory_import_sessions", "dictation_status", "dictation_vocab"] {
+            assert!(HIVE_EXCLUDED.contains(&name) && !allowed(name, &AssistantCaller::Hive), "{name}");
+            assert!(allowed(name, &AssistantCaller::Work) && allowed(name, &AssistantCaller::Owner), "{name} stays Home's");
+        }
+        assert_eq!(HIVE_ALLOWED_SETUP_TOOLS.len(), 0, "no setup tool is the Hive's");
+    }
+
+    /// The permanent parity ratchet's hub side (TP-4,
+    /// `architecture/mcp-tool-parity` §1.3): every tool the parity tables
+    /// name (`pill_proto::parity`) is one the hub offers, and every tool it
+    /// offers (but the meta tools and the retired ones, [`RETIRED_TOOLS`])
+    /// is `allowed` to at least one of two callers: the owner's assistant
+    /// ([`AssistantCaller::Owner`]) or a project's Hive
+    /// ([`AssistantCaller::Hive`]), whose own tools the owner's is not. It
+    /// checks reachability by tier only; what each tier below them may
+    /// call, and the record's member gates, are held by their own tests. A
+    /// command, read, frame or row added without a tool fails
+    /// `pill-proto`'s half; a tool named there that is gone, or one no
+    /// thread reaches, fails here.
+    #[test]
+    fn every_parity_reach_names_a_tool_a_thread_reaches() {
+        let all: Vec<ToolSpec> = offered(None).into_iter().map(|(t, _)| t).chain(read_tools(None).into_iter().map(|(t, _)| t)).chain(sandbox_read_tools().into_iter().map(|(t, _)| t)).chain(hub_tools(None)).collect();
+        let names: HashSet<&str> = all.iter().map(|t| t.name.as_str()).collect();
+        let reached = |name: &str| allowed(name, &AssistantCaller::Owner) || allowed(name, &AssistantCaller::Hive);
+        for tool in pill_proto::parity::named_tools() {
+            assert!(names.contains(tool), "`{tool}` is named by the parity tables and is no tool the hub offers");
+            assert!(reached(tool), "`{tool}` is named by the parity tables and no thread reaches it");
+        }
+        for name in &names {
+            if META_TOOLS.contains(name) || RETIRED_TOOLS.contains(name) {
+                continue;
+            }
+            assert!(reached(name), "`{name}` is offered and no thread of work reaches it");
+        }
+        // Every command a thread is offered is a tool by its own name, or
+        // sent through the hub tool named for it. A retired tool's command
+        // (a legacy playbook row's) is reached through the wiki's
+        // `playbooks/` pages instead (`wiki_write`, `wiki_read`).
+        assert!(RETIRED_TOOLS.iter().all(|name| name.starts_with("playbook_")) && reached("wiki_write") && reached("wiki_read"));
+        for spec in registry() {
+            if spec.caller == pill_proto::Caller::Hub {
+                continue;
+            }
+            if pill_proto::offered_to_threads(spec.name, spec.caller) {
+                assert!(names.contains(tool_name(spec.name).as_str()), "`{}` is offered and is no tool", spec.name);
+            }
+        }
+        for (command, tool) in pill_proto::SENT_THROUGH_HUB_TOOLS {
+            assert!(names.contains(tool), "`{command}` goes through `{tool}`, which is no tool");
+        }
+        // Every read is a tool: the hub's read tools, a sandbox's, or a hub
+        // tool of the same name.
+        for spec in pill_proto::reads() {
+            if pill_proto::reads::MEMBER_ONLY_READS.contains(&spec.name) {
+                continue;
+            }
+            assert!(names.contains(tool_name(spec.name).as_str()), "the read `{}` is no tool", spec.name);
         }
     }
 
@@ -15141,9 +15494,9 @@ mod tests {
     fn the_index_is_held_to_its_bytes_and_says_every_family() {
         for caller in callers().into_iter().filter(|caller| tier_of(caller).is_some()) {
             let (_, unlisted) = split(held_to(every(), &caller), &caller);
-            let said = find_index(&unlisted);
-            assert!(said.len() <= FIND_INDEX_BYTES, "{caller:?}: {} bytes", said.len());
-            assert_eq!(said, find_index(&unlisted), "the same, every time");
+            let said = find_index(&unlisted, find_index_bytes(&caller));
+            assert!(said.len() <= find_index_bytes(&caller), "{caller:?}: {} bytes", said.len());
+            assert_eq!(said, find_index(&unlisted, find_index_bytes(&caller)), "the same, every time");
             assert!(said.starts_with(FIND_SAYS));
             for tool in &unlisted {
                 assert!(says_family(&said, family_of(&tool.name)), "{caller:?}: {} unsaid in {said}", tool.name);
@@ -15151,9 +15504,9 @@ mod tests {
         }
         // Many families with long names: every head that fits, still within.
         let many: Vec<ToolSpec> = (0..400).map(|n| ToolSpec { name: format!("family{}_a_rather_long_tool_name_{n}", n % 90), ..ToolSpec::default() }).collect();
-        assert!(find_index(&many).len() <= FIND_INDEX_BYTES);
+        assert!(find_index(&many, FIND_INDEX_BYTES).len() <= FIND_INDEX_BYTES);
         let few = vec![ToolSpec { name: "board_edit".into(), ..ToolSpec::default() }, ToolSpec { name: "board_delete".into(), ..ToolSpec::default() }];
-        assert!(find_index(&few).ends_with("\nboard (2): delete, edit"), "{}", find_index(&few));
+        assert!(find_index(&few, FIND_INDEX_BYTES).ends_with("\nboard (2): delete, edit"), "{}", find_index(&few, FIND_INDEX_BYTES));
     }
 
     /// Whether `tool_find`'s index says a family: its head with its count
@@ -15171,8 +15524,8 @@ mod tests {
     fn a_long_index_says_every_family_by_name_within_its_bytes() {
         for caller in [AssistantCaller::Work, AssistantCaller::Owner, AssistantCaller::Hive, WORKER] {
             let (_, unlisted) = split(held_to(every(), &caller), &caller);
-            let said = find_index(&unlisted);
-            assert!(said.len() <= FIND_INDEX_BYTES, "{caller:?}: {} bytes", said.len());
+            let said = find_index(&unlisted, find_index_bytes(&caller));
+            assert!(said.len() <= find_index_bytes(&caller), "{caller:?}: {} bytes", said.len());
             let families = families(&unlisted);
             let late: Vec<&&str> = families.keys().filter(|family| family.starts_with(['u', 'v', 'w', 'x', 'y', 'z'])).collect();
             for family in families.keys() {
@@ -15181,7 +15534,7 @@ mod tests {
         }
         // More families than their heads with counts fit: each by name.
         let many: Vec<ToolSpec> = (0..140).map(|n| ToolSpec { name: format!("fam{n:03}_tool"), ..ToolSpec::default() }).collect();
-        let said = find_index(&many);
+        let said = find_index(&many, FIND_INDEX_BYTES);
         assert!(said.len() <= FIND_INDEX_BYTES, "{} bytes", said.len());
         for n in 0..140 {
             assert!(says_family(&said, &format!("fam{n:03}")), "fam{n:03}: {said}");
@@ -15931,9 +16284,10 @@ mod tests {
     }
 
     /// Sidebar Pages S6 (itm_01M9P7255YT13YTKCR64S0ZAYX): the thirteen
-    /// `sidebar_page_*` tools every tier is offered, and the four Home's and
-    /// the owner's alone beside them (a View's bridge call, dataset and
-    /// action run, lazy reads since TP-2, and `sidebar_page_auth`), stay
+    /// `sidebar_page_*` tools every tier is offered, and those of Home, the
+    /// owner and a project's Hive beside them (a View's bridge call and
+    /// dataset, lazy reads since TP-2, `sidebar_page_auth` and the delete;
+    /// its action run Home's and the owner's alone), stay
     /// unlisted under the tiered surface, and `tool_find` surfaces the two
     /// a thread starts from, the guide and the publish, within its five on
     /// the words a thread uses for a View. "Pin a deliverable" finds `deliverable_pin`
@@ -15965,10 +16319,15 @@ mod tests {
                 "sidebar_page_contract_store_list",
                 "sidebar_page_contract_store_upsert",
             ];
-            if matches!(caller, AssistantCaller::Work | AssistantCaller::Owner) {
-                wanted.extend(["sidebar_page_call", "sidebar_page_dataset_get", "sidebar_page_action_run", crate::sign_in_tools::SIDEBAR_PAGE_AUTH]);
+            // Home's, the owner's and, lazily since TP-4, a project's Hive's.
+            if matches!(caller, AssistantCaller::Work | AssistantCaller::Owner | AssistantCaller::Hive) {
+                wanted.extend(["sidebar_page_call", "sidebar_page_dataset_get", crate::sign_in_tools::SIDEBAR_PAGE_AUTH]);
                 // A View deleted for good, always asked of the member (TP-3).
                 wanted.push("sidebar_page_delete");
+            }
+            // Run at once as the owner: never the Hive's (`HIVE_EXCLUDED`).
+            if matches!(caller, AssistantCaller::Work | AssistantCaller::Owner) {
+                wanted.push("sidebar_page_action_run");
             }
             wanted.sort_unstable();
             assert_eq!(views, wanted, "{caller:?}");
@@ -16134,7 +16493,7 @@ mod tests {
                 let first = answer["matches"].as_array().and_then(|all| all.first()).and_then(|one| one["name"].as_str()).map(str::to_owned);
                 assert_eq!(first.as_deref(), Some(name), "{caller:?} `{query}`: {answer}");
             }
-            assert!(find_index(&unlisted).len() <= FIND_INDEX_BYTES);
+            assert!(find_index(&unlisted, find_index_bytes(&caller)).len() <= find_index_bytes(&caller));
         }
         let trusted = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
         let open = pill_proto::Capabilities { auto_reply: true, run_tools: true, a2a_enabled: true, ..trusted };
@@ -16418,7 +16777,7 @@ mod tests {
             let (listed_before, unlisted_before) = split(held_to(without(all_registered()), &caller), &caller);
             assert_eq!(names(&listed_now), names(&listed_before), "{caller:?}: its core list is as it was");
             assert_eq!(families(&unlisted).keys().collect::<Vec<_>>(), families(&unlisted_before).keys().collect::<Vec<_>>(), "{caller:?}: no new family in `tool_find`'s index");
-            assert!(find_index(&unlisted).len() <= FIND_INDEX_BYTES);
+            assert!(find_index(&unlisted, find_index_bytes(&caller)).len() <= find_index_bytes(&caller));
         }
         let trusted = pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap();
         let open = pill_proto::Capabilities { auto_reply: true, run_tools: true, a2a_enabled: true, ..trusted };

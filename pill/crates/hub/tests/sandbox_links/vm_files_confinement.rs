@@ -400,9 +400,12 @@ async fn a_thread_in_a_vm_has_no_machine_run_anything_for_it() {
 /// kept (an Isolated VM, a cloud sandbox of its own or a provider's pool, an
 /// Agent-Managed server, or through the thread it helps), its target set to
 /// the machine since or not. A thread on the machine may, as may the member.
-/// What else is held from an Isolated VM alone is held from no sandbox.
+/// What else is held from an Isolated VM alone is held from no sandbox: the
+/// owner's integration setup is held from a VM's thread, an Agent-Managed
+/// server's and whoever helps either, never from a cloud sandbox's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_kept_thread_runs_or_checks_a_views_action() {
+    use pill_hub::integrations::{setup_thread_owner, SETUP_CONTAINED_REFUSED, SETUP_VM_REFUSED};
     use pill_hub::sidebar_page_actions::{CONTAINED_RUN, READS_ONLY_RUN, VM_RUN};
     let mut w = world("vm-view-actions").await;
     let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
@@ -445,33 +448,41 @@ async fn no_kept_thread_runs_or_checks_a_views_action() {
     let pooled = thread(&mut w, running(json!({ "node": pool })));
     let served = thread(&mut w, running(json!({ "node": server })));
     let to_server = thread(&mut w, json!({ "target": format!("node:{server}") }));
-    let mut kept = vec![("in a VM", vm.clone(), VM_RUN), ("a VM's turn, set to the machine since", vm_turn.clone(), VM_RUN)];
-    for (what, by) in [("a VM's", &vm), ("a moved VM turn's", &vm_turn), ("a sandbox's", &legacy), ("a server's", &served), ("a pool's", &pooled)] {
+    // Each with why it sets up no integration of the owner's either, if it
+    // does not: a cloud sandbox's thread does, by its own row or whom it helps.
+    let (in_vm, as_vm, in_cloud) = (Some(SETUP_VM_REFUSED), Some(SETUP_CONTAINED_REFUSED), None);
+    let mut kept = vec![("in a VM", vm.clone(), VM_RUN, in_vm), ("a VM's turn, set to the machine since", vm_turn.clone(), VM_RUN, in_vm)];
+    for (what, by, setup) in [("a VM's", &vm, as_vm), ("a moved VM turn's", &vm_turn, as_vm), ("a sandbox's", &legacy, in_cloud), ("a server's", &served, as_vm), ("a pool's", &pooled, in_cloud)] {
         let helper = thread(&mut w, helps(by));
-        kept.push((what, thread(&mut w, helps(&helper)), CONTAINED_RUN));
-        kept.push((what, helper, CONTAINED_RUN));
+        kept.push((what, thread(&mut w, helps(&helper)), CONTAINED_RUN, setup));
+        kept.push((what, helper, CONTAINED_RUN, setup));
     }
     let gone = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
-    kept.push(("whom it helps is not there", thread(&mut w, helps(&gone)), CONTAINED_RUN));
+    kept.push(("whom it helps is not there", thread(&mut w, helps(&gone)), CONTAINED_RUN, as_vm));
     let ring = thread(&mut w, json!({}));
     patch("r_thread", ring.as_str(), helps(&ring));
-    for (what, id) in [
-        ("set to a sandbox", &boxed),
-        ("living in a sandbox", &lives_boxed),
-        ("in a sandbox, a row from before", &legacy),
-        ("in a sandbox, its provider alone said", &legacy_whose),
-        ("placed in a sandbox as it was moved", &raced),
-        ("in a provider's pool", &pooled),
-        ("on an Agent-Managed server", &served),
-        ("set to an Agent-Managed server", &to_server),
+    for (what, id, setup) in [
+        ("set to a sandbox", &boxed, in_cloud),
+        ("living in a sandbox", &lives_boxed, in_cloud),
+        ("in a sandbox, a row from before", &legacy, in_cloud),
+        ("in a sandbox, its provider alone said", &legacy_whose, in_cloud),
+        ("placed in a sandbox as it was moved", &raced, in_cloud),
+        ("in a provider's pool", &pooled, in_cloud),
+        ("on an Agent-Managed server", &served, as_vm),
+        ("set to an Agent-Managed server", &to_server, as_vm),
     ] {
-        kept.push((what, id.clone(), CONTAINED_RUN));
+        kept.push((what, id.clone(), CONTAINED_RUN, setup));
     }
     let page = "spg_01JD0000000000000000000001";
     let calls = [("sidebar_page.action_run", json!({ "page": page, "action": "prs" })), ("sidebar_page.action_preflight", json!({ "page": page }))];
-    for (what, id, why) in &kept {
+    for (what, id, why, setup) in &kept {
         for (name, args) in &calls {
             assert_eq!(read_past_tools(&w, id, name, args.clone()).await.expect_err(name), *why, "{what}: {name}");
+        }
+        let owner = setup_thread_owner(&w.hub.way, id).await;
+        match setup {
+            Some(refused) => assert_eq!(owner, Err((*refused).to_owned()), "{what}"),
+            None => assert!(matches!(owner, Ok(Actor::Member { .. })), "{what}: {owner:?}"),
         }
     }
     // One that helps itself reads as one that only reads, and so runs none
@@ -479,6 +490,7 @@ async fn no_kept_thread_runs_or_checks_a_views_action() {
     for ((name, args), why) in calls.iter().zip([READS_ONLY_RUN, CONTAINED_RUN]) {
         assert_eq!(read_past_tools(&w, &ring, name, args.clone()).await.expect_err(name), why, "helps itself: {name}");
     }
+    assert_eq!(setup_thread_owner(&w.hub.way, &ring).await, Err(SETUP_CONTAINED_REFUSED.to_owned()), "helps itself");
     for (name, args) in &calls {
         assert!(read_past_tools(&w, &gone, name, args.clone()).await.expect_err(name).contains("the record does not have"), "{name}");
     }
@@ -493,6 +505,8 @@ async fn no_kept_thread_runs_or_checks_a_views_action() {
             let why = read_past_tools(&w, id, name, args.clone()).await.expect_err(name);
             assert!(why != VM_RUN && why != CONTAINED_RUN && why.contains(page), "{id}: {name}: {why}");
         }
+        let setup = setup_thread_owner(&w.hub.way, id).await;
+        assert!(matches!(setup, Ok(Actor::Member { .. })), "{id}: {setup:?}");
     }
     for (name, args) in &calls {
         let answer = read(&mut w.member, name, args.clone());
@@ -769,6 +783,9 @@ fn setup_calls(node: &NodeId) -> Vec<(&'static str, Value)> {
         ("integration_owner_step_input", json!({ "session_id": "ostep_1", "kind": "code", "value": "12345" })),
         ("integration_extension_pair", json!({ "integration": "your-browser", "step": "poll" })),
         ("integration_extension_pair", json!({ "integration": "your-browser", "step": "open_store", "browser": "chrome" })),
+        ("integration_remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "profile_id": "work", "callback_origin": "https://hub.tail" })),
+        ("integration_remote_mcp_oauth_poll", json!({ "flow_id": "rmo_1" })),
+        ("integration_remote_mcp_oauth_cancel", json!({ "flow_id": "rmo_1" })),
         ("integration_profile_secrets_status", aws.clone()),
         ("integration_profile_secrets_status", keyed(json!({}))),
         ("integration_install", json!({ "integration_id": "github", "node_id": node })),
@@ -830,7 +847,7 @@ async fn a_thread_in_a_vm_sets_no_integration_up() {
 
     let calls = setup_calls(&w.node_id);
     let named: std::collections::BTreeSet<&str> = calls.iter().map(|(tool, _)| *tool).collect();
-    assert_eq!(named.len(), 15, "every setup tool is called: {named:?}");
+    assert_eq!(named.len(), 18, "every setup tool is called: {named:?}");
     let before = asks(&w.hub).await;
     let tools = &w.hub.tools;
     let found = |content: &str, tool: &str| -> bool {

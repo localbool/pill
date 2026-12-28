@@ -466,8 +466,10 @@ async fn a_sealed_compartments_connection_is_not_found_and_never_named() {
     for name in ["connection_make", "connection_update", "connection_test"] {
         assert!(tools.tools.iter().any(|tool| tool.name == name), "the Hive is offered {name}");
     }
+    // Signing a connection in and removing one are the Hive's too since
+    // TP-4 (`hive_full_lazy`), each asked of the member by the record.
     for name in ["connection_sign_in", "connection_remove"] {
-        assert!(!tools.tools.iter().any(|tool| tool.name == name), "the Hive is offered {name}");
+        assert!(tools.tools.iter().any(|tool| tool.name == name), "the Hive is not offered {name}");
     }
     let make = tools.tools.iter().find(|tool| tool.name == "connection_make").unwrap();
     // A new connection's id is the record's to mint (#7648 m7): never

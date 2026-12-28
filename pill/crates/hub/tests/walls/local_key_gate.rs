@@ -1519,6 +1519,9 @@ async fn a_thread_on_the_local_keys_word_sets_no_integration_up() {
         ("integration_owner_step_cancel", json!({ "session_id": "ostep_01" })),
         ("integration_extension_pair", json!({ "integration": "your-browser", "step": "poll" })),
         ("integration_extension_pair", json!({ "integration": "your-browser", "step": "test" })),
+        ("integration_remote_mcp_oauth_start", json!({ "integration_id": "better-stack", "callback_origin": "https://hub.tail" })),
+        ("integration_remote_mcp_oauth_poll", json!({ "flow_id": "rmo_1" })),
+        ("integration_remote_mcp_oauth_cancel", json!({ "flow_id": "rmo_1" })),
         ("integration_profile_secrets_status", on_work(json!({}))),
         // Asked of the owner on any other word: its file is read first.
         ("integration_plugin_add", file.clone()),

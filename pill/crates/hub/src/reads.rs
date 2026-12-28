@@ -9562,9 +9562,47 @@ mod held_from_threads {
         // Through the reads themselves: a sealed thread is refused a look at
         // the machines before anything is asked of them.
         let with = ReadWith { now: crate::now_ms(), transcripts: Some(&transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
-        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", pill_proto::reads::DOWNLOAD_LINK_READ] {
+        for name in ["git.detect", "memory.detect", "node.detect_local_skills", "hub.move_preflight", "pill_router.probe", "memory.import_sessions", "attachment.file", "attachment.picture", "dictation.status", "dictation.vocab", pill_proto::reads::DOWNLOAD_LINK_READ] {
             let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
             assert!(refused.contains("sealed compartment"), "{name}: {refused}");
+        }
+        // The member's dictation is a Home thread's to read, and the member's.
+        for name in ["dictation.status", "dictation.vocab"] {
+            for actor in [Actor::Thread { thread: home.clone() }, me.clone()] {
+                assert_eq!(crate::board::read(&record, &with, &actor, name, json!({})).await.expect_err("no hub here"), "dictation is read on the hub", "{name}");
+            }
+        }
+        // Every read a project's Hive came to with TP-4 is held to it (Step 4
+        // F3): refused across a sealed wall by its handler, tried here, or
+        // answered of what the caller itself may see, as said of each. One it
+        // gains later fails until its handler was read and it is said here.
+        const REFUSED_SEALED: [&str; 6] = ["git.detect", "git.verify", "hub.move_preflight", "memory.detect", "node.detect_local_skills", "pill_router.probe"];
+        const HELD_TO_ITS_SIGHT: [(&str, &str); 12] = [
+            ("channel.in_app_feed", "the member's, or his assistant thread's alone"),
+            ("hub.reset_plan", "the accounts its work reaches (`reach::reaching`)"),
+            ("inbox.history", "the asks, notices and requests it sees"),
+            ("integration.profile_secrets_status", "a thread that sets integrations up, never sealed, nor in an Isolated VM or kept as strictly (`setup_thread_owner`)"),
+            ("plugin.validate", "the member's alone"),
+            ("release.whats_new", "Pill's own published notes"),
+            ("sandbox.destroy", "a sandbox its own work kept"),
+            ("sandbox.preview", "a sandbox its own work kept"),
+            ("sandbox.preview_revoke", "a sandbox its own work kept"),
+            ("sidebar_page.call", "a View it sees, as itself"),
+            ("sidebar_page.dataset_get", "a View it sees"),
+            ("skill.get_file", "a skill that reaches where it runs"),
+        ];
+        let mut said: Vec<&str> = REFUSED_SEALED.into_iter().chain(HELD_TO_ITS_SIGHT.map(|(name, _)| name)).collect();
+        said.sort_unstable();
+        assert_eq!(crate::tools::tests::reads_the_hive_gained(), said, "say how each read the Hive gained is held to it");
+        for name in REFUSED_SEALED {
+            let refused = crate::board::read(&record, &with, &Actor::Thread { thread: sealed.clone() }, name, json!({})).await.expect_err(name);
+            assert!(refused.contains("sealed compartment"), "{name}: {refused}");
+        }
+        for (name, whose) in [("channel.in_app_feed", "In-app"), ("plugin.validate", "the member's")] {
+            for thread in [&worker, &sealed] {
+                let refused = crate::board::read(&record, &with, &Actor::Thread { thread: thread.clone() }, name, json!({ "kind": "channel", "path": "/x" })).await.expect_err(name);
+                assert!(refused.contains(whose), "{name}: {refused}");
+            }
         }
         // A sandbox's links are revoked by a thread on either side of the
         // wall (each passes the gate, and only the missing hub stops it),

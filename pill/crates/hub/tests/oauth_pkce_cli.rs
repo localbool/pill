@@ -37,6 +37,10 @@
 //!   Cliq's token requests name none, as before.
 //! - A profile lowered while it signs in stays lowered, and the broader
 //!   sign-in is neither kept nor handed over.
+//! - A thread's for the owner (TP-4): of a profile and on a machine it may
+//!   set up, with the client the owner's sign-in kept, back to the hub's own
+//!   address alone, polled and called off by that thread only; a level
+//!   lowered while it waits stays lowered.
 //! - A profile kept at a level its manifest has since dropped signs in at
 //!   the nearest offered under it, as a hosted server's does; that level
 //!   asked for outright is refused.
@@ -341,6 +345,12 @@ impl World {
     async fn profile(&self) -> IntegrationProfileRow {
         let id = self.work.clone();
         self.hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap()
+    }
+
+    /// The profile's sign-in found to have ended, as a check of it would.
+    async fn ended(&self) {
+        let found = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(self.work.parse().unwrap(), ProfileAuthState::Expired, None));
+        self.hub.record.hub(format!("ended-{}", self.hub.record.revision()), found).await.unwrap();
     }
 
     /// A sign-in started at `tier`, its return pasted back, the studio
@@ -1315,6 +1325,148 @@ async fn whoops_sign_in_is_handed_over_as_the_tokens_file_its_server_reads() {
     let Sent::Order(order) = sent(&mut studio).await else { panic!("taken back") };
     assert!(matches!(&order.op, IntegrationOp::ProfileSecretClear { keys, .. } if keys == &[WHOOP_ENV]), "{:?}", order.op);
     studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![WHOOP_ENV.into()] } })).await;
+}
+
+// ---------------------------------------------------- started by a thread
+
+/// A tool a thread calls: its answer, or why not. In a task of its own, the
+/// studio answering meanwhile.
+fn as_thread(w: &World, thread: &pill_proto::ThreadId, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Value, String>> {
+    let (way, thread) = (w.hub.way.clone(), thread.clone());
+    tokio::spawn(async move {
+        let (said, refused) = pill_hub::integrations::call(&way, &thread, tool, &args).await;
+        match refused {
+            Some(why) => Err(why),
+            None => {
+                let said: Value = serde_json::from_str(&said).unwrap();
+                Ok(said.get("output").cloned().unwrap_or(said))
+            }
+        }
+    })
+}
+
+/// TP-4: a program's own sign-in started by a thread for the owner goes the
+/// way a hosted server's does (`remote_mcp_oauth::for_thread`): never a
+/// client secret from the thread, back to the hub's own address alone, never
+/// pasted, bound to the thread that started it, on a machine that is there,
+/// and at the level the member last set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_programs_sign_in_started_by_a_thread_is_that_threads_and_comes_back_to_the_hub() {
+    use pill_hub::remote_mcp_oauth::{MAX_THREAD_FLOWS, THREAD_ORIGIN_REFUSED, THREAD_SIGNED_IN_REFUSED};
+    const START: &str = "integration_remote_mcp_oauth_start";
+    const POLL: &str = "integration_remote_mcp_oauth_poll";
+    const CANCEL: &str = "integration_remote_mcp_oauth_cancel";
+    let mut w = World::open("oauth-pkce-thread").await;
+    w.member.done("workspace.set_connection", json!({ "custom": ORIGIN }));
+    w.member.harness("a-harness");
+    let setup: pill_proto::ThreadId = w.member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" })).parse().unwrap();
+    let other: pill_proto::ThreadId = w.member.created("thread.create", json!({ "title": "Someone else", "harness": "a-harness" })).parse().unwrap();
+    let start = |more: Value| {
+        let mut args = json!({ "integration_id": "zoho-cliq", "profile_id": "work", "callback_origin": ORIGIN });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    let flows = w.hub.way.remote_mcp_oauth_flows().clone();
+    let returns = |state: &str, code: &str| {
+        let (status, _) = pill_hub::remote_mcp_oauth::callback_answer(Some(&flows), &format!("/oauth/remote-mcp/callback?state={state}&code=1000.{code}&location=eu"));
+        assert_eq!(status, 200);
+    };
+
+    // The client's secret is the owner's to enter: one a thread sends is not
+    // read, and with none kept there is no sign-in.
+    let refused = as_thread(&w, &setup, START, start(json!({ "secrets": { "client_secret": SECRET } }))).await.unwrap().unwrap_err();
+    assert!(refused.contains("enter the OAuth client secret") && !refused.contains(SECRET), "{refused}");
+    // Signed in once by the owner, the hub keeps it; and while that sign-in
+    // works no thread takes its place (Step 4 F6).
+    w.sign_in("read_only").await;
+    let (own, traded) = (w.kept(), w.zoho.bodies().len());
+    let refused = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap_err();
+    assert!(refused.contains(THREAD_SIGNED_IN_REFUSED), "{refused}");
+    assert_eq!((w.kept(), w.zoho.bodies().len()), (own, traded), "as it was, and nothing asked of the vendor");
+    w.ended().await;
+
+    let refused = as_thread(&w, &setup, START, start(json!({ "callback_origin": "https://elsewhere.example.com" }))).await.unwrap().unwrap_err();
+    assert_eq!(refused, THREAD_ORIGIN_REFUSED);
+    let refused = as_thread(&w, &setup, START, start(json!({ "profile_id": "nobody-here" }))).await.unwrap().unwrap_err();
+    assert!(refused.contains("has no profile `nobody-here`"), "{refused}");
+
+    let started = as_thread(&w, &setup, START, start(json!({ "tier": "admin", "redirect_port": 51999 }))).await.unwrap().unwrap();
+    assert_eq!((started["callback_mode"].as_str(), started["redirect_uri"].as_str()), (Some("hub"), Some(CALLBACK)), "{started}");
+    assert!(!started.to_string().contains(SECRET), "{started}");
+    let authorize = started["authorize_url"].as_str().unwrap().to_owned();
+    assert!(param(&authorize, "scope").split(',').all(|scope| scope.ends_with(".READ")), "the profile's own level: {authorize}");
+    let flow = started["flow_id"].as_str().unwrap().to_owned();
+    assert!(flow.starts_with("opk_"), "{flow}");
+    for tool in [POLL, CANCEL] {
+        let refused = as_thread(&w, &other, tool, json!({ "flow_id": flow })).await.unwrap().unwrap_err();
+        assert!(refused.contains("not one this thread started"), "{tool}: {refused}");
+    }
+    assert_eq!(as_thread(&w, &setup, POLL, json!({ "flow_id": flow })).await.unwrap().unwrap()["state"], "pending");
+    returns(&param(&authorize, "state"), "code-thread");
+    let polled = as_thread(&w, &setup, POLL, json!({ "flow_id": flow }));
+    let token = w.keeps().await;
+    let done = polled.await.unwrap().unwrap();
+    assert_eq!(done["state"], "done", "{done}");
+    assert!(!done.to_string().contains(&token) && !done.to_string().contains(SECRET), "{done}");
+    assert_eq!(w.profile().await.capability_tier, pill_proto::CapabilityTier::ReadOnly);
+
+    // Signed in by it, the profile is no more its own to sign in again.
+    let refused = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap_err();
+    assert!(refused.contains(THREAD_SIGNED_IN_REFUSED), "{refused}");
+    w.ended().await;
+
+    // A few at once, no more; one called off makes room again.
+    let mut waiting = Vec::new();
+    for _ in 0..MAX_THREAD_FLOWS - 1 {
+        waiting.push(as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap()["flow_id"].clone());
+    }
+    let refused = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap_err();
+    assert!(refused.contains("this thread has 4 sign-ins waiting already"), "{refused}");
+    for flow in waiting {
+        assert_eq!(as_thread(&w, &setup, CANCEL, json!({ "flow_id": flow })).await.unwrap().unwrap()["cancelled"], true);
+    }
+
+    // Lowered by the member while it waits: never raised back, and what was
+    // granted is handed to no machine.
+    w.member.done("integration.profile_update", json!({ "profile": w.work, "capability_tier": "standard" }));
+    let started = as_thread(&w, &setup, START, start(json!({}))).await.unwrap().unwrap();
+    let lowering = w.later("integration.profile_update", json!({ "profile": w.work, "capability_tier": "read_only" }));
+    w.clears().await;
+    lowering.await.unwrap().unwrap();
+    returns(&param(started["authorize_url"].as_str().unwrap(), "state"), "code-late");
+    let refused = as_thread(&w, &setup, POLL, json!({ "flow_id": started["flow_id"] })).await.unwrap().unwrap_err();
+    assert!(refused.contains("the profile's level was lowered while it signed in"), "{refused}");
+    let row = w.profile().await;
+    assert_eq!((row.capability_tier, row.auth_reason.as_deref()), (pill_proto::CapabilityTier::ReadOnly, Some(pill_hub::remote_mcp_oauth::NARROWED_REASON)));
+    assert!(w.kept().is_none(), "nothing kept");
+}
+
+/// TP-4: on a tailnet's name no vendor sends a browser to, a program's
+/// sign-in comes back pasted: the owner's, never a thread's. And one of a
+/// profile whose machine is away is started by no thread, as its token would
+/// be handed there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_starts_no_programs_sign_in_that_is_pasted_or_whose_machine_is_away() {
+    let mut w = World::open("oauth-pkce-thread-refused").await;
+    w.member.done("workspace.set_connection", json!({ "custom": "https://hub.tail" }));
+    w.member.harness("a-harness");
+    let setup: pill_proto::ThreadId = w.member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" })).parse().unwrap();
+    w.sign_in("read_only").await;
+    w.ended().await;
+    let start = json!({ "integration_id": "zoho-cliq", "profile_id": "work", "callback_origin": "https://hub.tail" });
+    let refused = as_thread(&w, &setup, "integration_remote_mcp_oauth_start", start.clone()).await.unwrap().unwrap_err();
+    assert_eq!(refused, pill_hub::remote_mcp_oauth::THREAD_PASTE_REFUSED);
+    w.away().await;
+    let id: pill_proto::NodeId = STUDIO.parse().unwrap();
+    tokio::time::timeout(QUICK, async {
+        while w.hub.nodes.says(&id, INTEGRATION_PROFILES_V2_FEATURE) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the studio is away");
+    let refused = as_thread(&w, &setup, "integration_remote_mcp_oauth_start", start).await.unwrap().unwrap_err();
+    assert!(refused.contains("is away: retry once it is back"), "{refused}");
 }
 
 // --------------------------------------------- Google Analytics (`stdio_mcp`)

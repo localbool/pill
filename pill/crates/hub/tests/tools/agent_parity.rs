@@ -229,16 +229,20 @@ async fn a_thread_reads_and_changes_what_the_member_can_within_its_compartment()
     // --- settings sent by a thread -----------------------------------------
 
     // A project's thread sends only what its tools have, on the socket as in
-    // its harness: the workspace's settings are not its tools, so it is
-    // refused before anything is asked.
-    for (name, args) in [
-        ("usage.set_settings", json!({ "change": { "op": "tz", "tz": "UTC" } })),
-        ("node.join_token", json!({})),
-        ("workspace.turn_off_hub", json!({})),
-    ] {
+    // its harness. Its project's Hive (the member's first thread there) has
+    // the workspace's settings lazily since TP-4 (`hive_full_lazy`), each
+    // still asked of the member, never applied; never the usage settings, nor
+    // what mints a one-time secret that lets a machine in
+    // (`tools::HIVE_EXCLUDED`), refused before anything is asked.
+    for (name, args) in [("node.join_token", json!({})), ("usage.set_settings", json!({ "change": { "op": "tz", "tz": "UTC" } }))] {
         let refused = worker.cmd(name, args).unwrap_err();
-        assert!(refused["error"].as_str().is_some_and(|why| why.contains("is not one of this thread's tools")), "`{name}`: {refused}");
+        assert!(refused["error"].as_str().is_some_and(|why| why.contains("is not one of this thread's tools")), "{name}: {refused}");
     }
+    for (name, args) in [("workspace.pause_hub", json!({})), ("workspace.turn_off_hub", json!({}))] {
+        let sent = worker.done(name, args);
+        raised(&sent);
+    }
+    assert_eq!(read(&mut worker, "hub.status", json!({})).unwrap()["state"], "running", "asked, never applied");
     // A thread of work outside projects has them as tools, and each is
     // asked of the member.
     member.harness("a-harness");
@@ -1594,4 +1598,61 @@ async fn a_threads_other_names_and_bare_ids_are_read_as_meant() {
     assert!(conflict["error"].as_str().unwrap_or_default().contains("Do not retry"), "{conflict}");
     let again = command(&mut holder, "item.claim", json!({ "item": item }));
     assert_eq!(again["ok"], true, "the holder's own claim again: {again}");
+}
+
+/// TP-4 Step 4 (Review 1 P1-2, P2-4): a project's Hive, as the hub reads
+/// its caller from the record, is refused every tool that acts at once as
+/// the owner on his machine or his screen (the integration setup steps
+/// and live sign-ins, an extension's pairing, a hosted server's sign-in,
+/// `files_reveal`), Home's still; and it reads the member's past messages
+/// of a thread of its own project, never of one across a sealed wall nor
+/// of one that is not there, each refused alike.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projects_hive_is_walled_from_the_owners_machine_and_reads_messages_within_its_walls() {
+    let (_scratch, hub, mut member, t0) = started("agent-parity-hive-walls").await;
+    let launch = member.created("project.create", json!({ "name": "Spring launch" }));
+    let client_a = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": client_a, "compartment": sealed }));
+    // A project's first thread is its Hive.
+    let hive = member.created("thread.create", json!({ "project": launch, "title": "Spring launch" }));
+    let print = member.created("thread.create", json!({ "project": launch, "title": "Print run" }));
+    let audit = member.created("thread.create", json!({ "project": client_a, "title": "Client A audit" }));
+    member.harness("a-harness");
+    let home = member.created("thread.create", json!({ "title": "Setting up", "harness": "a-harness" }));
+
+    let id = ThreadId::parse(&hive).unwrap();
+    let as_hive = hub.record.read(move |store| pill_hub::tools::caller_in(store, &id)).await.unwrap();
+    assert!(matches!(as_hive, pill_hub::tools::AssistantCaller::Hive), "{as_hive:?}");
+    let id = ThreadId::parse(&home).unwrap();
+    let as_home = hub.record.read(move |store| pill_hub::tools::caller_in(store, &id)).await.unwrap();
+    for name in [
+        "integration_owner_step",
+        "integration_owner_step_start",
+        "integration_owner_step_poll",
+        "integration_owner_step_cancel",
+        "integration_extension_pair",
+        "integration_profile_test",
+        "integration_remote_mcp_oauth_start",
+        "integration_remote_mcp_oauth_poll",
+        "integration_remote_mcp_oauth_cancel",
+        "files_reveal",
+    ] {
+        assert!(!pill_hub::tools::allowed(name, &as_hive), "a project's Hive is offered `{name}`");
+        assert!(pill_hub::tools::allowed(name, &as_home), "Home is not offered `{name}` ({as_home:?})");
+    }
+    // At the socket too: a reveal from the Hive is refused by its tier.
+    let mut client = as_thread(&hub, &hive, t0);
+    let refused = read(&mut client, "files.reveal", json!({ "path": "/tmp" })).unwrap_err();
+    assert!(refused.to_string().contains("not one of this thread's tools"), "{refused}");
+
+    // The member's past messages: of its own project's thread, read.
+    let own = read(&mut client, "thread.member_messages", json!({ "thread": print })).unwrap_or_else(|why| panic!("its own project's: {why}"));
+    assert!(own["messages"].is_array(), "{own}");
+    // Across the sealed wall, or not there: refused alike.
+    let nowhere = format!("thr_{}", "0".repeat(26));
+    let refusal = |client: &mut Client, thread: &str| read(client, "thread.member_messages", json!({ "thread": thread })).unwrap_err().to_string().replace(thread, "<thread>");
+    let none = refusal(&mut client, &nowhere);
+    assert!(none.contains("no thread <thread>"), "{none}");
+    assert_eq!(refusal(&mut client, &audit), none, "a sealed project's thread reads as none");
 }
