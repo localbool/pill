@@ -1148,6 +1148,15 @@ impl VmManager {
         !self.settings().enabled && why != HARNESS_NOT_SET_UP && image::find(&self.data).is_ok_and(|image| !beside(&image).is_empty())
     }
 
+    /// Whether a guest image that is not there is only not fetched yet, as
+    /// Isolated VMs are off ([`VmManager::fetch_image`]). As with
+    /// [`VmManager::unseen_while_off`], the machine is not unable to run one for
+    /// that: turning them on is what has the image fetched. No thread is given a
+    /// VM meanwhile ([`VmManager::usable`]).
+    fn unfetched_while_off(&self) -> bool {
+        !self.settings().enabled && self.fetcher.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+    }
+
     /// The builds a VM here is to be given beside `image`: those it does not
     /// carry itself, of the harnesses the member has.
     fn wanted(&self, image: &image::Image) -> Vec<crate::harness_install::GuestPin> {
@@ -1505,11 +1514,10 @@ impl VmManager {
         }
         let held_off = self.threads_held_off();
         let unseen = held_off.as_deref().is_some_and(|why| self.unseen_while_off(why));
-        // An image that is not there is fetched below, but on Windows.
-        let no_image = !cfg!(windows) && image::find(&self.data).is_err();
+        // An image that is not there is fetched below, on every system.
+        let no_image = image::find(&self.data).is_err();
         if let Some(why) = held_off.filter(|_| found.available && !unseen && !no_image) {
-            // Said as it is for a thread, to the hub too: none here (and on
-            // Windows no image fetched for one).
+            // Said as it is for a thread, to the hub too: none here.
             found = Probe::no(found.driver, why);
         }
         // Nor is it said to be there before what its runs go to is.
@@ -1523,7 +1531,9 @@ impl VmManager {
                 // the machine is said to run never hangs on a newer image.
                 self.refresh_image(image);
             }
-            if let Err(why) = installed {
+            if let Err(why) = installed
+                && !self.unfetched_while_off()
+            {
                 // The hypervisor is there and the image is not (or not one
                 // this machine boots): the node fetches it, where it may.
                 let why = match self.fetch_image() {
@@ -3246,6 +3256,69 @@ mod capability_tests {
         (data, vm)
     }
 
+    /// A new node's manager with no guest image, which may fetch one (from
+    /// where nothing answers), and its data folder.
+    fn a_node_with_no_image() -> (PathBuf, Arc<VmManager>) {
+        #[cfg(unix)]
+        let driver = mock::MockDriver::new();
+        #[cfg(windows)]
+        let driver = Ready;
+        let data = std::env::temp_dir().join(format!("pvh-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        std::fs::create_dir_all(&data).unwrap();
+        let vm = VmManager::new(&data, Arc::new(driver), Arc::new(config::SystemClock), PathBuf::from("pill-node"));
+        vm.set_overlay_formatter(None);
+        vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None, node: None }));
+        (data, vm)
+    }
+
+    /// A node just installed, Isolated VMs on as they are by default: its first
+    /// look has the guest image fetched, on Windows as elsewhere, and says so.
+    #[tokio::test]
+    async fn a_missing_guest_image_is_fetched_on_every_system() {
+        let (data, vm) = a_node_with_no_image();
+        assert!(vm.settings().enabled);
+        let probe = vm.probe().await;
+        assert_eq!((probe.available, probe.reason.as_deref()), (false, Some(DOWNLOADING_IMAGE)));
+        assert_eq!(vm.report().reason.as_deref(), Some(DOWNLOADING_IMAGE), "the hub is told");
+        assert!(vm.usable().is_err());
+        // Nothing answers: it failed, which only a fetch that ran does.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while vm.report().reason.as_deref() != Some(IMAGE_NOT_DOWNLOADED) {
+            assert!(std::time::Instant::now() < deadline, "{:?}", vm.report());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(vm.fetcher.failures.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Turned off before the guest image was there: the machine is still one
+    /// that can run a VM, or its member could never turn them on again. Nothing
+    /// is fetched, nothing listens and no thread is given one; turned on, the
+    /// image is fetched. A node that fetches none says that there is none.
+    #[tokio::test]
+    async fn vms_turned_off_with_no_guest_image_can_be_turned_on_again() {
+        let (data, vm) = a_node_with_no_image();
+        let on = vm.settings();
+        let off = VmSettings { enabled: false, ..on };
+        vm.configure(off).await.unwrap();
+        assert_eq!(vm.probe().await.reason, None);
+        vm.run().unwrap();
+        assert!(vm.probe().await.available && vm.report().available);
+        assert!(!vm.fetching_image() && vm.fetcher.failures.load(Ordering::SeqCst) == 0, "off: nothing is fetched");
+        assert!(!vm.serving.load(Ordering::SeqCst), "nothing listens");
+        assert!(vm.usable().unwrap_err().contains("is off"));
+        assert!(vm.refuses_harness("claude-code").is_some());
+        // On, whatever the look before said: none is given one with no image.
+        vm.configure(on).await.unwrap();
+        assert!([DOWNLOADING_IMAGE, IMAGE_NOT_DOWNLOADED].contains(&vm.report().reason.as_deref().unwrap_or_default()), "{:?}", vm.report());
+        assert!(!vm.report().available && vm.usable().is_err());
+        // One that never fetches: turned on, it would have none either.
+        vm.set_auto_fetch(None);
+        vm.configure(off).await.unwrap();
+        assert_eq!(vm.probe().await.reason.as_deref(), Some(image::NOT_INSTALLED));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// Whether a fetch of the harnesses runs, or ran and failed.
     fn fetched(vm: &VmManager) -> bool {
         vm.layers_say().is_some()
@@ -4000,11 +4073,12 @@ mod tests {
         let w = world(MockDriver::new(), None);
         publish(&server, &w.at.join("release"), "redpill", "0.3.0-redpill.2", "redpill-primary");
         assert_eq!(w.vm.probe().await.reason.as_deref(), Some(image::NOT_INSTALLED));
-        // Off.
+        // Off: said to be one that can run a VM, so that it can be turned on.
         let w = world(MockDriver::new(), Some(&server));
         let off = VmSettings { enabled: false, ..w.vm.settings() };
         w.vm.configure(off).await.unwrap();
-        assert_eq!(w.vm.probe().await.reason.as_deref(), Some(image::NOT_INSTALLED));
+        assert_eq!(w.vm.probe().await.reason, None);
+        assert!(w.vm.usable().is_err() && image::find(w.vm.data()).is_err());
         // No hypervisor.
         let w = world(MockDriver { unavailable: Some(linux::NO_RUNTIME.into()), ..MockDriver::new() }, Some(&server));
         assert_eq!(w.vm.probe().await.reason.as_deref(), Some(linux::NO_RUNTIME));
