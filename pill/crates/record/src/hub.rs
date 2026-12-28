@@ -1550,13 +1550,14 @@ fn withdrawn(
 
 /// An item's wake fired (a time, an event): one nobody holds by name is
 /// started by the hub itself when it may ([`auto_dispatch`]), else Hive is
-/// told, to place it, if the project's work sees it
-/// ([`seen_by_project_work`]: never a straddler's, by its title).
+/// told, to place it (or, held by someone outside, to look at it again), if
+/// the project's work sees it ([`seen_by_project_work`]: never a
+/// straddler's, by its title).
 fn wake_fired(ctx: &mut Ctx, event: &Event) -> R<()> {
     let Some(id) = event.detail["item"].as_str() else {
         return Ok(());
     };
-    item_woken(ctx, id, "wake_fired", told_of(event).as_ref())
+    item_woken(ctx, id, "wake_fired", told_of(event).as_ref(), false)
 }
 
 /// The thread told, in the same change, of what woke an item or resolved
@@ -1572,8 +1573,10 @@ fn told_of(event: &Event) -> Option<ThreadId> {
 /// withdrawn, the item dropped or gone ([`let_go_of_event`]). Placed as a
 /// fired wake's item is ([`item_woken`]).
 fn woken_directly(ctx: &mut Ctx, event: &Event) -> R<()> {
-    if event.detail["resumed"] == true || matches!(event.detail["why"].as_str(), Some("ask_withdrawn" | "item_dropped" | "item_gone")) {
-        return item_woken(ctx, &event.row.id, "item_woken", None);
+    let resumed = event.detail["resumed"] == true;
+    let why = event.detail["why"].as_str();
+    if resumed || matches!(why, Some("ask_withdrawn" | "item_dropped" | "item_gone")) {
+        return item_woken(ctx, &event.row.id, "item_woken", None, resumed);
     }
     Ok(())
 }
@@ -1584,12 +1587,31 @@ fn woken_directly(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// if the project's work sees it. `trigger` names why, for the sweep. One
 /// ready to place that an ask's answer woke, which `told`, a Hive thread,
 /// was told already, is left to that thread's turn on it
-/// ([`defer_to_asker`]).
-fn item_woken(ctx: &mut Ctx, id: &str, trigger: &str, told: Option<&ThreadId>) -> R<()> {
+/// ([`defer_to_asker`]). A project with no Hive role has nobody to tell.
+///
+/// One held by someone outside is never started, nor does its wake start
+/// anything else: Hive is told at once that it is time to look at it again,
+/// though nothing else goes on in the project. It is never reserved for a
+/// Hive thread whose act woke it, nor left to `told`: what such a thread
+/// leaves is looked for again only among what Hive places
+/// ([`still_to_place`]), so an item left so would be lost. Only a Hive
+/// thread that `resumed` it by hand (`item.resume`) knows, and nobody is
+/// told. One that woke it by another act (it closed or dropped what the item
+/// was parked on, answered or withdrew the ask, parked it on what was over
+/// already) was not told so: another Hive thread is.
+fn item_woken(
+    ctx: &mut Ctx,
+    id: &str,
+    trigger: &str,
+    told: Option<&ThreadId>,
+    resumed: bool,
+) -> R<()> {
     let Some(it) = ctx.get::<Item>(id)? else {
         return Ok(());
     };
-    let unheld = it.claim.is_none() && matches!(it.holder, Holder::None | Holder::Agent { .. });
+    let outside = matches!(it.holder, Holder::Outside { .. });
+    let hives = matches!(it.holder, Holder::None | Holder::Agent { .. });
+    let unheld = it.claim.is_none() && (outside || hives);
     let (true, Some(project)) = (unheld && it.state == ItemState::Open, it.project.clone()) else {
         return Ok(());
     };
@@ -1599,8 +1621,13 @@ fn item_woken(ctx: &mut Ctx, id: &str, trigger: &str, told: Option<&ThreadId>) -
         return Ok(());
     }
     // Woken by a Hive thread's own act mid-turn: it is that thread's to
-    // place; what it leaves the hub starts as its turn ends.
-    if hive_acting(ctx, &project)? {
+    // place; what it leaves the hub starts as its turn ends. One held
+    // outside is told of below, unless that thread resumed it itself.
+    let by_hive = hive_acting(ctx, &project)?;
+    if outside && by_hive && resumed {
+        return Ok(());
+    }
+    if !outside && by_hive {
         // But one the hub may not start goes to the Hive thread its answer
         // wakes, not to the one that gave the answer.
         if told.is_some()
@@ -1614,18 +1641,23 @@ fn item_woken(ctx: &mut Ctx, id: &str, trigger: &str, told: Option<&ThreadId>) -
         }
         return reserve_for_hive(ctx, id);
     }
-    if auto_dispatch(ctx, &project, trigger)?.has(&it.id) {
+    if !outside && auto_dispatch(ctx, &project, trigger)?.has(&it.id) {
         return Ok(());
     }
     let Some(it) = ctx.get::<Item>(id)? else {
         return Ok(());
     };
     if it.claim.is_none() && it.state == ItemState::Open && seen_by_project_work(ctx, &project, &it, &mut None)? {
+        // No Hive to tell: a worker opened for it would have no role, and
+        // its turn's end would never let go of the item.
+        if may::project_role(ctx, &project, ProjectRole::Hive)?.is_none() {
+            return Ok(());
+        }
         let why = format!("Woken: {}", it.title);
         // Ready to place: left to the thread its answer wakes, else told
         // with all else this change readied in the project, once its events
         // rest ([`flush_unblock_wakes`]), never a worker per item when one
-        // event woke many. Not ready, told now.
+        // event woke many. Not ready, or held outside, told now.
         if hives_to_place(&it) && is_ready_for_dispatch(ctx, &it, false)? {
             if defer_to_asker(ctx, &project, &it, told)? {
                 return Ok(());
@@ -1633,8 +1665,12 @@ fn item_woken(ctx: &mut Ctx, id: &str, trigger: &str, told: Option<&ThreadId>) -
             ctx.pending_unblock_wakes.push(PendingUnblockWake { project, item: it.id.clone(), line: why, tell: true });
         } else {
             // Told on behalf of the routine whose run readied or woke it
-            // (invariant 9): Hive's turn that places it is that run's.
-            with_acting_for(ctx, it.from_routine.clone(), |ctx| tell_hive(ctx, &project, ctx::row_ref(&it), &why))?;
+            // (invariant 9): Hive's turn that places it is that run's. Never
+            // told to the thread acting, which [`told`] would drop unsaid.
+            let acting = ctx.actor.thread().cloned();
+            with_acting_for(ctx, it.from_routine.clone(), |ctx| {
+                tell_hive_but(ctx, &project, ctx::row_ref(&it), &why, acting.as_ref())
+            })?;
         }
     }
     Ok(())
@@ -7482,7 +7518,13 @@ fn react(ctx: &mut Ctx, event: &Event) -> R<()> {
     use EventKind as E;
     // What a Hive thread files, hands on, lets go of, sends back, re-waits,
     // readies or moves mid-turn is reserved for it before anything sweeps.
+    // Not what it wakes that someone outside holds ([`item_woken`]).
+    let woken_outside = event.kind == E::ItemWoken
+        && ctx
+            .get::<Item>(&event.row.id)?
+            .is_some_and(|item| matches!(item.holder, Holder::Outside { .. }));
     if event.row.kind == RowKind::Item
+        && !woken_outside
         && matches!(
             event.kind,
             E::ItemFiled
@@ -13856,7 +13898,9 @@ fn is_hive_thread_of(ctx: &Ctx, thread: &ThreadId, project: &ProjectId, hive: &R
 /// an item a wait readied that the hub may not start itself wakes a
 /// check-in once the change's events rest ([`flush_unblock_wakes`]), and
 /// the reservation is handed to that check-in when it is told of the item,
-/// else cleared ([`wake_readied`], [`unblock_to_check_in`]).
+/// else cleared ([`wake_readied`], [`unblock_to_check_in`]). Nor is one
+/// someone outside holds reserved as it is woken: Hive is told of it
+/// instead ([`item_woken`]).
 pub(crate) fn reserve_for_hive(ctx: &mut Ctx, id: &str) -> R<()> {
     let Some(mut item) = ctx.get::<Item>(id)? else {
         return Ok(());
@@ -20776,13 +20820,115 @@ mod unblock_flush_tests {
                         row.state = ThreadState::Running;
                         ctx.put(&mut row)?;
                     }
-                    super::item_woken(ctx, item.as_str(), "wake_fired", told.then_some(&hive))?;
+                    let asker = told.then_some(&hive);
+                    super::item_woken(ctx, item.as_str(), "wake_fired", asker, false)?;
                     let placing = ctx.need::<Item>(item.as_str())?.placing;
                     assert_eq!(placing.as_ref(), Some(if told { &hive } else { &boss }), "told {told}");
                     assert!(ctx.pending_unblock_wakes.is_empty(), "told {told}: nobody else is woken");
                     Ok(())
                 })
                 .unwrap();
+        }
+    }
+
+    /// An item someone outside holds, woken, starts no work: not even other
+    /// work the hub could start now, which one held for nobody, woken the
+    /// same way, does. Hive is told, whoever was told an answer that woke it,
+    /// and in another thread than the Hive thread whose act woke it; only one
+    /// that resumed it by hand knows, and then nobody is told and it is held
+    /// for no one.
+    #[test]
+    fn an_outside_held_item_woken_sweeps_nothing_and_is_never_reserved_for_who_woke_it() {
+        let mut s = Scene::new();
+        let (woken, other) = (s.ready("The caterer's quote"), s.ready("Print the menus"));
+        let another = json!({ "project": s.project, "title": "Hive, too" });
+        let boss: ThreadId = s.made(None, "thread.create", another).parse().unwrap();
+        let hive = s.hive.clone();
+        let mut cases = vec![(false, false, false, false)];
+        for by_hive in [false, true] {
+            // An answer told to its asker resumes nothing by hand.
+            cases.extend(
+                [(false, false), (true, false), (false, true)]
+                    .map(|(was_told, resumed)| (true, by_hive, was_told, resumed)),
+            );
+        }
+        for (outside, by_hive, was_told, resumed) in cases {
+            let case =
+                format!("outside {outside}, by Hive {by_hive}, told {was_told}, resumed {resumed}");
+            let actor = if by_hive {
+                Actor::Thread {
+                    thread: boss.clone(),
+                }
+            } else {
+                Actor::Hub
+            };
+            // Undone at the end, so each case starts from the same record.
+            let undone = s.store.with_ctx(actor, NOW + HOUR, |ctx| {
+                for id in [&boss, &hive] {
+                    let mut row: Thread = ctx.need(id.as_str())?;
+                    row.state = ThreadState::Running;
+                    ctx.put(&mut row)?;
+                }
+                let mut row: Item = ctx.need(woken.as_str())?;
+                row.holder = if outside {
+                    Holder::Outside {
+                        who: "The caterer".into(),
+                    }
+                } else {
+                    Holder::None
+                };
+                // The worker told of it as it was filed had it.
+                row.placing = None;
+                ctx.put_item(&mut row)?;
+                let mut ready: Item = ctx.need(other.as_str())?;
+                ready.auto_dispatch = true;
+                ctx.put_item(&mut ready)?;
+                let before = ctx.events.len();
+                let trigger = if resumed { "item_woken" } else { "wake_fired" };
+                super::item_woken(
+                    ctx,
+                    woken.as_str(),
+                    trigger,
+                    was_told.then_some(&hive),
+                    resumed,
+                )?;
+                let after = ctx.events[before..].to_vec();
+                let started = after
+                    .iter()
+                    .any(|e| e.kind == EventKind::ItemDispatched && e.row.id == other.as_str());
+                assert_eq!(started, !outside, "{case}: {after:?}");
+                if outside {
+                    let placing = ctx.need::<Item>(woken.as_str())?.placing;
+                    let said = told(&after);
+                    if by_hive && resumed {
+                        assert!(said.is_empty(), "{case}: {said:?}");
+                        assert_eq!(placing, None, "{case}");
+                    } else {
+                        assert_eq!(said.len(), 1, "{case}: {said:?}");
+                        assert_eq!(
+                            said[0].detail["why"], "Woken: The caterer's quote",
+                            "{case}"
+                        );
+                        let heard: ThreadId =
+                            said[0].detail["thread"].as_str().unwrap().parse().unwrap();
+                        assert!(heard != boss && heard != hive, "{case}: {heard}");
+                        let queued = ctx.need::<Thread>(heard.as_str())?.queued;
+                        assert!(
+                            queued
+                                .iter()
+                                .any(|m| m.text.contains("Woken: The caterer's quote")),
+                            "{case}: {queued:?}"
+                        );
+                        assert_eq!(placing.as_ref(), Some(&heard), "{case}");
+                    }
+                    assert!(ctx.pending_unblock_wakes.is_empty(), "{case}");
+                }
+                crate::ctx::conflict::<()>("undone")
+            });
+            assert!(
+                format!("{undone:?}").contains("undone"),
+                "{case}: {undone:?}"
+            );
         }
     }
 
