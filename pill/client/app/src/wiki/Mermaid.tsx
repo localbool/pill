@@ -2,15 +2,15 @@
 // drawn in a hidden frame of its own (`diagramFrame.ts`): the app's sandbox host page (`shell/sandboxFrame.ts`), served
 // with a policy of its own (`sandbox allow-scripts allow-forms`), and the frame itself `sandbox="allow-scripts"` with no
 // same-origin and no forms (a frame gets only the flags both say), so an opaque origin with no reach into the app; the host writes the diagram page it is handed, whose own
-// policy blocks every load but its own two scripts (by a nonce of its own), inline style and `data:` pictures. Mermaid itself may still try to load
-// what a diagram names (a picture shape, a participant's icon, a stylesheet's `url(…)`): in the frame the browser
-// blocks it before anything leaves the device, whatever policy the page around it has (a desktop hub serves the app
-// with none). Mermaid's bundle is loaded as text only when a page has a diagram, and the frame is made once, then
+// policy blocks every load but its own two scripts (by a nonce of its own), inline style and `data:` pictures. Mermaid 13 draws
+// without the page (it writes an SVG as text, and fetches nothing), and should anything it is given ever try to load, in
+// the frame the browser blocks it before it leaves the device, whatever policy the page around it has (a desktop hub
+// serves the app with none). Mermaid's bundle is loaded as text only when a page has a diagram, and the frame is made once, then
 // reused; diagrams go to it only over the port its own page handed over. One that does not answer a diagram in time,
 // or leaves its own page, is taken down and made again for the next; one that never starts is not made again.
 // Before that a diagram is still read for the plainest ways to reach elsewhere (`refusal`, `diagram.ts`) and, holding
-// any, shown as its source; it is drawn with `securityLevel: "strict"`, labels as plain SVG text, and the settings a
-// diagram could change for itself locked (`SECURE`). The SVG the frame sends back is cleaned once more (`cleanSvg`)
+// any, shown as its source; it is drawn with `securityLevel: "stricter"` (no address but a relative one) and no pictures
+// in labels, labels as SVG text, and the settings a diagram could change for itself locked (`SECURE`). The SVG the frame sends back is cleaned once more (`cleanSvg`)
 // and shown as a picture (`<img>` from a `data:` address), never put into the page as markup, so nothing in it can run
 // or load. Drawn in the app's own colours, again when Dark or Light changes; held still under reduced motion. A
 // diagram that does not draw shows its source, said plainly; a tap opens it in Review to zoom.
@@ -22,7 +22,7 @@ import { svgUrl } from "../md/imageRef";
 import { blobOfDataUrl, openDeliverableOverlay } from "../deliverables/overlayStore";
 import { focusScroller } from "../md/Words";
 import { Ic } from "../ui";
-import { DIAGRAM_MOST, SECURE, cleanSvg, diagramTitle, plainSource, refusal } from "./diagram";
+import { DIAGRAM_MOST, EDGES_MOST, SECURE, cleanSvg, diagramTitle, plainSource, refusal } from "./diagram";
 import { FRAME_STYLE, frameToken, framePage, readReply } from "./diagramFrame";
 import type { FrameReply } from "./diagramFrame";
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
@@ -290,20 +290,24 @@ function sized(svg: string, reduced: boolean): string {
   return new XMLSerializer().serializeToString(root);
 }
 
-/** The settings every diagram is drawn with: the app's colours, plain SVG labels, and what a diagram may not change. */
+/**
+ * The settings every diagram is drawn with: the app's colours, and what a diagram may not change. `output.cssVariables`
+ * off writes each colour as itself: Mermaid's own way is variables in the drawing's root `style`, which `sized` takes
+ * off. `maxEdges` stays at what it was before Mermaid 13 raised it tenfold: a phone lays the diagram out too.
+ */
 function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
   return {
     startOnLoad: false,
-    securityLevel: "strict",
+    securityLevel: "stricter",
+    imageLabels: false,
     secure: [...SECURE],
     maxTextSize: DIAGRAM_MOST,
+    maxEdges: EDGES_MOST,
     theme: "base",
     darkMode: dark,
     themeVariables: palette(at, dark),
     fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
-    htmlLabels: false,
-    flowchart: { htmlLabels: false },
-    deterministicIds: true,
+    output: { cssVariables: false },
     suppressErrorRendering: true,
   };
 }

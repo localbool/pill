@@ -20,14 +20,13 @@ const OFL = [
   "OFL-Liberation.txt", "OFL-Newsreader.txt", "OFL-TinosCF.txt",
   "LICENSE-Caladea.txt", "LICENSE-Carlito.txt", "LICENSE-Liberation.txt", "LICENSE-Vazirmatn.txt",
 ];
-const OTHERS = ["EPL-2.0.txt", "LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];
+const OTHERS = ["LICENSE-Apache-2.0.txt", "LICENSE-GPL-3.0.txt", "LICENSE-LGPL-3.0.txt", "LICENSE-Unicode-3.0.txt", "LICENSE-cmaps.txt", "LICENSE-standard-fonts.txt", "NOTICE", "NOTICE.txt", "THIRD_PARTY_NOTICES.md"];
 
 test("public/licenses holds every licence text and notice, each its source's bytes", () => {
   assert.deepEqual(problems(), []);
   assert.deepEqual(readdirSync(LICENSES).sort(), [...OFL, ...OTHERS].sort());
   for (const name of OFL) assert.match(text(name), /SIL OPEN FONT LICENSE\s+Version 1\.1/i, name);
   assert.match(text("LICENSE-Apache-2.0.txt"), /Apache License\s+Version 2\.0, January 2004/);
-  assert.match(text("EPL-2.0.txt"), /^Eclipse Public License - v 2\.0\n/);
   assert.match(text("LICENSE-Unicode-3.0.txt"), /^UNICODE LICENSE V3\n\nCOPYRIGHT AND PERMISSION NOTICE\n/);
   assert.match(text("LICENSE-GPL-3.0.txt"), /GNU GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
   assert.match(text("LICENSE-LGPL-3.0.txt"), /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3, 29 June 2007/);
@@ -77,19 +76,21 @@ test("THIRD_PARTY_NOTICES.md has the NOTICE of every Apache-2.0 package shipped,
   for (const name of ["@pierre/highlights", "@pierre/theme", "@pierre/trees", "@pierre/words"]) assert.ok(seen.includes(name), `${name} has its NOTICE`);
 });
 
-test("THIRD_PARTY_NOTICES.md says the build changes Mermaid's bundle, elkjs in it too, and where those changes are", () => {
+test("THIRD_PARTY_NOTICES.md says Mermaid's bundle is as published, and names each project whose notice the bundle ends with", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
   const section = /\n## Mermaid in the pill\.dev web client\n([^]*?)\n## /.exec(text("THIRD_PARTY_NOTICES.md"))?.[1].replace(/\s+/g, " ") ?? "";
-  assert.doesNotMatch(section, /unmodified|as published/i);
-  assert.match(section, /`ownTargets` in `pill\/client\/app\/vite\.config\.ts`/);
-  assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /export function ownTargets\(/, "the function it names");
-  // EPL-2.0 section 3.1(a): the source of elkjs as shipped, its changes with it.
-  const elk = /- elkjs, [^]*/.exec(section)?.[0] ?? "";
-  for (const said of [
-    "modifies `elkjs` in two places (`lib/elk-worker.js:161` and `lib/main.js:35`).",
-    // What is under EPL-2.0 too, and that nothing else of the repository is.
-    "Solely those modifications to `elkjs`—together with `frozenMermaid`, `ownTargets`, and their adjacent own-property helpers in `pill/client/app/vite.config.ts`—are made available under the [Eclipse Public License 2.0](https://www.eclipse.org/legal/epl-2.0/) (in addition to MIT) pursuant to EPL-2.0 § 3.1(a); the rest of pill.dev's own code in `pill-tech/pill` remains solely under the MIT License.",
-    "(The line numbers are those of elkjs's published package: the assignment to `_.toString`, and `Object.assign({}, options)`.)",
-  ]) assert.ok(elk.includes(said), said);
+  assert.match(section, /\(`mermaid\/dist\/mermaid\.min\.js`\), unmodified,/);
+  const { version } = JSON.parse(readFileSync(join(APP, "node_modules/mermaid/package.json"), "utf8"));
+  assert.ok(section.includes(` ${version} (MIT)`), `the version shipped, ${version}`);
+  // The bundle's own list, at its end: a heading is a name over a line of dashes.
+  const bundle = readFileSync(join(APP, "node_modules/mermaid/dist/mermaid.min.js"), "utf8");
+  const named = [...bundle.slice(bundle.indexOf("Third-party notices for mermaid")).matchAll(/\n([^\n]+)\n-{3,}\n/g)].map((m) => m[1]);
+  assert.ok(named.length >= 10, `read: ${named.join(", ")}`);
+  assert.deepEqual(named.filter((name) => !section.includes(name)), []);
+  // No package of anyone else's comes with it.
+  const { packages } = JSON.parse(readFileSync(join(APP, "package-lock.json"), "utf8"));
+  const seen = new Set(["mermaid"]);
+  for (const name of seen) for (const dep of Object.keys(packages[`node_modules/${name}`]?.dependencies ?? {})) seen.add(dep);
+  assert.deepEqual([...seen].filter((name) => name !== "mermaid" && !name.startsWith("@mermaid-js/")), []);
 });
 
 test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives it", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {

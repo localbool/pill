@@ -1,8 +1,8 @@
 // The code theme (src/design/pill-theme.mjs) under a frozen `Object.prototype`, as the desktop app's web view has it
 // (`"freezePrototype": true` in pill/desktop/tauri.conf.json): made as the module loads, and taken by Pierre's libraries.
 // Each case is a Node of its own that freezes the prototype first and imports after, as the web view does.
-// And what the build does to xterm.js, which assigns `toString` on a plain object as it loads, and to Mermaid, whose
-// libraries assign `valueOf`, `toString` and `constructor` (vite.config.ts).
+// And what the build does to xterm.js, which assigns `toString` on a plain object as it loads (vite.config.ts). Mermaid
+// needs nothing done to it: its bundle, as published, loads and draws there.
 // (The built chunks, in a browser: freeze-prototype-chunks.test.mjs.)
 
 import { test } from "node:test";
@@ -14,7 +14,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { load } from "./ts.mjs";
-import { ownNames, ownNamesIn, ownTargets } from "../vite.config.ts";
+import { ownNames, ownNamesIn } from "../vite.config.ts";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const THEME = JSON.stringify(resolve(APP, "src/design/pill-theme.mjs"));
@@ -103,27 +103,17 @@ test("its source map places what it moved where it was: the object, the value an
 
 const MERMAID = readFileSync(resolve(APP, "node_modules/mermaid/dist/mermaid.min.js"), "utf8");
 
-/** What `body` answers in a realm of its own with `Object.prototype` frozen, or not. */
-function realm(body, frozen) {
-  const context = vm.createContext({});
-  if (frozen) vm.runInContext("Object.freeze(Object.prototype)", context);
-  return vm.runInContext(body, context);
-}
-
-test("a script's assignments to a name the prototype holds are made under it, each the same as without it", () => {
-  const src = `"use strict";var strict=(function(){return this===undefined})();function F(){}F.prototype.constructor=F;var p=F.prototype;p.valueOf=function(){return 7};var o={};o.constructor=F,o.toString=function(){return "o"};var seen=[];for(var k in new F)seen.push(k);var copy=Object.assign.bind(Object),c=copy({a:1},null,{toString:function(){return "c"}},{b:2,valueOf:F});JSON.stringify([strict,+new F,String(o),o.constructor===F,Object.keys(o),seen,o.toString==F,Object.keys(p),String(c),c.valueOf===F,Object.keys(c)])`;
-  assert.throws(() => realm(src, true), { name: "TypeError" });
-  const plain = realm(src, false);
-  assert.equal(plain, '[true,7,"o",true,["constructor","toString"],["valueOf"],false,["valueOf"],"c",true,["a","toString","b","valueOf"]]');
-  assert.equal(realm(ownTargets(src), true), plain);
-  assert.equal(realm(ownTargets(src), false), plain);
-  for (const same of ["a.toString()===b;", "if(a.toString==i){}", "x=a.toString;", "f=a.valueOf=>1;"]) assert.equal(ownTargets(same), same);
-});
-
-test("Mermaid is one the build changes, whole: no such assignment is left, and it still starts strict", () => {
-  const made = ownTargets(MERMAID);
-  assert.notEqual(made, MERMAID);
-  assert.match(made, /^"use strict";const pillOwnName=/);
-  assert.equal(made.match(/(?<![\w$.])Object\.assign(?![\w$])/g).length, 2, "the helper's own two");
-  assert.deepEqual(made.match(/.{0,40}\.(?:constructor|toString|toLocaleString|valueOf|hasOwnProperty|isPrototypeOf|propertyIsEnumerable)=(?![=>]).{0,20}/g), null);
+test("Mermaid as published loads and draws where the prototype is frozen, the same as where it is not", async () => {
+  /** What Mermaid draws in a realm of its own, with no page at all, `Object.prototype` frozen or not. */
+  const drawn = async (frozen) => {
+    const context = vm.createContext({ setTimeout, clearTimeout, TextEncoder, TextDecoder, URL, performance, queueMicrotask, structuredClone });
+    if (frozen) vm.runInContext("Object.freeze(Object.prototype)", context);
+    vm.runInContext(MERMAID, context);
+    context.mermaid.initialize({ startOnLoad: false, securityLevel: "stricter", theme: "base" });
+    // Names the prototype holds, as a diagram's own.
+    return (await context.mermaid.render("d", "flowchart TD\n  constructor --> toString\n  valueOf --> constructor")).svg;
+  };
+  const svg = await drawn(true);
+  for (const name of ["constructor", "toString", "valueOf"]) assert.ok(svg.includes(`>${name}</text>`), name);
+  assert.equal(svg, await drawn(false));
 });

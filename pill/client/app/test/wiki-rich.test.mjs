@@ -590,7 +590,7 @@ test("diagrams: what plainly reaches elsewhere is refused before Mermaid sees it
   // A scheme split by a tab (which the URL parser would drop) is split by a space instead: no longer a scheme at all.
   assert.equal(D.plainSource("click A ht\ttps:example.invalid"), "click A ht tps:example.invalid");
   // Every setting a diagram could use to bring back HTML labels or restyle itself is locked, Mermaid's own too.
-  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "htmlLabels", "flowchart", "sequence", "class", "state", "er", "gantt", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "theme", "darkMode", "look", "layout"])
+  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "limits", "output", "linkSchemes", "imageLabels", "htmlLabels", "flowchart", "sequence", "class", "state", "er", "gantt", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "theme", "darkMode", "look", "layout"])
     assert.ok(D.SECURE.includes(k), k);
 });
 
