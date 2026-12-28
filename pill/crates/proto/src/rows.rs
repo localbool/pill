@@ -3196,14 +3196,17 @@ pub struct Claim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nudged_at: Option<Millis>,
     /// Periodic check-ins it stayed stalled through; reset to 0 on the
-    /// thread's next turn before a nudge, and on the claim's own word on
-    /// its item.
+    /// thread's next turn before a nudge, on the claim's own word on its
+    /// item, and as the last wait of its item resolves (with `active_at`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub idle_check_ins: u32,
     /// When the claim was last active: its turn's ends before a nudge, its
     /// own word on its item at any time. Frozen at the last activity
     /// before a nudge, so the nudge's own turn never restarts the idle
-    /// clock. Left out (a claim from before this was kept): its claim's
+    /// clock. Set by the hub too, to when the last wait of its item
+    /// resolved: the time it waited on purpose never counts as idle. Not
+    /// after a nudge, nor where its thread's last turn failed or that thread
+    /// resolved the wait itself. Left out (a claim from before this was kept): its claim's
     /// time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_at: Option<Millis>,

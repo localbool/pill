@@ -12,14 +12,18 @@
 //! stuck item, a lapsed lease, an archived thread or project, a claim the
 //! project does not govern (another project's thread, a wall, the
 //! assistant's conversations), nor the thread whose own act resolved it.
-//! A check-in is told for its next turn, never steered; a member's direct
-//! instruction already waiting in the claimer's queue is never stripped by
-//! joining the line into it.
+//! A check-in is told for its next turn, never steered; where a member's
+//! direct instruction already waits in the claimer's queue, the line waits
+//! behind it in a message of its own, and his word is never stripped.
 //!
 //! A time come or an event arrived fires the item's own wake, which tells
 //! the claimer itself (`threads/thread_wakes.rs`): that message is the only
 //! one, and the idle clock starts again with it all the same. Nor is one
-//! told the answer that resolved its wait told again that it did.
+//! told the answer that resolved its wait told again that it did, nor one
+//! told that the item or the ask it waited on is dropped or withdrawn. A
+//! wake a paused project held back tells it once the project goes on, and
+//! no line beside it; the Hive thread that holds the claim hears the line
+//! alone, never `A wait resolved: ` too.
 //!
 //! Run with `cargo test -p pill-record --test items claim_wait_resolved_wake::`.
 
@@ -661,6 +665,10 @@ fn text_part(id: &str) -> NewPart {
 /// An ask of the claimer's, the member's to answer, never Hive's: his
 /// answer carries his word.
 fn raise(w: &mut World, by: &ThreadId, item: Option<&ItemId>) -> AskId {
+    raise_titled(w, by, item, "Which venue for the launch?")
+}
+
+fn raise_titled(w: &mut World, by: &ThreadId, item: Option<&ItemId>, title: &str) -> AskId {
     made(&w.ok(
         World::agent(by),
         Command::AskRaise(AskRaise {
@@ -672,7 +680,7 @@ fn raise(w: &mut World, by: &ThreadId, item: Option<&ItemId>) -> AskId {
             item: item.cloned(),
             thread: Some(by.clone()),
             to: Some(w.owner.clone()),
-            title: "Which venue for the launch?".into(),
+            title: title.into(),
             attachments: Vec::new(),
             blocking: false,
             gate: None,
@@ -753,8 +761,9 @@ fn a_members_answer_waiting_for_the_claimer_keeps_his_word() {
     assert!(w.item(&item).open_waits().next().is_none(), "the premise: unblocked");
     let row = thread_row(&w, &claimer);
     let told: Vec<&QueuedMessage> = row.queued.iter().filter(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)).collect();
-    assert!(!told.is_empty() && told.iter().all(|m| m.directed_by.is_some()), "his answer keeps his word: {:?}", row.queued);
-    assert!(unblocked(&w, &claimer).is_empty(), "never joined into his word: {:?}", told_lines(&w, &claimer));
+    assert_eq!(told.iter().map(|m| m.directed_by.is_some()).collect::<Vec<_>>(), vec![true, false], "his answer keeps his word, the line behind it: {:?}", row.queued);
+    assert!(!told[0].text.contains("Unblocked: "), "never joined into his word: {}", told[0].text);
+    assert_eq!(unblocked(&w, &claimer), vec![line(WORK, &item, "closed")], "told that it goes on");
     assert_eq!(active_at(&w, &item), Some(w.now), "its clock starts again all the same");
 }
 
@@ -834,4 +843,301 @@ fn a_check_in_claimer_is_told_for_its_next_turn_never_steered() {
     let steered: Vec<&Event> = events_of(&closed.events, EventKind::ThreadSteered).into_iter().filter(|e| e.row.id == check_in.as_str()).collect();
     assert!(steered.is_empty(), "a check-in is never steered: {steered:?}");
     assert_eq!(unblocked(&w, &check_in), vec![line(WORK, &item, "closed")], "told for its next turn");
+}
+
+// ------------------------------- said once across a pause (#81689 Minor 1)
+
+fn pause(w: &mut World, project: &ProjectId) {
+    w.ok(w.member(), Command::ProjectPause(ProjectPause { project: project.clone(), reason: "On hold".into(), keep: Keep::default() }));
+}
+
+/// The project goes on, and the hub's next two ticks.
+fn goes_on(w: &mut World, project: &ProjectId) -> Vec<Event> {
+    w.ok(w.member(), Command::ProjectResume(OnProject { project: project.clone() }));
+    let mut events = w.tick();
+    w.pass(MINUTE);
+    events.extend(w.tick());
+    events
+}
+
+/// A whole turn of a thread, which takes what waits for it.
+fn turn(w: &mut World, thread: &ThreadId) {
+    w.hub(Command::HubTurnWanted(TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+    for message in thread_row(w, thread).queued {
+        w.hub(Command::HubQueuedSent(QueuedOne { thread: thread.clone(), message: message.id })).unwrap();
+    }
+    w.hub(Command::HubTurnEnded(OnThread { thread: thread.clone() })).unwrap();
+}
+
+/// The hidden worker an item was opened as it was filed is done and gone:
+/// what Hive hears of the item goes to the Hive thread that owns it.
+fn without_a_worker(w: &mut World, item: &ItemId) {
+    let scope = ReactionScope::Item { item: item.clone() };
+    let workers = |w: &World| -> Vec<Thread> {
+        w.store.all::<Thread>().unwrap().into_iter().filter(|t| t.state != ThreadState::Archived && t.origin.hub_scope() == Some(&scope)).collect()
+    };
+    for worker in workers(w) {
+        if !worker.queued.is_empty() {
+            turn(w, &worker.id);
+        }
+        if thread_row(w, &worker.id).state != ThreadState::Archived {
+            w.ok(w.member(), Command::ThreadArchive(OnThread { thread: worker.id }));
+        }
+    }
+    assert!(workers(w).is_empty(), "the premise: no worker of its own");
+}
+
+/// Every line and wake message waiting for a thread that says its item goes
+/// on, or what it waited on came.
+fn heard(w: &World, thread: &ThreadId) -> Vec<String> {
+    thread_row(w, thread).queued.into_iter().filter(|m| matches!(m.by, Actor::Hub)).map(|m| m.text).collect()
+}
+
+/// The item it waited on closes while the project is paused: its wake,
+/// held, tells it as the project goes on, and that is all it hears.
+#[test]
+fn an_item_closed_during_a_pause_is_said_once_as_the_project_goes_on() {
+    let mut w = World::new();
+    let launch = launch(&mut w, "Spring launch");
+    let elsewhere = self::launch(&mut w, "Autumn fair");
+    let claimer = w.thread(Some(&launch.project), "Writer");
+    let item = work(&mut w, &launch.outcome, WORK);
+    let dep = blocker(&mut w, &elsewhere.outcome, BLOCKER);
+    claim(&mut w, &claimer, &item);
+    waits(&mut w, &item, vec![WaitOn::Event { pattern: format!("item.closed:{dep}") }]);
+    pause(&mut w, &launch.project);
+
+    w.close(&dep, "Signed");
+    assert!(w.item(&item).open_waits().next().is_none(), "the premise: unblocked");
+    assert!(heard(&w, &claimer).is_empty(), "its held wake will say so: {:?}", heard(&w, &claimer));
+    assert_eq!(active_at(&w, &item), Some(w.now), "its clock starts again all the same");
+
+    goes_on(&mut w, &launch.project);
+    let wakes = wakes_told(&w, &claimer);
+    assert_eq!(wakes.len(), 1, "{wakes:?}");
+    assert_eq!(wakes[0].matches("Your wake ").count(), 1, "{wakes:?}");
+    assert!(wakes[0].contains(&format!("(for {item}): the event `item.closed:{dep}` arrived")), "{wakes:?}");
+    assert_eq!(heard(&w, &claimer).len(), 1, "said once: {:?}", heard(&w, &claimer));
+}
+
+/// Another thread's ask answered during the pause: the same.
+#[test]
+fn an_ask_answered_during_a_pause_is_said_once_as_the_project_goes_on() {
+    let mut w = World::new();
+    let launch = launch(&mut w, "Spring launch");
+    let claimer = w.thread(Some(&launch.project), "Writer");
+    let asker = w.thread(Some(&launch.project), "Venues");
+    let item = work(&mut w, &launch.outcome, WORK);
+    claim(&mut w, &claimer, &item);
+    let ask = raise(&mut w, &asker, None);
+    waits(&mut w, &item, vec![WaitOn::Event { pattern: format!("ask.answered:{ask}") }]);
+    pause(&mut w, &launch.project);
+
+    answer(&mut w, &ask);
+    assert!(w.item(&item).open_waits().next().is_none(), "the premise: unblocked");
+    assert!(heard(&w, &claimer).is_empty(), "its held wake will say so: {:?}", heard(&w, &claimer));
+
+    goes_on(&mut w, &launch.project);
+    assert_eq!((wakes_told(&w, &claimer).len(), heard(&w, &claimer).len()), (1, 1), "said once: {:?}", heard(&w, &claimer));
+}
+
+/// The claimer told the answer to its own ask during the pause is not woken
+/// by its item's held wake for the same answer once the project goes on.
+#[test]
+fn a_claimer_told_its_answer_during_a_pause_hears_nothing_more_as_the_project_goes_on() {
+    let mut w = World::new();
+    let launch = launch(&mut w, "Spring launch");
+    let claimer = w.thread(Some(&launch.project), "Writer");
+    let item = work(&mut w, &launch.outcome, WORK);
+    let other = blocker(&mut w, &launch.outcome, BLOCKER);
+    claim(&mut w, &claimer, &item);
+    let ask = raise(&mut w, &claimer, None);
+    // Another wait left open: told the answer all the same.
+    waits(&mut w, &item, vec![WaitOn::Event { pattern: format!("ask.answered:{ask}") }, on(&other)]);
+    pause(&mut w, &launch.project);
+    answer(&mut w, &ask);
+    let told = heard(&w, &claimer);
+    assert_eq!(told.len(), 1, "the premise: told the answer: {told:?}");
+
+    let events = goes_on(&mut w, &launch.project);
+    assert_eq!(heard(&w, &claimer), told, "nothing more");
+    assert!(events_of(&events, EventKind::WakeFired).is_empty(), "{events:?}");
+    w.close(&other, "Signed");
+    assert_eq!(unblocked(&w, &claimer), vec![line(WORK, &item, "closed")], "its last wait is news of its own");
+}
+
+/// A job that ends during the pause, another thread's: the same.
+#[test]
+fn a_job_that_ends_during_a_pause_is_said_once_as_the_project_goes_on() {
+    let mut w = World::new();
+    let launch = launch(&mut w, "Spring launch");
+    let claimer = w.thread(Some(&launch.project), "Writer");
+    let builder = w.thread(Some(&launch.project), "Site build");
+    let item = work(&mut w, &launch.outcome, WORK);
+    claim(&mut w, &claimer, &item);
+    let job: JobId = made(&w.ok(w.member(), command("job.start", json!({ "thread": builder, "command": "cargo test", "notify_on_end": false }))));
+    waits(&mut w, &item, vec![WaitOn::Event { pattern: format!("job.ended:{job}") }]);
+    pause(&mut w, &launch.project);
+
+    w.hub(Command::HubJobState(JobStateSet { job: job.clone(), state: JobState::Done, exit_code: Some(0), reason: None, placement: None, output_bytes: 3, output_tail: None, sandbox_id: None, sandbox_destroyed: false }))
+        .unwrap();
+    assert!(w.item(&item).open_waits().next().is_none(), "the premise: unblocked");
+    assert!(heard(&w, &claimer).is_empty(), "its held wake will say so: {:?}", heard(&w, &claimer));
+    assert_eq!(active_at(&w, &item), Some(w.now), "its clock starts again all the same");
+
+    goes_on(&mut w, &launch.project);
+    let queued = thread_row(&w, &claimer).queued;
+    assert_eq!(queued.len(), 1, "said once: {queued:?}");
+    assert_eq!(queued[0].job_ended.iter().map(|ended| &ended.job).collect::<Vec<_>>(), vec![&job], "with how it ended: {queued:?}");
+}
+
+/// An event no tick fires again: the line says it at once, or nothing would.
+#[test]
+fn a_thing_event_during_a_pause_is_said_by_the_line_alone() {
+    let mut w = World::new();
+    let launch = launch(&mut w, "Spring launch");
+    let claimer = w.thread(Some(&launch.project), "Writer");
+    let item = work(&mut w, &launch.outcome, WORK);
+    claim(&mut w, &claimer, &item);
+    waits(&mut w, &item, vec![WaitOn::Event { pattern: "deploy.done".into() }]);
+    let thing: ThingId = made(&w.ok(
+        World::agent(&launch.hive),
+        Command::ThingUpsert(ThingUpsert { id: None, key: "deploys.example/launch".into(), kind: "deploy".into(), source: "ci".into(), title: None, url: None, state: None, version: None, project: None }),
+    ));
+    pause(&mut w, &launch.project);
+
+    w.ok(World::agent(&launch.hive), Command::ThingReport(ThingReport { thing, state: None, version: None, event: Some("deploy.done".into()), check: None }));
+    assert_eq!(unblocked(&w, &claimer), vec![line(WORK, &item, "arrived")]);
+    goes_on(&mut w, &launch.project);
+    assert_eq!(heard(&w, &claimer).len(), 1, "said once: {:?}", heard(&w, &claimer));
+}
+
+// ------------------- dropped or withdrawn is said once (#81689 Minor 2)
+
+/// Told that the item it waited on was dropped, the claimer is not told that
+/// the wait resolved too; its clock starts again all the same.
+#[test]
+fn a_claimer_told_what_it_waited_on_was_dropped_is_not_told_twice() {
+    let mut w = World::new();
+    let launch = launch(&mut w, "Spring launch");
+    let claimer = w.thread(Some(&launch.project), "Writer");
+    let item = work(&mut w, &launch.outcome, WORK);
+    let dep = blocker(&mut w, &launch.outcome, BLOCKER);
+    claim(&mut w, &claimer, &item);
+    waits(&mut w, &item, vec![WaitOn::Event { pattern: format!("item.closed:{dep}") }]);
+    w.pass(HOUR);
+
+    let dropped = w.ok(w.member(), Command::ItemDrop(ItemNote { item: dep.clone(), note: "Not needed".into(), retention_sources: Vec::new() }));
+    assert!(w.item(&item).open_waits().next().is_none(), "the premise: unblocked");
+    let lines = told_lines(&w, &claimer);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(&format!("({dep}) was dropped and will never close.")), "{lines:?}");
+    assert_eq!(queued_for(&dropped.events, &claimer).len(), 1, "wanted once: {:?}", dropped.events);
+    assert_eq!(active_at(&w, &item), Some(w.now));
+}
+
+/// Waiting on the item itself, it has no wake to be told of: the line is all
+/// that says the wait is over.
+#[test]
+fn a_claimer_not_told_of_the_drop_is_told_the_wait_resolved() {
+    let mut w = World::new();
+    let p = parked(&mut w);
+    w.ok(w.member(), Command::ItemDrop(ItemNote { item: p.blocker.clone(), note: "Not needed".into(), retention_sources: Vec::new() }));
+    assert_eq!(told_lines(&w, &p.claimer), vec![line(WORK, &p.item, "dropped")]);
+}
+
+fn withdraw(ask: &AskId, note: &str) -> Command {
+    Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Vec::new(), ask: ask.clone(), note: note.into() })
+}
+
+/// An ask withdrawn: a claimer that did not ask hears its wake was
+/// cancelled, one that did hears the member's note, each once and with no
+/// line beside it. A quiet withdrawal tells no asker, so the line does.
+#[test]
+fn a_claimer_whose_awaited_ask_is_withdrawn_is_told_once() {
+    for (own, note, says) in [
+        (false, "", "was cancelled."),
+        (false, "Use the town hall", "was cancelled."),
+        (true, "Use the town hall", "Use the town hall"),
+        (true, "", "Unblocked: "),
+    ] {
+        let case = format!("its own ask {own}, note {note:?}");
+        let mut w = World::new();
+        let launch = launch(&mut w, "Spring launch");
+        let claimer = w.thread(Some(&launch.project), "Writer");
+        let asker = if own { claimer.clone() } else { w.thread(Some(&launch.project), "Venues") };
+        let item = work(&mut w, &launch.outcome, WORK);
+        claim(&mut w, &claimer, &item);
+        let ask = raise(&mut w, &asker, None);
+        waits(&mut w, &item, vec![WaitOn::Event { pattern: format!("ask.answered:{ask}") }]);
+        w.pass(HOUR);
+
+        let withdrawn = w.ok(w.member(), withdraw(&ask, note));
+        assert!(w.item(&item).open_waits().next().is_none(), "{case}: the premise: unblocked");
+        let lines = told_lines(&w, &claimer);
+        assert_eq!(lines.len(), 1, "{case}: {lines:?}");
+        assert!(heard(&w, &claimer)[0].contains(says), "{case}: {:?}", heard(&w, &claimer));
+        assert_eq!(queued_for(&withdrawn.events, &claimer).len(), 1, "{case}: wanted once: {:?}", withdrawn.events);
+        assert_eq!(active_at(&w, &item), Some(w.now), "{case}");
+    }
+}
+
+// ----------------------- the claimer is the Hive thread (#81689 Minor 3)
+
+/// The Hive thread that holds the claim owns the item, so what Hive hears of
+/// it goes there: it is told once, that its item goes on. Another's claim
+/// leaves Hive hearing of the wait as before.
+#[test]
+fn a_hive_thread_that_holds_the_claim_is_told_once() {
+    for hives in [false, true] {
+        let mut w = World::new();
+        let launch = launch(&mut w, "Spring launch");
+        let hive_role = w.project_role(&launch.project, ProjectRole::Hive);
+        let lead = w.thread_in(&launch.project, &hive_role, "Launch lead");
+        assert!(!thread_row(&w, &lead).members_discussion(), "the premise: no member's discussion");
+        let claimer = if hives { lead } else { w.thread(Some(&launch.project), "Writer") };
+        let item = work(&mut w, &launch.outcome, WORK);
+        without_a_worker(&mut w, &item);
+        claim(&mut w, &claimer, &item);
+        let go = hold(&mut w, Releases::Go { member: None }, std::slice::from_ref(&item));
+        w.pass(HOUR);
+
+        let released = w.ok(w.member(), Command::HoldRelease(OnHold { hold: go }));
+        let lines = told_lines(&w, &claimer);
+        assert_eq!(lines, vec![line(WORK, &item, "released")], "Hive's {hives}");
+        assert_eq!(queued_for(&released.events, &claimer).len(), 1, "wanted once, Hive's {hives}: {:?}", released.events);
+        let told_hive = events_of(&released.events, EventKind::HiveTold).iter().filter(|e| e.detail["why"].as_str().is_some_and(|why| why.starts_with("A wait resolved: "))).count();
+        assert_eq!(told_hive, usize::from(!hives), "Hive's {hives}: {:?}", released.events);
+    }
+}
+
+// ----------- a member's word and what else is told, either first (M8)
+
+/// His answer that comes while a told message without his word waits is told
+/// in a message of its own, carrying it; so is what is told after it. Neither
+/// is lost, and what carries no word gains none.
+#[test]
+fn a_members_answer_is_never_joined_with_what_carries_no_word() {
+    let mut w = World::new();
+    let p = parked(&mut w);
+    let second = work(&mut w, &p.launch.outcome, "Print the flyers");
+    let dep = blocker(&mut w, &p.launch.outcome, "Flyer proofs");
+    claim(&mut w, &p.claimer, &second);
+    waits(&mut w, &second, vec![WaitOn::Event { pattern: format!("item.closed:{dep}") }]);
+    let (first, again) = (raise(&mut w, &p.claimer, None), raise_titled(&mut w, &p.claimer, None, "Which caterer for the launch?"));
+
+    // No word waits: the line. Then his answers, joined to each other alone.
+    w.close(&p.blocker, "Signed");
+    assert_eq!(unblocked(&w, &p.claimer).len(), 1, "the premise: the line waits");
+    answer(&mut w, &first);
+    answer(&mut w, &again);
+    // Then word of no one's again.
+    w.ok(w.member(), Command::ItemDrop(ItemNote { item: dep.clone(), note: "Not needed".into(), retention_sources: Vec::new() }));
+
+    let told: Vec<(bool, String)> =
+        thread_row(&w, &p.claimer).queued.into_iter().filter(|m| m.id.starts_with(TOLD) && matches!(m.by, Actor::Hub)).map(|m| (m.directed_by.is_some(), m.text)).collect();
+    assert_eq!(told.iter().map(|(his, _)| *his).collect::<Vec<_>>(), vec![false, true, false], "{told:?}");
+    assert!(told[0].1.contains("Unblocked: ") && !told[0].1.contains("harbour hall"), "{told:?}");
+    assert_eq!(told[1].1.matches("harbour hall").count(), 2, "both answers, together: {told:?}");
+    assert!(told[2].1.contains("was dropped and will never close"), "{told:?}");
 }

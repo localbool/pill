@@ -398,8 +398,11 @@ fn taking_an_answer_back_takes_its_notes_files_out_of_what_waits() {
 
     let right = kept("right.png", "image/png", 2_000);
     w.ok(w.member(), answer(&ask, "p1", AnswerValue::Yes, "", Noted::files(&[&right])));
+    // Behind it: his word is never joined into what carries none.
     let waiting = told(&w, &asker);
-    assert_eq!(waiting[0].attachments, vec![right], "only the note that stands");
+    assert_eq!(waiting.iter().map(|m| m.directed_by.is_some()).collect::<Vec<_>>(), vec![false, true], "{waiting:?}");
+    assert!(waiting[0].attachments.is_empty(), "{:?}", waiting[0].attachments);
+    assert_eq!(waiting[1].attachments, vec![right], "only the note that stands");
 }
 
 /// A later answer that closes the branch a note's files were given on

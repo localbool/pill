@@ -138,9 +138,55 @@ fn cancel_ask_wakes(ctx: &mut Ctx, ask: &Ask, why: &str, tell_asker: bool, expli
         keep_thread_times: false,
         tells_actor: false,
     };
-    let woken = let_go_of_event(ctx, &gone, &|ctx, target| ask_reaches(ctx, ask, true, target))?;
+    let own_words = asker_told_apart(ctx, ask, explicit)?;
+    let told = |ctx: &Ctx, thread: &ThreadId, woken: bool| -> R<Option<ToldOf>> {
+        if ctx.actor.thread() == Some(thread) || !may_hear_of_cancelled(ctx, thread)? {
+            return Ok(None);
+        }
+        Ok(match (tell_asker, withdrawal_spoken_for(ask, thread, explicit)) {
+            (true, _) => (woken || ask.thread.as_ref() == Some(thread)).then_some(ToldOf::Gone),
+            (false, true) => (own_words && ask.thread.is_some()).then_some(ToldOf::Answered),
+            (false, false) => woken.then_some(ToldOf::Gone),
+        })
+    };
+    let woken = let_go_of_event(ctx, &gone, &|ctx, target| ask_reaches(ctx, ask, true, target), &told)?;
     tell_ask_withdrawn(ctx, ask, why, &woken, tell_asker, explicit)
 }
+
+/// Whether the threads that asked are told in the withdrawal's own words, by
+/// whoever withdrew it rather than by [`tell_ask_withdrawn`]: a rule that
+/// answers the ask, or a dismissal with a note (`ask.withdraw`: the member's,
+/// or the owner's assistant's for the owner). A quiet one tells them nothing;
+/// one with references alone may not tell each, so it is not counted on.
+fn asker_told_apart(ctx: &Ctx, ask: &Ask, explicit: bool) -> R<bool> {
+    let Some(withdrawn) = &ask.withdrawn else {
+        return Ok(false);
+    };
+    if withdrawn.rule.is_some() {
+        return Ok(true);
+    }
+    let noted = explicit && (!withdrawn.note.is_empty() || !withdrawn.note_files.is_empty());
+    Ok(noted && (matches!(ctx.actor, Actor::Member { .. }) || crate::reduce::ask::owners_assistant_member(ctx, Some(ask))?.is_some()))
+}
+
+/// What a change tells an item's claimer itself of what resolves the item's
+/// wait, so that it is not told that the wait resolved too
+/// ([`resolve_waits_told`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToldOf {
+    /// What came of its own ask, in the words of whoever answered it or
+    /// dismissed it with a note: a turn of theirs, whoever's the item is.
+    Answered,
+    /// That what it waited on will never come (an item dropped, an ask
+    /// withdrawn), said on behalf of whoever ended that. Of a routine's
+    /// run's item it hears what Hive is told too, as that run's: the turn
+    /// that takes the item up is the run's (invariant 9).
+    Gone,
+}
+
+/// What a change tells a thread of an event that will never come, if
+/// anything, given whether a wake of the thread's own on it went.
+type TellsOf<'a> = dyn Fn(&Ctx, &ThreadId, bool) -> R<Option<ToldOf>> + 'a;
 
 /// An event only the hub fires that will never come now (an ask withdrawn,
 /// an item dropped or gone), and what is said of what waited on it.
@@ -195,8 +241,16 @@ fn untold_actor(ctx: &Ctx, gone: &EventGone, target: &WakeTarget) -> R<bool> {
 /// stuck word cleared; the wakes its waits, a time hold and what it closes
 /// on need are not park wakes ([`park_wakes_of`]). An item's wait in an
 /// archived project is resolved all the same (nothing of it is told:
-/// [`tell_hive_of_item`]).
-fn let_go_of_event(ctx: &mut Ctx, gone: &EventGone, reaches: &dyn Fn(&Ctx, &WakeTarget) -> R<bool>) -> R<Vec<ThreadId>> {
+/// [`tell_hive_of_item`]). `told` says what the caller tells a thread of the
+/// event gone, if anything, given whether a wake of its own went: the claimer
+/// of an item that waited on it, told so, is not told that its item is
+/// unblocked too.
+fn let_go_of_event(
+    ctx: &mut Ctx,
+    gone: &EventGone,
+    reaches: &dyn Fn(&Ctx, &WakeTarget) -> R<bool>,
+    told: &TellsOf,
+) -> R<Vec<ThreadId>> {
     let name = gone.name;
     let mut woken: Vec<ThreadId> = Vec::new();
     // Each item a wake went of, whether one of them goes back to the hub's
@@ -248,7 +302,12 @@ fn let_go_of_event(ctx: &mut Ctx, gone: &EventGone, reaches: &dyn Fn(&Ctx, &Wake
             continue;
         };
         if reaches(ctx, &WakeTarget::Item { item })? {
-            resolve_waits(ctx, &waiter, gone.resolved, &|on| matches!(on, WaitOn::Event { pattern } if pattern == name))?;
+            let claimer = ctx.get::<Item>(&waiter)?.and_then(|row| row.claim).map(|claim| claim.thread);
+            let heard = match claimer {
+                Some(claimer) => told(ctx, &claimer, woken.contains(&claimer))?.map(|of| (claimer, of)),
+                None => None,
+            };
+            resolve_waits_told(ctx, &waiter, gone.resolved, &|on| matches!(on, WaitOn::Event { pattern } if pattern == name), heard.as_ref().map(|(claimer, of)| (claimer, *of)))?;
         }
     }
     // An item parked on the event would stay parked for good: with no park
@@ -351,19 +410,24 @@ fn tell_ask_withdrawn(ctx: &mut Ctx, ask: &Ask, why: &str, woken: &[ThreadId], a
         }
         return Ok(());
     }
-    // The thread its caller speaks for: the asking thread, or (with none)
-    // the thread that raised it, as a lapse tells it (`setting.rs`).
-    let asker = ask.thread.clone().or_else(|| match &ask.raised.by {
-        Actor::Thread { thread } => Some(thread.clone()),
-        _ => None,
-    });
-    let spoken_for = |thread: &ThreadId| asker.as_ref() == Some(thread) || (explicit && ask.merged.iter().any(|m| m.thread.as_ref() == Some(thread)));
-    for thread in woken.iter().filter(|thread| !spoken_for(thread)) {
+    for thread in woken.iter().filter(|thread| !withdrawal_spoken_for(ask, thread, explicit)) {
         if may_hear_of_cancelled(ctx, thread)? {
             queue_told(ctx, thread, &cancelled)?;
         }
     }
     Ok(())
+}
+
+/// Whether what `thread` hears of the ask withdrawn is its withdrawer's to
+/// say, not [`tell_ask_withdrawn`]'s: the asking thread, or (with none) the
+/// thread that raised it, as a lapse tells it (`setting.rs`); of an ask's own
+/// command (`explicit`), every thread merged into it too.
+fn withdrawal_spoken_for(ask: &Ask, thread: &ThreadId, explicit: bool) -> bool {
+    let asker = ask.thread.as_ref().or(match &ask.raised.by {
+        Actor::Thread { thread } => Some(thread),
+        _ => None,
+    });
+    asker == Some(thread) || (explicit && ask.merged.iter().any(|m| m.thread.as_ref() == Some(thread)))
 }
 
 /// Whether a thread whose wake was cancelled (its ask withdrawn, its item
@@ -1226,10 +1290,16 @@ pub(crate) fn resolve_waits(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn 
     resolve_waits_told(ctx, item, how, matches, None)
 }
 
-/// [`resolve_waits`], where this change told `told` already of what
-/// resolves them (an ask's answer): the item's own thread told so is not
-/// told again that the wait resolved ([`item_heard_by`]).
-fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&WaitOn) -> bool, told: Option<&ThreadId>) -> R<()> {
+/// [`resolve_waits`], where this change tells `told` itself of what
+/// resolves them (an ask's answer; an ask withdrawn or an item dropped, that
+/// will never come): the item's own thread told so is not told again that
+/// the wait resolved ([`item_heard_by`]), nor by a wake of the item's on it
+/// that a pause held back ([`let_go_of_told_wakes`]). Where the item's
+/// claimer is the one that hears what Hive is told of it, it hears one line:
+/// that its item is unblocked ([`wake_claim_unblocked`]), or, of a routine's
+/// run's item, what Hive is told, as that run's: beside word that what it
+/// waited on is gone too ([`ToldOf::Gone`]), which is not that run's.
+fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&WaitOn) -> bool, told: Option<(&ThreadId, ToldOf)>) -> R<()> {
     let Some(mut row) = ctx.get::<Item>(item)? else {
         return Ok(());
     };
@@ -1246,8 +1316,30 @@ fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&Wa
     }
     if !resolved.is_empty() {
         restart_unblocked_clock(ctx, &mut row)?;
-        ctx.put_item(&mut row)?;
         let ready = row.state == ItemState::Open && row.open_waits().count() == 0;
+        let why = format!("A wait resolved: {}", row.title);
+        let (told, of) = (told.map(|(thread, _)| thread), told.map(|(_, of)| of));
+        let tells_hive = !(ready && hives_to_place(&row)) && row.state == ItemState::Open && !pending_by_rule(ctx, &row)?;
+        // Its claimer, about to be told that its item is unblocked, where it
+        // is the one that would hear what Hive is told too: it hears one.
+        let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
+        let mut claimer = if tells_hive { unblocked_claimer(ctx, &row)?.filter(|thread| told != Some(&thread.id)) } else { None };
+        if let Some(thread) = &claimer {
+            if !with_acting_for(ctx, row.from_routine.clone(), |ctx| item_heard_by(ctx, &row, &why, &thread.id))? {
+                claimer = None;
+            }
+        }
+        // Of a routine's run's item, what Hive is told: it is that run's,
+        // and so is the turn it starts (invariant 9), where the other line
+        // would be nobody's. Else the other, which says what to do.
+        let as_the_runs = row.from_routine.is_some() && row.from_routine != mark;
+        let by_the_line = claimer.is_some() && !as_the_runs;
+        let hears_as_hive = claimer.filter(|_| as_the_runs).map(|thread| thread.id);
+        let told = hears_as_hive.as_ref().or(told);
+        if told.is_some() && row.claim.as_ref().map(|claim| &claim.thread) == told {
+            let_go_of_told_wakes(ctx, &mut row, &resolved)?;
+        }
+        ctx.put_item(&mut row)?;
         let mut detail = json!({ "how": how, "on": resolved, "ready": ready });
         if let Some(told) = told {
             detail["told"] = json!(told);
@@ -1260,15 +1352,38 @@ fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&Wa
         // routine's run's behalf when a run filed, handed on or woke it
         // (invariant 9), whoever resolved the wait (a due hold the hub
         // released, a member); else as whoever did.
-        if !(ready && hives_to_place(&row)) && row.state == ItemState::Open && !pending_by_rule(ctx, &row)? {
-            let why = format!("A wait resolved: {}", row.title);
+        if tells_hive && !by_the_line {
             with_acting_for(ctx, row.from_routine.clone(), |ctx| match told {
-                // Its to place all the same, as when it is told of it.
-                Some(told) if item_heard_by(ctx, &row, &why, told)? => reserve_for_worker(ctx, &row.id, told),
+                // Its to place all the same, as when it is told of it. Told
+                // only that what it waited on is gone, it hears this too of
+                // a routine's run's item: nothing else is that run's.
+                Some(told) if !(as_the_runs && (hears_as_hive.is_some() || of == Some(ToldOf::Gone))) && item_heard_by(ctx, &row, &why, told)? => reserve_for_worker(ctx, &row.id, told),
                 _ => tell_hive_of_item(ctx, &row, &why),
             })?;
         }
     }
+    Ok(())
+}
+
+/// The wakes of an item on the events of its waits just resolved (`on`),
+/// still pending as its project, or its claimer's, is paused or stopped:
+/// they would tell its claimer, once it runs again, what this change tells
+/// it already. Let go, as they would have fired with no word more had
+/// nothing held them ([`WakeDelivery::quiet`]). The caller writes `row`.
+fn let_go_of_told_wakes(ctx: &mut Ctx, row: &mut Item, on: &[WaitOn]) -> R<()> {
+    // One parked comes back by its wake.
+    if row.state != ItemState::Open {
+        return Ok(());
+    }
+    for mut wake in ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(row.id.to_string())])? {
+        let Some(event) = wake.event.clone() else { continue };
+        if on.iter().any(|on| matches!(on, WaitOn::Event { pattern } if *pattern == event)) {
+            wake.state = WakeState::Cancelled;
+            ctx.put(&mut wake)?;
+            ctx.emit(EventKind::WakeCancelled, ctx::row_ref(&wake), json!({ "why": "told" }));
+        }
+    }
+    row.wake_due = wake_due_of(ctx, &row.id)?;
     Ok(())
 }
 
@@ -1437,8 +1552,9 @@ fn wake_fired(ctx: &mut Ctx, event: &Event) -> R<()> {
     item_woken(ctx, id, "wake_fired", told_of(event).as_ref())
 }
 
-/// The thread told already, in the same change, of what woke an item or
-/// resolved its wait (an ask's answer: `told` in the event's detail).
+/// The thread told, in the same change, of what woke an item or resolved
+/// its wait (an ask answered or withdrawn, an item dropped, what Hive is told
+/// of a routine's run's item: `told` in the event's detail).
 fn told_of(event: &Event) -> Option<ThreadId> {
     event.detail["told"].as_str().and_then(|id| ThreadId::parse(id).ok())
 }
@@ -1535,7 +1651,7 @@ fn wait_resolved(ctx: &mut Ctx, event: &Event) -> R<()> {
     };
     // In a project or outside any.
     if row.claim.is_some() {
-        return wake_claim_unblocked(ctx, row, event.detail["how"].as_str().unwrap_or("resolved"), told_of(event).as_ref());
+        return wake_claim_unblocked(ctx, row, event);
     }
     let Some(project) = row.project.clone() else {
         return Ok(());
@@ -1622,22 +1738,33 @@ fn restart_unblocked_clock(ctx: &Ctx, row: &mut Item) -> R<()> {
     Ok(())
 }
 
-/// A claimed item's last wait resolved (`how`: closed, released, arrived,
-/// ...) with no wake of the item's to say so: its claiming thread is told to
-/// go on with it, where it may be ([`unblocked_claimer`]). Only the item is
-/// named, never what it waited on. `told` is the thread this change told
-/// already of what resolved it (an ask's answer): not told again. A told
-/// message already waiting that carries a member's direct instruction is
-/// never joined (joining would drop it, `direct::joined`): the thread wakes
-/// for that message anyway.
-fn wake_claim_unblocked(ctx: &mut Ctx, row: Item, how: &str, told: Option<&ThreadId>) -> R<()> {
+/// A claimed item's last wait resolved (`event`'s `how`: closed, released,
+/// arrived, ...) and no wake of the item's fired on it (one that fires
+/// resolves the wait itself, [`fire_wake_as`], and tells the claimer): its
+/// claiming thread is told to go on with it, where it may be
+/// ([`unblocked_claimer`]). Only the item is named, never what it waited on.
+/// It is told once: not where this change told it already of what resolved
+/// the wait (`event`'s `told`: an ask answered or withdrawn, an item
+/// dropped, or what Hive is told of a routine's run's item), nor where a
+/// wake of the item's on that event, held back while a project is paused or
+/// stopped, tells it once that one goes on ([`held_wake_tells`]). Where a
+/// member's direct instruction waits for it, the line waits behind, in a
+/// message of its own ([`same_word`]).
+fn wake_claim_unblocked(ctx: &mut Ctx, row: Item, event: &Event) -> R<()> {
     let Some(thread) = unblocked_claimer(ctx, &row)? else {
         return Ok(());
     };
+    let told = told_of(event);
+    if told.as_ref() != Some(&thread.id) {
+        let on: Vec<WaitOn> = serde_json::from_value(event.detail["on"].clone()).unwrap_or_default();
+        if held_wake_tells(ctx, &row.id, &thread, &on)? {
+            return Ok(());
+        }
+    }
+    let how = event.detail["how"].as_str().unwrap_or("resolved");
     let (item, title) = (row.id, row.title);
     let kick = json!({ "unblocked": item });
-    let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
-    if told == Some(&thread.id) || told_open_for(&thread, mark.as_ref()).is_some_and(|at| thread.queued[at].directed_by.is_some()) {
+    if told.as_ref() == Some(&thread.id) {
         return kick_told(ctx, thread, kick);
     }
     let why = format!("Unblocked: {title} (`{item}`) — its wait resolved ({how}). Continue work on your claim or release it (`item_release`).");
@@ -1652,6 +1779,43 @@ fn wake_claim_unblocked(ctx: &mut Ctx, row: Item, how: &str, told: Option<&Threa
         kick_told(ctx, updated, kick)?;
     }
     Ok(())
+}
+
+/// Whether a wake of `item` on one of the events that resolved its waits
+/// (`on`) is still pending, held back while a project is paused or stopped,
+/// and will tell `thread`, its claimer, of that event once it goes on. Only
+/// an event the tick fires again then ([`sweep_answered_asks`],
+/// [`sweep_ended_jobs`], [`sweep_closed_items`]), and only where the claimer
+/// may hear of what it names, as each of them has it: any other (a thing's,
+/// a bare `job.ended`) came once, and nothing says so later.
+fn held_wake_tells(ctx: &Ctx, item: &ItemId, thread: &Thread, on: &[WaitOn]) -> R<bool> {
+    for wake in ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(item.to_string())])? {
+        let Some(name) = wake.event.as_deref().filter(|name| on.iter().any(|on| matches!(on, WaitOn::Event { pattern } if pattern == name))) else {
+            continue;
+        };
+        let tells = if let Some(id) = ask_named_by(name) {
+            match ctx.get::<Ask>(id)?.filter(|ask| ask.state == AskState::Answered) {
+                Some(ask) => Viewer::thread(ctx, thread)?.sees_ask(ctx, &ask)?,
+                None => false,
+            }
+        } else if let Some(id) = job_named_by(name) {
+            match ctx.get::<Job>(id)?.filter(|job| job.state.ended()) {
+                Some(job) => viewer_sees_job(ctx, &Viewer::thread(ctx, thread)?, &job)?,
+                None => false,
+            }
+        } else if let Some(id) = item_named_by(name) {
+            match ctx.get::<Item>(id)?.filter(|closed| closed.state == ItemState::Closed) {
+                Some(closed) => item_reaches(ctx, &closed, &WakeTarget::Thread { thread: thread.id.clone() })?,
+                None => false,
+            }
+        } else {
+            false
+        };
+        if tells {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The wake that says a ready item is nobody's ([`flush_unblock_wakes`]).
@@ -3544,7 +3708,7 @@ fn fire_ask_answered(
                 &waiter,
                 "arrived",
                 &|on| matches!(on, WaitOn::Event { pattern } if pattern == name),
-                told,
+                told.map(|thread| (thread, ToldOf::Answered)),
             )?;
         }
     }
@@ -4032,7 +4196,8 @@ fn cancel_item_closed_wakes(ctx: &mut Ctx, item: &Item, why: &str, by_rule: bool
         keep_thread_times: false,
         tells_actor: by_rule,
     };
-    let woken = let_go_of_event(ctx, &gone, &|ctx, target| item_reaches(ctx, item, target))?;
+    let told = |ctx: &Ctx, thread: &ThreadId, woken: bool| -> R<Option<ToldOf>> { Ok((woken && (by_rule || ctx.actor.thread() != Some(thread)) && may_hear_of_cancelled(ctx, thread)?).then_some(ToldOf::Gone)) };
+    let woken = let_go_of_event(ctx, &gone, &|ctx, target| item_reaches(ctx, item, target), &told)?;
     let line = format!("Item \u{201c}{}\u{201d} ({}) was {why} and will never close. Your wake on `{name}` was cancelled.", as_data(&item.title), item.id);
     for thread in &woken {
         if !may_hear_of_cancelled(ctx, thread)? {
@@ -4087,7 +4252,7 @@ pub(crate) fn sweep_closed_items(ctx: &mut Ctx) -> R<()> {
                     keep_thread_times: true,
                     tells_actor: false,
                 };
-                let_go_of_event(ctx, &gone, &|_, _| Ok(true))?;
+                let_go_of_event(ctx, &gone, &|_, _| Ok(true), &|_, _, _| Ok(None))?;
             }
         }
     }
@@ -9114,6 +9279,15 @@ fn same_mark(waiting: &QueuedMessage, mark: Option<&RoutineId>) -> bool {
     waiting.from_routine.as_ref() == mark
 }
 
+/// Whether a told message waiting in a thread's queue carries the same
+/// member's direct instruction as what is told now (`word`), or neither
+/// carries one. Joined across the two, the message would carry none
+/// (`direct::joined`, fail closed): his word would be lost to the turn it was
+/// for, whichever of them came first.
+fn same_word(waiting: &QueuedMessage, word: Option<&DirectAuth>) -> bool {
+    waiting.directed_by.as_ref().map(|auth| &auth.member) == word.map(|auth| &auth.member)
+}
+
 /// The newest told message still waiting in a thread's queue that more
 /// may be told into ([`told_anyway`]): the hub's, told in the app (a told
 /// message never came on a channel), not the one its running turn
@@ -9345,14 +9519,16 @@ pub(crate) fn notify_lease_lapsed(ctx: &mut Ctx, item: &Item, thread: &ThreadId)
 }
 
 /// What a Hive check-in is told (and what any thread is told of the answers
-/// to its asks) waits in its queue as one message for each routine's run it
-/// was told as, and one for nobody's ([`same_mark`]), a line for each thing
+/// to its asks) waits in its queue in messages apart for each routine's run
+/// it was told as and for nobody's ([`same_mark`]), a line for each thing
 /// told: until a turn takes it, a new line joins the newest message of its
 /// own mark wherever that waits in the queue, even behind other messages
 /// queued since, so what one thread is told as one run comes to it in one
-/// turn. Only word that an ask's answer no longer holds joins the message
-/// that tells the answer whatever its mark ([`correct_told`]). A thread is
-/// not told of what it did itself.
+/// turn. Not across a member's direct instruction ([`same_word`]): of
+/// nobody's run, what carries his word and what carries none wait apart, in
+/// the order told. Only word that an ask's answer no longer holds joins the
+/// message that tells the answer whatever its mark ([`correct_told`]). A
+/// thread is not told of what it did itself.
 ///
 /// A thread whose turn runs now is not made to wait for its end: what it
 /// is told is steered into that turn, durably ([`crate::reduce::run::steer_running`]).
@@ -9773,8 +9949,8 @@ pub(crate) fn queue_helper_told(ctx: &mut Ctx, thread: &ThreadId, why: &str) -> 
 }
 
 /// [`queue_helper_told`], carrying the member's direct instruction the
-/// helper's turn carried back up to its parent (`direct::up`): kept on the
-/// told message only while every line joined into it carries the same.
+/// helper's turn carried back up to its parent (`direct::up`): on a told
+/// message whose every line carries the same member's ([`same_word`]).
 pub(crate) fn queue_helper_told_directed(ctx: &mut Ctx, thread: &ThreadId, why: &str, directed: Option<DirectAuth>) -> R<()> {
     told_carrying(ctx, thread, &[why], false, &[], directed)
 }
@@ -9792,8 +9968,8 @@ fn told_anyway(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool,
 }
 
 /// [`told_anyway`], the told message carrying a member's direct
-/// instruction (`directed`): joined into a told message still waiting, it
-/// stays only when that one carries the same member's (fail closed).
+/// instruction (`directed`): joined only into a told message still waiting
+/// that carries the same member's ([`same_word`]), else one of its own.
 fn told_carrying(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool, attachments: &[AttachmentMeta], directed: Option<DirectAuth>) -> R<()> {
     let mark = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())?;
     told_carrying_marked(ctx, thread, whys, may_steer, attachments, directed, mark, None)
@@ -9819,7 +9995,8 @@ fn told_with_mark(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], attachments: 
 }
 
 /// [`told_carrying`], marked `mark`, joined to no message ahead of `from` in
-/// the thread's queue ([`last_told_of`]; none: any). An archived thread is
+/// the thread's queue ([`last_told_of`]; none: any), nor to one that carries
+/// another word of a member's, or none ([`same_word`]). An archived thread is
 /// told only what follows a message that waits there (`from`).
 #[allow(clippy::too_many_arguments)]
 fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_steer: bool, attachments: &[AttachmentMeta], directed: Option<DirectAuth>, mark: Option<RoutineId>, from: Option<usize>) -> R<()> {
@@ -9877,18 +10054,22 @@ fn told_carrying_marked(ctx: &mut Ctx, thread: &ThreadId, whys: &[&str], may_ste
     // The message a running turn took, until its node has it, is never
     // joined. Any other told message still waiting is (HM-1), the newest
     // of its mark, however many messages were queued behind it since (a
-    // board watch's wake, a peer's message): one told message for each
-    // routine's run, and one for nobody's, never a stack of either.
+    // board watch's wake, a peer's message): what is told as one routine's
+    // run waits in one message, and so does what is told as nobody's
+    // between two changes of whose word it carries (below).
     // Joined only to one told the same way: in the app (a told message
     // never came on a channel).
     // Joined only to one of the same routine's run, or of none
     // ([`same_mark`]): what it joins keeps its mark as it is. (Word that an
     // answer no longer holds is the one exception: [`correct_told`].)
     // Nor to one ahead of `from`, where what it follows waits.
+    // Nor across a member's direct instruction, whichever came first
+    // ([`same_word`]): it is told in a message of its own, behind.
     // Told on the doing of someone who showed the hub's local key alone, it
     // is no better than what they send themselves.
     let local_key = crate::reduce::direct::by_local_key(ctx)?;
-    match told_open_for(&row, mark.as_ref()).filter(|at| Some(*at) >= from) {
+    let word = directed.as_ref().filter(|_| mark.is_none());
+    match told_open_for(&row, mark.as_ref()).filter(|at| Some(*at) >= from && same_word(&row.queued[*at], word)) {
         Some(at) => {
             let message = &mut row.queued[at];
             message.text.push_str(&lines);

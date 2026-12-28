@@ -402,9 +402,11 @@ fn a_running_askers_waiting_message_loses_a_taken_back_upload() {
     assert!(waiting[0].text.contains("took back"), "{}", waiting[0].text);
     let second = kept("november.pdf", "application/pdf", 4_000);
     w.ok(w.member(), upload(&ask, "p1", &[&second]));
+    // Behind it: his word is never joined into what carries none.
     let waiting = told(&w, &asker);
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].attachments, vec![second], "only the upload that stands");
+    assert_eq!(waiting.iter().map(|m| m.directed_by.is_some()).collect::<Vec<_>>(), vec![false, true], "{waiting:?}");
+    assert!(waiting[0].attachments.is_empty(), "{:?}", waiting[0].attachments);
+    assert_eq!(waiting[1].attachments, vec![second], "only the upload that stands");
 }
 
 /// A later answer that closes the branch an upload was asked on clears it:

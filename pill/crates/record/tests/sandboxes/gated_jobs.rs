@@ -197,9 +197,15 @@ fn only_a_yes_names_the_job() {
     let id = kept_job(&w, &ask.id).id.unwrap();
     w.ok(w.member(), answer(&ask, AnswerValue::Yes));
     w.ok(w.member(), Command::AskTakeBack(AskTakeBack { ask: ask.id.clone(), part: ask.parts[0].id.clone() }));
-    let words = told(&w, &build);
-    let back = &words[words.find("took back").unwrap_or_else(|| panic!("{words}"))..];
-    assert!(back.contains("Do not act on any answer to it") && !back.contains(id.as_str()) && !back.contains("job_output"), "{back}");
+    // The yes waits in a message of its own (his word is never joined into
+    // what carries none), and each message that tells an answer to an ask of
+    // that title ends by saying it no longer holds.
+    let row = w.store.find::<Thread>(build.as_str()).unwrap().unwrap();
+    assert_eq!(row.queued.iter().map(|m| m.text.contains(id.as_str())).collect::<Vec<_>>(), vec![false, true], "{:?}", row.queued);
+    for words in row.queued.iter().map(|m| &m.text) {
+        let back = &words[words.find("took back").unwrap_or_else(|| panic!("{words}"))..];
+        assert!(back.contains("Do not act on any answer to it") && !back.contains(id.as_str()) && !back.contains("job_output"), "{back}");
+    }
 }
 
 /// A sandbox job asked of the member keeps its id the same way.
