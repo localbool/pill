@@ -262,6 +262,7 @@ for (const s of SURFACES) {
             })()`, (g) => !!g.words);
             assert.deepEqual(fit, { words: word, whole: true, line: true, apart: true, inside: true, sideways: 0 }, J(fit));
           }
+          await app.run(`(${pastRow}.scrollIntoView({ block: 'center' }), true)`);
           await shot(app, `phone320-${theme}-memory-updating`);
           await app.send("Emulation.setDeviceMetricsOverride", { width: s.width, height: s.height, deviceScaleFactor: 0, mobile: true });
           await app.until(`innerWidth === ${s.width}`, 10_000);
@@ -284,7 +285,8 @@ for (const s of SURFACES) {
         assert.equal(await app.run(`document.querySelector('.us-page .amn-count')?.textContent.trim()`), "1 server", "however it stands");
         await app.run(`(__pill.the().read = __pill.the().__read, true)`);
         await openProject();
-        const mine = await read(app, "a project's Places", PROJECT_PLACES, (g) => g[LAPTOP] && g[HOME] && g["Studio server"]);
+        // Its machines are on record; where else its tasks may go is read after them.
+        const mine = await read(app, "a project's Places", PROJECT_PLACES, (g) => g[LAPTOP] && g[HOME] && g["Studio server"] && g["Cloud sandboxes"]);
         assert.deepEqual([mine[LAPTOP], mine["Studio server"]], [{ state: "Updating", fault: false }, { state: "Up", fault: false }], J(mine));
         assert.notEqual(mine[HOME].state, "Up", `it is away: ${J(mine)}`);
         assert.equal(mine[HOME].fault, mine[HOME].state === "Offline", J(mine));
@@ -307,7 +309,7 @@ for (const s of SURFACES) {
         assert.equal(gone.fault, true, J(gone));
         await shot(app, `${s.name}-${theme}-place-offline`);
         await openProject();
-        await read(app, "a project's Places, the Home server offline", PROJECT_PLACES, (g) => g[HOME]?.state === "Offline" && g[HOME].fault === true && g[LAPTOP]?.state === "Updating");
+        await read(app, "a project's Places, the Home server offline", PROJECT_PLACES, (g) => g[HOME]?.state === "Offline" && g[HOME].fault === true && g[LAPTOP]?.state === "Updating" && g["Cloud sandboxes"]);
         await app.run(`(document.querySelector('.pjp .ppl').scrollIntoView({ block: 'center' }), true)`);
         await shot(app, `${s.name}-${theme}-project-places-offline`);
       }

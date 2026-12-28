@@ -32,10 +32,10 @@
 
 /* A search to pick several from hundreds (Except, Some projects): the picked ones as chips in the field, then the
    search; its list opens under it at the field's width and scrolls. */
-.spk{display:flex;align-items:flex-start;gap:4px;width:100%;max-width:420px;min-width:0;padding:2px 2px 2px 4px;border-radius:16px;background:var(--step);box-sizing:border-box}
+.spk{display:flex;align-items:flex-start;gap:4px;width:100%;max-width:420px;min-width:0;padding-block:2px;padding-inline:4px 2px;border-radius:16px;background:var(--step);box-sizing:border-box}
 .spk:focus-within{outline:2px solid var(--text);outline-offset:2px}
 .spk>.spk-f{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:4px;min-width:0;min-height:28px}
-.spk .spk-c{display:inline-flex;align-items:center;gap:2px;max-width:100%;height:24px;margin:2px 0;padding:0 2px 0 10px;border-radius:999px;background:var(--surf);color:var(--text);font:var(--t-ui)}
+.spk .spk-c{display:inline-flex;align-items:center;gap:2px;max-width:100%;height:24px;margin:2px 0;padding-block:0;padding-inline:10px 2px;border-radius:999px;background:var(--surf);color:var(--text);font:var(--t-ui)}
 .spk .spk-c[data-highlighted]{outline:2px solid var(--text);outline-offset:1px}
 .spk .spk-x{display:grid;place-items:center;flex:none;width:20px;height:20px;padding:0;border:0;border-radius:999px;background:none;color:var(--text-2);cursor:pointer}
 .spk .spk-x:hover{color:var(--text)}
@@ -68,7 +68,7 @@
 :is(.phn,.phw) .spk .spk-i,:is(.phn,.phw) .spk>.spk-t{height:40px}
 :is(.phn,.phw) .spk>.spk-t{width:40px}
 :is(.phn,.phw) .spk-o{min-height:44px}
-:is(.phn,.phw) .spk .spk-c{height:44px;margin:0;padding-left:14px}
+:is(.phn,.phw) .spk .spk-c{height:44px;margin:0;padding-inline-start:14px}
 :is(.phn,.phw) .spk .spk-x{width:44px;height:44px}
 :is(.phn,.phw) .spk .spk-i,:is(.phn,.phw) .spk>.spk-t{height:44px}
 :is(.phn,.phw) .spk>.spk-t{width:44px}
