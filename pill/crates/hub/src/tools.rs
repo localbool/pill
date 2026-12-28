@@ -848,6 +848,7 @@ fn for_threads(command: &str, mut input: Value) -> Value {
             shown_as(&mut input, "holder", said_in_words(ITEM_HOLDER_WORDS));
             shown_as(&mut input, "target", json!({ "type": ["string", "null"], "description": ITEM_HOLD_TARGET_SAYS }));
             shown_as(&mut input, "note", json!({ "type": ["string", "null"] }));
+            shown_as(&mut input, "handoff", json!({ "type": ["object", "null"] }));
             shown_as(&mut input, "handoff_post", json!({ "type": ["integer", "null"] }));
         }
         "thread.register" => without_properties(&mut input, THREAD_REGISTER_OMITTED),

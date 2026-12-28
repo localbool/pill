@@ -84,6 +84,7 @@ fn what_is_read_as_null_is_shown_so() {
             (&file, "/properties/waits_on/type", json!(["array", "null"])),
             (&file, "/properties/waits_on/items/type", json!(["string", "object", "null"])),
             (&hold, "/properties/note/type", json!(["string", "null"])),
+            (&hold, "/properties/handoff/type", json!(["object", "null"])),
             (&hold, "/properties/handoff_post/type", json!(["integer", "null"])),
             (&hold, "/properties/target/type", json!(["string", "null"])),
             (&hold, "/properties/holder/type", json!(["string", "object"])),
@@ -94,8 +95,8 @@ fn what_is_read_as_null_is_shown_so() {
     // Each is read so.
     let filed = file(json!({ "title": "t", "holder": null, "closes_on": null, "waits_on": null })).unwrap();
     assert_eq!((filed.holder, filed.closes_on, filed.waits_on.len()), (None, ClosesOn::Manual, 0));
-    let hold = |holder: Value| command("item.hold", json!({ "item": ITEM, "holder": holder, "note": null, "handoff_post": null, "target": null }));
-    assert!(matches!(hold(json!("none")), Ok(Command::ItemHold(hold)) if hold.note.is_none() && hold.handoff_post.is_none()));
+    let hold = |holder: Value| command("item.hold", json!({ "item": ITEM, "holder": holder, "note": null, "handoff": null, "handoff_post": null, "target": null }));
+    assert!(matches!(hold(json!("none")), Ok(Command::ItemHold(hold)) if hold.note.is_none() && hold.handoff.is_none() && hold.handoff_post.is_none()));
     assert!(hold(json!(null)).is_err());
 }
 

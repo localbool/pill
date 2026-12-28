@@ -2930,11 +2930,11 @@ fn lazy_first_reached_fit_the_opening() {
     // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
     // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,658 B
-    // (1,726 B left), `job_start` (slim, 1,456 B) the last taken, so growth
-    // past 1,726 B evicts `job_start` and fails here at once; full, 23 in
-    // 16,313 B (71 B left), every one said before among them, but the seven
-    // after `wiki_index` are outside `HIVE_FULL`, so growth past 71 B evicts
+    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,715 B
+    // (1,669 B left), `job_start` (slim, 1,456 B) the last taken, so growth
+    // past 1,669 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,340 B (44 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 44 B evicts
     // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
     // 1,068 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
     // never bump a constant to pass.
@@ -3006,7 +3006,7 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// 483 B are left (15,901 B said). Growth past that in any schema said evicts `item_file`,
+/// 426 B are left (15,958 B said). Growth past that in any schema said evicts `item_file`,
 /// the last taken, and fails here: trim on purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {

@@ -2644,7 +2644,7 @@ fn every_kind_of_threads_tiered_prompt_keeps_its_contract_within_its_budget() {
                 prompt::SPECS_RULE,
                 prompt::OUTWARD_ACTION_RULE,
                 "Post decisions, blockers, handoffs and results (`board_post`, `board_reply`).",
-                "Claim board tasks (`board_task_claim`) and move them on (`board_task_move`); `board_watch` wakes you, `board_schedule` sets a follow-up.",
+                "Claim board tasks (`board_task_claim`) and move them on; `board_watch` wakes you, `board_schedule` sets a follow-up.",
                 prompt::HANDOVER_RULE,
                 prompt::HIVE_ROUTINES_RULE,
                 prompt::PROJECT_AUTONOMY_RULE,

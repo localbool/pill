@@ -653,7 +653,7 @@ mod tests {
     /// measured).
     #[test]
     fn the_live_fixture_is_as_large_as_pi_registers_it() {
-        for (tier, in_project, used) in [(Core::Hive, true, 12_276), (Core::Home, false, 11_378)] {
+        for (tier, in_project, used) in [(Core::Hive, true, 12_281), (Core::Home, false, 11_378)] {
             let tools = live_tiered(tier);
             assert_eq!(pi_size(tools.iter().find(|tool| tool.name == "thread_create").unwrap()), 3_130, "{tier:?}");
             assert_eq!(pi_used(&tools, &pi_eager_tools(in_project, &tools)), used, "{tier:?}");
@@ -859,7 +859,7 @@ mod tests {
         ("item_claim", 357, 357, 135),
         ("item_close", 1_262, 1_262, 95),
         ("item_file", 2_523, 1_249, 205),
-        ("item_hold", 510, 510, 238),
+        ("item_hold", 537, 537, 216),
         ("item_release", 152, 152, 112),
         ("item_renew", 357, 357, 116),
         ("item_stuck", 379, 379, 149),
@@ -983,9 +983,9 @@ mod tests {
     ///
     /// The tripwire's headroom on this fixture (the hub's own list, a little
     /// smaller, is held by `hub/tests/tools/tool_budgets.rs`): the tiered
-    /// Hive says 19 tools in 14,908 B
-    /// of [`BUDGET`] (1,476 B left), `job_start` (slim, 1,436 B) the last
-    /// taken, so a schema there that grows by more than 1,476 B evicts
+    /// Hive says 19 tools in 14,935 B
+    /// of [`BUDGET`] (1,449 B left), `job_start` (slim, 1,436 B) the last
+    /// taken, so a schema there that grows by more than 1,449 B evicts
     /// `job_start` and fails here at once. The full Hive says 22 in 16,384 B
     /// (none left), every one it said before among them; those ranked
     /// after `wiki_index` are not in its golden set, so any growth
@@ -1058,7 +1058,7 @@ mod tests {
                 "thread_create", "thread_send", "wiki_read",
             ]
         );
-        assert_eq!(schemas_said(&tiered), 14_908);
+        assert_eq!(schemas_said(&tiered), 14_935);
         let full = note("antigravity", "pill", true, &live_full(Core::Hive)).unwrap();
         assert_eq!((names_said(&full).len(), schemas_said(&full)), (22, 16_384), "every one said before 5B, and more");
         for name in ["ask_raise", "channel_edit", "channel_react", "channel_unsend", "board_task_create", "channel_send"] {
@@ -1090,7 +1090,7 @@ mod tests {
             (Core::Home, "full", live_full(Core::Home), HOME_FULL, 15_959),
             (Core::Home, "tiered", live_tiered(Core::Home), HOME_TIERED, 16_086),
             (Core::Worker, "full", live_full(Core::Worker), WORKER_FULL, 16_382),
-            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_652),
+            (Core::Worker, "tiered", live_tiered(Core::Worker), WORKER_TIERED, 13_679),
         ] {
             let said = note("antigravity", "pill", tier != Core::Home, &tools).unwrap();
             assert_eq!(names_said(&said), names, "{tier:?} {surface}");
@@ -1131,7 +1131,7 @@ mod tests {
     /// Hill-Climb 25A: a tiered Hive's check-in is told the schemas it read
     /// first, whole: its ledger, its state and an outcome handed over. They
     /// take the room `job_start` is given in any other Hive's opening, which
-    /// says everything else it did. 213 B are left at these sizes; the hub's
+    /// says everything else it did. 186 B are left at these sizes; the hub's
     /// `a_check_ins_opening_says_its_ledger_state_and_hand_over_whole` weighs
     /// the schemas served now.
     #[test]
@@ -1149,7 +1149,7 @@ mod tests {
         let mut names = names_said(&said);
         names.sort_unstable();
         assert_eq!(names, wanted);
-        assert_eq!(schemas_said(&said), 16_171);
+        assert_eq!(schemas_said(&said), 16_198);
         assert!(schemas_said(&said) <= BUDGET);
 
         // In their order, just before `item_stuck`, after all before it.
