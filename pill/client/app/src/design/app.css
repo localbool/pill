@@ -8,8 +8,12 @@ html,body{margin:0;height:100%;background:var(--u-ground,#121311);color-scheme:d
 html,body{overflow:hidden;overscroll-behavior:none;touch-action:manipulation;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 /* With the keyboard up, iOS may slide the visual viewport down the layout one (`vv.offsetTop`): the page follows it
    (`--vv-top`, shell/viewport.ts), so the shell (`--app-h` tall) is exactly what can be seen. Its height is what its
-   insets leave (`auto`): the `100%` above is the root's, and would win over `bottom:0`. */
-body{position:fixed;inset:0;top:var(--vv-top,0px);width:100%;height:auto}
+   insets leave (`auto`): the `100%` above is the root's, and would win over `bottom:0`.
+   Never `fixed`: Safari 26 and later draws its bar, and a home-screen app's status bar, from a fixed element at the
+   window's top. It keeps the first color it reads off one as large as the window, and on an iPad reads none again once
+   the page was touched: another theme left the bar in the last one's. With nothing fixed there the bar is the page's own
+   ground, live. The document never scrolls, so the box is the same; `z-index` keeps it the stacking context it was. */
+body{position:absolute;z-index:0;inset:0;top:var(--vv-top,0px);width:100%;height:auto}
 /* The page, the app's frame and a window's panel never move, by hand or by script: `hidden` still lets script scroll
    a box (`scrollIntoView`, focus), and the frame scrolled that way slid every window over it, and the screen under
    it, up and out of place. `clip` cuts the same edge and is no scroll box at all; where it is not known, `hidden`

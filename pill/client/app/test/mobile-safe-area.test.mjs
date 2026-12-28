@@ -206,7 +206,7 @@ test("styles: one owner of the notch's room on the phone, no second share in a h
 
   const app = css("design/app.css");
   // The pan has one owner (#18443): the page follows it (`body`), and the shell inside it is not moved a second time.
-  assert.ok(app.includes("body{position:fixed;inset:0;top:var(--vv-top,0px);width:100%;height:auto}"), "the page follows the visual viewport's pan");
+  assert.ok(app.includes("body{position:absolute;z-index:0;inset:0;top:var(--vv-top,0px);width:100%;height:auto}"), "the page follows the visual viewport's pan, and is no fixed element: Safari's bar would keep the first theme's color");
   assert.ok(app.includes(".app.r27{height:var(--app-h,min(100%,100dvh));"), "the shell inside it is not moved again");
   for (const f of ["design/app.css", "design/start.css", "design/unified.css", "onboarding/onboarding.css"]) assert.doesNotMatch(css(f), /--app-top/, `${f}: one owner of the pan`);
   assert.match(app, /\.bd \.app\.r27\.phn>\.th\{display:flex;flex-direction:column;height:100%;min-height:0;/, "a thread fills the frame's box, not the window");

@@ -119,9 +119,9 @@ export const onBeforeMode = (f: () => void): void => void (beforeMode = f);
 
 /**
  * Sets the page's `theme-color` to the mode's ground (index.html ships Dark's, the mode until one is chosen), and paints
- * the root and the body in it. Safari on iOS and iPadOS draws a home-screen app's status bar from these, and misses a
- * `content` changed in place and a color that moved only behind a custom property: the element is a new one each time
- * the ground changes, and the two backgrounds are said outright.
+ * the root and the body in it. Chrome and an earlier Safari draw their bar from the first, a new element each time the
+ * ground changes. Safari 26 and later reads the page's own background instead, a home-screen app's status bar too, and
+ * follows it live only while nothing fixed stands at the window's top: the body is not (`design/app.css`).
  */
 export function syncThemeColor(m: Mode, doc: Document = document): void {
   if (typeof doc.querySelectorAll !== "function") return;

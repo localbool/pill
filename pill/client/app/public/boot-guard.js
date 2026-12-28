@@ -80,8 +80,8 @@
         document.head.append(link);
       }
     }
-    // What a phone or a home-screen app draws around the page, as src/theme.ts `syncThemeColor` keeps it: Safari reads the
-    // root's own color, and misses a `content` changed in place, so the element is a new one.
+    // What a phone or a home-screen app draws around the page, as src/theme.ts `syncThemeColor` keeps it: Safari 26 and
+    // later from the page's own background, Chrome and an earlier Safari from `theme-color`, a new element as there.
     root.style.backgroundColor = ground;
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta && meta.getAttribute("content") !== ground) {

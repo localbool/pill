@@ -203,7 +203,7 @@ test("top bar: a ground that changes is a new theme-color element, and the root 
   assert.equal(doc.head.metas[0], first, "the ground it already has: the element stays");
   T.setGrounds(DUSK);
   assert.deepEqual(painted(), all("#1E1E2E"));
-  assert.notEqual(doc.head.metas[0], first, "Safari misses a content changed in place");
+  assert.notEqual(doc.head.metas[0], first, "an earlier Safari misses a content changed in place");
   const dusk = doc.head.metas[0];
   T.setGrounds({ ...DUSK });
   T.setTheme("dark");
