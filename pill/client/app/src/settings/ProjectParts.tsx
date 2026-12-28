@@ -38,7 +38,7 @@ import type { Presets } from "./advancedWords";
 import { Confirm } from "./Overlay";
 import { StopsList } from "../shell/Stops";
 import { useReaching } from "./Reach";
-import { keepAsking } from "./nameFocus";
+import { keepAsking, overlayOpen } from "./nameFocus";
 import { useTargets } from "./PlaceTargetPicker";
 import { machineLabel } from "./placesWords";
 import { offeredChain } from "../thread/failover";
@@ -1018,7 +1018,8 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
     queueMicrotask(() => {
       if (!title?.isConnected) return;
       const on = document.activeElement;
-      title.focus({ preventScroll: true });
+      // Never from an overlay open over it (⌘K, the browser's Back drawing the page under it): `keepAsking` waits for that one to close.
+      if (!overlayOpen()) title.focus({ preventScroll: true });
       keepAsking(() => title, on, () => pid() === shown, onFrame);
     }),
   );

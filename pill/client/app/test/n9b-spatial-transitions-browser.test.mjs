@@ -227,18 +227,38 @@ test("deliverables: a card grows into the Side Panel, an attachment grows into t
     await app.until(`!!${CARD}?.querySelector('.dlc-act')`, 30_000);
     await sleep(500);
     await app.run(RECORD);
-    // Every frame for 600ms: each button's height in the file's surface (a scale would shrink them).
-    const frames = app.run(`new Promise((done) => { const out = []; const t0 = performance.now(); const look = () => { const bs = [...document.querySelectorAll('.dlv button')].filter((b) => b.getClientRects().length).slice(0, 12).map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10); if (bs.length) out.push(bs.join(',')); if (performance.now() - t0 < 600) requestAnimationFrame(look); else done(out); }; requestAnimationFrame(look); })`);
+    // Every frame as it grows, slowed so that a busy machine still draws some of them, to the first once it has: each
+    // button's height in the file's surface (a scale would shrink them).
+    await app.run(SLOW(0.1));
+    const frames = app.run(`new Promise((done) => {
+      const out = [], t0 = performance.now();
+      let grew = false;
+      const look = () => {
+        const grows = !!document.querySelector('[data-tx-grow]');
+        const bs = [...document.querySelectorAll('.dlv button')].filter((b) => b.getClientRects().length).slice(0, 12).map((b) => Math.round(b.getBoundingClientRect().height * 10) / 10);
+        grew ||= grows;
+        if (bs.length) out.push({ grows, bs: bs.join(',') });
+        if ((grew && !grows && bs.length) || performance.now() - t0 > 15000) done(out);
+        else requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    })`);
     await app.run(`${CARD}.querySelector('.dlc-act').click()`);
-    const heights = await frames;
+    const drawn = await frames;
+    await app.run(SLOW(1));
     await app.until(`!!document.querySelector('.dlv') && ${CLEAN}.ok`, 5000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
     let seen = await app.run(SEEN);
     const grow = seen.anims.find((a) => /inset\(/.test(a.kf));
     assert.ok(grow, `grows from the card: ${J(seen.anims)}`);
     assert.equal(grow.fill, "none");
     assert.doesNotMatch(grow.kf, /scale/);
-    const settled = heights.at(-1);
-    assert.ok(heights.length > 3 && heights.filter((h) => h.split(",").length === settled.split(",").length).every((h) => h === settled), `heights exact at every frame: ${J([...new Set(heights)])}`);
+    // How many were seen is the machine's to say, what each showed is the app's: told apart.
+    const growing = drawn.filter((f) => f.grows).length;
+    assert.ok(growing > 3 && !drawn.at(-1).grows, `seen on its way and once grown: ${growing} frames of ${drawn.length} on its way`);
+    const heights = drawn.map((f) => f.bs);
+    const rest = heights.at(-1);
+    const alike = heights.filter((h) => h.split(",").length === rest.split(",").length);
+    assert.deepEqual([...new Set(alike)], [rest], "heights exact at every frame");
 
     // The Overlay, from an ask's attachment: grows from the link; closed, a silhouette shrinks back and goes.
     const att = uploadKept(app.hub, "Hero.png", "image/png", Buffer.from(PNG, "base64"));
@@ -1865,6 +1885,80 @@ test("phone: a page of Settings, an area's or a project's, whose code comes in p
       assert.equal(await app.run(`document.activeElement === ${name}`), true, `${said}: its name has it, not ${await app.run(`document.activeElement?.id || document.activeElement?.tagName`)}: ${J(drawn.slice(0, 5))}`);
       await app.until(`__pill?.whole === true`, 60_000);
     }
+  } finally {
+    await app.close();
+  }
+});
+
+test("desktop: a project's settings the browser's Back draws under an open Search leaves Search the keyboard, and has its name given it once Search closes, however late; opened from the project's own menu, its name has it; a control pressed on it, closing the sidebar's Health over it, keeps it (#81543 Minor 1)", { skip, timeout: 240_000 }, async (t) => {
+  const { openApp } = await import("./browser.mjs");
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  const key = async (k, code, keyCode, more = {}) => {
+    await app.send("Input.dispatchKeyEvent", { type: more.text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: keyCode, ...more });
+    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: keyCode });
+  };
+  try {
+    const id = app.world.projects[0];
+    const list = { project: id, screen: { kind: "none" } };
+    const page = { project: null, screen: { kind: "settings-page", area: "projects", path: [id] } };
+    const NAME = `document.querySelector('.app.r27 .pjp .u-bar-t')`;
+    const FIELD = `document.querySelector('.srw .pcm input')`;
+    const ON = `(document.activeElement === ${NAME} ? 'its name' : document.activeElement === ${FIELD} ? 'Search' : document.activeElement?.id || document.activeElement?.className || document.activeElement?.tagName)`;
+    const MENU = `document.querySelector('.col .pj button.ib[aria-label$=" menu"]')`;
+    await app.until(`typeof __pill !== 'undefined' && __pill.whole === true`, 60_000);
+    await app.run(`(__pill.go(${J(page)}), true)`);
+    await app.until(`!!${NAME}`, 15_000);
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await app.until(`!${NAME} && !!${MENU}`, 15_000);
+    await sleep(400);
+    await key("k", "KeyK", 75, { modifiers: 2 });
+    await app.until(`document.activeElement === ${FIELD}`, 10_000);
+    // Every element given the keyboard from here on: one taken from Search and given straight back is seen too.
+    await app.run(`(window.__took = [], document.addEventListener('focusin', (e) => window.__took.push(e.target === ${NAME} ? 'its name' : e.target === ${FIELD} ? 'Search' : e.target.id || e.target.className || e.target.tagName), true), true)`);
+    // The browser's own Back (a mouse's side button): the page is drawn under Search, which stays open.
+    await app.run(`(history.back(), true)`);
+    await app.until(`!!${NAME}`, 15_000);
+    // Left open for longer than the name is asked for on a page with nothing over it (1.5s): it is waited for all the same (#82859 Minor 1).
+    await sleep(2000);
+    assert.deepEqual([await app.run(ON), await app.run(`window.__took`)], ["Search", []], "Search keeps the keyboard as the page is drawn under it");
+    await key("Escape", "Escape", 27);
+    await app.until(`document.activeElement === ${NAME}`, 3000).catch(() => {});
+    assert.equal(await app.run(ON), "its name", `Search closed: its name has it: ${J(await app.run(`window.__took`))}`);
+
+    // From the project's own menu, which gives the keyboard back to its button as it closes.
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await app.until(`!${NAME} && !!${MENU}`, 10_000);
+    await sleep(400);
+    await app.run(`(${MENU}.focus(), true)`);
+    await key("Enter", "Enter", 13, { text: "\r" });
+    const ROW = `[...document.querySelectorAll('[data-slot=menu-content][data-open] .mi')].find((e) => /settings/i.test(e.textContent))`;
+    await app.until(`!!${ROW}`, 5000);
+    await app.run(`(${ROW}.click(), true)`);
+    await app.until(`!!${NAME}`, 10_000);
+    await app.until(`document.activeElement === ${NAME}`, 3000).catch(() => {});
+    await sleep(500);
+    assert.equal(await app.run(ON), "its name", "opened from its menu: its name has it, and keeps it");
+
+    // Drawn under the sidebar's Health, which a press on the page closes: what was pressed keeps the keyboard (#82859 Minor 2).
+    await app.run(`(__pill.go(${J(list)}), true)`);
+    await app.until(`!${NAME} && !!${MENU}`, 10_000);
+    await sleep(400);
+    const HEALTH = `document.querySelector('.hp[data-open]')`;
+    const SWITCH = `[...document.querySelectorAll('.app.r27 .pjp [role=switch]')].find((e) => !e.disabled && e.getClientRects().length)`;
+    const mouse = async (el) => {
+      const [x, y] = await app.run(`(() => { const e = ${el}; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+      for (const [type, buttons] of [["mouseMoved", 0], ["mousePressed", 1], ["mouseReleased", 0]]) await app.send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+    };
+    await mouse(`document.querySelector('.sft .hm')`);
+    await app.until(`!!${HEALTH}`, 5000);
+    await app.run(`(history.back(), true)`);
+    await app.until(`!!${NAME} && !!${SWITCH}`, 15_000);
+    await sleep(400);
+    assert.equal(await app.run(`!!${HEALTH}`), true, "Health is still open over the page");
+    await mouse(SWITCH);
+    await app.until(`!${HEALTH}`, 5000);
+    await sleep(700);
+    assert.equal(await app.run(`document.activeElement === ${SWITCH} ? 'the switch' : ${ON}`), "the switch", "pressed on the page: it keeps the keyboard");
   } finally {
     await app.close();
   }

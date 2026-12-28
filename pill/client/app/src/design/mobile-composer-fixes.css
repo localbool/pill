@@ -95,6 +95,8 @@ html[data-u-kb] .bd .rfw .srp.rfs{padding-bottom:8px}
 .bd .app .col li.trw[data-reading=running]>.row>.one{font-weight:500;color:var(--text-2)}
 .bd .app .col li.trw[data-reading=running-new]>.row>.one{font-weight:600;color:var(--text)}
 .bd .app .col li.trw[data-reading=new]>.row>.one{font-weight:700;color:var(--text)}
-.bd .app .col li.trw>.row[aria-current]>.one{color:var(--text)}
+/* Not the list under a swipe back (shell/swipeBack.ts): there the thread left is still the one open, and its name would
+   turn from full ink to its reading's own as the list lands. The `:where` keeps this rule's weight. */
+.bd .app:not(:where([data-swb-active])) .col li.trw>.row[aria-current]>.one{color:var(--text)}
 /* Show N more never takes an unread thread's weight: how many folded behind it are unread is said on its end edge
    ("2 unread", sidebar-ux.css `.sb-unread`). */

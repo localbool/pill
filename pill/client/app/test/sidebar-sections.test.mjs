@@ -46,8 +46,10 @@ test("the folds in order, each under its switch; Settled as before", () => {
   const alone = threads.lastIndexOf("<Show when={!half().alone()}>");
   const at = (s) => threads.indexOf(s);
   assert.ok(alone > 0 && alone < at('<Fold id="working" name="Working"'), "the folds travel with their half");
-  assert.match(threads, /<Show when=\{sections\(\)\.working\}>\s*<Fold id="working" name="Working"/);
-  assert.match(threads, /<Show when=\{sections\(\)\.waiting\}>\s*<Fold id="waiting" name="Waiting" count=\{waiting\(\)\.length\} keys=\{waiting\(\)\} peek=\{current\(\)\}>/);
+  // Closed, each keeps the row of the thread on screen, and none under a swipe back, which draws the list as it lands (#82840).
+  assert.match(threads, /<Show when=\{sections\(\)\.working\}>\s*<Fold id="working" name="Working" count=\{working\(\)\.length\} keys=\{working\(\)\} peek=\{keptRow\(\)\}>/);
+  assert.match(threads, /<Show when=\{sections\(\)\.waiting\}>\s*<Fold id="waiting" name="Waiting" count=\{waiting\(\)\.length\} keys=\{waiting\(\)\} peek=\{keptRow\(\)\}>/);
+  assert.match(sb, /const keptRow = \(\): string \| null => \(swipePeeking\(\) \? null : current\(\)\);/);
   assert.match(threads, /<Show when=\{!sections\(\)\.hideSnoozed\}>\s*<Fold id="snoozed" name="Snoozed"/);
   assert.match(threads, /<Show when=\{!settledHidden\(\)\}>\s*<Fold id="settled" name="Settled"/);
   assert.ok(at('<Fold id="working" name="Working"') < at('<Fold id="waiting" name="Waiting"') && at('<Fold id="waiting" name="Waiting"') < at('<Fold id="snoozed" name="Snoozed"') && at('<Fold id="snoozed" name="Snoozed"') < at('<Fold id="settled" name="Settled"'), "Working, Waiting, Snoozed, Settled");

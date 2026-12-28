@@ -58,6 +58,7 @@ import { keepScroll } from "./sidebarScroll";
 import { halfName, headAlone, hiddenSettled, halvesShown, jobWaiters, moveHalf, movedWords, outcomesShown, settledFoldHidden, sidebarSections, splitSidebarThreads, threadMark } from "./grouping";
 import type { Half, HiddenSettled, SidebarSections, SidebarSplit } from "./grouping";
 import { lastTurnAt, lastTurnTitle, reorderWithinGroup, shortAgo, splitPinned, stepWithinGroup, threadTitle, visibleThreadKeys } from "./threadOrder";
+import { swipePeeking } from "./swipePeek";
 import type { Mark } from "./grouping";
 import type { RowAt } from "./window";
 import { StopsDialog } from "./Stops";
@@ -1210,6 +1211,12 @@ const readingSaid = (reading: Reading, marked: boolean): string => {
 const onScreen = (id: string): boolean => current() === id && !(phone() && drawer());
 
 /**
+ * The thread whose row a list keeps drawn for being on screen, in a closed fold or past "Show more" too. None while the
+ * list shows under a swipe back: it is drawn as it lands, when that thread is no longer on screen (`swipePeek.ts`).
+ */
+const keptRow = (): string | null => (swipePeeking() ? null : current());
+
+/**
  * The thread on screen is read as it goes: each line and each turn's end it shows is marked read on this device, and
  * the hub is told when it opens, when it is left and when the app goes to the background, for the member's other
  * devices.
@@ -1328,8 +1335,8 @@ const rowTall = (): number => (phone() || (typeof matchMedia === "function" && m
  * A folded group under the list (Working, Waiting, Snoozed, Settled): its count, open on a tap; drawn a window at a time,
  * and only while it counts some. `page`: on a working set the fold's rows are read a page at a time from the hub
  * (Settled): its first page as its list is shown, which says how many there are, then "Load more".
- * `peek`: the thread on screen. While the fold is closed and holds it, its row alone stays drawn under the head, so the
- * list always shows where the member is; the rest stay folded.
+ * `peek`: the thread on screen (`keptRow`). While the fold is closed and holds it, its row alone stays drawn under the
+ * head, so the list always shows where the member is; the rest stay folded.
  */
 function Fold(props: { id: "working" | "waiting" | "snoozed" | "settled"; name: string; count: number; keys: string[]; peek?: string | null; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
   const [open, setOpen] = createSignal(false);
@@ -1776,7 +1783,8 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   const pinned = () => groups().pinned;
   const wakes = createMemo(() => new Map(groups().snoozed.map((s) => [s.key, s.until])));
   const readingOf = useThreadReading();
-  const reading = (id: string, row: Row): Reading => readingOf(id, row, onScreen(id));
+  // Under a swipe back a row reads as it lands too: a running one keeps its running weight.
+  const reading = (id: string, row: Row): Reading => readingOf(id, row, onScreen(id) && !swipePeeking());
   const [all, setAll] = createSignal(false);
   // Threads holding a draft: a string, so a keystroke that leaves the set as it was redraws nothing.
   const drafted = createMemo(() => keys().filter((k) => hasDraft(k)).join("\u0001"));
@@ -1784,7 +1792,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
   // even when further down.
   // The row being renamed stays in the list too, however many come in above it (the list keeps it drawn while its field
   // holds the focus, `Windowed`).
-  const shown = createMemo(() => visibleThreadKeys(keys(), pinned(), SHOWN, current(), new Set([...drafted().split("\u0001"), editingId() ?? ""].filter(Boolean)), all()));
+  const shown = createMemo(() => visibleThreadKeys(keys(), pinned(), SHOWN, keptRow(), new Set([...drafted().split("\u0001"), editingId() ?? ""].filter(Boolean)), all()));
   const unpinnedCount = () => keys().length - splitPinned(keys(), pinned()).pinned.length;
   // Rows the last page read may land in Working, Waiting or Snoozed rather than this list: there, they are come too.
   const listedMore = useMoreKept(() => listedPage, { scope: () => props.project, has: (id) => id in groups().picked });
@@ -2175,7 +2183,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           "Waiting" once turned on, "Snoozed" unless hidden (Search still finds them), "Settled" unless hidden. */}
       <Show when={!half().alone()}>
         <Show when={sections().working}>
-          <Fold id="working" name={t("common.working")} count={working().length} keys={working()} peek={current()}>
+          <Fold id="working" name={t("common.working")} count={working().length} keys={working()} peek={keptRow()}>
             {(key, at) => (
               <HeldRow
                 id={key}
@@ -2194,7 +2202,7 @@ function Threads(props: { project: string | null; half?: HalfCtl; hidden?: () =>
           </Fold>
         </Show>
         <Show when={sections().waiting}>
-          <Fold id="waiting" name={t("common.waiting")} count={waiting().length} keys={waiting()} peek={current()}>
+          <Fold id="waiting" name={t("common.waiting")} count={waiting().length} keys={waiting()} peek={keptRow()}>
             {(key, at) => (
               <HeldRow
                 id={key}

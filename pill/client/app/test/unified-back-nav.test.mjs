@@ -59,6 +59,9 @@ const STUBS = {
   "./focusQueue": "const markOpened = (id) => void (globalThis.__openedFromList = id);",
 };
 const { flush } = await import(import.meta.resolve("solid-js"));
+// The browser build of Solid, for a test that counts what is told of a change (the package's `node` export is its server
+// build, which runs no effect).
+const LIVE = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
 
 /** `route.ts` (with the label and keyboard modules sharing it) loaded afresh at `hash`, with no history of its own. */
 async function at_(hash, opts = {}) {
@@ -471,7 +474,10 @@ test("sidebar: one Back in the header on a desktop and an iPad, never on a phone
   // Its focus, once it is out, goes to Search, or where the phone's dock hides Search, to the lockup beside it.
   assert.match(sb, /const focusTo = \(\) => \(search && search\.getClientRects\(\)\.length > 0 \? search : home\);/);
   assert.match(sb, /const to = \(\) => previousPlace\(\);/);
-  assert.doesNotMatch(sb, /swipePeek|peeking|peekBehind/);
+  // The same button under a peek: only the lists below it are drawn otherwise there (`keptRow`, #82840).
+  const head = sb.match(/function SidebarBack\([\s\S]*?<\/header>/)?.[0];
+  assert.ok(head?.includes("export function Header()"), "Back and the header it stands in");
+  assert.doesNotMatch(head, /swipePeek|peeking|peekBehind/);
   assert.match(sb, /<button ref=\{el\} type="button" class="ib tn sh-back" aria-label=\{backLabelFor\(to\(\), liveNames\)\} title=\{`\$\{backLabelFor\(to\(\), liveNames\)\} \(\$\{BACK_KEY\}\)`\} onFocus=\{\(\) => \(held = true\)\} onBlur=\{\(\) => \(\(held = false\), handOff\(\)\)\} onClick=\{\(\) => void goBack\(\)\}>\s*<Ic i="i-back" \/>/, "saying where it goes");
   // #35548 M1: taken out while it holds the focus (its own press back to the first screen), the focus goes to Search.
   assert.match(sb, /onCleanup\(\(\) => \{\s*if \(held\) handOff\(\);\s*\}\)/);
@@ -775,6 +781,25 @@ test("#45371 + #53300: a peek says only whether the list is drawn under the pane
   // The frame still counts the column as shown under a peek, so its scroll is put back (`sidebarScroll.ts`).
   assert.match(source("App.tsx"), /const sideShown = \(\) => !pop && \(!phone\(\) \|\| side\(\) \|\| peeking\(\)\);/);
   for (const f of ["shell/swipePeek.ts", "route.ts"]) assert.doesNotMatch(source(f), /peekBehind|placeBehindBack/, f);
+});
+
+test("a push from the phone's list tells nothing that asks only about a swipe back (the sidebar's list, its rows, the dock)", async () => {
+  const { createEffect, createRoot, flush } = await import(LIVE);
+  const [S] = await loadMany(["shell/swipePeek"], { ...STUBS, "solid-js": `import { createSignal, untrack } from ${JSON.stringify(LIVE)};` });
+  // As the sidebar's list is: a new value each time it is worked out, so each time counts, changed or not.
+  const told = { any: [], swipe: [] };
+  const stop = createRoot((dispose) => {
+    createEffect(() => ({ on: S.peeking() }), ({ on }) => void told.any.push(on));
+    createEffect(() => ({ on: S.swipePeeking() }), ({ on }) => void told.swipe.push(on));
+    return dispose;
+  });
+  const run = (by) => [true, false].forEach((on) => (S.setPeeking(on, by), flush()));
+  flush();
+  run("push");
+  assert.deepEqual(told, { any: [false, true, false], swipe: [false] }, "none of it worked out again under the screen sliding in");
+  run("swipe");
+  assert.deepEqual(told, { any: [false, true, false, true, false], swipe: [false, true, false] });
+  stop();
 });
 
 test("#62368: the phone's root screens draw no Back (phone-root-back.test.mjs); a pushed page's is drawn on a phone always", () => {
