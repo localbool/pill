@@ -3342,6 +3342,7 @@ fn a_running_helper_given_a_task_in_a_turn_not_placed_yet_stays_in_the_vm() {
             lab.wanted(&top);
             lab.asks_again(&top, helps);
             assert_eq!(lab.row(helps).helper_of_turn, lab.row(&top).turn, "{}", what("the premise: the later turn's"));
+            assert!(lab.row(helps).turn_vm_marked, "{}", what("for certain as it is given it, before any word"));
             lab.on_mac(&top, false);
             assert_eq!(lab.helps_in(helps), pill_record::HelpsInVm::No, "{}", what("the premise: its line says no VM"));
             for when in ["its parent on the machine", "the word come late"] {

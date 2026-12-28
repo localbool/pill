@@ -8584,8 +8584,9 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     let on = parents_binding(parent);
     let of_turn = parent_turn(parent);
     // One that runs yet, asked for in a turn of its parent's that ran in a VM,
-    // names this one from here. That turn is over, and the hub may say this one
-    // is on the machine, which would no more find it to mark: marked now.
+    // names this one from here. That turn is over: marked now, for certain, for
+    // whatever is said of this one or of it next. The first word of where this
+    // one is marks what was asked for in it too ([`turn_started`]).
     if let Some(was) = parent.turn_placed_in_vm.as_ref().filter(|was| of_turn.as_ref() != Some(*was)) {
         if helper.state == ThreadState::Running && asked_for_in(&helper, was) {
             let host = current_placed_vm_host(ctx, parent)?;
