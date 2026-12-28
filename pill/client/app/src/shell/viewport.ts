@@ -829,6 +829,38 @@ function holdSprings(native: boolean): void {
   requestAnimationFrame(() => requestAnimationFrame(stop));
 }
 
+/** What the library's scroll-snap host runs past the foot of the screen (@ui-sdk/core sheet-driver.js `toolbarBleed`). */
+const BLEED_PX = 120;
+/** The scroll-snap hosts' `scrollend`s said again by `restOnceLaid`: heard as they are. */
+const saidAgain = new WeakSet<Event>();
+
+/**
+ * A scroll-snap sheet's host said to have come to rest (`scrollend`) before the library has laid the sheet out in the
+ * height the host has now. A host made taller outside a frame (the native app's keys going down) has its scroll
+ * clamped by the browser, which says so ahead of the library's resize observer: since 0.1.0-beta.26 the library takes
+ * that for a sheet knocked off its snap point, springs it back by the heights it had, and its layout then finds a
+ * motion on its way to the right point and never puts the scroll back (sheet-scroll-snap.js `onRest`, `relayout`): the
+ * sheet is left open under the foot of the screen. So it is kept from the library until its layout is done (after this
+ * frame's script, before its paint), then said again. The height it last laid out is its own `--available-height`; were
+ * that or the bleed to change, a rest would only be heard two frames late.
+ */
+function restOnceLaid(e: Event): void {
+  const host = e.target as HTMLElement | null;
+  if (saidAgain.has(e) || !host || typeof host.matches !== "function" || !host.matches("[popover]")) return;
+  const sheet = host.querySelector<HTMLElement>(':scope > [data-driver="scroll-snap"]');
+  const laid = sheet ? parseFloat(sheet.style.getPropertyValue("--available-height")) : NaN;
+  if (!Number.isFinite(laid) || Math.abs(laid + BLEED_PX - host.clientHeight) < 1) return;
+  e.stopImmediatePropagation();
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (!host.isConnected) return;
+      const again = new Event("scrollend");
+      saidAgain.add(again);
+      host.dispatchEvent(again);
+    }),
+  );
+}
+
 /** What stands at the foot and shows, with where it is now; one a finger holds, or still sliding in, is left alone. */
 function foot(native: boolean): Foot[] {
   const out: Foot[] = [];
@@ -1101,6 +1133,7 @@ export function startViewport(): () => void {
   on(document, "pointerdown", tapDown, { passive: true });
   on(document, "pointerup", tapUp, { passive: true });
   on(document, "pointercancel", tapUp, { passive: true });
+  on(document, "scrollend", restOnceLaid, { capture: true });
   // A sheet the kit does not draw (Dismiss ask's, the boards' picker sheets) pulled down from its grab is dismissed.
   offs.push(sheetDragsOnTouch());
   on(window, "pageshow", shown);
