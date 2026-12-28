@@ -6569,8 +6569,9 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     // since: the hub sent that run nowhere, so it does not know its harness,
     // still in that VM, for what begins this one. Held there as it was, unless
     // another machine than its row names, if it names one ([`helper_wanted`]),
-    // or a sandbox's link, began it.
-    let parents_vm = row.turn_placed_in_vm.take().filter(|_| {
+    // or a sandbox's link, began it. By this turn from here, which is the one
+    // what it starts itself names (`Thread::helper_of_turn`).
+    let in_parents_vm = row.turn_placed_in_vm.take().filter(|_| {
         let helps = row.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
         helps && row.turn_node.is_none() && begun.sandbox_provider.is_none() && (begun.node.is_none() || row.node.is_none() || begun.node == row.node.as_ref())
     });
@@ -6579,7 +6580,7 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     // names, or is let in at (its thread was set to run on one since). One a
     // paired node began is on that node, whatever sandbox is named with it.
     row.turn_off_machines = begun.sandbox_provider.filter(|_| begun.node.is_none()).and(row.turn.clone());
-    row.turn_placed_in_vm = if row.turn_in_vm { row.turn.clone() } else { parents_vm };
+    row.turn_placed_in_vm = if row.turn_in_vm || in_parents_vm.is_some() { row.turn.clone().or(in_parents_vm) } else { None };
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
@@ -8537,9 +8538,12 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // next turn is placed, which may be on another machine or in a sandbox
     // while this run goes on. Let go of as any left there is: by its own next
     // turn the hub places, or, idle, by a task from a parent on the machine.
-    let stamps = helper.turn_placed_in_vm.is_none() && super::targets::caller_in_vm(ctx, parent)?;
+    // Said before its turn is wanted, so whatever weighs that finds it held: by
+    // the turn it has, or its parent's while it has none.
+    let parent_in_vm = super::targets::caller_in_vm(ctx, parent)?;
+    let stamps = parent_in_vm && helper.turn_placed_in_vm.is_none();
     if stamps {
-        helper.turn_placed_in_vm = Some(of_turn.clone().unwrap_or_else(|| TurnId::from_ulid(Default::default())));
+        helper.turn_placed_in_vm = Some(helper.turn.clone().or_else(|| of_turn.clone()).unwrap_or_else(|| TurnId::from_ulid(Default::default())));
     }
     if stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
@@ -8548,14 +8552,26 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
         helper.turn_node = None;
         ctx.put(&mut helper)?;
     }
-    turn_wanted(
+    let id = helper.id;
+    let out = turn_wanted(
         ctx,
         &TurnWanted {
-            thread: helper.id,
+            thread: id.clone(),
             person_waiting: false,
             move_up_only_if_queued: false,
         },
-    )
+    )?;
+    // By its own turn once it has one, running or waiting for room: what it
+    // starts in that turn names it, never its parent's
+    // (`containment::runs_in_vm_of`). Kept out with none, it stays as said above.
+    if parent_in_vm {
+        let mut after: Thread = ctx.need(id.as_str())?;
+        if after.turn.is_some() && after.turn_placed_in_vm != after.turn {
+            after.turn_placed_in_vm = after.turn.clone();
+            ctx.put(&mut after)?;
+        }
+    }
+    Ok(out)
 }
 
 /// A thread's turn is over without its node saying so: a running turn is

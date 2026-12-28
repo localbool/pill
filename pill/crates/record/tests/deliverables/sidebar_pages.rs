@@ -1267,6 +1267,45 @@ fn a_helpers_helper_approves_in_a_sandbox_only_while_each_it_helps_is_there() {
     }
 }
 
+/// Placed there by the hub in the very turn it was asked for in, it approves
+/// there only where no thread further up is in an Isolated VM: one between that
+/// names no VM itself is looked past.
+#[test]
+fn a_helpers_helper_placed_in_a_sandbox_approves_nothing_there_under_an_isolated_vm() {
+    for in_vm in [false, true] {
+        let mut w = World::new();
+        let owner = w.member();
+        let machine = pair(&mut w, owner, "Studio", 1);
+        let provider = cloud(&mut w);
+        let first = sandbox_node(&mut w, "bt-1f2e", 2, &provider);
+        let launch = w.project("Spring launch");
+        // Made while none is in a VM, so none is set to run in one.
+        let top = w.thread(Some(&launch), "In the sandbox");
+        turn_on(&mut w, &top, Some(&first), None);
+        let middle = helper_runs(&mut w, &top, None, None);
+        let under = helper_runs(&mut w, &middle, None, None);
+        for thread in [&under, &middle, &top] {
+            turn_ends(&mut w, thread);
+        }
+        turn_on(&mut w, &top, Some(&first), None);
+        if in_vm {
+            said_in_vm(&mut w, &top, &first);
+        }
+        for (up, helper) in [(&top, &middle), (&middle, &under)] {
+            helper_runs(&mut w, up, None, Some(helper));
+            turn_on(&mut w, helper, Some(&first), None);
+        }
+        for (helper, up) in [(&middle, &top), (&under, &middle)] {
+            let row = thread_row(&w, helper);
+            assert!(row.helper_of_turn == thread_row(&w, up).turn && row.turn_node.as_ref() == Some(&first) && row.turn_placed_in_vm.is_none(), "the premise, in a VM {in_vm}: {row:?}");
+        }
+        let mut closure = 0;
+        for helper in [&middle, &under] {
+            assert_eq!(approved_on(&mut w, &launch, helper, &[&first, &machine], &mut closure), [!in_vm, false], "the top in a VM {in_vm}");
+        }
+    }
+}
+
 /// A helper left in the sandbox its parent moved out of to the machine
 /// approves nothing on the machine: as it runs there, waited on by name or
 /// not, and once its turn is over, by what is left of it there. A turn of it

@@ -521,26 +521,22 @@ pub(crate) fn publisher_kept_off(ctx: &Ctx, thread: &ThreadId) -> R<Option<Shown
 /// stays on: never a machine, nor one revoked. For a helper its parent's
 /// harness runs, only while each thread it helps is there too, up to one the
 /// hub placed there itself ([`containment::placed_on_its_node`], walked as
-/// [`containment::kept_with_helped`] is): one not there, or more of them
-/// than [`HELPER_WALK_LIMIT`], and it is not.
+/// [`containment::kept_with_helped`] is, by [`containment::helped_line`]): one
+/// not there, or more of them than [`HELPER_WALK_LIMIT`], and it is not.
 fn on_its_own(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<bool> {
     if !ctx.get::<Node>(node.as_str())?.is_some_and(|n| !n.revoked && !n.is_machine()) || !stays_on(ctx, row, node)? {
         return Ok(false);
     }
-    let mut at = row.clone();
-    for _ in 0..HELPER_WALK_LIMIT {
-        let placed = containment::placed_on_its_node(&at);
-        let Some(helped) = helper_parent(at.parent.as_ref()) else { return Ok(true) };
-        let Some(up) = ctx.get::<Thread>(helped.as_str())? else { return Ok(placed) };
-        if placed && !containment::runs_in_vm_of(&at, &up) {
-            return Ok(true);
-        }
-        if !stays_on(ctx, &up, node)? {
+    let (line, whole) = containment::helped_line(ctx, row, HELPER_WALK_LIMIT, containment::placed_on_its_node)?;
+    if !whole {
+        return Ok(false);
+    }
+    for up in &line[1..] {
+        if !stays_on(ctx, up, node)? {
             return Ok(false);
         }
-        at = up;
     }
-    Ok(helper_parent(at.parent.as_ref()).is_none())
+    Ok(true)
 }
 
 /// Whether `row` lives on `node` and stays there, by its own row. Not once
