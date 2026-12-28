@@ -57,8 +57,8 @@ impl Drop for Site {
 fn root_with(key: &SigningKey) -> Root {
     let mut line = test::webauthn_line(key, RP);
     line.push_str(&format!(" {}", b64(CREDENTIAL)));
-    let plain = RootKey { id: "yubikey-primary".into(), key: test::openssh(&test::primary()), require_uv: false };
-    Root { schema: 1, root_version: 1, threshold: 1, keys: vec![plain, RootKey { id: "yubikey-ipad".into(), key: line, require_uv: true }], revoked: vec![], test: false }
+    let plain = RootKey { id: "yubikey-primary".into(), key: test::openssh(&test::primary()), require_uv: false, device: None };
+    Root { schema: 1, root_version: 1, threshold: 1, keys: vec![plain, RootKey { id: "yubikey-ipad".into(), key: line, require_uv: true, device: None }], revoked: vec![], test: false }
 }
 
 fn script(path: &Path, text: &str) {

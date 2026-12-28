@@ -431,7 +431,7 @@ struct Signed {
 async fn enroll_try(State(app): State<Arc<App>>, Json(body): Json<Signed>) -> Result<Json<Value>, Refusal> {
     let begun = app.take_enroll(&body.session)?;
     let EnrollStage::Try { key, nonce } = begun.stage else { return Err(Refusal::gone()) };
-    let entry = RootKey { id: begun.id.clone(), key: key.to_line(), require_uv: true };
+    let entry = RootKey { id: begun.id.clone(), key: key.to_line(), require_uv: true, device: None };
     let fingerprint = key.fingerprint();
     sign_with(&[(begun.id, *key)], &app.config.rp_id, SELFTEST_NAMESPACE, &nonce, &body.assertion, |_| Ok(())).map_err(Refusal::bad)?;
     // As a root would hold it, beside the keys there are.

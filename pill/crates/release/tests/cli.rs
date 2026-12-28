@@ -42,7 +42,7 @@ fn roots(dir: &Path) -> (String, String) {
         schema: 1,
         root_version: 1,
         threshold: 1,
-        keys: vec![RootKey { id: "test-redpill".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }],
+        keys: vec![RootKey { id: "test-redpill".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }],
         revoked: vec![],
         test: true,
     };
@@ -207,7 +207,7 @@ fn a_published_github_release_writes_its_notes_before_gh_reads_them() {
         schema: 1,
         root_version: 1,
         threshold: 1,
-        keys: vec![RootKey { id: "test-redpill".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }],
+        keys: vec![RootKey { id: "test-redpill".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }],
         revoked: vec![],
         test: false,
     };
@@ -429,7 +429,7 @@ fn verify_with_a_root_and_a_state_changes_that_channels_root_alone() {
         schema: 1,
         root_version: pill_release::keys::pinned_redpill_root().root_version + 1,
         threshold: 1,
-        keys: vec![RootKey { id: "walked".into(), key: test::openssh(&own), require_uv: false }],
+        keys: vec![RootKey { id: "walked".into(), key: test::openssh(&own), require_uv: false, device: None }],
         revoked: vec![],
         test: false,
     };
@@ -964,13 +964,51 @@ fn a_bundle_is_checked_with_no_gh_and_a_release_every_install_would_refuse_is_no
     let next = "dist/sigstore-trusted-root.json";
     std::fs::write(dir.join(next), SIGSTORE.root(2)).unwrap();
     assert!(!run(&["sigstore-root", "verify", next, "--root", "root.json"]).ok, "not signed yet");
-    assert!(run(&["sigstore-root", "sign", next, "--test-key", "stranger"]).ok);
-    assert!(run(&["sigstore-root", "verify", next, "--root", "root.json"]).stderr.contains("unknown_key"));
-    let out = run(&["sigstore-root", "sign", next, "--test-key", "primary"]);
-    assert!(out.ok && answer(&out)["sigstore_version"] == 2, "{}", out.stderr);
-    assert!(run(&["sigstore-root", "verify", next, "--root", "root.json"]).ok);
+    let sign_root = |file: &str, key: &str| run(&["sigstore-root", "sign", file, "--test-key", key, "--root", "root.json"]);
+    let signatures = || std::fs::read_to_string(dir.join(format!("{next}.sig"))).unwrap();
+    // A key the release root does not name signs nothing.
+    let out = sign_root(next, "stranger");
+    assert!(!out.ok && out.stderr.contains("unknown_key") && !dir.join(format!("{next}.sig")).exists(), "{}", out.stderr);
+    // One key, however often: not enough for an install, and said so.
+    for _ in 0..2 {
+        let out = sign_root(next, "primary");
+        let said = answer(&out);
+        assert!(out.ok && said["sigstore_version"] == 2 && said["complete"] == false && said["signed_by"] == serde_json::json!(["test-primary"]), "{said}");
+        assert!(out.stderr.contains("needs 2 different YubiKeys"), "{}", out.stderr);
+        assert_eq!(pill_release::split_signatures(&signatures()).len(), 1);
+        let out = run(&["sigstore-root", "verify", next, "--root", "root.json"]);
+        assert!(!out.ok && out.stderr.contains("needs 2 different YubiKeys"), "{}", out.stderr);
+    }
+    // The other adds its own, and one that fails loses neither.
+    let said = answer(&sign_root(next, "backup"));
+    assert!(said["complete"] == true && said["signed_by"] == serde_json::json!(["test-primary", "test-backup"]), "{said}");
+    let both = signatures();
+    assert!(!sign_root(next, "stranger").ok && signatures() == both);
+    assert!(run(&["sigstore-root", "verify", next, "--root", "root.json"]).ok, "both signatures of the one file are read");
+    assert!(!std::fs::read_dir(dir.join("dist")).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().contains(".signing")));
+    // What it changes is said before it is signed; a signature of what it was is dropped.
+    let real = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/keys/sigstore-trusted-root.json")).unwrap();
+    let mut newer: serde_json::Value = serde_json::from_str(&real).unwrap();
+    newer["sigstore_version"] = serde_json::json!(2);
+    std::fs::write(dir.join("real.json"), newer.to_string()).unwrap();
+    assert!(sign_root("real.json", "primary").ok);
+    let log = newer["instances"][0]["trusted_root"]["tlogs"].as_array_mut().unwrap().remove(0);
+    let log = hex(&Sha256::digest(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, log["publicKey"]["rawBytes"].as_str().unwrap()).unwrap()));
+    std::fs::write(dir.join("real.json"), newer.to_string()).unwrap();
+    let out = sign_root("real.json", "backup");
+    for line in ["+ sigstore_version 2\n", "- sigstore_version 1\n", "  builder.repository https://github.com/pill-tech/pill\n", "  public-good: require_tlog true\n", &format!("- public-good: transparency log {log} ")] {
+        assert!(out.stderr.contains(line), "{line:?}: {}", out.stderr);
+    }
+    assert!(out.ok && answer(&out)["signed_by"] == serde_json::json!(["test-backup"]) && out.stderr.contains("is dropped"), "{}", out.stderr);
+    // One that lets by more is not signed at all.
+    let kept = std::fs::read(dir.join("real.json.sig")).unwrap();
+    newer["instances"][0]["runner_environments"] = serde_json::json!(["github-hosted", "self-hosted"]);
+    std::fs::write(dir.join("real.json"), newer.to_string()).unwrap();
+    let out = sign_root("real.json", "primary");
+    assert!(!out.ok && out.stderr.contains("not signed") && out.stderr.contains("+ public-good: runner_environments github-hosted, self-hosted"), "{}", out.stderr);
+    assert_eq!(std::fs::read(dir.join("real.json.sig")).unwrap(), kept);
     std::fs::write(dir.join("bad.json"), "{}").unwrap();
-    assert!(!run(&["sigstore-root", "sign", "bad.json", "--test-key", "primary"]).ok && !dir.join("bad.json.sig").exists());
+    assert!(!run(&["sigstore-root", "sign", "bad.json", "--test-key", "primary", "--root", "root.json"]).ok && !dir.join("bad.json.sig").exists());
     assert_eq!(answer(&run(&["sigstore-root", "show"]))["repository"], "https://github.com/pill-tech/pill");
 
     let tarball = format!("dist/{TARBALL}");
@@ -1006,6 +1044,96 @@ fn a_bundle_is_checked_with_no_gh_and_a_release_every_install_would_refuse_is_no
             assert!(!out.ok && out.stderr.contains("every install would refuse this release"), "{}", out.stderr);
             assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")));
         }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hub-only `stable` release: the older node build it names is held to its
+/// own release's provenance, under the Sigstore root being published.
+#[cfg(unix)]
+#[test]
+fn a_carried_node_build_every_machine_would_refuse_is_not_published() {
+    use pill_release::slsa::test::{signed_root, Provenance, ROTATED, SIGSTORE};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("slsa-node");
+    let mut root = test::root();
+    root.test = false;
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    stub_attestations(&dir);
+    // A `curl` that has what is under `<dir>/web`, by its whole address.
+    let curl = format!("#!/bin/sh\necho \"curl $*\" >> '{0}/calls.log'\nfor url; do :; done\nexec cat \"{0}/web/${{url#https://}}\"\n", s(&dir));
+    std::fs::write(dir.join("bin/curl"), curl).unwrap();
+    std::fs::set_permissions(dir.join("bin/curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str]| pr_stubbed(&dir, args);
+    let sign = |version: &str, seq: &str, more: &[&str]| {
+        dist(&dir, version);
+        let out = run(&[&["sign", &format!("v{version}"), "--dist", "dist", "--seq", seq, "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT][..], more].concat());
+        assert!(out.ok, "{}", out.stderr);
+        pill_release::Manifest::parse(&std::fs::read(dir.join("dist/manifest.json")).unwrap()).unwrap()
+    };
+    let node = sign("1.7.0", "4", &[]);
+    std::fs::create_dir_all(dir.join("node")).unwrap();
+    for name in ["manifest.json", "manifest.json.sig"] {
+        std::fs::copy(dir.join("dist").join(name), dir.join("node").join(name)).unwrap();
+    }
+    let release = sign("1.7.1", "9", &["--no-interrupts-threads", "--node-version", "1.7.0", "--node-manifest", "node/manifest.json"]);
+    let provenance = |of: &pill_release::Manifest, by| Provenance::of(of, 1_800_000_000).signed_by(by).bundle();
+    let carry = |by: pill_release::slsa::test::Sigstore| {
+        let next = by.root(2);
+        std::fs::write(dir.join("dist/sigstore-trusted-root.json"), &next).unwrap();
+        std::fs::write(dir.join("dist/sigstore-trusted-root.json.sig"), signed_root(&next)).unwrap();
+        std::fs::write(dir.join("dist/slsa-provenance.sigstore.json"), provenance(&release, by)).unwrap();
+    };
+    let publish = |more: &[&str]| run(&[&["publish", "v1.7.1", "--dist", "dist", "--root", "root.json", "--no-whats-new", "--dry-run"][..], more].concat());
+    let refused = |more: &[&str], why: &str| {
+        let out = publish(more);
+        assert!(!out.ok && out.stderr.contains("machines behind v1.7.0 would refuse it") && out.stderr.contains(why), "{}", out.stderr);
+    };
+    carry(SIGSTORE);
+    calls(&dir);
+    // Published with none, as v1.0.0 was; asked for where a node will, once each.
+    refused(&[], "no_provenance");
+    let asked: Vec<String> = calls(&dir).into_iter().filter(|c| c.starts_with("curl ")).collect();
+    assert!(asked.len() == 2 && asked[0].ends_with(" https://releases.pill.dev/v1.7.0/slsa-provenance.sigstore.json") && asked[1].contains(" https://github.com/pill-tech/pill/releases/download/v1.7.0/"), "{asked:?}");
+    let at = dir.join("web/releases.pill.dev/v1.7.0");
+    std::fs::create_dir_all(&at).unwrap();
+    // The hub release's own says nothing of it.
+    std::fs::write(at.join("slsa-provenance.sigstore.json"), provenance(&release, SIGSTORE)).unwrap();
+    refused(&[], "bad_provenance");
+    std::fs::write(at.join("slsa-provenance.sigstore.json"), provenance(&node, SIGSTORE)).unwrap();
+    let out = publish(&[]);
+    assert!(out.ok && out.stdout.contains("/v1.7.1/node-manifest.json"), "{}", out.stderr);
+    // Given by hand, nothing is fetched, and it is held to the same.
+    calls(&dir);
+    std::fs::write(dir.join("node/bundle.json"), provenance(&node, SIGSTORE)).unwrap();
+    assert!(publish(&["--node-slsa-bundle", "node/bundle.json"]).ok);
+    refused(&["--node-slsa-bundle", "dist/slsa-provenance.sigstore.json"], "bad_provenance");
+    assert!(!calls(&dir).iter().any(|c| c.starts_with("curl ")));
+    // A Sigstore root that lets go of the keys the build was signed under
+    // strands it, however good the release is itself.
+    carry(ROTATED);
+    refused(&[], "bad_provenance");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What a release build is asked: that it pins the roots of its own source.
+#[test]
+fn a_build_says_whether_its_roots_are_the_ones_committed() {
+    let dir = scratch("as-committed");
+    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("keys");
+    let names = ["root.json", "redpill-root.json", "sigstore-trusted-root.json"];
+    let ask = || pr(&dir, &["root", "as-committed", &s(&dir)]);
+    let reset = || names.iter().for_each(|name| assert!(std::fs::copy(committed.join(name), dir.join(name)).is_ok()));
+    reset();
+    if !pill_release::keys::ROOT_FROM_ENV && !pill_release::keys::REDPILL_ROOT_FROM_ENV && option_env!("PILL_SIGSTORE_ROOT_JSON").is_none() {
+        assert!(ask().ok, "{}", ask().stderr);
+    }
+    for (name, version) in names.into_iter().zip(["root_version", "root_version", "sigstore_version"]) {
+        reset();
+        let mut other: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap();
+        other[version] = serde_json::json!(7);
+        std::fs::write(dir.join(name), other.to_string()).unwrap();
+        assert!(!ask().ok, "{name}");
     }
     let _ = std::fs::remove_dir_all(dir);
 }

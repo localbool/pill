@@ -1611,7 +1611,7 @@ mod tests {
         std::fs::create_dir_all(&mirror).unwrap();
         let mut root = test::root();
         root.test = false;
-        root.keys = vec![pill_release::RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true }];
+        root.keys = vec![pill_release::RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true, device: None }];
         let (text, _) = signed_redpill("0.2.0", 7, "", 4_000_000_000);
         let text = text.replace("\"channel\": \"redpill\"", "\"channel\": \"stable\"");
         let sig = pill_release::webauthn::sign_webauthn_for_tests(&test::webauthn_primary(), SITE, 5, text.as_bytes(), pill_release::MANIFEST_NAMESPACE, true).to_armored();
@@ -1886,7 +1886,7 @@ mod tests {
             published_at: 1,
             expires_at: u64::MAX,
             root_version: 1,
-            commit: String::new(),
+            commit: "0".repeat(40),
             protocol_range: pill_release::ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.0.0".into(),
             min_native_version: None,

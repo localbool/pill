@@ -48,19 +48,33 @@ impl Sigstore {
         certificate(&tbs(&self.name(by), (FROM, UNTIL), &self.name(of), &spki(&self.key(of)), extensions), &self.key(by))
     }
 
-    fn intermediate(&self) -> Vec<u8> {
-        self.authority("intermediate", "root", &[issuer_extension()])
-    }
-
-    fn timestamper(&self) -> Vec<u8> {
-        self.authority("timestamps", "root", &[usage(), purpose(s::TIME_STAMPING)])
-    }
-
     /// The instance, as a [`SigstoreRoot`](super::SigstoreRoot) names one:
     /// the public Sigstore's kind, a log and hosted runners required.
     pub fn instance(&self) -> Value {
-        let top = self.authority("root", "root", &[issuer_extension()]);
-        let raw = |cert: Vec<u8>| json!({ "rawBytes": STANDARD.encode(cert) });
+        self.instance_through(&[may_issue(None)], None)
+    }
+
+    /// [`Sigstore::instance`], the certificate that issues its signers'
+    /// having these extensions; and where `above` are given, one between it
+    /// (and the timestamps') and the top, having those.
+    pub fn instance_through(&self, issuing: &[Vec<u8>], above: Option<&[Vec<u8>]>) -> Value {
+        let over = if above.is_some() { "middle" } else { "root" };
+        let issuer = self.authority("intermediate", over, issuing);
+        self.instance_of(vec![issuer], above.map(|extensions| self.authority(over, "root", extensions)), over)
+    }
+
+    /// [`Sigstore::instance`], and before the certificate that issues its
+    /// signers', another of the same name and of another key.
+    pub fn instance_with_a_namesake(&self) -> Value {
+        let name = self.name("intermediate");
+        let namesake = certificate(&tbs(&name, (FROM, UNTIL), &name, &spki(&self.key("namesake")), &[may_issue(None)]), &self.key("intermediate"));
+        self.instance_of(vec![namesake, self.authority("intermediate", "root", &[may_issue(None)])], None, "root")
+    }
+
+    fn instance_of(&self, issuers: Vec<Vec<u8>>, middle: Option<Vec<u8>>, over: &str) -> Value {
+        let top = self.authority("root", "root", &[may_issue(None)]);
+        let timestamper = self.authority("timestamps", over, &[usage(), purpose(s::TIME_STAMPING)]);
+        let chain = |first: Vec<Vec<u8>>| -> Vec<Value> { first.iter().chain(&middle).chain([&top]).map(|cert| json!({ "rawBytes": STANDARD.encode(cert) })).collect() };
         let log = |of: &str| {
             let key = spki(&self.key(of));
             json!([{ "publicKey": { "rawBytes": STANDARD.encode(&key), "validFor": { "start": "2020-01-01T00:00:00Z" } }, "logId": { "keyId": STANDARD.encode(Sha256::digest(&key)) } }])
@@ -74,8 +88,8 @@ impl Sigstore {
                 "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
                 "tlogs": log("rekor"),
                 "ctlogs": log("ctlog"),
-                "certificateAuthorities": [{ "certChain": { "certificates": [raw(self.intermediate()), raw(top.clone())] }, "validFor": { "start": "2020-01-01T00:00:00Z" } }],
-                "timestampAuthorities": [{ "certChain": { "certificates": [raw(self.timestamper()), raw(top)] }, "validFor": { "start": "2020-01-01T00:00:00.000Z" } }],
+                "certificateAuthorities": [{ "certChain": { "certificates": chain(issuers) }, "validFor": { "start": "2020-01-01T00:00:00Z" } }],
+                "timestampAuthorities": [{ "certChain": { "certificates": chain(vec![timestamper]) }, "validFor": { "start": "2020-01-01T00:00:00.000Z" } }],
             },
         })
     }
@@ -103,16 +117,21 @@ pub fn root_of(version: u64, instances: &[Value]) -> String {
     .to_string()
 }
 
-/// `root`, signed as the release root's keys sign one: by the test key
-/// standing in for the primary YubiKey.
+/// `root`'s signature file, as the release root's keys sign one: by the test
+/// keys standing in for both YubiKeys.
 pub fn signed_root(root: &str) -> String {
-    crate::sshsig::sign_ed25519(&crate::keys::test::primary(), root.as_bytes(), super::SIGSTORE_ROOT_NAMESPACE)
+    signatures(root).concat()
+}
+
+fn signatures(root: &str) -> [String; 2] {
+    use crate::keys::test::{backup, primary};
+    [primary(), backup()].map(|key| crate::sshsig::sign_ed25519(&key, root.as_bytes(), super::SIGSTORE_ROOT_NAMESPACE))
 }
 
 /// Has `trust` hold test releases to provenance by [`SIGSTORE`].
 pub fn require_provenance(trust: &mut crate::TrustState) {
     let root = SIGSTORE.root(1);
-    trust.sigstore = Some(root);
+    trust.sigstore = Some(crate::trust::SignedSigstoreRoot { signatures: signatures(&root).into(), root });
     assert!(trust.needs_provenance(crate::keys::STABLE_CHANNEL), "a trust state of test keys");
 }
 
@@ -151,7 +170,6 @@ impl Provenance {
     /// `manifest`'s release, built on the default branch and signed at `at`.
     pub fn of(manifest: &Manifest, at: u64) -> Provenance {
         let subjects = manifest.artifacts.iter().map(|a| (a.name.clone(), a.sha256.clone())).collect();
-        let commit = if manifest.commit.len() == 40 { manifest.commit.clone() } else { "c".repeat(40) };
         let repository = "https://github.com/pill-tech/pill".to_owned();
         let mut made = Provenance {
             by: SIGSTORE,
@@ -162,7 +180,7 @@ impl Provenance {
             san: String::new(),
             repository,
             git_ref: String::new(),
-            commit,
+            commit: manifest.commit.clone(),
             runner: "github-hosted".into(),
             predicate_type: "https://slsa.dev/provenance/v1".into(),
             subjects,
@@ -353,9 +371,32 @@ fn purpose(purpose: ObjectIdentifier) -> Vec<u8> {
     extension(s::EXTENDED_KEY_USAGE, false, &tlv(0x30, &oid(purpose)))
 }
 
-/// Of one that issues certificates.
-fn issuer_extension() -> Vec<u8> {
-    extension(s::BASIC_CONSTRAINTS, true, &tlv(0x30, &tlv(0x01, &[0xff])))
+/// Of one that issues certificates, with no more than `below` authorities
+/// under it.
+pub fn may_issue(below: Option<u8>) -> Vec<u8> {
+    let below = below.map(|most| tlv(0x02, &[most])).unwrap_or_default();
+    extension(s::BASIC_CONSTRAINTS, true, &tlv(0x30, &[tlv(0x01, &[0xff]), below].concat()))
+}
+
+/// What an authority's key is for: signing certificates, or (as if by
+/// mistake) lists of those revoked alone.
+pub fn signs_certificates(so: bool) -> Vec<u8> {
+    extension(s::KEY_USAGE, true, &tlv(0x03, if so { &[1, 0x06] } else { &[1, 0x02] }))
+}
+
+/// For timestamps, and nothing else.
+pub fn for_timestamps() -> Vec<u8> {
+    purpose(s::TIME_STAMPING)
+}
+
+/// A limit on the names it may issue certificates for.
+pub fn limits_names(critical: bool) -> Vec<u8> {
+    extension(s::NAME_CONSTRAINTS, critical, &tlv(0x30, &[]))
+}
+
+/// An extension no build reads.
+pub fn unread(critical: bool) -> Vec<u8> {
+    extension(ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.99"), critical, &tlv(0x05, &[]))
 }
 
 fn tbs(issuer: &[u8], (from, until): (u64, u64), subject: &[u8], spki: &[u8], extensions: &[Vec<u8>]) -> Vec<u8> {

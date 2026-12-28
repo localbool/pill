@@ -65,8 +65,12 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   from the addresses in the manifest, and each file is checked against it. On the `stable` track the
   hub and the desktop app also fetch the release's build provenance (`slsa-provenance.sigstore.json`,
   and `sigstore-trusted-root.json` with its signature where there is one) from the same release's
-  folder on the same servers, and check on your machine that this repository's release workflow built
-  the file: nothing is sent to Sigstore or to GitHub's API. Your other machines get it from the hub;
+  folder on the same servers, and check on your machine that this repository's release workflow
+  attested the file, on a run from the commit the manifest names: nothing is sent to Sigstore or to
+  GitHub's API. For now a file whose provenance is missing or wrong is still installed on its
+  release signature, and the log says so; run Pill with `PILL_SLSA_VERIFY=enforce` to have it refused
+  (what the check covers, and what it does not, is in
+  [the Sigstore root](pill/docs/sigstore-root.md)). Your other machines get it from the hub;
   one whose hub has none (a hub older than it) asks those same servers itself, with the `User-Agent`
   `pill-node/<version>`. With **Download updates
   automatically** (off by default, in Settings → Updates → Advanced), the hub fetches those same

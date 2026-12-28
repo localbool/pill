@@ -15,7 +15,9 @@
 //!    payload, signature and certificate is in the log: its Merkle path ends
 //!    at the root hash of a checkpoint the log signed;
 //! 4. the certificate was issued by a certificate authority the root names,
-//!    through the chain the root holds, each valid at that time;
+//!    through the chain the root holds, each valid at that time and, but for
+//!    the last, which is trusted for itself, within what it says it may issue
+//!    ([`path`]);
 //! 5. where its transparency is needed ([`Needs::sct`]), a certificate log
 //!    the root names signed for it.
 //!
@@ -51,7 +53,9 @@ const SHA512: ObjectIdentifier = oid("2.16.840.1.101.3.4.2.3");
 pub(crate) const KEY_USAGE: ObjectIdentifier = oid("2.5.29.15");
 pub(crate) const SUBJECT_ALT_NAME: ObjectIdentifier = oid("2.5.29.17");
 pub(crate) const BASIC_CONSTRAINTS: ObjectIdentifier = oid("2.5.29.19");
+pub(crate) const NAME_CONSTRAINTS: ObjectIdentifier = oid("2.5.29.30");
 pub(crate) const EXTENDED_KEY_USAGE: ObjectIdentifier = oid("2.5.29.37");
+const ANY_PURPOSE: ObjectIdentifier = oid("2.5.29.37.0");
 pub(crate) const CODE_SIGNING: ObjectIdentifier = oid("1.3.6.1.5.5.7.3.3");
 pub(crate) const TIME_STAMPING: ObjectIdentifier = oid("1.3.6.1.5.5.7.3.8");
 pub(crate) const SCT_LIST: ObjectIdentifier = oid("1.3.6.1.4.1.11129.2.4.2");
@@ -77,13 +81,13 @@ type Said<T> = Result<T, String>;
 #[serde(rename_all = "camelCase")]
 pub struct TrustedRoot {
     pub media_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "those_read")]
     tlogs: Vec<Log>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "those_read")]
     certificate_authorities: Vec<Authority>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "those_read")]
     ctlogs: Vec<Log>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "those_read")]
     timestamp_authorities: Vec<Authority>,
 }
 
@@ -142,7 +146,41 @@ impl Span {
     }
 }
 
+/// Those of a list this build reads: a log or an authority written some other
+/// way (a log with no id, say) is passed over, as one of a key it does not
+/// know is, and takes nothing from those beside it.
+fn those_read<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+    let all = Vec::<serde_json::Value>::deserialize(from)?;
+    Ok(all.into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect())
+}
+
+impl std::fmt::Display for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let day = |at: Option<u64>| at.map_or("-".to_owned(), |at| DateTime::from_unix_duration(std::time::Duration::from_secs(at)).map_or(at.to_string(), |at| at.to_string()));
+        write!(f, "({} to {})", day(self.start), day(self.end))
+    }
+}
+
 impl TrustedRoot {
+    /// Every key this build reads in it, a line each: what it is of, the
+    /// SHA-256 of the key or of each certificate, and when it is good. For
+    /// whoever signs a root to see what it names.
+    pub fn describe(&self) -> Vec<String> {
+        let sum = |bytes: &B64| crate::trust::hex(&Sha256::digest(&bytes.0));
+        let logs = |what: &'static str, all: &[Log]| all.iter().map(|log| format!("{what} {} {}", sum(&log.public_key.raw_bytes), log.public_key.valid_for)).collect::<Vec<_>>();
+        let authorities = |what: &'static str, all: &[Authority]| {
+            let certificates = |one: &Authority| one.cert_chain.certificates.iter().map(|cert| sum(&cert.raw_bytes)).collect::<Vec<_>>().join(" < ");
+            all.iter().map(|one| format!("{what} {} {}", certificates(one), one.valid_for)).collect::<Vec<_>>()
+        };
+        [
+            logs("transparency log", &self.tlogs),
+            authorities("certificate authority", &self.certificate_authorities),
+            logs("certificate log", &self.ctlogs),
+            authorities("timestamp authority", &self.timestamp_authorities),
+        ]
+        .concat()
+    }
+
     /// Whether this build can check a bundle against it: an authority to
     /// issue certificates, and a key of each kind `needs` asks for (of a
     /// timestamp's, where no log is). Asked when a root is taken, so one that
@@ -153,15 +191,17 @@ impl TrustedRoot {
         if !self.media_type.starts_with("application/vnd.dev.sigstore.trustedroot") {
             return Err(format!("`{}` is no Sigstore trusted root", self.media_type));
         }
-        let authority = |all: &[Authority]| all.iter().any(|authority| authority.chain().is_ok());
+        // Its chain from the one above what it signs: of a timestamp's, whose
+        // first signs the timestamps itself, from the second.
+        let authority = |all: &[Authority], purpose, above: usize| all.iter().any(|authority| authority.chain().is_ok_and(|chain| path(chain.get(above..).unwrap_or_default(), purpose).is_ok()));
         let log = |all: &[Log]| all.iter().any(|log| log.log_id.key_id.0.len() >= 4 && Key::from_spki(&log.public_key.raw_bytes.0).is_ok());
-        if !authority(&self.certificate_authorities) {
+        if !authority(&self.certificate_authorities, CODE_SIGNING, 0) {
             return Err("it names no certificate authority this build reads".into());
         }
         if needs.tlog && !log(&self.tlogs) || needs.sct && !log(&self.ctlogs) {
             return Err("it requires a log, and names none this build reads".into());
         }
-        if !needs.tlog && !authority(&self.timestamp_authorities) {
+        if !needs.tlog && !authority(&self.timestamp_authorities, TIME_STAMPING, 1) {
             return Err("it requires no log, and names no timestamp authority this build reads".into());
         }
         Ok(())
@@ -358,39 +398,45 @@ pub fn verify(bundle: &[u8], root: &TrustedRoot, needs: Needs) -> Said<Signed> {
         }
     }
     let entry = Entry { envelope: &envelope.payload.0, pae: &signed, signature, leaf: leaf_der };
-    let mut logged = 0;
-    let stamped = times.clone();
+    let mut logs = Vec::new();
     for tlog in &material.tlog_entries {
-        match tlog.verify(&entry, root, &stamped) {
-            Ok(at) => {
-                logged += 1;
+        match tlog.verify(&entry, root) {
+            Ok((at, good)) => {
+                logs.push(good);
                 times.extend(at);
             }
             Err(err) => why.push(err),
         }
     }
     let why = |what: &str| if why.is_empty() { what.to_owned() } else { format!("{what} ({})", why.join("; ")) };
-    if needs.tlog && logged == 0 {
+    if needs.tlog && logs.is_empty() {
         return Err(why("no transparency log this root names holds the signature"));
     }
     let Some(signed_at) = times.iter().copied().min() else {
         return Err(why("nothing this root names vouches for when it was signed"));
     };
+    // A log that signs for no time of its own was good at the times others
+    // vouch for, of which there is one now.
+    if needs.tlog && !logs.iter().any(|good| times.iter().all(|&at| good.holds(at))) {
+        return Err("the log's key was not good when it was signed".into());
+    }
 
     // Who issued the certificate, good at every one of those times.
     let mut last = "the certificate was issued by no authority this root names".to_owned();
     for authority in &root.certificate_authorities {
         let Ok(chain) = authority.chain() else { continue };
         // Any of the chain may have issued it: GitHub's own signs its releases
-        // with a certificate of the second. All of them are the root's.
-        let Some(issuer) = chain.iter().position(|cert| cert.subject == leaf.issuer) else { continue };
-        let chain = &chain[issuer..];
-        match issued(&leaf, chain, authority, &times).and_then(|()| if needs.sct { transparent(&leaf, &chain[0], root) } else { Ok(()) }) {
-            Ok(()) => {
-                let extensions = leaf.extensions.iter().map(|ext| (ext.id, ext.value.to_vec())).collect();
-                return Ok(Signed { signer: Signer { san: leaf.san()?, extensions }, signed_at, payload: bundle.dsse_envelope.payload.0 });
+        // with a certificate of the second. All of them are the root's. Two
+        // may be of one name, one authority's certificate signed by another.
+        for from in (0..chain.len()).filter(|&at| chain[at].subject == leaf.issuer) {
+            let chain = &chain[from..];
+            match issued(&leaf, chain, authority, &times).and_then(|()| if needs.sct { transparent(&leaf, &chain[0], root) } else { Ok(()) }) {
+                Ok(()) => {
+                    let extensions = leaf.extensions.iter().map(|ext| (ext.id, ext.value.to_vec())).collect();
+                    return Ok(Signed { signer: Signer { san: leaf.san()?, extensions }, signed_at, payload: bundle.dsse_envelope.payload.0 });
+                }
+                Err(err) => last = err,
             }
-            Err(err) => last = err,
         }
     }
     Err(last)
@@ -406,6 +452,7 @@ pub(crate) fn pae(payload_type: &str, payload: &[u8]) -> Vec<u8> {
 /// Whether `chain` issued `leaf`, everything in it good at each of `times`.
 fn issued(leaf: &Cert<'_>, chain: &[Cert<'_>], authority: &Authority, times: &[u64]) -> Said<()> {
     leaf.issued_by(&chain[0])?;
+    path(chain, CODE_SIGNING)?;
     for &at in times {
         if !leaf.good_at(at) {
             return Err(format!("the certificate was good from {} to {}, and it was signed at {at}", leaf.not_before, leaf.not_after));
@@ -413,6 +460,38 @@ fn issued(leaf: &Cert<'_>, chain: &[Cert<'_>], authority: &Authority, times: &[u
         if !authority.valid_for.holds(at) || !chain.iter().all(|cert| cert.good_at(at)) {
             return Err(format!("the authority that issued the certificate was not good at {at}"));
         }
+    }
+    Ok(())
+}
+
+/// Whether `chain`, the authorities above a certificate for `purpose`, may
+/// have issued it (RFC 5280, 6.1): the one that did first, and last the one
+/// the root trusts for itself, whose own limits are not asked. Each of the
+/// others must be let sign certificates, have no more authorities below it
+/// than it says, be for `purpose` where it says what for, and have no limit
+/// this build does not read.
+fn path(chain: &[Cert<'_>], purpose: ObjectIdentifier) -> Said<()> {
+    const READ: [ObjectIdentifier; 3] = [KEY_USAGE, BASIC_CONSTRAINTS, EXTENDED_KEY_USAGE];
+    let Some((_anchor, between)) = chain.split_last() else { return Ok(()) };
+    let mut below = 0;
+    for cert in between {
+        // Limits on names bind whether or not they are marked critical.
+        if let Some(ext) = cert.extensions.iter().find(|ext| ext.id == NAME_CONSTRAINTS || ext.critical && !READ.contains(&ext.id)) {
+            return Err(format!("an authority's certificate has a limit this build does not read ({})", ext.id));
+        }
+        // `keyCertSign` is the sixth bit.
+        if cert.usage()?.is_some_and(|bits| bits & 0x04 == 0) {
+            return Err("an authority's certificate is not one for signing certificates".into());
+        }
+        if cert.constraints()?.and_then(|(_, most)| most).is_some_and(|most| below > most) {
+            return Err("an authority's certificate has more authorities below it than it may".into());
+        }
+        let purposes = cert.purposes()?;
+        if !purposes.is_empty() && !purposes.contains(&purpose) && !purposes.contains(&ANY_PURPOSE) {
+            return Err("an authority's certificate is not one for issuing this".into());
+        }
+        // One issued by itself, as when it changes its key, is not counted.
+        below += u64::from(cert.subject != cert.issuer);
     }
     Ok(())
 }
@@ -431,9 +510,9 @@ struct Entry<'a> {
 
 impl TlogEntry {
     /// The time the log signed for the entry, if it did, once the entry is
-    /// of `entry` and in the log. `stamped`: the times vouched for by others,
-    /// at which a log that signs for none must have been good.
-    fn verify(&self, entry: &Entry<'_>, root: &TrustedRoot, stamped: &[u64]) -> Said<Option<u64>> {
+    /// of `entry` and in the log; and when the log's key is good, for the
+    /// caller to hold to every time vouched for.
+    fn verify(&self, entry: &Entry<'_>, root: &TrustedRoot) -> Said<(Option<u64>, Span)> {
         let log = root.tlogs.iter().find(|log| log.log_id == self.log_id).ok_or("the entry is of a log this root does not name")?;
         let key = Key::from_spki(&log.public_key.raw_bytes.0)?;
         entry.is_of(&self.canonicalized_body.0, &self.kind_version)?;
@@ -462,11 +541,11 @@ impl TlogEntry {
             // Its time alone, unsigned, is only said: never used.
             None => None,
         };
-        let good = |at: u64| log.public_key.valid_for.holds(at);
-        if !at.iter().chain(stamped).all(|&at| good(at)) {
+        let good = log.public_key.valid_for;
+        if at.is_some_and(|at| !good.holds(at)) {
             return Err("the log's key was not good when it was signed".into());
         }
-        Ok(at)
+        Ok((at, good))
     }
 }
 
@@ -595,7 +674,7 @@ fn stamped_at(response: &[u8], signature: &[u8], root: &TrustedRoot) -> Said<u64
         if chain[0].key.verify(stamp.signature_hash, &stamp.signed_attributes, stamp.signature).is_err() {
             continue;
         }
-        if let Err(err) = chain[0].signs_only(TIME_STAMPING) {
+        if let Err(err) = chain[0].signs_only(TIME_STAMPING).and_then(|()| path(&chain[1..], TIME_STAMPING)) {
             last = err;
         } else if !authority.valid_for.holds(stamp.at) || !chain.iter().all(|cert| cert.good_at(stamp.at)) {
             last = format!("the timestamp's authority was not good at {}", stamp.at);
@@ -861,9 +940,53 @@ impl<'a> Cert<'a> {
 
     /// Whether its basic constraints say it issues certificates.
     fn is_authority(&self) -> Said<bool> {
-        let Some(constraints) = self.extension(BASIC_CONSTRAINTS) else { return Ok(false) };
-        let mut constraints = Der::whole(constraints.value)?.sequence()?;
-        Ok(!constraints.done() && { let first = constraints.next()?; first.tag == Tag::Boolean && first.value == [0xff] })
+        Ok(self.constraints()?.is_some_and(|(authority, _)| authority))
+    }
+
+    /// Its basic constraints: whether it issues certificates, and the most
+    /// authorities there may be below it.
+    fn constraints(&self) -> Said<Option<(bool, Option<u64>)>> {
+        let Some(ext) = self.extension(BASIC_CONSTRAINTS) else { return Ok(None) };
+        let bad = || "a certificate's basic constraints do not read".to_owned();
+        let mut each = Der::whole(ext.value)?.sequence()?;
+        let mut next = if each.done() { None } else { Some(each.next()?) };
+        let mut authority = false;
+        if let Some(said) = next.as_ref().filter(|said| said.tag == Tag::Boolean) {
+            if said.value != [0xff] {
+                return Err(bad());
+            }
+            authority = true;
+            next = if each.done() { None } else { Some(each.next()?) };
+        }
+        let most = match next {
+            None => None,
+            // Not negative, and no longer than any there will be.
+            Some(said) if said.tag == Tag::Integer && matches!(said.value, [0..=0x7f, ..]) && said.value.len() <= 8 => Some(said.value.iter().fold(0, |n, b| (n << 8) | u64::from(*b))),
+            Some(_) => return Err(bad()),
+        };
+        each.end()?;
+        Ok(Some((authority, most)))
+    }
+
+    /// The first eight bits of what its key may be used for, when it says.
+    fn usage(&self) -> Said<Option<u8>> {
+        let Some(usage) = self.extension(KEY_USAGE) else { return Ok(None) };
+        match Der::whole(usage.value)?.expect(Tag::BitString)?.value {
+            [_, bits, ..] => Ok(Some(*bits)),
+            _ => Ok(Some(0)),
+        }
+    }
+
+    /// What it says it is for: nothing said, none.
+    fn purposes(&self) -> Said<Vec<ObjectIdentifier>> {
+        let mut purposes = Vec::new();
+        if let Some(ext) = self.extension(EXTENDED_KEY_USAGE) {
+            let mut each = Der::whole(ext.value)?.sequence()?;
+            while !each.done() {
+                purposes.push(each.oid()?);
+            }
+        }
+        Ok(purposes)
     }
 
     /// Refused unless it is for `purpose`, for signatures, no authority
@@ -874,16 +997,8 @@ impl<'a> Cert<'a> {
             return Err(format!("the certificate has a critical extension this build does not read ({})", ext.id));
         }
         // `digitalSignature` is the first bit.
-        let usage = self.extension(KEY_USAGE).ok_or("the certificate does not say what its key is for")?;
-        let signs = matches!(Der::whole(usage.value)?.expect(Tag::BitString)?.value, [_, bits, ..] if bits & 0x80 != 0);
-        let mut purposes = Vec::new();
-        if let Some(ext) = self.extension(EXTENDED_KEY_USAGE) {
-            let mut each = Der::whole(ext.value)?.sequence()?;
-            while !each.done() {
-                purposes.push(each.oid()?);
-            }
-        }
-        if !signs || self.is_authority()? || purposes != [purpose] {
+        let signs = self.usage()?.ok_or("the certificate does not say what its key is for")? & 0x80 != 0;
+        if !signs || self.is_authority()? || self.purposes()? != [purpose] {
             return Err("the certificate is not one for signing this".into());
         }
         Ok(())

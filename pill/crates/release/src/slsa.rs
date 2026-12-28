@@ -4,18 +4,30 @@
 //! `release.yml` attests every file of a release with GitHub's
 //! `actions/attest-build-provenance`, and the attestation is published beside
 //! them ([`BUNDLE`]). An update of a `stable` install is then held to two
-//! things no one party can give: the manifest signed on a YubiKey, and a
-//! Sigstore bundle that says GitHub's runner built this very file by this
-//! repository's `release.yml`, from the commit the manifest names.
+//! things: the manifest signed on a YubiKey, and a Sigstore bundle that says
+//! this repository's `release.yml`, on a run from the commit the manifest
+//! names, made this very file. The runner a certificate names is the one the
+//! workflow's `attest` job ran on, always GitHub's; the files it attests are
+//! the ones the run's own jobs built, Linux x86_64's on a larger runner that
+//! is not GitHub's.
+//!
+//! What fails is only said in the log for now ([`DEFAULT_MODE`]), and refused
+//! where [`MODE_VAR`] says `enforce`.
 //!
 //! - [`SigstoreRoot`]: what a bundle is checked against. The one this build
 //!   pins is `keys/sigstore-trusted-root.json`. It is never the last word:
-//!   Sigstore changes its keys, so a newer one, signed by the `stable`
-//!   release root's keys under [`SIGSTORE_ROOT_NAMESPACE`], takes its place
+//!   Sigstore changes its keys, so a newer one takes its place
 //!   ([`TrustState::advance_sigstore`]) and is kept in `release-trust.json`.
 //!   It is published beside a release's bundle ([`ROOT_UPDATE`]), where every
 //!   updater looks before it checks one, so an install however old can take
 //!   the release that brings it.
+//!
+//!   A manifest needs one YubiKey, and a newer root two, under
+//!   [`SIGSTORE_ROOT_NAMESPACE`] ([`SIGSTORE_ROOT_DEVICES`]): one lost or
+//!   stolen signs a manifest, but cannot also say whose provenance is good.
+//!   Both together can, for they may name keys of their own as Sigstore's. A
+//!   root changes those keys and no more: who builds a release, on what, and
+//!   which logs must hold it are this build's own ([`SigstoreRoot::loosens`]).
 //! - [`TrustState::verify_provenance`]: the check of one file.
 //! - [`attest`]: what each updater runs before it fetches a file: whether the
 //!   release needs provenance at all, where it is looked for, and what a
@@ -31,7 +43,7 @@ use serde::Deserialize;
 
 use crate::manifest::{Artifact, Manifest};
 use crate::sigstore::{self, Needs, TrustedRoot};
-use crate::trust::TrustState;
+use crate::trust::{SignedSigstoreRoot, TrustState};
 use crate::Error;
 
 pub mod test;
@@ -44,6 +56,13 @@ pub const ROOT_UPDATE: &str = "sigstore-trusted-root.json";
 /// The namespace a [`SigstoreRoot`] is signed under.
 pub const SIGSTORE_ROOT_NAMESPACE: &str = "pill-sigstore-root";
 pub const SIGSTORE_ROOT_SCHEMA: u32 = 1;
+/// How many different YubiKeys must sign a [`SigstoreRoot`]
+/// ([`crate::root::RootKey::signer_device`]), however few sign a release.
+pub const SIGSTORE_ROOT_DEVICES: usize = 2;
+/// The most a `sigstore_version` may go up at once. Room for a machine that
+/// was off through many changes of Sigstore's keys, and none for a version so
+/// high that nothing could ever follow it.
+pub const MOST_AHEAD: u64 = 16;
 /// The most a bundle, a root or a signature may be.
 pub const MOST: u64 = 1 << 20;
 
@@ -51,11 +70,6 @@ const PINNED: &str = match option_env!("PILL_SIGSTORE_ROOT_JSON") {
     Some(text) => text,
     None => include_str!("../keys/sigstore-trusted-root.json"),
 };
-
-/// Whether this build's releases have provenance it can check: a fork's,
-/// built with a release root of its own (`PILL_RELEASE_ROOT_JSON`), are built
-/// elsewhere, and say where with `PILL_SIGSTORE_ROOT_JSON`.
-const KNOWS_ITS_BUILDER: bool = !crate::keys::ROOT_FROM_ENV || option_env!("PILL_SIGSTORE_ROOT_JSON").is_some();
 
 // ---------------------------------------------------------------------------
 // The mode
@@ -135,8 +149,8 @@ pub struct Builder {
 /// Sigstore's public one, and a private repository's with its own, whose
 /// certificates and logs are others: each is an instance, with what it is
 /// held to. (GitHub replaces its own's every half a year, so one pinned would
-/// soon check nothing: it is not, and a repository made private again needs
-/// a signed root that names it.)
+/// soon check nothing: it is not. A repository made private again needs a build
+/// that pins it first: it has no logs, so no signed root may add it.)
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Instance {
     pub id: String,
@@ -186,6 +200,59 @@ impl SigstoreRoot {
             }
         }
         Ok(root)
+    }
+}
+
+impl SigstoreRoot {
+    /// What this root lets by that `pinned` would not: another builder, or a
+    /// Sigstore with fewer logs or more kinds of runner than any of `pinned`'s
+    /// own. Empty: it changes Sigstore's keys alone, or is the stricter.
+    pub fn loosens(&self, pinned: &SigstoreRoot) -> Vec<String> {
+        let mut out = Vec::new();
+        let (new, old) = (&self.builder, &pinned.builder);
+        for (what, new, old) in [
+            ("issuer", &new.issuer, &old.issuer),
+            ("repository", &new.repository, &old.repository),
+            ("workflow", &new.workflow, &old.workflow),
+            ("default_branch", &new.default_branch, &old.default_branch),
+        ] {
+            if new != old {
+                out.push(format!("builder.{what} is `{new}`, not `{old}`"));
+            }
+        }
+        for instance in &self.instances {
+            // Any one instance takes a bundle, so each is held to one of
+            // `pinned`'s, whatever it calls itself.
+            let over = |held: &Instance| -> Vec<String> {
+                let off = |what: &str, now: bool, was: bool| (was && !now).then(|| format!("{}: {what} is off", instance.id));
+                let runners = instance.runner_environments.iter().filter(|runner| !held.runner_environments.contains(runner));
+                off("require_tlog", instance.require_tlog, held.require_tlog)
+                    .into_iter()
+                    .chain(off("require_sct", instance.require_sct, held.require_sct))
+                    .chain(runners.map(|runner| format!("{}: runner_environments has `{runner}`", instance.id)))
+                    .collect()
+            };
+            out.extend(pinned.instances.iter().map(over).min_by_key(Vec::len).unwrap_or_default());
+        }
+        out
+    }
+
+    /// All it says, a line each: its version, who builds a release, and of
+    /// each Sigstore what is asked and every key.
+    pub fn describe(&self) -> Vec<String> {
+        let Builder { issuer, repository, workflow, default_branch } = &self.builder;
+        let mut out = vec![
+            format!("sigstore_version {}", self.sigstore_version),
+            format!("builder.issuer {issuer}"),
+            format!("builder.repository {repository}"),
+            format!("builder.workflow {workflow}"),
+            format!("builder.default_branch {default_branch}"),
+        ];
+        for Instance { id, runner_environments, require_tlog, require_sct, trusted_root } in &self.instances {
+            out.extend([format!("{id}: runner_environments {}", runner_environments.join(", ")), format!("{id}: require_tlog {require_tlog}"), format!("{id}: require_sct {require_sct}")]);
+            out.extend(trusted_root.describe().into_iter().map(|key| format!("{id}: {key}")));
+        }
+        out
     }
 }
 
@@ -261,7 +328,10 @@ impl SigstoreRoot {
         }
         let commit = said(13, "source commit")?;
         let full = |commit: &str| commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
-        if full(&manifest.commit) && !commit.eq_ignore_ascii_case(&manifest.commit) {
+        if !full(&manifest.commit) {
+            return Err(format!("the manifest names no full commit (`{}`) for it to have been built from", manifest.commit));
+        }
+        if !commit.eq_ignore_ascii_case(&manifest.commit) {
             return Err(format!("it was built from the commit {commit}, not {}, which the manifest names", manifest.commit));
         }
         hold(10, "build signer's commit", &commit)?;
@@ -275,7 +345,7 @@ impl SigstoreRoot {
         if statement.kind != "https://in-toto.io/Statement/v1" || statement.predicate_type != "https://slsa.dev/provenance/v1" {
             return Err(format!("the statement is a `{}` of `{}`, not SLSA provenance", statement.kind, statement.predicate_type));
         }
-        if !statement.subject.iter().any(|subject| subject.name == artifact.name && subject.digest.get("sha256") == Some(&artifact.sha256)) {
+        if !statement.subject.iter().any(|subject| subject.name == artifact.name && subject.digest.get("sha256").is_some_and(|sha256| sha256.eq_ignore_ascii_case(&artifact.sha256))) {
             return Err(format!("it does not attest {} with the SHA-256 {}", artifact.name, artifact.sha256));
         }
         Ok(Attested { instance: instance.id.clone(), repository, git_ref, commit, runner, signed_at: signed.signed_at })
@@ -290,12 +360,34 @@ impl TrustState {
     /// What provenance is checked against now: the one advanced to, else the
     /// one this build pins.
     pub fn sigstore_root(&self) -> SigstoreRoot {
-        self.sigstore.as_deref().and_then(|saved| SigstoreRoot::parse(saved.as_bytes()).ok()).filter(|root| self.takes(root)).unwrap_or_else(SigstoreRoot::pinned)
+        self.saved_sigstore().unwrap_or_else(SigstoreRoot::pinned)
     }
 
-    /// A root of test keys is a test's alone.
-    fn takes(&self, root: &SigstoreRoot) -> bool {
-        !root.test || self.is_of_test_keys()
+    /// The saved [`SigstoreRoot`], while the release root held still vouches
+    /// for it, and it is later than the one this build pins.
+    fn saved_sigstore(&self) -> Option<SigstoreRoot> {
+        self.vouched(self.sigstore.as_ref()?).ok().filter(|root| root.test || root.sigstore_version > SigstoreRoot::pinned().sigstore_version)
+    }
+
+    /// Reads `signed`, once enough of the keys `stable`'s release root names
+    /// now signed it, none of them revoked: of [`SIGSTORE_ROOT_DEVICES`]
+    /// different YubiKeys, but for a test's root, which has its own
+    /// threshold. Refused if it would let by what this build does not
+    /// ([`SigstoreRoot::loosens`]).
+    fn vouched(&self, signed: &SignedSigstoreRoot) -> Result<SigstoreRoot, Error> {
+        let (text, by) = (signed.root.as_bytes(), &signed.signatures);
+        let least = if self.root.test { 1 } else { SIGSTORE_ROOT_DEVICES };
+        self.root.check_devices(text, SIGSTORE_ROOT_NAMESPACE, by, least)?;
+        let root = SigstoreRoot::parse(text)?;
+        if root.test {
+            // A root of test keys is a test's alone.
+            return if self.is_of_test_keys() { Ok(root) } else { Err(Error::Malformed("the Sigstore root is one of test keys".into())) };
+        }
+        let looser = root.loosens(&SigstoreRoot::pinned());
+        if !looser.is_empty() {
+            return Err(Error::Malformed(format!("the Sigstore root may change Sigstore's keys, never what a release is held to: {}", looser.join("; "))));
+        }
+        Ok(root)
     }
 
     /// Whether `stable`'s root here is the published test keys'. In a shipped
@@ -306,36 +398,41 @@ impl TrustState {
 
     /// Whether `channel`'s releases are held to their provenance: `stable`'s,
     /// signed by real keys; and by test keys, where the state holds a test
-    /// [`SigstoreRoot`].
+    /// [`SigstoreRoot`]. A fork's, built with a release root of its own
+    /// (`PILL_RELEASE_ROOT_JSON`), are held to it too: it says who builds them
+    /// with `PILL_SIGSTORE_ROOT_JSON`.
     pub fn needs_provenance(&self, channel: &str) -> bool {
-        channel == crate::keys::STABLE_CHANNEL && if self.is_of_test_keys() { self.sigstore_root().test } else { KNOWS_ITS_BUILDER }
+        channel == crate::keys::STABLE_CHANNEL && (!self.is_of_test_keys() || self.sigstore_root().test)
     }
 
-    /// Takes `next` in the place of the [`SigstoreRoot`] held, when `stable`'s
-    /// release root signed it and it is a later one. Any later one: a machine
-    /// off for a year takes the newest at once. Answers whether it was taken;
+    /// Takes `next` in the place of the [`SigstoreRoot`] held, when two of
+    /// `stable`'s YubiKeys signed it, it is a later one, by no more than
+    /// [`MOST_AHEAD`], and it loosens nothing. Answers whether it was taken;
     /// one held already, or an older one, changes nothing.
     pub fn advance_sigstore(&mut self, next: &[u8], signatures: &[String]) -> Result<bool, Error> {
-        self.root.check(next, SIGSTORE_ROOT_NAMESPACE, signatures)?;
-        let root = SigstoreRoot::parse(next)?;
-        if !self.takes(&root) {
-            return Err(Error::Malformed("the Sigstore root is one of test keys".into()));
-        }
-        // A test's first takes the place of the real one pinned.
+        let text = String::from_utf8(next.to_vec()).map_err(|_| Error::Malformed("the Sigstore root is not text".into()))?;
+        // Those that count: what else came in the file is not worth keeping.
+        let counted = signatures.iter().filter(|sig| self.root.signer(next, SIGSTORE_ROOT_NAMESPACE, sig).is_ok()).cloned().collect();
+        let root = self.vouched(&SignedSigstoreRoot { root: text.clone(), signatures: signatures.to_vec() })?;
         let held = self.sigstore_root();
-        if root.sigstore_version <= held.sigstore_version && root.test == held.test {
-            return Ok(false);
+        // A test's first takes the place of the real one pinned.
+        if root.test == held.test {
+            if root.sigstore_version <= held.sigstore_version {
+                return Ok(false);
+            }
+            if root.sigstore_version - held.sigstore_version > MOST_AHEAD {
+                return Err(Error::Malformed(format!("the Sigstore root is version {}, more than {MOST_AHEAD} past {}, the one held", root.sigstore_version, held.sigstore_version)));
+            }
         }
-        self.sigstore = Some(String::from_utf8(next.to_vec()).map_err(|_| Error::Malformed("the Sigstore root is not text".into()))?);
+        self.sigstore = Some(SignedSigstoreRoot { root: text, signatures: counted });
         Ok(true)
     }
 
     /// Lets go of a saved [`SigstoreRoot`] this build has no use for: one no
-    /// later than its own, or that it cannot read or may not take.
+    /// later than its own, that it cannot read or may not take, or whose
+    /// signers the release root no longer trusts.
     pub(crate) fn reconcile_sigstore(&mut self) {
-        let Some(saved) = &self.sigstore else { return };
-        let keep = SigstoreRoot::parse(saved.as_bytes()).is_ok_and(|saved| self.takes(&saved) && (saved.test || saved.sigstore_version > SigstoreRoot::pinned().sigstore_version));
-        if !keep {
+        if self.saved_sigstore().is_none() {
             self.sigstore = None;
         }
     }
@@ -368,8 +465,9 @@ pub enum Verdict {
 pub struct Evidence {
     pub attested: Attested,
     pub bundle: Vec<u8>,
-    /// The signed [`SigstoreRoot`] found beside it, if any, and its
-    /// signature's file: to be adopted, and for whoever hands both on.
+    /// The signed [`SigstoreRoot`] found beside it, or beside a bundle looked
+    /// at before it, and its signature's file: to be adopted, and for whoever
+    /// hands both on. Always there when the bundle checks only under it.
     pub root_update: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -408,8 +506,9 @@ pub fn folders(first: impl IntoIterator<Item = String>, artifact: &Artifact) -> 
 /// The bundle is looked for in each of `folders`, had by `fetch` (a URL, for
 /// no more than [`MOST`] bytes), until one is good. A signed newer
 /// [`SigstoreRoot`] beside it is what it is checked against: that is how an
-/// install whose own is out of date goes on updating. One that is not good is
-/// passed over. `trust` itself is not changed: [`Evidence::adopt`].
+/// install whose own is out of date goes on updating, though that folder's own
+/// bundle be spoilt and the good one another's. One that is not good is passed
+/// over. `trust` itself is not changed: [`Evidence::adopt`].
 pub async fn attest<Fetch, Got>(trust: &TrustState, manifest: &Manifest, artifact: &Artifact, folders: &[String], mode: Mode, fetch: Fetch) -> Result<Verdict, Error>
 where
     Fetch: Fn(String) -> Got,
@@ -419,7 +518,7 @@ where
         return Ok(Verdict::Exempt);
     }
     let mut trust = trust.clone();
-    let (mut absent, mut bad) = (Vec::new(), None);
+    let (mut absent, mut bad, mut found) = (Vec::new(), None, None);
     for folder in folders {
         let bundle = match fetch(format!("{folder}/{BUNDLE}")).await {
             Ok(bundle) => bundle,
@@ -429,16 +528,18 @@ where
             }
         };
         let update = format!("{folder}/{ROOT_UPDATE}");
-        let root_update = match fetch(update.clone()).await {
+        let beside = match fetch(update.clone()).await {
             Ok(root) => fetch(format!("{update}.sig")).await.ok().map(|sig| (root, sig)),
             Err(_) => None,
         };
-        let taken = root_update.as_ref().map(|(root, sig)| adopt(&mut trust, root, sig));
+        let taken = beside.as_ref().map(|(root, sig)| adopt(&mut trust, root, sig));
+        // The newest taken goes with whichever bundle it proves; one that is
+        // good and no news here may be to whoever this is handed on to.
+        if matches!(taken, Some(Ok(true))) || matches!(taken, Some(Ok(false))) && found.is_none() {
+            found = beside;
+        }
         match trust.verify_provenance(manifest, artifact, &bundle) {
-            Ok(attested) => {
-                let root_update = root_update.filter(|_| matches!(taken, Some(Ok(_))));
-                return Ok(Verdict::Attested(Evidence { attested, bundle, root_update }));
-            }
+            Ok(attested) => return Ok(Verdict::Attested(Evidence { attested, bundle, root_update: found })),
             Err(Error::BadProvenance { name, mut why }) => {
                 // Why the root beside it did not help.
                 if let Some(Err(err)) = taken {

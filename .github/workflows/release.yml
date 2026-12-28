@@ -506,6 +506,9 @@ jobs:
               exit 1
             fi
           fi
+          # Nor any root but this commit's own: one given at build time (a
+          # PILL_*_ROOT_JSON left set) is refused, a real one too.
+          "$pr" root as-committed pill/crates/release/keys
 
       - name: The stable What's New validates and renders
         env:

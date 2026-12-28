@@ -57,13 +57,26 @@ pub struct TrustState {
     #[serde(default)]
     pub seen: BTreeMap<String, Seen>,
     /// What `stable`'s provenance is checked against, once it is a later one
-    /// than this build pins: the exact text signed
-    /// ([`TrustState::advance_sigstore`]). Kept as text, so a state saved by
-    /// a build that reads more of it still loads here. Left out of the file
-    /// while there is none, and lost to an older build that saves the file:
-    /// it is found again beside the next release.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sigstore: Option<String>,
+    /// than this build pins ([`TrustState::advance_sigstore`]). Left out of
+    /// the file while there is none, and lost to an older build that saves
+    /// the file: it is found again beside the next release.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "if_read")]
+    pub sigstore: Option<SignedSigstoreRoot>,
+}
+
+/// A [`crate::slsa::SigstoreRoot`] as it was signed: its exact text, and the
+/// signatures. Kept whole, never as what was once made of it: whether it is
+/// trusted is asked each time, of the release root held then, so a key revoked
+/// since takes what it signed with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedSigstoreRoot {
+    pub root: String,
+    pub signatures: Vec<String>,
+}
+
+/// One this build does not read is none, never a state that does not load.
+fn if_read<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<SignedSigstoreRoot>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(from)?).ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

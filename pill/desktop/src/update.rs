@@ -2044,7 +2044,7 @@ pub(crate) mod tests {
             published_at: 1_800_000_000,
             expires_at: 1_800_000_000 + 30 * 86_400,
             root_version: 1,
-            commit: String::new(),
+            commit: "0".repeat(40),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
             min_native_version: None,
@@ -2153,7 +2153,7 @@ pub(crate) mod tests {
         // of the other's.
         let mut state = TrustState::with_root(test::root());
         let mut redpill_root = test::root();
-        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }];
         state.set_channel_root("redpill", redpill_root).unwrap();
         let now = 1_800_000_100;
         let mut red = manifest("0.3.0-redpill.1", 3, all());
@@ -2355,7 +2355,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&data);
         let mut state = TrustState::with_root(test::root());
         let mut redpill_root = test::root();
-        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false }];
+        redpill_root.keys = vec![pill_release::RootKey { id: "test-redpill-primary".into(), key: test::openssh(&test::redpill_primary()), require_uv: false, device: None }];
         state.set_channel_root("redpill", redpill_root).unwrap();
         let on = |channel: &str| staged(&data, channel, current(), &state, slsa::Mode::Enforce, "linux", "x86_64", |_| true);
         assert_eq!(on("stable"), None, "nothing staged");

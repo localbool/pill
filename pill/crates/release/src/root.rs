@@ -50,6 +50,27 @@ pub struct RootKey {
     /// with `-O verify-required`).
     #[serde(default)]
     pub require_uv: bool,
+    /// The YubiKey that holds it, when one holds more than one of a root's
+    /// keys: read through [`RootKey::signer_device`]. Left out of the file
+    /// while it is not said, so `keys/root.json` is as it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+impl RootKey {
+    /// The thing in someone's hand that signs with this key. Where two people
+    /// or two devices are needed, two keys of one device are one: each of the
+    /// owner's YubiKeys holds an OpenSSH key and a WebAuthn one, whose ids are
+    /// known here for the roots written before `device` was. Any other key is
+    /// a device of its own.
+    pub fn signer_device(&self) -> &str {
+        match (&self.device, self.id.as_str()) {
+            (Some(device), _) => device,
+            (None, "yubikey-primary" | "yubikey-web-primary") => "yubikey-primary",
+            (None, "yubikey-backup" | "yubikey-web-backup") => "yubikey-backup",
+            (None, id) => id,
+        }
+    }
 }
 
 /// A root's key, read: one of either kind.
@@ -163,30 +184,63 @@ impl Root {
             .ok_or(Error::UnknownKey(fingerprint))
     }
 
-    /// Checks that at least `threshold` distinct keys of this root signed
-    /// `message` under `namespace`. Answers the ids of the keys that did.
-    pub fn check(&self, message: &[u8], namespace: &str, signatures: &[String]) -> Result<Vec<String>, Error> {
-        let mut signed: Vec<String> = Vec::new();
-        let mut last = None;
+    /// The key of this root that made the one signature `armored` of
+    /// `message` under `namespace`.
+    pub fn signer(&self, message: &[u8], namespace: &str, armored: &str) -> Result<&RootKey, Error> {
+        let sig = ReleaseSig::parse(armored)?;
+        let key = self.trusted(&sig)?;
+        sig.verify(message, namespace, key.require_uv)?;
+        Ok(key)
+    }
+
+    /// The keys that signed, each once, and why the last that did not count
+    /// did not.
+    fn signers(&self, message: &[u8], namespace: &str, signatures: &[String]) -> (Vec<&RootKey>, Option<Error>) {
+        let (mut signed, mut last) = (Vec::<&RootKey>::new(), None);
         for armored in signatures {
-            let attempt = ReleaseSig::parse(armored).and_then(|sig| {
-                let key = self.trusted(&sig)?;
-                sig.verify(message, namespace, key.require_uv)?;
-                Ok(key.id.clone())
-            });
-            match attempt {
-                Ok(id) if !signed.contains(&id) => signed.push(id),
+            match self.signer(message, namespace, armored) {
+                Ok(key) if signed.iter().all(|by| by.id != key.id) => signed.push(key),
                 Ok(_) => {}
                 Err(err) => last = Some(err),
             }
         }
+        (signed, last)
+    }
+
+    /// Checks that at least `threshold` distinct keys of this root signed
+    /// `message` under `namespace`. Answers the ids of the keys that did.
+    pub fn check(&self, message: &[u8], namespace: &str, signatures: &[String]) -> Result<Vec<String>, Error> {
+        let (signed, last) = self.signers(message, namespace, signatures);
         if signed.len() >= self.threshold as usize {
-            return Ok(signed);
+            return Ok(signed.into_iter().map(|key| key.id.clone()).collect());
         }
         Err(last.unwrap_or_else(|| Error::BadSignature(format!("{} of {} signatures needed", signed.len(), self.threshold))))
     }
 
+    /// [`Root::check`], by keys of at least `least` different devices
+    /// ([`RootKey::signer_device`]), and of `threshold` where that is more.
+    /// Answers the devices.
+    pub fn check_devices(&self, message: &[u8], namespace: &str, signatures: &[String], least: usize) -> Result<Vec<String>, Error> {
+        let (signed, last) = self.signers(message, namespace, signatures);
+        let devices: std::collections::BTreeSet<&str> = signed.iter().map(|key| key.signer_device()).collect();
+        let needed = least.max(self.threshold as usize);
+        if devices.len() >= needed {
+            return Ok(devices.into_iter().map(str::to_owned).collect());
+        }
+        // A signature that does not count is why only where none does: beside
+        // a good one, what is missing is another device.
+        Err(last.filter(|_| signed.is_empty()).unwrap_or_else(|| {
+            let by = if devices.is_empty() { "none".to_owned() } else { devices.into_iter().collect::<Vec<_>>().join(", ") };
+            Error::BadSignature(format!("it needs {needed} different YubiKeys, and is signed by {by}"))
+        }))
+    }
+
     /// The root after this one, if `next` is it and signed by this one's keys.
+    ///
+    /// No updater walks its own root forward: a new one comes pinned in a
+    /// build. One that did would let whoever holds one YubiKey name keys of
+    /// their own here, and with those sign for two
+    /// ([`crate::slsa::SIGSTORE_ROOT_DEVICES`]).
     pub fn advance(&self, next: &[u8], signatures: &[String]) -> Result<Root, Error> {
         let root = Root::parse(next)?;
         if root.root_version != self.root_version + 1 {

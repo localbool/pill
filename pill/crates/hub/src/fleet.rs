@@ -3362,7 +3362,8 @@ impl Fleet {
         }
         // What proves where a file was built, beside it: `v<version>/<file>`.
         if let Some(bytes) = self.releases.held_provenance(&name) {
-            return respond(&mut stream, 200, "application/json", &[], &bytes, false).await;
+            let kind = if name.ends_with(".sig") { "text/plain" } else { "application/json" };
+            return respond(&mut stream, 200, kind, &[], &bytes, false).await;
         }
         let Some((path, artifact)) = self.releases.held_file(&name) else {
             return respond(&mut stream, 404, "text/plain", &[], b"not a release file this hub holds", false).await;
@@ -4527,6 +4528,13 @@ pub(crate) mod tests {
     }
 
     async fn fetched_file(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> (u16, String) {
+        let all = answered(name, fleet, keys, record, auth).await;
+        let status = all.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        (status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned())
+    }
+
+    /// The relay's whole answer, its head and all.
+    async fn answered(name: &str, fleet: &Arc<Fleet>, keys: &Arc<crate::keys::Keys>, record: &Record, auth: Option<(&NodeId, &str)>) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
@@ -4542,9 +4550,7 @@ pub(crate) mod tests {
         let mut all = Vec::new();
         stream.read_to_end(&mut all).await.unwrap();
         serving.await.unwrap();
-        let all = String::from_utf8_lossy(&all).into_owned();
-        let status = all.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-        (status, all.split("\r\n\r\n").nth(1).unwrap_or_default().to_owned())
+        String::from_utf8_lossy(&all).into_owned()
     }
 
     #[tokio::test]
@@ -4573,6 +4579,13 @@ pub(crate) mod tests {
         let bundle = format!("v9.9.9/{}", pill_release::slsa::BUNDLE);
         assert_eq!(fetched_file(&bundle, &fleet, &keys, &record, Some((&node, KEY))).await, (200, "the bundle".to_owned()));
         assert_eq!(fetched_file(&bundle, &fleet, &keys, &record, None).await.0, 401);
+        // Each as what it is: a signature is text, the rest JSON.
+        let signature = format!("{}.sig", pill_release::slsa::ROOT_UPDATE);
+        std::fs::write(held.join(&signature), b"-----BEGIN").unwrap();
+        for (name, kind) in [(bundle, "application/json"), (format!("v9.9.9/{signature}"), "text/plain")] {
+            let head = answered(&name, &fleet, &keys, &record, Some((&node, KEY))).await.to_ascii_lowercase();
+            assert!(head.starts_with("http/1.1 200") && head.contains(&format!("content-type: {kind}\r\n")), "{head}");
+        }
 
         // Revoked in the record with no read after: what is held says live,
         // the relay believes the record.

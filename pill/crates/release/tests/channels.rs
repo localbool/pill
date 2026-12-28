@@ -71,8 +71,8 @@ fn stable_root(version: u64) -> Root {
         root_version: version,
         threshold: 1,
         keys: vec![
-            RootKey { id: "yubikey-primary".into(), key: sk(&key("yubikey-primary")), require_uv: true },
-            RootKey { id: "yubikey-backup".into(), key: sk(&key("yubikey-backup")), require_uv: true },
+            RootKey { id: "yubikey-primary".into(), key: sk(&key("yubikey-primary")), require_uv: true, device: None },
+            RootKey { id: "yubikey-backup".into(), key: sk(&key("yubikey-backup")), require_uv: true, device: None },
         ],
         revoked: vec![],
         test: false,
@@ -85,7 +85,7 @@ fn redpill_root(version: u64) -> Root {
         schema: 1,
         root_version: version,
         threshold: 1,
-        keys: vec![RootKey { id: "redpill-release-primary".into(), key: plain(&key("redpill")), require_uv: false }],
+        keys: vec![RootKey { id: "redpill-release-primary".into(), key: plain(&key("redpill")), require_uv: false, device: None }],
         revoked: vec![],
         test: false,
     }
@@ -186,7 +186,7 @@ fn rotating_one_channels_root_never_moves_the_others() {
     let mut state = both(1, 1);
     // Redpill rotates to v2, signed by its own key.
     let mut next = redpill_root(2);
-    next.keys.push(RootKey { id: "redpill-next".into(), key: plain(&key("redpill-next")), require_uv: false });
+    next.keys.push(RootKey { id: "redpill-next".into(), key: plain(&key("redpill-next")), require_uv: false, device: None });
     let next = next.to_json().into_bytes();
     // A YubiKey of stable cannot sign redpill's rotation.
     let by_stable = sign_sk_for_tests(&key("yubikey-primary"), "ssh:pill-release", FLAG_USER_PRESENT | FLAG_USER_VERIFIED, 1, &next, ROOT_NAMESPACE);

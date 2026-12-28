@@ -306,13 +306,13 @@ impl TrustApp {
         let mut next = self.server_root.clone();
         next.root_version += 1;
         next.keys = vec![
-            RootKey { id: "fixture-backup".into(), key: Signer::Backup.openssh(), require_uv: false },
-            RootKey { id: "fixture-rotated".into(), key: Signer::Rotated.openssh(), require_uv: false },
+            RootKey { id: "fixture-backup".into(), key: Signer::Backup.openssh(), require_uv: false, device: None },
+            RootKey { id: "fixture-rotated".into(), key: Signer::Rotated.openssh(), require_uv: false, device: None },
         ];
         if revoke {
             // Revoked yet still listed: only the revocation refuses it, not
             // its absence from the root.
-            next.keys.insert(0, RootKey { id: "fixture-primary".into(), key: Signer::Primary.openssh(), require_uv: false });
+            next.keys.insert(0, RootKey { id: "fixture-primary".into(), key: Signer::Primary.openssh(), require_uv: false, device: None });
             if !next.revoked.contains(&primary) {
                 next.revoked.push(primary);
             }

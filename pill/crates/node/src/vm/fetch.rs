@@ -669,7 +669,7 @@ pub(crate) mod testing {
             published_at: now,
             expires_at: now + 86_400,
             root_version: pill_release::keys::pinned_root_for(channel).unwrap().root_version,
-            commit: "test".into(),
+            commit: "0".repeat(40),
             protocol_range: ProtocolRange { min: 1, max: 1 },
             min_node_version: "0.1.0".into(),
             min_native_version: None,
@@ -704,7 +704,7 @@ mod tests {
         let at = scratch();
         let mut root = test::root();
         root.test = false;
-        root.keys = vec![pill_release::RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true }];
+        root.keys = vec![pill_release::RootKey { id: "yubikey-ipad".into(), key: test::webauthn_line(&test::webauthn_primary(), SITE), require_uv: true, device: None }];
         let sign = |flags: u8, high_s: bool| move |manifest: &[u8]| sign_webauthn_for_tests(&test::webauthn_primary(), SITE, flags, manifest, pill_release::MANIFEST_NAMESPACE, high_s).to_armored();
         type Sign = Box<dyn FnOnce(&[u8]) -> String>;
         let cases: Vec<(&str, Sign, bool)> = vec![

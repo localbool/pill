@@ -20,7 +20,7 @@ on Linux, and up to Apple's signatures on macOS.
 | `install.sh`, `install.ps1` | The release's own installers, as they are in `pill/scripts/` at its commit. In `SHA256SUMS`, and by SHA-256 in the signed manifest's `installers`. Releases before these were added have none, and older manifests do not name them. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
 | `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
-| `sigstore-trusted-root.json`, `sigstore-trusted-root.json.sig` | Only once Sigstore has changed its keys: the keys the bundle above is checked against, signed by a release key, for installs from before the change ([the Sigstore root](sigstore-root.md)). Not listed in `SHA256SUMS`. |
+| `sigstore-trusted-root.json`, `sigstore-trusted-root.json.sig` | Only once Sigstore has changed its keys: the keys the bundle above is checked against, signed on two different release YubiKeys, for installs from before the change ([the Sigstore root](sigstore-root.md)). Not listed in `SHA256SUMS`. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
 | `manifest.json`, `manifest.json.sig` | The signed manifest: channel, version, a sequence number, an expiry date, and each file's URL, size and SHA-256; for the installers, the SHA-256 alone. |
 
@@ -188,7 +188,9 @@ with the same `gh attestation verify`, each time a release moves on:
   `SHA256SUMS` too, and that all of it was built from that commit.
 - **Publishing.** `pill-release publish` checks every artifact of a stable release again, and `SHA256SUMS`
   where it is beside them, against the commit its signed manifest names, before anything is made public or
-  uploaded to `releases.pill.dev`. It holds `install.sh` and `install.ps1` to the same, to the release keys
+  uploaded to `releases.pill.dev`. A release that updates the hub alone names an older node build: `publish`
+  fetches that build's own `slsa-provenance.sigstore.json` and refuses to go on unless it attests every file
+  of it. It holds `install.sh` and `install.ps1` to the same, to the release keys
   they must carry, and to the SHA-256 the signed manifest gives each, and only once the `stable` channel
   names the release does it move them to `https://releases.pill.dev/channels/stable/`.
 - **The signing console.** `pill-release-sign`, which signs and publishes in a browser, runs both of those

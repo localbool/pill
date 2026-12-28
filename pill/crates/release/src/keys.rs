@@ -194,8 +194,8 @@ pub mod test {
             root_version: 1,
             threshold: 1,
             keys: vec![
-                crate::root::RootKey { id: "test-primary".into(), key: openssh(&primary()), require_uv: false },
-                crate::root::RootKey { id: "test-backup".into(), key: openssh(&backup()), require_uv: false },
+                crate::root::RootKey { id: "test-primary".into(), key: openssh(&primary()), require_uv: false, device: None },
+                crate::root::RootKey { id: "test-backup".into(), key: openssh(&backup()), require_uv: false, device: None },
             ],
             revoked: Vec::new(),
             test: true,
@@ -263,8 +263,8 @@ pub mod test {
         root.root_version = pinned.root_version + 1;
         if channel == super::REDPILL_CHANNEL {
             root.keys = vec![
-                crate::root::RootKey { id: "fixture-redpill-primary".into(), key: openssh(&redpill_primary()), require_uv: false },
-                crate::root::RootKey { id: "fixture-redpill-backup".into(), key: openssh(&redpill_backup()), require_uv: false },
+                crate::root::RootKey { id: "fixture-redpill-primary".into(), key: openssh(&redpill_primary()), require_uv: false, device: None },
+                crate::root::RootKey { id: "fixture-redpill-backup".into(), key: openssh(&redpill_backup()), require_uv: false, device: None },
             ];
         }
         Some(root)
@@ -372,7 +372,7 @@ mod tests {
         assert!(!super::test::names_a_published_key(&root));
         for (key, rp_id) in [(super::test::webauthn_primary(), "release-sign.pill.dev"), (super::test::webauthn_stranger(), "x.example")] {
             for id in ["", " AQID"] {
-                root.keys.push(RootKey { id: "new".into(), key: format!("{}{id}", super::test::webauthn_line(&key, rp_id)), require_uv: true });
+                root.keys.push(RootKey { id: "new".into(), key: format!("{}{id}", super::test::webauthn_line(&key, rp_id)), require_uv: true, device: None });
                 root.validate().unwrap();
                 assert!(super::test::names_a_published_key(&root));
                 root.keys.pop();

@@ -91,7 +91,7 @@ fn release_of(version: &str, seq: u64, tarball: Vec<u8>, tweak: impl FnOnce(&mut
         published_at: now,
         expires_at: now + 86_400,
         root_version: pill_release::keys::pinned_root().root_version,
-        commit: "test".into(),
+        commit: "0".repeat(40),
         protocol_range: ProtocolRange { min: 1, max: 1 },
         min_node_version: "0.1.0".into(),
         min_native_version: None,
