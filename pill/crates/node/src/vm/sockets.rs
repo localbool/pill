@@ -213,8 +213,8 @@ impl Sockets {
                 let name = entry.file_name();
                 let Some(id) = name.to_str().filter(|name| only_a_name(name).is_ok()) else { continue };
                 // One that cannot be looked at may well be there.
-                let none_at = |path: PathBuf| std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
-                if none_at(instances.join(id)) || none_at(super::image::meta_path(&self.data, id)) {
+                let no_folder = std::fs::symlink_metadata(instances.join(id)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+                if no_folder || super::image::is_forgotten(&self.data, id) {
                     orphans.insert(id.to_owned());
                 }
             }
