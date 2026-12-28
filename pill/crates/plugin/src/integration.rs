@@ -3586,9 +3586,13 @@ pub struct ExtensionPairSpec {
     /// (`["daemon", "start"]`); left out, `pair_args` starts it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub daemon_args: Vec<String>,
-    /// Stops the helper's local service, for a cancelled setup
-    /// (`["daemon", "stop"]`); left out, only a service this machine
-    /// started is ended.
+    /// Stops the helper's local service (`["daemon", "stop"]`): for a
+    /// cancelled setup, and after Pill updates the program, so that
+    /// `verify_args` starts it from the new version. The second only for a
+    /// `per_machine` config folder with no `daemon_args`, and once every
+    /// browser `browsers_args` lists says `"session_count": 0`. Left out,
+    /// a cancelled setup ends only a service this machine started, and an
+    /// update stops none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_args: Vec<String>,
     /// Prints a one-time pairing link (`["daemon", "pair"]`). The link is
@@ -3618,7 +3622,9 @@ pub struct ExtensionPairSpec {
     /// How often `verify_args` runs: 500 to 60000 ms, 2000 left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verify_poll_ms: Option<u64>,
-    /// Lists the connected browsers.
+    /// Lists the connected browsers, as JSON. Each one's `session_count`,
+    /// the sessions open in it, is what lets `stop_args` run after an
+    /// update: a count left out is taken for one open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
     /// Lists the pairings kept, each with its browser's id and whether it is

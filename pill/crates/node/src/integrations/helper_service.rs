@@ -106,9 +106,15 @@ pub(super) async fn renew(runner: &Runner, pair: &ExtensionPairSpec, status: &Ex
     };
     // Never known, and nothing paired: a setup under way, its service just
     // started from this program. Paired, it may be from before this was
-    // kept, and is started again to be sure.
-    if kept.is_none() && !status.paired && status.paired_ids.as_ref().is_none_or(Vec::is_empty) {
-        return keep();
+    // kept, and is started again to be sure. A list of pairings that could
+    // not be read says neither: the next check looks again.
+    if kept.is_none() && !status.paired {
+        match &status.paired_ids {
+            Some(ids) if ids.is_empty() => return keep(),
+            None if pair.devices_args.is_empty() => return keep(),
+            None => return,
+            Some(_) => {}
+        }
     }
     if !browsers.is_some_and(no_session) {
         return;
@@ -284,6 +290,35 @@ esac
         machine.poll(&pair()).await;
         machine.poll(&pair()).await;
         assert_eq!(machine.service(), ("0.7.1".into(), 1));
+    }
+
+    /// Its pairings not read at the first check: nothing is taken for known,
+    /// and the next check starts the old service again.
+    #[tokio::test]
+    async fn pairings_that_could_not_be_read_are_not_taken_for_none() {
+        let machine = Machine::new("unread");
+        machine.install("0.7.1");
+        machine.write("service", "0.6.0");
+        std::fs::remove_file(machine.home.join("devices")).unwrap();
+        let status = machine.poll(&pair()).await;
+        assert!(status.extension_connected && !status.paired && status.paired_ids.is_none(), "{status:?}");
+        assert_eq!(machine.service(), ("0.6.0".into(), 0));
+        assert!(!machine.home.with_file_name(KEPT).exists(), "nothing was kept");
+        machine.paired(true);
+        machine.poll(&pair()).await;
+        assert_eq!(machine.service(), ("0.7.1".into(), 1));
+    }
+
+    /// A helper that lists no pairings at all, and says none: its setup is
+    /// under way, and its service is known from the first check.
+    #[tokio::test]
+    async fn a_helper_that_lists_no_pairings_is_known_from_its_first_check() {
+        let machine = Machine::new("unlisted");
+        machine.install("0.7.1");
+        let unlisted = ExtensionPairSpec { devices_args: Vec::new(), ..pair() };
+        machine.poll(&unlisted).await;
+        assert_eq!(machine.service(), ("0.7.1".into(), 0));
+        assert!(machine.home.with_file_name(KEPT).exists(), "kept at once");
     }
 
     /// Never under a call of Pill's; and a call asked for as it is started

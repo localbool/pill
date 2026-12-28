@@ -2830,7 +2830,9 @@ pub struct ExtensionPairSpec {
     /// How the helper says how it stands, as JSON: `["doctor", "--json"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify_args: Vec<String>,
-    /// The browsers connected to it, as JSON: `["browsers", "--json"]`.
+    /// The browsers connected to it, as JSON: `["browsers", "--json"]`. One
+    /// that leaves out its `session_count` is taken to have a session open
+    /// (see `stop_args`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
     /// Which browsers are paired, as JSON: `["daemon", "devices", "--json"]`.
@@ -2857,7 +2859,10 @@ pub struct ExtensionPairSpec {
     /// Revokes one browser's, [`BROWSER_ID`] standing for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoke_one_args: Vec<String>,
-    /// Stops the helper's local service, for a cancelled setup.
+    /// Stops the helper's local service: for a cancelled setup, and after Pill
+    /// updates a helper whose profiles share one folder ([`SHARED_DIR`])
+    /// and that has no `daemon_args`, once every browser `browsers_args`
+    /// lists says `"session_count": 0`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_args: Vec<String>,
 }

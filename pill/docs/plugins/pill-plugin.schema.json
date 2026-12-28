@@ -4479,7 +4479,7 @@
         "stop_args": {
           "$ref": "#/$defs/argv",
           "minItems": 1,
-          "description": "Stops the helper's local service, for a cancelled setup: `[\"daemon\", \"stop\"]`. Left out, only a service the hosting machine started is ended."
+          "description": "Stops the helper's local service: `[\"daemon\", \"stop\"]`. Run for a cancelled setup, and after Pill updates the program, so that `verify_args` starts the service from the new version. The second only with `profiles.config_dir_scope` `per_machine` and no `daemon_args`, and once every browser `browsers_args` lists says `\"session_count\": 0`. Left out, a cancelled setup ends only a service the hosting machine started, and an update stops none."
         },
         "pair_args": {
           "$ref": "#/$defs/argv",
@@ -4538,7 +4538,7 @@
         "browsers_args": {
           "$ref": "#/$defs/argv",
           "minItems": 1,
-          "description": "Lists the connected browsers."
+          "description": "Lists the connected browsers, as JSON: `[\"browsers\", \"--json\"]`. Each one's `session_count`, the sessions open in it, is what lets `stop_args` run after an update: a count left out is taken for one open."
         },
         "devices_args": {
           "$ref": "#/$defs/argv",
