@@ -4890,7 +4890,16 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
         }
     }
     // The pictures while the docs that name some of them are there.
-    purge_thread_images(host, thread, Some(row), BusyChat::Leave, &mut swept);
+    let taken = purge_thread_images(host, thread, Some(row), BusyChat::Leave, &mut swept);
+    // Its own chat's left for now (another thread's too, or not known not to
+    // be): the doc goes all the same, and what it alone names is kept for
+    // whoever takes them.
+    if !taken.contains(&row.chat)
+        && let Err(err) = store.remember_untagged_media(&row.chat, &host.doc_untagged_media(&row.chat))
+    {
+        tracing::warn!(%thread, chat = %row.chat, error = %err, "the files a purged chat's doc alone names could not be kept for later");
+        swept.errors += 1;
+    }
     host.purge_chat_doc(&row.chat);
     // Owed since an earlier purge, when a slot was at work in it: done now,
     // so no later try takes what a fresh session says in it.

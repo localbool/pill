@@ -2166,6 +2166,52 @@ fn pictures_stay_when_whose_chat_it_is_cannot_be_read() {
     assert!(!fake.has_pictures(&row.chat));
 }
 
+/// A purged thread's own chat is another's too: its doc goes, the files it
+/// alone names stay and are kept for the other, whose removal takes them.
+#[test]
+fn files_a_shared_own_chats_doc_named_go_with_the_other_thread() {
+    let fake = Fake::new("shared-own-names");
+    let mut ids = IdGen::new();
+    let (row, other) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    slot(&fake, &other.thread, "a", &row.chat, "idle");
+    let named = fake.names_files(&row.chat);
+
+    let swept = taken(&fake, &row);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (0, 0, 0), "the other's to take");
+    assert!(fake.calls().contains(&format!("purge doc {}", row.chat)) && fake.doc_files.lock().unwrap().is_empty(), "the doc goes all the same");
+    assert_eq!((fake.untagged().len(), fake.store.untagged_media(&row.chat).unwrap()), (2, named));
+
+    assert_eq!(remove_thread(&fake, &row.thread, Some(&row), true).images, 0, "the other still runs there");
+    assert_eq!(fake.untagged().len(), 2);
+    let swept = remove_thread(&fake, &other.thread, Some(&other), true);
+    assert_eq!((swept.images, swept.errors), (2, 0));
+    assert!(fake.untagged().is_empty() && fake.store.untagged_media(&row.chat).unwrap().is_empty());
+}
+
+/// Whether another thread runs in a purged thread's own chat cannot be read:
+/// its doc goes, and the files it alone names are kept for the retry.
+#[test]
+fn files_a_docs_unread_chat_named_go_with_the_retry() {
+    let fake = Fake::new("unread-own-names");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let named = fake.names_files(&row.chat);
+    fake.db().execute_batch("ALTER TABLE thread_harness_sessions RENAME TO away").unwrap();
+    assert!(fake.store.other_thread_uses_chat(&row.thread, &row.chat).is_err());
+
+    let swept = taken(&fake, &row);
+    assert_eq!((swept.images, swept.images_owed), (0, 1));
+    assert!(fake.calls().contains(&format!("purge doc {}", row.chat)) && fake.doc_files.lock().unwrap().is_empty(), "the doc goes all the same");
+    assert_eq!((fake.untagged().len(), fake.store.untagged_media(&row.chat).unwrap()), (2, named));
+
+    fake.db().execute_batch("ALTER TABLE away RENAME TO thread_harness_sessions").unwrap();
+    assert_eq!(owed_of(&fake), [(row.chat.clone(), Store::OWED_IMAGES)]);
+    let mut swept = Swept::default();
+    assert_eq!(retry_owed_images(&fake, None, &mut swept), 1);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (2, 0, 0));
+    assert!(fake.untagged().is_empty() && owed_of(&fake).is_empty() && fake.store.untagged_media(&row.chat).unwrap().is_empty());
+}
+
 /// Which chats it has run in cannot be read: all of them are owed.
 #[test]
 fn pictures_are_owed_when_the_threads_chats_cannot_be_read() {
