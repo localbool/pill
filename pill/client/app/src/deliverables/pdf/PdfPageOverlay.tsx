@@ -991,14 +991,17 @@ export function PdfPageOverlay(props: { ctl: PdfEditController; words: PdfWords;
                   el.value = untrack(text);
                 };
                 type Box = HTMLInputElement | HTMLTextAreaElement;
-                /** The value on its way to the engine: the same one submitted again meanwhile waits for that answer. */
+                /**
+                 * The value on its way to the engine: the same one submitted again meanwhile waits for that answer, unless a
+                 * Revert took it back (nothing is on its way for the field then): that answer says nothing.
+                 */
                 let sending: { value: string; done: Promise<void> } | null = null;
                 const draftOf = (el: Box) => ({ stage: () => stageText(el), drop: () => void (el.value = untrack(text)), op: () => ({ op: "set_field" as const, name: f.name, value: el.value }), field: f.name });
                 const typedIn = (el: Box) => c.setDraft(el, sending || c.unstaged(f.name, el.value) ? draftOf(el) : null);
                 /** Submits what the field holds: its draft until the engine answers, and after only when nothing kept it. */
                 const stageText = (el: Box): Promise<void> | undefined => {
                   const value = el.value;
-                  if (sending?.value === value) return sending.done;
+                  if (sending?.value === value && c.filling(f.name) !== undefined) return sending.done;
                   // Nothing typed in it, only passed through: it may show an older value than the field's (typed in the
                   // field's other box on the page, answered or refused since), which is no entry. It shows the field's now.
                   // What it refused is tried again (Enter, or the field left), unless a newer value is on its way or
