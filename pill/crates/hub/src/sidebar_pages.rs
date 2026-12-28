@@ -1203,10 +1203,11 @@ mod tests {
 
     /// The guide's `record.rows` names exactly the collections the bridge
     /// lets a View read, in its order, and no other; and the fields kept off
-    /// their rows, their own keys and those deeper in them, each of them.
+    /// their rows, their own keys and those deeper in them, each of them,
+    /// apart from those that stay with no machine named in them.
     #[test]
     fn the_guide_names_the_views_record_collections_and_no_other() {
-        use crate::sidebar_page_bridge::{ALLOWED_RECORD_COLLECTIONS, BLOCKED_RECORD_COLLECTIONS, VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS};
+        use crate::sidebar_page_bridge::{ALLOWED_RECORD_COLLECTIONS, BLOCKED_RECORD_COLLECTIONS, VIEW_MACHINELESS_FIELDS, VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS};
         let name = |collection: &pill_proto::reads::RowCollection| serde_json::to_value(collection).unwrap().as_str().unwrap().to_owned();
         let guide = guide_text();
         let opening = "`record.rows` (`collection` one of ";
@@ -1226,14 +1227,32 @@ mod tests {
         assert!(guide.contains("takes a place's `id` instead: a connected place. A View is never given a place's node, so Agent-Managed servers are not named through places."), "{guide}");
         assert!(guide.contains("`subscribe` polls while the View is visible and notifies on change") && !guide.contains("reads them again as they change"), "{guide}");
         let annotation = guide.split(opening).nth(1).and_then(|rest| rest.split(')').next()).unwrap();
-        // Each in its own collection's clause, said once.
-        for (collection, fields) in VIEW_UNSAID_FIELDS.iter().chain(VIEW_UNSAID_NESTED_FIELDS) {
-            let opening = format!("a `{}` row comes without ", name(collection));
+        // Each in its own collection's clause, said once: what its rows come
+        // without, then what they name no machine in, neither said as the
+        // other.
+        let said_in = |collection: &pill_proto::reads::RowCollection| -> (Vec<String>, Vec<String>) {
+            let opening = format!("a `{}` row ", name(collection));
             assert_eq!(annotation.matches(&opening).count(), 1, "{opening}: {annotation}");
             let clause = annotation.split(&opening).nth(1).and_then(|rest| rest.split("; ").next()).unwrap();
-            for field in *fields {
-                assert!(clause.contains(&format!("`{field}`")), "{field}: {clause}");
-            }
+            let (without, machineless) = clause.split_once("names no machine in ").unwrap_or((clause, ""));
+            assert!(without.is_empty() || without.starts_with("comes without "), "{clause}");
+            let fields = |said: &str| said.split('`').skip(1).step_by(2).map(str::to_owned).collect();
+            (fields(without), fields(machineless))
+        };
+        let listed = |lists: &[&[(pill_proto::reads::RowCollection, &[&str])]], collection: &pill_proto::reads::RowCollection| -> Vec<String> {
+            lists.iter().flat_map(|list| list.iter()).filter(|(of, _)| of == collection).flat_map(|(_, fields)| fields.iter().map(|field| (*field).to_owned())).collect()
+        };
+        for (collection, _) in VIEW_UNSAID_FIELDS.iter().chain(VIEW_UNSAID_NESTED_FIELDS).chain(VIEW_MACHINELESS_FIELDS) {
+            let (without, machineless) = said_in(collection);
+            assert_eq!(without, listed(&[VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS], collection), "{collection:?}: {annotation}");
+            assert_eq!(machineless, listed(&[VIEW_MACHINELESS_FIELDS], collection), "{collection:?}: {annotation}");
+        }
+        // As its author reads two of them.
+        for said in [
+            "a `rules` row names no machine in `kind.standing.gate`",
+            "a `routines` row comes without `settings.target` or `watch.status.node` and names no machine in `does.runs_on`, `when.runs_on` and `gate.runs_on`",
+        ] {
+            assert!(annotation.contains(said), "{said}: {annotation}");
         }
     }
 

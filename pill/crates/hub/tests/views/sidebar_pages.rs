@@ -1562,17 +1562,76 @@ fn every_row(client: &mut Client, through: Option<&SidebarPageId>, args: &Value)
     panic!("a cursor that never ends: {args}")
 }
 
+/// A row that names a machine, and what a View reads of it.
+struct Naming<'a> {
+    collection: &'a str,
+    id: &'a str,
+    /// The keys to name in `fields`.
+    fields: &'a [&'a str],
+    /// Where in it the machine is named, and nothing is for a View.
+    gone: &'a [&'a str],
+    /// Where the machine is named in words that stay, and what a View reads
+    /// there.
+    told: &'a [(&'a str, &'a str)],
+    /// What a View reads of it as it is.
+    kept: &'a [&'a str],
+}
+
+fn found(rows: &[Value], id: &str) -> Value {
+    rows.iter().find(|row| row["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no row {id} in {rows:?}"))
+}
+
+/// Holds a row that names `node` to what each may read of it: the member,
+/// a thread, and that thread through the View `page` read the machine at
+/// each place; the member's View never does, however it is asked, and reads
+/// all beside it.
+fn names_no_machine(member: &mut Client, thread: &mut Client, page: &SidebarPageId, node: &str, naming: &Naming) {
+    let Naming { collection, id, fields, gone, told, kept } = naming;
+    let whole = json!({ "collection": collection, "view": "full" });
+    for (who, (rows, _)) in [("the member", every_row(member, None, &whole)), ("the thread", every_row(thread, None, &whole)), ("the thread, through the View", every_row(thread, Some(page), &whole))] {
+        let row = found(&rows, id);
+        for at in gone.iter().chain(told.iter().map(|(at, _)| at)) {
+            assert!(row.pointer(at).is_some_and(|value| value.to_string().contains(node)), "{who} reads {collection} `{at}`: {row}");
+        }
+        for at in *kept {
+            assert!(row.pointer(at).is_some_and(|value| !value.is_null()), "{who} reads {collection} `{at}`: {row}");
+        }
+    }
+    for (args, whole) in [
+        (json!({ "collection": collection }), false),
+        (json!({ "collection": collection, "view": "brief" }), false),
+        (json!({ "collection": collection, "view": "full" }), true),
+        (json!({ "collection": collection, "fields": fields }), true),
+        (json!({ "id": id, "view": "full" }), true),
+        (json!({ "collection": collection, "id": id, "fields": fields }), true),
+    ] {
+        let (rows, said) = every_row(member, Some(page), &args);
+        assert!(!said.contains(node), "the machine is named ({args}): {said}");
+        let row = found(&rows, id);
+        for at in *gone {
+            assert!(row.pointer(at).is_none(), "`{at}` ({args}): {row}");
+        }
+        for (at, words) in told.iter().filter(|_| whole) {
+            assert_eq!(row.pointer(at), Some(&json!(words)), "`{at}` ({args}): {row}");
+        }
+        for at in kept.iter().filter(|_| whole) {
+            assert!(row.pointer(at).is_some_and(|value| !value.is_null()), "the rest is read, `{at}` ({args}): {row}");
+        }
+    }
+}
+
 /// Foundations F0-B2, past the first three collections: a View's rows of
-/// `items`, `roles`, `projects`, `routines` and `asks` name no machine,
-/// at the top of a row or deeper in it (`VIEW_UNSAID_FIELDS`,
-/// `VIEW_UNSAID_NESTED_FIELDS`): not where work is pinned to run, a
-/// project's folders on one machine, where a routine's programs and its
-/// watcher are, nor what an ask for computer use, a proposed routine or a
-/// setting names. However it is asked, the machine's id is nowhere in the
-/// answer, and all beside those fields is read as before. The member's own
-/// reads, a thread's, and a thread's call through the View keep them.
+/// `items`, `roles`, `projects`, `routines`, `asks` and `rules` name no
+/// machine, at the top of a row or deeper in it (`VIEW_UNSAID_FIELDS`,
+/// `VIEW_UNSAID_NESTED_FIELDS`, `VIEW_MACHINELESS_FIELDS`): not where work
+/// is pinned to run, a project's folders on one machine, where a routine's
+/// programs and its watcher are, what an ask for computer use, a proposed
+/// routine or a setting names, nor the gate a command on a machine is asked
+/// and approved under. However it is asked, the machine's id is nowhere in
+/// the answer, and all beside those fields is read as before. The member's
+/// own reads, a thread's, and a thread's call through the View keep them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_views_items_roles_projects_routines_and_asks_name_no_machine_f0b2() {
+async fn a_views_items_roles_projects_routines_asks_and_rules_name_no_machine_f0b2() {
     let t0 = 1_900_000_000_000;
     let Started { _scratch, hub, mut member, owner } = start("sidebar-pages-f0b2-machines", t0).await;
     let me = Actor::Member { member: owner.clone() };
@@ -1620,6 +1679,19 @@ async fn a_views_items_roles_projects_routines_and_asks_name_no_machine_f0b2() {
     ));
     let proposed = asked(&command(&mut client, "routine.propose", routine("Proposed feed")));
     let setting = asked(&command(&mut client, "role.update", json!({ "role": hive_role, "target": pinned })));
+    // A command on that machine, asked under a gate that names it, and an
+    // ask under one that names none.
+    let remote = asked(&command(&mut client, "job.start", json!({ "thread": hive, "node": node, "command": "uptime" })));
+    let outside = asked(&command(
+        &mut client,
+        "ask.raise",
+        json!({
+            "title": "Send the launch post?",
+            "gate": "outside",
+            "context": "The launch post is written and checked. Yes sends it to the list today, no keeps it a draft.",
+            "parts": [{ "id": "go", "kind": "approve", "action": "Send the launch post", "does": "Sends it to the list.", "where": "the mailing list", "undo": "It cannot be taken back." }]
+        }),
+    ));
 
     // The member's own setup, pinned to the machine throughout.
     let role = member.created("role.create", json!({ "scope": { "kind": "project", "project": launch }, "name": "Printer", "harness": "a-harness", "text": "Prints the proofs", "target": pinned }));
@@ -1633,88 +1705,65 @@ async fn a_views_items_roles_projects_routines_and_asks_name_no_machine_f0b2() {
     command(&mut member, "project.set_target", json!({ "project": launch, "target": pinned }));
     command(&mut member, "project.set_discussion_target", json!({ "project": launch, "target": pinned }));
     // The hub says the watcher waits for its machine, never connected here;
-    // then it runs there.
-    wait("the watcher's state to be said", Duration::from_secs(10), || {
+    // then it runs there. Its row says `stopped` until the hub has.
+    wait("the watcher to be said waiting", Duration::from_secs(10), || {
         let answer = read(&mut member, "record.rows", json!({ "id": feed, "view": "full" }));
-        row_of(&answer, &feed)["watch"]["status"]["state"].is_string().then_some(())
+        (row_of(&answer, &feed).pointer("/watch/status/state").and_then(Value::as_str) == Some("waiting")).then_some(())
     });
     let report = RoutineWatchReport::Running { node: NodeId::parse(&node).unwrap(), started_at: t0 };
     apply(&hub, "feed-runs", Actor::Hub, Command::HubRoutineWatchStateChanged(RoutineWatchStateChanged { routine: RoutineId::parse(&feed).unwrap(), report })).await;
 
-    // Each row, the keys to name in `fields`, where in it the machine is
-    // named, and what a View still reads of it.
     let (item, role, feed) = (item.as_str(), role.as_str(), feed.as_str());
-    type Case<'a> = (&'a str, &'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
-    let cases: [Case; 7] = [
-        ("items", item, &["id", "title", "place", "target"], &["/target"], &["/title", "/place"]),
-        ("roles", role, &["id", "name", "text", "target"], &["/target"], &["/name", "/text"]),
-        (
-            "projects",
-            launch.as_str(),
-            &["id", "name", "target", "discussion_target", "settings"],
-            &["/target", "/discussion_target", "/settings/folder_access_machines/0/node", "/settings/sent/folders/1/node"],
-            &["/name", "/settings/gates", "/settings/sent/folders/0", "/settings/sent/folders/1/path"],
-        ),
-        (
-            "routines",
-            feed,
-            &["id", "name", "settings", "does", "when", "gate", "watch"],
-            &["/settings/target", "/does/runs_on/node", "/when/runs_on/node", "/gate/runs_on/node", "/watch/status/node"],
-            &["/name", "/settings/ends", "/does/script", "/when/script", "/gate/script", "/watch/status/state", "/watch/status/started_at"],
-        ),
-        ("asks", &computer, &["id", "title", "parts"], &["/parts/0/spec/node"], &["/title", "/parts/0/spec/what", "/parts/0/spec/permissions/0"]),
-        (
-            "asks",
-            &proposed,
-            &["id", "title", "parts"],
-            &[
+    // A remote command's gate, as the record keeps it and as a View reads it.
+    let (key, key_told) = (format!("job.remote:{node}:{launch}"), format!("job.remote:machine:{launch}"));
+    for naming in [
+        Naming { collection: "items", id: item, fields: &["id", "title", "place", "target"], gone: &["/target"], told: &[], kept: &["/title", "/place"] },
+        Naming { collection: "roles", id: role, fields: &["id", "name", "text", "target"], gone: &["/target"], told: &[], kept: &["/name", "/text"] },
+        Naming {
+            collection: "projects",
+            id: launch.as_str(),
+            fields: &["id", "name", "target", "discussion_target", "settings"],
+            gone: &["/target", "/discussion_target", "/settings/folder_access_machines/0/node", "/settings/sent/folders/1/node"],
+            told: &[],
+            kept: &["/name", "/settings/gates", "/settings/sent/folders/0", "/settings/sent/folders/1/path"],
+        },
+        Naming {
+            collection: "routines",
+            id: feed,
+            fields: &["id", "name", "settings", "does", "when", "gate", "watch"],
+            gone: &["/settings/target", "/does/runs_on/node", "/when/runs_on/node", "/gate/runs_on/node", "/watch/status/node"],
+            told: &[],
+            kept: &["/name", "/settings/ends", "/does/script", "/when/script", "/gate/script", "/watch/status/state", "/watch/status/started_at"],
+        },
+        Naming { collection: "asks", id: &computer, fields: &["id", "title", "parts"], gone: &["/parts/0/spec/node"], told: &[], kept: &["/title", "/parts/0/spec/what", "/parts/0/spec/permissions/0"] },
+        Naming {
+            collection: "asks",
+            id: &proposed,
+            fields: &["id", "title", "parts"],
+            gone: &[
                 "/parts/0/spec/of/routine/settings/target",
                 "/parts/0/spec/of/routine/does/runs_on/node",
                 "/parts/0/spec/of/routine/when/runs_on/node",
                 "/parts/0/spec/of/routine/gate/runs_on/node",
             ],
-            &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind", "/parts/0/spec/of/routine/name", "/parts/0/spec/of/routine/when/script"],
-        ),
-        ("asks", &setting, &["id", "title", "parts"], &["/parts/0/spec/of/command"], &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind"]),
-    ];
-    let found = |rows: &[Value], id: &str| rows.iter().find(|row| row["id"] == json!(id)).cloned().unwrap_or_else(|| panic!("no row {id} in {rows:?}"));
-
-    // The member's own reads, the Hive's, and the Hive's through the View
-    // name the machine at each place.
-    for (collection, id, _, machines, kept) in &cases {
-        let args = json!({ "collection": collection, "view": "full" });
-        for (who, (rows, _)) in [("the member", every_row(&mut member, None, &args)), ("the thread", every_row(&mut client, None, &args)), ("the thread, through the View", every_row(&mut client, Some(&page), &args))] {
-            let row = found(&rows, id);
-            for at in *machines {
-                assert!(row.pointer(at).is_some_and(|value| value.to_string().contains(&node)), "{who} reads {collection} `{at}`: {row}");
-            }
-            for at in *kept {
-                assert!(row.pointer(at).is_some_and(|value| !value.is_null()), "{who} reads {collection} `{at}`: {row}");
-            }
-        }
+            told: &[],
+            kept: &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind", "/parts/0/spec/of/routine/name", "/parts/0/spec/of/routine/when/script"],
+        },
+        Naming { collection: "asks", id: &setting, fields: &["id", "title", "parts"], gone: &["/parts/0/spec/of/command"], told: &[], kept: &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind"] },
+        Naming { collection: "asks", id: &remote, fields: &["id", "gate", "gates"], gone: &[], told: &[("/gate", key_told.as_str())], kept: &[] },
+        Naming { collection: "asks", id: &remote, fields: &["id", "title", "parts"], gone: &["/parts/0/spec/of/command"], told: &[], kept: &["/title", "/parts/0/spec/after", "/parts/0/spec/of/kind"] },
+    ] {
+        names_no_machine(&mut member, &mut client, &page, &node, &naming);
+    }
+    // The gate is the remote command's own, and one that names no machine is
+    // read as it is.
+    let (rows, _) = every_row(&mut member, None, &json!({ "id": remote, "view": "full" }));
+    assert_eq!(found(&rows, &remote)["gate"], json!(key), "{rows:?}");
+    for args in [json!({ "collection": "asks", "view": "full" }), json!({ "collection": "asks", "fields": ["id", "gate", "gates"] }), json!({ "id": outside, "view": "full" })] {
+        let (rows, _) = every_row(&mut member, Some(&page), &args);
+        assert_eq!(found(&rows, &outside)["gate"], "outside", "{args}: {rows:?}");
     }
 
-    // Through the member's View: never, however it is asked.
-    for (collection, id, fields, machines, kept) in &cases {
-        for (args, whole) in [
-            (json!({ "collection": collection }), false),
-            (json!({ "collection": collection, "view": "brief" }), false),
-            (json!({ "collection": collection, "view": "full" }), true),
-            (json!({ "collection": collection, "fields": fields }), true),
-            (json!({ "id": id, "view": "full" }), true),
-            (json!({ "collection": collection, "id": id, "fields": fields }), true),
-        ] {
-            let (rows, said) = every_row(&mut member, Some(&page), &args);
-            assert!(!said.contains(&node), "the machine is named ({args}): {said}");
-            let row = found(&rows, id);
-            for at in *machines {
-                assert!(row.pointer(at).is_none(), "`{at}` ({args}): {row}");
-            }
-            for at in kept.iter().filter(|_| whole) {
-                assert!(row.pointer(at).is_some_and(|value| !value.is_null()), "the rest is read, `{at}` ({args}): {row}");
-            }
-        }
-    }
     // A brief routine's short `when` is whole but for its machine, where
     // the member's own is not.
     let brief = json!({ "collection": "routines", "view": "brief" });
@@ -1728,6 +1777,29 @@ async fn a_views_items_roles_projects_routines_and_asks_name_no_machine_f0b2() {
     let row = found(&rows, &by_place);
     assert_eq!(row["when"]["runs_on"], json!({ "kind": "place", "place": place }), "{row}");
     assert!(row["does"].get("runs_on").is_none(), "{row}");
+
+    // `always` on the remote command keeps a standing approval under its
+    // gate, beside one the member adds for a gate that names no machine.
+    let (rows, _) = every_row(&mut member, None, &json!({ "id": remote, "view": "full" }));
+    let part = found(&rows, &remote)["parts"][0]["id"].clone();
+    command(&mut member, "ask.answer", json!({ "ask": remote, "part": part, "value": { "kind": "always", "limits": {} }, "through": "the app" }));
+    let spends = "Spend up to ten euros on stock photos";
+    let spends = member.created(
+        "rule.add",
+        json!({ "scope": { "kind": "project", "project": launch }, "text": spends, "origin": { "member": owner, "words": spends, "at": t0 }, "kind": { "kind": "standing", "standing": { "gate": "spends" } } }),
+    );
+    let (rows, _) = every_row(&mut member, None, &json!({ "collection": "rules", "view": "full" }));
+    let standing = rows.iter().find(|row| row.pointer("/kind/standing/gate") == Some(&json!(key))).and_then(|row| row["id"].as_str()).unwrap_or_else(|| panic!("no standing approval under {key}: {rows:?}")).to_owned();
+    let naming = Naming { collection: "rules", id: &standing, fields: &["id", "kind"], gone: &[], told: &[("/kind/standing/gate", key_told.as_str())], kept: &["/kind/kind", "/kind/standing/limits"] };
+    names_no_machine(&mut member, &mut client, &page, &node, &naming);
+    for args in [json!({ "collection": "rules", "view": "full" }), json!({ "collection": "rules", "fields": ["id", "kind"] }), json!({ "id": spends, "view": "full" })] {
+        let (rows, _) = every_row(&mut member, Some(&page), &args);
+        assert_eq!(found(&rows, &spends)["kind"]["standing"]["gate"], "spends", "{args}: {rows:?}");
+    }
+    // The ask, answered, names it no more than it did open.
+    let (rows, said) = every_row(&mut member, Some(&page), &json!({ "id": remote, "view": "full" }));
+    assert!(!said.contains(&node), "{said}");
+    assert_eq!(found(&rows, &remote)["gate"], json!(key_told), "{rows:?}");
 }
 
 /// Review 1 P2-2, through the way in: a View's publish that sends one half
