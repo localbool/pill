@@ -1262,7 +1262,6 @@ pub fn hub_finishes(command: &crate::Command) -> bool {
                 | C::NodeRevoke(_)
                 | C::DevicePair(_)
                 | C::DeviceRename(_)
-                | C::DeviceSetNode(_)
                 | C::DeviceRevoke(_)
                 | C::UsageSetSettings(_)
                 | C::PictureUpload(_)

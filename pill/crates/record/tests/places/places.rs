@@ -895,11 +895,16 @@ fn when_a_device_was_last_seen_only_moves_on() {
 
 /// A machine of a provider's, as its hello says it is one.
 fn in_a_sandbox(w: &mut World, name: &str, n: u8) -> NodeId {
+    let id = pair(w, name, n);
+    says_it_is_a_sandbox(w, &id);
+    id
+}
+
+/// `id`'s hello says it runs in a provider's sandbox.
+fn says_it_is_a_sandbox(w: &mut World, id: &NodeId) {
     w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("sandbox:boat.dev".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
     let boat = workspace(w).sandbox_providers[0].id.clone();
-    let id = pair(w, name, n);
     w.hub(Command::HubNodeReported(NodeReported { node: id.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None, home: None })).unwrap();
-    id
 }
 
 fn device(w: &World, id: &DeviceId) -> Device {
@@ -946,6 +951,24 @@ fn a_device_says_which_machine_it_runs_on() {
     // Left out on the wire, it is none.
     let bare: DeviceSetNode = serde_json::from_value(serde_json::json!({ "device": desk })).unwrap();
     assert_eq!(bare.node, None);
+}
+
+/// A machine linked before its first hello says it is a provider's sandbox:
+/// no device runs on it from then on, and none is told by it. The device's
+/// own time is as it was, and another machine's devices are left alone.
+#[test]
+fn a_machine_that_turns_out_to_be_a_sandbox_is_no_devices_any_more() {
+    let mut w = World::new();
+    let (boat, mac) = (pair(&mut w, "bt-1f2e", 1), pair(&mut w, "Mac", 2));
+    let mut paired = |n: u8, node: &NodeId| -> DeviceId { made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Screen".into(), public_key: digest(n), node: Some(node.clone()) }))) };
+    let (screen, other) = (paired(0x91, &boat), paired(0x92, &mac));
+    w.hub(Command::HubDeviceSeen(DeviceSeen { device: screen.clone(), at: 700, force: true })).unwrap();
+    let was = (device(&w, &screen).rev, device(&w, &other).rev);
+    says_it_is_a_sandbox(&mut w, &boat);
+    let row = device(&w, &screen);
+    assert_eq!((row.node, row.last_seen, row.connected), (None, Some(700), false));
+    assert!(row.rev > was.0, "every screen is sent it again");
+    assert_eq!((device(&w, &other).node, device(&w, &other).rev), (Some(mac), was.1));
 }
 
 /// A member says it of their own devices, and of one that names no member;

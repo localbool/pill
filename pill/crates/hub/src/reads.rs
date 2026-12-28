@@ -1665,7 +1665,7 @@ enum HeldLive {
     /// Devices: which are connected now, and when each was last seen, as
     /// clients are told them ([`crate::clients::Lines::current_device`]);
     /// with when each machine one may be linked to was last seen, as the
-    /// record has it: none revoked, nor a sandbox.
+    /// record has it: the workspace's own alone (`Node::is_machine`).
     Devices(crate::clients::Lines, HashMap<pill_proto::NodeId, Option<pill_proto::Millis>>),
     /// The workspace: which secrets' names its policies may tell the caller.
     Names(NamesTold),
@@ -1687,7 +1687,7 @@ impl HeldLive {
     async fn with_machines(self, record: &Record) -> Result<HeldLive, String> {
         let HeldLive::Devices(lines, _) = self else { return Ok(self) };
         let nodes = record.read(|store| store.all::<pill_proto::Node>()).await.map_err(store_err)?;
-        let machines = nodes.into_iter().filter(|node| !node.revoked && node.sandbox.is_none()).map(|node| (node.id, node.last_seen)).collect();
+        let machines = nodes.into_iter().filter(pill_proto::Node::is_machine).map(|node| (node.id, node.last_seen)).collect();
         Ok(HeldLive::Devices(lines, machines))
     }
 
@@ -5428,7 +5428,16 @@ impl<'a> Seer<'a> {
             }
             // The workspace's own machinery, which no compartment holds and
             // no row of carries a secret's value.
-            C::Devices | C::Models | C::Harnesses => true,
+            C::Models | C::Harnesses => true,
+            // A device, with the machine it runs on named only to a caller
+            // told of that machine, as a node's own row and a place's are.
+            // How the machine stands is laid over the row by what it names
+            // here ([`HeldLive::lay_over`]), so where it names none, only
+            // the device's own standing is told.
+            C::Devices => {
+                drop_unseen_id(&mut row, "node", |node| self.member() || self.sight.machines.iter().any(|m| m.as_str() == node));
+                true
+            }
             // A node, with only the skills and MCP servers given to work
             // the caller sees ([`Seer::scrub_node_tools`]), and never the
             // VMs it runs now (`microvm.active_vms`, which name other
@@ -11876,6 +11885,35 @@ mod thread_refs {
         let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
         let row = json!({ "id": PEER, "title": "Seen", "place": GHOST_PLACE, "pinned_place": KEPT_PLACE });
         assert_eq!(Seer::new(&member, &about).see(RowCollection::Threads, row.clone()), Some(row));
+    }
+
+    /// The machine a device runs on is named only to a caller told of that
+    /// machine, and how it stands goes with it: a thread its work does not
+    /// reach (one in an Isolated VM is told of none) has the device's own
+    /// time alone.
+    #[test]
+    fn a_devices_machine_is_told_only_to_a_caller_told_of_that_machine() {
+        const MAC: &str = "nod_01JD0000000000000000000001";
+        const DESK: &str = "dev_01JD0000000000000000000001";
+        let about = about();
+        let mac = pill_proto::NodeId::parse(MAC).unwrap();
+        let live = HeldLive::Devices(crate::clients::Lines::default(), HashMap::from([(mac.clone(), Some(9_000))]));
+        let told = |sight: &Sight| {
+            let mut row = Seer::new(sight, &about).see(RowCollection::Devices, json!({ "id": DESK, "name": "Desk", "node": MAC, "last_seen": 700 })).expect("a device is seen");
+            live.lay_over(&mut row);
+            row
+        };
+        let unreached = sight(&[ME]);
+        assert_eq!(told(&unreached), json!({ "id": DESK, "name": "Desk", "last_seen": 700 }));
+        let mut reached = sight(&[ME]);
+        reached.machines = HashSet::from([mac]);
+        let member = Sight::of_member(MemberId::parse("mem_01JD0000000000000000000001").unwrap());
+        for caller in [&reached, &member] {
+            assert_eq!(told(caller), json!({ "id": DESK, "name": "Desk", "node": MAC, "last_seen": 9_000 }));
+        }
+        // One on another machine is not told by the one it is told of.
+        let other = Seer::new(&reached, &about).see(RowCollection::Devices, json!({ "id": DESK, "node": "nod_01JD0000000000000000000002" })).unwrap();
+        assert!(other.get("node").is_none(), "{other}");
     }
 
     /// A thread row naming `other` in every field that names a thread.

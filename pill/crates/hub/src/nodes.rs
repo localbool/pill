@@ -3505,6 +3505,13 @@ impl Inner {
             }
             _ => None,
         };
+        // Whether it is a machine a device may run on ([`Inner::seen`]), as
+        // its row says and never by its own word alone: a sandbox that left
+        // that out of its hello is none. `None` where the row was not read.
+        let machine = match &row {
+            Some(Ok(row)) => Some(row.as_ref().is_some_and(pill_proto::Node::is_machine) && hello.sandbox.is_none()),
+            _ => hello.sandbox.is_some().then_some(false),
+        };
         // Bounded: a node that stops reading is cut off, not let grow the
         // hub without end.
         let (line, rx) = self.outbox.line();
@@ -3670,9 +3677,16 @@ impl Inner {
                     now.welcome_bytes = bytes;
                     now.welcome_us = welcome_us;
                 });
-                // Known as a machine from here on, never a sandbox.
-                if noted && hello.sandbox.is_none() {
-                    came = self.seen.came(&node, at);
+                // Known as a machine from here on. One that is none (a
+                // sandbox, a server an agent made) is let go of, should it
+                // have been taken for one before it said so; one whose row
+                // was not read stays what it was known to be.
+                if noted {
+                    match machine {
+                        Some(true) => came = self.seen.came(&node, at),
+                        Some(false) => self.seen.forget(&node),
+                        None => came = self.seen.saw(&node, at, true),
+                    }
                 }
                 // Its terminals' viewers hear it is back, outside the nodes'
                 // lock.

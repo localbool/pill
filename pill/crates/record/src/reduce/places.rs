@@ -1395,8 +1395,10 @@ pub(crate) fn node_reported(ctx: &mut Ctx, a: &NodeReported) -> R<Output> {
         super::pairing::fit_node_place(ctx, &row, was)?;
     }
     // A provider's sandbox is no machine of its own: no place of its own.
-    // One still in use is switched off and let go of the sandbox.
+    // One still in use is switched off and let go of the sandbox. No device
+    // runs on it either: one linked before it said so stands alone again.
     if became_sandbox {
+        super::pairing::each_linked_device(ctx, &row.id, |device| device.node = None)?;
         let standing = super::pairing::drop_node_place(ctx, &row.id, None)?;
         super::pairing::switch_off_places(ctx, standing, true)?;
     }

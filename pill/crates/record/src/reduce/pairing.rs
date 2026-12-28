@@ -288,8 +288,9 @@ fn short(text: &str) -> String {
     text.trim().chars().take(80).collect()
 }
 
-/// The machine a device may say it runs on: one paired and not revoked,
-/// never a provider's sandbox.
+/// The machine a device may say it runs on: one of the workspace's
+/// ([`Node::is_machine`]), paired and not revoked, never a provider's sandbox
+/// nor a server an agent made for itself.
 fn a_devices_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<()> {
     let Some(id) = node else { return Ok(()) };
     let node: Node = ctx.need(id.as_str())?;
@@ -299,13 +300,16 @@ fn a_devices_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<()> {
     if node.sandbox.is_some() {
         return invalid(format!("{} is a cloud sandbox: a device runs on a machine", node.name));
     }
+    if !node.is_machine() {
+        return invalid(format!("{} is a server an agent manages: a device runs on a machine of the workspace's", node.name));
+    }
     Ok(())
 }
 
 /// Every device with its access that is linked to `node`, written with
 /// `change`: its row moves, so every screen is sent it again as the hub lays
 /// how it stands over it. Its own time is never touched here.
-fn each_linked_device(ctx: &mut Ctx, node: &NodeId, change: impl Fn(&mut Device)) -> R<()> {
+pub(super) fn each_linked_device(ctx: &mut Ctx, node: &NodeId, change: impl Fn(&mut Device)) -> R<()> {
     for mut device in ctx.list::<Device>("1", &[])? {
         if !device.revoked && device.node.as_ref() == Some(node) {
             device.connected = false;
@@ -512,7 +516,7 @@ pub(crate) fn hub_device_seen(ctx: &mut Ctx, a: &DeviceSeen) -> R<Output> {
 /// written too, its own time as it was: screens are sent a device's row only
 /// when it moves, and the hub tells each by its machine as well.
 pub(crate) fn hub_node_seen(ctx: &mut Ctx, a: &NodeSeen) -> R<Output> {
-    let Some(mut row) = ctx.get::<Node>(a.node.as_str())?.filter(|row| !row.revoked && row.sandbox.is_none()) else {
+    let Some(mut row) = ctx.get::<Node>(a.node.as_str())?.filter(Node::is_machine) else {
         return Ok(Output::Skipped { reason: "it is no machine paired".into() });
     };
     let next = row.last_seen.map_or(a.at, |prev| prev.max(a.at));

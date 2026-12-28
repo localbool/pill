@@ -1806,8 +1806,24 @@ async fn a_device_linked_to_a_machine_is_told_by_the_later_of_the_two() {
     assert_eq!(hub.nodes.standing(&mac), (false, None), "nothing is kept of a machine that lost its access");
     assert_eq!(kept(&hub, &app).await.node, None);
 
-    // A cloud sandbox is no machine of anyone's.
-    let _boat = StandIn::welcomed_in_sandbox(&nodes_at, boat.as_str(), &key(&boat), &[], "boat.dev").await;
+    // A cloud sandbox is no machine of anyone's. One linked, and connected,
+    // before it said so is let go of as it does.
+    client.done("device.set_node", json!({ "device": app, "node": boat }));
+    let (node, _) = StandIn::welcomed(&nodes_at, boat.as_str(), &key(&boat)).await;
+    at_desk.told(&app, true, on).await;
+    node.close().await;
+    at_desk.told(&app, false, on).await;
+    assert_eq!(hub.nodes.standing(&boat), (false, Some(on)));
+    let provider = serde_json::from_value(json!({ "kind": "integrated", "plugin": "boat.dev", "credential": "boat-api-key" })).unwrap();
+    hub.record.apply(Envelope::new("provider", Actor::Member { member: owner.clone() }, Command::SandboxProviderAdd(provider))).await.unwrap();
+    let provider = hub.record.read(|store| store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers[0].id.clone();
+    let boxed = StandIn::welcomed_in_sandbox(&nodes_at, boat.as_str(), &key(&boat), &[], provider.as_str()).await;
+    at_desk.told(&app, false, left).await;
+    assert_eq!((kept(&hub, &app).await.node, hub.nodes.standing(&boat)), (None, (false, None)));
+    // Nor by its own word alone: its row says what it is, whatever a later
+    // hello leaves out.
+    boxed.close().await;
+    let _boat = StandIn::welcomed(&nodes_at, boat.as_str(), &key(&boat)).await;
     assert_eq!(hub.nodes.standing(&boat), (false, None));
     hub.stop().await;
 }
