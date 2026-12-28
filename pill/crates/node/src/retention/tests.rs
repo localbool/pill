@@ -2191,6 +2191,11 @@ fn pictures_are_owed_when_the_threads_chats_cannot_be_read() {
 /// longer. `row` as it is then, and C1.
 fn drained_and_switched_back(fake: &Fake, ids: &mut IdGen) -> (ThreadRow, String) {
     let row = fake.thread(ids, "claude-code");
+    drains_and_switches_back(fake, &row)
+}
+
+/// [`drained_and_switched_back`], of a thread there already.
+fn drains_and_switches_back(fake: &Fake, row: &ThreadRow) -> (ThreadRow, String) {
     let c1 = row.chat.clone();
     let c2 = uuid::Uuid::new_v4().to_string();
     let store = &fake.store;
@@ -2345,9 +2350,15 @@ fn doc_and_journal(chats: &[&String]) -> Vec<String> {
     sorted(chats.iter().flat_map(|chat| [format!("purge doc {chat}"), format!("discard {chat}")]).collect())
 }
 
-/// A purge takes the doc and journal of every chat the thread ran in, a
-/// slot's and one it has left, but one another thread runs in; those of a
-/// slot at work are owed with its pictures, and go once with them.
+/// The engine calls that delete `chats` whole, as [`Fake`] says them.
+fn deleted(chats: &[&String]) -> Vec<String> {
+    sorted(chats.iter().flat_map(|chat| [format!("discard {chat}"), format!("delete {chat}")]).collect())
+}
+
+/// A purge takes the doc and journal of every chat the thread ran in, but
+/// one another thread runs in: a slot's keeps its row in the engine, and one
+/// it has left is deleted whole. Those of a slot at work are owed with its
+/// pictures, and go once with them.
 #[test]
 fn a_purge_takes_the_docs_and_journals_of_all_the_threads_chats() {
     let mut fake = Fake::new("purge-docs");
@@ -2362,7 +2373,7 @@ fn a_purge_takes_the_docs_and_journals_of_all_the_threads_chats() {
     fake.pictures(&draining, 1, 1);
     fake.busy.insert(draining.clone());
     assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
-    assert_eq!(new_calls(&fake), doc_and_journal(&[&row.chat, &left, &idle]));
+    assert_eq!(new_calls(&fake), sorted([doc_and_journal(&[&row.chat, &idle]), deleted(&[&left])].concat()));
     assert_eq!(journals.iter().map(|path| path.exists()).collect::<Vec<_>>(), [false, false, false, true, true]);
     assert_eq!(owed_of(&fake), [(draining.clone(), Store::OWED_ALL)]);
 
@@ -2440,7 +2451,7 @@ fn docs_stay_when_whose_chat_it_is_cannot_be_read() {
     let mut swept = Swept::default();
     retry_owed_images(&fake, None, &mut swept);
     assert_eq!((swept.images_owed, swept.errors), (0, 0));
-    assert_eq!(new_calls(&fake), sorted([&row.chat, &left].iter().flat_map(|chat| [format!("discard {chat}"), format!("delete {chat}")]).collect()));
+    assert_eq!(new_calls(&fake), deleted(&[&row.chat, &left]));
     assert!(owed_of(&fake).is_empty() && fake.store.chats_of_thread(&row.thread).unwrap().is_empty());
 }
 
@@ -2463,7 +2474,7 @@ fn a_followed_chat_taken_up_again_keeps_its_doc_until_it_is_not() {
     assert_eq!(retry_owed_images(&fake, None, &mut swept), 1);
     assert_eq!((swept.images, swept.journals, swept.images_owed, swept.errors), (1, 1, 1, 0));
     assert_eq!(fake.image_calls(), std::slice::from_ref(&elsewhere));
-    assert_eq!(new_calls(&fake), doc_and_journal(&[&elsewhere]), "its follower reads its own chat alone");
+    assert_eq!(new_calls(&fake), deleted(&[&elsewhere]), "its follower reads its own chat alone");
     assert_eq!(owed_of(&fake), [(row.chat.clone(), Store::OWED_ALL)]);
     fake.pictures(&row.chat, 2, 2);
     assert_eq!(retry_owed_images(&fake, None, &mut Swept::default()), 0);
@@ -2668,7 +2679,6 @@ fn a_removal_deletes_every_chat_that_was_the_threads_alone() {
     for chat in [&row.chat, &left, &stuck, &other.chat] {
         journal(&fake, chat, 2);
     }
-    let deleted = |chats: &[&String]| sorted(chats.iter().flat_map(|chat| [format!("discard {chat}"), format!("delete {chat}")]).collect());
     let swept = remove_thread(&fake, &row.thread, Some(&row), true);
     assert_eq!((swept.journals, swept.errors, swept.images_owed), (3, 0, 1));
     assert_eq!(new_calls(&fake), deleted(&[&row.chat, &left, &stuck]));
@@ -2689,6 +2699,65 @@ fn a_removal_deletes_every_chat_that_was_the_threads_alone() {
     assert!(new_calls(&fake).is_empty());
     remove_thread(&fake, &sharer.thread, Some(&sharer), true);
     assert_eq!(new_calls(&fake), deleted(&[&sharer.chat, &other.chat]));
+}
+
+/// A chat the thread has left is deleted from the engine by the purge that
+/// lets go of it, as no removal after finds it: not while another thread runs
+/// in it, whose own purge or removal takes it.
+#[test]
+fn a_purge_deletes_a_chat_left_before_its_removal_cannot_find_it() {
+    let fake = Fake::new("purged-then-removed");
+    let mut ids = IdGen::new();
+    let (row, left) = drained_and_switched_back(&fake, &mut ids);
+    let (sharer, shared) = drained_and_switched_back(&fake, &mut ids);
+    let other = fake.thread(&mut ids, "claude-code");
+    slot(&fake, &other.thread, "shared", &shared, "idle");
+
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
+    assert_eq!(new_calls(&fake), sorted([doc_and_journal(&[&row.chat]), deleted(&[&left])].concat()));
+    assert_eq!(fake.store.chats_of_thread(&row.thread).unwrap(), std::slice::from_ref(&row.chat));
+    remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!(new_calls(&fake), deleted(&[&row.chat]));
+
+    assert_eq!(purge_sessions(&fake, &sharer.thread, &sharer), Purge::Done);
+    assert_eq!(new_calls(&fake), doc_and_journal(&[&sharer.chat]), "another thread runs in the one it left");
+    remove_thread(&fake, &sharer.thread, Some(&sharer), true);
+    assert_eq!(new_calls(&fake), deleted(&[&sharer.chat]));
+    remove_thread(&fake, &other.thread, Some(&other), true);
+    assert_eq!(new_calls(&fake), deleted(&[&other.chat, &shared]));
+}
+
+/// Only its pictures are owed of a chat the thread talked in again and then
+/// left: the try that takes them deletes it whole, with the doc and journal
+/// written since. One that fails leaves it, and one the thread runs in still
+/// loses its pictures alone.
+#[test]
+fn a_chat_left_since_its_pictures_failed_is_deleted_with_them() {
+    let fake = Fake::new("left-since");
+    let mut ids = IdGen::new();
+    let (row, stays) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    fake.images_stuck.lock().unwrap().extend([row.chat.clone(), stays.chat.clone()]);
+    for row in [&row, &stays] {
+        assert_eq!(purge_sessions(&fake, &row.thread, row), Purge::Done);
+    }
+    let (row, left) = drains_and_switches_back(&fake, &row);
+    let runs = [&left, &stays.chat].map(|chat| journal(&fake, chat, 1));
+    fake.names_files(&left);
+    new_calls(&fake);
+
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images_owed, swept.journals), (2, 0));
+    assert!(new_calls(&fake).is_empty() && runs.iter().all(|run| run.exists()), "its pictures are there yet");
+    fake.images_stuck.lock().unwrap().clear();
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images, swept.images_owed, swept.journals, swept.errors), (2, 0, 1, 0));
+    assert_eq!(new_calls(&fake), deleted(&[&left]));
+    assert!(!runs[0].exists() && runs[1].exists() && owed_of(&fake).is_empty());
+    assert!(!fake.store.names_chat(&left).unwrap() && fake.store.names_chat(&stays.chat).unwrap());
+    remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!(new_calls(&fake), deleted(&[&row.chat]));
 }
 
 /// A node of its own at `data`, with no hub to dial.
@@ -2834,11 +2903,36 @@ async fn a_watcher_leaves_a_chat_at_work_until_it_is_done() {
     defer_owed_images(&node, &row.thread);
     tokio::time::sleep(5 * IMAGES_LOOK_EVERY).await;
     assert!(node.engine.has_process(&row.chat));
-    assert!(picture.exists() && images_deferred().contains_key(&row.thread), "left, and watched still");
+    assert!(picture.exists(), "left");
+    assert_eq!(images_deferred().get(&row.thread), Some(&false), "it has looked, and watches still");
 
     node.engine.end_processes(&row.chat).await.unwrap();
     unwatched(&row.thread).await;
     assert!(!picture.exists() && node.store().images_owed(None).unwrap().is_empty());
+    node.engine.shutdown().await;
+}
+
+/// The engine keeps no row of a chat its thread left, once the thread has
+/// been purged and then removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engine_forgets_a_chat_left_then_purged_then_removed() {
+    use crate::node::test_node::{Place, run_up};
+    let place = Place::new("left-purged-removed");
+    let node = place.node().await;
+    keep_threads_pictures(&node);
+    let row = place.thread(node.store(), "left", None);
+    let left = row.chat.clone();
+    run_up(&node, &row).await;
+    node.engine.end_processes(&left).await.unwrap();
+    assert!(node.store().set_thread_chat_at(&row.thread, &uuid::Uuid::new_v4().to_string(), 0).unwrap(), "it goes on in another chat");
+    let row = node.store().thread(&row.thread).unwrap().unwrap();
+    assert!(!node.engine.has_process(&left) && node.engine.chat_access(&left).is_some(), "idle, and the engine's still");
+
+    let host = NodeHost(node.clone());
+    assert_eq!(purge_sessions(&host, &row.thread, &row), Purge::Done);
+    let swept = remove_thread(&host, &row.thread, Some(&row), true);
+    assert_eq!((swept.images_owed, swept.errors), (0, 0));
+    assert!(node.engine.chat_access(&left).is_none(), "its row, with the start of its last message, is gone");
     node.engine.shutdown().await;
 }
 

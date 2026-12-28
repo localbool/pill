@@ -601,12 +601,13 @@ impl Engine {
 
     /// Remove a chat from the engine for good: its row, its doc and its run
     /// journal with the markers beside it, as the engine's own delete does
-    /// (without reaching other chats). For a thread that was removed. A step
-    /// that fails is said and the others still run.
+    /// (without reaching other chats). For a thread that was removed, or a
+    /// chat its thread has left for good as it is purged. A step that fails
+    /// is said and the others still run.
     pub fn delete_chat(&self, chat: &str) {
         let core = self.runtime.core();
         if let Err(err) = core.workspace.delete_chat(chat) {
-            tracing::warn!(%chat, error = %err, "a removed thread's chat could not be deleted from the engine");
+            tracing::warn!(%chat, error = %err, "a chat could not be deleted from the engine");
         }
         core.doc_host.purge_chat(chat);
         core.sessions.discard_journal(chat);

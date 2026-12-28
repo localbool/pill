@@ -2709,8 +2709,10 @@ impl Store {
         )?)
     }
 
-    /// Whether `chat` is or was a thread's here, one whose pictures are
-    /// still to go included.
+    /// Whether a thread here runs in `chat`, or ran in it and still has a
+    /// row for it: until it is purged after the thread left it
+    /// ([`Store::images_purged`]) or left to another thread, and while
+    /// anything of it is still to go.
     pub fn names_chat(&self, chat: &str) -> anyhow::Result<bool> {
         Ok(self.has_thread_or_slot_chat(chat)? || self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1)", [chat], |row| row.get(0))?)
     }
@@ -2763,14 +2765,20 @@ impl Store {
     }
 
     /// The doc and journal of `thread`'s chat `chat` are gone: its pictures
-    /// alone are still owed, if they were. With nothing owed and the thread
-    /// gone, nothing more is kept of the chat.
+    /// alone are still owed, if they were ([`Store::clear_owed`]).
     pub fn clear_owed_doc(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.clear_owed(thread, chat, Self::OWED_DOC)
+    }
+
+    /// `what` of `thread`'s chat `chat` is gone, and owed no longer. Its row
+    /// stays, left by the thread or not; with nothing owed and the thread
+    /// gone, nothing more is kept of the chat.
+    pub(crate) fn clear_owed(&self, thread: &ThreadId, chat: &str, what: u8) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute(
             "UPDATE thread_chats SET images_owed = images_owed & ~?3 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed & ?3 != 0",
-            params![thread.as_str(), chat, Self::OWED_DOC],
+            params![thread.as_str(), chat, what],
         )?;
         tx.execute(
             "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed = 0 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
@@ -5708,6 +5716,11 @@ mod tests {
         for chat in ["c-1", "c-3", "c-4"] {
             store.owe_images(thread, chat).unwrap();
         }
+        // Owed no longer is not purged: a chat it has left stays noted.
+        store.owe_chat_purge(thread, "c-2").unwrap();
+        store.clear_owed(thread, "c-2", Store::OWED_ALL).unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1", "c-2", "c-3", "c-4"]);
+        assert!(!store.images_owed(None).unwrap().iter().any(|(_, chat)| chat == "c-2"));
         for chat in ["c-1", "c-2", "c-3", "c-4"] {
             store.images_purged(thread, chat).unwrap();
         }

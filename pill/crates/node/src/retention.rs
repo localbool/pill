@@ -4318,8 +4318,11 @@ enum BusyChat {
 /// nothing of it taken: its thread goes on in it, and each try would take
 /// what it stored since. Pictures that fail never hold the doc back: the
 /// files it alone names are kept for the retry first
-/// ([`Store::remember_untagged_media`]). The chats no other thread uses that
-/// were taken. Under [`gate`].
+/// ([`Store::remember_untagged_media`]). One that no thread or slot runs in
+/// any more ([`none_runs_in`]) is deleted from the engine whole before its
+/// row here goes, though its pictures alone were asked: the thread's removal
+/// would no longer find it. The chats no other thread uses that were taken.
+/// Under [`gate`].
 fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: BusyChat, swept: &mut Swept) -> BTreeSet<String> {
     let store = host.store();
     let mut free: BTreeMap<String, Vec<(ThreadId, u8)>> = BTreeMap::new();
@@ -4377,6 +4380,19 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: Busy
         swept.images += went.files;
         swept.bytes += went.bytes;
         swept.errors += went.errors;
+        // Looked at as late as can be. A removal's caller deletes it anyway.
+        let left = match busy {
+            BusyChat::Take => true,
+            BusyChat::Leave => match none_runs_in(store, &chat, &threads) {
+                Ok(left) => left,
+                Err(err) => {
+                    tracing::warn!(%chat, error = %err, "whether a thread still runs in a chat could not be read: the rest of it is left for now");
+                    swept.errors += 1;
+                    owed.extend(threads.into_iter().map(|(thread, what)| (thread, chat.clone(), what)));
+                    continue;
+                }
+            },
+        };
         // The doc goes all the same: what it alone names is kept for the
         // retry.
         if went.errors != 0
@@ -4385,8 +4401,9 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: Busy
             tracing::warn!(%chat, error = %err, "the files a chat's doc alone names could not be kept for the retry");
             swept.errors += 1;
         }
-        if busy == BusyChat::Leave && threads.iter().any(|(_, what)| what & Store::OWED_DOC != 0) {
-            take_doc(host, &chat, &threads, swept);
+        let doc_asked = threads.iter().any(|(_, what)| what & Store::OWED_DOC != 0);
+        if busy == BusyChat::Leave && (doc_asked || (left && went.errors == 0)) {
+            take_doc(host, &chat, left, swept);
         }
         // What its dropped docs named is gone with the rest.
         if went.errors == 0
@@ -4401,8 +4418,12 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: Busy
                 owed.push((thread, chat.clone(), what));
                 continue;
             }
-            let noted = if went.errors == 0 {
+            let noted = if went.errors == 0 && left {
                 store.images_purged(&thread, &chat)
+            } else if went.errors == 0 {
+                // Its row stays though the thread leaves the chat only now:
+                // the engine's is there still, for a later purge or removal.
+                store.clear_owed(&thread, &chat, Store::OWED_ALL)
             } else {
                 // Its doc went, or goes next by the caller: never again for
                 // the pictures' sake, which would take what came since.
@@ -4446,13 +4467,22 @@ fn held_for_follow(host: &impl Host, chat: &str, threads: &[(ThreadId, u8)]) -> 
     })
 }
 
-/// Take the engine's doc and the journal of an idle chat that `threads`,
-/// and no other thread, ran in, held by no follower ([`held_for_follow`]).
-/// With all of them removed, the chat goes from the engine whole, as a
-/// removal that could not tell whose it was left it there. Under [`gate`].
-fn take_doc(host: &impl Host, chat: &str, threads: &[(ThreadId, u8)], swept: &mut Swept) {
+/// Whether `chat`, which `threads` and no other thread ran in, is done with:
+/// all of them are removed (a removal that could not tell whose it was left
+/// it), or none runs in it any more, in its own chat or a slot's. A thread
+/// never goes back to such a chat: it moves only to a new one, or to one a
+/// slot of its names.
+fn none_runs_in(store: &Store, chat: &str, threads: &[(ThreadId, u8)]) -> anyhow::Result<bool> {
+    Ok(threads.iter().all(|(thread, _)| matches!(store.thread(thread), Ok(None))) || !store.has_thread_or_slot_chat(chat)?)
+}
+
+/// Take the engine's doc and the journal of an idle chat no other thread
+/// ran in, held by no follower ([`held_for_follow`]). One `left` for good
+/// ([`none_runs_in`]) goes from the engine whole, its row too, which keeps
+/// its title, its session and the start of its last message. Under [`gate`].
+fn take_doc(host: &impl Host, chat: &str, left: bool, swept: &mut Swept) {
     let had_journal = host.journals().is_some_and(|dir| dir.join(format!("{chat}.jsonl")).symlink_metadata().is_ok());
-    if threads.iter().all(|(thread, _)| matches!(host.store().thread(thread), Ok(None))) {
+    if left {
         host.delete_chat(chat);
     } else {
         host.purge_chat_doc(chat);
@@ -4803,7 +4833,7 @@ impl Backoff {
 /// input and output summary in it, which the engine would otherwise replay
 /// into the fresh session), the pictures stored for its chats
 /// ([`purge_thread_images`]), the same copy and journal of each other chat
-/// it ran in (a slot's, or one it has left), and the pieces the hub
+/// it ran in (a slot's; one it has left goes whole), and the pieces the hub
 /// acknowledged that the node keeps to send again
 /// ([`Store::forget_retained`]). Its row, its
 /// folder and its worktree stay, and so does its chat's row in the engine:
