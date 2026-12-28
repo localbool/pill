@@ -71,7 +71,8 @@ const holderOf = (contacts: Row[], r: Row): Row | undefined => {
  * Who a person who is waiting may be: a pre-approval of their name alone, of a plain handle (one kept with no kind)
  * written as theirs, or of the very handle they wrote from (by SMS, or while where it runs is gone), a username being
  * the one the channel vouched for. One with any other handle is that handle's owner's, and one by name alone is no one's
- * who gives another name, though the request still names it from before it was changed: none. As the hub's `for_another`.
+ * who gives another name, though the request still names it from before it was changed: none. Nor one Not them was said
+ * of, unless that was of an SMS alone, they have written by more since, and its handle is theirs. As the hub's `match_stands`.
  */
 const claimOf = (d: AssistantData, r: Row): Row | undefined => {
   const p = r.maybe && !r.match_dismissed ? d.preapprovals().find((x) => str(x.id) === str(r.maybe)) : undefined;
@@ -79,8 +80,11 @@ const claimOf = (d: AssistantData, r: Row): Row | undefined => {
   const from = r.from as Row | undefined;
   const theirs = () => sameHandle(str(h!.address), str(from?.address)) && (str(h!.kind) === "handle" || str(h!.kind) === str(from?.kind));
   const vouched = () => str(h!.kind) === "username" && !!str(r.from_handle) && plainName(h!.address) === plainName(r.from_handle);
-  const named = () => !!str(p?.name_hint) && spelled(p?.name_hint) === spelled(r.name);
-  return (h ? theirs() || vouched() : named()) ? p : undefined;
+  const hint = spelled(p?.name_hint);
+  const named = () => !!hint && hint === spelled(r.name);
+  const has = (ids: unknown) => ((ids as unknown[] | undefined) ?? []).some((x) => str(x) === str(p?.id));
+  const said = has(r.not_them) && (!h || has(r.not_them_proven) || held(r).every((m) => str(m.transport) === "basic"));
+  return !said && (h ? theirs() || vouched() : named()) ? p : undefined;
 };
 /** A name as the hub compares two: the space around it and the case of A to Z aside, no other letter's. */
 const spelled = (v: unknown) => str(v).trim().replace(/[A-Z]/g, (c) => c.toLowerCase());

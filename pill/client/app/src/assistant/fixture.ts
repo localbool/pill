@@ -34,8 +34,11 @@ export interface FixtureOptions {
    * `handle` with `sms`: one sender, whose number she was pre-approved by with no kind given. `exact`: by the very number
    * this sender wrote from, as one held while where it runs is gone. `username`: the same on Telegram, by the username it
    * vouched for beside the account's ID. `second`: by that number too, another pre-approval than `true`'s. `renamed`:
-   * matched by her name, before her pre-approval, which has no handle, was given another. */
-  claim?: boolean | "name" | "handle" | "moved" | "exact" | "username" | "second" | "renamed";
+   * matched by her name, before her pre-approval, which has no handle, was given another. `blank`: neither says a name. */
+  claim?: boolean | "name" | "handle" | "moved" | "exact" | "username" | "second" | "renamed" | "blank";
+  /** With `claim`: Not them was said of the match the request still names. `sms`: of an SMS, all they wrote. `since`: of an
+   * SMS, and they have written by more since. `proven`: of more than an SMS. */
+  notThem?: "sms" | "since" | "proven";
   /** With `claim: true`: as Yes or Not them is said, the hub has found another match already, `second`'s. */
   claimMoves?: boolean;
   /** How long the hub takes to answer a command, in ms: at once, left out. */
@@ -422,10 +425,15 @@ function build(asked: FixtureOptions): Fixture {
                 from: opts.claim === "username" ? { kind: "user_id", address: "7123456789" } : { kind: "phone", address: "+1 555 010 0188" },
                 ...(opts.claim === "username" ? { from_handle: "@Sara_K" } : {}),
                 // An SMS says no name: hers is told by the number alone.
-                ...(opts.sms && opts.claim !== "name" ? {} : { name: "Sara" }),
+                ...(opts.sms && opts.claim !== "name" ? {} : { name: opts.claim === "blank" ? " " : "Sara" }),
                 state: "waiting",
                 maybe: APV_SARA,
-                held: [{ ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms ? { transport: "basic" } : {}) }],
+                ...(opts.notThem ? { not_them: [APV_SARA] } : {}),
+                ...(opts.notThem === "proven" ? { not_them_proven: [APV_SARA] } : {}),
+                held: [
+                  ...(opts.notThem === "since" ? [{ ...held("Sara here", today(9, 45), "+1 555 010 0188"), transport: "basic" }] : []),
+                  { ...held("Hi, it's Sara about the sofa delivery", today(9, 46), "+1 555 010 0188"), ...(opts.sms || opts.notThem === "sms" ? { transport: "basic" } : {}) },
+                ],
                 first_seen: today(9, 46),
                 last_seen: today(9, 46),
               },
@@ -507,7 +515,7 @@ function build(asked: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: opts.claim === "username" || (opts.claim === "handle" && !opts.sms) ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.claim === "username" ? { handle: { kind: "username", address: "@sara_k" } } : opts.claim === "exact" || opts.claim === "second" || (opts.sms && opts.claim !== "name") ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: opts.claim === "second" || opts.claim === "renamed" ? "Sara B" : "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace === "named" ? `place:${id("plc", 9)}` : opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        { id: APV_SARA, line: opts.claim === "username" || (opts.claim === "handle" && !opts.sms) ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.claim === "username" ? { handle: { kind: "username", address: "@sara_k" } } : opts.claim === "exact" || opts.claim === "second" || (opts.sms && opts.claim !== "name") ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: opts.claim === "second" || opts.claim === "renamed" ? "Sara B" : opts.claim === "blank" ? " " : "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace === "named" ? `place:${id("plc", 9)}` : opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
         ...(opts.claimMoves ? [{ id: APV_SECOND, line: "iMessage", handle: { kind: "phone", address: "+15550100188" }, name_hint: "Sara B", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 17, 0) }] : []),
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];

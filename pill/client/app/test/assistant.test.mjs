@@ -1194,6 +1194,18 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     assert.equal(await app.run(`document.querySelector('.asx .adp .adh h2')?.textContent.trim()`), "Sara");
     assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
 
+    step("a pre-approval by a blank name is no one's, not even who gives none");
+    await fresh(app, { opts: { claim: "blank" }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .adh h2')`);
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
+
+    step("Not them stands though the request still names the match, unless said of an SMS, and they wrote from the handle itself since");
+    for (const [claim, notThem, shown] of [["exact", "sms", false], ["exact", "since", true], ["exact", "proven", false], ["username", "since", true], [true, "since", false]]) {
+      await fresh(app, { opts: { claim, notThem }, tab: "requests", sel: asId("arq", 4) });
+      await app.until(`document.querySelector('.asx .adp .adh h2')?.textContent.trim() === 'Sara'`);
+      assert.deepEqual(await app.run(`['.asx .adp .aflag', '.asx .alp .atb.k-claim'].map((s) => document.querySelectorAll(s).length)`), shown ? [1, 1] : [0, 0], `${claim}, ${notThem}`);
+    }
+
     step("a match gone while its page is open: the banner and the badge go, and the page still follows");
     for (const claim of [true, "handle"]) {
       await fresh(app, { opts: { claim }, tab: "requests", sel: asId("arq", 4) });
