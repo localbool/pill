@@ -84,6 +84,8 @@ const READ = (s, finger) => `(() => {
       if (e.closest('.sr, .u-sr, svg, .by.sms')) continue;
       const b = e.getBoundingClientRect();
       if (!b.width || !b.height) continue;
+      // Kept for a screen reader alone: a phone's bar shows the name instead.
+      if (getComputedStyle(e).clipPath === 'inset(50%)') continue;
       if (b.left < p.left - 1 || b.right > p.right + 1) bad.push('past the pane: ' + e.className);
       if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') bad.push('cut: ' + e.textContent.trim().slice(0, 40));
     }
