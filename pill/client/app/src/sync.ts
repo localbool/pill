@@ -1200,6 +1200,11 @@ export interface ThreadWindow {
    * end. Pieces from there on are never let go of as live pieces come (the window's front cut keeps them).
    */
   reading(seq: number | null): void;
+  /**
+   * The window is as fresh as the worker's. One kept from a rest may lack what came just before the thread was shown
+   * again: false until the worker has sent that, a moment later.
+   */
+  fresh: Accessor<boolean>;
 }
 
 /**
@@ -1209,6 +1214,7 @@ export interface ThreadWindow {
  */
 export function useThread(id: () => string | null | undefined, limit = 200, resting: Accessor<boolean> = () => false): ThreadWindow {
   const [value, setValue] = createSignal<Window | undefined>(undefined, { ownedWrite: true });
+  const [fresh, setFresh] = createSignal(true, { ownedWrite: true });
   let watch: ReturnType<Pill["watchThread"]> | null = null;
   // The watch this pane last told it is read up (`reading` with a piece): told the reader is gone again as the pane
   // lets go of it, since the watch may live on for another screen (shared by its key), which never says where it reads.
@@ -1224,7 +1230,7 @@ export function useThread(id: () => string | null | undefined, limit = 200, rest
       }
       const p = the();
       setValue(() => p.thread(t));
-      const w = p.watchThread(t, (win) => setValue(() => win), limit, { resting: untrack(resting) });
+      const w = p.watchThread(t, (win) => setValue(() => win), limit, { resting: untrack(resting), fresh: setFresh });
       watch = w;
       return () => {
         if (up === w) {
@@ -1250,6 +1256,7 @@ export function useThread(id: () => string | null | undefined, limit = 200, rest
       w.reading(seq);
       up = seq === null ? null : w;
     },
+    fresh,
   };
 }
 

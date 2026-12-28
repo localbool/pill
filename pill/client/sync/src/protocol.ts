@@ -224,7 +224,10 @@ export type ToWorker =
    * its own limit, no reader) and is sent so at once; every window from then on says it (`Value.gen`).
    */
   | { op: "rest"; sub: number; gen?: number }
-  /** The page shows the thread again: its window goes now, if it moved since it was last sent, and then as it moves. */
+  /**
+   * The page shows the thread again: its window goes now, if it moved since it was last sent, and then as it moves. Each
+   * is answered (`woken`), after that window.
+   */
   | { op: "wake"; sub: number }
   /** Puts piece `seq` of a thread on screen (`Engine.jumpTo`). */
   | { op: "jump"; thread: string; seq: number; limit?: number }
@@ -471,6 +474,8 @@ export type ToPage =
    * the page watches is in this message or came before. With no values, a revision a status said that changed none.
    */
   | { op: "values"; values: Value[]; rev: number }
+  /** A thread shown again (`wake`): the page has its window as it is held now, not as last sent while it was at rest. */
+  | { op: "woken"; sub: number }
   | { op: "answer"; answer: Answer }
   | { op: "status"; status: Status }
   /** The copy caught up again after the line moved to another way, `Status.caughtUp` true all along: told as any catch-up's end. */

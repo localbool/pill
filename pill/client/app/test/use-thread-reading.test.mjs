@@ -39,7 +39,7 @@ function fakePill() {
       return new Promise(() => {});
     },
     thread: (t) => subs.get(`t:${t}`)?.value,
-    watchThread(t, fn, _limit, { resting = false } = {}) {
+    watchThread(t, fn, _limit, { resting = false, fresh } = {}) {
       const key = `t:${t}`;
       log.push(["thread", key]);
       if (resting) log.push(["rest", key, true]);
@@ -57,6 +57,8 @@ function fakePill() {
       }
       sub.n++;
       sub.fns.add(fn);
+      sub.fresh = fresh;
+      fresh?.(!resting);
       let stopped = false;
       return {
         get value() {
@@ -74,6 +76,8 @@ function fakePill() {
         rest(on) {
           if (stopped) throw new Error(`rest on ${key} after its stop`);
           log.push(["rest", key, on]);
+          // As the page says it: at rest, and shown again until the worker has answered.
+          fresh?.(false);
         },
         stop() {
           if (stopped) return;
@@ -229,6 +233,10 @@ test("useThread of a pane out of sight: the same watch rests and is shown again,
   await settle();
   assert.deepEqual(p.log, [["rest", "t:thr_1", true], ["rest", "t:thr_1", false]], "never let go of, nor watched again");
   assert.equal(view.window(), window);
+  assert.equal(view.fresh(), false, "what came just before it was shown again is still on its way");
+  p.subs.get("t:thr_1").fresh(true);
+  flush();
+  assert.equal(view.fresh(), true);
   assert.equal(p.subs.get("t:thr_1").readSeq, 120, "its reader's place stands");
   // Made out of sight, or turned to another thread there: at rest from the first, said once.
   setAway(true);

@@ -2745,6 +2745,7 @@ export class Engine {
         break;
       case "wake":
         this.wake(message.sub);
+        this.post({ op: "woken", sub: message.sub });
         break;
       case "jump":
         this.jumpTo(message.thread, message.seq, message.limit !== undefined ? { limit: message.limit } : {});
@@ -3368,9 +3369,11 @@ export class Engine {
     return true;
   }
 
-  /** A thread shown again that the hub was told is closed (`unseen`) is opened there, from the last piece held. */
-  private unpark(thread: string) {
-    if (this.parked.delete(thread)) this.line.send({ t: "open", thread, have: this.lastOf(thread) });
+  /** A thread shown again that the hub was told is closed (`unseen`) is opened there, from the last piece held. Whether it was. */
+  private unpark(thread: string): boolean {
+    if (!this.parked.delete(thread)) return false;
+    this.line.send({ t: "open", thread, have: this.lastOf(thread) });
+    return true;
   }
 
   /** A list nothing watches is let go of. */
@@ -4062,14 +4065,15 @@ export class Engine {
   /**
    * The page shows the thread again (`ToWorker` `wake`): what moved while it was at rest goes now. Nothing older is asked
    * for at rest, so what its view lacks since (a new line sent the hub's own tail, shorter than the view) is asked for.
+   * One the hub was told is closed is no longer live, and says so until the hub has sent what came.
    */
   private wake(id: number) {
     const sub = this.subs.get(id);
     if (!sub?.thread) return;
     sub.resting = false;
-    this.unpark(sub.thread);
+    const reopened = this.unpark(sub.thread);
     if (!this.heldBack(sub.thread)) this.fill(sub.thread, sub.limit ?? 200);
-    if (!sub.restTimer && !this.pagingThread.has(sub.thread)) return;
+    if (!reopened && !sub.restTimer && !this.pagingThread.has(sub.thread)) return;
     this.touchedThreads.add(sub.thread);
     this.flush();
   }

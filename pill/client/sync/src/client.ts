@@ -122,7 +122,14 @@ interface Watched {
   shows?: Set<object>;
   /** Of a thread: the worker was last told that it rests (`rest`), not that it is shown (`wake`). */
   resting?: boolean;
+  /** Of a thread: how many `wake`s the worker has not answered (`woken`): until it has, `value` may be one from its rest. */
+  waking?: number;
+  /** Of a thread: told whether `value` is as fresh as the worker's (`isFresh`), as that changes. */
+  fresh?: Set<(fresh: boolean) => void>;
 }
+
+/** Whether a thread's window is what the worker holds now, not one sent once in a while as it rested. */
+const isFresh = (w: Watched): boolean => !w.resting && !w.waking;
 
 /**
  * What is kept of a watch nothing listens to any more, by kind. Its subscription goes on meanwhile, so what is kept is
@@ -759,6 +766,13 @@ export class Pill {
         // A test's stand-in for the worker may say none: nothing is known of how far the rows are.
         if (typeof message.rev === "number") for (const fn of [...this.rowsListeners]) fn(message.rev);
         break;
+      case "woken": {
+        const w = this.bySub.get(message.sub);
+        if (!w?.waking) break;
+        w.waking--;
+        this.tellFresh(w);
+        break;
+      }
       case "answer": {
         const answer = message.answer;
         this.answers.get(answer.id)?.(answer);
@@ -929,7 +943,13 @@ export class Pill {
     const resting = !w.shows?.size;
     if (resting === (w.resting ?? false)) return;
     w.resting = resting;
+    if (!resting) w.waking = (w.waking ?? 0) + 1;
     this.post({ op: resting ? "rest" : "wake", sub: w.sub });
+    this.tellFresh(w);
+  }
+
+  private tellFresh(w: Watched) {
+    for (const fn of w.fresh ?? []) fn(isFresh(w));
   }
 
   /** Where a watch nothing listens to is kept, by its key; nowhere for one that asks more of the hub (`keepThreadWhole`). */
@@ -1083,11 +1103,20 @@ export class Pill {
    * need a `readSeq` kept per pane here and in `useThread` (or a sub each) rather than one overwriting the other's.
    * `resting`: it only keeps the thread, ahead of being opened or while its pane is out of sight (`ThreadWatch.rest`).
    */
-  watchThread(thread: string, fn: Listener<Window>, limit = 200, { resting = false }: { resting?: boolean } = {}): ThreadWatch {
+  watchThread(
+    thread: string,
+    fn: Listener<Window>,
+    limit = 200,
+    { resting = false, fresh }: { resting?: boolean; fresh?: (fresh: boolean) => void } = {},
+  ): ThreadWatch {
     const key = `t:${thread}`;
     const token = {};
     const letGo = this.watch(key, { thread, limit }, fn, resting ? undefined : token);
     const held = this.watched.get(key);
+    if (held && fresh) {
+      (held.fresh ??= new Set()).add(fresh);
+      fresh(isFresh(held));
+    }
     let stopped = false;
     const self = this;
     // Only while something shows the thread: a watch let go of never moves the view kept of it.
@@ -1133,6 +1162,7 @@ export class Pill {
       stop() {
         stopped = true;
         held?.shows?.delete(token);
+        if (fresh) held?.fresh?.delete(fresh);
         letGo();
       },
     };

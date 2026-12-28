@@ -81,7 +81,7 @@ function page(retention?: Partial<Retention>) {
     return { watch, sub, seen };
   };
   const status = (s: Partial<Status>) => deliver({ op: "status", status: { ...pill.status, ready: true, ...s } });
-  return { pill, sent, subs, unsubs, give, told, open, status };
+  return { pill, sent, subs, unsubs, give, told, open, status, deliver };
 }
 const win = (thread: string, last: number, more: Partial<Window> = {}): Window => ({ thread, after: 0, last, pieces: range(1, last), more: false, live: true, loading: false, ...more });
 
@@ -798,6 +798,82 @@ test("worker: a thread at rest from the first is sent whole as it comes, older p
     assert.equal(r.windows(a).length, n, "there now: what moves waits its turn");
     r.engine.handle({ op: "wake", sub: a });
     assert.deepEqual([r.windows(a).length, r.windows(a).at(-1)!.last], [n + 1, 1_001]);
+  } finally {
+    r.engine.stop();
+  }
+});
+
+test("page: a thread shown again says its window is fresh only once the worker answered the last wake; one never at rest is from the first", async () => {
+  const p = page();
+  const said: boolean[] = [];
+  const pane = p.pill.watchThread(A, () => {}, 200, { fresh: (f) => said.push(f) });
+  await tick();
+  const sub = p.subs().at(-1)!.sub;
+  p.give(sub, win(A, 3));
+  assert.deepEqual(said, [true]);
+  const woken = () => p.deliver({ op: "woken", sub });
+  pane.rest(true);
+  pane.rest(false);
+  assert.deepEqual(said, [true, false, false]);
+  // What it was sent at rest, on its way as it was shown again, answers nothing.
+  p.give(sub, win(A, 4));
+  assert.equal(said.at(-1), false);
+  // Away and back again before the first answer: that one is not the last wake's.
+  pane.rest(true);
+  pane.rest(false);
+  woken();
+  assert.equal(said.at(-1), false);
+  woken();
+  assert.equal(said.at(-1), true);
+  // One more than was asked for changes nothing.
+  const n = said.length;
+  woken();
+  assert.equal(said.length, n);
+  // Answered only once it is at rest again: not fresh.
+  pane.rest(true);
+  pane.rest(false);
+  pane.rest(true);
+  woken();
+  assert.equal(said.at(-1), false);
+  // Let go of, it is told nothing. Kept and opened again: not until the worker answers.
+  pane.stop();
+  const m = said.length;
+  const opened: boolean[] = [];
+  p.pill.watchThread(A, () => {}, 200, { fresh: (f) => opened.push(f) });
+  assert.deepEqual(opened, [false]);
+  woken();
+  assert.deepEqual([opened, said.length], [[false, true], m]);
+});
+
+test("worker: each wake is answered after the window it owed; a thread the hub was told is closed says it is not live until the hub has caught it up", async () => {
+  const r = rig({ hydrateAfter: 0, restEvery: 60_000 });
+  try {
+    const a = r.watch(A);
+    r.live(A, 0, 100);
+    await r.settle();
+    r.engine.handle({ op: "rest", sub: a });
+    r.live(A, 100, 1);
+    await r.settle();
+    assert.equal(r.windows(a).at(-1)!.last, 100, "held back at rest");
+    let at = r.ops.length;
+    r.engine.handle({ op: "wake", sub: a });
+    assert.deepEqual(r.ops.slice(at), ["values", "woken"]);
+    assert.equal(r.windows(a).at(-1)!.last, 101);
+    // Nothing owed: answered all the same, and nothing sent again.
+    r.engine.handle({ op: "rest", sub: a });
+    at = r.ops.length;
+    r.engine.handle({ op: "wake", sub: a });
+    assert.deepEqual(r.ops.slice(at), ["woken"]);
+    r.engine.handle({ op: "rest", sub: a });
+    r.read({ t: "cua_pip", thread_id: A, seq: 1 } as unknown as HubFrame);
+    assert.deepEqual(r.said("close"), [A]);
+    at = r.ops.length;
+    r.engine.handle({ op: "wake", sub: a });
+    assert.deepEqual(r.ops.slice(at), ["values", "woken"]);
+    assert.equal(r.windows(a).at(-1)!.live, false, "what came since it was closed is not in yet");
+    r.live(A, 101, 1);
+    await r.settle();
+    assert.deepEqual([r.windows(a).at(-1)!.live, r.windows(a).at(-1)!.last], [true, 102]);
   } finally {
     r.engine.stop();
   }

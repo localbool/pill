@@ -2734,7 +2734,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     const watched = role();
     return canMessageThread(r, watched && str(watched.id) === id ? watched : id ? the().row("role", id) : undefined);
   });
-  const { window: windowNow, more, jumpTo, moreNewer, jumpToLatest, reading } = useThread(tid, 200, parked);
+  const { window: windowNow, more, jumpTo, moreNewer, jumpToLatest, reading, fresh: windowFresh } = useThread(tid, 200, parked);
   // Out of sight the pane keeps the transcript it was left with: a reply streaming there is read and drawn for no one, and
   // several at once would be the page's time taken from the thread on screen. The window itself comes in once in a while
   // (its watch rests, `useThread`), so back on screen nearly all that came is drawn in the same step, the rest just after.
@@ -2934,6 +2934,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const marksIn = useHubMarks();
   const [seam, setSeam] = createSignal<Seam | null>(null, { ownedWrite: true });
   let seamTaken: string | null = null;
+  // Drawn from a window kept from the thread's rest (`windowFresh`), and taken again once what came since is in.
+  let seamEarly: string | null = null;
   /** The thread has older pieces than the window holds. */
   const hasOlder = () => (window() as Window | undefined)?.more === true;
   // The window left open: read up to what stood in it as it went out of sight, or further on another device since. A
@@ -2948,11 +2950,11 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   };
   createEffect(
     // `live`: the hub has said what came since. A transcript kept from before is drawn first, and holds nothing new.
-    () => [props.id, laidTurns(), marksIn(), (window() as Window | undefined)?.live === true, (window() as Window | undefined)?.thread, hasOlder(), (window() as Window | undefined)?.detached === true, parked()] as const,
-    ([id, ts, known, live, of, older, jumped, away]) => {
+    () => [props.id, laidTurns(), marksIn(), (window() as Window | undefined)?.live === true, (window() as Window | undefined)?.thread, hasOlder(), (window() as Window | undefined)?.detached === true, parked(), windowFresh()] as const,
+    ([id, ts, known, live, of, older, jumped, away, whole]) => {
       // Out of sight nothing is read: where they had read to is taken again as the thread comes back on screen.
       if (away) {
-        seamTaken = null;
+        seamTaken = seamEarly = null;
         owed = left = null;
         return;
       }
@@ -2974,9 +2976,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         }
         return;
       }
-      setSeam(null);
+      if (seamEarly !== id) setSeam(null);
       if (!known || !live || ts.length === 0 || (of && of !== id)) return;
-      seamTaken = id;
+      if (whole) seamTaken = id;
+      seamEarly = whole ? null : id;
       setSeam(seamOf(ts, readBefore(id), untrack(me), older));
     },
   );
@@ -3007,12 +3010,13 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // on the window that brought it.
   const news = failureNews();
   createEffect(
-    // Out of sight it is not open: what fails meanwhile is history once it is back.
-    () => [parked() ? null : props.id, window() as Window | undefined] as const,
+    // Out of sight it is not open: what fails meanwhile is history once it is back, so also what is still on its way
+    // from the worker as it comes back (`windowFresh`).
+    () => [parked() ? null : props.id, windowFresh() ? (window() as Window | undefined) : undefined] as const,
     ([id, w]) => news.see(id, w),
   );
   const tellFailure = (ended: number | null) => {
-    news.see(props.id, window() as Window | undefined);
+    news.see(props.id, windowFresh() ? (window() as Window | undefined) : undefined);
     return news.tell(ended);
   };
   const seqOf = (key: string) => Number(key.slice(1));

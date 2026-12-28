@@ -235,6 +235,29 @@ test("two devices: New stands where the member had read to on whichever they rea
   }
 });
 
+test("a reply said the moment before a thread is gone back to stands under New, though its pane kept an older window", { timeout: 300_000 }, async (t) => {
+  const app = await appOn(t, {}, { quiet: true });
+  try {
+    const { id: D } = await ownThread(app, "Said just now");
+    await say(app, D, "The first word.");
+    await app.until(drawn("The first word"), 15_000);
+    for (let n = 1; n <= 4; n++) {
+      await leave(app, app, D, `the member leaving, ${n}`);
+      assert.equal(await app.run(`!!document.querySelector('.th[data-parked]')`), true, "its pane is kept");
+      // Its watch rests, so the worker sends what comes once a second at most: gone back to well before that.
+      await say(app, D, `Just now, ${n}.`);
+      await go(app, D);
+      await app.until(`(() => { const s = document.querySelector('.th:not([data-parked]) .fsh'); return s?.querySelector('span')?.textContent === '1 reply' && s.nextElementSibling.textContent.includes(${J(`Just now, ${n}.`)}); })()`, 5_000);
+      // Said while it is on screen: read as it comes, New as it was.
+      await say(app, D, `On screen, ${n}.`);
+      await app.until(drawn(`On screen, ${n}.`), 15_000);
+      assert.equal((await app.run(NEW)).seam, "1 reply");
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("more unread than a thread opens with: the head counts none of it, and reading back finds New over the first", { timeout: 300_000 }, async (t) => {
   const app = await appOn(t, {}, { quiet: true });
   try {
