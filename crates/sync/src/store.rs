@@ -1225,6 +1225,43 @@ impl DocsStore {
         })
     }
 
+    /// The ids of the docs saved for `doc_id`: its own and its sub-agents'
+    /// (`{doc_id}--sub--*`, [`subagent_doc_range`]), sorted. Ids alone, on
+    /// a read-only connection of its own.
+    pub fn list_snapshot_tree_ids(&self, doc_id: &str) -> Result<Vec<String>, StoreError> {
+        store_blocking(|| {
+            let (low, high) = subagent_doc_range(doc_id);
+            let conn = self.read_only()?;
+            let ids = conn
+                .prepare("SELECT doc_id FROM snapshots WHERE doc_id = ?1 OR (doc_id >= ?2 AND doc_id < ?3) ORDER BY doc_id")?
+                .query_map(params![doc_id, low, high], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok(ids)
+        })
+    }
+
+    /// [`Self::load_snapshot`] for a look alone: the snapshot row with the
+    /// clean run of its deltas merged in memory, on a read-only connection
+    /// of its own. It changes nothing: rows after a stop stay where they
+    /// are, and nothing is noted of the doc's base.
+    pub fn load_snapshot_readonly(&self, doc_id: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        store_blocking(|| {
+            let conn = self.read_only()?;
+            // The row and its deltas from one read, as [`Self::load_merged`].
+            let read = conn.unchecked_transaction()?;
+            let row: Option<Vec<u8>> = read
+                .query_row("SELECT bytes FROM snapshots WHERE doc_id = ?1", params![doc_id], |row| row.get(0))
+                .optional()?;
+            let Some(bytes) = row else { return Ok(None) };
+            let deltas = load_deltas(&read, doc_id)?;
+            read.commit()?;
+            if deltas.is_empty() {
+                return Ok(Some(bytes));
+            }
+            Ok(Some(merge_deltas(doc_id, &bytes, &deltas).merged.unwrap_or(bytes)))
+        })
+    }
+
     /// When `doc_id`'s snapshot row was last written whole, in ms; none
     /// without one. One row: `saved_at` sits after the blob, so this walks
     /// that row's overflow pages (on a read-only connection of its own).
@@ -2195,6 +2232,35 @@ mod tests {
         let plain = loro::LoroDoc::new();
         plain.import(&store.load_snapshot("chat").unwrap().unwrap()).unwrap();
         assert_eq!(plain.get_text("t").to_string(), "base one");
+    }
+
+    /// A look at a doc reads what a load would, deltas merged, and changes
+    /// nothing: no row is moved, no base noted, no merge counted.
+    #[test]
+    fn a_readonly_load_merges_the_deltas_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        assert!(store.load_snapshot_readonly("chat").unwrap().is_none());
+        let (base, deltas) = chained_deltas(&store);
+        let text = |store: &DocsStore| {
+            let doc = loro::LoroDoc::new();
+            doc.import(&store.load_snapshot_readonly("chat").unwrap().unwrap()).unwrap();
+            doc.get_text("t").to_string()
+        };
+        assert_eq!(text(&store), "base");
+        for (delta, cursor) in deltas.iter().zip([11, 12, 13]) {
+            assert!(store.append_snapshot_delta("chat", base, delta, cursor).unwrap());
+        }
+        assert_eq!(text(&store), "base one two three");
+        // Past a lost row it reads the clean run, and leaves the rest there.
+        store.conn().execute("DELETE FROM snapshot_deltas WHERE cursor = 12", []).unwrap();
+        drop(store);
+        let store = DocsStore::open(dir.path()).unwrap();
+        assert_eq!(text(&store), "base one");
+        assert_eq!(store.snapshot_delta_stats("chat").unwrap().0, 2, "no row moved");
+        assert!(store.pending_chat_inbox("chat#parked").unwrap().0.is_empty(), "nor parked");
+        assert!(store.bases.lock().unwrap().is_empty() && store.loaded.lock().unwrap().is_empty(), "no base noted");
+        assert_eq!(store.delta_merges(), 0);
     }
 
     /// Pre-release builds created snapshot_deltas without base_saved_at, or
@@ -3229,6 +3295,20 @@ mod tree_tests {
         assert!(!inside(&format!("{ROOT}#parked")));
         assert!(in_doc_tree(&format!("{ROOT}--sub--z"), ROOT));
         assert!(!in_doc_tree(&format!("{ROOT}--subx"), ROOT));
+    }
+
+    #[test]
+    fn a_docs_tree_lists_its_own_id_and_its_subagents_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DocsStore::open(dir.path()).unwrap();
+        assert!(store.list_snapshot_tree_ids(ROOT).unwrap().is_empty());
+        let (one, two) = (format!("{ROOT}--sub--one"), format!("{ROOT}--sub--two"));
+        for id in [&two, ROOT, &one, &format!("{ROOT}x"), &format!("{ROOT}--sub-"), "a%b_c", "aXbYc--sub--x", "registry1"] {
+            store.save_snapshot(id, b"saved").unwrap();
+        }
+        assert_eq!(store.list_snapshot_tree_ids(ROOT).unwrap(), [ROOT.to_owned(), one.clone(), two]);
+        assert_eq!(store.list_snapshot_tree_ids(&one).unwrap(), [one]);
+        assert_eq!(store.list_snapshot_tree_ids("a%b_c").unwrap(), ["a%b_c"], "no wildcard");
     }
 
     #[test]

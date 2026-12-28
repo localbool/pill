@@ -2098,7 +2098,31 @@ impl EngineRpc {
             .ok_or(VoiceRejection::Unsupported)
     }
 
-    fn mutate(&self, params: MutateParams) -> Result<(), RpcError> {
+    /// The files the messages of `chat_id` and of every child that goes with
+    /// it name ([`DocHost::chat_media_paths`]), by chat: read before a
+    /// delete takes their docs, off the async runtime.
+    async fn deleted_chats_media(&self, chat_id: &str) -> ChatsMedia {
+        let (workspace, doc_host, root) = (self.workspace.clone(), self.doc_host.clone(), chat_id.to_owned());
+        let read = tokio::task::spawn_blocking(move || {
+            let on_cloud = chat_on_cloud(&workspace, &root);
+            let children = chat_descendants(&workspace.read_chats().unwrap_or_default(), &root, on_cloud);
+            std::iter::once(root)
+                .chain(children.into_iter().map(|(id, _)| id))
+                .map(|chat| {
+                    let media = doc_host.chat_media_paths(&chat);
+                    (chat, media)
+                })
+                .collect()
+        });
+        read.await.unwrap_or_else(|err| {
+            tracing::warn!(chat = %chat_id, error = %err, "the files a deleted chat's messages name could not be read: those not named for it are left");
+            Default::default()
+        })
+    }
+
+    /// `media`: what a [`MutateParams::DeleteChat`] takes with the chats
+    /// ([`Self::deleted_chats_media`]); none for any other.
+    fn mutate(&self, params: MutateParams, mut media: ChatsMedia) -> Result<(), RpcError> {
         let failed = |e: crate::EngineError| RpcError::Failed(e.to_string());
         match params {
             MutateParams::CreateChat {
@@ -2197,22 +2221,34 @@ impl EngineRpc {
                     if let Err(err) = self.workspace.delete_chat(orphan) {
                         tracing::warn!(chat = %orphan, error = %err, "deleting a Cloud chat's child failed");
                     }
-                    self.doc_host.purge_chat(orphan);
                 }
-                cloud_chats.extend(orphans);
+                cloud_chats.extend(orphans.iter().cloned());
                 self.delete_cloud_machines(cloud_chats);
                 // Best-effort teardown of live runs we host for the deleted chats
                 // (the doc rows are already tombstoned; a straggler run would only
-                // write into an orphaned session doc).
-                let sessions = self.sessions.clone();
-                let doc_host = self.doc_host.clone();
-                let chat_ids = deleted.chat_ids;
+                // write into an orphaned session doc). Then, off the async
+                // runtime, their docs, pictures and visuals, as a DeleteChat
+                // takes them: the files their messages alone name are read
+                // before the docs go, whatever `follow_chat_deletions` found.
+                let (sessions, doc_host, uploads) = (self.sessions.clone(), self.doc_host.clone(), self.uploads.clone());
+                let gone: Vec<String> = deleted.chat_ids.into_iter().chain(orphans).collect();
                 tokio::spawn(async move {
-                    for chat_id in chat_ids {
-                        if let Err(err) = sessions.terminate(&chat_id).await {
+                    for chat_id in &gone {
+                        if let Err(err) = sessions.terminate(chat_id).await {
                             tracing::debug!(chat = %chat_id, error = %err, "deleteSpace teardown skipped");
                         }
-                        doc_host.purge_chat(&chat_id);
+                    }
+                    let purge = tokio::task::spawn_blocking(move || {
+                        let mut media = ChatsMedia::new();
+                        for chat_id in gone {
+                            let named = doc_host.chat_media_paths(&chat_id);
+                            doc_host.purge_chat(&chat_id);
+                            media.insert(chat_id, named);
+                        }
+                        uploads.purge_chats_media(&media.iter().map(|(chat, media)| (chat.as_str(), media)).collect::<Vec<_>>());
+                    });
+                    if let Err(err) = purge.await {
+                        tracing::warn!(error = %err, "removing a deleted project's docs and pictures failed");
                     }
                 });
                 Ok(())
@@ -2288,12 +2324,7 @@ impl EngineRpc {
                     .map(drop)
             }
             MutateParams::DeleteChat { chat_id } => {
-                let on_cloud = self
-                    .workspace
-                    .chat(&chat_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""));
+                let on_cloud = chat_on_cloud(&self.workspace, &chat_id);
                 // A Cloud chat's children on Cloud go with it: its delegates
                 // (each on a machine of its own, which would otherwise outlive
                 // the parent) and its side chats (on its machine, now gone).
@@ -2327,14 +2358,18 @@ impl EngineRpc {
                     self.doc_host.purge_chat(child);
                     self.sessions.discard_journal(child);
                 }
-                // Their pictures too, off the async runtime; and again once
-                // a run of theirs has ended (`follow_chat_deletions`).
-                let gone: Vec<String> =
-                    std::iter::once(&chat_id).chain(&children).cloned().collect();
+                // Their pictures and visuals too, off the async runtime; and
+                // again once a run of theirs has ended
+                // (`follow_chat_deletions`). Those their messages alone name
+                // were read before their docs went (`media`).
+                let gone: ChatsMedia = std::iter::once(&chat_id)
+                    .chain(&children)
+                    .map(|chat| (chat.clone(), media.remove(chat).unwrap_or_default()))
+                    .collect();
                 let uploads = self.uploads.clone();
                 tokio::task::spawn_blocking(move || {
-                    let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
-                    uploads.purge_chats_images(&gone);
+                    let gone: Vec<_> = gone.iter().map(|(chat, media)| (chat.as_str(), media)).collect();
+                    uploads.purge_chats_media(&gone);
                 });
                 if on_cloud {
                     self.delete_cloud_machines(std::iter::once(chat_id).chain(cloud_children).collect());
@@ -2399,6 +2434,18 @@ impl EngineRpc {
             }
         }
     }
+}
+
+/// The files chats' messages name, by chat.
+type ChatsMedia = std::collections::BTreeMap<String, zeron_doc::ChatMediaPaths>;
+
+/// Whether `chat_id` runs on Cloud.
+fn chat_on_cloud(workspace: &WorkspaceHost, chat_id: &str) -> bool {
+    workspace
+        .chat(chat_id)
+        .ok()
+        .flatten()
+        .is_some_and(|chat| zeron_proto::is_cloud_device(&chat.device_id, ""))
 }
 
 /// The chats that go when `root` is deleted, each with whether it is on
@@ -4490,7 +4537,11 @@ impl RpcService for EngineRpc {
                     }));
                 }
                 let sidebar_pins = matches!(&p, MutateParams::ChangeSidebarPin { .. });
-                self.mutate(p)?;
+                let media = match &p {
+                    MutateParams::DeleteChat { chat_id } => self.deleted_chats_media(chat_id).await,
+                    _ => Default::default(),
+                };
+                self.mutate(p, media)?;
                 if sidebar_pins {
                     return RpcReply::value(&serde_json::json!({
                         "ok": true, "sidebarPreferences": self.workspace.sidebar_preferences_snapshot(),
@@ -5922,7 +5973,9 @@ impl RpcService for EngineRpc {
                 // every draw, every control) before anyone sees it, so the
                 // agent gets its errors with line numbers and can fix them.
                 let uploads = self.uploads.clone();
-                let (stored_id, script) = (id.clone(), p.script);
+                // Stored under its chat's name too, so its files go with it.
+                let stored_id = crate::uploads::visual_id(&p.chat_id, &id);
+                let (seed, stored, script) = (zeron_visual::seed_for(&id), stored_id.clone(), p.script);
                 let (path, report) = tokio::task::spawn_blocking(move || {
                     let files = zeron_visual::Assets::new(
                         assets
@@ -5930,19 +5983,15 @@ impl RpcService for EngineRpc {
                             .map(|(name, bytes)| (name.clone(), bytes.as_slice().into()))
                             .collect(),
                     );
-                    let checked = zeron_visual::check_with_assets(
-                        &script,
-                        zeron_visual::seed_for(&stored_id),
-                        files,
-                    );
+                    let checked = zeron_visual::check_with_assets(&script, seed, files);
                     let report = checked
                         .map_err(|e| RpcError::BadParams(format!("visual script failed: {e}")))?;
                     // Assets first: a script is only ever found with its files.
                     uploads
-                        .store_visual_assets(&stored_id, &assets)
+                        .store_visual_assets(&stored, &assets)
                         .map_err(|e| RpcError::Failed(e.to_string()))?;
-                    let path = uploads.store_visual(&stored_id, &script).map_err(|e| {
-                        uploads.remove_visual(&stored_id);
+                    let path = uploads.store_visual(&stored, &script).map_err(|e| {
+                        uploads.remove_visual(&stored);
                         RpcError::Failed(e.to_string())
                     })?;
                     Ok::<_, RpcError>((path, report))
@@ -5955,7 +6004,7 @@ impl RpcService for EngineRpc {
                     title: title.clone(),
                 };
                 if !self.sessions.inject_event(&p.chat_id, event) {
-                    self.uploads.remove_visual(&id);
+                    self.uploads.remove_visual(&stored_id);
                     return Err(no_turn_for_visual());
                 }
                 RpcReply::value(&serde_json::json!({

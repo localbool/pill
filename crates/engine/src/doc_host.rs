@@ -5096,6 +5096,75 @@ impl DocHost {
         rows
     }
 
+    /// The files `chat_id`'s own messages name, its sub-agents' docs'
+    /// (`{chat}--sub--*`) with them, each once
+    /// ([`SessionDoc::read_media_paths`]): read before [`Self::purge_chat`],
+    /// as nothing else names the ones stored before their names had their
+    /// chat. As the docs have them: what takes one checks it first
+    /// ([`crate::uploads::Uploads::purge_chats_media`]). A doc open here is
+    /// read in memory, any other from its saved snapshot without being
+    /// opened: no handle is made, nothing syncs and nothing is written. One
+    /// that cannot be read is said and passed over. Blocking.
+    pub fn chat_media_paths(&self, chat_id: &str) -> zeron_doc::ChatMediaPaths {
+        let mut media = zeron_doc::ChatMediaPaths::default();
+        if chat_id.is_empty() || is_system_doc(chat_id) {
+            return media;
+        }
+        let (mut images, mut visuals) = (HashSet::new(), HashSet::new());
+        let mut add = |doc_id: &str, doc: &SessionDoc| match doc.read_media_paths() {
+            Ok(found) => {
+                media.images.extend(found.images.into_iter().filter(|path| images.insert(path.clone())));
+                media.visuals.extend(found.visuals.into_iter().filter(|path| visuals.insert(path.clone())));
+            }
+            Err(err) => tracing::warn!(doc = %doc_id, error = %err, "the files a chat's doc names could not be read"),
+        };
+        let open: HashMap<String, Arc<ChatDocHandle>> = lock(&self.inner.handles)
+            .iter()
+            .filter(|(id, _)| zeron_sync::in_doc_tree(id, chat_id))
+            .map(|(id, handle)| (id.clone(), handle.clone()))
+            .collect();
+        for (id, handle) in &open {
+            add(id, &handle.doc);
+        }
+        let store = &self.inner.store;
+        let saved = store.list_snapshot_tree_ids(chat_id).unwrap_or_else(|err| {
+            tracing::warn!(chat = %chat_id, error = %err, "a chat's saved docs could not be listed: the files they name are not known");
+            Vec::new()
+        });
+        for id in saved.iter().filter(|id| !open.contains_key(*id)) {
+            let bytes = match store.load_snapshot_readonly(id) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(err) => {
+                    tracing::warn!(doc = %id, error = %err, "a chat's saved doc could not be loaded: the files it names are not known");
+                    continue;
+                }
+            };
+            let raw = loro::LoroDoc::new();
+            if let Err(err) = raw.import(&bytes) {
+                tracing::warn!(doc = %id, error = %err, "a chat's saved doc did not decode: the files it names are not known");
+                continue;
+            }
+            // This device's own writes a crash left out of the snapshot
+            // (what a relay sent that is not saved yet is not looked at).
+            // Without them the snapshot is read alone: that only names less.
+            // A fork is saved whole, its seam with what it copied, before its
+            // chat is listed ([`Self::persist_fork`]), so none of them can be
+            // the seam that keeps another chat's files out of this.
+            let pending = store.pending_chat_updates(id).unwrap_or_else(|err| {
+                tracing::warn!(doc = %id, error = %err, "the updates kept beside a chat's saved doc could not be read: files they alone name are not known");
+                Vec::new()
+            });
+            for (_, update) in pending {
+                if let Err(err) = raw.import(&update) {
+                    tracing::warn!(doc = %id, error = %err, "an update of a chat's saved doc did not decode: passed over");
+                }
+            }
+            add(id, &SessionDoc::from_doc(raw));
+        }
+        media
+    }
+
     /// Drop a chat's doc unconditionally and delete its local snapshot — the
     /// chat is gone (DeleteChat / DeleteSpace cascade) — with its
     /// sub-agents' docs (`{chat}--sub--*`, open or on disk). Watchers see
@@ -10986,6 +11055,82 @@ mod purge_tests {
 
     fn open_in_memory(host: &DocHost, id: &str) -> bool {
         super::lock(&host.inner.handles).contains_key(id)
+    }
+
+    fn message(id: &str, parts: Vec<zeron_doc::MessagePart>) -> zeron_doc::SessionMessageEntry {
+        zeron_doc::SessionMessageEntry {
+            id: id.into(),
+            role: zeron_doc::MessageRole::Assistant,
+            parts,
+            created_at: 1,
+            device_id: "dev-test".into(),
+            status: Some(zeron_doc::MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        }
+    }
+
+    fn image(path: &str) -> zeron_doc::MessagePart {
+        zeron_doc::MessagePart::Image { id: format!("{path}:i"), path: path.into(), name: "i.png".into(), mime_type: "image/png".into() }
+    }
+
+    fn visual(path: &str) -> zeron_doc::MessagePart {
+        zeron_doc::MessagePart::Visual { id: format!("{path}:v"), path: path.into(), title: "V".into() }
+    }
+
+    /// The files a chat names are read from its docs and its sub-agents',
+    /// open or only saved, each once; a saved doc is not opened for it, one
+    /// that does not decode is passed over, and nothing on disk changes.
+    #[tokio::test]
+    async fn doc_host_media_paths_are_the_trees_open_and_saved() {
+        let (dir, host) = host();
+        let store = host.inner.store.clone();
+        let saved = |id: &str, parts: Vec<zeron_doc::MessagePart>| {
+            let doc = zeron_doc::SessionDoc::init(id).unwrap();
+            doc.push_message(&message("m1", parts)).unwrap();
+            store.save_snapshot_with_cursor(id, &doc.export_snapshot().unwrap(), 0, 2).unwrap();
+            doc
+        };
+        saved(ROOT, vec![image("/u/root"), image("/u/both")]);
+        let sub_doc = saved(&sub("a"), vec![visual("/u/sub-v"), image("/u/both")]);
+        saved(SIBLING, vec![image("/u/sibling")]);
+        saved(&format!("{SIBLING}--sub--a"), vec![image("/u/sibling-sub")]);
+        store.save_snapshot(&sub("broken"), b"no doc at all").unwrap();
+        // Written but not in the sub-agent's snapshot yet.
+        let before = sub_doc.doc().oplog_vv();
+        sub_doc.push_message(&message("m2", vec![image("/u/pending")])).unwrap();
+        let update = sub_doc.doc().export(loro::ExportMode::updates(&before)).unwrap();
+        store.enqueue_chat_update(&sub("a"), "batch", &update).unwrap();
+        let rows = || {
+            let conn = rusqlite::Connection::open(dir.path().join("docs.sqlite3")).unwrap();
+            let mut read = conn.prepare("SELECT doc_id, bytes, saved_at FROM snapshots ORDER BY doc_id").unwrap();
+            read.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, i64>(2)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let disk = rows();
+        let sorted = |mut media: zeron_doc::ChatMediaPaths| {
+            media.images.sort();
+            media.visuals.sort();
+            (media.images, media.visuals)
+        };
+        assert_eq!(
+            sorted(host.chat_media_paths(ROOT)),
+            (vec!["/u/both".into(), "/u/pending".into(), "/u/root".into()], vec!["/u/sub-v".to_owned()])
+        );
+        assert!(super::lock(&host.inner.handles).is_empty(), "nothing was opened");
+        assert_eq!(rows(), disk, "nor written");
+        assert!(store.has_pending_chat_updates(&sub("a")).unwrap());
+
+        // Open, what memory has is read: its newest message not saved yet.
+        let open = host.open_local(&sub("open")).unwrap();
+        open.doc().push_message(&message("m1", vec![visual("/u/open-v")])).unwrap();
+        assert!(host.chat_media_paths(ROOT).visuals.contains(&"/u/open-v".to_owned()));
+        assert_eq!(host.chat_media_paths(&sub("open")).visuals, ["/u/open-v"]);
+        for none in ["", "registry1", "workspace2", "workspace", "no-such-chat"] {
+            assert_eq!(host.chat_media_paths(none), zeron_doc::ChatMediaPaths::default(), "{none}");
+        }
     }
 
     /// The registry keeps every chat's row and the harness session its next

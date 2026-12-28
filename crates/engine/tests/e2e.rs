@@ -4136,6 +4136,7 @@ async fn publish_visual_lands_in_the_live_turn() {
                 "chatId": chat,
                 "title": "  Latency  ",
                 "script": script,
+                "assets": { "sky.txt": "c2t5" },
             }),
         )
     };
@@ -4188,6 +4189,22 @@ async fn publish_visual_lands_in_the_live_turn() {
     };
     assert_eq!(title, "Latency");
     assert_eq!(std::fs::read_to_string(path).unwrap(), SCRIPT);
+    // Its id is as it was; its files are named by its chat, and by nothing
+    // else: the refused ones left none.
+    let uuid = shown["id"].as_str().unwrap().strip_prefix("v:").expect("a visual's id");
+    let stem = format!("vis-{}-{uuid}", zeron_engine::uploads::chat_image_tag(CHAT));
+    let mut stored: Vec<String> = std::fs::read_dir(core.uploads.dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "tmp")
+        .collect();
+    stored.sort();
+    assert_eq!(
+        stored,
+        [format!("{stem}-asset-sky.txt"), format!("{stem}-assets.json"), format!("{stem}-visual.luau")]
+    );
+    assert_eq!(std::path::Path::new(path).file_name().unwrap().to_str(), Some(stored[2].as_str()));
+    assert_eq!(core.uploads.purge_chat_images(CHAT).files, 3);
     assert_eq!(
         parts
             .iter()
@@ -4204,6 +4221,170 @@ async fn publish_visual_lands_in_the_live_turn() {
         matches!(&parts[at + 1], MessagePart::Text { text, .. } if text == "Uploads dominate."),
         "{parts:?}"
     );
+    core.shutdown().await;
+}
+
+/// Deleting a chat takes the pictures and visuals stored before their names
+/// had their chat, found by its messages before its docs go: its own, its
+/// sub-agents' and its children's. A fork's delete takes only what came
+/// after its seam, never what it copied from the chat it was forked from.
+#[tokio::test]
+async fn deleting_a_chat_takes_the_files_only_its_messages_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(MockHarness { script: mock_script() }));
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let here = core.workspace.device_id().to_string();
+    for (chat, parent) in [("source", None), ("child", Some("source")), ("forked", None)] {
+        core.workspace
+            .create_chat_hosted(chat, None, Some(&here), Some(&here), None, Some("/tmp".into()), parent.map(str::to_owned), None)
+            .unwrap();
+    }
+    std::fs::create_dir_all(core.uploads.dir()).unwrap();
+    let put = |name: String| {
+        let path = core.uploads.dir().join(name);
+        std::fs::write(&path, b"x").unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let shown = |id: &str| put(format!("img_{id}-image.png"));
+    let image = |path: &str| MessagePart::Image {
+        id: format!("{path}:image"),
+        path: path.into(),
+        name: "i.png".into(),
+        mime_type: "image/png".into(),
+    };
+    let say = |chat: &str, id: &str, parts: Vec<MessagePart>| {
+        let handle = core.doc_host.open(chat).unwrap();
+        handle
+            .doc()
+            .push_message(&SessionMessageEntry {
+                id: id.into(),
+                role: MessageRole::Assistant,
+                parts,
+                created_at: 1,
+                device_id: here.clone(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+    };
+    let source = [shown("source"), put(format!("{}-generated.png", "a1".repeat(32)))];
+    let script = put("v_source-visual.luau".into());
+    let beside = [put("v_source-assets.json".into()), put("v_source-asset-a.glb".into())];
+    let (sub, child, own) = (shown("sub"), shown("child"), shown("own"));
+    let (upload, unnamed) = (put("2fbd2b3b-image.png".into()), shown("unnamed"));
+    let history = vec![
+        image(&source[0]),
+        image(&source[1]),
+        image(&upload),
+        MessagePart::Visual { id: "v:source".into(), path: script.clone(), title: "V".into() },
+    ];
+    say("source", "a1", history.clone());
+    say("source--sub--one", "a1", vec![image(&sub)]);
+    say("child", "a1", vec![image(&child)]);
+    say("forked", "a1", history);
+    say(
+        "forked",
+        "fork:forked",
+        vec![MessagePart::Fork {
+            id: "fork:forked".into(),
+            source_chat_id: "source".into(),
+            source_title: "Source".into(),
+        }],
+    );
+    say("forked", "a2", vec![image(&own)]);
+    let there = |path: &String| std::path::Path::new(path).exists();
+    let delete = |chat: &str| {
+        client.call(
+            zeron_rpc::methods::MUTATE,
+            serde_json::json!({ "op": "deleteChat", "chatId": chat }),
+        )
+    };
+
+    delete("forked").await.unwrap();
+    wait_for(|| !there(&own), "the fork's own picture to go").await;
+    let sources = || source.iter().chain(&beside).chain([&script, &sub, &child]);
+    assert!(sources().all(there), "what it copied is its source's");
+
+    delete("source").await.unwrap();
+    wait_for(|| !sources().any(there), "the chat's files to go").await;
+    assert!(!core.doc_host.store().has_snapshot("source").unwrap());
+    assert!(there(&upload) && there(&unnamed), "an upload, and what none of them names, stay");
+    core.shutdown().await;
+}
+
+/// Deleting a project takes the pictures and visuals stored before their
+/// names had their chat, found by its chats' messages before their docs go:
+/// each chat's, its sub-agents', and those of a Cloud chat's child of no
+/// project, which goes with it. Another project's chat keeps its own.
+#[tokio::test]
+async fn deleting_a_project_takes_the_files_only_its_chats_messages_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = assemble(dir.path(), Arc::new(MockHarness { script: mock_script() }));
+    let client = zeron_rpc::memory_client(core.rpc_service());
+    let here = core.workspace.device_id().to_string();
+    let cloud = "cloud-machine";
+    for space in ["gone", "kept"] {
+        core.workspace.create_space(space, &here, &format!("/tmp/{space}"), None, false).unwrap();
+    }
+    for (chat, space, on, parent) in [
+        ("one", Some("gone"), here.as_str(), None),
+        ("two", Some("gone"), here.as_str(), None),
+        ("on-cloud", Some("gone"), cloud, None),
+        ("orphan", None, cloud, Some("on-cloud")),
+        ("elsewhere", Some("kept"), here.as_str(), None),
+    ] {
+        core.workspace
+            .create_chat_hosted(chat, space, Some(on), Some(on), None, Some("/tmp".into()), parent.map(str::to_owned), None)
+            .unwrap();
+    }
+    std::fs::create_dir_all(core.uploads.dir()).unwrap();
+    // A picture and a visual with a file beside it, named by `doc` alone.
+    let files = |doc: &str| {
+        let own = doc.replace("--", "_");
+        let put = |name: String| {
+            let path = core.uploads.dir().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let (image, script) = (put(format!("img_{own}-image.png")), put(format!("v_{own}-visual.luau")));
+        let parts = vec![
+            MessagePart::Image { id: "i".into(), path: image.clone(), name: "i.png".into(), mime_type: "image/png".into() },
+            MessagePart::Visual { id: "v".into(), path: script.clone(), title: "V".into() },
+        ];
+        core.doc_host
+            .open_local(doc)
+            .unwrap()
+            .doc()
+            .push_message(&SessionMessageEntry {
+                id: "a1".into(),
+                role: MessageRole::Assistant,
+                parts,
+                created_at: 1,
+                device_id: here.clone(),
+                status: Some(MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+        [image, script, put(format!("v_{own}-asset-a.glb"))]
+    };
+    let gone: Vec<String> = ["one", "one--sub--a", "two", "on-cloud", "orphan"].into_iter().flat_map(files).collect();
+    let kept = files("elsewhere");
+    let there = |path: &String| std::path::Path::new(path).exists();
+    assert!(gone.iter().chain(&kept).all(there));
+
+    client
+        .call(zeron_rpc::methods::MUTATE, serde_json::json!({ "op": "deleteSpace", "spaceId": "gone" }))
+        .await
+        .unwrap();
+    wait_for(|| !gone.iter().any(there), "the project's chats' files to go").await;
+    for chat in ["one", "one--sub--a", "two", "on-cloud", "orphan"] {
+        assert!(!core.doc_host.store().has_snapshot(chat).unwrap(), "{chat}");
+        assert_eq!(core.doc_host.chat_media_paths(chat), Default::default(), "{chat}");
+    }
+    assert!(kept.iter().all(there), "another project's stay");
+    assert!(!core.doc_host.chat_media_paths("elsewhere").is_empty());
     core.shutdown().await;
 }
 

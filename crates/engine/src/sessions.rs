@@ -1883,9 +1883,11 @@ impl SessionsEngine {
         let _ = self.inner.pictures_kept.set(Box::new(kept));
     }
 
-    /// Remove the pictures stored for those of `chats` that were deleted. One
-    /// merely gone from the list (its row does not read) keeps them: unlike
-    /// a run ended, a picture removed never comes back.
+    /// Remove the pictures and visuals stored for those of `chats` that were
+    /// deleted, those only their messages name too while their docs are here
+    /// ([`DocHost::chat_media_paths`]). One merely gone from the list (its
+    /// row does not read) keeps them: unlike a run ended, a picture removed
+    /// never comes back.
     async fn purge_deleted_chats_images(&self, mut chats: Vec<String>) {
         let Some(workspace) = self.inner.workspace() else {
             return;
@@ -1899,12 +1901,14 @@ impl SessionsEngine {
             let Some((uploads, _)) = inner.generated_images.get() else {
                 return;
             };
-            let chats: Vec<&str> = chats
+            let doc_host = inner.doc_host();
+            let chats: Vec<(&str, zeron_doc::ChatMediaPaths)> = chats
                 .iter()
                 .map(String::as_str)
                 .filter(|chat| !inner.pictures_kept.get().is_some_and(|kept| kept(chat)))
+                .map(|chat| (chat, doc_host.as_ref().map(|docs| docs.chat_media_paths(chat)).unwrap_or_default()))
                 .collect();
-            uploads.purge_chats_images(&chats);
+            uploads.purge_chats_media(&chats.iter().map(|(chat, media)| (*chat, media)).collect::<Vec<_>>());
         });
         if let Err(err) = purge.await {
             tracing::warn!(error = %err, "removing deleted chats' pictures failed");

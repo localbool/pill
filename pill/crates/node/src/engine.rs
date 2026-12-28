@@ -638,11 +638,39 @@ impl Engine {
     }
 
     /// Remove the pictures the engine stored for each of `chats` (its tools'
-    /// results', those its agent showed or generated), and what went by
-    /// chat: their files alone, never a member's upload
-    /// ([`zeron_engine::Uploads::purge_chats_images`]).
+    /// results', those its agent showed or generated) and its visuals, and
+    /// what went by chat: their files alone, never a member's upload
+    /// ([`zeron_engine::Uploads::purge_chats_media`]). Those stored before
+    /// their names had their chat are found by its doc, so this goes before
+    /// [`Self::purge_chat_doc`] and [`Self::delete_chat`].
     pub fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, zeron_engine::uploads::PurgedImages> {
-        self.runtime.core().uploads.purge_chats_images(chats)
+        self.purge_chats_images_with_extra(chats, &BTreeMap::new())
+    }
+
+    /// [`Self::purge_chats_images`], with the files of `extra` beside those
+    /// each chat's docs name: what docs dropped since named
+    /// ([`Self::untagged_media_paths`]).
+    pub(crate) fn purge_chats_images_with_extra(&self, chats: &[&str], extra: &BTreeMap<String, zeron_doc::ChatMediaPaths>) -> BTreeMap<String, zeron_engine::uploads::PurgedImages> {
+        let core = self.runtime.core();
+        let of = |chat: &str| {
+            let mut media = core.doc_host.chat_media_paths(chat);
+            if let Some(extra) = extra.get(chat) {
+                media.images.extend(extra.images.iter().cloned());
+                media.visuals.extend(extra.visuals.iter().cloned());
+            }
+            media
+        };
+        let media: Vec<_> = chats.iter().map(|chat| (*chat, of(chat))).collect();
+        core.uploads.purge_chats_media(&media.iter().map(|(chat, media)| (*chat, media)).collect::<Vec<_>>())
+    }
+
+    /// The files stored here before their names had their chat that `doc`
+    /// (a chat's, its sub-agents' with it, or one sub-agent's) names: found
+    /// by nothing else once it is dropped
+    /// ([`zeron_engine::Uploads::filter_untagged_media`]).
+    pub(crate) fn untagged_media_paths(&self, doc: &str) -> zeron_doc::ChatMediaPaths {
+        let core = self.runtime.core();
+        core.uploads.filter_untagged_media(&core.doc_host.chat_media_paths(doc))
     }
 
     /// The pictures of a deleted chat that `kept` names are the node's to

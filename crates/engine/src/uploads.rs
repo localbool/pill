@@ -1371,51 +1371,135 @@ pub fn shown_image_id(chat_id: &str, id: &str) -> String {
     format!("{prefix}{}", &own[from..])
 }
 
+/// The uploads id of a visual an agent shows in a chat (`id`: `v:<uuid>`):
+/// `vis-<chat>-<uuid>`, short enough to be stored whole. Its script and the
+/// files beside it are all named by it, so they go with their chat
+/// ([`Uploads::purge_chats_media`]).
+pub fn visual_id(chat_id: &str, id: &str) -> String {
+    let prefix = format!("vis-{}-", chat_image_tag(chat_id));
+    // ASCII alone, so any byte is a boundary.
+    let own = sanitize(id.strip_prefix("v:").unwrap_or(id));
+    let from = own.len().saturating_sub(MAX_STORED_ID - prefix.len());
+    format!("{prefix}{}", &own[from..])
+}
+
+/// Characters [`sanitize`] leaves as they are, at least one.
+fn is_safe(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+/// `text` as `len` lowercase hex digits.
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The name without its extension, when that is one pictures are stored
+/// with.
+fn picture_stem(name: &str) -> Option<&str> {
+    match name.rsplit_once('.') {
+        Some((stem, "png" | "jpg" | "webp" | "gif")) => Some(stem),
+        _ => None,
+    }
+}
+
+/// Whether `name` is a file stored for the chat of `tag`: a picture
+/// ([`is_chat_image_file`]) or one of a visual's ([`is_chat_visual_file`]).
+fn is_chat_media_file(name: &str, tag: &str) -> bool {
+    is_chat_image_file(name, tag) || is_chat_visual_file(name, tag)
+}
+
+/// Whether `name` is a visual's script, list of files or file stored for
+/// the chat of `tag`, by the exact names they have under a [`visual_id`].
+fn is_chat_visual_file(name: &str, tag: &str) -> bool {
+    if !is_hex(tag, 16) {
+        return false;
+    }
+    let Some(own) = name
+        .strip_prefix("vis-")
+        .and_then(|rest| rest.strip_prefix(tag))
+        .and_then(|rest| rest.strip_prefix('-'))
+    else {
+        return false;
+    };
+    own.strip_suffix("-visual.luau").is_some_and(is_safe)
+        || own.strip_suffix("-assets.json").is_some_and(is_safe)
+        || own
+            .split_once("-asset-")
+            .is_some_and(|(id, asset)| is_safe(id) && is_safe(asset))
+}
+
+/// Whether `name` is a picture's from before names had their chat:
+/// `img_<id>-image.<ext>`, one an agent showed, or
+/// `<64 hex digits>-generated.<ext>`, one it generated. Never a member's
+/// upload, nor a name that has a chat, whichever it is.
+fn is_untagged_image(name: &str) -> bool {
+    let Some(stem) = picture_stem(name) else {
+        return false;
+    };
+    stem.strip_prefix("img_")
+        .and_then(|rest| rest.strip_suffix("-image"))
+        .is_some_and(is_safe)
+        || stem
+            .strip_suffix("-generated")
+            .is_some_and(|key| is_hex(key, 64))
+}
+
+/// The stem (`v_<id>`) that names a visual's files, from its script's name
+/// from before names had their chat: `v_<id>-visual.luau`.
+fn untagged_visual_stem(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix("-visual.luau")?;
+    stem.strip_prefix("v_").is_some_and(is_safe).then_some(stem)
+}
+
+/// Whether `name` is a file of the visual of `stem`: its script, its list
+/// of files or one of them.
+fn is_visual_file_of(name: &str, stem: &str) -> bool {
+    name.strip_prefix(stem).is_some_and(|rest| {
+        matches!(rest, "-visual.luau" | "-assets.json")
+            || rest.strip_prefix("-asset-").is_some_and(is_safe)
+    })
+}
+
 /// Whether `name` is a picture stored for the chat of `tag`
 /// ([`chat_image_tag`]), by the exact names pictures are stored under. Never
 /// a member's upload (`{id8}-{name}`), a visual's file or another chat's.
 fn is_chat_image_file(name: &str, tag: &str) -> bool {
-    let hex = |text: &str, len: usize| {
-        text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    };
     fn of_chat<'a>(id: &'a str, kind: &str, tag: &str) -> Option<&'a str> {
         id.strip_prefix(kind)?.strip_prefix(tag)?.strip_prefix('-')
     }
-    let Some((stem, "png" | "jpg" | "webp" | "gif")) = name.rsplit_once('.') else {
+    let Some(stem) = picture_stem(name) else {
         return false;
     };
-    if !hex(tag, 16) {
+    if !is_hex(tag, 16) {
         return false;
     }
     if let Some(id) = stem.strip_suffix("-generated") {
-        return of_chat(id, "gen-", tag).is_some_and(|key| hex(key, 48));
+        return of_chat(id, "gen-", tag).is_some_and(|key| is_hex(key, 48));
     }
     let Some(id) = stem.strip_suffix("-image") else {
         return false;
     };
-    of_chat(id, "tool-", tag).is_some_and(|bytes| hex(bytes, 48))
-        || of_chat(id, "shown-", tag).is_some_and(|own| {
-            !own.is_empty()
-                && own
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-        })
+    of_chat(id, "tool-", tag).is_some_and(|bytes| is_hex(bytes, 48))
+        || of_chat(id, "shown-", tag).is_some_and(is_safe)
         // Tool pictures stored before their ids fit in `MAX_STORED_ID`: 86
         // characters cut to their last 80, so without `tool-` and the tag's
         // first digit.
         || id
             .strip_prefix(&tag[1..])
             .and_then(|rest| rest.strip_prefix('-'))
-            .is_some_and(|bytes| hex(bytes, 64))
+            .is_some_and(|bytes| is_hex(bytes, 64))
 }
 
-/// What [`Uploads::purge_chat_images`] removed.
+/// What [`Uploads::purge_chats_media`] removed for a chat.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PurgedImages {
     pub files: usize,
     pub bytes: u64,
-    /// Pictures (or the folder itself) that could not be looked at or
-    /// removed, each said in the log.
+    /// Files (or the folder itself) that could not be looked at or removed,
+    /// each said in the log.
     pub errors: usize,
 }
 
@@ -1914,35 +1998,66 @@ impl Uploads {
             .unwrap_or_default()
     }
 
-    /// Remove every picture stored for each of `chat_ids`: those its tools'
-    /// results carried, those its agent showed and those it generated. What
-    /// went, by chat (an empty id is none). The folder is read once for them
-    /// all; one that cannot be read is an error of each. Only files named
-    /// for a chat directly in [`Self::dir`]: never a read-only root,
-    /// staging, a member's upload or a visual, and never through a link (a
-    /// linked uploads folder is refused, and a link in it left alone).
-    /// Pictures stored under names without their chat are not found: shown
-    /// or generated ones from before their names had it. Again, it finds
-    /// nothing and fails nothing.
+    /// [`Self::purge_chats_media`] of what names its chat alone: files
+    /// stored before their names had it are not found.
     pub fn purge_chats_images(
         &self,
         chat_ids: &[&str],
     ) -> std::collections::BTreeMap<String, PurgedImages> {
+        let unnamed = zeron_doc::ChatMediaPaths::default();
+        let chats: Vec<_> = chat_ids.iter().map(|chat| (*chat, &unnamed)).collect();
+        self.purge_chats_media(&chats)
+    }
+
+    /// Remove every picture and visual stored for each of `chats`: the
+    /// pictures its tools' results carried, those its agent showed and those
+    /// it generated, and its visuals with their files. What went, by chat
+    /// (an empty id is none). The folder is read once for them all; one that
+    /// cannot be read is an error of each.
+    ///
+    /// Beside those named for the chat, those stored before names had it,
+    /// as its messages name them
+    /// ([`crate::doc_host::DocHost::chat_media_paths`]). Those paths are a
+    /// doc's word, so each is only ever a name looked for among the
+    /// folder's own ([`Self::untagged_name`]), and only in the forms such
+    /// files had: no other chat's file that names it, nor a member's upload.
+    ///
+    /// Only files directly in [`Self::dir`]: never a read-only root or
+    /// staging, and never through a link (a linked uploads folder is
+    /// refused, and a link in it left alone). Again, it finds nothing and
+    /// fails nothing.
+    pub fn purge_chats_media(
+        &self,
+        chats: &[(&str, &zeron_doc::ChatMediaPaths)],
+    ) -> std::collections::BTreeMap<String, PurgedImages> {
+        // The folder's own real path, for generated pictures' paths have it;
+        // a path a doc names is never resolved.
+        let real_dir = std::fs::canonicalize(self.dir()).ok();
+        let asked = chats;
         let mut chats: Vec<ChatImages> = Vec::new();
-        for chat in chat_ids.iter().filter(|chat| !chat.is_empty()) {
-            if !chats.iter().any(|known| known.chat == *chat) {
+        for (chat, media) in asked.iter().filter(|(chat, _)| !chat.is_empty()) {
+            let at = chats.iter().position(|known| known.chat == *chat);
+            let at = at.unwrap_or_else(|| {
                 chats.push(ChatImages {
                     chat,
                     tag: chat_image_tag(chat),
+                    images: Default::default(),
+                    visuals: Default::default(),
                     purged: PurgedImages::default(),
                 });
-            }
+                chats.len() - 1
+            });
+            let name = |path| self.untagged_name(path, real_dir.as_deref());
+            let images = media.images.iter().filter_map(|path| name(path));
+            chats[at].images.extend(images.filter(|name| is_untagged_image(name)));
+            let scripts = media.visuals.iter().filter_map(|path| name(path));
+            chats[at].visuals.extend(scripts.filter_map(untagged_visual_stem));
         }
         if !chats.is_empty()
             && let Err(err) = self.remove_images(&mut chats)
             && err.kind() != std::io::ErrorKind::NotFound
         {
-            tracing::warn!(chats = chats.len(), folder = %self.dir().display(), error = %err, "chats' pictures could not be looked for");
+            tracing::warn!(chats = chats.len(), folder = %self.dir().display(), error = %err, "chats' pictures and visuals could not be looked for");
             for chat in &mut chats {
                 chat.purged.errors += 1;
             }
@@ -1953,7 +2068,49 @@ impl Uploads {
             .collect()
     }
 
-    /// [`Self::purge_chats_images`] through a handle on the folder itself:
+    /// Of what a doc names (`media`), the paths of files stored here before
+    /// their names had their chat: all that [`Self::purge_chats_media`] would
+    /// look for by the doc's word, and so all that is lost with the doc.
+    /// None for a chat of since. Told from the text alone.
+    pub fn filter_untagged_media(&self, media: &zeron_doc::ChatMediaPaths) -> zeron_doc::ChatMediaPaths {
+        if media.is_empty() {
+            return Default::default();
+        }
+        let real_dir = std::fs::canonicalize(self.dir()).ok();
+        let kept = |paths: &[String], untagged: fn(&str) -> bool| {
+            let named = |path: &&String| self.untagged_name(path, real_dir.as_deref()).is_some_and(untagged);
+            paths.iter().filter(named).cloned().collect()
+        };
+        zeron_doc::ChatMediaPaths {
+            images: kept(&media.images, is_untagged_image),
+            visuals: kept(&media.visuals, |name| untagged_visual_stem(name).is_some()),
+        }
+    }
+
+    /// The file name in `path`, a doc's word for a file stored here: only
+    /// when it is written as one directly in [`Self::dir`] (or its real
+    /// path, `real_dir`), with no `..`. Told from the text alone: nothing is
+    /// looked up on disk.
+    fn untagged_name<'p>(&self, path: &'p str, real_dir: Option<&Path>) -> Option<&'p str> {
+        if path.is_empty() || path.contains('\0') {
+            return None;
+        }
+        let plain = Path::new(path);
+        if plain
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return None;
+        }
+        let parent = plain.parent()?;
+        if parent != self.dir() && Some(parent) != real_dir {
+            return None;
+        }
+        let name = plain.file_name()?.to_str()?;
+        (!name.contains(['/', '\\']) && path.ends_with(name)).then_some(name)
+    }
+
+    /// [`Self::purge_chats_media`] through a handle on the folder itself:
     /// one put in its place meanwhile is never reached. An error is the
     /// folder's, before anything was removed.
     #[cfg(unix)]
@@ -2041,22 +2198,29 @@ fn is_plain_file(meta: &std::fs::Metadata) -> bool {
     meta.is_file()
 }
 
-/// A chat whose pictures are being purged.
+/// A chat whose pictures and visuals are being purged.
 struct ChatImages<'a> {
     chat: &'a str,
     tag: String,
+    /// Its pictures whose names have no chat ([`is_untagged_image`]).
+    images: std::collections::HashSet<&'a str>,
+    /// The stems of its visuals whose names have none
+    /// ([`untagged_visual_stem`]).
+    visuals: std::collections::HashSet<&'a str>,
     purged: PurgedImages,
 }
 
-/// The one of `chats` whose picture `name` is.
+/// The one of `chats` whose picture or visual's file `name` is.
 fn owner_of<'c, 'a>(chats: &'c mut [ChatImages<'a>], name: &str) -> Option<&'c mut ChatImages<'a>> {
-    chats
-        .iter_mut()
-        .find(|chat| is_chat_image_file(name, &chat.tag))
+    chats.iter_mut().find(|chat| {
+        is_chat_media_file(name, &chat.tag)
+            || chat.images.contains(name)
+            || chat.visuals.iter().any(|stem| is_visual_file_of(name, stem))
+    })
 }
 
 impl ChatImages<'_> {
-    /// Count one picture's removal: its bytes, none for what is no regular
+    /// Count one file's removal: its bytes, none for what is no regular
     /// file (left), or why not. One already gone is neither.
     fn note(&mut self, name: &str, removed: std::io::Result<Option<u64>>) {
         match removed {
@@ -2065,11 +2229,11 @@ impl ChatImages<'_> {
                 self.purged.bytes += bytes;
             }
             Ok(None) => {
-                tracing::warn!(chat = %self.chat, file = %name, "what is named as a chat's picture is no regular file: left");
+                tracing::warn!(chat = %self.chat, file = %name, "what is named as a chat's picture or visual is no regular file: left");
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                tracing::warn!(chat = %self.chat, file = %name, error = %err, "a chat's picture could not be removed");
+                tracing::warn!(chat = %self.chat, file = %name, error = %err, "a chat's picture or visual could not be removed");
                 self.purged.errors += 1;
             }
         }
@@ -2584,6 +2748,247 @@ mod chat_image_tests {
         assert_eq!(uploads.purge_chat_images("chat-c").files, 1);
     }
 
+    fn media(images: &[String], visuals: &[String]) -> zeron_doc::ChatMediaPaths {
+        zeron_doc::ChatMediaPaths {
+            images: images.to_vec(),
+            visuals: visuals.to_vec(),
+        }
+    }
+
+    /// `name` in `dir`, holding one byte.
+    fn put(dir: &Path, name: &str) -> String {
+        std::fs::write(dir.join(name), b"x").unwrap();
+        dir.join(name).to_str().unwrap().to_owned()
+    }
+
+    fn purged(files: usize) -> PurgedImages {
+        PurgedImages {
+            files,
+            bytes: files as u64,
+            errors: 0,
+        }
+    }
+
+    const UUID: &str = "7f1f4ad2-3c3e-4a9e-9c39-0d8c5a0f7b11";
+
+    #[test]
+    fn a_chats_visual_ids_are_stored_whole() {
+        let id = visual_id("chat-a", &format!("v:{UUID}"));
+        assert_eq!(id, format!("vis-{}-{UUID}", chat_image_tag("chat-a")));
+        assert_eq!(id.len(), 57);
+        assert_ne!(id, visual_id("chat-b", &format!("v:{UUID}")));
+        let tag = chat_image_tag("chat-a");
+        let long = "x".repeat(300);
+        assert_eq!(visual_id("chat-a", &long).len(), MAX_STORED_ID);
+        for id in [
+            id,
+            visual_id("chat-a", &long),
+            visual_id("chat-a", "v:../../etc/pass wd"),
+            visual_id("chat-a", "v:"),
+            visual_id("chat-a", ""),
+        ] {
+            assert!(id.len() <= MAX_STORED_ID, "{id}");
+            assert_eq!(sanitize(&id), id);
+            let store = tempfile::tempdir().unwrap();
+            let uploads = Uploads::from_root(store.path());
+            let assets = [("a b.glb".to_owned(), b"x".to_vec())];
+            uploads.store_visual_assets(&id, &assets).unwrap();
+            let script = uploads.store_visual(&id, "x").unwrap();
+            // What a client finds the files by: the script's own stem.
+            let stem = script.strip_suffix("-visual.luau").unwrap();
+            assert!(Path::new(&format!("{stem}-assets.json")).exists());
+            assert!(Path::new(&format!("{stem}-asset-a_b.glb")).exists());
+            for name in names(store.path()) {
+                assert!(is_chat_visual_file(&name, &tag), "{name}");
+                assert!(!is_chat_visual_file(&name, &chat_image_tag("chat-b")));
+                assert!(!is_chat_image_file(&name, &tag), "{name}");
+            }
+            uploads.remove_visual(&id);
+            assert!(names(store.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_chats_exact_visual_names_are_its_own() {
+        let tag = chat_image_tag("chat-a");
+        for name in [
+            String::new(),
+            format!("vis-{tag}--visual.luau"),
+            format!("vis-{tag}-visual.luau"),
+            format!("vis-{tag}-a b-visual.luau"),
+            format!("vis-{tag}-a/b-visual.luau"),
+            format!("vis-{tag}-a-visual.luau.bak"),
+            format!("vis-{tag}-a-visual.lua"),
+            format!("vis-{tag}--assets.json"),
+            format!("vis-{tag}-a-asset-"),
+            format!("vis-{tag}--asset-b"),
+            format!("vis-{tag}-a-asset-b c"),
+            format!("xvis-{tag}-a-visual.luau"),
+            format!("2fbd2b3b-vis-{tag}-a-visual.luau"),
+            format!("vis-{}-a-visual.luau", chat_image_tag("chat-b")),
+            "v_a-visual.luau".into(),
+            "v_a-assets.json".into(),
+            "v_a-asset-b".into(),
+        ] {
+            assert!(!is_chat_media_file(&name, &tag), "{name}");
+        }
+        assert!(!is_chat_media_file("vis--a-visual.luau", ""));
+        assert!(is_chat_media_file(&format!("vis-{tag}-a-visual.luau"), &tag));
+    }
+
+    /// Visuals named for their chat go with it, with no word of its
+    /// messages; another chat's stay.
+    #[test]
+    fn a_chats_purge_takes_its_visuals_with_their_files() {
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        for chat in ["chat-a", "chat-b"] {
+            let id = visual_id(chat, &format!("v:{UUID}"));
+            let assets = [("prism.glb".to_owned(), b"x".to_vec())];
+            uploads.store_visual_assets(&id, &assets).unwrap();
+            uploads.store_visual(&id, "x").unwrap();
+        }
+        assert_eq!(uploads.purge_chat_images("chat-a").files, 3);
+        let left = names(store.path());
+        assert_eq!(left.len(), 3);
+        let theirs = format!("vis-{}-", chat_image_tag("chat-b"));
+        assert!(left.iter().all(|name| name.starts_with(&theirs)), "{left:?}");
+    }
+
+    /// Files stored before their names had their chat go by the paths its
+    /// messages name: a visual's with its script, listed or not. Those of
+    /// chats purged with it are counted apart, and those no message of
+    /// theirs names stay.
+    #[test]
+    fn files_named_before_their_chat_go_by_its_messages() {
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        let dir = store.path();
+        let h64 = "a1".repeat(32);
+        let mut shown = Vec::new();
+        for ext in EXTS {
+            shown.push(put(dir, &format!("img_{UUID}-image.{ext}")));
+        }
+        // A generated picture is named by the folder's real path.
+        put(dir, &format!("{h64}-generated.png"));
+        let real = dir.canonicalize().unwrap().join(format!("{h64}-generated.png"));
+        shown.push(real.to_str().unwrap().to_owned());
+        let script = put(dir, "v_mine-visual.luau");
+        put(dir, "v_mine-assets.json"); // No list: its files go all the same.
+        put(dir, "v_mine-asset-prism.glb");
+        put(dir, "v_mine-asset-a-asset-b.png");
+        let theirs = put(dir, "v_theirs-visual.luau");
+        for kept in ["img_other-image.png", "v_mine2-visual.luau", "v_mine2-asset-prism.glb", "v_mine-asset-a b", "v_mine-notes.txt"] {
+            put(dir, kept);
+        }
+        // Kept for once its doc is gone: these alone, as they are written.
+        let mut named = media(&shown, std::slice::from_ref(&script));
+        let tagged = visual_id("chat-a", &format!("v:{UUID}"));
+        named.images.push(dir.join(format!("{}-image.png", shown_image_id("chat-a", "img:a"))).to_str().unwrap().into());
+        named.visuals.push(dir.join(format!("{tagged}-visual.luau")).to_str().unwrap().into());
+        assert_eq!(uploads.filter_untagged_media(&named), media(&shown, std::slice::from_ref(&script)));
+        named = media(&named.images[shown.len()..], &named.visuals[1..]);
+        assert!(!named.is_empty() && uploads.filter_untagged_media(&named).is_empty(), "nothing of a chat of since");
+        let went = uploads.purge_chats_media(&[
+            ("chat-a", &media(&shown, std::slice::from_ref(&script))),
+            ("chat-b", &media(&[], &[theirs])),
+            // Said again, its files are looked for together.
+            ("chat-a", &media(&[], &[script])),
+            ("", &media(&[dir.join("img_other-image.png").to_str().unwrap().to_owned()], &[])),
+        ]);
+        assert_eq!(
+            went.into_iter().collect::<Vec<_>>(),
+            [("chat-a".to_owned(), purged(9)), ("chat-b".to_owned(), purged(1))]
+        );
+        assert_eq!(
+            names(dir).into_iter().collect::<Vec<_>>(),
+            ["img_other-image.png", "v_mine-asset-a b", "v_mine-notes.txt", "v_mine2-asset-prism.glb", "v_mine2-visual.luau"]
+        );
+    }
+
+    /// A path in a doc is anyone's word: only one written as a file directly
+    /// in the folder, in the exact form such a file had and under its own
+    /// kind, is taken.
+    #[test]
+    fn a_path_a_message_names_takes_no_other_file() {
+        let root = tempfile::tempdir().unwrap();
+        let (dir, legacy) = (root.path().join("uploads"), root.path().join("legacy"));
+        for folder in [&dir, &legacy, &dir.join("tmp"), &dir.join("sub")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let uploads = Uploads::from_root_with_fallback(&dir, Some(&legacy));
+        let (image, script) = ("img_a-image.png", "v_a-visual.luau");
+        let (h48, h64) = ("a1".repeat(24), "a1".repeat(32));
+        let other = chat_image_tag("chat-b");
+        let mut raw = vec![
+            String::new(),
+            "\0".into(),
+            image.into(),
+            script.into(),
+            format!("./{image}"),
+            dir.to_str().unwrap().into(),
+            "/".into(),
+        ];
+        // Beside the folder, under it, in the folder read alone, or staged.
+        for folder in [root.path(), &legacy, &dir.join("tmp"), &dir.join("sub")] {
+            for name in [image, script] {
+                raw.push(put(folder, name));
+            }
+        }
+        let at = |name: &str| format!("{}/{name}", dir.display());
+        // Roundabout ways to a file that is there.
+        for name in ["img_b-image.png", "v_b-visual.luau"] {
+            put(&dir, name);
+            raw.extend([
+                at(&format!("sub/../{name}")),
+                at(&format!("../uploads/{name}")),
+                at(&format!("{name}/")),
+                at(&format!("{name}/.")),
+                at(&format!("{name}\0")),
+                at(&format!("..\\{name}")),
+            ]);
+        }
+        // Files of the folder in no form of these: an upload, one that names
+        // its chat, near misses.
+        for name in [
+            "2fbd2b3b-image.png".to_owned(),
+            "2fbd2b3b-img_a-image.png".into(),
+            "notes.txt".into(),
+            "img_-image.png".into(),
+            "img_a b-image.png".into(),
+            "img_a-image.svg".into(),
+            "img_a-image.jpeg".into(),
+            "img_a-generated.png".into(),
+            format!("{h48}-generated.png"),
+            format!("{}-generated.png", h64.to_uppercase()),
+            format!("{h64}-image.png"),
+            format!("tool-{other}-{h48}-image.png"),
+            format!("shown-{other}-{UUID}-image.png"),
+            format!("gen-{other}-{h48}-generated.png"),
+            format!("{}-{h64}-image.png", &other[1..]),
+            format!("vis-{other}-{UUID}-visual.luau"),
+            "v_-visual.luau".into(),
+            "v_a-assets.json".into(),
+            "v_a-asset-b.png".into(),
+            "v_a b-visual.luau".into(),
+        ] {
+            raw.push(put(&dir, &name));
+        }
+        // Each kind's own form, named as the other kind.
+        let (as_visual, as_image) = (put(&dir, "img_c-image.png"), put(&dir, "v_c-visual.luau"));
+        let everything = |folder: &Path| names(folder);
+        let folders = [root.path().to_owned(), dir.clone(), legacy.clone(), dir.join("tmp"), dir.join("sub")];
+        let before: Vec<_> = folders.iter().map(|folder| everything(folder)).collect();
+        let (mut images, mut visuals) = (raw.clone(), raw);
+        images.push(as_image);
+        visuals.push(as_visual);
+        let went = uploads.purge_chats_media(&[("chat-a", &media(&images, &visuals))]);
+        assert_eq!(went["chat-a"], PurgedImages::default());
+        assert!(uploads.filter_untagged_media(&media(&images, &visuals)).is_empty(), "nor is one kept");
+        let after: Vec<_> = folders.iter().map(|folder| everything(folder)).collect();
+        assert_eq!(after, before);
+    }
+
     #[test]
     fn a_purge_with_no_uploads_folder_finds_nothing_and_a_file_there_is_an_error() {
         let store = tempfile::tempdir().unwrap();
@@ -2632,6 +3037,15 @@ mod chat_image_tests {
         assert!(each.values().all(|purged| purged.errors == 1), "{each:?}");
         assert!(target.exists());
 
+        // Nor by a path a message names, through the link or not.
+        let old = put(&real, "img_a-image.png");
+        let script = put(&real, "v_a-visual.luau");
+        let through = |path: &str| linked.join(name_of(path)).to_str().unwrap().to_owned();
+        let named = media(&[old.clone(), through(&old)], &[script.clone(), through(&script)]);
+        let went = Uploads::from_root(&linked).purge_chats_media(&[("chat-a", &named)]);
+        assert_eq!((went["chat-a"].files, went["chat-a"].errors), (0, 1));
+        assert!(Path::new(&old).exists() && Path::new(&script).exists());
+
         // A link in it under a picture's name: neither it nor its target goes.
         let dir = root.path().join("uploads");
         std::fs::create_dir(&dir).unwrap();
@@ -2640,5 +3054,15 @@ mod chat_image_tests {
         assert_eq!(purged, PurgedImages::default());
         assert!(dir.join(&name).symlink_metadata().unwrap().is_symlink());
         assert_eq!(std::fs::read(&target).unwrap(), b"kept");
+        // One a message names is no different, nor one beside its script.
+        for (link, to) in [("img_a-image.png", &old), ("v_a-visual.luau", &script), ("v_a-asset-b", &old)] {
+            symlink(to, dir.join(link)).unwrap();
+        }
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        let named = media(&[at("img_a-image.png")], &[at("v_a-visual.luau")]);
+        let went = Uploads::from_root(&dir).purge_chats_media(&[("chat-a", &named)]);
+        assert_eq!(went["chat-a"], PurgedImages::default());
+        assert_eq!(names(&dir).len(), 4);
+        assert!(Path::new(&old).exists() && Path::new(&script).exists());
     }
 }
