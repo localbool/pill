@@ -664,14 +664,37 @@ fn call_envelope(input: &Value) -> Option<CallEnvelope<'_>> {
     Some(CallEnvelope { server, name: pill_proto::tool_run::untitled(name), input })
 }
 
-/// Whether `input`, a node's envelope of a call of Pill's, no longer says
-/// what it called: its name scrubbed, or a `tool_run` with no tool or
-/// arguments that read (a call written into its `name`, cut for its size).
-pub(crate) fn names_no_call(input: &Value) -> bool {
-    use pill_proto::tool_run::{is_run, served, unwrap, Shape, PILL_SERVER, TOOL_RUN};
-    let Some(envelope) = call_envelope(input).filter(|envelope| envelope.server.is_none_or(|server| server == PILL_SERVER)) else { return false };
-    envelope.name == pill_proto::REDACTED_RECORD_TEXT
-        || (is_run(envelope.name) && envelope.input.is_none_or(|given| matches!(unwrap(TOOL_RUN, given, &served).shape, Shape::Refused(_))))
+/// Whether a call of `tool`, given `input` (a node's envelope of a call of
+/// Pill's, or a call's own arguments, as a Code Mode step's are), no longer
+/// says what it called: its name scrubbed, a `tool_run` with no tool or
+/// arguments that read (a call written into its `name`, cut for its size),
+/// or an `integration_exec` that names no integration (one so written,
+/// scrubbed: its name is kept, never what was written after it).
+pub(crate) fn names_no_call(tool: &str, input: &Value) -> bool {
+    use pill_proto::tool_run::{is_run, normalized_name, served, untitled, unwrap, Shape, PILL_SERVER, TOOL_RUN};
+    use pill_proto::REDACTED_RECORD_TEXT;
+    let (name, given) = match call_envelope(input) {
+        Some(envelope) if envelope.server.is_some_and(|server| server != PILL_SERVER) => return false,
+        Some(envelope) => (envelope.name, envelope.input),
+        None => (untitled(tool), Some(input)),
+    };
+    let unnamed = |args: Option<&Value>| {
+        let named = args.and_then(|args| args.get("integration")).and_then(Value::as_str).map(str::trim);
+        named.is_none_or(|named| named.is_empty() || named == REDACTED_RECORD_TEXT)
+    };
+    if name == REDACTED_RECORD_TEXT {
+        return true;
+    }
+    if !is_run(name) {
+        return normalized_name(name, &served) == crate::integrations::EXEC_TOOL && unnamed(given);
+    }
+    let Some(given) = given else { return true };
+    // A `tool_run`'s name as an older hub scrubbed it, too.
+    if given.get("name").and_then(Value::as_str) == Some(REDACTED_RECORD_TEXT) {
+        return true;
+    }
+    let run = unwrap(TOOL_RUN, given, &served);
+    matches!(run.shape, Shape::Refused(_)) || (run.tool == crate::integrations::EXEC_TOOL && unnamed(Some(&run.arguments)))
 }
 
 /// What an `integration_exec` call was given: the run's own arguments,
