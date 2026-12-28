@@ -85,7 +85,9 @@ export const ISOLATED_MAC_ENV = Object.freeze({ PILL_MACOS_COALITION_POOL: "0", 
 
 /**
  * The variables a test hub runs with (over the sandbox's own): `extraEnv` last, so a test may change any. Every port
- * is 0, any free one taken as it is bound: one picked first could be another process's by then.
+ * is 0, any free one taken as it is bound: one picked first could be another process's by then. The one exception is
+ * the models port (PILL_HUB_MODELS_LISTEN), used with `gateway: true` alone: the hub picks a free one, lets it go and
+ * writes it to `models.addr`, and the gateway, its own process, binds it a moment later.
  */
 export function hubEnvVars({ bins, data, bundledNode = false, gateway = false, harnessPath = false, extraEnv = {} }) {
   return {

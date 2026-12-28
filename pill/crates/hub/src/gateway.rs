@@ -1409,20 +1409,47 @@ fn private(path: &Path, text: &str) -> Result<(), String> {
 
 /// The address the gateway listens on: as it is set, with a free port
 /// chosen once and kept where none is named.
-fn address(keeping: &Keeping) -> Result<SocketAddr, String> {
+///
+/// A kept port another program has taken since is given up for a new one,
+/// kept in its place: the gateway does not start without this address, and
+/// would exit and be started again on it for as long as the hub runs. One
+/// held by `held`, the gateway that is running now, stays. So does one that
+/// cannot be bound for another reason (its IP is not up yet, as a tailnet's
+/// may not be while the machine starts): no other port would do better, and
+/// the gateway is started again until it can. A port that is named is never
+/// changed.
+fn address(keeping: &Keeping, held: &dyn Fn(SocketAddr) -> bool) -> Result<SocketAddr, String> {
     let wanted: SocketAddr = keeping.listen.parse().map_err(|_| format!("`{}` is not an address to listen on", keeping.listen))?;
     if wanted.port() != 0 {
         return Ok(wanted);
     }
     let kept = keeping.data.join(ADDRESS_FILE);
-    if let Some(before) = std::fs::read_to_string(&kept).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()) {
-        if before.ip() == wanted.ip() {
+    let before = std::fs::read_to_string(&kept).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()).filter(|before| before.ip() == wanted.ip());
+    if let Some(before) = before {
+        if held(before) || !taken(before) {
             return Ok(before);
         }
     }
-    let free = std::net::TcpListener::bind(wanted).and_then(|listener| listener.local_addr()).map_err(|err| format!("{wanted}: {err}"))?;
+    let free = match (std::net::TcpListener::bind(wanted).and_then(|listener| listener.local_addr()), before) {
+        (Ok(free), _) => free,
+        (Err(err), Some(before)) => {
+            eprintln!("pill-hub: WARNING: {before} is taken by another program, and no other port could be had ({err}): there are no model requests until it is let go of");
+            return Ok(before);
+        }
+        (Err(err), None) => return Err(format!("{wanted}: {err}")),
+    };
     private(&kept, &free.to_string())?;
+    if let Some(before) = before {
+        eprintln!("pill-hub: {before} is taken by another program: the gateway takes model requests at {free} from now on");
+    }
     Ok(free)
+}
+
+/// Whether another program has `at`, so that no gateway could listen there.
+/// Windows says a port it set aside for another use is not permitted.
+fn taken(at: SocketAddr) -> bool {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    std::net::TcpListener::bind(at).is_err_and(|err| matches!(err.kind(), AddrInUse | PermissionDenied))
 }
 
 /// Where the gateway listens, and the loopback address on this machine that
@@ -1855,7 +1882,6 @@ impl Kept {
     /// Serves the link, writes the gateway's setup and keeps its process
     /// running from now on.
     pub fn start(keeping: Keeping, feed: Arc<Feed>) -> Result<Arc<Kept>, String> {
-        let address = address(&keeping)?;
         let setup = keeping.data.join(SETUP_FILE);
         // The gateway of an earlier start, if one is running, and where the
         // setup it was started with has it listen: read before the setup
@@ -1864,6 +1890,10 @@ impl Kept {
         let before = running.and_then(|_| listened(&setup));
         // A port it listens on now is its, not another program's.
         let held = |at: SocketAddr| before.as_deref().is_some_and(|listen| held_by(listen, at));
+        // One running whose setup does not say where it listens is taken as
+        // it is, so the kept port is taken for its.
+        let unsaid = running.is_some() && before.is_none();
+        let address = address(&keeping, &|at| unsaid || held(at))?;
         // Where none could be had, `listening` said why, and the hub says
         // that sandboxes have no model access as it starts them.
         let Listening { listen, listen_optional, tunnel } = listening(&keeping.data, address, &held);
@@ -3967,6 +3997,121 @@ mod tests {
         assert!(!dir.join(TUNNEL_ADDRESS_FILE).exists());
         drop(ours);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a hub on `data` that has its gateway listen on `listen` keeps.
+    fn keeping_on(program: &Path, data: &Path, listen: &str) -> Keeping {
+        Keeping { program: program.into(), data: data.into(), listen: listen.into(), more: None, drain_most: Duration::from_secs(1), probation_most: Duration::from_secs(20) }
+    }
+
+    /// The gateway's own port, kept from an earlier start and taken by
+    /// another program since: a new one, kept in its place. While it is
+    /// free, or the running gateway's, it stays.
+    #[test]
+    fn a_kept_port_taken_by_another_program_is_replaced_by_one_kept() {
+        let dir = scratch("address-taken");
+        let keeping = keeping_on(Path::new("unused"), &dir, "127.0.0.1:0");
+        let kept = dir.join(ADDRESS_FILE);
+        let free = at(&format!("127.0.0.1:{}", free_port()));
+        private(&kept, &free.to_string()).unwrap();
+        assert_eq!(address(&keeping, &nothing_held), Ok(free), "a kept port that is free was changed");
+
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        private(&kept, &busy.to_string()).unwrap();
+        assert_eq!(address(&keeping, &|at| at == busy), Ok(busy), "the running gateway's own port was taken for another program's");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), busy.to_string());
+
+        let new = address(&keeping, &nothing_held).unwrap();
+        assert!(new.ip() == busy.ip() && new.port() != busy.port() && new.port() != 0, "{new}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), new.to_string());
+        #[cfg(unix)]
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+        // The next start finds the new one, here with its gateway on it.
+        assert_eq!(address(&keeping, &|at| at == new), Ok(new));
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A port that is named is never changed, taken or not.
+    #[test]
+    fn a_named_port_taken_by_another_program_stays_as_it_is_set() {
+        let dir = scratch("address-named");
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        assert_eq!(address(&keeping_on(Path::new("unused"), &dir, &busy.to_string()), &nothing_held), Ok(busy));
+        assert!(!dir.join(ADDRESS_FILE).exists());
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An IP this machine does not have yet is no reason to change the
+    /// port, nor for the hub not to start (192.0.2.1 is for documentation:
+    /// no machine has it).
+    #[test]
+    fn a_kept_port_on_an_ip_that_is_not_up_stays() {
+        let dir = scratch("address-down");
+        let kept = at("192.0.2.1:7422");
+        private(&dir.join(ADDRESS_FILE), &kept.to_string()).unwrap();
+        assert_eq!(address(&keeping_on(Path::new("unused"), &dir, "192.0.2.1:0"), &nothing_held), Ok(kept));
+        assert_eq!(std::fs::read_to_string(dir.join(ADDRESS_FILE)).unwrap(), kept.to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    /// A hub started while another program has its kept port: its gateway is
+    /// told to listen on the new one, which is the one the hub gives out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hub_whose_kept_port_is_taken_starts_its_gateway_on_the_new_one() {
+        let root = scratch("start-taken");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy = other.local_addr().unwrap();
+        private(&data.join(ADDRESS_FILE), &busy.to_string()).unwrap();
+        let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+        let new = kept.address();
+        assert_ne!(new, busy);
+        assert_eq!(setup_listen(&data), vec![new.to_string()]);
+        assert_eq!(kept.tunnel_address(), Some(new));
+        assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), new.to_string());
+        until("no gateway was started", || kept.view().starts == 1).await;
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway of an earlier start that holds the kept port is taken as it
+    /// is, on that port, whether or not its setup says where it listens.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_on_its_kept_port_is_taken_as_it_is() {
+        let root = scratch("adopt-kept-port");
+        let program = listening_stand_in(&root);
+        for said in [true, false] {
+            let data = root.join(format!("data-{said}"));
+            std::fs::create_dir_all(&data).unwrap();
+            // The port the running gateway listens on, as its socket would.
+            let ours = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = ours.local_addr().unwrap();
+            private(&data.join(ADDRESS_FILE), &port.to_string()).unwrap();
+            let (mut running, pid) = running_with(&program, &data, &[port.to_string()]);
+            let setup = data.join(SETUP_FILE);
+            if !said {
+                std::fs::write(&setup, json!({ "gateway": {}, "link": {} }).to_string()).unwrap();
+            }
+            until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+            let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+            assert_eq!(kept.address(), port, "the running gateway's own port was taken for another program's (said: {said})");
+            until("the running gateway was not adopted", || kept.view().adopted).await;
+            assert_eq!((kept.view().pid, kept.view().starts), (Some(pid), 0));
+            kept.stop().await;
+            let _ = running.kill();
+            let _ = running.wait();
+            drop(ours);
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
