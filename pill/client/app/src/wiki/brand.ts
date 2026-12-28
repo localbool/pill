@@ -5,6 +5,8 @@
 // the wiki).
 
 import { wikiAssetOf } from "../md/imageRef";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 // ------------------------------------------------------------------ colour
 
@@ -230,11 +232,11 @@ function swatchOf(name: string, value: string, token: string, usage: string, on:
   let against: Swatch["on"];
   if (pair) {
     const ratio = contrast(pair, color);
-    against = { hex: toHex(pair), words: `${toHex(pair)} text`, ratio, grade: grade(ratio) };
+    against = { hex: toHex(pair), words: t("wiki.brand.textOf", { hex: toHex(pair) }), ratio, grade: grade(ratio) };
   } else {
     const w = contrast(WHITE, color);
     const b = contrast(BLACK, color);
-    against = w >= b ? { hex: "#FFFFFF", words: "White text", ratio: w, grade: grade(w) } : { hex: "#000000", words: "Black text", ratio: b, grade: grade(b) };
+    against = w >= b ? { hex: "#FFFFFF", words: t("wiki.brand.white"), ratio: w, grade: grade(w) } : { hex: "#000000", words: t("wiki.brand.black"), ratio: b, grade: grade(b) };
   }
   return { name: name || toHex(color), color, hex: toHex(color), rgb: toRgb(color), hsl: toHsl(color), token: TOKEN.test(tok) ? tok : "", usage, on: against };
 }
@@ -286,7 +288,7 @@ export function parsePalette(body: string): Palette {
       const value = first(o, "hex", "color", "colour", "value", "rgb", "hsl");
       const s = swatchOf(first(o, "name", "label"), value, first(o, "token", "var", "css"), first(o, "usage", "use", "note", "notes"), first(o, "on", "against"));
       if (s) swatches.push(s);
-      else skipped.push(first(o, "name", "label") || value || "Unnamed");
+      else skipped.push(first(o, "name", "label") || value || t("wiki.brand.unnamed"));
     }
     return { swatches: swatches.slice(0, PALETTE_MOST), skipped, more: Math.max(0, swatches.length - PALETTE_MOST) };
   }
@@ -302,7 +304,7 @@ export function parsePalette(body: string): Palette {
     }
     const s = swatchOf(first(b.kv, "name") || b.head, value, first(b.kv, "token", "var", "css"), first(b.kv, "usage", "use", "note", "notes"), first(b.kv, "on", "against"));
     if (s) swatches.push(s);
-    else skipped.push(first(b.kv, "name") || b.head || value || "Unnamed");
+    else skipped.push(first(b.kv, "name") || b.head || value || t("wiki.brand.unnamed"));
   }
   return { swatches: swatches.slice(0, PALETTE_MOST), skipped, more: Math.max(0, swatches.length - PALETTE_MOST) };
 }
@@ -423,11 +425,11 @@ export function parseTypography(body: string): { styles: TypeStyle[]; more: numb
     if (css["font-family"]) specs.push(css["font-family"].split(",")[0]!.replace(/["']/g, ""));
     if (css["font-weight"]) specs.push(css["font-weight"]);
     if (css["font-size"]) specs.push(css["line-height"] ? `${css["font-size"]} / ${css["line-height"]}` : css["font-size"]);
-    else if (css["line-height"]) specs.push(`Line height ${css["line-height"]}`);
-    if (css["letter-spacing"] && css["letter-spacing"] !== "normal" && css["letter-spacing"] !== "0") specs.push(`Tracking ${css["letter-spacing"]}`);
+    else if (css["line-height"]) specs.push(t("wiki.brand.lineHeight", { value: css["line-height"] }));
+    if (css["letter-spacing"] && css["letter-spacing"] !== "normal" && css["letter-spacing"] !== "0") specs.push(t("wiki.brand.tracking", { value: css["letter-spacing"] }));
     if (css["font-style"] && css["font-style"] !== "normal") specs.push(css["font-style"]);
     if (css["text-transform"] && css["text-transform"] !== "none") specs.push(css["text-transform"]);
-    const role = first(o, "role", "name") || heads[i] || `Style ${i + 1}`;
+    const role = first(o, "role", "name") || heads[i] || t("wiki.brand.style", { n: i + 1 });
     return { role: role.slice(0, 80), css, specs, sample: (first(o, "sample", "text", "example") || role).slice(0, 200), usage: first(o, "usage", "use", "note"), refused };
   });
   return { styles, more };

@@ -8,9 +8,10 @@ import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const code = (rel) => readFileSync(join(SRC, rel), "utf8");
+const code = (rel) => asEnglish(readFileSync(join(SRC, rel), "utf8"));
 
 test("the @ list says a model's harness by its name, and sends its id", async () => {
   const T = await load("thread/mentions", {
@@ -36,7 +37,7 @@ test("the @ list is searched by a harness's id too: @codex and @claude-code stil
 test("a task's Holder list and the board's agent card say a harness by its name", () => {
   const task = code("outcome/Task.tsx");
   assert.match(task, /<span class="pka">\{harnessName\(str\(r\.harness\)\)\}<\/span>/);
-  assert.match(task, /`, in \$\{harnessName\(str\(role\(\)!\.harness\)\)\}`/);
+  assert.match(task, /, in \$\{harnessName\(str\(role\(\)!\.harness\)\)\}/);
   assert.match(code("board/AgentCard.tsx"), /<dt>Harness<\/dt>\s*<dd>\{harnessName\(str\(thread\(\)\?\.harness\)\)\}<\/dd>/);
 });
 

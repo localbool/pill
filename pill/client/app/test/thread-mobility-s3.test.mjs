@@ -12,12 +12,13 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const targetsJs = ts
-  .transpileModule(readFileSync(resolve(here, "../../sync/src/targets.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
+  .transpileModule(asEnglish(readFileSync(resolve(here, "../../sync/src/targets.ts"), "utf8")), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
   .outputText.replace(/^export /gm, "")
   .replace(/^import .*$/gm, "");
 const X = await load("thread/execLocation", { "@pill/sync": targetsJs });

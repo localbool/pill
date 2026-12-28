@@ -12,11 +12,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load, loadMany } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
 const SRC = resolve(APP, "src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
 const [types, surface, notes, find, pins, side, links] = await loadMany([
@@ -1012,7 +1013,7 @@ describe("a comment on a notice as a whole, back to the thread that posted it (#
   test("on both notices, only where a thread posted it", () => {
     const sheet = code(read("asks/NoticeDetailSheet.tsx"));
     assert.match(sheet, /<Show when=\{from\.opens\(\)\}>[\s\S]*?<CommentButton comment=\{comment\} class="u-btn" \/>/);
-    assert.match(sheet, /<Show when=\{comment\.open\(\) && from\.opens\(\)\}>\s*\{\(t\) => <NoticeCommentBox comment=\{comment\} thread=\{t\(\)\}/);
+    assert.match(sheet, /<Show when=\{comment\.open\(\) && from\.opens\(\)\}>\s*\{\(x\) => <NoticeCommentBox comment=\{comment\} thread=\{x\(\)\}/);
     const view = code(read("asks/NoticeView.tsx"));
     assert.match(view, /<Show when=\{here && fromThread\(\)\}>\s*<CommentButton comment=\{comment\} \/>/);
     assert.match(view, /<Show when=\{here && comment\.open\(\) && fromThread\(\)\}>/);

@@ -30,6 +30,6 @@ export async function sendWithdraw(ask: string, note: string, carried: { note_fi
     droppedHere(sent.id);
     return { ok: false, ...dismissRefusal(str(res.reason), { ask, refs: !!carried.note_refs?.length }) };
   } catch {
-    return { ok: false, closed: false, words: NOT_DISMISSED };
+    return { ok: false, closed: false, words: NOT_DISMISSED() };
   }
 }

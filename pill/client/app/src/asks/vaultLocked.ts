@@ -5,6 +5,8 @@
 // (`vault.unlock_for_ask`), so such a part is answered by its own controls and never in passing.
 
 import { createSignal } from "solid-js";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 type Obj = Record<string, unknown>;
 const o = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
@@ -31,7 +33,7 @@ export function vaultLockedBy(says: () => boolean): () => void {
 export const vaultLockOn = (): boolean => (rev(), (locked.length ? locked[locked.length - 1]! : () => false)());
 
 /** What a row says of a part the Vault password answers, in its answer's place: it has no tick. */
-export const UNLOCK_ROW = "Vault password";
+export const UNLOCK_ROW = (): string => t("inbox.lease.vaultPassword");
 
 /** A `vault_unlock` part: one item, unlocked for one use. */
 export const isVaultUnlockPart = (part: unknown): boolean => s(o(o(part).spec).kind) === "vault_unlock";

@@ -6,6 +6,9 @@ import { allTargets, targetLabel } from "@pill/sync";
 import type { PlaceTargets, Row } from "@pill/sync";
 import { failoverCount, failoverWords, offeredChain } from "../thread/failover";
 import type { FailoverChain } from "../thread/failover";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
+import { joinFacts } from "../i18n/join";
 
 const NONE: PlaceTargets = { groups: [], default: null, safest: null };
 
@@ -38,7 +41,7 @@ export function inheritedParts(targets: PlaceTargets | null, project: Row | null
   const at = own ?? (str(workspace?.default_target) || null);
   const label = targetLabel(targets ?? NONE, at);
   const chain = offeredChain(allTargets(targets ?? NONE), at);
-  return { word: own ? "Project default" : "Workspace default", at: compactTarget(label), ...(chain ? { chain } : {}) };
+  return { word: own ? t("project.projectDefault") : t("project.w.workspaceDefault"), at: compactTarget(label), ...(chain ? { chain } : {}) };
 }
 
 /**
@@ -52,7 +55,7 @@ export const inheritedSaid = (i: Inherited, short = false): string => {
 };
 
 /** Where that is, by itself: `Cloud`, or a chain by its first and its count, `Home Sandbox, +3 failovers`. Empty when the targets don't name it. */
-export const inheritedAt = (i: Inherited, short = false): string => (i.chain ? `${i.chain.primary}, ${short ? failoverCount(i.chain.count) : failoverWords(i.chain.count)}` : i.at);
+export const inheritedAt = (i: Inherited, short = false): string => (i.chain ? joinFacts([i.chain.primary, short ? failoverCount(i.chain.count) : failoverWords(i.chain.count)]) : i.at);
 
 /** What a role that names no place of its own inherits, in words: the project's place, else the workspace's. */
 export function inheritedWhere(targets: PlaceTargets | null, project: Row | null | undefined, workspace: Row | null | undefined): string {

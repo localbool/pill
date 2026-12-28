@@ -33,8 +33,8 @@ test("it says what it asks and what a yes does, and what it is about", () => {
   assert.equal(N.primaryLabel(add(), "Make it"), "Add in test");
   assert.equal(N.primaryLabel(approve(), "Make it"), "Approve");
   // One name for it: its chip on the ask and its card, and its row in the list.
-  for (const p of [add(), approve(), part("integration.plugin_remove")]) assert.equal(N.categoryOf(ask(p)), R.PLUGIN_ROW);
-  assert.equal(R.PLUGIN_ROW, "Custom plugin");
+  for (const p of [add(), approve(), part("integration.plugin_remove")]) assert.equal(N.categoryOf(ask(p)), R.PLUGIN_ROW());
+  assert.equal(R.PLUGIN_ROW(), "Custom plugin");
   for (const p of [part("integration.install"), part("integration.set_access"), part("connection.make")]) assert.equal(N.categoryOf(ask(p)), "Integration");
   assert.equal(N.categoryOf(ask(part("workspace.set_asks_first"))), "Setting", "any other setting as it was");
   assert.deepEqual([add(), approve(), part("integration.plugin_remove"), part("rule.add"), { spec: { kind: "approve", action: "integration.plugin_approve" } }, null].map((p) => N.pluginAsked(p)), ["add", "approve", null, null, null, null]);
@@ -43,7 +43,7 @@ test("it says what it asks and what a yes does, and what it is about", () => {
 
 test("approving a plugin always means opening its ask: no tick, no sweep, no key, no menu", () => {
   const a = ask(approve());
-  assert.deepEqual(R.rowAnswer(a, nothingHeld), { ok: false, why: R.PLUGIN_ROW });
+  assert.deepEqual(R.rowAnswer(a, nothingHeld), { ok: false, why: R.PLUGIN_ROW() });
   // Nor with an answer the member already picked on the open ask, nor beside another question.
   assert.equal(R.rowAnswer(a, () => ({ picked: ["yes"] })).ok, false);
   assert.equal(R.rowAnswer(ask(null, { parts: [{ id: "p0", required: true, spec: { kind: "approve", does: "x" } }, approve()] }), nothingHeld).ok, false);
@@ -57,7 +57,7 @@ test("approving a plugin always means opening its ask: no tick, no sweep, no key
   assert.deepEqual([added.ok, added.says], [true, ["Add in test"]]);
   assert.equal(Q.reviewFirst(add()), false);
   // Both lists give it its own sign.
-  for (const f of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) assert.match(source(f), /why(?:\(\))? === PLUGIN_ROW\)?[\s\S]{0,80}<Ic i="i-plugin"|why\(\) === PLUGIN_ROW\}>\s*<Ic i="i-plugin"/, f);
+  for (const f of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) assert.match(source(f), /why(?:\(\))? === PLUGIN_ROW\(\)[)}][\s\S]{0,80}<Ic i="i-plugin"/, f);
 });
 
 const meta = (title, items) => ({ kind: "meta", ...(title ? { title } : {}), items: items.map(([label, value, note]) => ({ label, value, ...(note ? { note } : {}) })) });

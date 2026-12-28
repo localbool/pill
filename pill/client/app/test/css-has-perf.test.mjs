@@ -26,6 +26,7 @@ import { dirname, join, matchesGlob, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC = join(APP, "src");
@@ -302,9 +303,9 @@ export function kitUses(file, text) {
 }
 
 test("kit.css never styles the app's document: only its text is imported, for a View's iframe", () => {
-  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), readFileSync(join(SRC, f), "utf8")).map((s) => `${f}  ${s}`));
+  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), asEnglish(readFileSync(join(SRC, f), "utf8"))).map((s) => `${f}  ${s}`));
   assert.deepEqual(uses, ["sidebar-pages/index.ts  ./kit.css?raw"], `src/sidebar-pages/kit.css is loaded by ${JSON.stringify(uses)}. Only sidebar-pages/index.ts may, and only as text ("./kit.css?raw"): loaded as a sheet it styles the app's own document, where its html:has() rules are re-tested on every change. Take its text from sidebar-pages (\`kitCss\`) instead`);
-  assert.match(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8"), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
+  assert.match(asEnglish(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8")), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
 });
 
 test("the kit.css guard itself: every way to load it, and nothing that only looks like one", () => {
@@ -370,7 +371,7 @@ test("the scan itself", () => {
 // The attributes the rewritten rules read in place of a `:has()`, each set by the very condition that draws what the
 // `:has()` looked for. A guard that drifts from that condition turns a rule on or off where the old one did not, so each
 // is read from the source here (the live probe, test/css-has-shots.mjs EQUIV, shows the same on the running app).
-const src = (path) => readFileSync(join(SRC, path), "utf8");
+const src = (path) => asEnglish(readFileSync(join(SRC, path), "utf8"));
 /** One function of a module, from its `function name(` to the next top-level function. */
 function fnBody(code, name) {
   const at = code.search(new RegExp(`\\nexport function ${name}\\(|\\nfunction ${name}\\(`));

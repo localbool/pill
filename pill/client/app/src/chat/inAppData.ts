@@ -15,6 +15,8 @@ import { announce } from "../shell/Announcer";
 import type { DictationHandle } from "../dictation/session";
 import { EMPTY_FEED, feedKey, inAppOn, isInAppChannel, laterMark, markWhenInUse, readFeed, refetchOn, unreadKey, unreadNow, withPending } from "./inApp";
 import type { Feed, FeedFile, FeedMessage, FeedReaction, Tapback, UnreadRead } from "./inApp";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 const str = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
 
@@ -346,9 +348,9 @@ async function pump(channel: string): Promise<void> {
       line.shift();
       if (h?.state() === "error") {
         spokenFailed.set(q.cid, q);
-        const why = h.error() ?? "Not written down";
+        const why = h.error() ?? t("chat.notWritten");
         patchPending(q.cid, (m) => ({ ...m, transcribing: undefined, failed: why, spokenFailed: { retryable: h.canRetry() } }));
-        announce(`Not sent. ${why}`);
+        announce(t("chat.notSentWhy", { why }));
         q.settle(why);
         continue;
       }
@@ -364,7 +366,7 @@ async function pump(channel: string): Promise<void> {
       try {
         why = await deliver(channel, ready);
       } catch {
-        why = "Not sent";
+        why = t("chat.notSent");
       }
       q.settle(why);
     }

@@ -32,10 +32,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const CHAT = source("chat/ChannelChat.tsx");
 const CSS = source("design/chat.css");
 const SCROLL_TS = source("chat/chatScroll.ts");

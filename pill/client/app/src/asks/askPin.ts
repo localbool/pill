@@ -8,6 +8,8 @@
 import { pinFreshness, sameActor, type Actor, type DeliverablePinRecord, type DeliverableRevisionRecord } from "../deliverables/types";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { sendNotesLabel } from "./askReviewNotes";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export type PinAnswer = { label: string; does: "approve" | "compare" | "request" };
 
@@ -48,22 +50,22 @@ export function askPinModel(i: {
   const notes = i.notes ?? 0;
   const edits = i.edits ?? 0;
   const answers = (proceed: PinAnswer): Pick<AskPinModel, "primary" | "secondary"> =>
-    notes > 0 ? { primary: { label: sendNotesLabel(notes), does: "request" }, secondary: proceed } : { primary: proceed, secondary: { label: "Request changes", does: "request" } };
+    notes > 0 ? { primary: { label: sendNotesLabel(notes), does: "request" }, secondary: proceed } : { primary: proceed, secondary: { label: t("asks.requestChanges"), does: "request" } };
   if (f.stale && !f.movedByMe) {
-    const from = i.pinnedSeq !== undefined ? `rev ${i.pinnedSeq}` : "the pinned revision";
-    const to = i.headSeq !== undefined ? `rev ${i.headSeq}` : "the latest";
+    const from = i.pinnedSeq !== undefined ? t("asks.pin.rev", { n: String(i.pinnedSeq) }) : t("asks.pin.pinnedRev");
+    const to = i.headSeq !== undefined ? t("asks.pin.rev", { n: String(i.headSeq) }) : t("asks.pin.latest");
     return {
       state: "stale",
-      cue: "The file changed since this was pinned",
+      cue: t("asks.pin.cue"),
       loud: true,
-      ...answers(i.compared ? { label: `Approve ${to}`, does: "approve" } : { label: `Compare ${from} with ${to}`, does: "compare" }),
+      ...answers(i.compared ? { label: t("asks.pin.approve", { rev: to }), does: "approve" } : { label: t("asks.pin.compare", { from, to }), does: "compare" }),
     };
   }
   if (f.movedByMe || edits > 0) {
     const n = Math.max(edits, f.movedByMe ? 1 : 0);
-    return { state: "edited", cue: "Includes your edits", loud: false, ...answers({ label: `Approve with my edits (${n})`, does: "approve" }) };
+    return { state: "edited", cue: t("asks.pin.includes"), loud: false, ...answers({ label: t("asks.pin.approveEdits", { n }), does: "approve" }) };
   }
-  return { state: "fresh", cue: "", loud: false, ...answers({ label: "Approve", does: "approve" }) };
+  return { state: "fresh", cue: "", loud: false, ...answers({ label: t("asks.w.approve"), does: "approve" }) };
 }
 
 /** What `livePinOf` reads of a file the surface has read: its head and the revisions it listed. */
@@ -207,7 +209,7 @@ export function pinsUnsaved(checks: Iterable<(() => string | null) | null | unde
 export const SETTLE_PINS_MS = 8_000;
 
 /** What a file still saving once the wait is over says, when its own read says nothing. */
-const STILL_SAVING = "Your edits are still saving. Send again in a moment.";
+const STILL_SAVING = (): string => t("asks.pin.saving");
 
 /**
  * Lets every pinned file's save land before an answer goes, all at once: each file's `settle` where its surface offers
@@ -217,7 +219,7 @@ const STILL_SAVING = "Your edits are still saving. Send again in a moment.";
  * now, and "still saving" when that says nothing, so its held edits stay back.
  */
 export async function settlePins(checks: Iterable<DeliverableSaveCheck | null | undefined>, timeoutMs = SETTLE_PINS_MS): Promise<string | null> {
-  const wordsOf = (e: unknown) => (e instanceof Error ? e.message : String(e)) || "The file could not be saved";
+  const wordsOf = (e: unknown) => (e instanceof Error ? e.message : String(e)) || t("asks.pin.notSaved");
   const LATE = Symbol("late");
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<typeof LATE>((done) => (timer = setTimeout(() => done(LATE), Math.max(0, timeoutMs))));
@@ -235,7 +237,7 @@ export async function settlePins(checks: Iterable<DeliverableSaveCheck | null | 
         const got = await Promise.race([settled, late]);
         if (got !== LATE) return got;
         try {
-          return check() ?? STILL_SAVING;
+          return check() ?? STILL_SAVING();
         } catch (e) {
           return wordsOf(e);
         }
@@ -271,7 +273,7 @@ export interface NoticePinModel {
   /** "Compare rev 6 with rev 7", beside the cue. */
   compare: string;
   /** The foot's two actions, Dismiss first (primary), and only these: a notice asks nothing. */
-  actions: readonly ["Dismiss", string];
+  actions: readonly [string, string];
   /** The card's word in the Inbox's list: `Rev 6, delivered`. */
   cardWord: string;
 }
@@ -281,9 +283,9 @@ export function noticePinModel(i: { pin: Pick<DeliverablePinRecord, "is_stale" |
   const f = pinFreshness(i.pin, null, { delivered: true });
   const n = i.drafts ?? 0;
   // From a thread, what waits is sent there by the file's tray: Start new thread is only the way to another one.
-  const start = i.fromThread ? "Start new thread" : n > 0 ? `Start thread with ${plural(n, "note", "notes")}` : "Start thread";
-  const compare = f.stale && i.pinnedSeq !== undefined && i.headSeq !== undefined ? `Compare rev ${i.pinnedSeq} with rev ${i.headSeq}` : f.stale ? "Compare with the latest" : "";
-  return { cue: f.words, compare, actions: ["Dismiss", start], cardWord: i.pinnedSeq !== undefined ? `Rev ${i.pinnedSeq}, delivered` : "Delivered" };
+  const start = i.fromThread ? t("asks.not.newThread") : n > 0 ? (n === 1 ? t("asks.pin.startNote") : t("asks.pin.startNotes", { n })) : t("asks.not.startThread");
+  const compare = f.stale && i.pinnedSeq !== undefined && i.headSeq !== undefined ? t("asks.pin.compareRevs", { from: String(i.pinnedSeq), to: String(i.headSeq) }) : f.stale ? t("asks.pin.compareLatest") : "";
+  return { cue: f.words, compare, actions: [t("asks.w.dismiss"), start], cardWord: i.pinnedSeq !== undefined ? t("asks.pin.revDelivered", { n: String(i.pinnedSeq) }) : t("asks.not.delivered") };
 }
 
 // ------------------------------------------------------------------------------------------- pins while read
@@ -351,17 +353,17 @@ export interface PinsWords {
 
 /** An ask's: how many when known (`Loading 3 pinned files`), one file or several. */
 export function askPinsWords(expected: number | undefined): PinsWords {
-  if (expected === 1) return { loading: "Loading pinned file", failed: "Pinned file unavailable" };
-  return { loading: expected !== undefined && expected > 1 ? `Loading ${expected} pinned files` : "Loading pinned files", failed: "Pinned files unavailable" };
+  if (expected === 1) return { loading: t("asks.pin.loading1"), failed: t("asks.pin.gone1") };
+  return { loading: expected !== undefined && expected > 1 ? t("asks.pin.loadingN", { n: expected }) : t("asks.pin.loading"), failed: t("asks.pin.gone") };
 }
 
 /** Notice Focus's: the one file it delivers, in its own word (Delivered). */
-export const NOTICE_PIN_WORDS: PinsWords = { loading: "Loading delivered file", failed: "Delivered file unavailable" };
+export const NOTICE_PIN_WORDS: PinsWords = { get loading() { return t("asks.pin.loadingD1"); }, get failed() { return t("asks.pin.goneD1"); } };
 
 /** Notice Focus's for the count its row says: several known, their number (as `askPinsWords`); else the one file's. */
 export function noticePinsWords(expected: number | undefined): PinsWords {
   if (expected === undefined || expected <= 1) return NOTICE_PIN_WORDS;
-  return { loading: `Loading ${expected} delivered files`, failed: "Delivered files unavailable" };
+  return { loading: t("asks.pin.loadingDN", { n: expected }), failed: t("asks.pin.goneD") };
 }
 
 /** The same pin as read before, to the last field the block draws: kept as it was, so nothing is drawn again. */

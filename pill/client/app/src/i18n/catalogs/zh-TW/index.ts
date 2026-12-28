@@ -12,7 +12,9 @@ import { secretForm } from "./secretForm";
 import { vault } from "./vault";
 import { panels } from "./panels";
 import { inbox } from "./inbox";
+import { asks } from "./asks";
 import { assistant } from "./assistant";
+import { chat } from "./chat";
 import { outcomes } from "./outcomes";
 import { board } from "./board";
 import { wiki } from "./wiki";
@@ -47,7 +49,9 @@ export const words: { readonly [N in keyof English]: Translated<English[N]> } = 
   vault,
   panels,
   inbox,
+  asks,
   assistant,
+  chat,
   outcomes,
   board,
   wiki,

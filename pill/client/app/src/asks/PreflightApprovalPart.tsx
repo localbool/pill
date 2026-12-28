@@ -32,6 +32,8 @@ import { pinRowOf } from "../deliverables/pullRequest/prRows";
 import { prSnapshotOf } from "../deliverables/pullRequest/prStore";
 import { PrPinnedCard, PrPreflightActions } from "./PrPreflightActions";
 import "../design/ni-p3-asks.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export { isPreflightPart } from "./preflightApproval";
 
@@ -49,13 +51,13 @@ export async function answerOnce(ask: string, part: string, value: Row, rev: { e
       return "";
     }
     if (isRewrittenRefusal(reason)) {
-      refusedAsRewritten(ask, part, REWRITTEN);
-      return REWRITTEN;
+      refusedAsRewritten(ask, part, REWRITTEN());
+      return REWRITTEN();
     }
-    if (isInactiveRefusal(reason)) return ANSWER_EARLIER;
-    return plainWords(reason, "Not sent") || "Not sent";
+    if (isInactiveRefusal(reason)) return ANSWER_EARLIER();
+    return plainWords(reason, t("asks.notSent")) || t("asks.notSent");
   } catch {
-    return "Not sent";
+    return t("asks.notSent");
   }
 }
 
@@ -150,20 +152,20 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
   const facts = createMemo((): Fact[] => {
     const p = x();
     const out: Fact[] = [];
-    if (p.profile) out.push({ label: "Account", value: p.profile, tone: "normal" });
+    if (p.profile) out.push({ label: t("asks.pre.account"), value: p.profile, tone: "normal" });
     const s = prShown();
     out.push(...(s ? p.facts.filter((f) => !prFactSaid(s, f)) : p.facts));
-    if (p.undo) out.push({ label: "Undo", value: p.undo, tone: "normal" });
+    if (p.undo) out.push({ label: t("asks.w.undo"), value: p.undo, tone: "normal" });
     return out;
   });
 
   const totals = createMemo((): Array<{ k: string; v: string; strong?: boolean }> => {
-    const t = x().totals;
-    if (!t) return [];
+    const it = x().totals;
+    if (!it) return [];
     const rows: Array<{ k: string; v: string; strong?: boolean }> = [];
-    if (t.subtotal !== null) rows.push({ k: "Subtotal", v: money(t.subtotal, t.currency) });
-    if (t.tax !== null) rows.push({ k: "Tax", v: money(t.tax, t.currency) });
-    if (t.total !== null) rows.push({ k: "Total", v: money(t.total, t.currency), strong: true });
+    if (it.subtotal !== null) rows.push({ k: t("asks.pre.subtotal"), v: money(it.subtotal, it.currency) });
+    if (it.tax !== null) rows.push({ k: t("asks.pre.tax"), v: money(it.tax, it.currency) });
+    if (it.total !== null) rows.push({ k: t("asks.pre.total"), v: money(it.total, it.currency), strong: true });
     return rows;
   });
 
@@ -199,7 +201,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
         {p.children}
       </h4>
     );
-  const heading = () => (x().action ? `${x().action}?` : "Approve this action?");
+  const heading = () => (x().action ? `${x().action}?` : t("asks.pre.ask"));
 
   return (
     <section
@@ -223,7 +225,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
         </div>
       </Show>
       <Show when={x().chips.length}>
-        <ul class="nip-chips" aria-label="Checks">
+        <ul class="nip-chips" aria-label={t("asks.pre.checks")}>
           <For each={x().chips}>
             {(c) => (
               <li class={`u-chip nip-chip nip-${c.tone}`}>
@@ -242,13 +244,13 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
       <Facts facts={facts()} />
       <Show when={prPin()}>{(d) => <PrPinnedCard pin={d()} onOpen={() => openPinned(d(), props.ask)} />}</Show>
       <Show when={pinned().length}>
-        <ul class="nip-files" aria-label="Deliverables">
+        <ul class="nip-files" aria-label={t("asks.pre.deliverables")}>
           <For each={pinned()}>
             {(d) => (
               <li>
-                <button type="button" class="nip-file" aria-label={`Open ${d.title || "Deliverable"}`} onClick={() => openPinned(d, props.ask)}>
+                <button type="button" class="nip-file" aria-label={t("asks.openWhat", { name: d.title || t("asks.deliverable") })} onClick={() => openPinned(d, props.ask)}>
                   <Ic i="i-doc" class="ic s" />
-                  <span class="nip-file-n">{d.title || "Deliverable"}</span>
+                  <span class="nip-file-n">{d.title || t("asks.deliverable")}</span>
                   <Show when={mimeWord(d.mediaType)}>
                     <span class="nip-file-m">{mimeWord(d.mediaType)}</span>
                   </Show>
@@ -261,7 +263,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
       </Show>
       <Show when={x().signers.length}>
         <div class="nip-sec">
-          <h5 class="nip-sec-h">Signing order</h5>
+          <h5 class="nip-sec-h">{t("asks.pre.order")}</h5>
           {/* Who signs, in order, and where each envelope goes: the address is what is approved, read before the name. */}
           <ol class="nip-sign">
             <For each={x().signers}>
@@ -294,26 +296,26 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
         </div>
       </Show>
       <Show when={x().lineItems.length || totals().length || balance()}>
-        <div class={{ "nip-led": true, "nip-led-dc": ledger() }} style={{ "--nip-c": columns() }} role="table" aria-label={ledger() ? "Debits and credits" : "Line items"}>
+        <div class={{ "nip-led": true, "nip-led-dc": ledger() }} style={{ "--nip-c": columns() }} role="table" aria-label={ledger() ? t("asks.pre.debitsCredits") : t("asks.pre.lines")}>
           <Show when={x().lineItems.length}>
             <div class="nip-led-r nip-led-hd" role="row">
-              <span role="columnheader">{ledger() ? "Account" : "Item"}</span>
+              <span role="columnheader">{ledger() ? t("asks.pre.account") : t("asks.pre.item")}</span>
               <Show when={quantities()}>
                 <span role="columnheader" class="num">
-                  Qty
+                  {t("asks.pre.qty")}
                 </span>
               </Show>
               <Show when={taxes()}>
                 <span role="columnheader" class="num">
-                  Tax
+                  {t("asks.pre.tax")}
                 </span>
               </Show>
-              <Show when={ledger()} fallback={<span role="columnheader" class="num">Amount</span>}>
+              <Show when={ledger()} fallback={<span role="columnheader" class="num">{t("asks.pre.amount")}</span>}>
                 <span role="columnheader" class="num">
-                  Debit
+                  {t("asks.pre.debit")}
                 </span>
                 <span role="columnheader" class="num">
-                  Credit
+                  {t("asks.pre.credit")}
                 </span>
               </Show>
             </div>
@@ -328,20 +330,20 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
                   </Show>
                 </span>
                 <Show when={quantities()}>
-                  <span class="num nip-led-n" role="cell" data-k="Qty">
+                  <span class="num nip-led-n" role="cell" data-k={t("asks.pre.qty")}>
                     {l.quantity}
                   </span>
                 </Show>
                 <Show when={taxes()}>
-                  <span class="num nip-led-n" role="cell" data-k="Tax">
+                  <span class="num nip-led-n" role="cell" data-k={t("asks.pre.tax")}>
                     {money(l.tax, cur())}
                   </span>
                 </Show>
-                <Show when={ledger()} fallback={<span class="num nip-led-n" role="cell" data-k="Amount">{amounts() ? money(l.amount, cur()) : ""}</span>}>
-                  <span class="num nip-led-n" role="cell" data-k="Debit">
+                <Show when={ledger()} fallback={<span class="num nip-led-n" role="cell" data-k={t("asks.pre.amount")}>{amounts() ? money(l.amount, cur()) : ""}</span>}>
+                  <span class="num nip-led-n" role="cell" data-k={t("asks.pre.debit")}>
                     {money(l.debit, cur())}
                   </span>
-                  <span class="num nip-led-n" role="cell" data-k="Credit">
+                  <span class="num nip-led-n" role="cell" data-k={t("asks.pre.credit")}>
                     {money(l.credit, cur())}
                   </span>
                 </Show>
@@ -352,7 +354,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
             {(b) => (
               <div class="nip-led-r nip-led-t" role="row">
                 <span class="nip-led-d" role="rowheader">
-                  Totals
+                  {t("asks.pre.totals")}
                 </span>
                 <Show when={quantities()}>
                   <span role="cell" />
@@ -360,10 +362,10 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
                 <Show when={taxes()}>
                   <span role="cell" />
                 </Show>
-                <span class="num nip-led-n" role="cell" data-k="Debit">
+                <span class="num nip-led-n" role="cell" data-k={t("asks.pre.debit")}>
                   {money(b().debit, cur())}
                 </span>
-                <span class="num nip-led-n" role="cell" data-k="Credit">
+                <span class="num nip-led-n" role="cell" data-k={t("asks.pre.credit")}>
                   {money(b().credit, cur())}
                 </span>
               </div>
@@ -387,7 +389,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
             <p class="nip-bal">
               <Show when={b().balanced} fallback={<Chip class="nip-fault" icon="i-fault">{fault()}</Chip>}>
                 <Chip class="nip-ok" icon="i-check">
-                  Balanced
+                  {t("asks.pre.balanced")}
                 </Chip>
               </Show>
             </p>
@@ -404,7 +406,7 @@ export function PreflightApprovalPart(props: PreflightApprovalPartProps): JSX.El
             <Show when={x().outwardActionId}>
               <span class="u-chip nip-ok" title={x().outwardActionId}>
                 <Ic i="i-check" class="u-ic" />
-                Logged
+                {t("asks.out.logged")}
               </span>
             </Show>
           </p>

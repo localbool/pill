@@ -23,6 +23,8 @@ import { expectRev } from "./expect";
 import { clickStart, forgetPlace, moved, onceCounts, pressCounts, standsAt } from "./focusQueue";
 import { refusedAsRewritten } from "./held";
 import { REWRITTEN, isRewrittenRefusal } from "./refusal";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 let drawn = 0;
 
@@ -195,8 +197,8 @@ export function CardApprovalPart(props: {
       } catch (err) {
         const reason = String((err as Error)?.message || "");
         // Rewritten since it was read: said so, and the next press goes with the part as it is now (as `answerOnce`).
-        if (isRewrittenRefusal(reason)) refusedAsRewritten(askId(), pid(), REWRITTEN);
-        refused = isRewrittenRefusal(reason) ? REWRITTEN : lineDown(err) ? "Offline: try again" : plainWords(reason, "Not sent") || "Not sent";
+        if (isRewrittenRefusal(reason)) refusedAsRewritten(askId(), pid(), REWRITTEN());
+        refused = isRewrittenRefusal(reason) ? REWRITTEN() : lineDown(err) ? t("asks.offlineRetry") : plainWords(reason, t("asks.notSent")) || t("asks.notSent");
       }
     } else refused = await answerOnce(askId(), pid(), { kind: "chosen", options: [choice] });
     setBusy("");
@@ -236,9 +238,9 @@ export function CardApprovalPart(props: {
   // The hub's own title over it; until it is read, a question true of a new link and of one out already, never the ask's
   // title, which its asker can rewrite.
   const heading = () => {
-    const t = terms();
-    if (t?.title) return shareHeading(t);
-    return state() === "loading" || state() === "failed" ? "Approve a public link?" : str(props.ask.title);
+    const x = terms();
+    if (x?.title) return shareHeading(x);
+    return state() === "loading" || state() === "failed" ? t("asks.share.heading") : str(props.ask.title);
   };
   const rows = () => {
     const t = terms();
@@ -263,37 +265,37 @@ export function CardApprovalPart(props: {
         void act("allow_once", e);
       }}
     >
-      <Facts facts={rows().map((f) => ({ ...f, tone: "normal" as const }))} label="The link" />
+      <Facts facts={rows().map((f) => ({ ...f, tone: "normal" as const }))} label={t("asks.share.theLink")} />
       <Show when={state() === "failed"}>
         <p class="nip-why" role="alert">
-          <span>Couldn't load link details</span>
+          <span>{t("asks.share.couldnt")}</span>
           <button type="button" class="lk" onClick={() => setTries((n) => n + 1)}>
-            Try again
+            {t("asks.w.tryAgain")}
           </button>
         </p>
       </Show>
       <Show when={state() === "loading" || state() === "ready"}>
         <Field
-          label={terms()?.by ? "Replace password" : "Set a password"}
+          label={terms()?.by ? t("asks.share.replacePassword") : t("asks.share.setPassword")}
           type="password"
           reveal={{ on: shown(), set: setShown }}
           value={password()}
           onInput={setPassword}
-          hint="Optional · 6 characters or more"
+          hint={t("asks.share.passwordHow")}
           error={trouble()}
           disabled={busy() !== "" || state() !== "ready"}
         />
       </Show>
       <Show when={state() === "loading" || (state() === "ready" && (!!terms() || props.headed))}>
         <p class="iac-share-note capr-who">
-          <span>Anyone with the link{guarded(terms(), password()) ? " and password" : ""} can open it</span>
+          <span>{t(guarded(terms(), password()) ? "asks.share.anyoneLocked" : "asks.share.anyone")}</span>
           <span class="capr-e2e">
-            <span class="capr-dot">{" · "}</span>not end-to-end encrypted
+            <span class="capr-dot">{" · "}</span>{t("asks.share.notE2e")}
           </span>
         </p>
       </Show>
       <Show when={notes().length}>
-        <dl class="capr-does" aria-label="What each answer does">
+        <dl class="capr-does" aria-label={t("asks.share.whatEach")}>
           <For each={notes()} keyed={(n) => n.choice}>
             {(n) => (
               <div>
@@ -306,13 +308,13 @@ export function CardApprovalPart(props: {
       </Show>
       <div ref={(el: HTMLDivElement) => (actsEl = el)} class="nip-acts" data-n={offersAlways(props.part) ? 4 : 3}>
         <Act choice="allow_once" pri>
-          Allow once
+          {t("asks.share.once")}
         </Act>
         <Show when={offersAlways(props.part)}>
           <Act choice="always">{alwaysLabel(inProject())}</Act>
         </Show>
-        <Act choice="in_app_only">Keep in-app</Act>
-        <Act choice="decline">Decline</Act>
+        <Act choice="in_app_only">{t("asks.share.keep")}</Act>
+        <Act choice="decline">{t("asks.w.decline")}</Act>
         {props.trail}
       </div>
       <Show when={why()}>
@@ -395,7 +397,7 @@ export function CardAnsweredPart(props: { ask: Row; part: Row; id: string; headi
         <div class="akq-b">
           <div class="nip capr capr-done" data-part={str(props.part.id)} data-kind="card_answered" data-terms={state()} data-waiting={terms() ? undefined : ""}>
             <div class="akv-dec">{props.decided}</div>
-            <Facts facts={answeredRows(terms(), shareChoiceOf(props.part) ?? "decline", settled()).map((f) => ({ ...f, tone: "normal" as const }))} label="The link" />
+            <Facts facts={answeredRows(terms(), shareChoiceOf(props.part) ?? "decline", settled()).map((f) => ({ ...f, tone: "normal" as const }))} label={t("asks.share.theLink")} />
           </div>
         </div>
       </section>

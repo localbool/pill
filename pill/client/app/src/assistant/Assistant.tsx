@@ -38,6 +38,8 @@ import { linesTarget } from "../settings/channelPlugins";
 import { useRows } from "../sync";
 import { PalStage } from "../board/pillPal/Stage";
 import { AssistantAvatar } from "./AssistantAvatar";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 export interface Ctx {
   d: AssistantData;
@@ -125,17 +127,17 @@ export function Assistant(): JSX.Element {
       const r = d.requests().find((x) => str(x.id) === sel);
       if (r) return requestName(r);
       const p = d.preapprovals().find((x) => str(x.id) === sel);
-      return p ? preName(p) : "New senders";
+      return p ? preName(p) : t("assistant.newSenders");
     }
     // A contact or a group by name; the owner's own lines are "You".
-    if (tab() === "approved") return /^you-\d+$/.test(sel) ? "You" : contactShown(d.contacts().find((x) => str(x.id) === sel));
+    if (tab() === "approved") return /^you-\d+$/.test(sel) ? t("assistant.w.you") : contactShown(d.contacts().find((x) => str(x.id) === sel));
     if (tab() !== "lines") return "";
-    const t = linesTarget(screen().sel);
-    if (t.kind === "channel") return lineLabelAmong(t.name, channelNames());
-    if (t.kind === "plugin") return str(plugins().find((p) => str(p.id) === t.id)?.name) || "Plugin";
-    if (t.kind === "attach") return "Attach a plugin";
-    if (t.kind === "create") return "Create a plugin with an agent";
-    if (t.kind === "routine") return str(d.routines().find((r) => str(r.id) === t.id)?.name);
+    const it = linesTarget(screen().sel);
+    if (it.kind === "channel") return lineLabelAmong(it.name, channelNames());
+    if (it.kind === "plugin") return str(plugins().find((p) => str(p.id) === it.id)?.name) || t("assistant.plugin");
+    if (it.kind === "attach") return t("assistant.attachPlugin");
+    if (it.kind === "create") return t("assistant.createPlugin");
+    if (it.kind === "routine") return str(d.routines().find((r) => str(r.id) === it.id)?.name);
     return "";
   });
   // Where focus goes once the move just asked for is drawn: the place changes in the press's own turn (Back's too, its
@@ -220,8 +222,8 @@ export function Assistant(): JSX.Element {
   );
   // Only Requests carries a count, read out as part of its name ("Requests, 3 waiting"); Approved's goes (R2).
   const waiting = createMemo(() => d.requests().length);
-  const label: Record<AssistantTab, string> = { approved: "Approved", lines: "Channels and routines", requests: "Requests" };
-  const listName: Record<AssistantTab, string> = { approved: "Approved contacts", lines: "Channels and routines", requests: "Requests" };
+  const label: Record<AssistantTab, string> = { approved: t("assistant.approvedTab"), lines: t("assistant.channelsAndRoutines"), requests: t("assistant.requests") };
+  const listName: Record<AssistantTab, string> = { approved: t("assistant.approvedContacts"), lines: t("assistant.channelsAndRoutines"), requests: t("assistant.requests") };
   // No channel yet: nothing can arrive, so there is nothing to approve. The walkthrough, until the first one is added.
   // Until the channels are read, neither the walkthrough nor the tabs: a workspace with channels never flashes it.
   const firstTime = () => !d.channelsRead() || d.channels().length === 0;
@@ -237,7 +239,7 @@ export function Assistant(): JSX.Element {
                 <Ic i="i-back" />
               </button>
             </Show>
-            <h1 id="as-h" class={{ amt: true }}>{phone() && ctx.detail() && shown() ? shown() : "Assistant"}</h1>
+            <h1 id="as-h" class={{ amt: true }}>{phone() && ctx.detail() && shown() ? shown() : t("assistant.assistant")}</h1>
             {tabs}
             {/* The Assistant's model: its one home, in the bar right before Pre-approve, on both frames (R2). */}
             <Show when={(listed() ?? []).some((x) => x.name === "Assistant model")}>
@@ -251,11 +253,11 @@ export function Assistant(): JSX.Element {
                 fallback={
                   <button type="button" class="btn apreb" onClick={() => openPreapprove()}>
                     <Ic i="i-plus" class="ic" />
-                    Pre-approve
+                    {t("assistant.preapprove")}
                   </button>
                 }
               >
-                <button type="button" class="ib apreb" aria-label="Pre-approve" onClick={() => openPreapprove()}>
+                <button type="button" class="ib apreb" aria-label={t("assistant.preapprove")} onClick={() => openPreapprove()}>
                   <Ic i="i-plus" />
                 </button>
               </Show>
@@ -264,7 +266,7 @@ export function Assistant(): JSX.Element {
   );
   return (
     <AssistantContext value={ctx}>
-      <main ref={measure} class={{ main: true, asx: true, astk: stack(), aphn: phone(), adet: ctx.detail(), asetup: !!setup() }} aria-labelledby={setup() ? undefined : "as-h"} aria-label={setup() ? "Add a channel" : undefined}>
+      <main ref={measure} class={{ main: true, asx: true, astk: stack(), aphn: phone(), adet: ctx.detail(), asetup: !!setup() }} aria-labelledby={setup() ? undefined : "as-h"} aria-label={setup() ? t("assistant.addAChannel") : undefined}>
         <Show
           when={setup()}
           keyed
@@ -281,50 +283,50 @@ export function Assistant(): JSX.Element {
         >
         <Tabs value={tab()} onValueChange={(v: string | null) => v && v !== tab() && ctx.pick(v as AssistantTab, null, { replace: true })}>
           {bar(
-          <TabsList class="atabs" aria-label="Assistant">
-            {ASSISTANT_TABS.map((t) => (
-              <TabsTab value={t}>
+          <TabsList class="atabs" aria-label={t("assistant.assistant")}>
+            {ASSISTANT_TABS.map((x) => (
+              <TabsTab value={x}>
                 <Switch>
-                  <Match when={t === "requests"}>
-                    {label[t]}
+                  <Match when={x === "requests"}>
+                    {label[x]}
                     <Show when={waiting() > 0}>
                       <span class="rc num">
                         <span class="sr">, </span>
                         {waiting()}
-                        <span class="sr"> waiting</span>
+                        <span class="sr">{" "}{t("assistant.nWaitingWord")}</span>
                       </span>
                     </Show>
                   </Match>
-                  <Match when={t === "lines"}>
-                    <span class="atl-l">{label[t]}</span>
+                  <Match when={x === "lines"}>
+                    <span class="atl-l">{label[x]}</span>
                     <span class="atl-s" aria-hidden="true">
-                      Channels
+                      {t("assistant.channels")}
                     </span>
                   </Match>
-                  <Match when={true}>{label[t]}</Match>
+                  <Match when={true}>{label[x]}</Match>
                 </Switch>
               </TabsTab>
             ))}
           </TabsList>,
           )}
-          {ASSISTANT_TABS.map((t) => (
-            <TabsPanel value={t} class="asplit">
-              <Show when={tab() === t}>
-                <WithCatalog on={t === "lines"}>
-                <section class="alp" aria-label={listName[t]}>
+          {ASSISTANT_TABS.map((x) => (
+            <TabsPanel value={x} class="asplit">
+              <Show when={tab() === x}>
+                <WithCatalog on={x === "lines"}>
+                <section class="alp" aria-label={listName[x]}>
                   <Switch>
-                    <Match when={t === "requests"}>
+                    <Match when={x === "requests"}>
                       <RequestsList />
                     </Match>
-                    <Match when={t === "approved"}>
+                    <Match when={x === "approved"}>
                       <ApprovedList />
                     </Match>
-                    <Match when={t === "lines"}>
+                    <Match when={x === "lines"}>
                       <LinesList />
                     </Match>
                   </Switch>
                 </section>
-                <section class="adp" aria-label="Details">
+                <section class="adp" aria-label={t("assistant.w.details")}>
                   {/* Keyed on what is open; all your channels' pages (`you-N`) are one page, so a switch between them
                       keeps the page, its view and its focus (UX-15). */}
                   <Show
@@ -344,13 +346,13 @@ export function Assistant(): JSX.Element {
                   >
                     {(s) => (
                       <Switch>
-                        <Match when={t === "requests"}>
+                        <Match when={x === "requests"}>
                           <RequestsDetail sel={s} />
                         </Match>
-                        <Match when={t === "approved"}>
+                        <Match when={x === "approved"}>
                           <ApprovedDetail sel={s} />
                         </Match>
-                        <Match when={t === "lines"}>
+                        <Match when={x === "lines"}>
                           <LinesDetail sel={s} />
                         </Match>
                       </Switch>
@@ -391,20 +393,20 @@ function Welcome(): JSX.Element {
         />
       </div>
       <div class="awel-tx">
-        <h2 id="awel-h">Meet {name()}</h2>
-        <p class="awel-lead">{name()} answers the people who message you, on the channels you connect.</p>
+        <h2 id="awel-h">{t("assistant.welcome.meet", { name: name() })}</h2>
+        <p class="awel-lead">{t("assistant.welcome.lead", { name: name() })}</p>
         <ol class="awel-steps">
           <li>
-            <b>Connect a channel</b>
-            <span>iMessage, Telegram or email, through its plugin.</span>
+            <b>{t("assistant.welcome.connect")}</b>
+            <span>{t("assistant.welcome.connectHow")}</span>
           </li>
           <li>
-            <b>Add your contact</b>
-            <span>So {name()} knows when it's you.</span>
+            <b>{t("assistant.approved.addContact")}</b>
+            <span>{t("assistant.welcome.knows", { name: name() })}</span>
           </li>
           <li>
-            <b>Approve who it answers</b>
-            <span>Anyone new waits for your OK.</span>
+            <b>{t("assistant.welcome.approve")}</b>
+            <span>{t("assistant.welcome.approveHow")}</span>
           </li>
         </ol>
         <div class="awel-go">
@@ -413,7 +415,7 @@ function Welcome(): JSX.Element {
             class="btn pri"
             onClick={() => addChannel()}
           >
-            Set up a channel
+            {t("assistant.welcome.setUp")}
           </button>
         </div>
       </div>

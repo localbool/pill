@@ -10,10 +10,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const PLUGINS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../plugins/integrations");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -207,7 +208,7 @@ test("the wallet goes through api.ts alone, by the owner's calls, never an agent
   for (const f of ["settings/integrations/StripeLinkWallet.tsx", "settings/integrations/stripeLink.ts", "asks/SpendApprovalPart.tsx", "asks/spendApproval.ts", "design/stripe-link.css"]) {
     assert.ok(!code(f).includes("·"), `${f} draws no mid-dot`);
   }
-  const disk = readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8");
+  const disk = asEnglish(readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8"));
   assert.ok(disk.includes('"integration.wallet_update"') && disk.includes('"integration.spend_check"'), "never kept in the outbox");
 });
 
@@ -256,15 +257,15 @@ test("a yes the hub holds is told apart, by the hub's own word for it", () => {
   assert.ok(!held("requires_action", "ssn_verification"));
   assert.ok(!S.heldYes(S.readLinkSpend(SPEND)));
   assert.deepEqual(kinds.map(S.actionWord), ["Currency unreadable", "Amount unreadable", "Not cancelled", "Amount or currency changed"]);
-  assert.equal(S.HELD_WORD, "Not confirmed");
+  assert.equal(S.HELD_WORD(), "Not confirmed");
   // Its heading and its row in the Inbox send the member to look, never to approve again; a no leaves them so.
   const part = { id: "p1", required: true, spec: spec("requires_action", kinds[0]) };
   assert.deepEqual([S.spendHeading({ spec: SPEND }), S.spendHeading(part), S.spendHeading({ ...part, answer: { value: { kind: "no" } } })], ["Approve this spend in Link", "Check this spend in Link", "Check this spend in Link"]);
   assert.equal(S.spendHeading({ spec: spec("requires_action", "ssn_verification") }), "Approve this spend in Link");
-  assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW });
-  assert.equal(R.LINK_HELD_ROW, "Check in Link");
+  assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW() });
+  assert.equal(R.LINK_HELD_ROW(), "Check in Link");
   const view = code("asks/SpendApprovalPart.tsx");
-  assert.ok(view.includes('held() ? "Open in Link" : "Approve in Link"') && view.includes("word: HELD_WORD"), "never asks to approve again what Link approved");
+  assert.ok(view.includes('held() ? "Open in Link" : "Approve in Link"') && view.includes("word: HELD_WORD()"), "never asks to approve again what Link approved");
   assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !held\(\) &&/, "no clock runs hidden on it");
   assert.match(view, /held = \(\) => !answer\(\) && heldYes\(\{ status: status\(\), next: x\(\)\.next \}\)/, "by what a check just said, before the row itself moves on");
   assert.match(view, /answer\(\) \? heldYes\(x\(\)\) : !settled\(status\(\)\)/, "why it is held stays after a no");
@@ -321,7 +322,7 @@ test("no yes in Pill approves a Link spend: the A key, a row's tick and the page
   assert.equal(Q.approvablePart({ parts: [link] }), null);
   assert.equal(Q.quickPlan({ parts: [link] }), null);
   assert.equal(Q.approvablePart({ parts: [plain] })?.id, "p2", "a plain spend is still approved here");
-  assert.deepEqual(R.rowAnswer({ parts: [link] }, () => ({})), { ok: false, why: R.LINK_SPEND_ROW });
+  assert.deepEqual(R.rowAnswer({ parts: [link] }, () => ({})), { ok: false, why: R.LINK_SPEND_ROW() });
   const view = code("asks/AskView.tsx");
   assert.match(view, /openParts\(\)\.filter\(\(p\) => !isOwnPart\(p\) && !drawsCardApproval\(p\)\)\.map\(/);
   assert.match(code("asks/ownParts.ts"), /OWN\.has\(kind\)\) \|\| isLinkSpendPart\(part\)/);

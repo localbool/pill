@@ -10,6 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // The real `allTargets` and `vmOf` (sync/src/targets.ts), in place of the package import the app's bundler resolves.
@@ -42,7 +43,7 @@ function decls(css, sel) {
 }
 
 test("the Queue screen draws flat ledger sections, one h2 each, and never says Node", () => {
-  const tsx = readFileSync(resolve(SRC, "queue/Queue.tsx"), "utf8");
+  const tsx = asEnglish(readFileSync(resolve(SRC, "queue/Queue.tsx"), "utf8"));
   assert.doesNotMatch(tsx, /class="sec"/, "no boxed .sec panel");
   assert.equal((tsx.match(/<section class="q-sec" aria-labelledby="q-(rh|qh)">/g) ?? []).length, 2, "Running and Queued, each a flat section");
   assert.match(tsx, /<h2 id=\{id\} class="q-sh">/, "one h2 head");
@@ -204,11 +205,11 @@ test("All projects: each group's runs take turns by project, a sandbox's as a pl
 
 test("Queue, waits and execLocation never say Node, nor Remote node", () => {
   for (const f of ["queue/Queue.tsx", "queue/waits.ts", "thread/execLocation.ts"]) {
-    const code = readFileSync(resolve(SRC, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const code = asEnglish(readFileSync(resolve(SRC, f), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
     assert.doesNotMatch(code, /"Node"|'Node'|>\s*Node\b|Remote node/, f);
   }
-  const tsx = readFileSync(resolve(SRC, "queue/Queue.tsx"), "utf8");
+  const tsx = asEnglish(readFileSync(resolve(SRC, "queue/Queue.tsx"), "utf8"));
   assert.match(tsx, /keyed=\{\(g\) => g\.key\}/, "Running groups keyed by place or sandbox");
-  assert.match(tsx, /g\(\)\.sandbox && !g\(\)\.slots \? `\$\{g\(\)\.threads\.length\.toLocaleString\("en-US"\)\} running` : `\$\{g\(\)\.used\} of \$\{g\(\)\.slots\} slots`/, "a sandbox with no limit says how many run; a place, or one with a limit, how full");
+  assert.match(tsx, /g\(\)\.sandbox && !g\(\)\.slots \? `\$\{g\(\)\.threads\.length\} running` : `\$\{g\(\)\.used\} of \$\{g\(\)\.slots\} slots`/, "a sandbox with no limit says how many run; a place, or one with a limit, how full");
   assert.match(tsx, /useRows\("node", \(\) => \(\{ kind: "node" \}\)\)/, "the nodes, to find a pool sandbox");
 });

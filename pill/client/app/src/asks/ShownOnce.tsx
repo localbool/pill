@@ -8,7 +8,10 @@ import type { JSX } from "@solidjs/web";
 import type { Answer } from "@pill/sync";
 import { Cmd } from "../settings/Overlay";
 import { Ic } from "../ui";
+import { midSentence } from "./saidWith";
 import { onceItems, onceRefused, type OnceItem } from "./once";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const [held, setHeld] = createSignal<OnceItem[]>([], { ownedWrite: true });
 const [refused, setRefused] = createSignal<string[]>([], { ownedWrite: true });
@@ -40,26 +43,26 @@ export function withOnce<T extends { answer: Promise<Answer> }>(sent: T): T {
 export function ShownOnce(): JSX.Element {
   return (
     <Show when={holdsOnce()}>
-      <section class="once" aria-label="Shown once">
+      <section class="once" aria-label={t("inbox.once.shown")}>
         <For each={held()}>
           {(it) => (
             <div class="once-it">
               <div class="once-h">
                 <b>{it.label}</b>
-                <span class="q">Shown once</span>
-                <button type="button" class="ib" data-tip="Done" aria-label={`Done with the ${it.label.toLowerCase()}`} onClick={() => setHeld((had) => had.filter((h) => h.key !== it.key))}>
+                <span class="q">{t("inbox.once.shown")}</span>
+                <button type="button" class="ib" data-tip={t("inbox.once.doneTip")} aria-label={t("inbox.once.doneWith", { what: midSentence(it.label) })} onClick={() => setHeld((had) => had.filter((h) => h.key !== it.key))}>
                   <Ic i="i-x" />
                 </button>
               </div>
-              <Cmd lines={[it.value]} label={`Copy the ${it.label.toLowerCase()}`} />
+              <Cmd lines={[it.value]} label={t("inbox.once.copyThe", { what: midSentence(it.label) })} />
             </div>
           )}
         </For>
         <Show when={refused().length > 0}>
           <div class="once-it">
             <div class="once-h">
-              <b>Not done</b>
-              <button type="button" class="ib" aria-label="Done with what was not done" onClick={() => setRefused([])}>
+              <b>{t("inbox.once.notDone")}</b>
+              <button type="button" class="ib" aria-label={t("inbox.once.doneNot")} onClick={() => setRefused([])}>
                 <Ic i="i-x" />
               </button>
             </div>

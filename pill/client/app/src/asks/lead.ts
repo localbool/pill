@@ -2,6 +2,9 @@
 // the thread it was raised in. And the note an answer can carry: words given beside a choice, a yes or a send, never
 // instead of it (that is Answer in words). Pure, so the card, the ask's own screen and the tests share them.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+
 /** Where an ask comes from, as the card has it: the role that asked (or Hive), its thread, the task it is about. */
 export type From = { role?: string; hive?: boolean; thread?: string; item?: string; inThread?: boolean };
 
@@ -9,9 +12,9 @@ export type From = { role?: string; hive?: boolean; thread?: string; item?: stri
 export function provenance(f: From): string {
   const who = (f.role ?? "").trim() || (f.hive ? "Hive" : "");
   const where = f.inThread ? "" : (f.thread ?? "").trim();
-  const head = [who, where].filter(Boolean).join(" in ");
+  const head = who && where ? t("inbox.lead.in", { who, where }) : who || where;
   const item = (f.item ?? "").trim();
-  return head && item ? `${head}, about ${item}` : head || item;
+  return head && item ? t("inbox.lead.about", { head, item }) : head || item;
 }
 
 /** The ask's context, as the asker wrote it for someone not in the loop; empty when an older ask has none. */

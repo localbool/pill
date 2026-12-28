@@ -11,12 +11,14 @@ import { Match, Switch, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useRow } from "../sync";
 import { InAppCard } from "./InAppCard";
-import { FILES_RELEASED, readCardIn, whyNotDrawn } from "./cardsData";
+import { FILES_RELEASED, NOT_OF_THREAD, NO_LONGER_KEPT, readCardIn, whyNotDrawn } from "./cardsData";
 import type { Got } from "./cardsData";
 import type { CardView } from "./cards";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 /** Whether a refusal means the card is not to be drawn here at all (past the wall, or no longer kept), not a hiccup. */
-const refused = (why: string) => why === "Not a card of this thread" || why === "This card is no longer kept";
+const refused = (why: string) => why === NOT_OF_THREAD() || why === NO_LONGER_KEPT();
 
 /** A card's place while it is read, or until the hub's first welcome says whether it draws cards at all: its title and
  *  what it holds as quiet bars, laid as `InAppCard` lays them while its content comes in, so nothing under it moves then. */
@@ -126,7 +128,7 @@ export function ThreadCard(props: { id: string; thread: string; messageable?: bo
         <Match when={why()}>
           {(w) => (
             <div class="iac-card">
-              <p class="iac-card-gone">{w() === FILES_RELEASED ? "Card expired \u00b7 files removed" : w()}</p>
+              <p class="iac-card-gone">{w() === FILES_RELEASED() ? t("assistant.card.expired") : w()}</p>
             </div>
           )}
         </Match>

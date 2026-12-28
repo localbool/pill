@@ -20,6 +20,8 @@ import { EXPIRY_OPTIONS, HANDLE_FIELD, accessArg, capsOf, handleRefusal, normalH
 import type { CapKey, CapValue, Caps, Choice } from "./logic";
 import { AccessChoice, PLACES_WORDS, WhereItRuns, noHandleWords, placesReady, say } from "./parts";
 import { useSelfOnly } from "./Lines";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 const [open, setOpen] = createSignal(false, { ownedWrite: true });
 export function openPreapprove(): void {
@@ -33,7 +35,7 @@ export function PreapproveDialog(): JSX.Element {
   return (
     <Sheet
       open={open()}
-      title="Pre-approve"
+      title={t("assistant.preapprove")}
       class="apd"
       onClose={() => setOpen(false)}
       // The handle, never on a phone (its keyboard would cover the form); Close when no channel reaches other people.
@@ -56,10 +58,10 @@ function Foot(): JSX.Element {
   return (
     <>
       <button type="button" class="btn ghost" onClick={() => setOpen(false)}>
-        Cancel
+        {t("assistant.w.cancel")}
       </button>
       <button type="submit" form="ap-form" class="btn pri" disabled={busy() || !can()}>
-        Pre-approve
+        {t("assistant.preapprove")}
       </button>
     </>
   );
@@ -79,7 +81,7 @@ function Form(): JSX.Element {
       when={lines().length > 0}
       fallback={
         <div class="apf" data-empty="">
-          <p class="aq">None of your channels reach other people.</p>
+          <p class="aq">{t("assistant.pre.noChannels")}</p>
         </div>
       }
     >
@@ -140,11 +142,11 @@ function Fields(props: { lines: string[] }): JSX.Element {
     const k = kind();
     const on = ctx.label(l);
     const refuse = (words: string) => void setRefusal({ on: l, words });
-    if (!l) return refuse("Choose a channel.");
+    if (!l) return refuse(t("assistant.pre.choose"));
     if (!h && !n) return refuse(noHandleWords(k));
     if (h && !normalHandle(k, h)) return refuse(handleRefusal(k));
     if (!target()) return refuse(PLACES_WORDS.unset);
-    const ms = EXPIRY_OPTIONS.find((o) => o[0] === expiry())?.[2] ?? null;
+    const ms = EXPIRY_OPTIONS().find((o) => o[0] === expiry())?.[2] ?? null;
     setBusy(true);
     const out = await act("assistant.contact.preapprove", {
       line: l,
@@ -165,7 +167,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
       return;
     }
     if (asSent) setOpen(false);
-    say(`Pre-approved ${n || normalHandle(k, h)?.address || h} on ${on}`);
+    say(t("assistant.pre.done", { who: n || normalHandle(k, h)?.address || h, channel: on }));
   };
   return (
     <form
@@ -178,7 +180,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
       }}
     >
       <div class="afld" data-f="line">
-        <span id="ap-ll">Channel</span>
+        <span id="ap-ll">{t("assistant.channel")}</span>
         <SegmentedControl class="aseg" aria-labelledby="ap-ll" value={chosen()} onValueChange={(v: string | null) => v && pickLine(v)}>
           <For each={lines()}>{(l) => <SegmentedControlItem value={l} data-l={ctx.label(l)}><span class="asegl"><bdi>{ctx.label(l)}</bdi></span></SegmentedControlItem>}</For>
         </SegmentedControl>
@@ -204,7 +206,7 @@ function Fields(props: { lines: string[] }): JSX.Element {
           />
         </label>
         <label class="afld" data-f="name">
-          <span>Name</span>
+          <span>{t("assistant.w.name")}</span>
           <input class="ainp" name="name" type="text" autocomplete="off" value={name()} onInput={(e) => (setName(e.currentTarget.value), setRefusal(null))} />
         </label>
       </div>
@@ -212,26 +214,26 @@ function Fields(props: { lines: string[] }): JSX.Element {
         <div class="asafe" data-f="safe">
           <Ic i="i-shield" class="ic" />
           <span>
-            <bdi>Anyone can say they're {name().trim()}. Their first message waits for your OK.</bdi>
+            <bdi>{t("assistant.pre.anyone", { name: name().trim() })}</bdi>
           </span>
         </div>
       </Show>
       <div class="afld" data-f="access">
-        <span>Access when they text</span>
-        <AccessChoice name="ap-tier" label="Access when they text" tier={tier()} caps={caps()} who="them" onTier={pickTier} onCap={(k: CapKey, v: CapValue) => void setCaps((c) => ({ ...c, [k]: v }))} />
+        <span>{t("assistant.pre.access")}</span>
+        <AccessChoice name="ap-tier" label={t("assistant.pre.access")} tier={tier()} caps={caps()} who="them" onTier={pickTier} onCap={(k: CapKey, v: CapValue) => void setCaps((c) => ({ ...c, [k]: v }))} />
       </div>
       <div class="afld" data-f="place">
         <WhereItRuns compact name="ap-place" value={target()} groups={ctx.groups()} loading={placesLoading()} onPick={(v) => void setRuns(v)} />
       </div>
       <div class="afld" data-f="expires">
-        <span id="ap-el">Expires</span>
+        <span id="ap-el">{t("assistant.pre.expires")}</span>
         <SegmentedControl class="aseg" aria-labelledby="ap-el" value={expiry()} onValueChange={(v: string | null) => v && setExpiry(v)}>
-          <For each={EXPIRY_OPTIONS}>{(o) => <SegmentedControlItem value={o[0]}><bdi>{o[1]}</bdi></SegmentedControlItem>}</For>
+          <For each={EXPIRY_OPTIONS()}>{(o) => <SegmentedControlItem value={o[0]}><bdi>{o[1]}</bdi></SegmentedControlItem>}</For>
         </SegmentedControl>
       </div>
       <label class="afld" data-f="note">
-        <span>Note</span>
-        <input class="ainp" name="note" type="text" autocomplete="off" placeholder="Optional" value={note()} onInput={(e) => setNote(e.currentTarget.value)} />
+        <span>{t("assistant.note")}</span>
+        <input class="ainp" name="note" type="text" autocomplete="off" placeholder={t("assistant.optional")} value={note()} onInput={(e) => setNote(e.currentTarget.value)} />
       </label>
       <Show when={why()}>
         <p class="aerr" role="alert">

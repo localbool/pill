@@ -47,14 +47,19 @@ import { isGroup, listedMembers, memberNamesOf, namesMembers, namesSender, sende
 import { SenderName, namedAt, senderNaming } from "../chat/SenderName";
 import type { Naming } from "../chat/parts";
 import { isGroup as hubGroup, memberNameArgs, membersOfRow, renameArgs, sameHandle, senderAside, senderHover, senderLabel, senderParts } from "../chat/group";
+import { contentLang } from "../i18n/contentLang";
+import { midSentence } from "../asks/saidWith";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
+import { joinFacts, joinList } from "../i18n/join";
 
-const GROUPS: ReadonlyArray<readonly [Tier, string]> = [
-  ["owner", "You"],
-  ["trusted", "Trusted"],
-  ["read_only", "Read only"],
-  ["custom", "Fine-tuned"],
-  ["blocked", "Blocked"],
-];
+const GROUPS = [
+    ["owner", "assistant.w.you"],
+  ["trusted", "assistant.tier.trusted"],
+  ["read_only", "assistant.tier.readOnly"],
+  ["custom", "assistant.tier.tuned"],
+  ["blocked", "assistant.tier.blocked"],
+] as const satisfies ReadonlyArray<readonly [Tier, string]>;
 /** An owner identity's key in the address: the owner's nth channel address. */
 const youKey = (i: number) => `you-${i}`;
 /** Which of your channels a `you-N` address opens: N, held inside the channels you have (a stale N, or none, is the
@@ -87,9 +92,9 @@ function fromOf(c: Row, label: (line: string) => string): string {
   const as = addresses(c);
   const ch = label(str(as[0]?.channel));
   if (isGroupContact(c)) return groupLine(ch, membersOf(c).length || null);
-  if (as.length > 1) return as.map((a) => label(str(a.channel))).join(", ");
+  if (as.length > 1) return joinList(as.map((a) => label(str(a.channel))));
   const shown = shownFor(c, as[0]);
-  return shown ? `${ch}, ${shown}` : ch;
+  return shown ? joinFacts([ch, shown]) : ch;
 }
 /** A style as a command sends it: left out, the channel's holds. */
 const sentStyle = (s: Style | null) => (s ? (s.instructions ? { preset: s.preset, instructions: s.instructions } : { preset: s.preset }) : undefined);
@@ -124,18 +129,18 @@ export function ApprovedList(): JSX.Element {
     <Show when={names().length > 1}>
       <div class="achf">
         <Menu
-          label={`Channel: ${channel() ? ctx.label(channel()) : "All channels"}`}
+          label={t("assistant.approved.channelIs", { channel: channel() ? ctx.label(channel()) : t("assistant.allChannels") })}
           triggerClass="ait achfb"
           trigger={
             <>
               <Ic i="i-list" class="ic" />
               <span class="al1">
-                <span class="anm">{channel() ? ctx.label(channel()) : "All channels"}</span>
+                <span class="anm">{channel() ? ctx.label(channel()) : t("assistant.allChannels")}</span>
               </span>
               <Ic i="i-down" class="ic achv" />
             </>
           }
-          items={[{ value: ALL, label: "All channels", checked: !channel() }, ...names().map((n) => ({ value: n, label: ctx.label(n), checked: channel() === n }))]}
+          items={[{ value: ALL, label: t("assistant.allChannels"), checked: !channel() }, ...names().map((n) => ({ value: n, label: ctx.label(n), checked: channel() === n }))]}
           onSelect={(v) => setOn(v)}
         />
       </div>
@@ -145,7 +150,7 @@ export function ApprovedList(): JSX.Element {
         <Show when={tier === "owner" ? yours().length > 0 : (by().get(tier)?.length ?? 0) > 0}>
           <div class="alg" data-group={tier}>
             <h2 class="alab">
-              {name}
+              {t(name)}
               {/* You are one row, so your group has no count; every other group counts its people. */}
               <Show when={tier !== "owner"}>
                 <span class="rc num">{by().get(tier)?.length ?? 0}</span>
@@ -165,7 +170,7 @@ export function ApprovedList(): JSX.Element {
                           </span>
                           <span class="aat num"><bdi>{when(last(str(c().id))?.at)}</bdi></span>
                           <Show when={last(str(c().id))?.text || tier === "blocked"}>
-                            <span class="al2" dir="auto">{tier === "blocked" ? "Dropped on arrival" : last(str(c().id))!.text}</span>
+                            <span class="al2" dir="auto">{tier === "blocked" ? t("assistant.approved.dropped") : last(str(c().id))!.text}</span>
                           </Show>
                           <span class="al3">
                             <span>
@@ -190,9 +195,9 @@ export function ApprovedList(): JSX.Element {
                     aria-current={current(ctx, /^you-\d+$/.test(ctx.sel() ?? "") ? ctx.sel()! : youKey(yours()[0]?.i ?? 0))}
                     onClick={() => ctx.pick("approved", youKey(yours()[0]?.i ?? 0))}
                   >
-                    <Pic name="You" />
+                    <Pic name={t("assistant.w.you")} />
                     <span class="al1">
-                      <span class="anm">You</span>
+                      <span class="anm">{t("assistant.w.you")}</span>
                     </span>
                     <span class="aat num"><bdi>{when(last(str(ctx.owner()?.id))?.at)}</bdi></span>
                     <Show when={last(str(ctx.owner()?.id))}>
@@ -200,9 +205,9 @@ export function ApprovedList(): JSX.Element {
                     </Show>
                     <span class="al3">
                       <Badge kind="owner" icon="i-key">
-                        Owner
+                        {t("assistant.owner")}
                       </Badge>
-                      <span>{yours().map((y) => ctx.label(str(y.a.channel))).join(", ")}</span>
+                      <span>{joinList(yours().map((y) => ctx.label(str(y.a.channel))))}</span>
                     </span>
                   </button>
                 </li>
@@ -227,7 +232,7 @@ export function ApprovedDetail(props: { sel: string }): JSX.Element {
   // contact's page never starts from it: the `<Show>` mounts a page only while `c()` is a row, and then `shown()` is it.
   const shown = createMemo<Row | undefined>((prev) => c() ?? prev);
   return (
-    <Show when={c()} fallback={<p class="aempty"><bdi>No one here.</bdi></p>}>
+    <Show when={c()} fallback={<p class="aempty"><bdi>{t("assistant.approved.noOne")}</bdi></p>}>
       <Contact c={shown()!} line={you() ? youLine(ctx.sel(), addresses(shown()!).length) : 0} />
     </Show>
   );
@@ -277,12 +282,12 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
   // Your conversation is the workspace's own assistant thread, on whichever of your channels you write from.
   const ownChat = () => (tier() === "owner" && str(ctx.d.workspace()?.assistant_thread) && str(addr()?.channel) ? () => openChat(str(addr()?.channel), id()) : null);
   const opensChat = () => ownChat() ?? (chat() ? () => openChat(chat()!.channel, chat()!.contact) : null);
-  const setTier = async (t: Choice) => {
+  const setTier = async (x: Choice) => {
     // Read before the change: the preset clears it, and the page may show someone else by the time the hub answers.
     const [name, wasPrivate] = [nameOf(props.c), caps().private_from_contacts];
-    const out = await act("assistant.contact.set_tier", { contact: id(), access: accessArg(t, t === "custom" ? seedFineTune(tier(), (props.c.access as Row | undefined)?.caps) : null) });
+    const out = await act("assistant.contact.set_tier", { contact: id(), access: accessArg(x, x === "custom" ? seedFineTune(tier(), (props.c.access as Row | undefined)?.caps) : null) });
     if (!out.ok) return (say(out.reason), false);
-    say(`${name} set to ${TIER_NAME[t]}`, auditOf(out), privacyNote(t, wasPrivate));
+    say(t("assistant.approved.setTo", { name, tier: TIER_NAME[x] }), auditOf(out), privacyNote(x, wasPrivate));
     return true;
   };
   const setCap = (k: CapKey, v: CapValue) => {
@@ -301,16 +306,16 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     const name = nameOf(props.c);
     const out = await act("assistant.contact.update", { contact: id(), sms: on });
     if (!out.ok) return void sayRefused(name, out.reason);
-    say(on ? `SMS from ${name}'s number let in` : `SMS from ${name}'s number now waits in Requests`, auditOf(out));
+    say(on ? t("assistant.approved.smsIn", { name }) : t("assistant.approved.smsWaits", { name }), auditOf(out));
   };
   const block = async () => {
     const out = await act("assistant.contact.block", { contact: id() });
-    say(out.ok ? `Blocked ${nameOf(props.c)}` : out.reason, auditOf(out));
+    say(out.ok ? t("assistant.approved.blocked", { name: nameOf(props.c) }) : out.reason, auditOf(out));
     if (out.ok) refocus();
   };
   const unblock = async () => {
     const out = await act("assistant.contact.set_tier", { contact: id(), access: accessArg("read_only", null) });
-    say(out.ok ? `${nameOf(props.c)} set to Read only` : out.reason);
+    say(out.ok ? t("assistant.approved.setReadOnly", { name: nameOf(props.c) }) : out.reason);
     // As Block does: the blocked section folds away, so focus goes on rather than to the page's body (m6).
     if (out.ok) refocus();
   };
@@ -334,7 +339,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
   };
   const remove = async () => {
     const out = await act("contact.remove", { contact: id() });
-    say(out.ok ? `Removed ${nameOf(props.c)}` : out.reason);
+    say(out.ok ? t("assistant.approved.removed", { name: nameOf(props.c) }) : out.reason);
     if (out.ok) (ctx.pick("approved", null), refocus());
   };
   const openAgent = () => {
@@ -359,7 +364,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
     if (!args) return null;
     const out = await act("assistant.contact.update", args);
     if (!out.ok) return out.reason;
-    say(`Renamed to ${args.name}`, auditOf(out));
+    say(t("assistant.chat.renamedTo", { name: args.name }), auditOf(out));
     return null;
   };
   // The channels a chat opens on: the owner's, their own line shown first; anyone else's, each of theirs.
@@ -370,29 +375,29 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
       <div class="adh" data-rn={owner() ? undefined : ""}>
         <Pic name={nameOf(props.c)} group={group()} size="xl" />
         <div>
-          <Show when={!owner()} fallback={<h2 tabindex="-1">You</h2>}>
-            <NameInPlace heading shown={nameOf(props.c)} value={str(props.c.name)} hold={group() ? GROUP_CHAT : ""} save={rename} />
+          <Show when={!owner()} fallback={<h2 tabindex="-1">{t("assistant.w.you")}</h2>}>
+            <NameInPlace heading shown={nameOf(props.c)} value={str(props.c.name)} hold={group() ? GROUP_CHAT() : ""} save={rename} />
           </Show>
           <div class="ameta">
             <Show when={owner()}>
               <Badge kind="owner" icon="i-key">
-                Owner
+                {t("assistant.owner")}
               </Badge>
             </Show>
             <Show when={agent()}>
               <Badge kind="ag" icon="i-cmd">
-                Agent linked
+                {t("assistant.approved.agentLinked")}
               </Badge>
             </Show>
             {/* Kept private from other contacts (AHM-S4): said beside their name, wherever their page is opened from. */}
             <Show when={!blocked() && privateOf(props.c)}>
               <Badge kind="pv" icon="i-lock">
-                Private
+                {t("assistant.approved.private")}
               </Badge>
             </Show>
             <span><bdi>{fromOf(props.c, ctx.label)}</bdi></span>
             <Show when={!owner() && since()}>
-              <span>Since {dayMonth(since())}</span>
+              <span>{t("assistant.approved.since", { date: dayMonth(since()) })}</span>
             </Show>
           </div>
         </div>
@@ -402,7 +407,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
         <div class="ads ayls">
           <SegmentedControl
             class="aseg ayl"
-            aria-label="Your channel"
+            aria-label={t("assistant.approved.yourChannel")}
             value={String(props.line)}
             onValueChange={(v: string | null) => v !== null && Number(v) !== props.line && ctx.pick("approved", youKey(Number(v)), { replace: true })}
           >
@@ -413,35 +418,35 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
         </div>
       </Show>
       <div class="ads" data-sec="facts">
-        <dl class="u-facts afacts" aria-label="About">
+        <dl class="u-facts afacts" aria-label={t("assistant.approved.about")}>
           <div>
-            <dt>Access</dt>
+            <dt>{t("assistant.access")}</dt>
             <dd>{TIER_NAME[tier()]}</dd>
           </div>
           {/* Whose live chats theirs continues (AHM-S4); yours is every one, so it is not said on your page. */}
           <Show when={!owner() && !blocked()}>
             <div>
-              <dt>Hive mind</dt>
+              <dt>{t("assistant.hiveMind")}</dt>
               <dd>{hiveMindWords(hiveMindOf(props.c))}</dd>
             </div>
           </Show>
           <Show when={!blocked() && addr()}>
             <div>
-              <dt>Style</dt>
+              <dt>{t("assistant.style.name")}</dt>
               {/* The channel it is set on, when there is more than one to tell apart (UX-15). */}
-              <dd>{addresses(props.c).length > 1 ? `${styleHere()}, on ${ctx.label(str(addr()?.channel))}` : styleHere()}</dd>
+              <dd>{addresses(props.c).length > 1 ? t("assistant.approved.styleOn", { style: styleHere(), channel: ctx.label(str(addr()?.channel)) }) : styleHere()}</dd>
             </div>
           </Show>
           <div>
-            <dt>Last message</dt>
-            <dd class="num"><bdi>{lastMsg() ? when(lastMsg()!.at) : "None yet"}</bdi></dd>
+            <dt>{t("assistant.approved.lastMessage")}</dt>
+            <dd class="num"><bdi>{lastMsg() ? when(lastMsg()!.at) : t("assistant.approved.noneYet")}</bdi></dd>
           </div>
         </dl>
       </div>
       <div class="ads" data-sec="chats">
-        <h3>Channels</h3>
-        <Show when={!blocked()} fallback={<p class="aq anochat">{NO_CHAT}</p>}>
-          <Show when={chatLines().length > 0} fallback={<p class="aq">{NO_CHAT}</p>}>
+        <h3>{t("assistant.channels")}</h3>
+        <Show when={!blocked()} fallback={<p class="aq anochat">{NO_CHAT()}</p>}>
+          <Show when={chatLines().length > 0} fallback={<p class="aq">{NO_CHAT()}</p>}>
             <ul class="achats">
               <For each={chatLines()} keyed={false}>
                 {(a) => {
@@ -456,7 +461,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
                           <span class="anm">{ctx.label(channel())}</span>
                         </span>
                         <span class="aat ago">
-                          Open chat
+                          {t("assistant.approved.openChat")}
                           <Ic i="i-chev" class="ic" />
                         </span>
                         <Show when={shownFor(props.c, a())}>
@@ -477,16 +482,16 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
       </div>
       {/* A person's wiki (yours too), one row under Channels; a group has none of its own (Member wikis, under People). */}
       <Show when={!wikiGroup() && !blocked()}>
-        <section class="ads" data-sec="wiki" aria-label={owner() ? "Your wiki" : "Wiki"}>
+        <section class="ads" data-sec="wiki" aria-label={owner() ? t("assistant.approved.yourWiki") : t("assistant.wiki")}>
           <ul class="achats">
             <li>
-              <a class="ait achat awiki" href={hashOf(wikiPlace(contactWiki(id())))} aria-label={[owner() ? "Open your wiki" : `Open ${nameOf(props.c)}’s wiki`, docsLine(docs())].filter(Boolean).join(", ")} onClick={(e) => openWiki(e, id())}>
+              <a class="ait achat awiki" href={hashOf(wikiPlace(contactWiki(id())))} aria-label={joinFacts([owner() ? t("assistant.approved.openYourWiki") : t("assistant.approved.openWikiOf", { name: nameOf(props.c) }), docsLine(docs())].filter(Boolean))} onClick={(e) => openWiki(e, id())}>
                 <Pic icon="i-book" />
                 <span class="al1">
-                  <span class="anm">{owner() ? "Your wiki" : "Wiki"}</span>
+                  <span class="anm">{owner() ? t("assistant.approved.yourWiki") : t("assistant.wiki")}</span>
                 </span>
                 <span class="aat ago">
-                  Open wiki
+                  {t("assistant.approved.openWiki")}
                   <Ic i="i-chev" class="ic" />
                 </span>
                 <span class="al2 num"><bdi>{docsLine(docs())}</bdi></span>
@@ -506,9 +511,9 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
       {/* What the shipped page had stays under the drawn facts (B2): its settings, or the contact's thread with its search. */}
       <Show when={!blocked()}>
         <div class="ads aviewh">
-          <SegmentedControl class="aseg aview" aria-label="View" value={view()} onValueChange={(v: string | null) => v && setView(v as "settings" | "thread")}>
-            <SegmentedControlItem value="settings">Settings</SegmentedControlItem>
-            <SegmentedControlItem value="thread">Chat</SegmentedControlItem>
+          <SegmentedControl class="aseg aview" aria-label={t("assistant.w.view")} value={view()} onValueChange={(v: string | null) => v && setView(v as "settings" | "thread")}>
+            <SegmentedControlItem value="settings">{t("assistant.w.settings")}</SegmentedControlItem>
+            <SegmentedControlItem value="thread">{t("assistant.approved.chat")}</SegmentedControlItem>
           </SegmentedControl>
         </div>
       </Show>
@@ -526,22 +531,22 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
             <div class="ads" data-sec="block">
               <div class="alocked">
                 <Ic i="i-x" class="ic" />
-                <span>Messages are dropped on arrival. Nothing is answered or stored. Unblock sets them to Read only.</span>
+                <span>{t("assistant.approved.blockedHow")}</span>
               </div>
               <div class="aacts">
                 <button type="button" class="btn" onClick={() => void unblock()}>
-                  Unblock
+                  {t("assistant.approved.unblock")}
                 </button>
               </div>
             </div>
           </Match>
           <Match when={true}>
             <div class="ads" data-sec="access">
-              <h3>Access</h3>
+              <h3>{t("assistant.access")}</h3>
               <AccessChoice name={`tier-${id()}`} tier={tier() as Choice} caps={caps()} who={first()} live onTier={setTier} onCap={setCap} afterTools={<Show when={sharesCards()}><PublicCards c={props.c} who={first()} /></Show>} />
               {/* Trusted's comparison is a table, with no place for a switch: its own card under it. */}
               <Show when={tier() === "trusted" && sharesCards()}>
-                <ul class="acapl" aria-label="Cards">
+                <ul class="acapl" aria-label={t("assistant.approved.cards")}>
                   <PublicCards c={props.c} who={first()} />
                 </ul>
               </Show>
@@ -551,11 +556,11 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
                 <div class="akv">
                   <div>
                     <span class="ak">
-                      SMS from their number
-                      <span class="aq" id={`asms-${id()}`}><bdi>Reaches your assistant as them. Anyone can send an SMS in their name.</bdi></span>
+                      {t("assistant.approved.smsFrom")}
+                      <span class="aq" id={`asms-${id()}`}><bdi>{t("assistant.approved.smsFromHow")}</bdi></span>
                     </span>
                     <span class="av">
-                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label="SMS from their number" aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
+                      <Toggle class="u-switch" checked={smsIn()} disabled={offline()} aria-label={t("assistant.approved.smsFrom")} aria-describedby={`asms-${id()}`} onCheckedChange={(on: boolean) => void setSms(on)}>
                         <i />
                       </Toggle>
                     </span>
@@ -568,11 +573,11 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
             </div>
             <Show when={agent()}>
               <div class="ads" data-sec="agent">
-                <h3>Agent</h3>
+                <h3>{t("assistant.w.agent")}</h3>
                 <div class="akv">
                   <div>
                     <span class="ak">
-                      {first()}'s agent
+                      {t("assistant.approved.agentOf", { name: first() })}
                       <Show when={str(agent()!.note)}>
                         <span class="aq">{str(agent()!.note)}</span>
                       </Show>
@@ -580,7 +585,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
                     <span class="av">
                       <button type="button" class="btn" onClick={openAgent}>
                         <Ic i="i-bubble" class="ic" />
-                        Conversation
+                        {t("assistant.approved.conversation")}
                       </button>
                     </span>
                   </div>
@@ -594,29 +599,29 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
         </Show>
         <Show when={tier() !== "owner"}>
           <div class="ads">
-            <h3>Changes</h3>
+            <h3>{t("assistant.approved.changes")}</h3>
             <Changes entries={history()} nodes={ctx.d.nodes()} localNode={ctx.localNode()} />
             <Show
               when={removing()}
               fallback={
                 <div class="aacts" data-sec={blocked() ? undefined : "block"}>
                   <Show when={!blocked()}>
-                    <DoNow label="Block" aria-label={`Block ${nameOf(props.c)}`} onAct={block} />
+                    <DoNow label={t("assistant.block")} aria-label={t("assistant.approved.blockWho", { name: nameOf(props.c) })} onAct={block} />
                   </Show>
-                  <button type="button" class="btn ghost" ref={(el) => (removeBtn = el)} aria-label={`Remove ${nameOf(props.c)}`} onClick={askRemove}>
-                    Remove
+                  <button type="button" class="btn ghost" ref={(el) => (removeBtn = el)} aria-label={t("assistant.approved.removeWho", { name: nameOf(props.c) })} onClick={askRemove}>
+                    {t("assistant.w.remove")}
                   </button>
                 </div>
               }
             >
-              <div class="aacts arm" ref={sure} role="group" aria-label={`Remove ${nameOf(props.c)}?`} aria-describedby={`arw-${id()}`}>
+              <div class="aacts arm" ref={sure} role="group" aria-label={t("assistant.approved.removeAsk", { name: nameOf(props.c) })} aria-describedby={`arw-${id()}`}>
                 {/* What Remove takes with it: a person's wiki goes with them; a group's people keep theirs. */}
                 <p class="aq arw" id={`arw-${id()}`}>
                   {removeWords(nameOf(props.c), wikiGroup(), docs().all)}
                 </p>
-                <DoNow label="Remove contact" onAct={remove} />
+                <DoNow label={t("assistant.approved.removeContact")} onAct={remove} />
                 <button type="button" class="btn ghost" onClick={cancelRemove}>
-                  Cancel
+                  {t("assistant.w.cancel")}
                 </button>
               </div>
             </Show>
@@ -629,7 +634,7 @@ function Contact(props: { c: Row; line: number }): JSX.Element {
 
 /** A change to a contact refused: whose it was, as another's page may be open by then, over the hub's reason. */
 function sayRefused(name: string, reason: string): void {
-  say(`Couldn't update ${name}`, undefined, reason);
+  say(t("assistant.approved.couldntUpdate", { name }), undefined, reason);
 }
 
 /** Bumped as a press on a contact's public cards switch goes out and ends. */
@@ -652,14 +657,14 @@ function PublicCards(props: { c: Row; who: string }): JSX.Element {
   return (
     <li data-cap="public_cards">
       <span class="acn">
-        <b>{PUBLIC_CARDS_NAME}</b>
+        <b>{PUBLIC_CARDS_NAME()}</b>
         <Show when={on()}>
           <span class="aq" id={`apc-${id()}`}>
             {publicCardsNote(hubGroup(props.c))}
           </span>
         </Show>
       </span>
-      <Toggle class="u-switch" checked={on()} disabled={offline()} aria-label={`${PUBLIC_CARDS_NAME} for ${props.who}`} aria-describedby={on() ? `apc-${id()}` : undefined} onCheckedChange={(v: boolean) => cardPresses.press(id(), v, nameOf(props.c))}>
+      <Toggle class="u-switch" checked={on()} disabled={offline()} aria-label={t("assistant.forWho", { what: PUBLIC_CARDS_NAME(), who: props.who })} aria-describedby={on() ? `apc-${id()}` : undefined} onCheckedChange={(v: boolean) => cardPresses.press(id(), v, nameOf(props.c))}>
         <i />
       </Toggle>
     </li>
@@ -683,9 +688,9 @@ function MemberWikis(props: { c: Row }): JSX.Element {
   const members = createMemo(() => memberWikis(props.c, ctx.d.contacts(), (channel) => str((ctx.line(channel)?.member_address as Row | undefined)?.address)));
   return (
     <div class="ads" data-sec="member-wikis">
-      <h3>Member wikis</h3>
+      <h3>{t("assistant.approved.memberWikis")}</h3>
       <p class="aq"><bdi>{memberWikisLine(mode())}</bdi></p>
-      <Show when={members().length > 0} fallback={<p class="aq"><bdi>No accessible member wikis yet.</bdi></p>}>
+      <Show when={members().length > 0} fallback={<p class="aq"><bdi>{t("assistant.approved.noWikis")}</bdi></p>}>
         <ul class="achats amwk">
           <For each={members()} keyed={(m) => m.id}>
             {(m) => <MemberWikiRow id={m().id} name={m().owner ? "You" : m().name} owner={m().owner} />}
@@ -699,16 +704,16 @@ function MemberWikis(props: { c: Row }): JSX.Element {
 /** One person's wiki a group reaches: their name, how many docs, "Open wiki". */
 function MemberWikiRow(props: { id: string; name: string; owner: boolean }): JSX.Element {
   const docs = useWikiDocs(() => props.id);
-  const label = () => (props.owner ? "Your wiki" : `${props.name}’s wiki`);
+  const label = () => (props.owner ? t("assistant.approved.yourWiki") : t("assistant.approved.wikiOf", { name: props.name }));
   return (
     <li>
-      <a class="ait achat awiki" data-id={props.id} href={hashOf(wikiPlace(contactWiki(props.id)))} aria-label={[`Open ${props.owner ? "your wiki" : label()}`, docsLine(docs())].filter(Boolean).join(", ")} onClick={(e) => openWiki(e, props.id)}>
+      <a class="ait achat awiki" data-id={props.id} href={hashOf(wikiPlace(contactWiki(props.id)))} aria-label={joinFacts([props.owner ? t("assistant.approved.openYourWiki") : t("assistant.approved.openThis", { name: label() }), docsLine(docs())].filter(Boolean))} onClick={(e) => openWiki(e, props.id)}>
         <Pic name={props.name} />
         <span class="al1">
           <span class="anm">{label()}</span>
         </span>
         <span class="aat ago">
-          Open wiki
+          {t("assistant.approved.openWiki")}
           <Ic i="i-chev" class="ic" />
         </span>
         <span class="al2 num"><bdi>{docsLine(docs())}</bdi></span>
@@ -737,7 +742,7 @@ function TheirChannels(props: { c: Row }): JSX.Element {
   };
   return (
     <div class="ads" data-sec="channels">
-      <h3>How it writes to them</h3>
+      <h3>{t("assistant.approved.howItWrites")}</h3>
       <ul class="achl">
         <For each={addresses(props.c)} keyed={false}>
           {(a) => {
@@ -753,7 +758,7 @@ function TheirChannels(props: { c: Row }): JSX.Element {
                   </Show>
                 </div>
                 <StyleField
-                  of={`${name()} on ${channel()}`}
+                  of={t("assistant.approved.nameOn", { name: name(), channel: channel() })}
                   value={own().style}
                   inherits={inherits()}
                   onChange={(s) => void set("contact_channel.style_set", { contact: id(), channel: channel(), style: sentStyle(s) })}
@@ -825,20 +830,20 @@ function People(props: { c: Row }): JSX.Element {
     if (!names) return null;
     const out = await act("assistant.contact.update", { contact: str(props.c.id), member_names: names });
     if (!out.ok) return out.reason;
-    say(text ? "Name saved" : "Name cleared", auditOf(out));
+    say(text ? t("assistant.chat.nameSaved") : t("assistant.chat.nameCleared"), auditOf(out));
     return null;
   };
   // With no one to list, the section is left out: it never promises people the hub cannot name.
   return (
     <Show when={members().length > 0}>
       <div class="ads" data-sec="people">
-        <h3>People</h3>
-        <p class="aq"><bdi>{PEOPLE_HINT}</bdi></p>
+        <h3>{t("assistant.chat.members")}</h3>
+        <p class="aq"><bdi>{PEOPLE_HINT()}</bdi></p>
         <ul class="amems">
           <For each={members()} keyed={false}>
             {(h) => {
               const name = () => shown(h()).name;
-              const you = () => name() === "You" && !given().get(h());
+              const you = () => name() === t("assistant.w.you") && !given().get(h());
               const known = () => shown(h()).known;
               // The handle under the name: never a provider's id.
               const hand = () => shown(h()).handle;
@@ -902,7 +907,7 @@ function MemberName(props: { handle: string; shown: string; value: string; known
               <bdi>{props.shown}</bdi>
             </span>
           </span>
-          <span class="aat">{props.known ? "Rename" : "Name"}</span>
+          <span class="aat">{props.known ? t("assistant.w.rename") : t("assistant.w.name")}</span>
           <Show when={props.known && props.handle}>
             <span class="al2">
               <bdi>{props.handle}</bdi>
@@ -916,7 +921,7 @@ function MemberName(props: { handle: string; shown: string; value: string; known
           ref={(el) => (input = el)}
           class="ainp arn-in"
           type="text"
-          aria-label={`Name for ${props.shown}`}
+          aria-label={t("assistant.name.for", { who: props.shown })}
           autocomplete="off"
           autocorrect="off"
           spellcheck="false"
@@ -927,7 +932,7 @@ function MemberName(props: { handle: string; shown: string; value: string; known
             else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), close());
           }}
         />
-        <button type="button" class="ib arn-x" aria-label="Cancel" onPointerDown={(e) => e.preventDefault()} onClick={close}>
+        <button type="button" class="ib arn-x" aria-label={t("assistant.w.cancel")} onPointerDown={(e) => e.preventDefault()} onClick={close}>
           <Ic i="i-x" class="ic" />
         </button>
         <Show when={props.handle}>
@@ -947,9 +952,9 @@ function MemberName(props: { handle: string; shown: string; value: string; known
 function YourLines(): JSX.Element {
   return (
     <div class="ads">
-      <h3>Agent-to-agent communication</h3>
+      <h3>{t("assistant.a2a")}</h3>
       <p>
-        <bdi>Other agents ask yours for what they can't do: your messages and email, your Mac, your card. It approves or asks you, by the rules you've given it.</bdi>
+        <bdi>{t("assistant.a2aHow")}</bdi>
       </p>
     </div>
   );
@@ -980,13 +985,13 @@ function AddYourLine(): JSX.Element {
     const l = chosen();
     const k = ctx.handleKind(l);
     const h = normalHandle(k, handle());
-    if (!h) return void setWhy(handle().trim() ? handleRefusal(k) : `Add your ${HANDLE_FIELD[k].label.toLowerCase()}.`);
+    if (!h) return void setWhy(handle().trim() ? handleRefusal(k) : t("assistant.approved.addYour", { handle: midSentence(HANDLE_FIELD[k].label) }));
     const out = await act("assistant.contact.add_owner_line", { line: l, handle: h.address });
     if (!out.ok) return void setWhy(out.reason);
     setAdding(false);
     setHandle("");
     setWhy("");
-    say(`Added you on ${ctx.label(l)}`);
+    say(t("assistant.approved.addedYou", { channel: ctx.label(l) }));
   };
   return (
     <Show
@@ -996,7 +1001,7 @@ function AddYourLine(): JSX.Element {
           <div class="aacts">
             <button type="button" class="btn" onClick={() => setAdding(true)}>
               <Ic i="i-plus" class="ic" />
-              Add your contact
+              {t("assistant.approved.addContact")}
             </button>
           </div>
         </Show>
@@ -1010,8 +1015,8 @@ function AddYourLine(): JSX.Element {
         }}
       >
         <div class="afld">
-          <span>Channel</span>
-          <Sel value={chosen()} options={free().map((n) => [n, ctx.label(n)] as const)} label="Channel" onChange={(v) => void (setLine(v), setWhy(""))} />
+          <span>{t("assistant.channel")}</span>
+          <Sel value={chosen()} options={free().map((n) => [n, ctx.label(n)] as const)} label={t("assistant.channel")} onChange={(v) => void (setLine(v), setWhy(""))} />
         </div>
         <label class="afld">
           <span>{HANDLE_FIELD[kind()].label}</span>
@@ -1036,10 +1041,10 @@ function AddYourLine(): JSX.Element {
         </Show>
         <div class="aacts">
           <button type="submit" class="btn pri">
-            Add as you
+            {t("assistant.approved.addAsYou")}
           </button>
           <button type="button" class="btn ghost" onClick={() => (setAdding(false), setWhy(""))}>
-            Cancel
+            {t("assistant.w.cancel")}
           </button>
         </div>
       </form>
@@ -1063,7 +1068,7 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
     if (!args) return null;
     const out = await act("assistant.contact.update", args);
     if (!out.ok) return out.reason;
-    say("Name saved", auditOf(out));
+    say(t("assistant.chat.nameSaved"), auditOf(out));
     return null;
   }, say);
   onCleanup(() => naming.close());
@@ -1138,10 +1143,10 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
   };
   const label = (m: ThreadMessage): string => {
     if (m.name) return m.name;
-    if (m.from === "assistant" || m.from === "your_agent") return view() === "agent" ? "Your agent" : str(ctx.d.workspace()?.assistant_name) || ASSISTANT_NAME;
-    if (m.from === "their_agent") return `${first()}'s agent`;
-    if (m.from === "you") return "You";
-    return props.owner ? "You" : (sender(m)?.shown ?? first());
+    if (m.from === "assistant" || m.from === "your_agent") return view() === "agent" ? t("assistant.yourAgent") : str(ctx.d.workspace()?.assistant_name) || ASSISTANT_NAME;
+    if (m.from === "their_agent") return t("assistant.approved.agentOf", { name: first() });
+    if (m.from === "you") return t("assistant.w.you");
+    return props.owner ? t("assistant.w.you") : (sender(m)?.shown ?? first());
   };
   /** An SMS in a group that nothing proves: the name it came under, and its mark, drawn beside it (`senderParts`). */
   const bySms = (m: ThreadMessage) => {
@@ -1244,9 +1249,9 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
     <div class="ads athrd" ref={(el) => (box = el)} data-find-host="">
       <div class="athh">
         <Show when={props.agent}>
-          <SegmentedControl class="aseg" aria-label="Conversation" value={view()} onValueChange={(v: string | null) => v && props.onSrc(v as "messages" | "agent")}>
-            <SegmentedControlItem value="messages">Messages</SegmentedControlItem>
-            <SegmentedControlItem value="agent">Agent</SegmentedControlItem>
+          <SegmentedControl class="aseg" aria-label={t("assistant.approved.conversation")} value={view()} onValueChange={(v: string | null) => v && props.onSrc(v as "messages" | "agent")}>
+            <SegmentedControlItem value="messages">{t("assistant.messages")}</SegmentedControlItem>
+            <SegmentedControlItem value="agent">{t("assistant.w.agent")}</SegmentedControlItem>
           </SegmentedControl>
         </Show>
         <Show when={ids().length > 0}>
@@ -1254,14 +1259,14 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
         </Show>
         <Show when={props.chat}>
           <button type="button" class="btn" onClick={() => props.chat!()}>
-            Open chat
+            {t("assistant.approved.openChat")}
           </button>
         </Show>
         <Show when={full()}>
-          {(t) => (
-            <button type="button" class="btn" aria-label={`Full thread, ${t().title || "Thread"}`} onClick={() => openThread(t().id, t().project || null)}>
+          {(x) => (
+            <button type="button" class="btn" aria-label={t("assistant.approved.fullThread", { title: x().title || t("assistant.w.thread") })} onClick={() => openThread(x().id, x().project || null)}>
               <Ic i="i-open" class="ic" />
-              Full thread
+              {t("assistant.approved.fullThreadName")}
             </button>
           )}
         </Show>
@@ -1271,16 +1276,16 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
           <FindBar find={find} what="conversation" linked={false} tools={false} />
         </div>
       </Show>
-      <Show when={page()} fallback={<p class="aq"><bdi>{failed() ? "The thread could not be read." : ""}</bdi></p>}>
+      <Show when={page()} fallback={<p class="aq"><bdi>{failed() ? t("assistant.approved.notRead") : ""}</bdi></p>}>
         {(p) => (
           <>
             <Show when={p().more}>
               <button type="button" class="btn ghost amore" onClick={() => void more()}>
-                Earlier messages
+                {t("assistant.approved.earlier")}
               </button>
             </Show>
-            <Show when={shown().length > 0} fallback={<p class="aq"><bdi>No messages yet.</bdi></p>}>
-              <ol class="athr" ref={list} aria-label={view() === "agent" ? `${first()}'s agent and your agent` : `Messages with ${props.name}`}>
+            <Show when={shown().length > 0} fallback={<p class="aq"><bdi>{t("assistant.approved.noMessages")}</bdi></p>}>
+              <ol class="athr" ref={list} aria-label={view() === "agent" ? t("assistant.approved.agentsTalk", { name: first() }) : t("assistant.approved.messagesWith", { name: props.name })}>
                 <For each={shown()} keyed={false}>
                   {(m, i) => {
                     const prev = () => (i > 0 ? shown()[i - 1] : undefined);
@@ -1326,7 +1331,7 @@ function Thread(props: { contact: string; name: string; owner: boolean; line: st
                             </span>
                           </Show>
                           <Show when={m().text}>
-                            <p class={{ abub: true, amine: mine(m()) }}>{m().text}</p>
+                            <p class={{ abub: true, amine: mine(m()) }} lang={contentLang(str(m().text))}>{m().text}</p>
                           </Show>
                           <For each={m().files ?? []}>
                             {(f) => (
@@ -1366,41 +1371,41 @@ function ContactThreads(props: { threads: ContactThread[] }): JSX.Element {
   const [all, setAll] = createSignal(false);
   const shown = () => (all() ? history() : history().slice(0, HISTORY_SHOWN));
   const list = `athis-${++listed}`;
-  const title = (t: ContactThread) => t.title || "Thread";
+  const title = (x: ContactThread) => x.title || t("assistant.w.thread");
   const open = (t: ContactThread) => openThread(t.id, t.project || null);
-  const meta = (t: ContactThread) => (
+  const meta = (x: ContactThread) => (
     <span class="athm">
-      <Show when={t.current}>
-        <span class="acur">Current</span>
+      <Show when={x.current}>
+        <span class="acur">{t("assistant.approved.current")}</span>
       </Show>
-      <Show when={t.line}>
-        <span>{ctx.label(t.line)}</span>
+      <Show when={x.line}>
+        <span>{ctx.label(x.line)}</span>
       </Show>
-      <Show when={t.running} fallback={<span class="num"><bdi>{when(t.last_at)}</bdi></span>}>
-        <span class="acur">Running</span>
+      <Show when={x.running} fallback={<span class="num"><bdi>{when(x.last_at)}</bdi></span>}>
+        <span class="acur">{t("assistant.approved.running")}</span>
       </Show>
-      <Show when={t.state === "archived"}>
-        <span>Settled</span>
+      <Show when={x.state === "archived"}>
+        <span>{t("assistant.approved.settled")}</span>
       </Show>
     </span>
   );
   return (
     <div class="ads" data-sec="threads">
-      <h3>Threads</h3>
+      <h3>{t("assistant.w.threads")}</h3>
       <For each={currents()} keyed={(t) => t.id}>
-        {(t) => (
-          <div class="athc" data-id={t().id}>
-            <b class="atht">{title(t())}</b>
-            {meta(t())}
-            <button type="button" class="btn" aria-label={`Open thread ${title(t())}`} onClick={() => open(t())}>
-              Open thread
+        {(x) => (
+          <div class="athc" data-id={x().id}>
+            <b class="atht">{title(x())}</b>
+            {meta(x())}
+            <button type="button" class="btn" aria-label={t("assistant.approved.openThread", { title: title(x()) })} onClick={() => open(x())}>
+              {t("assistant.w.openThread")}
             </button>
           </div>
         )}
       </For>
       <Show when={history().length > 0}>
         <h4 class="athl">
-          History
+          {t("assistant.approved.history")}
           <span class="rc num">{history().length}</span>
         </h4>
         <ul class="athis" id={list}>
@@ -1417,7 +1422,7 @@ function ContactThreads(props: { threads: ContactThread[] }): JSX.Element {
         </ul>
         <Show when={history().length > HISTORY_SHOWN}>
           <button type="button" class="btn ghost amore" aria-expanded={all() ? "true" : "false"} aria-controls={list} onClick={() => setAll(!all())}>
-            {all() ? "Show fewer" : "Show all"}
+            {all() ? t("assistant.approved.fewer") : t("assistant.approved.showAll")}
           </button>
         </Show>
       </Show>

@@ -16,7 +16,7 @@ import { load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(here, "../src", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(here, "../src", rel), "utf8"));
 
 test("UX-05: the Inbox's heading is its title alone, never a count, empty or not", () => {
   const needs = source("asks/NeedsYou.tsx");

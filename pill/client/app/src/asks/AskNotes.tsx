@@ -6,12 +6,14 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { notePlace, notePlaceParts } from "../attach/format";
 import { askNotesFor, dropAskNote } from "./askNotes";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export function AskNoteChips(props: { ask: string; part: string }): JSX.Element {
   const notes = () => askNotesFor(props.ask, props.part);
   return (
     <Show when={notes().length > 0}>
-      <ol class="ank" aria-label="Notes with your answer">
+      <ol class="ank" aria-label={t("asks.notesWith")}>
         <For each={notes()}>
           {(n, i) => {
             // What it is on and where, as tokens: `Q3 chart · Box (35%, 61% · 29%×6%)`, `Q3 chart · Whole image`. A long
@@ -31,7 +33,7 @@ export function AskNoteChips(props: { ask: string; part: string }): JSX.Element 
                   </Show>
                 </span>
                 <span class="one anx">{n.text}</span>
-                <button type="button" class="ib" data-tip="Remove" aria-label={`Remove note ${i() + 1}`} onClick={() => dropAskNote(props.ask, props.part, n.id)}>
+                <button type="button" class="ib" data-tip={t("asks.removeTip")} aria-label={t("asks.removeNote", { n: i() + 1 })} onClick={() => dropAskNote(props.ask, props.part, n.id)}>
                   <Ic i="i-x" class="ic s" />
                 </button>
               </li>

@@ -6,6 +6,8 @@
 import { imageRef } from "../md/imageRef";
 import { extOf, kindOf, looksLikePath, nameOf, safeMediaType } from "../files/fileLinks";
 import type { Kind } from "../files/fileLinks";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export type MediaKind = "image" | "video" | "pdf" | "audio";
 
@@ -146,12 +148,12 @@ export function attachmentName(item: Row, shown: Shown = shownAs(item)): string 
   const at = s(item.at);
   const name = at.split("/").pop() ?? "";
   if (shown.as === "media" || shown.as === "kept" || /^(sha256:|pill-att:|att_)/i.test(at) || /^[0-9a-f]{32,}$/i.test(name) || !name) {
-    return shown.as === "media" ? FALLBACK[shown.media] : "File";
+    return shown.as === "media" ? FALLBACK[shown.media] : t("asks.kind.file");
   }
   return at;
 }
 
-const FALLBACK: Record<MediaKind, string> = { image: "Picture", video: "Clip", audio: "Recording", pdf: "PDF" };
+const FALLBACK: Record<MediaKind, string> = { get image() { return t("asks.picture"); }, get video() { return t("asks.clip"); }, get audio() { return t("asks.recording"); }, pdf: "PDF" };
 
 /**
  * What kind of thing it is, in a word, for the line beside it when it has no note of its own; none when the word would
@@ -159,7 +161,7 @@ const FALLBACK: Record<MediaKind, string> = { image: "Picture", video: "Clip", a
  */
 export function kindWord(shown: Shown): string {
   if (shown.as === "media") return FALLBACK[shown.media];
-  if (shown.as === "file") return shown.kind === "picture" ? "Picture" : shown.kind === "pdf" ? "PDF" : shown.kind === "video" ? "Clip" : shown.kind === "audio" ? "Recording" : shown.kind === "html" ? "Web page" : "";
+  if (shown.as === "file") return shown.kind === "picture" ? t("asks.picture") : shown.kind === "pdf" ? "PDF" : shown.kind === "video" ? t("asks.clip") : shown.kind === "audio" ? t("asks.recording") : shown.kind === "html" ? t("asks.kind.web") : "";
   return "";
 }
 
@@ -186,8 +188,8 @@ export function attachmentKeys<T extends Row>(items: readonly T[]): Array<{ key:
 export function attachmentNoteName(item: Row, n: number, total: number, shown: Shown = shownAs(item)): string {
   const name = attachmentName(item, shown);
   if (total < 2 || n < 1) return name;
-  const word = shown.as === "media" ? FALLBACK[shown.media] : kindWord(shown) || "File";
-  return name === word || name === "File" ? `${word} #${n}` : `${word} #${n} (${name})`;
+  const word = shown.as === "media" ? FALLBACK[shown.media] : kindWord(shown) || t("asks.kind.file");
+  return name === word || name === t("asks.kind.file") ? `${word} #${n}` : `${word} #${n} (${name})`;
 }
 
 /** The icon a thing it brings is drawn with, from the app's sprite. */

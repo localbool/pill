@@ -30,6 +30,8 @@ import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
 import { watchLoads } from "../shell/frameGuard";
 import { paletteKey } from "../appearance/active";
 import { lessMotion, onMotion } from "../appearance/motion";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 /**
  * How long a diagram may take to draw, and the frame to start once its page is set (not counting Mermaid's own bundle
@@ -81,7 +83,7 @@ function openFrame(): Frame {
   el.setAttribute("sandbox", "allow-scripts");
   el.setAttribute("aria-hidden", "true");
   el.setAttribute("tabindex", "-1");
-  el.setAttribute("title", "Diagram drawing");
+  el.setAttribute("title", t("wiki.dia.drawing"));
   el.setAttribute("style", FRAME_STYLE);
   el.className = "wk-mmd-frame";
   const waiting: Frame["waiting"] = new Map();
@@ -350,12 +352,12 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
     // The drawn diagram's own SVG, held as a file on this device: the overlay draws it from a `data:` address of its
     // checked bytes, zoomed and panned as any picture.
     const blob = blobOfDataUrl(s.url);
-    if (blob) openDeliverableOverlay({ target: { kind: "local", blob, name: `${title() || "Diagram"}.svg` }, context: "page", backLabel: "Back", title: title() || "Diagram" });
+    if (blob) openDeliverableOverlay({ target: { kind: "local", blob, name: `${title() || t("wiki.dia.name")}.svg` }, context: "page", backLabel: t("wiki.w.back"), title: title() || t("wiki.dia.name") });
   };
   // The frame scrolls sideways when the diagram is wider than the column, and only then takes a tab stop, named, so a
   // keyboard can read it (as a table's box does, `md/Words.tsx`).
   let scroller: HTMLDivElement | undefined;
-  const reach = () => scroller && focusScroller(scroller, `${title()}. Scrolls sideways.`);
+  const reach = () => scroller && focusScroller(scroller, t("wiki.dia.scrolls", { title: title() }));
   let sizes: ResizeObserver | undefined;
   onCleanup(() => sizes?.disconnect());
   const watch = (el: HTMLDivElement) => {
@@ -370,7 +372,7 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
         when={state().s !== "no"}
         fallback={
           <div class="wk-blk-x">
-            <p class="wk-blk-why">This diagram couldn’t be drawn</p>
+            <p class="wk-blk-why">{t("wiki.dia.couldnt")}</p>
             <pre class="wk-blk-src">
               <code>{props.source}</code>
             </pre>
@@ -385,7 +387,7 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
               </div>
               <figcaption class="wk-cap">
                 <span class="wk-cap-t">{title()}</span>
-                <button type="button" class="u-ib wk-zoom" aria-label="Open the diagram larger" title="Open the diagram larger" onClick={open}>
+                <button type="button" class="u-ib wk-zoom" aria-label={t("wiki.dia.larger")} title={t("wiki.dia.larger")} onClick={open}>
                   <Ic i="i-full" class="ic" />
                 </button>
               </figcaption>

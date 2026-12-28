@@ -7,6 +7,8 @@
 import { currencyCode } from "./currency";
 import { amountWords } from "./spendApproval";
 import { prSettled } from "./prPreflight";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -192,8 +194,8 @@ export function readPreflight(spec: unknown): Preflight {
     lineItems: list(x.line_items).map(readLine).filter((v): v is LineItem => !!v).slice(0, 48),
     totals: readTotals(x.totals),
     // A document to sign says what the yes does (NI-W6): `Approve to sign`, unless the asker named its own.
-    approveLabel: clean(x.approve_label, 40) || (category === "signature" ? "Approve to sign" : "Approve"),
-    declineLabel: clean(x.decline_label, 40) || "Decline",
+    approveLabel: clean(x.approve_label, 40) || (category === "signature" ? t("inbox.pre.sign") : t("inbox.w.approve")),
+    declineLabel: clean(x.decline_label, 40) || t("inbox.w.decline"),
     outwardKind: clean(x.outward_kind, 64),
     outwardActionId: idOf(x.outward_action_id),
   };
@@ -205,13 +207,13 @@ export const isPreflightPart = (part: unknown): boolean => isPreflightSpec(o(par
 
 /** The category, as its chip names it. */
 export function categoryWord(c: PreflightCategory): string {
-  return c === "signature" ? "Signature" : c === "finance" ? "Finance" : c === "deploy" ? "Deploy" : c === "pull_request" ? "Pull request" : "Change";
+  return c === "signature" ? t("inbox.pre.signature") : c === "finance" ? t("inbox.pre.finance") : c === "deploy" ? t("inbox.pre.deploy") : c === "pull_request" ? t("inbox.pre.pr") : t("inbox.pre.change");
 }
 
 /** What a row in Inbox prints for one: it has no tick, it is reviewed on its ask. */
 export function preflightRowWords(spec: unknown): string {
   const c = readPreflight(spec).category;
-  return c === "signature" ? "Review to sign" : c === "finance" ? "Review payment" : c === "deploy" ? "Review deploy" : c === "pull_request" ? "Review pull request" : "Review change";
+  return c === "signature" ? t("inbox.pre.reviewSign") : c === "finance" ? t("inbox.pre.reviewPayment") : c === "deploy" ? t("inbox.pre.reviewDeploy") : c === "pull_request" ? t("inbox.pre.reviewPr") : t("inbox.pre.reviewChange");
 }
 
 /** Whether any line or total carries a debit or a credit: then it is a ledger, read in two columns. */
@@ -243,15 +245,15 @@ export function balanceOf(p: Pick<Preflight, "lineItems" | "totals">): Balance |
 /** The fault a ledger that does not balance names; "" for one that does. */
 export function balanceFault(b: Balance | null, currency: string): string {
   if (!b || b.balanced) return "";
-  if (b.totalsDiffer) return "Totals differ from lines";
-  if (b.debit === b.credit) return "Nothing to post";
-  return `Out of balance ${money(Math.abs(b.diff), currency)}`;
+  if (b.totalsDiffer) return t("inbox.pre.totals");
+  if (b.debit === b.credit) return t("inbox.pre.nothing");
+  return t("inbox.pre.outBy", { amount: money(Math.abs(b.diff), currency) });
 }
 
 /** A file's type as its chip says it: `PDF`, `CSV`, `DOCX`; "" where it has no short name. */
 export function mimeWord(type: string): string {
-  const t = type.trim().toLowerCase();
-  if (!t) return "";
+  const x = type.trim().toLowerCase();
+  if (!x) return "";
   const known: Record<string, string> = {
     "application/pdf": "PDF",
     "text/csv": "CSV",
@@ -270,10 +272,10 @@ export function mimeWord(type: string): string {
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "XLSX",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation": "PPTX",
     "text/calendar": "ICS",
-    "application/vnd.pill.release+json": "Release",
+    "application/vnd.pill.release+json": t("inbox.pre.release"),
   };
-  if (known[t]) return known[t]!;
-  const sub = t.split("/")[1]?.split(/[;+]/)[0] ?? "";
+  if (known[x]) return known[x]!;
+  const sub = x.split("/")[1]?.split(/[;+]/)[0] ?? "";
   return /^[a-z0-9]{2,5}$/.test(sub) ? sub.toUpperCase() : "";
 }
 
@@ -296,9 +298,9 @@ export const money = (amount: number | null, currency: string): string => (amoun
 /** A signer's state, as its chip says it. */
 export function signerWord(status: string): { word: string; tone: ChipTone } {
   if (!status) return { word: "", tone: "quiet" };
-  if (status === "signed" || status === "completed") return { word: "Signed", tone: "ok" };
-  if (status === "declined" || status === "voided") return { word: status === "declined" ? "Declined" : "Voided", tone: "fault" };
-  if (status === "sent" || status === "delivered") return { word: status === "sent" ? "Sent" : "Delivered", tone: "quiet" };
+  if (status === "signed" || status === "completed") return { word: t("inbox.pre.signed"), tone: "ok" };
+  if (status === "declined" || status === "voided") return { word: status === "declined" ? t("inbox.declined") : t("inbox.pre.voided"), tone: "fault" };
+  if (status === "sent" || status === "delivered") return { word: status === "sent" ? t("inbox.sent") : t("inbox.pre.delivered"), tone: "quiet" };
   return { word: status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " "), tone: "quiet" };
 }
 
@@ -308,7 +310,7 @@ export function preflightDone(part: unknown, p: Pick<Preflight, "approveLabel" |
   const pr = p.category === "pull_request" ? prSettled(part) : null;
   if (pr) return pr;
   const v = s(o(o(o(part).answer).value).kind);
-  if (v === "no") return { word: "Declined", no: true };
-  if (v === "text") return { word: "Answered in words", no: true };
-  return { word: p.category === "signature" ? "Approved to sign" : "Approved", no: false };
+  if (v === "no") return { word: t("inbox.declined"), no: true };
+  if (v === "text") return { word: t("inbox.inWords"), no: true };
+  return { word: p.category === "signature" ? t("inbox.pre.approvedSign") : t("inbox.approved"), no: false };
 }

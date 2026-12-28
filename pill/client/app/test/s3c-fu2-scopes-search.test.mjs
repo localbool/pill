@@ -11,9 +11,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const hive = await load("thread/hive-activity");
 const order = await load("search/order", { "@pill/sync": 'import { THREADS_PAGE_QUERY_MAX } from "../../../sync/src/frames";' });
@@ -84,7 +85,7 @@ test("an outcome with no check-ins draws no fold; one past a page says how many 
   assert.match(ci, /scoped\(\) \? loadMoreLabel\(page\.state\(\), props\.held \?\? 0\) : "Load more"/, "counted from the scoped rows drawn (R2-M2)");
   // Its name starts with the words shown, count and all (WCAG 2.5.3 label in name), then says what it loads.
   assert.match(ci, /class="pgm" aria-label=\{moreName\(\)\}/);
-  assert.match(ci, /return label === "Load more" \? "Load more check-ins" : `\$\{label\}, check-ins`;/);
+  assert.match(ci, /return !page\.state\(\)\.loading && !scoped\(\) \? "Load more check-ins" : `\$\{label\}, check-ins`;/);
   assert.match(source("shell/sync.css"), /@media \(pointer:coarse\)\{\.pgm\{height:44px\}\}/, "44px to a finger");
 });
 

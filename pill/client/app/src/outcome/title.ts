@@ -3,6 +3,9 @@
 // written stays the row's tooltip and what Find matches, so nothing of it is lost. What closes a task, in words, lives
 // here too: neither needs a page, so both are read by the unit tests as they are.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
+
 /** A title as it is drawn: each line trimmed and empty ones dropped (as `Long.tsx`'s `lines`). */
 const lines = (s: string): string =>
   s
@@ -43,9 +46,9 @@ type Row = Record<string, unknown>;
 export function closesText(i: Row, me: string | null = null): string {
   const c = (i.closes_on ?? {}) as Row;
   const h = (i.holder ?? {}) as Row;
-  if (c.kind === "manual") return h.kind === "member" && h.member === me ? "Manual, You" : "Manual, Holder";
-  if (c.kind === "answer") return "Ask answered";
-  if (c.kind === "check") return c.version ? `${str(c.name)} passes on ${str(c.version)}` : `${str(c.name)} passes`;
-  if (c.kind === "event") return `${str(c.pattern)} reported`;
+  if (c.kind === "manual") return h.kind === "member" && h.member === me ? t("project.closes.manualYou") : t("project.closes.manualHolder");
+  if (c.kind === "answer") return t("project.closes.answered");
+  if (c.kind === "check") return c.version ? t("project.closes.passesOn", { check: str(c.name), version: str(c.version) }) : t("project.closes.passes", { check: str(c.name) });
+  if (c.kind === "event") return t("project.closes.reported", { event: str(c.pattern) });
   return "";
 }

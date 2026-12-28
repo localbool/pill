@@ -10,9 +10,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 
 const E = await load("asks/askEdits");
 const R = await load("asks/rowAnswer");
@@ -168,7 +169,7 @@ test("an app newer than its hub never confirms unseen what that hub still makes;
   // Read from the line's welcome, by the name both sides say; the blocks stand beside the editor on every surface.
   assert.match(source("asks/setupPush.ts"), /readTeamAloneWith\(\(\) => status\(\)\?\.features\?\.includes\(TEAM_ALONE_FEATURE\) === true\);/);
   assert.match(source("asks/setupPush.ts"), /TEAM_ALONE_FEATURE = "project_propose_team"/);
-  assert.match(readFileSync(resolve(HERE, "../../sync/src/frames.ts"), "utf8"), /PROJECT_PROPOSE_TEAM = "project_propose_team"/);
+  assert.match(asEnglish(readFileSync(resolve(HERE, "../../sync/src/frames.ts"), "utf8")), /PROJECT_PROPOSE_TEAM = "project_propose_team"/);
   assert.match(source("asks/ProposalEditor.tsx"), /return keepsBlocks\(proposalOf\(part\)\) \|\| unseenSections\(part\);/);
 });
 
@@ -213,7 +214,7 @@ test("when: a model reads as its name, Use default as `default`; parity with @pi
   }
   // The app's copy says the same as the sync package's, word for word where it reads a model.
   const app = source("asks/when.ts");
-  const sync = readFileSync(resolve(HERE, "../../sync/src/when.ts"), "utf8");
+  const sync = asEnglish(readFileSync(resolve(HERE, "../../sync/src/when.ts"), "utf8"));
   for (const line of ['return v.model === undefined || v.model === null ? "default" : modelName(v);', 'if (v.kind === "model") return (modelName(v) ?? "") !== "";']) {
     assert.ok(app.includes(line), `app: ${line}`);
     assert.ok(sync.includes(line), `sync: ${line}`);
@@ -256,7 +257,7 @@ test("the editors: locked words, no Node, no mid-dot; a setup is a name, an icon
   const ps = source("asks/ProjectSetupEditor.tsx");
   // Its icon and name, its team, and nothing else to fill in or take out.
   assert.deepEqual([...new Set([...ps.matchAll(/setField\("(\w+)"/g)].map((m) => m[1]))].sort(), ["icon", "name"]);
-  assert.match(ps, /const TEAM = \[\s*\{ key: "hive"[^}]*\},\s*\{ key: "workhorse"[^}]*\},\s*\] as const;/);
+  assert.match(ps, /const TEAM = \[\s*\{ key: "hive", name: "Hive",[^\n]*\},\s*\{ key: "workhorse", name: "Workhorse",[^\n]*\},\s*\] as const;/);
   assert.equal((ps.match(/<LineField /g) ?? []).length, 1, "the name alone");
   const code = ps.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
   assert.doesNotMatch(code, /AreaField|What it is for|Take out|summary|\broles\b(?!")|folders|repos|gates|memory|rules|outcomes|first_discussion/);
@@ -266,7 +267,7 @@ test("the editors: locked words, no Node, no mid-dot; a setup is a name, an icon
 });
 
 test("a sealed side's note is the record's own words", () => {
-  assert.equal(E.NEW_PROJECT_IS_OPEN, "An open project, outside any sealed compartment: every open thread can read its name.");
+  assert.equal(E.NEW_PROJECT_IS_OPEN(), "An open project, outside any sealed compartment: every open thread can read its name.");
 });
 
 test("a made setup names its project and its setup discussion; an older hub's, the project alone", () => {
@@ -310,11 +311,11 @@ test("a held edit is never let past unsent: an ask not in the copy is read fresh
   try {
     // Not in the copy, and the hub's record can't be read: refused, nothing sent, the draft kept.
     H.hold(ask, "p", { edit: { draft } });
-    assert.equal(await S.flushEdits(ask, ["p"]), S.EDIT_UNREAD);
+    assert.equal(await S.flushEdits(ask, ["p"]), S.EDIT_UNREAD());
     assert.deepEqual(globalThis.__sent, [], "no ask.edit, and so no yes after it");
     assert.deepEqual(globalThis.__reads, [[ask, "fresh"]], "read fresh from the hub");
     assert.deepEqual(H.heldNow(ask, "p").edit, { draft }, "the draft stays");
-    assert.equal(H.heldNow(ask, "p").why, S.EDIT_UNREAD);
+    assert.equal(H.heldNow(ask, "p").why, S.EDIT_UNREAD());
     // Read from the hub: the edit goes with the revision read there, and taken, the draft is let go.
     globalThis.__fetched = { [ask]: { id: ask, state: "open", rev: 7, parts: [part] } };
     assert.equal(await S.flushEdits(ask, ["p"]), null);
@@ -338,7 +339,7 @@ test("a held edit is never let past unsent: an ask not in the copy is read fresh
 test("an edit refused says what to change; only a lost connection says try again", () => {
   assert.equal(E.editRefusalWords("a project's name cannot be empty"), "Name the project.");
   assert.equal(E.editRefusalWords("pick a model: name one"), "Pick a model from the list.");
-  assert.equal(E.editRefusalWords("connection lost"), E.EDIT_NOT_SENT);
+  assert.equal(E.editRefusalWords("connection lost"), E.EDIT_NOT_SENT());
   for (const r of ["a project's name cannot be empty", "a project's name holds at most 400 characters"]) assert.doesNotMatch(E.editRefusalWords(r), /try again/i, r);
 });
 
@@ -369,7 +370,7 @@ test("an answered model reads back its model, never Given; the workhorse's limit
   const stepper = source("kit/AtOnceStepper.tsx");
   assert.match(stepper, /floor\?: 1;/);
   assert.match(stepper, /\(!!props\.floor && \(shown\(\) \?\? 0\) <= props\.floor\)/, "− off at the floor");
-  assert.match(source("asks/ProjectSetupEditor.tsx"), /floor=\{t\.usual === null \? undefined : 1\}/, "the workhorse alone");
+  assert.match(source("asks/ProjectSetupEditor.tsx"), /floor=\{x\.usual === null \? undefined : 1\}/, "the workhorse alone");
 });
 
 test("the text proposal is gated on Answer in words opened, never on words held (P1-2)", () => {
@@ -388,8 +389,8 @@ test("Step 4b: a role's or a routine's blocks stay beside its open editor; an un
   for (const p of [role, create, turn, script]) assert.equal(E.keepsBlocks(p), true, `${p.kind}: its grants, schedule or programs read beside the fields`);
   for (const p of [E.proposalOf(setting("rule.add", { text: "x" })), E.proposalOf(setting("project.create", { name: "Atlas" })), E.proposalOf(setup({ name: "Books" }))]) assert.equal(E.keepsBlocks(p), false, p.kind);
   assert.match(source("asks/ProposalEditor.tsx"), /return keepsBlocks\(proposalOf\(part\)\) \|\| unseenSections\(part\);/);
-  assert.equal(E.editRefusalWords("`may_use` names an integration `x` the role cannot reach"), E.EDIT_NOT_TAKEN);
-  assert.equal(E.editRefusalWords("bad `field` in ProposalPatch"), E.EDIT_NOT_TAKEN, "never a command's or a field's names");
+  assert.equal(E.editRefusalWords("`may_use` names an integration `x` the role cannot reach"), E.EDIT_NOT_TAKEN());
+  assert.equal(E.editRefusalWords("bad `field` in ProposalPatch"), E.EDIT_NOT_TAKEN(), "never a command's or a field's names");
 });
 
 test("Step 4c: a standing approval is never edited as words; an edit refused for the ask itself says so as an answer's would", () => {
@@ -397,7 +398,7 @@ test("Step 4c: a standing approval is never edited as words; an edit refused for
   assert.equal(E.proposalOf(setting("rule.add", { text: "Be kind", kind: { kind: "way" } })).text, "Be kind");
   assert.equal(E.proposalOf(setting("rule.edit", { rule: "rul_1", text: "x", standing: { gate: "deploy" } })), null);
   for (const r of ["the ask is answered or withdrawn", "that part is answered already: take the answer back first", "this ask is for another member", "this ask is for Hive, in thr_x"]) {
-    assert.notEqual(E.editRefusalWords(r), E.EDIT_NOT_TAKEN, r);
+    assert.notEqual(E.editRefusalWords(r), E.EDIT_NOT_TAKEN(), r);
     assert.doesNotMatch(E.editRefusalWords(r), /`|thr_/, r);
   }
   assert.equal(E.editRefusalWords("this ask is for another member"), "This ask is for someone else.");
@@ -408,13 +409,13 @@ test("Step 4c: a standing approval is never edited as words; an edit refused for
 
 test("a part answered already is said as any answer's conflict, never the generic not-sent", async () => {
   const F = await load("asks/refusal");
-  assert.equal(F.refusalWords("that part is answered already: take the answer back first"), F.ALREADY_ANSWERED);
-  assert.equal(F.refusalWords("the ask is already answered"), F.ALREADY_ANSWERED);
+  assert.equal(F.refusalWords("that part is answered already: take the answer back first"), F.ALREADY_ANSWERED());
+  assert.equal(F.refusalWords("the ask is already answered"), F.ALREADY_ANSWERED());
   // A draft's two phrasings (`edit_draft`, `answer_draft`).
-  assert.equal(F.refusalWords("that draft is answered already: take the answer back first"), F.ALREADY_ANSWERED);
-  assert.equal(F.refusalWords("a draft of it is answered already"), F.ALREADY_ANSWERED);
+  assert.equal(F.refusalWords("that draft is answered already: take the answer back first"), F.ALREADY_ANSWERED());
+  assert.equal(F.refusalWords("a draft of it is answered already"), F.ALREADY_ANSWERED());
   assert.equal(F.faultKindOf(F.refusalWords("that part is answered already: take the answer back first")), "conflict");
-  assert.notEqual(F.refusalWords("that part is answered already"), F.ANSWER_NOT_SENT);
+  assert.notEqual(F.refusalWords("that part is answered already"), F.ANSWER_NOT_SENT());
 });
 
 test("the comment folds only while it holds nothing: words, a file, a reference or an upload keep it open", async () => {

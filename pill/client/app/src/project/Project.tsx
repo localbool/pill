@@ -27,25 +27,27 @@ import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { Notices, WaitingOnYou, WorkingNow } from "../glance/Glance";
 import { fill, flag, tally, type Tally } from "../glance/model";
 import { useReadPast } from "./readPast";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
 
 /** An outcome's row: its name, how much of its open work is active, and what holds it up. */
 function OutcomeRow(props: { name: string; t: Tally; tag?: string; onOpen?: () => void }): JSX.Element {
-  const t = createMemo(() => props.t);
+  const x = createMemo(() => props.t);
   return (
     <button type="button" class="gl-oc num" onClick={() => props.onOpen?.()}>
       <span class="gl-on">
         <span class="gl-t">{lines(props.name)}</span>
         <Show when={props.tag}>{(tag) => <span class="gl-tag">{tag()}</span>}</Show>
       </span>
-      <Show when={t().open} fallback={<span class="sr">Nothing open</span>}>
+      <Show when={x().open} fallback={<span class="sr">{t("project.nothingOpen")}</span>}>
         <span class="gl-d" aria-hidden="true">
-          <Show when={fill(t())}>{(w) => <i style={{ width: `${w()}%` }} />}</Show>
+          <Show when={fill(x())}>{(w) => <i style={{ width: `${w()}%` }} />}</Show>
         </span>
         <span class="gl-of">
-          <b>{t().active}</b> of {t().open} active
+          <b>{x().active}</b> {t("project.ofActive", { n: x().open })}
         </span>
       </Show>
-      <Show when={flag(t())}>{(says) => <span class="gl-st">{says()}</span>}</Show>
+      <Show when={flag(x())}>{(says) => <span class="gl-st">{says()}</span>}</Show>
     </button>
   );
 }
@@ -124,7 +126,7 @@ export function Project(props: { id: string }): JSX.Element {
           </h1>
           <SyncChromeStatus />
           <button type="button" class="btn pj-nd" onClick={discuss}>
-            New discussion
+            {t("project.newDiscussion")}
           </button>
         </div>
       </Show>
@@ -136,28 +138,28 @@ export function Project(props: { id: string }): JSX.Element {
           when={top().length || later().length || owed().length || (hubOtherCount() ?? 0) > 0}
           fallback={
             <div class="pj-none">
-              <p class="nil">No outcomes yet</p>
-              <p class="q">Tell Hive what done looks like. It asks what it needs, then opens the outcome.</p>
+              <p class="nil">{t("project.noOutcomes")}</p>
+              <p class="q">{t("project.noOutcomesHow")}</p>
             </div>
           }
         >
           <section class="gl-p" aria-labelledby="gl-out">
             <div class="gl-h">
-              <h2 id="gl-out">Outcomes</h2>
+              <h2 id="gl-out">{t("project.outcomes")}</h2>
               <PriorityInfo />
             </div>
-            <ol class="gl-l" aria-label="Outcomes">
+            <ol class="gl-l" aria-label={t("project.outcomes")}>
               <For each={[...top(), ...later()]} keyed={(o) => str(o.id)}>
                 {(o) => (
                   <li class="gl-r gl-ro cpw" {...dragProps(() => ({ kind: "outcome", id: str(o().id), title: str(o().title) }))}>
-                    <OutcomeRow name={str(o().title)} tag={o().state === "later" ? "Later" : undefined} t={tallyOf(under()(str(o().id)))} onOpen={() => open(str(o().id))} />
-                    <CopyIdButton id={str(o().id)} kind="outcome" class="ib cpr" small label={`Copy ID for ${str(o().title)}`} />
+                    <OutcomeRow name={str(o().title)} tag={o().state === "later" ? t("project.w.later") : undefined} t={tallyOf(under()(str(o().id)))} onOpen={() => open(str(o().id))} />
+                    <CopyIdButton id={str(o().id)} kind="outcome" class="ib cpr" small label={t("project.copyIdFor", { title: str(o().title) })} />
                   </li>
                 )}
               </For>
               <Show when={other().open > 0}>
                 <li class="gl-r gl-ro">
-                  <OutcomeRow name="Other" t={other()} onOpen={() => open(OTHER_OUTCOME)} />
+                  <OutcomeRow name={t("project.other")} t={other()} onOpen={() => open(OTHER_OUTCOME)} />
                 </li>
               </Show>
             </ol>

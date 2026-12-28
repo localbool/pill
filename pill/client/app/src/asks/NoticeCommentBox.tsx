@@ -21,6 +21,8 @@ import { insertAt } from "../dictation/record";
 import { signedIf } from "../dictation/signature";
 import { VoiceBar, VoiceNotice, useVoiceHost } from "../dictation/voiceHost";
 import "./notice-sheet.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export { formatNoticeComment };
 
@@ -95,7 +97,7 @@ export function CommentButton(props: { comment: NoticeComment; class?: string })
           props.comment.setError("");
           props.comment.setOpen(true);
         }}>
-        Comment
+        {t("asks.comment")}
       </button>
     </Show>
   );
@@ -160,16 +162,16 @@ export function NoticeCommentBox(props: {
     // Sent: the field folds and says so now, never once the hub has answered.
     c.setDraft("");
     fold();
-    toast("Sent to thread");
+    toast(t("asks.not.sentThread"));
     sent.catch((e: unknown) => {
-      const why = e instanceof Error && e.message ? e.message : "Not sent";
+      const why = e instanceof Error && e.message ? e.message : t("asks.notSent");
       // The same notice still there, nothing new typed: the words come back in its field, to send again.
       if (c.alive() && c.epoch() === epoch && !c.draft().trim()) {
         c.setDraft(typed);
         c.setDictated(spoken);
         c.setOpen(true);
         setError(why);
-        toast({ text: "Comment not sent", tone: "fault" });
+        toast({ text: t("asks.not.commentNot"), tone: "fault" });
         return;
       }
       // Anywhere else: kept for that notice (its Comment opens with them), and said, with the way to its thread.
@@ -181,7 +183,7 @@ export function NoticeCommentBox(props: {
           return null;
         }
       })();
-      toast({ text: "Comment not sent", subtitle: why, tone: "fault", actions: [{ label: "Open thread", run: () => go({ project, screen: { kind: "thread", id: thread } }, { under: null }) }] });
+      toast({ text: t("asks.not.commentNot"), subtitle: why, tone: "fault", actions: [{ label: t("asks.w.openThread"), run: () => go({ project, screen: { kind: "thread", id: thread } }, { under: null }) }] });
     });
   };
   const onKey = (e: KeyboardEvent) => {
@@ -205,11 +207,11 @@ export function NoticeCommentBox(props: {
     onCleanup(() => window.removeEventListener("keydown", onEscape, true));
   }
   return (
-    <div class={{ "nc-box": true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined} role="group" aria-label="Comment" ref={(el) => (box = el)}>
+    <div class={{ "nc-box": true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined} role="group" aria-label={t("asks.comment")} ref={(el) => (box = el)}>
       <textarea
         class="u-input nc-input"
-        aria-label="Comment"
-        placeholder="Add a comment…"
+        aria-label={t("asks.comment")}
+        placeholder={t("asks.not.addComment")}
         rows={3}
         value={c.draft()}
         ref={(el) => ((field = el), queueMicrotask(() => el.focus({ preventScroll: true })))}
@@ -240,10 +242,10 @@ export function NoticeCommentBox(props: {
         />
         <span class="nc-acts">
           <button type="button" class={b()} onClick={fold}>
-            Cancel
+            {t("asks.w.cancel")}
           </button>
           <button type="button" class={`${b()} pri`} disabled={!c.draft().trim()} onClick={() => submit()}>
-            Send
+            {t("asks.w.send")}
           </button>
         </span>
       </div>

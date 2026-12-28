@@ -110,8 +110,8 @@ test("pickers: a Later outcome is named so in a task's Move to and a routine's o
   const task = source("outcome/Task.tsx");
   const menu = task.slice(task.indexOf("export function TaskMenu"));
   assert.match(task, /import \{ outcomeLabel, pickableOutcomes \} from "\.\/pickable";/);
-  assert.match(menu, /Move to \{outcomeLabel\(str\(o\(\)\.title\), o\(\)\.state\)\}/);
-  assert.doesNotMatch(menu, /Move to \{str\(o\(\)\.title\)\}/, "no bare title left in Move to");
+  assert.match(menu, /`Move to \$\{outcomeLabel\(str\(o\(\)\.title\), o\(\)\.state\)\}`/);
+  assert.doesNotMatch(menu, /Move to \$?\{str\(o\(\)\.title\)\}/, "no bare title left in Move to");
   const runs = source("runs/Runs.tsx");
   assert.match(runs, /import \{ outcomeLabel, pickableOutcomes \} from "\.\.\/outcome\/pickable";/);
   assert.match(runs, /pickableOutcomes\(outcomes\(\)\)\.map\(\(o\) => \(\{ value: str\(o\.id\), name: outcomeLabel\(str\(o\.title\), o\.state\) \}\)\)/);

@@ -160,3 +160,15 @@ test("the fields that asked nothing ask now", () => {
   const picker = SOURCES.find(([name]) => name === "shell/SplitWorkspace.tsx")[1];
   assert.deepEqual([...picker.matchAll(/key === "Enter"[^{\n]*/g)].map((m) => m[0].trim()), ['key === "Enter" && !isImeComposing(e))'], "shell/SplitWorkspace");
 });
+
+test("a vault item's kind is named for an ask, in English as the vault names it and in each Chinese as its own word", async () => {
+  const { KIND_NAMES } = await load("../../sync/src/vault.ts");
+  const { kindName, isSecretKind } = await load("asks/kindName.ts");
+  const kinds = Object.keys(KIND_NAMES);
+  for (const kind of kinds) assert.equal(kindName(kind), KIND_NAMES[kind], kind);
+  for (const word of ["", "passkey", "constructor", "__proto__", "toString"]) assert.equal(isSecretKind(word), false, word);
+  for (const locale of ["zh-CN", "zh-TW"]) {
+    const words = (await load(`i18n/catalogs/${locale}/asks.ts`)).asks;
+    for (const key of ["kind.secret", "kind.apiKey", "find.password", "kind.totp", "find.card", "kind.custom"]) assert.match(words[key], /\p{Script=Han}/u, `${locale} ${key}`);
+  }
+});

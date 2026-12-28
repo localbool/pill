@@ -15,7 +15,7 @@ import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const src = (p) => readFileSync(resolve(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const j = (...bits) => bits.join("");
 
 const G = await load("asks/secretGuard");
@@ -292,7 +292,7 @@ test("the primary says what a press will do, and why it cannot be pressed", () =
 test("a part rewritten while it was answered is the shipped line", () => {
   assert.equal(R.isRewrittenRefusal("the ask changed while it was being answered: answer it again"), true);
   assert.equal(R.isRewrittenRefusal("this part was updated while you were answering: review"), true);
-  assert.equal(R.refusalWords("the ask changed while it was being answered: answer it again"), R.REWRITTEN);
+  assert.equal(R.refusalWords("the ask changed while it was being answered: answer it again"), R.REWRITTEN());
 });
 
 test("every secret refusal says what happened and what becomes of the value", () => {
@@ -697,7 +697,7 @@ test("a secret ask's row says Secret and has no tick; a sweep never sends one", 
   const ask = { id: "ask_1", state: "open", parts: [{ id: "token", spec: { kind: "secret", name: "github-token", what: "A token" } }] };
   const r = RA.rowAnswer(ask, () => ({}));
   assert.deepEqual(r, { ok: false, why: "Secret" });
-  assert.equal(RA.SECRET_ROW, "Secret");
+  assert.equal(RA.SECRET_ROW(), "Secret");
   // With an ordinary part beside it, the row still has no tick: nothing that answers by the tick sends a secret.
   const two = { ...ask, parts: [{ id: "ok", spec: { kind: "approve" } }, ...ask.parts] };
   assert.equal(RA.rowAnswer(two, () => ({})).ok, false);
@@ -754,7 +754,7 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /const listKey = \(\) => \(props\.live && !sealed\(\) \? partKey\(\) : ""\);/, "read only while drawn open");
   assert.match(part, /if \(r\.refresh\) \{\s*void refreshPartSecrets\(ask, part, \{ force: true \}\)/, "a refusal's read never joins one from before it");
   // Backlog M4: the part a press is for, taken before the answer is awaited; another drawn in its place is told nothing.
-  assert.match(part, /const \[ask, part\] = \[askId\(\), pid\(\)\];\s*const pressed = partKeyOf\(ask, part\);\s*const got = await sendValue\(v\);\s*if \(gone\) return;\s*setBusy\(false\);\s*if \(partKey\(\) !== pressed\) \{\s*\/\/[^\n]*\n\s*field\?\.clear\(false\);\s*if \(got\.ok\) release\(ask, part\);\s*\/\/[^\n]*\n\s*else if \(isRewrittenRefusal\(got\.reason\)\) refusedAsRewritten\(ask, part, REWRITTEN\);\s*return;\s*\}/, "swapped in flight: no refusal written, no read forced, the value cleared; refused as rewritten, the part pressed for counts as looked at");
+  assert.match(part, /const \[ask, part\] = \[askId\(\), pid\(\)\];\s*const pressed = partKeyOf\(ask, part\);\s*const got = await sendValue\(v\);\s*if \(gone\) return;\s*setBusy\(false\);\s*if \(partKey\(\) !== pressed\) \{\s*\/\/[^\n]*\n\s*field\?\.clear\(false\);\s*if \(got\.ok\) release\(ask, part\);\s*\/\/[^\n]*\n\s*else if \(isRewrittenRefusal\(got\.reason\)\) refusedAsRewritten\(ask, part, REWRITTEN\(\)\);\s*return;\s*\}/, "swapped in flight: no refusal written, no read forced, the value cleared; refused as rewritten, the part pressed for counts as looked at");
   assert.match(part, /if \(got\.ok\) \{\s*field\?\.clear\(false\);\s*release\(ask, part\);/);
   // Backlog M1: the forced read's fallback weighs the refusal's own name, and only while no later refusal named it.
   assert.match(part, /partKey\(\) !== pressed \|\| missingAt\.get\(name\) !== refusal\) return;\s*setRefused\(\(was\) => reconcileMissing\(was, got, name\)\);/);
@@ -781,14 +781,14 @@ test("a secret is sent in one ask.answer of its own: no note, never in a batch, 
   assert.match(part, /moved\.delete\(askId\(\)\);\s*if \(text === undefined \|\| gone \|\| untrack\(sealed\) \|\| untrack\(blocked\)/);
   assert.match(src("thread/Composer.tsx"), /if \(!a \|\| secretAskBlocked\(str\(a\.id\)\)\) return;\s*handOverToAsk/);
   // Minors: the name in the code face in "Replace NAME?" and the primary; a value that is not "given" is not "Using saved".
-  assert.match(part, /Replace \{code\(s\(\)\.name\)\}\?/);
+  assert.match(part, /said=\{`Replace \$\{marked\(0, s\(\)\.name\)\}\?`\} draw=\{\[code\]\}/);
   assert.match(part, /<span class="um-secret-use">\{`Use \$\{titleOf\(picked\(\)\)\}`\}<\/span>/);
   assert.match(part, /<Show when=\{str\(value\(\)\.kind\) === "given"\} fallback=\{doneLine\("Answered"\)\}>/);
   assert.equal(W.secretDoneWords({ spec: { kind: "secret", name: "n" }, answer: { value: { kind: "yes" } } }), "Answered");
   assert.match(part, /if \(n === nameNow\) return;\s*nameNow = n;\s*field\?\.clear\(false\);/, "rewritten under another name, the field is emptied");
   assert.match(src("asks/AskView.tsx"), /focusSecretIn\(/, "A on the ask's page focuses, never sends a secret");
   // The device: kept off it, and not drawn (Open point 20).
-  assert.match(readFileSync(resolve(HERE, "../../sync/src/predict.ts"), "utf8"), /if \(keepsSecret\(ask, a\)(?: \|\| leasesSecret\(ask, a(?:, vaultLocked\(ctx\))?\))?\) return \[\];/);
+  assert.match(asEnglish(readFileSync(resolve(HERE, "../../sync/src/predict.ts"), "utf8")), /if \(keepsSecret\(ask, a\)(?: \|\| leasesSecret\(ask, a(?:, vaultLocked\(ctx\))?\))?\) return \[\];/);
 });
 
 test("the legacy notice is gone, and the part takes its place", () => {
@@ -812,8 +812,8 @@ test("the legacy notice is gone, and the part takes its place", () => {
   assert.match(comp, /if \(props\.thread && fillSecretInThread\(props\.thread, words\)\) return empty\(\);\s*const a = openSecretAsk\(\);\s*\/\/[^\n]*\n\s*if \(!a \|\| secretAskBlocked\(str\(a\.id\)\)\) return;\s*handOverToAsk\(str\(a\.id\), words\);/);
   const cg = src("thread/SecretComposerGuard.tsx");
   assert.match(cg, /onCleanup\(\(\) => calmSecretGuard\(props\.thread\)\)/, "no stale guard after the thread closes");
-  assert.equal(W.LOOKS_IN_THREAD, "This looks like a secret. Words are kept with the thread.");
-  assert.match(cg, /<p>\{LOOKS_IN_THREAD\}<\/p>/);
+  assert.equal(W.LOOKS_IN_THREAD(), "This looks like a secret. Words are kept with the thread.");
+  assert.match(cg, /<p>\{LOOKS_IN_THREAD\(\)\}<\/p>/);
   assert.match(src("main.tsx"), /import "\.\/design\/secret\.css";/);
 });
 

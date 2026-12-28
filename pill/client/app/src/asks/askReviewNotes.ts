@@ -6,6 +6,8 @@
 
 import type { Row } from "@pill/sync";
 import type { Held } from "./held";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((x) => x && typeof x === "object") as Row[]) : []);
@@ -14,7 +16,7 @@ const kindOf = (p: Row) => str(specOf(p).kind);
 
 /** The main button once there are notes: "Send notes", or "Send notes (3)". */
 export function sendNotesLabel(count: number): string {
-  return count <= 1 ? "Send notes" : `Send notes (${count})`;
+  return count <= 1 ? t("inbox.notes.send") : t("inbox.notes.sendN", { n: count });
 }
 
 /**
@@ -29,7 +31,7 @@ export function openSince(read: { open: number; rev: number } | undefined, since
 }
 
 /** The bar's next line while notes wait. */
-export const NOTES_NEXT = "Your notes go back to be fixed.";
+export const NOTES_NEXT = (): string => t("inbox.notes.next");
 
 /** The words a choice is answered in when it sends notes alone: they live on a page or a pinned file. */
 export const LEFT_NOTES = "Left notes on the deliverable.";

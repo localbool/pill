@@ -8,6 +8,8 @@
 import { PR_DONE, isForgePullRequestRow, isPullRequestMediaType, prRef, shortSha, type PrAction, type PrIntent, type PrRowFacts, type PullRequestSnapshotV1 } from "../deliverables/pullRequest/prTypes";
 import type { Fact, PinnedDeliverable, Preflight } from "./preflightApproval";
 import type { Value } from "./when";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** What `integration.pr_action` says it settled a part through, by action. */
 export const PR_THROUGH = { approve: "pr_approve", merge: "pr_merge", request_changes: "pr_request_changes" } as const;
@@ -100,9 +102,9 @@ export function prSettled(part: unknown): { word: string; no: boolean } | null {
   const a = o(o(part).answer);
   if (!Object.keys(a).length) return null;
   const through = typeof a.through === "string" ? a.through : "";
-  if (through === PR_THROUGH.approve) return { word: "Approved", no: false };
-  if (through === PR_THROUGH.merge) return { word: "Merged", no: false };
-  if (through === PR_THROUGH.request_changes) return { word: "Changes requested", no: true };
-  if (o(a.value).kind === "no") return { word: "Declined", no: true };
+  if (through === PR_THROUGH.approve) return { word: t("inbox.approved"), no: false };
+  if (through === PR_THROUGH.merge) return { word: t("inbox.pr.merged"), no: false };
+  if (through === PR_THROUGH.request_changes) return { word: t("inbox.pr.changes"), no: true };
+  if (o(a.value).kind === "no") return { word: t("inbox.declined"), no: true };
   return null;
 }

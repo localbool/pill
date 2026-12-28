@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { asEnglish } from "../../test/i18n-english.mjs";
 import { loadMany } from "../../test/ts.mjs";
 
 const toasts = [];
@@ -246,7 +247,7 @@ test("the Deliverable Surface's menu reaches popout.ts through popoutDesktop.ts,
 // ------------------------------------------------------------------------------------------------- Step 4 fixes, as written
 
 test("a pop-out's Ask and Deliverable have no way out of themselves but back to where they were opened from there; their links and sheets name the right place", () => {
-  const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
+  const read = (p) => asEnglish(readFileSync(new URL(p, import.meta.url), "utf8"));
   const ask = read("../asks/AskView.tsx");
   // The stepper through the Inbox and the queue are the main window's alone. Back is too, but for an ask opened over
   // another screen of the same window (a popped-out thread's Read it all): nothing behind it, no Back, wide or narrow.

@@ -89,6 +89,8 @@ import {
 import type { FilterKey, HistoryEntry, HistoryFilters, HistoryKind, HistoryPage } from "./inboxHistory";
 import { inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import "./inbox-history.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** What the list holds now, and the read it came from: its turn, its filters and the time its range was read at. */
 interface Listed {
@@ -339,10 +341,10 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   const projects = createMemo(() =>
     m
       .projects()
-      .map((p) => ({ value: str(p.id), name: str(p.name) || "Project" }))
+      .map((p) => ({ value: str(p.id), name: str(p.name) || t("asks.w.project") }))
       .sort((a, b) => a.name.localeCompare(b.name)),
   );
-  const projectOptions = () => [{ value: "", name: "All projects" }, { value: "home", name: "Home" }, ...projects()];
+  const projectOptions = () => [{ value: "", name: t("asks.allProjects") }, { value: "home", name: t("asks.home") }, ...projects()];
 
   // A narrow page, by its own width (`paneWidth`), never the window's: a sidebar opened beside it can make it one.
   const narrow = createMemo(() => phone() || (paneWidth() > 0 && paneWidth() < NARROW_UNDER));
@@ -375,7 +377,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
     if (kind !== untrack(filters).kind) set(withKind(untrack(filters), kind));
   };
   const onTabKey = (e: KeyboardEvent) => {
-    const kinds = KIND_OPTIONS.map(([k]) => k);
+    const kinds = KIND_OPTIONS().map(([k]) => k);
     const to = tabKeyStep(e, kinds.indexOf(filters().kind), kinds.length);
     if (to < 0) return;
     e.preventDefault();
@@ -385,7 +387,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
 
   // ---- The filters: the same few on every frame, beside the search or in a narrow page's sheet ----
   const keys = filterKeys(!!where);
-  const optionsOf = (k: FilterKey) => (k === "status" ? statusOptions(filters().kind) : k === "project" ? projectOptions() : RANGE_OPTIONS);
+  const optionsOf = (k: FilterKey) => (k === "status" ? statusOptions(filters().kind) : k === "project" ? projectOptions() : RANGE_OPTIONS());
   const on = () => filtersOn(filters(), !!where);
   const wordsOf = (k: FilterKey) => optionsOf(k).find((o) => o.value === filters()[k])?.name ?? FILTER_LABELS[k];
   // The narrow page's line of what is on comes and goes with the list it is about, never a step before it: the rows move
@@ -445,9 +447,9 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
         if (mine !== sheetSeq) return;
         if (row) return void setReading(() => row);
         if (had) closeSheet();
-        toast({ text: "Couldn't open that notice", tone: "fault" });
+        toast({ text: t("asks.hist.couldntNotice"), tone: "fault" });
       })
-      .catch(() => mine === sheetSeq && !had && toast({ text: "Couldn't open that notice", tone: "fault" }));
+      .catch(() => mine === sheetSeq && !had && toast({ text: t("asks.hist.couldntNotice"), tone: "fault" }));
   };
   // An ask or an access request through `openAsk` (never the Inbox list's), a delivering notice in Notice Focus, a plain
   // one in its sheet (`openEntry`).
@@ -482,7 +484,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   const titleOf = (e: HistoryEntry) => {
     if (e.kind !== "access_request" || !e.integration) return e.title;
     const name = namedEntry(catalog(), e.integration)?.name;
-    return name ? `${name} access` : e.title;
+    return name ? t("asks.hist.access", { name }) : e.title;
   };
   const when = (at: number) => (phone() ? shortAgo : ago)(at || null);
   const left = () => Math.max(0, (listed()?.total ?? 0) - (listed()?.entries.length ?? 0));
@@ -558,8 +560,8 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
 
   const tabs = () => (
     <div class="ih-tabs">
-      <div class="ih-tabl" role="tablist" aria-label="Show" onKeyDown={onTabKey}>
-        <For each={[...KIND_OPTIONS]}>
+      <div class="ih-tabl" role="tablist" aria-label={t("asks.hist.show")} onKeyDown={onTabKey}>
+        <For each={[...KIND_OPTIONS()]}>
           {([kind, words]) => (
             <button
               type="button"
@@ -583,7 +585,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
         <Show when={!failed() && list()}>
           {/* Its words in a box of their own, written and cut their own way: turned itself, `ih-n` would leave the row's end. */}
           <span class="ih-nl" dir="auto">
-            <span class="ih-nw">{outdated() ? (loading() ? UPDATING_WORDS : STALE_WORDS) : countWords(shownTotal())}</span>
+            <span class="ih-nw">{outdated() ? (loading() ? UPDATING_WORDS() : STALE_WORDS()) : countWords(shownTotal())}</span>
             <Show when={why()}>
               {(w) => (
                 <>
@@ -596,7 +598,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
         </Show>
         {/* No list at all: its line says why as it comes (an alert). Retry reading, and refused again, is said here. */}
         <Show when={failed() && (loading() || refused())}>
-          <span class="u-sr">{loading() ? LOADING_WORDS : failed()}</span>
+          <span class="u-sr">{loading() ? LOADING_WORDS() : failed()}</span>
         </Show>
       </span>
       <Show when={outdated()}>
@@ -608,7 +610,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
           aria-disabled={loading() ? "true" : undefined}
           onClick={retry}
         >
-          {RETRY_WORDS}
+          {RETRY_WORDS()}
         </Btn>
       </Show>
     </div>
@@ -627,7 +629,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
           value={typed()}
           onInput={onType}
           onEnter={(q) => settleQuery(q)}
-          label="Search asks and notices"
+          label={t("asks.hist.search")}
           class="ih-search"
           controls="ih-list"
           ref={(el) => (searchEl = el)}
@@ -635,11 +637,11 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
         <Show
           when={narrow()}
           fallback={
-            <div class="ih-filters" role="group" aria-label="Filters">
+            <div class="ih-filters" role="group" aria-label={t("asks.hist.filters")}>
               <For each={keys}>{(k) => select(k)}</For>
               <Show when={on().length > 0}>
                 <Btn kind="quiet" class="ih-clear" onClick={clearFilters}>
-                  Clear
+                  {t("asks.w.clear")}
                 </Btn>
               </Show>
             </div>
@@ -648,8 +650,8 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
           <button
             type="button"
             class="u-ib ih-fb"
-            title="Filter"
-            aria-label={on().length > 0 ? `Filter, ${on().length} on` : "Filter"}
+            title={t("asks.hist.filter")}
+            aria-label={on().length > 0 ? t("asks.hist.filterOn", { n: on().length }) : t("asks.hist.filter")}
             aria-haspopup="dialog"
             aria-expanded={filtering() ? "true" : "false"}
             onClick={() => setFiltering(true)}
@@ -678,7 +680,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
               </For>
             </span>
             <Btn kind="quiet" class="ih-clear" onClick={clearFilters}>
-              Clear
+              {t("asks.w.clear")}
             </Btn>
           </Show>
         </div>
@@ -691,7 +693,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   return (
     <div class="main ih">
       <Page
-        title={isHomeScope(where) ? "Home Inbox history" : "Inbox history"}
+        title={isHomeScope(where) ? t("asks.hist.home") : t("asks.hist.name")}
         layout="full"
         deskBack={wideDetailBack()}
         back={() => void goBack(inbox())}
@@ -708,12 +710,12 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
                   when={list()}
                   fallback={
                     <Show when={failed()} fallback={<Skeleton lines={6} />}>
-                      {(w) => <Fail text={w()} busy={loading()} label={RETRY_WORDS} onRetry={retry} />}
+                      {(w) => <Fail text={w()} busy={loading()} label={RETRY_WORDS()} onRetry={retry} />}
                     </Show>
                   }
                 >
                   {(l) => (
-                    <Show when={!failed()} fallback={<Fail text={failed() ?? ""} busy={loading()} label={RETRY_WORDS} onRetry={retry} />}>
+                    <Show when={!failed()} fallback={<Fail text={failed() ?? ""} busy={loading()} label={RETRY_WORDS()} onRetry={retry} />}>
                       <Show
                         when={shown().length > 0 || l().more}
                         fallback={
@@ -724,7 +726,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
                           />
                         }
                       >
-                        <ul class="ih-list" id="ih-list" aria-label="Inbox history" aria-busy={loading() ? "true" : undefined}>
+                        <ul class="ih-list" id="ih-list" aria-label={t("asks.hist.name")} aria-busy={loading() ? "true" : undefined}>
                           {/* Keyed by what a row draws: a row read again with another status, answer or file is drawn anew. */}
                           <For each={shown()} keyed={(e) => [e.id, e.status, e.at, e.preview ?? "", e.deliverable_name ?? ""].join("\u0001")}>
                             {(e) => row(e())}
@@ -739,14 +741,14 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
                               aria-disabled={loading() || more() ? "true" : undefined}
                               onClick={loadMore}
                             >
-                              {moreFailed() ? RETRY_WORDS : moreWords(left())}
+                              {moreFailed() ? RETRY_WORDS() : moreWords(left())}
                             </Btn>
                             {/* Why the next page did not come, in the room kept under its button: the button never moves. */}
                             <span class="ih-more-n" id="ih-more-n" role="status" aria-live="polite" ref={(el: HTMLSpanElement) => (whyEl = el)}>
                               <Show when={moreFailed()}>
                                 {(w) => (
                                   <span class="ih-more-w" data-reading={more() ? "1" : undefined}>
-                                    <bdi>{more() ? LOADING_WORDS : w()}</bdi>
+                                    <bdi>{more() ? LOADING_WORDS() : w()}</bdi>
                                   </span>
                                 )}
                               </Show>
@@ -765,16 +767,16 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
       {/* A narrow page's filters: each a row whose value the system's own picker changes, the list behind following at once. */}
       <Sheet
         open={filtering()}
-        title="Filter"
+        title={t("asks.hist.filter")}
         class="ih-sheet"
         onClose={() => setFiltering(false)}
         foot={
           <>
             <Btn aria-disabled={on().length > 0 ? undefined : "true"} onClick={() => on().length > 0 && set(withoutFilters(filters()))}>
-              Clear
+              {t("asks.w.clear")}
             </Btn>
             <Btn kind="pri" onClick={() => setFiltering(false)}>
-              Done
+              {t("asks.finish")}
             </Btn>
           </>
         }

@@ -107,6 +107,9 @@ import { wikiPinOf, wikiPinState } from "../views/model";
 import { toggleWikiPin } from "../views/pins";
 import { lessMotion } from "../appearance/motion";
 import { useWikiPages } from "./pages";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+import { joinFacts, nameGap } from "../i18n/join";
 
 export { useWikiPages };
 
@@ -139,7 +142,7 @@ function Updated(props: { page: Row }): JSX.Element {
       <p class="wk-dm" data-find-skip="">
         <Show when={at()}>
           <span class="wk-dma">
-            Updated <span class="num">{at()}</span>
+            {t("wiki.updated")}{nameGap(t("wiki.updated"), at())}<span class="num">{at()}</span>
           </span>
         </Show>{" "}
         <Show when={who()}>
@@ -195,7 +198,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
   const at = untrack(() => (isNew ? (props.at ?? "") : ""));
   // The folder a new page is made in (`playbooks`): said before the slug, never typed.
   const folder = untrack(() => (isNew ? (at ? folderOf(at) : (props.folder ?? "")) : ""));
-  const heading = isNew ? (projectOnly(untrack(() => props.scope)) && folder === PLAYBOOKS ? "New playbook" : "New doc") : "Edit doc";
+  const heading = isNew ? (projectOnly(untrack(() => props.scope)) && folder === PLAYBOOKS ? t("wiki.newPlaybook") : t("wiki.newDoc")) : t("wiki.editDoc");
   // A picture still uploading into the body: the page waits for it before it is saved.
   const [uploading, setUploading] = createSignal(false, { ownedWrite: true });
   const from = untrack(() => props.page ?? {}) as Row;
@@ -224,7 +227,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
     const o = openedWith();
     return title() !== o.title || slug() !== o.slug || summary() !== o.summary || body() !== o.body || change() !== "" || replaces() !== "";
   };
-  const s = useSend("The doc wasn’t saved. Try again.");
+  const s = useSend(t("wiki.docNotSaved"));
   const uid = `wke-${Math.random().toString(36).slice(2, 8)}`;
   /** The page's whole slug, its folder included. */
   const full = () => (folder ? `${folder}/${slug()}` : slug());
@@ -247,9 +250,9 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
 
   const problems = createMemo(() => ({
     slug: isNew ? slugProblem(slug(), folder) : "",
-    title: title().trim() ? "" : "Give the doc a title",
-    summary: summary().trim() ? "" : "Add a one-line summary",
-    change: isNew || change().trim() ? "" : "Say what changed",
+    title: title().trim() ? "" : t("wiki.needTitle"),
+    summary: summary().trim() ? "" : t("wiki.needSummary"),
+    change: isNew || change().trim() ? "" : t("wiki.needChange"),
   }));
   const show = (k: keyof ReturnType<typeof problems>) => (tried() || (k === "slug" && slugTyped() && slug() !== "") ? problems()[k] : "");
 
@@ -261,7 +264,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
     setTried(true);
     const p = problems();
     if (p.slug || p.title || p.summary || p.change || (!unarchived && archivedPage())) return;
-    if (uploading()) return s.setWhy("A picture is still uploading. Save once it’s in.");
+    if (uploading()) return s.setWhy(t("wiki.stillUploading"));
     const args: Record<string, unknown> = {
       ...scopeArgs(props.scope),
       slug: full(),
@@ -269,7 +272,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       summary: summary().trim(),
       body: body(),
       expected_version: isNew ? 0 : (over ?? base()),
-      change_summary: isNew ? "New doc" : change().trim(),
+      change_summary: isNew ? t("wiki.newDoc") : change().trim(),
       ...(replaces().trim() ? { superseded: replaces().trim() } : {}),
     };
     s.setWhy("");
@@ -279,14 +282,14 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       const r = (a.rejected ?? {}) as Row;
       if (r.why === "wiki_archived") return setRefusedArchived(r);
       if (r.why === "wiki_conflict") {
-        if (isNew) return s.setWhy("A doc with this slug exists");
+        if (isNew) return s.setWhy(t("wiki.slugTaken"));
         setRefused(r);
         return;
       }
-      if (r.why === "exists") return s.setWhy("A doc with this slug exists");
-      s.setWhy(plain(a.reason, "The doc wasn’t saved. Try again."));
+      if (r.why === "exists") return s.setWhy(t("wiki.slugTaken"));
+      s.setWhy(plain(a.reason, t("wiki.docNotSaved")));
     } catch {
-      s.setWhy("The doc wasn’t saved. Try again.");
+      s.setWhy(t("wiki.docNotSaved"));
     }
   };
   /** Whether a new page has words of its own that unarchiving would drop. */
@@ -326,7 +329,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
     <form
       class="wk-ed"
       data-unsaved={unsavedNow() ? "" : undefined}
-      aria-label={isNew ? heading : `Edit ${str(from.title)}`}
+      aria-label={isNew ? heading : t("wiki.editWhat", { title: str(from.title) })}
       novalidate
       onSubmit={(e) => {
         e.preventDefault();
@@ -349,10 +352,10 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       <Show when={archivedPage()}>
         {(a) => (
           <div class="wk-conf wk-archd" role="alert">
-            <p>{isNew ? `An archived doc, ${str(a().title) || full()}, uses this slug.` : "This doc was archived. Unarchive it to save your changes."}</p>
+            <p>{isNew ? t("wiki.archivedTaken", { title: str(a().title) || full() }) : t("wiki.wasArchived")}</p>
             <div class="wk-acts">
               <button type="button" class="wk-btn sec wk-unarch" disabled={s.busy()} onClick={() => void unarchive()}>
-                {drafted() ? "Unarchive and drop draft" : "Unarchive"}
+                {drafted() ? t("wiki.unarchiveDrop") : t("wiki.unarchive")}
               </button>
             </div>
           </div>
@@ -361,20 +364,20 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       <Show when={newer()}>
         {(n) => (
           <div class="wk-conf" role="alert">
-            <p>This doc changed to v{Number(n().version)} while you were editing.</p>
+            <p>{t("wiki.changedTo", { n: String(Number(n().version)) })}</p>
             <div class="wk-acts">
               <button type="button" class="wk-btn sec wk-load" onClick={loadLatest}>
-                Load latest
+                {t("wiki.loadLatest")}
               </button>
               <button type="button" class="wk-btn sec wk-keep" onClick={keepMine}>
-                Keep my version
+                {t("wiki.keepMine")}
               </button>
             </div>
           </div>
         )}
       </Show>
       <label class="wk-fld">
-        <span class="wk-lb">Title</span>
+        <span class="wk-lb">{t("wiki.title")}</span>
         <input
           name="title"
           autocomplete="off"
@@ -394,7 +397,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       </label>
       <Show when={isNew}>
         <label class="wk-fld">
-          <span class="wk-lb">Slug</span>
+          <span class="wk-lb">{t("wiki.slug")}</span>
           <span class={{ "wk-slug": !!folder }}>
             <Show when={folder}>
               <span id={`${uid}-f`} class="wk-sp">
@@ -429,7 +432,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       </Show>
       <label class="wk-fld">
         <span class="wk-lb">
-          Summary
+          {t("wiki.summary")}
           <span class="wk-count num" aria-hidden="true">
             {summary().length}/{SUMMARY_MOST}
           </span>
@@ -449,7 +452,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       </label>
       <div class="wk-fld">
         <span class="wk-lb" aria-hidden="true">
-          Body
+          {t("wiki.body")}
         </span>
         <MarkdownField
           scope={props.scope}
@@ -466,7 +469,7 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       </div>
       <Show when={!isNew}>
         <label class="wk-fld">
-          <span class="wk-lb">What changed</span>
+          <span class="wk-lb">{t("wiki.whatChanged")}</span>
           <input
             name="change"
             autocomplete="off"
@@ -481,10 +484,10 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
         </label>
         <label class="wk-fld">
           <span class="wk-lb">
-            Replaces
-            <span class="wk-opt">Optional</span>
+            {t("wiki.replaces")}
+            <span class="wk-opt">{t("wiki.optional")}</span>
           </span>
-          <input name="replaces" autocomplete="off" placeholder="What’s no longer true" value={replaces()} onInput={(e) => setReplaces(e.currentTarget.value)} />
+          <input name="replaces" autocomplete="off" placeholder={t("wiki.replacesHint")} value={replaces()} onInput={(e) => setReplaces(e.currentTarget.value)} />
         </label>
       </Show>
       <Show when={s.why()}>
@@ -494,10 +497,10 @@ function Editor(props: { scope: WikiScope; page: Row | null; pages?: () => reado
       </Show>
       <div class="wk-acts end">
         <button type="button" class="wk-btn sec" onClick={() => props.onCancel()}>
-          Cancel
+          {t("wiki.w.cancel")}
         </button>
         <button type="submit" class="wk-btn pri wk-save">
-          Save
+          {t("wiki.w.save")}
         </button>
       </div>
     </form>
@@ -525,8 +528,8 @@ function History(props: { scope: WikiScope; slug: string; version: () => number;
   );
   return (
     <section class="wk-hist" aria-labelledby="wk-ht">
-      <h3 id="wk-ht">History</h3>
-      <Show when={!failed()} fallback={<p class="wk-nil">History didn’t load</p>}>
+      <h3 id="wk-ht">{t("wiki.history")}</h3>
+      <Show when={!failed()} fallback={<p class="wk-nil">{t("wiki.historyFailed")}</p>}>
         <ol class="wk-revs">
           <For each={revs() ?? []} keyed={(r) => Number(r.version)}>
             {(r) => {
@@ -549,7 +552,7 @@ function History(props: { scope: WikiScope; slug: string; version: () => number;
                   </button>
                   <Show when={str(r().superseded)}>
                     <p class="wk-sup">
-                      <b>Replaced</b> {str(r().superseded)}
+                      <b>{t("wiki.replaced")}</b> {str(r().superseded)}
                     </p>
                   </Show>
                   <Show when={open() === v()}>
@@ -575,9 +578,9 @@ function History(props: { scope: WikiScope; slug: string; version: () => number;
 /** The one note line a page that is not fresh shows under its title. */
 const NOTE: Readonly<Record<Freshness, string>> = {
   fresh: "",
-  aging: "Not checked for a while.",
-  stale: "Out of date. The work it describes has changed since it was written.",
-  needs_review: "Needs review. The files it describes changed after it was last checked.",
+  get aging() { return t("wiki.note.aging"); },
+  get stale() { return t("wiki.note.stale"); },
+  get needs_review() { return t("wiki.note.review"); },
 };
 
 /** What a page's controls share with the bar: its mode, the flag form, and the line a refusal is said in. */
@@ -609,7 +612,7 @@ function Notes(props: { page: Row; of?: string; paths?: boolean }): JSX.Element 
             <Show when={props.of}>
               <span class="wk-nof">{props.of} </span>
             </Show>
-            Archived. Unarchive it to change it.
+            {t("wiki.archivedNote")}
           </span>
         </p>
       </Show>
@@ -649,7 +652,7 @@ function FlagForm(props: { scope: WikiScope; slug: string; state: PageState }): 
   };
   const flag = async () => {
     const why = reason().trim();
-    if (!why) return s.setWhy("Say what is out of date.");
+    if (!why) return s.setWhy(t("wiki.sayOutdated"));
     if (await s.act("wiki.flag_stale", { ...scopeArgs(props.scope), slug: props.slug, reason: why })) {
       setReason("");
       close();
@@ -659,7 +662,7 @@ function FlagForm(props: { scope: WikiScope; slug: string; state: PageState }): 
     <form
       id="wk-ff"
       class="wk-ff"
-      aria-label="Flag as out of date"
+      aria-label={t("wiki.flagLabel")}
       onSubmit={(e) => {
         e.preventDefault();
         void flag();
@@ -668,8 +671,8 @@ function FlagForm(props: { scope: WikiScope; slug: string; state: PageState }): 
       <input
         name="reason"
         autocomplete="off"
-        aria-label="What is out of date"
-        placeholder="What is out of date?"
+        aria-label={t("wiki.whatOutdated")}
+        placeholder={t("wiki.whatOutdatedAsk")}
         value={reason()}
         ref={(el) => queueMicrotask(() => el.focus())}
         onInput={(e) => {
@@ -684,7 +687,7 @@ function FlagForm(props: { scope: WikiScope; slug: string; state: PageState }): 
         }}
       />
       <button type="submit" class="wk-btn pri" disabled={s.busy()}>
-        Flag
+        {t("wiki.flag")}
       </button>
     </form>
   );
@@ -697,21 +700,21 @@ function About(props: { page: Row; title?: string; rules?: boolean }): JSX.Eleme
   const who = useWho(() => props.page.updated_by);
   return (
     <section class="wk-about" aria-labelledby="wk-abt">
-      <h3 id="wk-abt">{props.title ?? "About this doc"}</h3>
+      <h3 id="wk-abt">{props.title ?? t("wiki.about")}</h3>
       <dl>
         <div>
-          <dt>Place</dt>
+          <dt>{t("wiki.place")}</dt>
           <dd aria-label={placeWords(folderOf(slug())).whole}>{placeWords(folderOf(slug())).shown}</dd>
         </div>
         <Show when={at()}>
           <div>
-            <dt>Updated</dt>
+            <dt>{t("wiki.updated")}</dt>
             <dd class="num">{at()}</dd>
           </div>
         </Show>
         <Show when={who()}>
           <div class="wk-abr">
-            <dt>Updated by</dt>
+            <dt>{t("wiki.updatedBy")}</dt>
             <dd class="wk-abw">
               <bdi>{who()}</bdi>
             </dd>
@@ -719,8 +722,8 @@ function About(props: { page: Row; title?: string; rules?: boolean }): JSX.Eleme
         </Show>
         <Show when={props.page.pinned || (props.rules !== false && isRules(slug()))}>
           <div>
-            <dt>Pinned</dt>
-            <dd>Yes</dd>
+            <dt>{t("wiki.pinned")}</dt>
+            <dd>{t("wiki.w.yes")}</dd>
           </div>
         </Show>
       </dl>
@@ -760,9 +763,9 @@ function Page(props: {
         // Said only once the wiki has loaded: never while its rows are still on their way (Review 1 P2-3).
         <Show when={props.loaded()}>
           <div class="wk-gone" role="status">
-            <p>No doc at this address</p>
+            <p>{t("wiki.noDocHere")}</p>
             <button type="button" class="wk-btn sec" onClick={() => props.onSearch()}>
-              {props.phone ? "All docs" : "Search docs"}
+              {props.phone ? t("wiki.allDocs") : t("wiki.searchDocs")}
             </button>
           </div>
         </Show>
@@ -894,7 +897,7 @@ function Nest(props: { folder: Folder<Row>; depth: number; ctx: ListCtx }): JSX.
         <FolderLink scope={props.ctx.scope} folder={path()} class="wk-nn" title={props.folder.name} current={here()} onOpen={() => (props.ctx.toggle(path(), true), props.ctx.onFolder())}>
           <span class="wk-nt">{props.folder.name}</span>
         </FolderLink>
-        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} data-tip={on() ? "Close" : "Open"} aria-label={`${on() ? "Close" : "Open"} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
+        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} data-tip={on() ? t("wiki.w.close") : t("wiki.w.open")} aria-label={`${on() ? t("wiki.w.close") : t("wiki.w.open")} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
           <Ic i="i-chev" class="ic wk-chv" />
         </button>
       </div>
@@ -964,12 +967,12 @@ function Section(props: { folder: Folder<Row>; ctx: ListCtx }): JSX.Element {
             <span class="wk-nt">{props.folder.name}</span>
           </FolderLink>
         </h2>
-        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} aria-controls={on() ? listId() : undefined} data-tip={on() ? "Close" : "Open"} aria-label={`${on() ? "Close" : "Open"} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
+        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} aria-controls={on() ? listId() : undefined} data-tip={on() ? t("wiki.w.close") : t("wiki.w.open")} aria-label={`${on() ? t("wiki.w.close") : t("wiki.w.open")} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
           <Ic i="i-chev" class="ic wk-chv" />
         </button>
       </div>
       <Show when={on()}>
-        <Show when={!empty()} fallback={<p id={listId()} class="wk-nil">No docs yet</p>}>
+        <Show when={!empty()} fallback={<p id={listId()} class="wk-nil">{t("wiki.noDocs")}</p>}>
           <ul id={listId()} class="wk-list">
             <Inside folder={props.folder} depth={0} ctx={props.ctx} />
           </ul>
@@ -994,7 +997,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   const contactRow = useRow("contact", contactId);
   // The contact's own page in the Assistant, and its name as Back says it: "You" for the owner.
   const owner = () => str((contactRow()?.access as Row | undefined)?.tier) === "owner";
-  const contactName = () => (owner() ? "You" : str(contactRow()?.name) || "Contact");
+  const contactName = () => (owner() ? t("wiki.w.you") : str(contactRow()?.name) || t("wiki.contact"));
   /**
    * The contact's page this wiki was opened from, kept while the wiki is walked (a doc, a link, a sub-wiki): theirs by
    * id, or (yours) the channel's page it came from (`you-<n>`). Read from the tab's Back stack, which a reload keeps
@@ -1011,7 +1014,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   });
   const contactPage = () => origin()?.place ?? contactPagePlace(contactId() ?? "", owner());
   /** The bar's name for a contact's wiki: "Your wiki", "Mara Lind’s wiki", as a group's member rows name it. */
-  const wikiTitle = () => (owner() ? "Your wiki" : `${contactName()}’s wiki`);
+  const wikiTitle = () => (owner() ? t("wiki.yourWiki") : t("wiki.wikiOf", { name: contactName() }));
   /**
    * Why a contact's address has no wiki to show, once the copy has caught up: no such contact, a blocked one, or a group
    * (it uses its people's wikis); the hub refuses every write and read there. Empty while there is a wiki.
@@ -1021,11 +1024,11 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     const c = contactRow();
     // `undefined`: the row is not read yet (never a missing contact); `null`: there is none.
     if (c === undefined) return "";
-    if (c === null) return "No contact at this address";
+    if (c === null) return t("wiki.noContact");
     // A group first: blocked or not, it has no wiki of its own to unblock (S2 Polish M1).
-    if (hubGroup(c)) return "Groups use their members’ wikis";
+    if (hubGroup(c)) return t("wiki.groupsUse");
     // Their docs stay until they are removed: unblocking opens them again (the hub says it so too).
-    if (str((c.access as Row | undefined)?.tier) === "blocked") return `Unblock ${contactName()} to open their wiki`;
+    if (str((c.access as Row | undefined)?.tier) === "blocked") return t("wiki.unblockTo", { name: contactName() });
     return "";
   };
   const loadedList = useRowsLoaded("wiki_page", () => wikiRows(props.scope));
@@ -1112,7 +1115,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   // What the open page's controls share with the bar; put back to reading when another page opens.
   const [mode, setMode] = createSignal<"read" | "edit" | "history" | "about">("read", { ownedWrite: true });
   const [flagging, setFlagging] = createSignal(false, { ownedWrite: true });
-  const acts = useSend("That did not go through. Try again.");
+  const acts = useSend(t("wiki.notDone"));
   const state: PageState = { mode, setMode, flagging, setFlagging, acts };
   const page = () => open();
   // The open page as the bar reads it: the last one while it goes (its contact removed with its docs, or it archived
@@ -1139,9 +1142,9 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
 
   /** The bar's name for what the pane shows: the doc's title, the sub-wiki's name, or what is being made. */
   const barName = () => {
-    if (making()) return making() === "playbook" ? "New playbook" : "New doc";
+    if (making()) return making() === "playbook" ? t("wiki.newPlaybook") : t("wiki.newDoc");
     const f = folder();
-    return f === null ? str(bp().title) : f ? subName(f) : "All docs";
+    return f === null ? str(bp().title) : f ? subName(f) : t("wiki.allDocs");
   };
   // The pane's own heading, and the one the pane has scrolled past. The bar says the name only then: while the heading
   // is on screen it is the title, so the name is never said twice.
@@ -1221,17 +1224,17 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   };
   /** Back's name: where it really goes (M1): the screen this one was opened from, else the place it sits in. */
   const backLabel = () => {
-    if (making()) return backName("Wiki");
+    if (making()) return backName(t("wiki.name"));
     const prev = shownPreviousPlace();
     if (prev) {
       const sc = prev.screen;
       // Another screen (a thread whose link opened this doc, Search, another wiki): its own name.
       if (!sameScope(scopeOfPlace(prev), props.scope) || sc.kind !== "wiki") return backName(placeLabel(prev, liveNames));
-      if (sc.slug && !isOverview(sc.slug)) return backName(str(all().find((p) => p.slug === sc.slug)?.title) || "Wiki");
+      if (sc.slug && !isOverview(sc.slug)) return backName(str(all().find((p) => p.slug === sc.slug)?.title) || t("wiki.name"));
       const f = sc.slug ? folderOf(sc.slug) : sc.folder;
-      return backName(f ? subName(f) : "Wiki");
+      return backName(f ? subName(f) : t("wiki.name"));
     }
-    return backName(up() ? subName(up()!) : "Wiki");
+    return backName(up() ? subName(up()!) : t("wiki.name"));
   };
   /**
    * A project's wiki at its top, on a phone: Back to the screen it was opened from (the project's page, a thread), else
@@ -1351,7 +1354,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     if (!isProject() || !str(p.id)) return null;
     const state = wikiPinState(sidebarPin(), p.archived === true);
     if (!state.shown) return null;
-    return { value: "sidebar", label: state.pinned ? "Unpin from sidebar" : "Pin to sidebar", disabled: off };
+    return { value: "sidebar", label: state.pinned ? t("wiki.unpinSide") : t("wiki.pinSide"), disabled: off };
   };
 
   /** The page's "More" (desktop: a menu; phone: a sheet of rows). "Edit" is first where the bar has no room for it. */
@@ -1362,18 +1365,18 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     const fixed = isProject() && isRules(s);
     const off = !online();
     const items: MenuLine[] = [];
-    if ((phone() || !layout().edit) && !p.archived) items.push({ value: "edit", label: "Edit", disabled: off });
-    items.push({ value: "history", label: mode() === "history" ? "Hide history" : "History", sub: `Version ${Number(p.version)}` });
+    if ((phone() || !layout().edit) && !p.archived) items.push({ value: "edit", label: t("wiki.w.edit"), disabled: off });
+    items.push({ value: "history", label: mode() === "history" ? t("wiki.hideHistory") : t("wiki.history"), sub: t("wiki.version", { n: String(Number(p.version)) }) });
     const onSidebar = sidebarItem(p, off);
     // An archived doc is never pinned to the sidebar anew; one pinned already is still unpinned.
-    if (p.archived) return [...items, ...(onSidebar ? [onSidebar] : []), "-", { value: "unarchive", label: "Unarchive", disabled: off }] satisfies MenuLine[];
-    items.push({ value: "pin", label: p.pinned || fixed ? "Unpin from top" : "Pin to top of Wiki", disabled: off || fixed });
+    if (p.archived) return [...items, ...(onSidebar ? [onSidebar] : []), "-", { value: "unarchive", label: t("wiki.unarchive"), disabled: off }] satisfies MenuLine[];
+    items.push({ value: "pin", label: p.pinned || fixed ? t("wiki.unpinTop") : t("wiki.pinTop"), disabled: off || fixed });
     if (onSidebar) items.push(onSidebar);
     items.push("-");
-    if (phone() && folderOf(s)) items.push({ value: "show", label: `Show in ${subName(folderOf(s))}` });
-    items.push({ value: "move", label: "Move to", sub: fixed ? "Rules stays at the top" : undefined, disabled: off || fixed }, "-");
-    items.push({ value: "verify", label: "Mark as checked", disabled: off }, { value: "flag", label: "Flag as out of date", disabled: off });
-    items.push("-", { value: "archive", label: "Archive", disabled: off || fixed });
+    if (phone() && folderOf(s)) items.push({ value: "show", label: t("wiki.showIn", { place: subName(folderOf(s)) }) });
+    items.push({ value: "move", label: t("wiki.moveTo"), sub: fixed ? t("wiki.rulesTop") : undefined, disabled: off || fixed }, "-");
+    items.push({ value: "verify", label: t("wiki.markChecked"), disabled: off }, { value: "flag", label: t("wiki.flagLabel"), disabled: off });
+    items.push("-", { value: "archive", label: t("wiki.w.archive"), disabled: off || fixed });
     return items;
   };
   const onMore = (v: string) => {
@@ -1425,8 +1428,8 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   const TocMenu = () => (
     <Show when={toc().length}>
       <Menu
-        label="On this doc"
-        trigger={phone() ? <Ic i="i-list" class="ic" /> : <span class="wk-tocb">On this doc</span>}
+        label={t("wiki.onThisDoc")}
+        trigger={phone() ? <Ic i="i-list" class="ic" /> : <span class="wk-tocb">{t("wiki.onThisDoc")}</span>}
         triggerClass={phone() ? "wk-ib wk-toc-m" : "wk-btn sec wk-toc-m"}
         align="end"
         // A level-3 heading steps in by an em space, which white space never collapses (M7).
@@ -1437,20 +1440,20 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   );
   const More = () => (
     <Show when={page() && mode() !== "edit"}>
-      <Menu label={`More for ${str(barPage()?.title)}`} trigger={<Ic i="i-more" class="ic" />} triggerClass="wk-ib wk-more" align="end" items={moreItems()} onSelect={onMore} />
+      <Menu label={t("wiki.moreFor", { title: str(barPage()?.title) })} trigger={<Ic i="i-more" class="ic" />} triggerClass="wk-ib wk-more" align="end" items={moreItems()} onSelect={onMore} />
     </Show>
   );
 
   /** The list: search, the tree or the hits, and (under 720px of pane, in "Docs") Hive Review at its foot. */
   const List = (lp: { inSheet?: boolean }) => (
-    <nav class="wk-nav" aria-label="Docs">
+    <nav class="wk-nav" aria-label={t("wiki.docs")}>
       <div class="wk-tools">
         <label class="wk-search">
           <Ic i="i-search" class="ic" />
-          <input type="search" autocorrect="off" spellcheck="false" aria-label="Search docs" placeholder="Search" autocomplete="off" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
+          <input type="search" autocorrect="off" spellcheck="false" aria-label={t("wiki.searchDocs")} placeholder={t("wiki.w.search")} autocomplete="off" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
         </label>
         <Show when={lp.inSheet}>
-          <button type="button" class="wk-ib wk-new" aria-label="New doc" title="New doc" disabled={!online()} onClick={newPage}>
+          <button type="button" class="wk-ib wk-new" aria-label={t("wiki.newDoc")} title={t("wiki.newDoc")} disabled={!online()} onClick={newPage}>
             <Ic i="i-plus" class="ic" />
           </button>
         </Show>
@@ -1475,7 +1478,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                   const where = () => hitPlace(path(), true);
                   return (
                     <li>
-                      <FolderLink scope={props.scope} folder={path()} class="wk-row wk-hit" label={`${name()}, ${where().whole}`} onOpen={() => setPagesOpen(false)}>
+                      <FolderLink scope={props.scope} folder={path()} class="wk-row wk-hit" label={joinFacts([name(), where().whole])} onOpen={() => setPagesOpen(false)}>
                         <span class="wk-rt">
                           <span class="wk-rn">{name()}</span>
                           <span class="wk-rs">{where().shown}</span>
@@ -1495,7 +1498,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                     <a
                       class="wk-row wk-hit"
                       href={hashOf(wikiPlace(props.scope, { slug: str(pg().slug) }))}
-                      aria-label={`${str(pg().title)}, ${where().whole}`}
+                      aria-label={joinFacts([str(pg().title), where().whole])}
                       aria-current={ctx.pageOn(pg()) ? "page" : undefined}
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -1518,7 +1521,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
       >
         <Show when={tree().rules || tree().pages.length}>
           {/* A lone "Docs" heading, for screen readers only (A19 point 22). */}
-          <h2 class="sr">Docs</h2>
+          <h2 class="sr">{t("wiki.docs")}</h2>
           <ul class="wk-list wk-top">
             <Show when={tree().rules}>
               {(r) => (
@@ -1542,7 +1545,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
       </Show>
       <Show when={archivedCount() > 0}>
         <div class="wk-arch">
-          <span id="wk-arch-l">Show archived</span>
+          <span id="wk-arch-l">{t("wiki.showArchived")}</span>
           <Toggle class="u-switch" checked={archived()} aria-labelledby="wk-arch-l" onCheckedChange={(on: boolean) => setArchived(on)}>
             <i />
           </Toggle>
@@ -1584,7 +1587,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
           <WikiFindOpen find={find} />
         </Show>
         <Show when={folderItems().length && mode() !== "edit"}>
-          <Menu label={`More for ${subName(folder()!)}`} trigger={<Ic i="i-more" class="ic" />} triggerClass="wk-ib wk-more" align="end" items={folderItems()} onSelect={onFolderMore} />
+          <Menu label={t("wiki.moreFor", { title: subName(folder()!) })} trigger={<Ic i="i-more" class="ic" />} triggerClass="wk-ib wk-more" align="end" items={folderItems()} onSelect={onFolderMore} />
         </Show>
       </Show>
       <Show when={!making() && folder() === null && page()}>
@@ -1601,12 +1604,12 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
               when={!bp().archived}
               fallback={
                 <button type="button" class="wk-btn sec wk-unarch" disabled={acts.busy() || !online()} onClick={() => void acts.act("wiki.unarchive", { ...scopeArgs(props.scope), slug: str(bp().slug) })}>
-                  Unarchive
+                  {t("wiki.unarchive")}
                 </button>
               }
             >
               <button type="button" class="wk-btn sec wk-edit" disabled={!online()} onClick={() => setMode("edit")}>
-                Edit
+                {t("wiki.w.edit")}
               </button>
             </Show>
           </Show>
@@ -1635,10 +1638,10 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
             <ContactBack icon />
           </Show>
           {/* Pushed from the project's or the contact's page: its name in the bar's voice, between Back and its tools. */}
-          <h1 class="wk-pushn">{isProject() ? "Wiki" : wikiTitle()}</h1>
+          <h1 class="wk-pushn">{isProject() ? t("wiki.name") : wikiTitle()}</h1>
           <span class="wk-grow" />
           <Show when={loaded() && !empty() && hiveProject()}>{(id) => <HiveReviewButton project={id()} class="wk-btn wk-hive wk-quiet" />}</Show>
-          <button type="button" class="wk-ib wk-new" aria-label="New doc" title="New doc" disabled={!online()} onClick={newPage}>
+          <button type="button" class="wk-ib wk-new" aria-label={t("wiki.newDoc")} title={t("wiki.newDoc")} disabled={!online()} onClick={newPage}>
             <Ic i="i-plus" class="ic" />
           </button>
         </>
@@ -1648,7 +1651,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
         <Ic i="i-back" class="ic" />
       </button>
       <h1 class="wk-pushn" id={making() ? undefined : folder() !== null ? "wk-ovt" : "wk-dt"} tabindex="-1">
-        {making() ? (making() === "playbook" ? "New playbook" : "New doc") : folder() !== null ? (folder() ? subName(folder()!) : "All docs") : str(page()?.title)}
+        {making() ? (making() === "playbook" ? t("wiki.newPlaybook") : t("wiki.newDoc")) : folder() !== null ? (folder() ? subName(folder()!) : t("wiki.allDocs")) : str(page()?.title)}
       </h1>
       <span class="wk-grow" />
       <Show when={!making() && folder() !== null}>
@@ -1656,7 +1659,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
         <Show when={canFindInDoc()}>
           <WikiFindOpen find={find} />
         </Show>
-        <button type="button" class="wk-ib wk-new" aria-label="New doc" title="New doc" disabled={!online()} onClick={() => newIn(folder()!)}>
+        <button type="button" class="wk-ib wk-new" aria-label={t("wiki.newDoc")} title={t("wiki.newDoc")} disabled={!online()} onClick={() => newIn(folder()!)}>
           <Ic i="i-plus" class="ic" />
         </button>
       </Show>
@@ -1678,7 +1681,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
           <header class="wk-bar">
             <div class="wk-barl">
               <ContactBack icon={phone()} />
-              <h1 class={phone() ? "wk-pushn" : undefined}>Wiki</h1>
+              <h1 class={phone() ? "wk-pushn" : undefined}>{t("wiki.name")}</h1>
             </div>
           </header>
           <div class="wk-gone wk-unav" role="status">
@@ -1706,8 +1709,8 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                 <Show when={!isProject()}>
                   <ContactBack icon />
                 </Show>
-                <h1 class="sr">{isProject() ? "Wiki" : wikiTitle()}</h1>
-                <button type="button" class="wk-ib wk-pages" aria-label="Docs" title="Docs" aria-haspopup="dialog" aria-expanded={pagesOpen() ? "true" : "false"} onClick={() => setPagesOpen(true)}>
+                <h1 class="sr">{isProject() ? t("wiki.name") : wikiTitle()}</h1>
+                <button type="button" class="wk-ib wk-pages" aria-label={t("wiki.docs")} title={t("wiki.docs")} aria-haspopup="dialog" aria-expanded={pagesOpen() ? "true" : "false"} onClick={() => setPagesOpen(true)}>
                   <Ic i="i-list" class="ic" />
                 </button>
               </div>
@@ -1721,7 +1724,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                 <ContactBack />
               </Show>
               <h1>
-                Wiki
+                {t("wiki.name")}
                 <Show when={!isProject()}>
                   <span class="sr">, {wikiTitle()}</span>
                 </Show>
@@ -1729,7 +1732,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
               <span class="wk-grow" />
               {/* Not shown until the wiki has loaded; on an empty wiki it stands beside "New doc" in the body. */}
               <Show when={loaded() && !empty() && hiveProject()}>{(id) => <HiveReviewButton project={id()} />}</Show>
-              <button type="button" class="wk-ib wk-new" aria-label="New doc" title="New doc" aria-pressed={making() === "page" ? "true" : "false"} disabled={!online()} onClick={newPage}>
+              <button type="button" class="wk-ib wk-new" aria-label={t("wiki.newDoc")} title={t("wiki.newDoc")} aria-pressed={making() === "page" ? "true" : "false"} disabled={!online()} onClick={newPage}>
                 <Ic i="i-plus" class="ic" />
               </button>
             </div>
@@ -1744,11 +1747,11 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
         fallback={
           <div class="wk-empty">
             <Ic i="i-book" class="ic wk-eic" />
-            <p>No docs yet</p>
+            <p>{t("wiki.noDocs")}</p>
             <div class="wk-acts">
               <button type="button" class="wk-btn pri wk-new" disabled={!online()} onClick={newPage}>
                 <Ic i="i-plus" class="ic" />
-                New doc
+                {t("wiki.newDoc")}
               </button>
               <Show when={hiveProject()}>{(id) => <HiveReviewButton project={id()} />}</Show>
             </div>
@@ -1764,7 +1767,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
               ref={(el) => (paneEl = el)}
               class="wk-pane"
               data-wk-find-open={find.open() ? "" : undefined}
-              aria-label={making() === "playbook" ? "New playbook" : making() ? "New doc" : folder() !== null ? (folder() ? subName(folder()!) : "All docs") : str(open()?.title) || "Doc"}
+              aria-label={making() === "playbook" ? t("wiki.newPlaybook") : making() ? t("wiki.newDoc") : folder() !== null ? (folder() ? subName(folder()!) : t("wiki.allDocs")) : str(open()?.title) || t("wiki.doc")}
             >
               <Show when={find.open()}>
                 <WikiFindBar find={find} />
@@ -1810,7 +1813,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                             <Show when={overviewPage()}>
                               {(ov) => (
                                 <div class="wk-ovst">
-                                  <Notes page={ov()} of="The overview:" paths={isProject()} />
+                                  <Notes page={ov()} of={t("wiki.theOverview")} paths={isProject()} />
                                   <Show when={flagging() && !ov().archived}>
                                     <FlagForm scope={props.scope} slug={str(ov().slug)} state={state} />
                                   </Show>
@@ -1820,7 +1823,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                                     </p>
                                   </Show>
                                   <Show when={mode() === "about"}>
-                                    <About page={ov()} title="About the overview" rules={isProject()} />
+                                    <About page={ov()} title={t("wiki.aboutOverview")} rules={isProject()} />
                                   </Show>
                                   <Show when={mode() === "history"}>
                                     <History scope={props.scope} slug={str(ov().slug)} version={() => Number(ov().version)} pages={all} />
@@ -1839,7 +1842,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                     }
                   >
                     {/* Keyed by the page in the address, so the page (and an edit under way) stays while its row reloads. */}
-                    <Show when={slug() ?? (open() ? str(open()!.slug) : null)} keyed fallback={<Show when={loaded() && !slug()}><p class="wk-nil">Pick a doc</p></Show>}>
+                    <Show when={slug() ?? (open() ? str(open()!.slug) : null)} keyed fallback={<Show when={loaded() && !slug()}><p class="wk-nil">{t("wiki.pickDoc")}</p></Show>}>
                       {(s) => (
                         <Page
                           scope={props.scope}
@@ -1859,8 +1862,8 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                 </Show>
                 {/* "On this doc" in the margin beside the reading column, from 1520px of pane: the column does not move. */}
                 <Show when={tocColumn() && folder() === null && !making() && toc().length}>
-                  <nav class="wk-toc" aria-label="On this doc" data-find-skip="">
-                    <p class="wk-toch">On this doc</p>
+                  <nav class="wk-toc" aria-label={t("wiki.onThisDoc")} data-find-skip="">
+                    <p class="wk-toch">{t("wiki.onThisDoc")}</p>
                     <ul>
                       <For each={toc()} keyed={(h) => h.id}>
                         {(h) => (
@@ -1879,7 +1882,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
           </Show>
         </div>
       </Show>
-      <Sheet open={narrow() && pagesOpen()} title="Docs" onClose={() => setPagesOpen(false)} class="wk-pagesheet" initialFocus=".wk-search input">
+      <Sheet open={narrow() && pagesOpen()} title={t("wiki.docs")} onClose={() => setPagesOpen(false)} class="wk-pagesheet" initialFocus=".wk-search input">
         <div class="wk wk-insheet">
           <List inSheet />
         </div>

@@ -6,6 +6,8 @@
 // tests read it with no page (test/integration-health-ui.test.mjs).
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const s = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const rec = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
@@ -37,7 +39,7 @@ export const answeredInWords = (p: Row | null | undefined): boolean => s(rec(rec
 export const drawsAsConnect = (p: Row | null | undefined): boolean => isConnectPart(p) && !answeredInWords(p);
 
 /** The heading of a sign-in part where the asker gave no question of its own. */
-export const CONNECT_PART_HEADING = "Sign in again";
+export const CONNECT_PART_HEADING = (): string => t("asks.con.signInAgain");
 
 /** The answer the record gives by itself once a check of the profile or the connection passes. */
 export const HEALTH_THROUGH = "integration_health";
@@ -54,9 +56,9 @@ export type ConnectAction = "Sign in again" | "Allow again" | "Pair again" | "Op
  *   skips the install (P2-3);
  * - anything else signs in again, over the page.
  */
-export function connectFix(t: ConnectTarget, state: string, auth = ""): ConnectAction {
-  if (t.kind === "connection") return "Open connection";
-  if (t.kind === "account") return "";
+export function connectFix(x: ConnectTarget, state: string, auth = ""): ConnectAction {
+  if (x.kind === "connection") return "Open connection";
+  if (x.kind === "account") return "";
   if (state === "ok") return "Test connection";
   if (auth === "local_permission" || state === "permission_revoked") return "Allow again";
   if (state === "missing_binary") return "Open integration";
@@ -72,7 +74,11 @@ export const opensSheet = (a: ConnectAction): boolean => a === "Sign in again" |
  * tool is installed again on the integration's page; "Sign in again" otherwise.
  */
 export const connectHeading = (a: ConnectAction): string =>
-  a === "Allow again" || a === "Pair again" || a === "Test connection" ? a : a === "Open integration" ? "Set up again" : CONNECT_PART_HEADING;
+  a === "Allow again" || a === "Pair again" || a === "Test connection" ? connectActionWords(a) : a === "Open integration" ? t("asks.con.setUpAgain") : CONNECT_PART_HEADING();
+
+const ACTIONS = { "Sign in again": "asks.con.signInAgain", "Allow again": "asks.con.allowAgain", "Pair again": "asks.con.pairAgain", "Open integration": "asks.con.openIntegration", "Test connection": "asks.con.test", "Open connection": "asks.con.open" } as const;
+/** An action as its button says it. */
+export const connectActionWords = (a: ConnectAction): string => (a ? t(ACTIONS[a]) : "");
 
 /**
  * An answered part's heading, by how what it names signs in alone: nothing keeps the state it was asked in, and the
@@ -89,26 +95,26 @@ export function connectAnswer(answer: unknown): { word: string; verified: boolea
   const v = rec(a.value);
   const kind = s(v.kind);
   const verified = s(a.through) === HEALTH_THROUGH;
-  if (verified) return { word: "Signed in", verified, no: false };
-  if (kind === "no") return { word: "Not now", verified, no: true };
-  if (kind === "given" || kind === "yes") return { word: "Signed in", verified, no: false };
+  if (verified) return { word: t("asks.con.signedIn"), verified, no: false };
+  if (kind === "no") return { word: t("asks.w.notNow"), verified, no: true };
+  if (kind === "given" || kind === "yes") return { word: t("asks.con.signedIn"), verified, no: false };
   if (kind === "text")
     return {
       word:
         s(v.text)
           .split("\n")
           .map((l) => l.trim())
-          .find(Boolean) ?? "Answered",
+          .find(Boolean) ?? t("asks.answered"),
       verified,
       no: false,
     };
-  return { word: "Answered", verified, no: false };
+  return { word: t("asks.answered"), verified, no: false };
 }
 
 /** What an answered sign-in part reads as on a line ("Signed in, verified"; "Not now"; the words' first line). */
 export function connectAnswerLine(answer: unknown): string {
   const a = connectAnswer(answer);
-  return a.verified ? `${a.word}, verified` : a.word;
+  return a.verified ? t("asks.con.verifiedLine", { what: a.word }) : a.word;
 }
 
 /** The scope a part says it touches, where it says one: names alone (Personal, Home, open projects), never ids. */

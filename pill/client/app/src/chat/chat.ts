@@ -8,6 +8,8 @@
 
 import type { Row } from "@pill/sync";
 import { str } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 export type Preset = "texting" | "casual" | "direct" | "custom";
 export interface Style {
@@ -17,10 +19,10 @@ export interface Style {
 
 /** The four presets, on every channel, each with its one example line (16a's style part). */
 export const PRESETS: ReadonlyArray<{ value: Preset; name: string; example: string }> = [
-  { value: "texting", name: "Texting", example: "“found two” “the 6pm one’s cheaper”" },
-  { value: "casual", name: "Casual", example: "“Found two, the 6pm one’s cheaper.”" },
-  { value: "direct", name: "Direct", example: "“Two match. The 18:00 is $42 cheaper and lands earlier.”" },
-  { value: "custom", name: "Custom", example: "Your own instructions" },
+  { value: "texting", get name() { return t("chat.style.texting"); }, get example() { return t("chat.style.textingSay"); } },
+  { value: "casual", get name() { return t("chat.style.casual"); }, get example() { return t("chat.style.casualSay"); } },
+  { value: "direct", get name() { return t("chat.style.direct"); }, get example() { return t("chat.style.directSay"); } },
+  { value: "custom", get name() { return t("chat.style.custom"); }, get example() { return t("chat.style.customSay"); } },
 ];
 
 /**
@@ -105,7 +107,7 @@ export function channelMark(channel: Row | null | undefined): string | null {
 }
 
 /** A contact since removed, whose conversation stays: what it is listed under. */
-export const REMOVED = "Removed contact";
+export const REMOVED = (): string => t("chat.removed");
 
 /**
  * Whether a contact id from the route is one the hub parses (`ContactId`, `ids.rs`): `ctc_` and a ULID (Crockford, 26,

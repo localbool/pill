@@ -20,6 +20,8 @@ import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../cua/cua-access.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const specOf = (p: Row) => (p.spec ?? {}) as Row;
 
@@ -27,7 +29,7 @@ const specOf = (p: Row) => (p.spec ?? {}) as Row;
 export const isComputerUsePart = (p: Row | null | undefined): boolean => str(specOf(p ?? {}).kind) === "computer_use";
 
 /** The heading of a `computer_use` part, wherever it is drawn. */
-export const CUA_PART_HEADING = "Set up computer use";
+export const CUA_PART_HEADING = (): string => t("asks.cua.setUp");
 
 let drawn = 0;
 
@@ -57,7 +59,7 @@ export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
   const extra = createMemo(() => askedExtra(s().permissions), { equals: (a, b) => a.join("\u0000") === b.join("\u0000") });
   const machineRow = useRow("node", node);
   // A row still loading names nothing yet, never "Unknown machine" for a moment.
-  const machine = () => str(machineRow()?.name) || (!node() ? "This thread's machine" : machineRow() === undefined ? "" : "Unknown machine");
+  const machine = () => str(machineRow()?.name) || (!node() ? t("asks.cua.thisMachine") : machineRow() === undefined ? "" : t("asks.cua.unknown"));
   // "This computer" (CU 8): only the desktop app on the hub's own machine, never a phone or a browser.
   const here = useThisComputer(() => str(node()));
   const answer = () => props.part.answer as Row | undefined;
@@ -79,12 +81,12 @@ export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
       if (a.ok) release(ask, part);
       else if (isRewrittenRefusal(reason)) {
         // Rewritten since it was read: the refusal is the look, and the next Not now goes with the revision drawn now.
-        refusedAsRewritten(ask, part, REWRITTEN);
-        setWhy(REWRITTEN);
-      } else if (isInactiveRefusal(reason)) setWhy(ANSWER_EARLIER);
-      else setWhy(plainWords(reason, "Not sent"));
+        refusedAsRewritten(ask, part, REWRITTEN());
+        setWhy(REWRITTEN());
+      } else if (isInactiveRefusal(reason)) setWhy(ANSWER_EARLIER());
+      else setWhy(plainWords(reason, t("asks.notSent")));
     } catch {
-      setWhy("Not sent");
+      setWhy(t("asks.notSent"));
     } finally {
       setBusy(false);
     }
@@ -102,20 +104,20 @@ export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
     );
 
   return (
-    <section class={{ "cua-part": true, "cua-part-inl": !!props.inline }} id={id} data-part={pid()} data-kind="computer_use" aria-labelledby={props.heading ? `${id}-h` : undefined} aria-label={props.heading ? undefined : CUA_PART_HEADING}>
+    <section class={{ "cua-part": true, "cua-part-inl": !!props.inline }} id={id} data-part={pid()} data-kind="computer_use" aria-labelledby={props.heading ? `${id}-h` : undefined} aria-label={props.heading ? undefined : CUA_PART_HEADING()}>
       <Show when={props.heading}>
-        <H>{CUA_PART_HEADING}</H>
+        <H>{CUA_PART_HEADING()}</H>
       </Show>
       <dl class="u-facts cua-part-facts">
         <Show when={str(s().what)}>
           <div class="long">
-            <dt>What</dt>
+            <dt>{t("asks.cua.what")}</dt>
             <dd>{str(s().what)}</dd>
           </div>
         </Show>
         <Show when={machine()}>
           <div>
-            <dt>Machine</dt>
+            <dt>{t("asks.machine")}</dt>
             <dd>{machine()}</dd>
           </div>
         </Show>

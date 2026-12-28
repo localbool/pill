@@ -11,10 +11,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -1017,8 +1018,8 @@ test("swipe row's call sites: the sidebar's rows, Home's, Agent Activity's, a ro
     const s = source(p);
     assert.match(s, /full: \(\) => \(settled\(\) \? restore\(thread\(\)\) : snoozeFirst\(\)\)/, `${p}: a long swipe left snoozes, never settles`);
     assert.match(s, /const p = presets\(Date\.now\(\)\)\[0\];\s*if \(p && thread\(\)\) snoozeSaid\(\[thread\(\)\], p\.until, threadName\(\)\);/);
-    assert.match(s, /<SwipeLead thread=\{thread\(\)\} name=\{threadName\(\)\} pinned=\{pinnedNow\(\)\} row=\{t\(\)\} canRead=\{false\} \/>/);
-    assert.match(s, /const pinnedNow = \(\): boolean \| undefined => \(t\(\) \? t\(\)\?\.pinned === true : undefined\);/, `${p}: no Pin until the thread's row has come`);
+    assert.match(s, /<SwipeLead thread=\{thread\(\)\} name=\{threadName\(\)\} pinned=\{pinnedNow\(\)\} row=\{each\(\)\} canRead=\{false\} \/>/);
+    assert.match(s, /const pinnedNow = \(\): boolean \| undefined => \(each\(\) \? each\(\)\?\.pinned === true : undefined\);/, `${p}: no Pin until the thread's row has come`);
     assert.doesNotMatch(s, /settleSaid/, `${p}: no settle from an ask's row`);
   }
   assert.match(source("asks/MobileInbox.tsx"), /if \(t !== untrack\(tab\)\) hapticTick\(\);/);
@@ -1169,7 +1170,7 @@ async function loadAskCard() {
       release: "(a, p) => void globalThis.__held.delete(a + '/' + p)",
       refusedAsRewritten: "(a, p, why) => void globalThis.__held.set(a + '/' + p, { why })",
     },
-    "./noteWords": { NOTE_UPLOADING: '"Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)" },
+    "./noteWords": { NOTE_UPLOADING: '() => "Uploading…"', noteCarried: "() => ({})", noteGoing: "(h) => !!(h && h.going)" },
     "./askEditSend": { confirms: "(v) => !!v && (v.kind === 'yes' || v.kind === 'always')", flushEdits: "(...a) => globalThis.__flush(...a)", markGoing: "() => {}" },
     "./refusal": { refusalWords: "(r) => String(r || 'refused')", isRewrittenRefusal: "(r) => /rewritten/.test(String(r))" },
     "./askNotes": { askNotesFor: "() => []", askNotesText: "() => ''", clearAskNotes: "() => {}" },
@@ -1388,7 +1389,7 @@ test("a draft's Send is felt as its yes goes out, before the hub answers; a warn
     "./askRow": "const answering = (_ids, p) => p;",
     "../ui": "const Ic = null, str = (v) => (v == null ? '' : String(v));",
     "./held": "const heldNow = () => ({}), heldOf = () => ({}), hold = () => {}, refusedAsRewritten = () => {};",
-    "./noteWords": 'const NOTE_UPLOADING = "Uploading…", noteCarried = () => ({}), noteGoing = () => false;',
+    "./noteWords": 'const NOTE_UPLOADING = () => "Uploading…", noteCarried = () => ({}), noteGoing = () => false;',
     "./noteAttach": "const clearNoteCarried = () => {};",
     "./refusal": "const REWRITTEN = 'rewritten', isRewrittenRefusal = (r) => /rewritten/.test(String(r));",
     "./lead": "const noteWith = () => undefined;",
@@ -1493,7 +1494,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   assert.equal((view.match(/const end = await carried\([^\n]*\);\s*if \(end !== true\) return void stoppedCarry\(end\);/g) ?? []).length, 2, "both carries felt when refused");
   // Before a part with its own controls (`ensureActive`): refused, felt and said by that part; What changes? opened, neither
   // that part's answer nor any other goes.
-  assert.match(view, /const end = await carried\([^\n]*\);\s*\/\/[^\n]*\n\s*if \(end === "prompted"\) return ANSWER_EARLIER;\s*if \(!end\) return refuse\(/);
+  assert.match(view, /const end = await carried\([^\n]*\);\s*\/\/[^\n]*\n\s*if \(end === "prompted"\) return ANSWER_EARLIER\(\);\s*if \(!end\) return refuse\(/);
   assert.equal((view.match(/await carried\(/g) ?? []).length, 3, "no carry refused in silence");
 
   // An outward draft's Send whose edit is refused first (refused, rewritten under it, or lost: `save` says why) sends
@@ -1504,7 +1505,7 @@ test("a part that answers by itself (pre-flight, outward draft, secret lease, No
   // Every way `save` refuses says why, so each is felt: the hub's refusal, a rewrite under it, a throw, a step refused.
   const saveFn = od.slice(od.indexOf("const save = async"), od.indexOf("const onSave = async"));
   assert.match(saveFn, /if \(step\.kind === "refuse"\) return \{ why: step\.why, rev: \{\} \};/);
-  assert.match(saveFn, /return \{ why: REWRITTEN, rev: \{\} \};/);
+  assert.match(saveFn, /return \{ why: REWRITTEN\(\), rev: \{\} \};/);
   assert.match(saveFn, /return \{ why: plainWords\(reason, "Edits not saved"\) \|\| "Edits not saved", rev: \{\} \};/);
   assert.match(saveFn, /\} catch \{\s*return \{ why: "Edits not saved", rev: \{\} \};/);
   assert.equal((saveFn.match(/why: ""/g) ?? []).length, 3, "only its three saved/skip paths say no why");
@@ -1526,7 +1527,7 @@ test("native haptics: iOS keeps its generators made and prepared and plays at on
   assert.match(swift, /PillLinks\.shared\.plugin = self\s*\/\/[^\n]*\n\s*warmHaptics\(\)/, "warmed on load");
   assert.match(swift, /@objc private func didBecomeActive\(_ note: Notification\) \{[^}]*\/\/[^\n]*\n\s*warmHaptics\(\)\s*\}/, "and on return to the front");
 
-  const kt = readFileSync(resolve(here, "../../../mobile/android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"), "utf8");
+  const kt = asEnglish(readFileSync(resolve(here, "../../../mobile/android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"), "utf8"));
   assert.match(kt, /@PluginMethod\s*fun hapticsSelection\(call: PluginCall\) \{\s*onMain \{\s*haptic\(HapticFeedbackConstants\.CLOCK_TICK\)/);
   assert.match(kt, /private fun onMain\(work: \(\) -> Unit\) \{\s*if \(Looper\.myLooper\(\) == Looper\.getMainLooper\(\)\) work\(\) else bridge\.executeOnMainThread \{ work\(\) \}/);
   const ktHaptics = kt.slice(kt.indexOf("fun hapticsImpact("), kt.indexOf("private fun haptic(constant: Int)"));

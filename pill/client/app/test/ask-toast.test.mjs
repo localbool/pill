@@ -223,21 +223,21 @@ test("8. dismissed: Dismissed “Title”, Open thread and View, never a fake Un
 
 test("13. failures are faults with their own buttons: closed elsewhere, rewritten, offline (Retry + Details)", () => {
   const about = [{ ...where, title: "Deploy", approve: true }];
-  const conflict = A.planAskToast({ text: R.ALREADY_ANSWERED, about, taken: 0, tone: "fault", fault: R.faultKindOf(R.ALREADY_ANSWERED) }, away);
+  const conflict = A.planAskToast({ text: R.ALREADY_ANSWERED(), about, taken: 0, tone: "fault", fault: R.faultKindOf(R.ALREADY_ANSWERED()) }, away);
   assert.equal(conflict.tone, "fault");
   assert.equal(conflict.icon, "i-fault", "never a tick on a failure");
   assert.deepEqual(labels(conflict), ["View*", "Open thread"]);
-  const rewritten = A.planAskToast({ text: R.REWRITTEN, about, taken: 0, tone: "fault", fault: R.faultKindOf(R.REWRITTEN) }, away);
+  const rewritten = A.planAskToast({ text: R.REWRITTEN(), about, taken: 0, tone: "fault", fault: R.faultKindOf(R.REWRITTEN()) }, away);
   assert.deepEqual(labels(rewritten), ["Review changes*"]);
-  assert.equal(R.faultKindOf(R.ROUTINE_CHANGED), "rewritten", "G14");
-  const offline = A.planAskToast({ text: R.NO_CONNECTION, about, taken: 0, tone: "fault", fault: R.faultKindOf(R.NO_CONNECTION), retry: true }, away);
+  assert.equal(R.faultKindOf(R.ROUTINE_CHANGED()), "rewritten", "G14");
+  const offline = A.planAskToast({ text: R.NO_CONNECTION(), about, taken: 0, tone: "fault", fault: R.faultKindOf(R.NO_CONNECTION()), retry: true }, away);
   assert.deepEqual(labels(offline), ["Retry*"]);
   assert.ok(offline.summary, "Details say what happened");
-  assert.equal(R.faultKindOf(R.ALREADY_WITHDRAWN), "conflict");
-  assert.equal(R.faultKindOf(R.NOT_DISMISSED), "refused", "a refusal is never Retry's (P2-1)");
-  assert.equal(R.faultKindOf(R.ANSWER_NOT_SENT), "refused", "the hub's unnamed refusal: no Retry");
+  assert.equal(R.faultKindOf(R.ALREADY_WITHDRAWN()), "conflict");
+  assert.equal(R.faultKindOf(R.NOT_DISMISSED()), "refused", "a refusal is never Retry's (P2-1)");
+  assert.equal(R.faultKindOf(R.ANSWER_NOT_SENT()), "refused", "the hub's unnamed refusal: no Retry");
   assert.equal(R.faultKindOf("This ask is for someone else."), "refused");
-  assert.equal(R.refusalWords("network down"), R.NO_CONNECTION);
+  assert.equal(R.refusalWords("network down"), R.NO_CONNECTION());
 });
 
 test("reading an ask: its kind by the parts answered and their values; in part, every part listed", () => {
@@ -279,22 +279,22 @@ test("wired: UndoToast plans each draw where the member is, ⌘Z on Undo, Retry 
   assert.match(notices, /`Dismissed “\$\{one\.title\}”`/);
   assert.match(notices, /andMore\(first, b\.ids\.length - 1\)/);
   assert.match(notices, /label: b\.ids\.length === 1 \? "Undo" : "Undo all",\s*undo: true,/);
-  assert.match(notices, /toast\(\{ text: NOTICE_NOT_DISMISSED, tone: "fault" \}\)/);
+  assert.match(notices, /toast\(\{ text: NOTICE_NOT_DISMISSED\(\), tone: "fault" \}\)/);
 });
 
 test("P2-1: an Undo the hub refused is said as a refusal, in plain words, with no Retry; offline only when unreached", () => {
-  assert.equal(R.takeBackWords("the answer has been used"), R.ALREADY_USED);
+  assert.equal(R.takeBackWords("the answer has been used"), R.ALREADY_USED());
   assert.equal(R.takeBackWords("the answer has been used: it closed an item"), "This answer was already acted on, so it can't be taken back.");
-  assert.equal(R.takeBackWords("that part has no answer"), R.NOTHING_TO_TAKE_BACK);
-  assert.equal(R.takeBackWords("the thread that asked was removed"), R.ASKER_GONE);
-  assert.equal(R.takeBackWords("connection lost"), R.NO_CONNECTION);
-  for (const w of [R.ALREADY_USED, R.NOTHING_TO_TAKE_BACK, R.ASKER_GONE]) assert.equal(R.faultKindOf(w), "refused", w);
-  const used = A.planAskToast({ text: R.ALREADY_USED, about: [{ ...where, title: "Deploy", approve: true }], taken: 0, tone: "fault", fault: "refused" }, away);
+  assert.equal(R.takeBackWords("that part has no answer"), R.NOTHING_TO_TAKE_BACK());
+  assert.equal(R.takeBackWords("the thread that asked was removed"), R.ASKER_GONE());
+  assert.equal(R.takeBackWords("connection lost"), R.NO_CONNECTION());
+  for (const w of [R.ALREADY_USED(), R.NOTHING_TO_TAKE_BACK(), R.ASKER_GONE()]) assert.equal(R.faultKindOf(w), "refused", w);
+  const used = A.planAskToast({ text: R.ALREADY_USED(), about: [{ ...where, title: "Deploy", approve: true }], taken: 0, tone: "fault", fault: "refused" }, away);
   assert.ok(!used.actions.some((a) => a.kind === "retry"), "no Retry");
   assert.equal(used.summary, undefined, "no connection Details");
   const undo = read("asks/UndoToast.tsx");
   assert.match(undo, /\} catch \{\s*unreached\.unshift\(a\);\s*failed\.unshift\(a\);/, "offline by the path: the send threw");
-  assert.match(undo, /const fault = unreached\.length \|\| refused === NO_CONNECTION \? "offline" : faultKindOf\(refused\);/);
+  assert.match(undo, /const fault = unreached\.length \|\| refused === NO_CONNECTION\(\) \? "offline" : faultKindOf\(refused\);/);
   assert.match(undo, /refused \|\|= takeBackWords\(res\.reason\);/);
 });
 
@@ -323,7 +323,7 @@ test("M1: the ask's project comes from its thread when it names none, so Open th
   assert.equal(p.actions[0].project, "prj_9");
   assert.equal(A.aboutAsk({ id: "a", title: "T", project: "prj_1" }, [], { approve: true }).project, "prj_1", "left out: its own");
   const d = read("asks/DismissAsk.tsx");
-  assert.match(d, /const project = str\(a\.project\) \|\| str\(t\?\.project\) \|\| null;/);
+  assert.match(d, /const project = str\(a\.project\) \|\| str\(x\?\.project\) \|\| null;/);
   assert.match(d, /projectName: project \? str\(the\(\)\.row\("project", project\)\?\.name\) \|\| undefined : "Home",/);
   assert.match(read("asks/NoticeView.tsx"), /dismissNotice\(props\.id, n \? noticeAboutNamed\(n, noticeThreadRow\(\)\) : undefined\);/);
   assert.match(read("asks/noticeDismiss.ts"), /for \(const id of b\.ids\) known\.delete\(id\);\s*backInList\(b\.ids\);/, "M13: Undo forgets them");
@@ -360,11 +360,11 @@ test("M8: the last failures say so as faults", () => {
 });
 
 test("Review 2 minors: an unreached Undo says no connection and retries only what never reached the hub; Undo's own fallback words", () => {
-  assert.equal(R.takeBackWords("something odd"), R.UNDO_FAILED, "never an answer's not sent");
-  assert.equal(R.UNDO_FAILED, "Couldn't undo that answer.");
-  assert.equal(R.takeBackWords("timed out"), R.NO_CONNECTION);
+  assert.equal(R.takeBackWords("something odd"), R.UNDO_FAILED(), "never an answer's not sent");
+  assert.equal(R.UNDO_FAILED(), "Couldn't undo that answer.");
+  assert.equal(R.takeBackWords("timed out"), R.NO_CONNECTION());
   const undo = read("asks/UndoToast.tsx");
-  assert.match(undo, /if \(unreached\.length\) refused = NO_CONNECTION;/);
+  assert.match(undo, /if \(unreached\.length\) refused = NO_CONNECTION\(\);/);
   assert.match(undo, /retry: fault === "offline" \? \(unreached\.length \? unreached : failed\) : undefined/);
   const settle = read("shell/settle.tsx");
   assert.match(settle, /const threadsWord = \(n: number\): string => \(n === 1 \? "1 thread" : `\$\{n\} threads`\);/);

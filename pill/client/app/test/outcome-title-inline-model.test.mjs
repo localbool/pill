@@ -10,12 +10,13 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const T = await load("outcome/title");
 const I = await load("md/inlineText");
 const M = await load("thread/modelWords");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 /** A sheet without its `@media (forced-colors:active)` blocks: Windows' High Contrast has system colours and edges of its own, held by high-contrast-forced-colors.test.mjs. */
 const usual = (css) => {
   for (let at; (at = css.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {

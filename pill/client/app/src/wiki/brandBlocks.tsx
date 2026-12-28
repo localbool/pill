@@ -7,7 +7,10 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { LocalImage } from "../md/LocalImage";
 import { parseGallery, parsePalette, parseTypography, ratioWords } from "./brand";
-import type { Swatch } from "./brand";
+import type { Grade, Swatch } from "./brand";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+import { joinList } from "../i18n/join";
 
 /** A block that reads as nothing: its words, as code. */
 function AsWritten(props: { body: string; why: string }): JSX.Element {
@@ -48,21 +51,24 @@ function Copy(props: { value: string; label: string; class?: string }): JSX.Elem
     }
   };
   return (
-    <button type="button" class={`wk-cp${props.class ? ` ${props.class}` : ""}`} data-failed={said() === "failed" ? "" : undefined} aria-label={`Copy ${props.label} ${props.value}`} onClick={() => void copy()}>
+    <button type="button" class={`wk-cp${props.class ? ` ${props.class}` : ""}`} data-failed={said() === "failed" ? "" : undefined} aria-label={t("wiki.brand.copy", { what: props.label, value: props.value })} onClick={() => void copy()}>
       <span class="wk-cpv">{props.value}</span>
       <span class="wk-cpd" aria-live="polite">
-        {said() === "done" ? "Copied" : said() === "failed" ? "Couldn’t copy" : ""}
+        {said() === "done" ? t("wiki.copied") : said() === "failed" ? t("wiki.couldntCopy") : ""}
       </span>
     </button>
   );
 }
 
+/** A contrast grade as it is read: WCAG's own names, and a word for one that falls short. */
+const gradeWords = (g: Grade): string => (g === "Fail" ? t("wiki.brand.fail") : g === "AA Large" ? t("wiki.brand.aaLarge") : g);
+
 /** How many more a block holds than it shows: said under it, so a cut list never reads as the whole. */
-function More(props: { shown: number; more: number; what: string }): JSX.Element {
+function More(props: { shown: number; more: number; what: "colours" | "styles" | "pictures" }): JSX.Element {
   return (
     <Show when={props.more > 0}>
       <p class="wk-blk-why">
-        Showing {props.shown} of {props.shown + props.more} {props.what}
+        {t(({ colours: "wiki.brand.showingColours", styles: "wiki.brand.showingStyles", pictures: "wiki.brand.showingPictures" } as const)[props.what], { shown: props.shown, n: props.shown + props.more })}
       </p>
     </Show>
   );
@@ -78,21 +84,21 @@ function SwatchCard(props: { s: Swatch }): JSX.Element {
         </span>
         <span class="wk-swg" data-g={s().on.grade === "Fail" ? "fail" : "pass"}>
           <span class="sr">{s().on.words}: </span>
-          {s().on.grade} <span class="num">{ratioWords(s().on.ratio)}:1</span>
+          {gradeWords(s().on.grade)} <span class="num">{ratioWords(s().on.ratio)}:1</span>
         </span>
       </div>
       <div class="wk-swb">
         <p class="wk-swn">{s().name}</p>
         <Show when={s().token}>
-          <Copy value={`var(${s().token})`} label="token" class="wk-swk" />
+          <Copy value={`var(${s().token})`} label={t("wiki.brand.token")} class="wk-swk" />
         </Show>
         <div class="wk-swv">
-          <Copy value={s().hex} label="hex" />
+          <Copy value={s().hex} label={t("wiki.brand.hex")} />
           <Copy value={s().rgb} label="RGB" />
           <Copy value={s().hsl} label="HSL" />
         </div>
         <p class="wk-swc">
-          {s().on.words}: {s().on.grade}, <span class="num">{ratioWords(s().on.ratio)}:1</span>
+          {t("wiki.brand.graded", { on: s().on.words, grade: gradeWords(s().on.grade) })}{" "}<span class="num">{ratioWords(s().on.ratio)}:1</span>
         </p>
         <Show when={s().usage}>
           <p class="wk-swu">{s().usage}</p>
@@ -106,15 +112,15 @@ function SwatchCard(props: { s: Swatch }): JSX.Element {
 export function PaletteBlock(props: { body: string }): JSX.Element {
   const p = createMemo(() => parsePalette(props.body));
   return (
-    <Show when={p().swatches.length} fallback={<AsWritten body={props.body} why="No colours to show" />}>
-      <figure class="wk-blk wk-pal" aria-label="Colour palette">
+    <Show when={p().swatches.length} fallback={<AsWritten body={props.body} why={t("wiki.brand.noColours")} />}>
+      <figure class="wk-blk wk-pal" aria-label={t("wiki.brand.palette")}>
         <ul class="wk-pals">
           <For each={p().swatches}>{(s) => <SwatchCard s={s} />}</For>
         </ul>
         <More shown={p().swatches.length} more={p().more} what="colours" />
         <Show when={p().skipped.length}>
           <figcaption class="wk-blk-why">
-            {p().skipped.length === 1 ? "1 colour couldn’t be read" : `${p().skipped.length} colours couldn’t be read`}
+            {p().skipped.length === 1 ? t("wiki.brand.badColour") : t("wiki.brand.badColours", { n: p().skipped.length })}
           </figcaption>
         </Show>
       </figure>
@@ -127,27 +133,27 @@ export function TypographyBlock(props: { body: string }): JSX.Element {
   const scale = createMemo(() => parseTypography(props.body));
   const styles = () => scale().styles;
   return (
-    <Show when={styles().length} fallback={<AsWritten body={props.body} why="No type styles to show" />}>
-      <figure class="wk-blk wk-ty" aria-label="Type scale">
+    <Show when={styles().length} fallback={<AsWritten body={props.body} why={t("wiki.brand.noType")} />}>
+      <figure class="wk-blk wk-ty" aria-label={t("wiki.brand.typeScale")}>
         <ul class="wk-tys">
           <For each={styles()}>
-            {(t) => (
+            {(x) => (
               <li class="wk-tyr">
                 <div class="wk-tym">
-                  <p class="wk-tyn">{t.role}</p>
+                  <p class="wk-tyn">{x.role}</p>
                   <p class="wk-tyv">
-                    <For each={t.specs}>{(v) => <span class="num">{v}</span>}</For>
+                    <For each={x.specs}>{(v) => <span class="num">{v}</span>}</For>
                   </p>
-                  <Show when={t.usage}>
-                    <p class="wk-tyu">{t.usage}</p>
+                  <Show when={x.usage}>
+                    <p class="wk-tyu">{x.usage}</p>
                   </Show>
-                  <Show when={t.refused.length}>
-                    <p class="wk-blk-why">Not applied: {t.refused.join(", ")}</p>
+                  <Show when={x.refused.length}>
+                    <p class="wk-blk-why">{t("wiki.brand.notApplied", { what: joinList(x.refused) })}</p>
                   </Show>
                 </div>
                 {/* The values are set one by one as properties, each already checked to be only that value. */}
-                <p class="wk-tyx" style={t.css}>
-                  {t.sample}
+                <p class="wk-tyx" style={x.css}>
+                  {x.sample}
                 </p>
               </li>
             )}
@@ -164,8 +170,8 @@ export function TypographyBlock(props: { body: string }): JSX.Element {
 export function GalleryBlock(props: { body: string; wiki: string }): JSX.Element {
   const g = createMemo(() => parseGallery(props.body));
   return (
-    <Show when={g().figures.length || g().refused} fallback={<AsWritten body={props.body} why="No pictures to show" />}>
-      <figure class="wk-blk wk-gal" aria-label="Gallery">
+    <Show when={g().figures.length || g().refused} fallback={<AsWritten body={props.body} why={t("wiki.brand.noPictures")} />}>
+      <figure class="wk-blk wk-gal" aria-label={t("wiki.brand.gallery")}>
         <ul class="wk-gals" data-cols={g().columns}>
           <For each={g().figures}>
             {(f) => (
@@ -173,7 +179,7 @@ export function GalleryBlock(props: { body: string; wiki: string }): JSX.Element
                 <Show when={f.verdict}>
                   {(v) => (
                     <span class="wk-gv" data-v={v()}>
-                      {v() === "do" ? "Do" : "Don’t"}
+                      {v() === "do" ? t("wiki.brand.do") : t("wiki.brand.dont")}
                     </span>
                   )}
                 </Show>
@@ -185,7 +191,7 @@ export function GalleryBlock(props: { body: string; wiki: string }): JSX.Element
         <More shown={g().figures.length} more={g().more} what="pictures" />
         <Show when={g().refused}>
           <figcaption class="wk-blk-why">
-            {g().refused === 1 ? "1 picture isn’t shown: only pictures kept in the wiki are" : `${g().refused} pictures aren’t shown: only pictures kept in the wiki are`}
+            {g().refused === 1 ? t("wiki.brand.hidden1") : t("wiki.brand.hidden", { n: g().refused })}
           </figcaption>
         </Show>
       </figure>

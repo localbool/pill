@@ -6,6 +6,8 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Choice } from "./quick";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export function Options(props: {
   /** The group's name, unique on the page. */
@@ -48,7 +50,7 @@ export function Options(props: {
                   <span class="aop-l">
                     <b>{c.label}</b>
                     <Show when={rec()}>
-                      <span class="aop-r">Recommended</span>
+                      <span class="aop-r">{t("asks.recommended")}</span>
                     </Show>
                   </span>
                   <Show when={c.consequence}>

@@ -14,6 +14,8 @@ import type { Msg } from "./feed";
 import type { BoardCtx } from "./Row";
 import { Author, DataChip, Handle, Labels, MsgRow, Words } from "./Row";
 import { HOLDS, clock, left, num, scheduleWhere, titleOf } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/board";
 
 export interface ThreadView {
   root: Msg;
@@ -41,15 +43,15 @@ function LeaseBlock(props: { b: BoardCtx; m: Msg; now: Accessor<number>; act: Si
         const rest = () => Math.max(0, until() - props.now());
         return (
           <section class="ab-blk" aria-labelledby="ab-lease-h">
-            <h4 id="ab-lease-h">Claimed</h4>
+            <h4 id="ab-lease-h">{t("board.claimed")}</h4>
             <dl class="ab-kv">
-              <dt>By</dt>
+              <dt>{t("board.by")}</dt>
               <dd>
                 <Handle b={props.b} thread={str(c().holder)} handle={str(c().handle)} />
               </dd>
-              <dt>Time left</dt>
+              <dt>{t("board.timeLeft")}</dt>
               <dd class="num ab-left">{left(rest())}</dd>
-              <dt>Renewed</dt>
+              <dt>{t("board.renewed")}</dt>
               <dd class="num">{num(Number(c().renewals ?? 0))}</dd>
             </dl>
             <div class="ab-lbar" aria-hidden="true">
@@ -58,10 +60,10 @@ function LeaseBlock(props: { b: BoardCtx; m: Msg; now: Accessor<number>; act: Si
             <div class="ab-acts">
               {/* A link drawn as the button beside it: `.ab-sec`, as `.sec` names the old boxed sections. */}
               <a class="ab-btn ab-sec" href={`#/p/${encodeURIComponent(props.b.project)}/t/${encodeURIComponent(str(c().holder))}`}>
-                Open {str(c().handle)}
+                {t("board.openWho", { who: str(c().handle) })}
               </a>
               <button type="button" class="ab-btn sec" onClick={() => props.act.release(props.m.seq)}>
-                Release
+                {t("board.release")}
               </button>
             </div>
           </section>
@@ -78,17 +80,17 @@ function HoldBlock(props: { m: Msg; act: SideActions }): JSX.Element {
     <Show when={held()}>
       {(h) => (
         <section class="ab-blk" aria-labelledby="ab-hold-h">
-          <h4 id="ab-hold-h">Held for you</h4>
+          <h4 id="ab-hold-h">{t("board.heldForYou")}</h4>
           <p class="ab-why">
-            {HOLDS[str(h().kind)] ?? "Held"}
+            {HOLDS[str(h().kind)] ?? t("board.held")}
             <Show when={plainReason(h().reason, "")}>{(r) => `: ${r()}`}</Show>
           </p>
           <div class="ab-acts">
             <button type="button" class="ab-btn sec" onClick={() => props.act.settle("unblock", props.m.seq)}>
-              Unblock
+              {t("board.unblock")}
             </button>
             <button type="button" class="ab-btn sec" onClick={() => props.act.settle("cancel", props.m.seq)}>
-              Cancel task
+              {t("board.cancelTask")}
             </button>
           </div>
         </section>
@@ -103,8 +105,8 @@ function LabelBlock(props: { b: BoardCtx; m: Msg; act: SideActions }): JSX.Eleme
   const has = () => Object.keys((props.m.labels ?? {}) as object).length > 0;
   return (
     <section class="ab-blk" aria-labelledby="ab-lbl-h">
-      <h4 id="ab-lbl-h">Labels</h4>
-      <Show when={has()} fallback={<p class="ab-why">None</p>}>
+      <h4 id="ab-lbl-h">{t("board.labels")}</h4>
+      <Show when={has()} fallback={<p class="ab-why">{t("board.w.none")}</p>}>
         <Labels b={props.b} m={props.m} />
       </Show>
       <form
@@ -113,16 +115,16 @@ function LabelBlock(props: { b: BoardCtx; m: Msg; act: SideActions }): JSX.Eleme
           e.preventDefault();
           const v = field?.value.trim() ?? "";
           const m = /^([a-z][a-z0-9_.-]{0,31})\s*[:=]\s*(\S{1,64})$/i.exec(v);
-          if (!m) return setWhy("Write a name, then its value: kind: bug");
+          if (!m) return setWhy(t("board.labelHow"));
           const no = await props.act.label(props.m.seq, `${m[1]}=${m[2]}`);
           if (no) return setWhy(no);
           setWhy("");
           if (field) field.value = "";
         }}
       >
-        <input ref={(el) => (field = el)} name="label" class="ab-mono" aria-label="Add a label" placeholder="kind: bug" autocorrect="off" spellcheck="false" autocomplete="off" aria-invalid={why() ? "true" : "false"} onInput={() => setWhy("")} />
+        <input ref={(el) => (field = el)} name="label" class="ab-mono" aria-label={t("board.addLabel")} placeholder="kind: bug" autocorrect="off" spellcheck="false" autocomplete="off" aria-invalid={why() ? "true" : "false"} onInput={() => setWhy("")} />
         <button type="submit" class="ab-btn sec">
-          Add
+          {t("board.add")}
         </button>
       </form>
       <Show when={why()}>
@@ -136,7 +138,7 @@ function LabelBlock(props: { b: BoardCtx; m: Msg; act: SideActions }): JSX.Eleme
 
 function ThreadPart(props: { b: BoardCtx; view: Accessor<ThreadView | null>; now: Accessor<number>; act: SideActions }): JSX.Element {
   return (
-    <Show when={props.view()} fallback={<p class="ab-empty">Pick a message to open its thread</p>}>
+    <Show when={props.view()} fallback={<p class="ab-empty">{t("board.pickMessage")}</p>}>
       {(v) => {
         const root = () => v().root;
         const at = () => Number(root().at ?? 0);
@@ -172,18 +174,18 @@ function ThreadPart(props: { b: BoardCtx; view: Accessor<ThreadView | null>; now
               </a>
               <span class="num">#{root().seq}</span>
               <span class="num">
-                <bdi>{n() === 1 ? "1 reply" : `${num(n())} replies`}</bdi>
+                <bdi>{n() === 1 ? t("board.reply.one") : t("board.reply.many", { n: n() })}</bdi>
               </span>
               <button type="button" class="ab-rep" onClick={() => props.act.copyLink(root().seq)}>
                 <Ic i="i-link" class="ab-i" />
-                Copy link
+                {t("board.copyLink")}
               </button>
             </p>
             <LeaseBlock b={props.b} m={root()} now={props.now} act={props.act} />
             <HoldBlock m={root()} act={props.act} />
             <LabelBlock b={props.b} m={root()} act={props.act} />
-            <ol class="ab-rows" aria-label="Replies">
-              <For each={v().replies} keyed={(r) => r.seq} fallback={<li class="ab-empty">No replies yet</li>}>
+            <ol class="ab-rows" aria-label={t("board.replies")}>
+              <For each={v().replies} keyed={(r) => r.seq} fallback={<li class="ab-empty">{t("board.noReplies")}</li>}>
                 {(r) => <MsgRow b={props.b} m={r} inThread />}
               </For>
             </ol>
@@ -197,18 +199,18 @@ function ThreadPart(props: { b: BoardCtx; view: Accessor<ThreadView | null>; now
 function LeasesPart(props: { b: BoardCtx; leases: Accessor<Row[]>; now: Accessor<number>; act: SideActions }): JSX.Element {
   const sorted = () => props.leases().slice().sort((a, b) => Number(a.until) - Number(b.until));
   return (
-    <Show when={sorted().length} fallback={<p class="ab-empty">Nothing claimed</p>}>
+    <Show when={sorted().length} fallback={<p class="ab-empty">{t("board.noneClaimed")}</p>}>
       <div class="ab-ltw" data-scroll-x>
         <table class="ab-lt">
           <thead>
             <tr>
-              <th scope="col">Task</th>
-              <th scope="col">By</th>
+              <th scope="col">{t("board.w.task")}</th>
+              <th scope="col">{t("board.by")}</th>
               <th scope="col" class="num">
-                Left
+                {t("board.left")}
               </th>
               <th scope="col">
-                <span class="sr">Release</span>
+                <span class="sr">{t("board.release")}</span>
               </th>
             </tr>
           </thead>
@@ -227,8 +229,8 @@ function LeasesPart(props: { b: BoardCtx; leases: Accessor<Row[]>; now: Accessor
                   </td>
                   <td class="num ab-left">{left(Number(l().until) - props.now())}</td>
                   <td>
-                    <button type="button" class="ab-mini" aria-label={`Release ${str(l().handle)}'s lease on ${str(l().title)}`} onClick={() => props.act.release(Number(l().seq))}>
-                      Release
+                    <button type="button" class="ab-mini" aria-label={t("board.releaseLease", { who: str(l().handle), task: str(l().title) })} onClick={() => props.act.release(Number(l().seq))}>
+                      {t("board.release")}
                     </button>
                   </td>
                 </tr>
@@ -244,18 +246,18 @@ function LeasesPart(props: { b: BoardCtx; leases: Accessor<Row[]>; now: Accessor
 function SchedulesPart(props: { b: BoardCtx; schedules: Accessor<Row[]>; now: Accessor<number>; act: SideActions }): JSX.Element {
   const sorted = () => props.schedules().slice().sort((a, b) => Number(a.next_at) - Number(b.next_at));
   return (
-    <Show when={sorted().length} fallback={<p class="ab-empty">Nothing scheduled</p>}>
+    <Show when={sorted().length} fallback={<p class="ab-empty">{t("board.noneScheduled")}</p>}>
       <div class="ab-ltw" data-scroll-x>
         <table class="ab-lt">
           <thead>
             <tr>
-              <th scope="col">Follow-up</th>
-              <th scope="col">By</th>
+              <th scope="col">{t("board.followUp")}</th>
+              <th scope="col">{t("board.by")}</th>
               <th scope="col" class="num">
-                Due in
+                {t("board.dueIn")}
               </th>
               <th scope="col">
-                <span class="sr">Cancel</span>
+                <span class="sr">{t("board.w.cancel")}</span>
               </th>
             </tr>
           </thead>
@@ -272,8 +274,8 @@ function SchedulesPart(props: { b: BoardCtx; schedules: Accessor<Row[]>; now: Ac
                   </td>
                   <td class="num ab-left">{left(Number(s().next_at) - props.now())}</td>
                   <td>
-                    <button type="button" class="ab-mini" aria-label={`Cancel ${str(s().body)}`} onClick={() => props.act.cancelSchedule(str(s().id))}>
-                      Cancel
+                    <button type="button" class="ab-mini" aria-label={t("board.cancelWhat", { what: str(s().body) })} onClick={() => props.act.cancelSchedule(str(s().id))}>
+                      {t("board.w.cancel")}
                     </button>
                   </td>
                 </tr>
@@ -300,18 +302,18 @@ export function Inspector(props: {
   return (
     <Tabs class="ab-tabs" value={props.tab()} onValueChange={(v: string | null) => v && props.setTab(v as Tab)}>
       <div class="ab-ih">
-        <TabsList class="ab-tl2" aria-label="Inspector">
+        <TabsList class="ab-tl2" aria-label={t("board.inspector")}>
           <TabsTab class="ab-tab" value="thread">
-            Thread
+            {t("board.w.thread")}
           </TabsTab>
           <TabsTab class="ab-tab" value="leases">
-            Claimed
+            {t("board.claimed")}
             <Show when={props.leases().length}>
               <span class="ab-tct num">{props.leases().length}</span>
             </Show>
           </TabsTab>
           <TabsTab class="ab-tab" value="schedules">
-            Schedules
+            {t("board.schedules")}
             <Show when={props.schedules().length}>
               <span class="ab-tct num">{props.schedules().length}</span>
             </Show>
@@ -319,7 +321,7 @@ export function Inspector(props: {
         </TabsList>
         <Show when={props.close}>
           {(close) => (
-            <button type="button" class="ab-ib ab-x" aria-label="Close" onClick={() => close()()}>
+            <button type="button" class="ab-ib ab-x" aria-label={t("board.w.close")} onClick={() => close()()}>
               <Ic i="i-x" class="ab-i" />
             </button>
           )}

@@ -27,6 +27,9 @@ import { TUNED, alsoCopied, carried, inheritedApprovals } from "./facts";
 import { FallbackList } from "./Fallbacks";
 import { FactLines, Line, TuningRows, useTuning } from "./RolePage";
 import { inheritedAt } from "./where";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
+import { joinFacts } from "../i18n/join";
 
 /**
  * `from`: the role it starts as a copy of, `name` the copy's own; left out, an empty role. `done`: the sheet closed,
@@ -50,10 +53,10 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
   const tuning = useTuning(model);
   // What has a control of its own here is never also taken along unasked.
   const drawn = () => (tuning.on() ? TUNED : []);
-  const { why, busy, act } = useAct("Not added");
+  const { why, busy, act } = useAct(t("roles.notAdded"));
   const { pointed, onPointerDown } = usePointed();
   const id = fieldId("rl-sh");
-  const named = () => name().trim() || "new role";
+  const named = () => name().trim() || t("roles.newRole");
   const can = () => !!name().trim() && !busy();
   // Whether a copy still runs on what it is a copy of: another model leaves that one's own settings behind.
   const sameModel = () => model().model === (str(from?.model) || null) && model().harness === (str(from?.harness) || null);
@@ -94,17 +97,17 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
       open
       wide
       class="rl-sh rx-sh"
-      title={from ? `Duplicate ${cap(str(from.name))}` : "Add a role"}
+      title={from ? t("roles.duplicateOf", { role: cap(str(from.name)) }) : t("roles.addARole")}
       onClose={() => props.done()}
       // A phone opens on its Close, never on a field that raises the keyboard over the sheet.
       initialFocus={phone() ? undefined : ".rl-sh input.u-input"}
       foot={
         <>
           <button type="button" class="u-btn" onClick={() => props.done()}>
-            Cancel
+            {t("roles.w.cancel")}
           </button>
           <button type="submit" form={`${id}-f`} class="u-btn pri" disabled={!name().trim()} aria-busy={busy() ? "true" : undefined}>
-            Add role
+            {t("roles.addRole")}
           </button>
         </>
       }
@@ -112,7 +115,7 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
       <form
         id={`${id}-f`}
         class="rx-shf"
-        aria-label={from ? "Duplicate a role" : "Add a role"}
+        aria-label={from ? t("roles.duplicateARole") : t("roles.addARole")}
         novalidate
         onKeyDown={(e) => {
           // Enter in the at-once field settles the number; it never sends the form.
@@ -123,23 +126,23 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
           if (can()) void save();
         }}
       >
-        <Field label="Name" value={name()} onInput={setName} placeholder="Reviewer" required />
+        <Field label={t("roles.w.name")} value={name()} onInput={setName} placeholder={t("roles.nameExample")} required />
         <Field
-          label="When to use"
+          label={t("roles.whenToUse")}
           value={text()}
           onInput={setText}
           multiline
-          placeholder="Pull requests that touch release scripts or schema migrations, before merge."
+          placeholder={t("roles.whenExample")}
         />
         <div class="rp-g">
-          <Line name="Model">
+          <Line name={t("roles.w.model")}>
             <span class="rxm">
               <span class="cr mc">
-                <Picker placeless allowSource={sourcesOn()} none="Choose a model" label={(v, row) => ["Model", chipSpeedWord(row, v)].filter(Boolean).join(", ")} value={model()} onChange={(c) => setModel({ model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, source: c.source ?? null, place: null })} />
+                <Picker placeless allowSource={sourcesOn()} none={t("roles.w.chooseModel")} label={(v, row) => joinFacts([t("roles.w.model"), chipSpeedWord(row, v)].filter(Boolean))} value={model()} onChange={(c) => setModel({ model: c.model, harness: c.harness, effort: c.effort, speed: c.speed ?? null, source: c.source ?? null, place: null })} />
               </span>
             </span>
           </Line>
-          <Line name="Fallbacks" sub={fallbacks().length ? "Tried in order" : "None"} stack={fallbacks().length > 0}>
+          <Line name={t("roles.fallbacks")} sub={fallbacks().length ? t("roles.triedInOrder") : t("roles.w.none")} stack={fallbacks().length > 0}>
             <FallbackList
               label={named()}
               list={fallbacks()}
@@ -150,34 +153,34 @@ export function AddRole(props: { project: string; from?: Row; name?: string; whe
             />
           </Line>
           <FactLines list={also()?.engine ?? []} />
-          <Line name="Runs on" id={`${id}-w`} sub={runsAt() ? undefined : inheritedAt(props.where.inherited())}>
+          <Line name={t("roles.runsOn")} id={`${id}-w`} sub={runsAt() ? undefined : inheritedAt(props.where.inherited())}>
             <span class="rx-at" data-inherit={runsAt() ? undefined : ""} data-ptr={pointed()} onPointerDown={onPointerDown}>
               <PlaceTargetPicker value={runsAt()} none={props.where.inherited().word} noneTitle={props.where.inherited().chain?.full} labelledby={`${id}-w`} targets={props.where.targets()} onChange={setRunsAt} />
             </span>
           </Line>
-          <Line name="At once">
+          <Line name={t("roles.atOnce")}>
             {/* Its presses are named by the role (More Tester threads at once); a role not yet named reads as the new role. */}
             <AtOnceStepper class="rx-ao" label={named()} value={atOnce()} onChange={setAtOnce} />
           </Line>
           <div class="rp-l rp-sw">
-            <Toggle label="Auto start" hint={autoStart() ? "Ready tasks start by themselves" : "Hive starts each task"} checked={autoStart()} onChange={setAutoStart} />
+            <Toggle label={t("roles.autoStart")} hint={autoStart() ? t("roles.autoStartOn") : t("roles.autoStartOff")} checked={autoStart()} onChange={setAutoStart} />
           </div>
           <FactLines list={also()?.execution ?? []} />
-          <Line name="Files" sub={readsOnly() ? "Shares the project folder" : "A worktree for each thread"}>
+          <Line name={t("roles.files")} sub={readsOnly() ? t("roles.sharesFolder") : t("roles.ownWorktree")}>
             <Seg
-              label="What it may do to files"
+              label={t("roles.fileAccess")}
               value={readsOnly() ? "read" : "edit"}
               options={[
-                { value: "edit", name: "Edits" },
-                { value: "read", name: "Read only" },
+                { value: "edit", name: t("roles.edits") },
+                { value: "read", name: t("roles.readOnly") },
               ]}
               onChange={(v) => setReadsOnly(v === "read")}
             />
           </Line>
           {/* The role's own approval level stays with it: the copy starts at the workspace's, said where the two differ. */}
           <Show when={str(from?.asks_first)}>
-            <Line name="Approvals" sub={inheritedApprovals(m.workspace())}>
-              <span class="rp-fact">Workspace default</span>
+            <Line name={t("roles.approvals")} sub={inheritedApprovals(m.workspace())}>
+              <span class="rp-fact">{t("roles.w.workspaceDefault")}</span>
             </Line>
           </Show>
           <FactLines list={also()?.access ?? []} />

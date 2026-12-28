@@ -11,6 +11,8 @@ import { phone } from "../../kit/frame";
 import { Ic } from "../../ui";
 import { stepCounter } from "./setupWords";
 import type { StepView } from "./setupModel";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
 
 export function Step(props: { view: StepView; onChange: () => void; children?: JSX.Element }): JSX.Element {
   const v = () => props.view;
@@ -25,7 +27,7 @@ export function Step(props: { view: StepView; onChange: () => void; children?: J
           </p>
           <Show when={v().change}>
             <Btn aria-label={v().changeName} class="uw-change" onClick={() => props.onChange()}>
-              Change
+              {t("assistant.change")}
             </Btn>
           </Show>
         </div>
@@ -33,7 +35,7 @@ export function Step(props: { view: StepView; onChange: () => void; children?: J
       <Show when={v().state !== "done"}>
         <div class="uw-step-h">
           <h2 class="uw-step-t" tabindex={v().state === "open" ? -1 : undefined} data-uw-focus={v().state === "open" ? "step" : undefined}>
-            <span class="u-sr">{v().state === "open" ? `Step ${stepCounter(v().id)}: ` : `Step ${stepCounter(v().id)}, not started: `}</span>
+            <span class="u-sr">{t(v().state === "open" ? "assistant.set.srStep" : "assistant.set.srStepNot", { counter: stepCounter(v().id) })}{" "}</span>
             {v().heading}
           </h2>
           <span class="uw-step-n" aria-hidden="true">
@@ -55,7 +57,7 @@ export function Step(props: { view: StepView; onChange: () => void; children?: J
 export function Acts(props: { label?: string; children: JSX.Element }): JSX.Element {
   return (
     <Show when={phone()} fallback={<div class="uw-acts">{props.children}</div>}>
-      <PhoneFoot label={props.label ?? "Actions"} class="uw-foot">
+      <PhoneFoot label={props.label ?? t("assistant.set.actions")} class="uw-foot">
         {props.children}
       </PhoneFoot>
     </Show>

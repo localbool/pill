@@ -13,6 +13,8 @@ import { heldNow, heldOf, hold, refusedAsRewritten } from "./held";
 import { expectRev } from "./expect";
 import { REWRITTEN, isRewrittenRefusal } from "./refusal";
 import { fetchAsk } from "./askRow";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -97,7 +99,7 @@ export async function flushEdits(ask: string, parts: readonly string[]): Promise
 }
 
 /** Said when a draft is held and the ask can't be read to weigh it: nothing is answered, and the edit stays. */
-export const EDIT_UNREAD = "Your edits weren't sent: this ask couldn't be read. Check your connection and try again.";
+export const EDIT_UNREAD = (): string => t("inbox.edit.unread");
 
 const partOf = (row: Row | null | undefined, part: string): Row | undefined => ((row?.parts as Row[] | undefined) ?? []).find((x) => str(x.id) === part);
 
@@ -127,8 +129,8 @@ async function flushOne(ask: string, part: string): Promise<string | null> {
     }
     p = partOf(row, part);
     if (!p) {
-      hold(ask, part, { why: EDIT_UNREAD });
-      return EDIT_UNREAD;
+      hold(ask, part, { why: EDIT_UNREAD() });
+      return EDIT_UNREAD();
     }
     const at = Number(row?.rev);
     rev = at > 0 ? { expect_rev: at } : {};
@@ -142,7 +144,7 @@ async function flushOne(ask: string, part: string): Promise<string | null> {
     const r = await send("ask.edit", { ask, part, patch, ...rev }).answer;
     if (!r.ok) {
       rewritten = isRewrittenRefusal(r.reason) || /updated while you were editing/i.test(str(r.reason));
-      why = rewritten ? REWRITTEN : editRefusalWords(str(r.reason));
+      why = rewritten ? REWRITTEN() : editRefusalWords(str(r.reason));
     }
   } catch (e) {
     why = editRefusalWords(e instanceof Error ? e.message : "connection");

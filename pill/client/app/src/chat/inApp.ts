@@ -6,6 +6,10 @@
 // drawn as vector marks (`InAppChat.tsx`), never as emoji characters; an emoji the hub keeps is read as its name.
 
 import { hm } from "../times";
+import { localeNow } from "../i18n/current";
+import { dayWords, timeWords } from "../i18n/timeWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 import { readFeedCard } from "./cards";
 import type { FeedCard } from "./cards";
 
@@ -87,12 +91,12 @@ export const EMPTY_FEED: Feed = { rev: 0, channel: null, thread: null, messages:
 export type Tapback = "love" | "like" | "dislike" | "laugh" | "emphasize" | "question";
 export const TAPBACKS: readonly Tapback[] = ["love", "like", "dislike", "laugh", "emphasize", "question"];
 export const TAPBACK_NAMES: Readonly<Record<Tapback, string>> = {
-  love: "Heart",
-  like: "Thumbs up",
-  dislike: "Thumbs down",
-  laugh: "Ha ha",
-  emphasize: "Exclamation",
-  question: "Question",
+  get love() { return t("chat.tap.love"); },
+  get like() { return t("chat.tap.like"); },
+  get dislike() { return t("chat.tap.dislike"); },
+  get laugh() { return t("chat.tap.laugh"); },
+  get emphasize() { return t("chat.tap.emphasize"); },
+  get question() { return t("chat.tap.question"); },
 };
 
 /** The emoji a reaction may be kept as, each read as its tapback. */
@@ -177,9 +181,11 @@ export function dayWord(at: number, nowAt: number): string {
   const n = new Date(nowAt);
   const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   const days = Math.round((start(n) - start(d)) / 86_400_000);
-  if (days <= 0) return "Today";
-  if (days === 1) return "Yesterday";
-  if (days < 7) return DAYS[d.getDay()]!;
+  if (days <= 0) return t("chat.today");
+  if (days === 1) return t("chat.yesterday");
+  const say = timeWords(localeNow());
+  if (days < 7) return say ? say("weekdays").split(" ")[d.getDay()]! : DAYS[d.getDay()]!;
+  if (say) return dayWords(say, d, d.getFullYear() !== n.getFullYear());
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() === n.getFullYear() ? "" : ` ${d.getFullYear()}`}`;
 }
 
@@ -202,21 +208,21 @@ export function withoutCards(feed: Feed): Feed {
   const messages = feed.messages.map((m): FeedMessage => {
     if (!m.card) return m;
     const { card, ...rest } = m;
-    return m.unsent || wordsOf(m).trim() ? rest : { ...rest, text: card.view?.title || card.title || "Card" };
+    return m.unsent || wordsOf(m).trim() ? rest : { ...rest, text: card.view?.title || card.title || t("chat.card") };
   });
   return { ...feed, messages };
 }
 
 /** A short quote of a message, for a reply: its words, else its file's name, else that it was a photo. */
 export function quoteOf(m: FeedMessage | undefined): string {
-  if (!m) return "Message not loaded";
-  if (m.unsent) return "Unsent message";
+  if (!m) return t("chat.notLoaded");
+  if (m.unsent) return t("chat.unsentMessage");
   const w = wordsOf(m).trim().replace(/\s+/g, " ");
   if (w) return w.length > 120 ? `${w.slice(0, 119).trimEnd()}\u2026` : w;
-  if (m.card) return m.card.view?.title || m.card.title || "Card";
+  if (m.card) return m.card.view?.title || m.card.title || t("chat.card");
   const f = m.attachments[0];
-  if (!f) return "Message";
-  return f.image ? "Photo" : f.name || "File";
+  if (!f) return t("chat.aMessage");
+  return f.image ? t("chat.photo") : f.name || t("chat.file");
 }
 
 /**
@@ -225,7 +231,7 @@ export function quoteOf(m: FeedMessage | undefined): string {
  */
 export function cueOf(m: FeedMessage): string | null {
   if (m.side !== "out" || m.pending || m.failed) return null;
-  return m.read_at ? `Read ${hm(m.read_at)}` : "Delivered";
+  return m.read_at ? t("chat.read", { time: hm(m.read_at) }) : t("chat.delivered");
 }
 
 /** The conversation laid out: stamps, runs of bubbles, and the assistant writing at the foot. */

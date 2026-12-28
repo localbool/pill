@@ -16,12 +16,15 @@ import { heldOf, hold } from "./held";
 import { allowsClear, suggestedOf } from "./askEdits";
 import type { ModelPick } from "./askEdits";
 import "../design/asks-interactive.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts, labelled } from "../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const spec = (p: Row) => (p.spec ?? {}) as Row;
 
 /** What a picked "no model" reads as, where the part allows it. */
-export const USE_DEFAULT = "Use default";
+export const USE_DEFAULT = (): string => t("asks.useDefault");
 
 /** The model shown as chosen: the member's pick (none: Use default), else the asker's suggestion. */
 export function modelShown(ask: string, part: Row): ModelPick | null {
@@ -52,7 +55,7 @@ export function ModelChoice(props: { ask: string; part: Row; id: string; disable
     // A speed only as the member picks it here (Standard: none).
     hold(props.ask, pid(), { model: { model: v.model, harness: v.harness ?? null, effort: v.effort ?? null, ...(v.speed ? { speed: v.speed } : {}) }, picked: [], open: false, why: "" });
   };
-  const question = () => str(spec(props.part).question).trim() || "Model";
+  const question = () => str(spec(props.part).question).trim() || t("asks.w.model");
   /**
    * Use default picked: said only once the member chose it (as `modelAnswer` holds it), never before. With no suggestion
    * and nothing picked, the chip asks for a model, and the part counts as unanswered everywhere it is read.
@@ -71,15 +74,15 @@ export function ModelChoice(props: { ask: string; part: Row; id: string; disable
           favs={data.favs}
           iconOf={data.iconOf}
           value={value()}
-          none={chosenDefault() ? USE_DEFAULT : "Choose a model"}
-          clear={allowsClear(props.part) ? USE_DEFAULT : undefined}
+          none={chosenDefault() ? USE_DEFAULT() : t("asks.w.chooseModel")}
+          clear={allowsClear(props.part) ? USE_DEFAULT() : undefined}
           disabled={props.disabled}
           fault={props.fault && !value().model && !chosenDefault()}
-          label={(v, r) => `${question()}: ${v.model ? (r ? (r.name ?? r.model) : v.model) : chosenDefault() ? USE_DEFAULT : "Choose a model"}${v.model && v.effort ? `, ${v.effort}` : ""}${v.model && speedWord(v.speed) ? `, ${speedWord(v.speed)}` : ""}`}
+          label={(v, r) => labelled(question(), joinFacts([v.model ? (r ? (r.name ?? r.model) : v.model) : chosenDefault() ? USE_DEFAULT() : t("asks.w.chooseModel"), v.model && v.effort ? v.effort : "", v.model ? speedWord(v.speed) : ""].filter(Boolean)))}
           onChange={pick}
         />
         <Show when={suggested()}>
-          <span class="aki-tag">Suggested</span>
+          <span class="aki-tag">{t("asks.suggested")}</span>
         </Show>
       </div>
     </div>

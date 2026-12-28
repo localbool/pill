@@ -661,7 +661,7 @@ export function useChats(): () => ChatRow[] {
     const known = new Set(channels().map((c) => str(c.name)));
     const out: Array<Omit<ChatRow, "key" | "label">> = [];
     const seen = new Set<string>();
-    const name = (id: string) => str(contacts().find((c) => c.id === id)?.name) || REMOVED;
+    const name = (id: string) => str(contacts().find((c) => c.id === id)?.name) || REMOVED();
     for (const c of chats) {
       seen.add(`${c.channel}\u0001${c.contact}`);
       out.push({ channel: c.channel, contact: c.contact, name: name(c.contact), threads: c.threads });

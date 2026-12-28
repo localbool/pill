@@ -186,13 +186,13 @@ test("access: Contact wiki in both presets, Fine-tune's four choices, and a row 
   const L = await load("assistant/logic");
   assert.equal(L.PRESETS.trusted.wiki, "all_read_own_write");
   assert.equal(L.PRESETS.read_only.wiki, "own");
-  assert.deepEqual(L.WIKI_MODE_OPTIONS, [
+  assert.deepEqual(L.WIKI_MODE_OPTIONS(), [
     ["off", "Off"],
     ["own", "Own wiki"],
     ["all_read_own_write", "Read trusted, edit own"],
     ["all_read_write", "Read & edit trusted"],
   ]);
-  assert.ok(L.CAPS_META.some((m) => m.key === "wiki" && m.name === "Contact wiki"));
+  assert.ok(L.CAPS_META().some((m) => m.key === "wiki" && m.name === "Contact wiki"));
   // A Fine-tuned row with no wiki (kept before contact wikis) reads as Own, as the hub reads it; an unknown one too.
   assert.equal(L.capsFrom({ auto_reply: true, memory: "read" }).wiki, "own");
   assert.equal(L.capsFrom({ wiki: "everything" }).wiki, "own");
@@ -218,16 +218,16 @@ test("the comparison has a Contact wiki row: Own wiki for Read only, Trusted wik
   const block = parts.slice(parts.indexOf("// words:start"), parts.indexOf("// words:end"));
   const js = ts.transpileModule(block, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const W = await import(`data:text/javascript;base64,${Buffer.from(js).toString("base64")}`);
-  const row = W.CMP_ROWS.find((r) => r.key === "wiki");
+  const row = W.CMP_ROWS().find((r) => r.key === "wiki");
   assert.equal(row?.name, "Contact wiki");
   assert.equal(W.cmpCell("wiki", L.PRESETS.read_only.wiki).text, "Own wiki");
   assert.equal(W.cmpCell("wiki", L.PRESETS.trusted.wiki).text, "Trusted wikis, edit own");
   assert.equal(W.cmpCell("wiki", "off").yes, false, "a word, never a check");
   // The comparison's words for each choice are Fine-tune's own, but Trusted's, said beside the presets' other cells
   // (AHM-S4: "Trusted wikis, edit own" is Fine-tune's "Read trusted, edit own").
-  for (const [mode, words] of L.WIKI_MODE_OPTIONS) if (mode !== "all_read_own_write") assert.equal(W.cmpCell("wiki", mode).text, words, mode);
+  for (const [mode, words] of L.WIKI_MODE_OPTIONS()) if (mode !== "all_read_own_write") assert.equal(W.cmpCell("wiki", mode).text, words, mode);
   // Fine-tune draws the choice as a select named for the contact.
-  assert.match(parts, /<Match when=\{m\.key === "wiki"\}>\s*<Sel value=\{props\.caps\.wiki\} options=\{WIKI_MODE_OPTIONS\} label=\{`Contact wiki for \$\{props\.who\}`\}/);
+  assert.match(parts, /<Match when=\{m\.key === "wiki"\}>\s*<Sel value=\{props\.caps\.wiki\} options=\{WIKI_MODE_OPTIONS\(\)\} label=\{`Contact wiki for \$\{props\.who\}`\}/);
 });
 
 // ------------------------------------------------------------------ a group's people's wikis
@@ -280,7 +280,7 @@ test("the words: a wiki's count, and what Remove deletes (Review 2, m4)", async 
   assert.equal(L.removeWords("Mara", false, 1), "Removes Mara and permanently deletes their 1 wiki doc.");
   assert.equal(L.removeWords("Mara", false, 0), "Removes Mara and permanently deletes their wiki.");
   assert.equal(L.removeWords("Weekend", true, 0), "Removes Weekend from your assistant.", "a group's people keep their wikis");
-  for (const w of [L.removeWords("Mara", false, 3), L.memberWikisLine("own"), L.docsWords(2), ...L.WIKI_MODE_OPTIONS.map(([, x]) => x)]) assert.deepEqual(L.hygiene(w), [], w);
+  for (const w of [L.removeWords("Mara", false, 3), L.memberWikisLine("own"), L.docsWords(2), ...L.WIKI_MODE_OPTIONS().map(([, x]) => x)]) assert.deepEqual(L.hygiene(w), [], w);
 });
 
 // ------------------------------------------------------------------ the dock and the sidebar

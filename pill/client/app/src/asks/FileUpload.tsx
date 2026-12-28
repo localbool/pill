@@ -19,6 +19,8 @@ import { heldOf } from "./held";
 import { cancelUpload, dismissUpload, knownFile, onUploadLanded, removeFile, retryUpload, startUploads, uploadsOf } from "./fileUploads";
 import { acceptAttr, sizeWords, storedFiles, uploadHint } from "./fileWords";
 import "../design/asks-files.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const specOf = (p: Row) => (p.spec ?? {}) as Row;
 
@@ -138,7 +140,7 @@ export function FileUpload(props: {
     setNote(startUploads(props.ask, pid(), list, several()));
   };
   const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
-  const title = () => (several() ? (files().length ? "Add more files" : "Upload files") : files().length || going().length ? "Choose another file" : "Upload a file");
+  const title = () => (several() ? (files().length ? t("asks.up.more") : t("asks.up.files")) : files().length || going().length ? t("asks.up.another") : t("asks.up.file"));
   const faultId = () => `${props.id}-fault`;
   return (
     <div
@@ -208,7 +210,7 @@ export function FileUpload(props: {
         type="file"
         hidden
         tabindex="-1"
-        aria-label={several() ? "Choose files" : "Choose a file"}
+        aria-label={several() ? t("asks.up.choose") : t("asks.up.chooseOne")}
         accept={acceptAttr(specOf(props.part).accept)}
         multiple={several()}
         onChange={(e) => {
@@ -229,7 +231,7 @@ export function FileUpload(props: {
         </p>
       </Show>
       <Show when={going().length || files().length}>
-        <ul class="akfu-l" aria-label={several() ? "Your files" : "Your file"}>
+        <ul class="akfu-l" aria-label={several() ? t("asks.up.yours") : t("asks.up.your")}>
           <For each={files()} keyed={(f) => f.id}>
             {(f) => (
               <li class="akfu-f" data-state="done" data-file={f().id}>
@@ -241,8 +243,8 @@ export function FileUpload(props: {
                 <button
                   type="button"
                   class="ib akfu-x"
-                  data-tip="Remove"
-                  aria-label={`Remove ${f().name}`}
+                  data-tip={t("asks.removeTip")}
+                  aria-label={t("asks.removeWhat", { name: f().name })}
                   disabled={props.disabled}
                   onClick={(e) => {
                     refocus(e.currentTarget);
@@ -268,17 +270,17 @@ export function FileUpload(props: {
                         <>
                           <span class="akfu-s num">
                             <bdi>
-                              {sizeWords(u().loaded)} of {sizeWords(u().size)}
+                              {t("asks.up.loaded", { done: sizeWords(u().loaded), size: sizeWords(u().size) })}
                             </bdi>
                           </span>
                           <span
                             class="akfu-p"
                             role="progressbar"
-                            aria-label={`Uploading ${u().name}`}
+                            aria-label={t("asks.up.uploading", { name: u().name })}
                             aria-valuemin="0"
                             aria-valuemax={String(u().size)}
                             aria-valuenow={String(u().loaded)}
-                            aria-valuetext={`${sizeWords(u().loaded)} of ${sizeWords(u().size)}`}
+                            aria-valuetext={t("asks.up.loaded", { done: sizeWords(u().loaded), size: sizeWords(u().size) })}
                             style={{ "--akfu-p": String(share()) }}
                           >
                             <span />
@@ -296,20 +298,20 @@ export function FileUpload(props: {
                       type="button"
                       class="btn akfu-r"
                       // Its name starts with the words on it (WCAG 2.5.3), so "click Try again" finds it.
-                      aria-label={`Try again: ${u().name}`}
+                      aria-label={t("asks.up.tryAgain", { name: u().name })}
                       onClick={(e) => {
                         refocusRetry(e.currentTarget, u().key);
                         retryUpload(u().key, several());
                       }}
                     >
-                      Try again
+                      {t("asks.w.tryAgain")}
                     </button>
                   </Show>
                   <button
                     type="button"
                     class="ib akfu-x"
-                    data-tip={u().state === "failed" ? "Remove" : "Stop upload"}
-                    aria-label={u().state === "failed" ? `Remove ${u().name}` : `Stop uploading ${u().name}`}
+                    data-tip={u().state === "failed" ? t("asks.removeTip") : t("asks.up.stopTip")}
+                    aria-label={u().state === "failed" ? t("asks.removeWhat", { name: u().name }) : t("asks.up.stop", { name: u().name })}
                     onClick={(e) => {
                       refocus(e.currentTarget);
                       if (u().state === "failed") dismissUpload(u().key);
@@ -358,20 +360,20 @@ export function AnsweredFiles(props: { value: Row; id: string; label?: string })
       // A link, the share sheet, or the app's own save (`files/download.ts`): a failure there says so itself.
       await saveFileData({ data: got.blob, name: f.name || got.name || label, mime: got.mime });
     } catch {
-      if (!gone) setWhy(`Couldn't download ${f.name || label}. Try again.`);
+      if (!gone) setWhy(t("asks.up.couldntDownload", { name: f.name || label }));
     } finally {
       if (!gone) setBusy(null);
     }
   };
   return (
     <Show when={files().length}>
-      <ul class="akfu-l akfu-sent" id={props.id} aria-label={props.label ?? "Files sent"}>
+      <ul class="akfu-l akfu-sent" id={props.id} aria-label={props.label ?? t("asks.up.sent")}>
         <For each={files()}>
           {(f, i) => {
-            const label = () => f.name || `File ${i() + 1}`;
+            const label = () => f.name || t("asks.up.fileN", { n: i() + 1 });
             return (
               <li class="akfu-f" data-state="sent">
-                <button type="button" class="akfu-o" aria-label={`Download ${label()}`} aria-busy={busy() === f.id ? "true" : undefined} onClick={() => void download(f, label())}>
+                <button type="button" class="akfu-o" aria-label={t("asks.up.download", { name: label() })} aria-busy={busy() === f.id ? "true" : undefined} onClick={() => void download(f, label())}>
                   <SavedMark id={f.id} mime={f.mime} size={f.size} />
                   <span class="akfu-n">
                     <span class="akfu-nm">{label()}</span>

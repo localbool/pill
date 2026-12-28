@@ -12,6 +12,8 @@ import { useModel } from "../model";
 import { useRow, useRows, warm } from "../sync";
 import { Ic, ProjectIcon, str } from "../ui";
 import { linkedTask, sourceThread } from "./lead";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** An ask's project as the list and the open ask show it: its icon and name, or Home. */
 export function ProjectTag(props: { project: string | null | undefined; class?: string }): JSX.Element {
@@ -24,12 +26,12 @@ export function ProjectTag(props: { project: string | null | undefined; class?: 
         fallback={
           <>
             <Ic i="i-home" class="ic s akp-i" />
-            <span class="akp-n">Home</span>
+            <span class="akp-n">{t("asks.home")}</span>
           </>
         }
       >
         <ProjectIcon name={str(row()?.name) || "Project"} icon={row()?.icon} class="akp-i" />
-        <span class="akp-n">{str(row()?.name) || "Project"}</span>
+        <span class="akp-n">{str(row()?.name) || t("asks.w.project")}</span>
       </Show>
     </span>
   );
@@ -47,6 +49,9 @@ export function leaveAsk(to: Place): void {
 }
 
 /** Where an ask was raised, and what opens it: its thread; with none, its task; with neither, the routine it holds. */
+/** What opens where an ask was raised: what that is, its words, and the place. */
+export type Opens = { kind: "thread" | "task" | "routine"; label: string; to: Place };
+
 export function useSource(ask: () => Row | null | undefined) {
   const m = useModel();
   const thread = useRow("thread", () => str(ask()?.thread) || null);
@@ -71,22 +76,22 @@ export function useSource(ask: () => Row | null | undefined) {
     return { project: str(((r.scope ?? {}) as Row).project) || null, screen: { kind: "runs", id: str(r.id) } };
   };
   /** The one action that opens where it was raised, with its words. */
-  const opens = (): { label: string; to: Place } | null => {
-    const t = threadPlace();
-    if (t) return { label: "Open thread", to: t };
+  const opens = (): Opens | null => {
+    const from = threadPlace();
+    if (from) return { kind: "thread", label: t("asks.w.openThread"), to: from };
     const i = itemPlace();
-    if (i) return { label: "Open task", to: i };
+    if (i) return { kind: "task", label: t("asks.openTask"), to: i };
     const r = routinePlace();
-    if (r) return { label: "Open routine", to: r };
+    if (r) return { kind: "routine", label: t("asks.openRoutine"), to: r };
     return null;
   };
   return { thread, role, item, routine, threadPlace, itemPlace, routinePlace, opens, askProject };
 }
 
 /** What opens where an ask was raised, with its words: none in the thread it is drawn in. */
-export function opensFrom(src: ReturnType<typeof useSource>, inThread?: boolean): { label: string; to: Place } | null {
+export function opensFrom(src: ReturnType<typeof useSource>, inThread?: boolean): Opens | null {
   const o = src.opens();
-  return o && !(inThread && o.label === "Open thread") ? o : null;
+  return o && !(inThread && o.kind === "thread") ? o : null;
 }
 
 /**
@@ -112,7 +117,7 @@ export function OpenSource(props: { ask: Row; inThread?: boolean; class?: string
           onPointerDown={warmIt}
           onClick={() => leaveAsk(o().to)}
         >
-          <Ic i={o().label === "Open thread" ? "i-open" : o().label === "Open task" ? "i-check" : "i-clock"} class={props.bare ? undefined : "ic s"} />
+          <Ic i={o().kind === "thread" ? "i-open" : o().kind === "task" ? "i-check" : "i-clock"} class={props.bare ? undefined : "ic s"} />
           <Show when={!props.bare}>
             <span class="akv-al">{o().label}</span>
           </Show>

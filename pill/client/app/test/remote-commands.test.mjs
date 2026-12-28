@@ -13,10 +13,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
 
@@ -106,7 +107,7 @@ test("The switch covers threads only on a hub that says so in its welcome", () =
   onHub(false, () => assert.deepEqual([rc.remoteThreads(), rc.remoteWhat()], [false, "remote commands"]));
   // One word on both sides, said in the welcome by every hub that has it (no `feat:` part).
   const word = rc.REMOTE_THREADS_FEATURE;
-  assert.ok(readFileSync(resolve(here, "../../sync/src/frames.ts"), "utf8").includes(`REMOTE_COMMANDS_THREADS = "${word}"`));
+  assert.ok(asEnglish(readFileSync(resolve(here, "../../sync/src/frames.ts"), "utf8")).includes(`REMOTE_COMMANDS_THREADS = "${word}"`));
   assert.ok(readFileSync(resolve(here, "../../../crates/proto/src/client.rs"), "utf8").includes(`REMOTE_COMMANDS_THREADS_FEATURE: &str = "${word}"`));
   assert.match(source("features.ts"), /remoteThreadsSaidBy\(\(\) => status\(\)\?\.features\?\.includes\(REMOTE_THREADS_FEATURE\) === true\);/);
 });
@@ -444,7 +445,7 @@ test("Remote commands, walked: Places, a machine's approvals added and revoked, 
     })();
     assert.equal(takeBack.ok, false, J(takeBack));
     assert.match(J(takeBack), /answer has been used/);
-    assert.equal(refusal.takeBackWords("the answer has been used"), refusal.ALREADY_USED);
+    assert.equal(refusal.takeBackWords("the answer has been used"), refusal.ALREADY_USED());
     assert.ok(askRow(seeded.asks.job)?.parts?.[0]?.answer?.value?.kind === "always", "the answer stands");
     assert.ok(harborRule(), "its approval stands");
     await openSettings(app, "places", seeded.home, "remote-commands");

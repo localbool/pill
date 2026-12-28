@@ -32,6 +32,9 @@ const CHINESE = Object.fromEntries(await Promise.all(["zh-CN", "zh-TW"].map(asyn
 const scripts = (dist) => readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js")).map((f) => ({ name: f, text: readFileSync(join(dist, "assets", f), "utf8") }));
 /** The Chinese characters a script holds. */
 const han = (text) => [...new Set(text.match(/\p{Script=Han}/gu) ?? [])].sort().join("");
+/** Those the page's own code looks for and never shows: the date marks `i18n/spacing.ts` finds beside a value, and the 返回
+ * ("Back to") `kit/tipWords.ts` finds before a place's name. */
+const LOOKED_FOR = "年月日号號返回";
 
 test("the secret form builds into a bundle of its own, holding nothing of the app", () => {
   build();
@@ -47,10 +50,9 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   for (const bad of ["localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker(", "IdbDisk"]) assert.ok(!js.includes(bad), `the bundle names ${bad}`);
   // Nothing of the app: its shell, its sync engine, its settings.
   for (const app of ["Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine"]) assert.ok(!js.includes(app), `the bundle holds ${app}`);
-  // English alone, whatever the device speaks, until a build offers more: not a word of another language in it. (The five
-  // are the date marks `i18n/spacing.ts` looks for beside a value.)
+  // English alone, whatever the device speaks, until a build offers more: not a word of another language in it.
   assert.deepEqual(scripts(DIST).map((f) => f.name).filter((f) => f.startsWith("secretForm")), []);
-  assert.equal([...han(js)].filter((c) => !"年月日号號".includes(c)).join(""), "", "no Chinese");
+  assert.equal([...han(js)].filter((c) => !LOOKED_FOR.includes(c)).join(""), "", "no Chinese");
   assert.ok(js.includes("Not kept by this page"), "its own words, in English");
   assert.match(html, /<html lang="en">/);
   // What it is for: the end-to-end client and the form.
@@ -97,7 +99,7 @@ test("built to offer the app's languages: each Chinese is a chunk of its own, as
     const html = readFileSync(join(out, "index.html"), "utf8");
     for (const f of [...cn, ...tw]) assert.ok(!html.includes(f), `${f} is not on the page's own path`);
     const own = js.filter((f) => !cn.includes(f.name) && !tw.includes(f.name));
-    assert.equal([...han(own.map((f) => f.text).join(""))].filter((c) => !"年月日号號".includes(c)).join(""), "", "none in the page's own script");
+    assert.equal([...han(own.map((f) => f.text).join(""))].filter((c) => !LOOKED_FOR.includes(c)).join(""), "", "none in the page's own script");
     for (const f of js) for (const bad of ["localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker("]) assert.ok(!f.text.includes(bad), `${f.name} names ${bad}`);
     // What a page fetches is its own script and one language's words.
     const size = (files) => files.reduce((n, f) => n + Buffer.byteLength(f.text), 0);

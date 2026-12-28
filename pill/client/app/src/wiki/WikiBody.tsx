@@ -23,6 +23,9 @@ import { MermaidBlock } from "./Mermaid";
 import { backlinks, headingId, hrefTarget, linkify, markHeadings, pageHref, sameOutline } from "./wikiLinks";
 import type { LinkMemo, OutlineEntry } from "./wikiLinks";
 import { lessMotion } from "../appearance/motion";
+import { contentLang, ownWordsLang } from "../i18n/contentLang";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 type Slot = Slotted<Piece>;
 
@@ -190,20 +193,20 @@ export function WikiBody(props: {
         if (!h.hasAttribute("tabindex")) h.tabIndex = -1;
       });
       for (const a of root.querySelectorAll<HTMLAnchorElement>(".wk-md a[href]")) {
-        const t = hrefTarget(a.getAttribute("href") ?? "");
-        const missing = t?.kind === "missing";
+        const x = hrefTarget(a.getAttribute("href") ?? "");
+        const missing = x?.kind === "missing";
         if (missing !== a.hasAttribute("data-missing")) a.toggleAttribute("data-missing", missing);
-        if (t && !a.classList.contains("wk-lnk")) a.classList.add("wk-lnk");
+        if (x && !a.classList.contains("wk-lnk")) a.classList.add("wk-lnk");
         if (missing) {
           // Where no page can be made (an old version), a link to a page not there is only words: no "+", no tap.
-          const said = props.onCreate ? "Doc not made yet. Opens a new doc" : "Doc not made yet";
+          const said = props.onCreate ? t("wiki.linkNew") : t("wiki.linkNone");
           if (a.getAttribute("aria-description") !== said) a.setAttribute("aria-description", said);
           if (!props.onCreate && a.getAttribute("aria-disabled") !== "true") {
             a.setAttribute("aria-disabled", "true");
             a.tabIndex = -1;
           }
         }
-        if (t) a.removeAttribute("target");
+        if (x) a.removeAttribute("target");
       }
       if (want && scrollTo(root, want)) want = null;
     });
@@ -242,14 +245,14 @@ export function WikiBody(props: {
   const open_ = (slug: string) => go(wikiPlace(props.scope, { slug }), { via: "jump" });
 
   return (
-    <div class="wk-body" ref={(el) => (root = el)} onClick={onClick}>
+    <div class="wk-body" lang={contentLang(props.body)} ref={(el) => (root = el)} onClick={onClick}>
       <Pieces text={text()} scope={props.scope} id={props.id} onPaint={mark} />
       <Show when={linked().length}>
-        <section class="wk-bl" aria-labelledby={`${props.id}-bl`}>
+        <section class="wk-bl" lang={ownWordsLang()} aria-labelledby={`${props.id}-bl`}>
           <Collapsible open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
             <CollapsibleTrigger class="wk-blh">
               <Ic i="i-chev" class="ic wk-chv" />
-              <span id={`${props.id}-bl`}>Referenced by</span>
+              <span id={`${props.id}-bl`}>{t("wiki.referencedBy")}</span>
               <span class="wk-blc num">{linked().length}</span>
             </CollapsibleTrigger>
             <CollapsiblePanel class="wk-blp">

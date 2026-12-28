@@ -33,6 +33,8 @@ import { isPastNotice } from "./noticeRow";
 import { rowWho } from "./rowChoices";
 import type { DeliverablePinRecord } from "../deliverables/types";
 import "./notice-sheet.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** The 16px mark a meta line starts with: its project's icon, or Home's (or the icon it is given). */
 export function Mark(props: { project: string | null | undefined; icon?: string }): JSX.Element {
@@ -61,9 +63,9 @@ export function useNoticeFrom(notice: () => Row | null, project: () => string, s
   const who = () => {
     const from = notice()?.from as Row | undefined;
     const kind = str(from?.kind);
-    const sender: Record<string, string> = { routine: "A routine", hub: "Pill", member: "A member", outside: str(from?.name) || "Someone outside" };
-    const r = sender[kind] ?? (cap(str(role()?.name)) || (project() ? "Hive" : "The assistant"));
-    const where = project() ? str(m.projects().find((p) => str(p.id) === project())?.name) || "Project" : "Home";
+    const sender: Record<string, string> = { routine: t("asks.ref.routine"), hub: "Pill", member: t("asks.aMember"), outside: str(from?.name) || t("asks.not.outside") };
+    const r = sender[kind] ?? (cap(str(role()?.name)) || (project() ? "Hive" : t("asks.dis.assistant")));
+    const where = project() ? str(m.projects().find((p) => str(p.id) === project())?.name) || t("asks.w.project") : t("asks.home");
     return metaWords(showProject() && where, row ? rowWho(r, showProject() && !!project()) : r);
   };
   const opens = () => str(notice()?.thread) || fromThread();
@@ -149,7 +151,7 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
       wide={!phone()}
       title={
         // A title line with a link is drawn as its markdown, so the link opens from the head (`noticeSheetParts`).
-        <Show when={parts().titleMd} fallback={<bdi>{parts().title || "Notice"}</bdi>}>
+        <Show when={parts().titleMd} fallback={<bdi>{parts().title || t("asks.notice")}</bdi>}>
           {(md) => <Words text={md()} plain={parts().title} id={`mbi-nt-${str(n()?.id)}`} class="mbi-tw" />}
         </Show>
       }
@@ -160,24 +162,24 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
       foot={
         <>
           <Show when={from.opens()}>
-            {(t) => (
+            {(x) => (
               <>
                 <Btn
                   onClick={() => {
                     props.onClose();
-                    openThread(t(), props.project || null);
+                    openThread(x(), props.project || null);
                   }}
                 >
-                  Open thread
+                  {t("asks.w.openThread")}
                 </Btn>
                 <CommentButton comment={comment} class="u-btn" />
               </>
             )}
           </Show>
-          <Show when={!past() && props.onDismiss} fallback={<Btn onClick={props.onClose}>Close</Btn>}>
+          <Show when={!past() && props.onDismiss} fallback={<Btn onClick={props.onClose}>{t("asks.w.close")}</Btn>}>
             {(dismiss) => (
               <Btn kind="pri" onClick={() => n() && dismiss()(str(n()!.id))}>
-                Dismiss
+                {t("asks.w.dismiss")}
               </Btn>
             )}
           </Show>
@@ -194,7 +196,7 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
           <bdi>{(finger() ? dayClock : ago)(at())}</bdi>
         </time>
         <Show when={past()}>
-          <span class="mbi-chip">Dismissed</span>
+          <span class="mbi-chip">{t("asks.dis.dismissed")}</span>
         </Show>
         {/* Its ID, past or active: to name it in a message, where it becomes a chip. */}
         <Show when={noticeId()}>{(id) => <CopyIdButton id={id()} kind="notice" class="ib mbi-cp" small />}</Show>
@@ -203,12 +205,12 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
         <Words text={body()} id={`mbi-n-${str(n()?.id)}`} class="mbi-words" hubImages project={props.project || undefined} noteTo={picturesNoteTo()} />
       </Show>
       <Show when={links().length > 0}>
-        <section class="mbi-links" aria-label="Links">
+        <section class="mbi-links" aria-label={t("asks.not.links")}>
           <For each={links()}>{(l) => <LinkCard block={l} />}</For>
         </section>
       </Show>
       <Show when={comment.open() && from.opens()}>
-        {(t) => <NoticeCommentBox comment={comment} thread={t()} title={parts().title || "Notice"} notice={str(n()?.id) || undefined} btn="u-btn" />}
+        {(x) => <NoticeCommentBox comment={comment} thread={x()} title={parts().title || t("asks.notice")} notice={str(n()?.id) || undefined} btn="u-btn" />}
       </Show>
     </Sheet>
   );

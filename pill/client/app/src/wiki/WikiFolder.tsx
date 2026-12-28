@@ -25,6 +25,8 @@ import { WikiBody } from "./WikiBody";
 import { land } from "./WikiMove";
 import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, trailOf, withoutTitle } from "./words";
 import type { Folder, FolderFacts, Freshness } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 /** Hears of the pane's own heading: `drawn` as it is drawn, then false as it goes. */
 export type OnHead = (el: HTMLElement, drawn: boolean) => void;
@@ -92,14 +94,14 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
         when={!props.page.archived}
         fallback={
           <span class="wk-fr" data-f="archived">
-            Archived
+            {t("wiki.archived")}
           </span>
         }
       >
         {/* A pinned page that is not fresh shows both: its pin never hides its freshness (Review 1 M9). */}
         <Show when={pinned() && !props.word}>
           <Ic i="i-pin" class="ic wk-pi" />
-          <span class="sr">, pinned</span>
+          <span class="sr">{t("wiki.folder.pinned")}</span>
         </Show>
         <Show when={f() !== "fresh"}>
           <span class="wk-fr" data-f={f()}>
@@ -113,7 +115,7 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
 
 /** The trail above a page (`path` its slug) or a sub-wiki (its path): the sub-wikis it sits in, from the top down. */
 export function Trail(props: { scope: WikiScope; path: string }): JSX.Element {
-  const t = () => trailOf(props.path);
+  const x = () => trailOf(props.path);
   const Part = (p: { name: string; folder: string; first?: boolean }) => (
     <li class="wk-tp">
       <Show when={!p.first}>
@@ -125,23 +127,23 @@ export function Trail(props: { scope: WikiScope; path: string }): JSX.Element {
     </li>
   );
   return (
-    <Show when={t().head.length}>
-      <nav class="wk-trail" aria-label="Sub-wikis above">
+    <Show when={x().head.length}>
+      <nav class="wk-trail" aria-label={t("wiki.folder.above")}>
         <ol>
-          <For each={t().head}>{(p, i) => <Part name={p.name} folder={p.folder} first={i() === 0} />}</For>
-          <Show when={t().folded.length}>
+          <For each={x().head}>{(p, i) => <Part name={p.name} folder={p.folder} first={i() === 0} />}</For>
+          <Show when={x().folded.length}>
             <li class="wk-tp">
               <Ic i="i-chev" class="ic wk-tc" />
               <Menu
-                label={`${t().folded.length} more sub-wikis`}
+                label={t("wiki.folder.more", { n: x().folded.length })}
                 trigger={<span aria-hidden="true">…</span>}
                 triggerClass="wk-tl wk-tf"
-                items={t().folded.map((p) => ({ value: p.folder, label: p.name }))}
+                items={x().folded.map((p) => ({ value: p.folder, label: p.name }))}
                 onSelect={(f) => go(wikiPlace(props.scope, { folder: f }))}
               />
             </li>
           </Show>
-          <For each={t().tail}>{(p) => <Part name={p.name} folder={p.folder} />}</For>
+          <For each={x().tail}>{(p) => <Part name={p.name} folder={p.folder} />}</For>
         </ol>
       </nav>
     </Show>
@@ -193,7 +195,7 @@ export function SubWiki(props: {
   onPick: (slug: string) => void;
   onSearch: () => void;
 }): JSX.Element {
-  const name = () => (props.path ? subName(props.path) : "All docs");
+  const name = () => (props.path ? subName(props.path) : t("wiki.allDocs"));
   const index = () => folderIndex(props.pages(), props.path);
   const subs = () => props.folder?.folders ?? [];
   const listed = () => (props.folder ? listedPages(props.folder) : []);
@@ -215,9 +217,9 @@ export function SubWiki(props: {
       when={known()}
       fallback={
         <div class="wk-gone" role="status">
-          <p>No sub-wiki at this address</p>
+          <p>{t("wiki.folder.none")}</p>
           <button type="button" class="wk-btn sec" onClick={() => props.onSearch()}>
-            {props.phone ? "All docs" : "Search docs"}
+            {props.phone ? t("wiki.allDocs") : t("wiki.searchDocs")}
           </button>
         </div>
       }
@@ -248,17 +250,17 @@ export function SubWiki(props: {
         {/* Only once the copy has caught up: a deep link never flashes "No docs here yet" while it loads (Review 2, M-c). */}
         <Show when={props.loaded() && empty() && props.path}>
           <div class="wk-empty wk-sempty">
-            <p>No docs here yet</p>
-            <p class="wk-eh">Add a doc, or move one here.</p>
+            <p>{t("wiki.folder.empty")}</p>
+            <p class="wk-eh">{t("wiki.folder.emptyHow")}</p>
             <button type="button" class="wk-btn pri wk-fnew" onClick={() => props.onNew(props.path)}>
               <Ic i="i-plus" class="ic" />
-              New doc
+              {t("wiki.newDoc")}
             </button>
           </div>
         </Show>
         <Show when={subs().length}>
           <section class="wk-ovs" aria-labelledby="wk-ovf">
-            <h3 id="wk-ovf">Sub-wikis</h3>
+            <h3 id="wk-ovf">{t("wiki.folder.subs")}</h3>
             <ul class="wk-list">
               <For each={subs()} keyed={(f) => f.path}>
                 {(f) => (
@@ -278,7 +280,7 @@ export function SubWiki(props: {
         </Show>
         <Show when={listed().length || (!props.path && props.folder)}>
           <section class="wk-ovs" aria-labelledby="wk-ovp">
-            <h3 id="wk-ovp">Docs</h3>
+            <h3 id="wk-ovp">{t("wiki.docs")}</h3>
             <ul class="wk-list">
               <For each={listed()} keyed={(p) => str(p.id)}>
                 {(p) => (
@@ -292,7 +294,7 @@ export function SubWiki(props: {
         </Show>
         <Show when={index()}>
           {(ix) => (
-            <section class="wk-ovi" aria-label="Overview">
+            <section class="wk-ovi" aria-label={t("wiki.folder.overview")}>
               <WikiBody scope={props.scope} slug={str(ix().slug)} body={withoutTitle(str(ix().body), str(ix().title))} pages={props.pages} onCreate={props.onCreate} id="wk-ovb" backlinks={false} />
             </section>
           )}

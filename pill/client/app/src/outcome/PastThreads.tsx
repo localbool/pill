@@ -13,6 +13,8 @@ import { type PastClaim, pastClaimsOf } from "../model";
 import { openThread, phone } from "../route";
 import { cap, str } from "../ui";
 import { ENDED, PAST_SHOWN, pastLabel, pastRole, pastSecond } from "./past";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/outcomes";
 
 function PastRow(props: { c: PastClaim; project: string | null }): JSX.Element {
   const when = () => ago(props.c.ended_at);
@@ -43,7 +45,7 @@ export function PastThreads(props: { item: Rec }): JSX.Element {
   return (
     <Show when={claims().length > 0}>
       <section class="u-sec tkp" aria-labelledby="tkp-h">
-        <h3 id="tkp-h">Past threads</h3>
+        <h3 id="tkp-h">{t("outcomes.past.title")}</h3>
         <ul class="u-list" ref={(el) => (list = el)}>
           <For each={claims().slice(0, cut().shown)} keyed={(c) => `${c.thread}:${c.ended_at}`}>
             {(c) => (
@@ -54,7 +56,7 @@ export function PastThreads(props: { item: Rec }): JSX.Element {
           </For>
         </ul>
         <Show when={cut().hidden > 0}>
-          <Btn kind={phone() ? "" : "quiet"} wide={phone()} class="u-more tkm" aria-label={`${showMore(cut().hidden)} past threads`} onClick={more}>
+          <Btn kind={phone() ? "" : "quiet"} wide={phone()} class="u-more tkm" aria-label={t("outcomes.past.showMore", { more: showMore(cut().hidden) })} onClick={more}>
             {showMore(cut().hidden)}
           </Btn>
         </Show>

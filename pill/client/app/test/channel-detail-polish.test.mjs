@@ -9,9 +9,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A file's code with its comments taken out, so a word in a comment never passes for one on screen. */
 const code = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 const css = () => source("design/assistant.css").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -145,7 +146,7 @@ test('4. Fresh after is one pill, with no spin buttons and never "Never min"', (
 
 test("5. no Plan & capabilities section only to say the plugin reports no plan", () => {
   assert.match(plan, /function Plan\(props: \{ tier: Row \| null \| undefined \}\)/);
-  assert.match(plan, /<Show when=\{t\(\)\}>\s*<LSec title="Plan & capabilities">/);
+  assert.match(plan, /<Show when=\{x\(\)\}>\s*<LSec title="Plan & capabilities">/);
   assert.doesNotMatch(plan, /doesn't report a plan|Detecting plan/);
   assert.match(page, /<Plan tier=\{tier\(\)\} \/>/);
   assert.match(plan, /"Plan pending detection"/, "a tier still being read says so, inside a real section");

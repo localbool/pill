@@ -69,7 +69,7 @@ test("the hub's word that a part is not asked yet, in plain words, the value kep
   assert.equal(R.refusalWords(reason), "Answer the earlier question first, then try again.");
   assert.equal(R.faultKindOf(R.refusalWords(reason)), "refused");
   const r = R.secretRefusal(reason, { why: "conflict" }, { name: "k", who: "Hive", exists: false });
-  assert.deepEqual([r.words, r.keep, r.replace, r.block, r.missing], [R.ANSWER_EARLIER, true, false, false, false]);
+  assert.deepEqual([r.words, r.keep, r.replace, r.block, r.missing], [R.ANSWER_EARLIER(), true, false, false, false]);
 });
 
 test("lateOwnPart: on an answered ask, only a part with its own controls, asked and not answered", () => {
@@ -841,7 +841,7 @@ for (const at of [{ name: "desktop", width: 1440, height: 900, hover: true }, { 
       await app.run(`window.__sent = []; true`);
       await press(app, save(card(t4)));
       await app.until(`${errOf(card(t4))} !== ''`, 10_000);
-      assert.equal(await app.run(errOf(card(t4))), R.ANSWER_EARLIER);
+      assert.equal(await app.run(errOf(card(t4))), R.ANSWER_EARLIER());
       assert.deepEqual(await sentParts(app), []);
       assert.deepEqual(await values(app, card(t4)), [API_ID, API_HASH]);
       assert.equal(await app.run(`${note}.value`), "Ask Dana first");

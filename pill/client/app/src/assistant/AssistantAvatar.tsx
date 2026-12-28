@@ -21,6 +21,8 @@ import { send, useRows } from "../sync";
 import { plainWords } from "../shell/refusals";
 import { Ic, str } from "../ui";
 import "../design/assistant-avatar.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 /**
  * Where the workspace keeps the assistant's picture, or none while it has none: from the app's model where there is
@@ -109,7 +111,7 @@ export function useAssistantPictureEdit(): {
   const set = async (picture: string | null): Promise<boolean> => {
     const a = await send("workspace.set_assistant_picture", picture ? { picture } : {}).answer;
     if (a.ok) return true;
-    setWhy(refusal((a as { reason?: unknown }).reason, "Not saved. Try again."));
+    setWhy(refusal((a as { reason?: unknown }).reason, t("chat.avatar.notSaved")));
     return false;
   };
   const upload = async (f: File): Promise<boolean> => {
@@ -119,15 +121,15 @@ export function useAssistantPictureEdit(): {
     try {
       const prepared = await prepareAvatarUpload(f);
       const kept = await send("picture.upload", { data: prepared.data }).answer;
-      if (!kept.ok) return (setWhy(refusal((kept as { reason?: unknown }).reason, "That picture didn't upload. Try again.")), false);
+      if (!kept.ok) return (setWhy(refusal((kept as { reason?: unknown }).reason, t("chat.avatar.notUploaded"))), false);
       const at = str((kept.output as Row | undefined)?.at);
-      if (!at) return (setWhy("That picture didn't upload. Try again."), false);
+      if (!at) return (setWhy(t("chat.avatar.notUploaded")), false);
       // Drawn from what was sent, typed by its bytes as the hub types them: the hub is not asked for it again.
       const type = detectPictureMediaType(prepared.data);
       if (type) seedPicture(at, type, prepared.data);
       return await set(at);
     } catch (e) {
-      setWhy(e instanceof Error ? e.message : "That picture didn't upload. Try again.");
+      setWhy(e instanceof Error ? e.message : t("chat.avatar.notUploaded"));
       return false;
     } finally {
       setBusy(false);
@@ -140,7 +142,7 @@ export function useAssistantPictureEdit(): {
     try {
       return await set(null);
     } catch {
-      setWhy("Couldn't reach your hub. Try again.");
+      setWhy(t("chat.avatar.noHub"));
       return false;
     } finally {
       setBusy(false);

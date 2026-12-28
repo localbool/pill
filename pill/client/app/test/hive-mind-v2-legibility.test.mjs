@@ -864,7 +864,7 @@ test("the strip's fades and room, in its styles and its component", () => {
   assert.equal(ui.match(/<SourceWords /g)?.length, 2, "linked or not, a chip's words are the same body");
   assert.match(ui, /<bdi class="hv-src-n" dir=\{nameDir\(props\.name\)\}>/, "a right-to-left name never pulls the time's number across it, and is cut by its own direction");
   assert.equal(ui.match(/sourceName\(/g)?.length, 2, "linked or not, a chip's name is cleaned once, by the one rule its tooltip uses");
-  assert.match(ui, /\{"from '"\}<\/span>/, "the opening quote is the sentence's");
+  assert.match(ui, /<span class="hv-src-w">from '<\/span>/, "the opening quote is the sentence's");
   assert.match(ui, /\{props\.when \? `', \$\{props\.when\}` : "'"\}<\/span>/, "and the closing one, with a time or without");
   assert.doesNotMatch(ui, /chipWords\(/, "every tooltip says its words through chipTitle (isolated)");
   assert.equal(ui.match(/title=\{chipTitle\(/g)?.length, 2, "the linked chip's tooltip and the unlinked one's");

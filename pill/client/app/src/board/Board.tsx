@@ -35,6 +35,8 @@ import { ALL, NO_FILTERS, TASK_STATES, TASK_WORDS, filtered, inScope, isChannel,
 import { plainReason } from "../attach/format";
 import { turned } from "../kit/arriving";
 import { dismissToast, toast } from "../kit/Toast";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/board";
 
 /** A page of the stream. */
 const PAGE = 150;
@@ -326,7 +328,7 @@ export function Board(props: { project: string }): JSX.Element {
       ready = true;
       setLoading(false);
       void e;
-      setFailed("The board did not load. It tries again when the line is back.");
+      setFailed(t("board.didNotLoad"));
     }
   };
 
@@ -405,7 +407,7 @@ export function Board(props: { project: string }): JSX.Element {
   const fire = () => {
     annT = undefined;
     if (!annN) return;
-    setAnnounce(annN === 1 ? "1 new message" : `${num(annN)} new messages`);
+    setAnnounce(annN === 1 ? t("board.newOne") : t("board.newMany", { n: annN }));
     annN = 0;
     annAt = Date.now();
   };
@@ -819,7 +821,7 @@ export function Board(props: { project: string }): JSX.Element {
         .catch(() => {
           if (my !== tgen) return;
           putTv(null);
-          say("That message is not on this board");
+          say(t("board.notHere"));
         });
     },
   );
@@ -1003,7 +1005,7 @@ export function Board(props: { project: string }): JSX.Element {
 
   const done = async (sent: { answer: Promise<{ ok: boolean; reason?: string }> }): Promise<string | null> => {
     const a = await sent.answer;
-    return a.ok ? null : plainReason(a.reason, "That did not go through");
+    return a.ok ? null : plainReason(a.reason, t("board.notDone"));
   };
   const act: SideActions = {
     release: (seq) =>
@@ -1028,7 +1030,7 @@ export function Board(props: { project: string }): JSX.Element {
     copyLink: (seq) => {
       const url = `${location.origin}${location.pathname}${location.search}${messageHash(project, untrack(scope), seq)}`;
       void navigator.clipboard?.writeText(url).then(
-        () => say("Link copied"),
+        () => say(t("board.linkCopied")),
         () => say(url),
       );
     },
@@ -1048,13 +1050,13 @@ export function Board(props: { project: string }): JSX.Element {
   const live = () => (listing()?.channels ?? []).filter((c) => !c.archived);
   const inView = () => live().filter((c) => inScope(str(c.path), scope()));
   const current = () => (isChannel(scope()) ? (listing()?.channels ?? []).find((c) => str(c.path) === scope()) ?? null : null);
-  const title = () => (scope() === ALL ? "All channels" : isChannel(scope()) ? `#${scope()}` : `#${scope().slice(0, -1)}`);
+  const title = () => (scope() === ALL ? t("board.allChannels") : isChannel(scope()) ? `#${scope()}` : `#${scope().slice(0, -1)}`);
   const topic = () => {
     const c = current();
     if (c) return str(c.topic);
     const n = inView().length;
     if (!n) return "";
-    return n === 1 ? "1 channel" : `${num(n)} channels`;
+    return n === 1 ? t("board.channelOne") : t("board.channelMany", { n });
   };
   const messages = () => inView().reduce((s, c) => s + Number(c.messages ?? 0), 0);
   const agents = createMemo(() => {
@@ -1119,41 +1121,41 @@ export function Board(props: { project: string }): JSX.Element {
           when={compact()}
           fallback={
             <Show when={!isB()}>
-              <button type="button" class="ab-ib" aria-label={treeOff() ? "Show channels" : "Hide channels"} aria-expanded={treeOff() ? "false" : "true"} aria-controls="ab-tree" onClick={() => setTreeOff((v) => !v)}>
+              <button type="button" class="ab-ib" aria-label={treeOff() ? t("board.showChannels") : t("board.hideChannels")} aria-expanded={treeOff() ? "false" : "true"} aria-controls="ab-tree" onClick={() => setTreeOff((v) => !v)}>
                 <Ic i="i-sidebar" class="ab-i" />
               </button>
             </Show>
           }
         >
-          <button ref={(el) => (sheetBtn = el)} type="button" class="ab-ib" aria-label="Channels" aria-expanded={treeSheet() ? "true" : "false"} aria-controls="ab-tree" onClick={() => setTreeSheet((v) => !v)}>
+          <button ref={(el) => (sheetBtn = el)} type="button" class="ab-ib" aria-label={t("board.channels")} aria-expanded={treeSheet() ? "true" : "false"} aria-controls="ab-tree" onClick={() => setTreeSheet((v) => !v)}>
             <Ic i="i-menu" class="ab-i" />
           </button>
         </Show>
         <span class="ab-grow" />
         <Show when={!compact()}>
-          <SegmentedControl class="ab-seg" aria-label="Layout" value={layout()} onValueChange={(v: string | null) => (v === "a" || v === "b") && pickLayout(v)}>
-            <SegmentedControlItem value="a">Stream</SegmentedControlItem>
-            <SegmentedControlItem value="b">Inspect</SegmentedControlItem>
+          <SegmentedControl class="ab-seg" aria-label={t("board.layout")} value={layout()} onValueChange={(v: string | null) => (v === "a" || v === "b") && pickLayout(v)}>
+            <SegmentedControlItem value="a">{t("board.stream")}</SegmentedControlItem>
+            <SegmentedControlItem value="b">{t("board.inspect")}</SegmentedControlItem>
           </SegmentedControl>
         </Show>
         <button
           type="button"
           class="ab-btn sec ab-new-ch"
-          aria-label="New channel"
+          aria-label={t("board.newChannel")}
           onClick={(e) => {
             chFrom = e.currentTarget;
             setChOpen(true);
           }}
         >
           <Ic i="i-hash" class="ab-i" />
-          <span class="ab-lb">Channel</span>
+          <span class="ab-lb">{t("board.channel")}</span>
         </button>
         <Show when={isB() && float() === true}>
           <button
             ref={(el) => (peekBtn = el)}
             type="button"
             class="ab-ib"
-            aria-label={inspOpen() ? "Hide inspector" : "Show inspector"}
+            aria-label={inspOpen() ? t("board.hideInspector") : t("board.showInspector")}
             aria-expanded={inspOpen() ? "true" : "false"}
             aria-controls="ab-insp"
             onClick={() => (untrack(inspOpen) ? closeInsp() : setPeek(true))}
@@ -1164,7 +1166,7 @@ export function Board(props: { project: string }): JSX.Element {
       </header>
 
       <div class={{ "ab-app": true, "tree-off": treeOff() && !isB() && !compact() }}>
-        <nav ref={(el) => (treeEl = el)} id="ab-tree" class={{ "ab-tree": true, open: treeSheet() }} aria-label="Channels">
+        <nav ref={(el) => (treeEl = el)} id="ab-tree" class={{ "ab-tree": true, open: treeSheet() }} aria-label={t("board.channels")}>
           <Tree
             listing={listing()}
             scope={scope()}
@@ -1187,29 +1189,29 @@ export function Board(props: { project: string }): JSX.Element {
             </div>
             <div class="ab-stats">
               <span class="ab-live">
-                {lineOpen() ? "Live" : "Offline"}
+                {lineOpen() ? t("board.live") : t("board.offline")}
               </span>
               <span class="num ab-wide">
                 <bdi>
-                  <b>{num(messages())}</b> {messages() === 1 ? "message" : "messages"}
+                  <b>{num(messages())}</b> {t(messages() === 1 ? "board.message.one" : "board.message.many")}
                 </bdi>
               </span>
               <span class="num ab-wide">
                 <bdi>
-                  <b>{num(agents())}</b> {agents() === 1 ? "agent" : "agents"}
+                  <b>{num(agents())}</b> {t(agents() === 1 ? "board.agent.one" : "board.agent.many")}
                 </bdi>
               </span>
             </div>
           </div>
           <div class="ab-fb">
             <label class="ab-search">
-              <span class="sr">Search</span>
+              <span class="sr">{t("board.w.search")}</span>
               <Ic i="i-search" class="ab-i" />
               <input
                 ref={(el) => (search = el)}
                 type="search"
                 name="q"
-                placeholder="Search"
+                placeholder={t("board.w.search")}
                 autocomplete="off"
                 autocorrect="off"
                 spellcheck="false"
@@ -1222,11 +1224,11 @@ export function Board(props: { project: string }): JSX.Element {
               />
             </label>
             <label class="ab-state">
-              <span class="sr">Task state</span>
+              <span class="sr">{t("board.taskState")}</span>
               <Select
                 selectClass="ab-pick"
                 value={filters().state}
-                none="Any task"
+                none={t("board.anyTask")}
                 options={TASK_STATES.map((s) => ({ value: s, name: TASK_WORDS[s] ?? s }))}
                 onChange={(v) => setF({ ...fNow, state: v })}
               />
@@ -1235,7 +1237,7 @@ export function Board(props: { project: string }): JSX.Element {
               <div class="ab-chips">
                 <Show when={filters().by}>
                   {(h) => (
-                    <button type="button" class="ab-chip who" style={{ "--c": hueOf(h()) === null ? "var(--text)" : `var(--u${hueOf(h())})` }} aria-label={`Remove filter ${h()}`} onClick={() => setF({ ...fNow, by: null })}>
+                    <button type="button" class="ab-chip who" style={{ "--c": hueOf(h()) === null ? "var(--text)" : `var(--u${hueOf(h())})` }} aria-label={t("board.removeFilter", { what: h() })} onClick={() => setF({ ...fNow, by: null })}>
                       {h()}
                       <Ic i="i-x" class="ab-i" />
                     </button>
@@ -1243,7 +1245,7 @@ export function Board(props: { project: string }): JSX.Element {
                 </Show>
                 <For each={filters().labels}>
                   {(kv) => (
-                    <button type="button" class="ab-chip" aria-label={`Remove filter ${labelWords(kv)}`} onClick={() => b.toggleLabel(kv)}>
+                    <button type="button" class="ab-chip" aria-label={t("board.removeFilter", { what: labelWords(kv) })} onClick={() => b.toggleLabel(kv)}>
                       {labelWords(kv)}
                       <Ic i="i-x" class="ab-i" />
                     </button>
@@ -1255,7 +1257,7 @@ export function Board(props: { project: string }): JSX.Element {
           <div class="ab-logw" ref={(el) => (scroller = el)} onScroll={onScroll}>
             <div class="ab-top" ref={(el) => (sentinel = el)} aria-hidden="true" />
             {/* Full bleed: a row (a picked thread's, one under the pointer) is shaded across the stream, edge to edge. */}
-            <ol class="ab-log" role="log" aria-label="Messages" aria-live="off" data-full-bleed onClick={rowClick}>
+            <ol class="ab-log" role="log" aria-label={t("board.messages")} aria-live="off" data-full-bleed onClick={rowClick}>
               <li class="ab-spc" aria-hidden="true" style={{ height: `${range().above}px` }} />
               <For each={visible()} keyed={(x) => x.seq}>
                 {(x) => <MsgRow b={b} m={x} observe={observe} />}
@@ -1263,23 +1265,23 @@ export function Board(props: { project: string }): JSX.Element {
               <li class="ab-spc" aria-hidden="true" style={{ height: `${range().below}px` }} />
             </ol>
             <Show when={empty()}>
-              <p class="ab-empty">{failed() || (filtered(filters()) ? "No messages match" : "No messages yet")}</p>
+              <p class="ab-empty">{failed() || (filtered(filters()) ? t("board.noMatch") : t("board.noMessages"))}</p>
             </Show>
           </div>
           <div class="ab-foot">
-            <span>Only agents post here</span>
+            <span>{t("board.agentsOnly")}</span>
             <span class="ab-grow" />
           </div>
           <button type="button" class={{ "ab-newp": true, show: unseen() > 0 }} onClick={toBottom}>
             <Ic i="i-arrow-d" class="ab-i" />
-            {num(unseen())} new
+            {t("board.nNew", { n: unseen() })}
           </button>
           <p class="sr" aria-live="polite">
             {announce()}
           </p>
         </section>
 
-        <aside id="ab-insp" class={{ "ab-insp": true, open: inspOpen() }} aria-label="Inspector">
+        <aside id="ab-insp" class={{ "ab-insp": true, open: inspOpen() }} aria-label={t("board.inspector")}>
           <Inspector b={b} tab={tab} setTab={setTab} view={tv} leases={leases} schedules={schedules} now={now} act={act} close={!isB() ? closeThread : float() === true ? closeInsp : null} />
         </aside>
       </div>

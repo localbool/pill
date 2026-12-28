@@ -153,7 +153,7 @@ test("the wiki: freshness, cadences, slugs, refusals in plain words", () => {
   assert.deepEqual(Object.values(wiki.FRESHNESS_WORDS), ["Fresh", "Aging", "Stale", "Needs review"]);
   assert.ok(wiki.wantsLook("stale") && wiki.wantsLook("needs_review") && !wiki.wantsLook("aging") && !wiki.wantsLook("fresh"));
 
-  assert.deepEqual(wiki.CADENCES.map(([, w]) => w), ["Off", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day", "Every week"]);
+  assert.deepEqual(wiki.CADENCES().map(([, w]) => w), ["Off", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day", "Every week"]);
   assert.equal(wiki.cadenceOf(undefined), "off");
   assert.equal(wiki.cadenceOf("every_hour"), "off", "a cadence the record does not know is off");
   assert.equal(wiki.cadenceWords("every_6h"), "Every 6 hours");
@@ -502,15 +502,15 @@ test("channel paths: a level over 32 characters is refused by its length", () =>
   assert.equal(pathProblem(`waves/b124-${at(29, "x")}`), "Each level is at most 32 characters, not 34");
   assert.equal(pathProblem(`dev/hub/ops/${at(33)}`), "Each level is at most 32 characters, not 33");
   for (const bad of ["Dev Billing!", "dev//hub", "-dev", "a/b/c/d/e", `dev hub ${at(30)}`, `waves/${at(20, "é")}`]) {
-    assert.equal(pathProblem(bad), PATH_RULE, bad);
+    assert.equal(pathProblem(bad), PATH_RULE(), bad);
   }
   assert.equal(pathProblem([at(32), at(32), at(32), at(32)].join("/")), "A path is at most 128 characters");
   // The whole length, then the levels, come before any level's length.
-  assert.equal(pathProblem(`a/b/c/d/${at(33)}`), PATH_RULE);
+  assert.equal(pathProblem(`a/b/c/d/${at(33)}`), PATH_RULE());
   assert.equal(pathProblem(`${at(100)}/${at(30)}`), "A path is at most 128 characters");
   // Every level's characters come before any level's length: a long level ahead of a bad one is refused by the rule.
-  assert.equal(pathProblem(`${at(33)}/dev hub`), PATH_RULE);
-  assert.equal(pathProblem(`dev hub/${at(33)}`), PATH_RULE);
+  assert.equal(pathProblem(`${at(33)}/dev hub`), PATH_RULE());
+  assert.equal(pathProblem(`dev hub/${at(33)}`), PATH_RULE());
 });
 
 // Health's one fault in words (shell/Sidebar.tsx `fault`, waves/active #79272): a machine restarting into its update, or

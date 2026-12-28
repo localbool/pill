@@ -22,6 +22,9 @@ import { openAskPage } from "./askPage";
 import { createNativeVideo } from "../media/nativeVideo";
 import { attachmentKeys, attachmentName, attachmentNoteName, iconOf, kindWord, needsNoThread, shownAs } from "./attachmentKind";
 import type { MediaKind, Shown } from "./attachmentKind";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts, labelled } from "../i18n/join";
 
 /**
  * The most bytes a picture it brings is read for, on its card and in full alike (so the two share one read): a phone
@@ -34,7 +37,7 @@ const STRIP_MOST = 6;
 /** What a picture the ask brings is called in its notes: its file's name, never a hash or an attachment's id. */
 export function pictureTitle(at: string): string {
   const name = at.split("/").pop() ?? "";
-  return /^(sha256:|pill-att:|att_)/i.test(at) || /^[0-9a-f]{32,}$/i.test(name) || !name ? "Picture" : name;
+  return /^(sha256:|pill-att:|att_)/i.test(at) || /^[0-9a-f]{32,}$/i.test(name) || !name ? t("asks.picture") : name;
 }
 
 type Media = Extract<Shown, { as: "media" }>;
@@ -129,7 +132,7 @@ export function Evidence(props: { item: Row; thread: string | null; onPage: (pag
   const open = (f: Extract<Shown, { as: "file" }>) => void openThreadFile(props.thread!, f.path, to(), { ...saidOf(f.type), ...(str(props.item.title) ? { title: str(props.item.title) } : {}) });
   const opens = (m: Media): Opens => ({ item: props.item, thread: props.thread, to: to(), shown: m, name: name(), code: bareName(props.item) && !!m.path });
   const words = () => (kind() === "picture" ? pictureTitle(at()) : str(props.item.title) || at());
-  const aside = () => (kind() === "picture" ? "A picture" : note() || (kind() === "file" ? kindWord(shown()) : ""));
+  const aside = () => (kind() === "picture" ? t("asks.aPicture") : note() || (kind() === "file" ? kindWord(shown()) : ""));
   return (
     <Switch
       fallback={
@@ -190,12 +193,12 @@ function PageEvidence(props: { page: string; note: string; onPage: (page: string
   const got = usePageText(() => props.page).read;
   const page = () => got()?.page;
   const versions = () => ((page()?.versions as Row[] | undefined) ?? []).length;
-  const aside = () => props.note || [cap(str(page()?.kind)), versions() > 1 ? `version ${versions()}` : ""].filter(Boolean).join(", ");
+  const aside = () => props.note || joinFacts([cap(str(page()?.kind)), versions() > 1 ? t("asks.version", { n: String(versions()) }) : ""].filter(Boolean));
   return (
     <li class="lge-item">
       <Mark i="i-doc" />
       <button type="button" class="ln lge-open lge-t" onClick={() => props.onPage(props.page)}>
-        {str(page()?.title) || "Deliverable"}
+        {str(page()?.title) || t("asks.deliverable")}
       </button>
       <Show when={aside()}>
         <span class="q num">{aside()}</span>
@@ -221,7 +224,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
   const [broken, setBroken] = createSignal(false, { ownedWrite: true });
   createEffect(url, () => void setBroken(false));
   const path = () => props.o.shown.path;
-  const fault = () => why() || (broken() ? "Preview unavailable" : "");
+  const fault = () => why() || (broken() ? t("asks.noPreview") : "");
   // Pressed while it is still read: opened full size once it is, never a press lost. One that cannot be read lets the
   // press go, its name and why shown in its place (and said); so does any file or Review opened after the press, which
   // it never replaces. A file where its thread runs, or one the hub keeps by its own address, opens at once (the
@@ -241,7 +244,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
     if (u || path() || ATT_SRC.test(props.o.shown.src.trim())) return expand(props.o, u);
     pressedAt = openedCount();
     // Said from the page's one live region (`Announcer`), never from inside the busy row, where it goes unheard.
-    if (!waiting) announce("Opening…");
+    if (!waiting) announce(t("asks.opening"));
     want(true);
   };
   // The overlay and Review it reads are what let another file or page opened meanwhile end the wait at once, never left
@@ -255,7 +258,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
       want(false);
       if (w.u && !w.f) return expand(props.o, w.u);
       setFailedPending(true);
-      announce(`${props.o.name}: ${w.f}`);
+      announce(labelled(props.o.name, w.f));
     },
   );
   // The picture's button goes when it cannot be read: focus on it (or a waiting press whose focus fell to the page)
@@ -373,7 +376,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
               </button>
             </Show>
             {/* A legacy picture never pressed says only what it is; one pressed, or any other, why it cannot be shown. */}
-            <span class={props.legacy && !failedPending() ? "q" : "q lge-f"}>{props.legacy && !failedPending() ? "A picture" : fault()}</span>
+            <span class={props.legacy && !failedPending() ? "q" : "q lge-f"}>{props.legacy && !failedPending() ? t("asks.aPicture") : fault()}</span>
           </>
         }
       >
@@ -397,7 +400,7 @@ function PictureEvidence(props: { o: Opens; note: string; legacy: boolean }): JS
           <span class={`lge-t one${props.o.code ? " lge-code" : ""}`}>{props.o.name}</span>
         </button>
         <Show when={wanted()}>
-          <span class="q lge-w">Opening…</span>
+          <span class="q lge-w">{t("asks.opening")}</span>
         </Show>
         <Show when={props.note}>
           <span class="q lge-n">{props.note}</span>
@@ -425,8 +428,8 @@ function PlayedEvidence(props: { o: Opens; note: string }): JSX.Element {
   );
   // Asked again of each one read (another src, or read again), as a picture's is: never left saying it cannot play.
   createEffect(url, () => void setBroken(false));
-  const word = () => (kind() === "audio" ? "Recording" : "Clip");
-  const fault = () => why() || (broken() ? "Playback unavailable" : "");
+  const word = () => (kind() === "audio" ? t("asks.recording") : t("asks.clip"));
+  const fault = () => why() || (broken() ? t("asks.noPlayback") : "");
   const loading = () => want() && !url() && !fault();
   // Played once read: the press on Play asked for it. A browser that holds it back leaves its own controls to press.
   const play = (el: HTMLMediaElement) => queueMicrotask(() => void el.play?.()?.catch?.(() => {}));
@@ -463,13 +466,13 @@ function PlayedEvidence(props: { o: Opens; note: string }): JSX.Element {
           fallback={
             <button type="button" class="lge-go" onClick={() => expand(props.o, null)}>
               <Ic i="i-full" class="ic s" />
-              <span>Open</span>
+              <span>{t("asks.w.open")}</span>
             </button>
           }
         >
-          <button type="button" class="lge-go" aria-label={`Play ${props.o.name}`} aria-busy={loading() ? "true" : undefined} disabled={loading()} onClick={() => setWant(true)}>
+          <button type="button" class="lge-go" aria-label={t("asks.playWhat", { name: props.o.name })} aria-busy={loading() ? "true" : undefined} disabled={loading()} onClick={() => setWant(true)}>
             <Ic i="i-play" class="ic s" />
-            <span>{loading() ? "Loading" : "Play"}</span>
+            <span>{loading() ? t("asks.w.loading") : t("asks.play")}</span>
           </button>
         </Show>
       </Show>
@@ -492,13 +495,13 @@ export function AttachedStrip(props: { ask: string; items: Row[]; thread: string
   const more = () => things().length - strip().length;
   return (
     <Show when={things().length > 0}>
-      <ul class="ask-att" aria-label="Attached">
+      <ul class="ask-att" aria-label={t("asks.attached")}>
         <For each={strip()} keyed={(t) => t.key}>
           {(t) => <StripThing item={t().item} ask={props.ask} thread={props.thread} to={notesToOne(props.to, t().item, t().n, props.items.length)} onMore={props.onMore} />}
         </For>
         <Show when={more() > 0}>
           <li>
-            <button type="button" class="ask-att-c ask-att-more" aria-label={`${more()} more attached: read it all`} onClick={() => props.onMore()}>
+            <button type="button" class="ask-att-c ask-att-more" aria-label={t("asks.moreAttached", { n: more() })} onClick={() => props.onMore()}>
               <span class="num">+{more()}</span>
             </button>
           </li>
@@ -544,7 +547,7 @@ function StripThing(props: { item: Row; ask: string; thread: string | null; to: 
 /** A page on the card: by its title ("Deliverable" while it is read), opening on the ask's own screen, Back returning to the ask. */
 function StripPage(props: { ask: string; page: string; title: string }): JSX.Element {
   const got = usePageText(() => props.page).read;
-  const name = () => props.title || str(got()?.page?.title) || "Deliverable";
+  const name = () => props.title || str(got()?.page?.title) || t("asks.deliverable");
   return (
     <button type="button" class="ask-att-c" title={name()} onClick={() => openAskPage(props.ask, props.page)}>
       <Ic i="i-doc" class="ic s" />
@@ -573,7 +576,7 @@ function StripPicture(props: { o: Opens; chip: (onClick: () => void) => JSX.Elem
   };
   return (
     <Show when={!why() && !broken()} fallback={props.chip(go(url))}>
-      <button type="button" class="ask-att-pic" aria-label={`Open ${props.o.name}`} title={props.o.name} aria-busy={!url() ? "true" : undefined} onClick={go(url)}>
+      <button type="button" class="ask-att-pic" aria-label={t("asks.openWhat", { name: props.o.name })} title={props.o.name} aria-busy={!url() ? "true" : undefined} onClick={go(url)}>
         <Show when={url()} fallback={<span class="lge-sk" aria-hidden="true" />}>
           {(u) => <img src={u()} alt="" draggable="false" onError={() => setBroken(true)} />}
         </Show>

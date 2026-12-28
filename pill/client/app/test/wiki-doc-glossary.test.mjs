@@ -18,6 +18,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const WIKI = resolve(dirname(fileURLToPath(import.meta.url)), "../src/wiki");
 const PAGE = /\bpages?\b/i;
@@ -135,12 +136,14 @@ test("the check itself: page as a word fails, page as code passes", () => {
 test("no string in the Wiki's sources calls a doc a page", () => {
   const files = sources();
   assert.ok(files.includes("Wiki.tsx") && files.includes("words.ts") && files.includes("diagramFrame.ts"), `read: ${files.join(", ")}`);
-  const found = files.flatMap((file) => pageWords(file, readFileSync(resolve(WIKI, file), "utf8")).map((w) => `${file}:${w.line}: ${JSON.stringify(w.text)}`));
+  // The words themselves are the wiki catalog's; what is left in the sources is read as before.
+  const catalog = pageWords("wiki.ts", readFileSync(resolve(WIKI, "../i18n/catalogs/en/wiki.ts"), "utf8")).map((w) => `catalog:${w.line}: ${JSON.stringify(w.text)}`);
+  const found = files.flatMap((file) => pageWords(file, readFileSync(resolve(WIKI, file), "utf8")).map((w) => `${file}:${w.line}: ${JSON.stringify(w.text)}`)).concat(catalog);
   assert.deepEqual(found, [], `page wording left in src/wiki:\n${found.join("\n")}`);
 });
 
 test("the kept tokens are still there, untouched", () => {
-  const read = (f) => readFileSync(resolve(WIKI, f), "utf8");
+  const read = (f) => asEnglish(readFileSync(resolve(WIKI, f), "utf8"));
   const all = sources().map(read).join("\n");
   const wiki = read("Wiki.tsx");
   assert.match(wiki, /aria-current=\{props\.current \? "page" : undefined\}/);
@@ -150,7 +153,7 @@ test("the kept tokens are still there, untouched", () => {
   assert.match(wiki, /"New playbook"/);
   assert.match(all, /kind: "page"/, "a record's kind");
   assert.match(all, /\bwiki_page\b/, "the wire name");
-  assert.match(read("editing.ts"), /--paper \| Page background/);
+  assert.match(read("editing.ts"), /--paper \| \$\{"Page background"\}/);
 });
 
 test("the words the Wiki builds count and name docs", async () => {
@@ -166,7 +169,7 @@ test("the words the Wiki builds count and name docs", async () => {
     W.moveToast(false, "x"),
     W.moveToast(false, "x", true),
     W.searchWiki([], "zzz").status,
-    E.NOT_A_PICTURE,
+    E.NOT_A_PICTURE(),
     E.linkSnippet().text,
   ];
   assert.deepEqual(said, [

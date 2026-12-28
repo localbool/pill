@@ -15,6 +15,8 @@ import { branchesStay, choicesOf, gatesOf, openAsked, outsideOrDeleting } from "
 import { plain } from "./gist";
 import { neverSwept } from "./sweepApprove";
 import type { RowAnswer } from "./rowAnswer";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 export type RowOption = { id: string; label: string; says: string; recommended: boolean; picked: boolean };
 /** `says`: the answer the row's tick sends, in its own words; null while nothing is picked and there is no tick. */
@@ -26,7 +28,7 @@ const MOST = 6;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const KINDS = new Set(["choice", "pick", "approve", "sign_off"]);
 /** Why a row has no tick when all it lacks is a pick (`rowAnswer`): the only reasons its answers are offered under. */
-const UNPICKED = new Set(["No recommendation", "Nothing picked"]);
+const UNPICKED = (): string[] => [t("inbox.row.noRec"), t("inbox.row.nothing")];
 
 /** What a yes does, in the asker's words; a no needs none. */
 const yesSays = (part: Row, id: string): string => (id === "yes" ? str(((part.spec as Row | undefined) ?? {}).does) : "");
@@ -57,7 +59,7 @@ export function rowChoices(ask: Row, plan: RowAnswer): RowChoices | null {
     const sent = plan.parts[0]!;
     now = sent.sendsNotes || sent.step.how !== "answer" ? null : idOf(sent.step.value as Row);
     if (now === null || !all.some((c) => c.id === now)) return null;
-  } else if (!UNPICKED.has(plan.why)) return null;
+  } else if (!UNPICKED().includes(plan.why)) return null;
   const rec = str(part.recommended);
   return { part, says: plan.ok ? plan.says[0]! : null, options: all.map((c) => ({ id: c.id, label: c.label, says: c.consequence || yesSays(part, c.id), recommended: !!rec && rec === c.id, picked: now === c.id })) };
 }
@@ -89,9 +91,9 @@ export const rowWho = (who: string, showProject: boolean): string => (showProjec
  * would be, so never twice.
  */
 export function unnamedWho(ask: Row | null | undefined, thread: Row | null | undefined, settled = false): string {
-  if (str(ask?.thread)) return !thread ? "" : (settled ? "" : str(thread.title).trim()) || "The assistant";
+  if (str(ask?.thread)) return !thread ? "" : (settled ? "" : str(thread.title).trim()) || t("inbox.who.assistant");
   const by = (((ask?.raised ?? {}) as Row).by ?? {}) as Row;
-  if (str(by.kind) === "routine") return "A routine";
-  if (str(by.kind) === "outside") return str(by.name) || "Someone outside";
+  if (str(by.kind) === "routine") return t("inbox.who.routine");
+  if (str(by.kind) === "outside") return str(by.name) || t("inbox.who.outside");
   return "Pill";
 }

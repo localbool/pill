@@ -13,9 +13,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {
@@ -122,8 +123,8 @@ test("UX-32: nextLine never repeats an approval's Does nor a chosen option's con
   const q = (p, more = {}) => ({ part: p, skipped: false, sendsNotes: false, value: null, notes: 0, ...more });
   const does = "Merges the branch into main and starts a release build.";
   assert.equal(Qs.nextLine(q(part("approve", { action: "Merge it", does }))), "", "the Does is in PartLead, not again here");
-  assert.equal(Qs.nextLine(q(part("approve", { does }), { notes: 2 })), N.NOTES_NEXT, "notes on an approval: they go back");
-  assert.equal(Qs.nextLine(q(part("approve", { does }), { sendsNotes: true })), N.NOTES_NEXT);
+  assert.equal(Qs.nextLine(q(part("approve", { does }), { notes: 2 })), N.NOTES_NEXT(), "notes on an approval: they go back");
+  assert.equal(Qs.nextLine(q(part("approve", { does }), { sendsNotes: true })), N.NOTES_NEXT());
   assert.equal(Qs.nextLine(q(part("approve", { does }), { skipped: true })), "");
   const choice = part("choice", { options: [{ id: "a", label: "Ship", consequence: "It goes out tonight." }, { id: "b", label: "Hold" }] });
   assert.equal(Qs.nextLine(q(choice, { value: { kind: "chosen", options: ["a"] } })), "", "a chosen option's consequence is under the option");

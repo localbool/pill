@@ -58,7 +58,7 @@ test("a note added is drawn and counted before the hub answers; refused, it goes
   assert.deepEqual(sent.at(-1).args, { page: "pag_1", version: 1, kind: "text", anchor: "", body: "Shorter, please." });
   const pending = C.notesOf("pag_1").find((n) => n.id.startsWith("pending-note-"));
   assert.equal(C.isPendingNote(pending.id), true, "not named by the hub yet");
-  assert.equal(await N.dismissPageNote("pag_1", pending.id), N.STILL_ADDING, "nothing to dismiss yet");
+  assert.equal(await N.dismissPageNote("pag_1", pending.id), N.STILL_ADDING(), "nothing to dismiss yet");
   assert.equal(sent.at(-1).name, "note.add", "and nothing sent for it");
 
   sent.at(-1).res({ ok: false, reason: "a page holds at most 50 open notes", rejected: {} });

@@ -9,6 +9,11 @@ import { isGroup, membersOfRow, sameHandle, senderOf } from "../chat/group";
 import type { ChannelAddress } from "../chat/group";
 import { machineLabel, placeLabel } from "../settings/placesWords";
 import { LOST_TARGET } from "../thread/lostTarget";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
+import { localeNow } from "../i18n/current";
+import { dayWords, timeWords } from "../i18n/timeWords";
+import { joinList } from "../i18n/join";
 
 export type Tier = "owner" | "trusted" | "read_only" | "custom" | "blocked";
 export type Memory = "off" | "read" | "store" | "read_store";
@@ -48,11 +53,11 @@ export const PRESETS: Readonly<Record<"read_only" | "trusted", Caps>> = {
 };
 
 export const TIER_NAME: Readonly<Record<Tier, string>> = {
-  owner: "Owner",
-  trusted: "Trusted",
-  read_only: "Read only",
-  custom: "Fine-tuned",
-  blocked: "Blocked",
+  get owner() { return t("chat.tier.owner"); },
+  get trusted() { return t("chat.tier.trusted"); },
+  get read_only() { return t("chat.tier.readOnly"); },
+  get custom() { return t("chat.tier.tuned"); },
+  get blocked() { return t("chat.tier.blocked"); },
 };
 export const TIER_ICON: Readonly<Record<Tier, string>> = {
   owner: "i-key",
@@ -63,49 +68,49 @@ export const TIER_ICON: Readonly<Record<Tier, string>> = {
 };
 
 /** The three cards, in order. Read-only and Trusted say what they allow; Fine-tune opens its own list. */
-export const ACCESS_CHOICES: ReadonlyArray<{ tier: Choice; name: string; icon: string; can?: string[]; cant?: string[]; lead?: string }> = [
-  { tier: "read_only", name: "Read only", icon: "i-bubble", can: ["Chats and answers", "Public lookups"], cant: ["No tools, no memory"] },
-  { tier: "trusted", name: "Trusted", icon: "i-bolt", can: ["Everything in Read only", "Runs tools and tasks where it runs", "Reads and stores past sessions", "Agent-to-agent communication"] },
-  { tier: "custom", name: "Fine-tune", icon: "i-gear", lead: "Choose each capability yourself" },
+export const ACCESS_CHOICES = (): ReadonlyArray<{ tier: Choice; name: string; icon: string; can?: string[]; cant?: string[]; lead?: string }> => [
+  { tier: "read_only", name: t("chat.tier.readOnly"), icon: "i-bubble", can: [t("chat.cap.chats"), t("chat.cap.lookups")], cant: [t("chat.cap.noTools")] },
+  { tier: "trusted", name: t("chat.tier.trusted"), icon: "i-bolt", can: [t("chat.cap.allReadOnly"), t("chat.cap.runsTools"), t("chat.cap.readsStores"), t("chat.cap.a2a")] },
+  { tier: "custom", name: t("chat.cap.tune"), icon: "i-gear", lead: t("chat.cap.tuneHow") },
 ];
 
-export const MEMORY_OPTIONS: ReadonlyArray<readonly [Memory, string]> = [
-  ["off", "Off"],
-  ["read", "Read past memory"],
-  ["store", "Store sessions"],
-  ["read_store", "Read and store"],
+export const MEMORY_OPTIONS = (): ReadonlyArray<readonly [Memory, string]> => [
+  ["off", t("chat.off")],
+  ["read", t("chat.memory.read")],
+  ["store", t("chat.memory.store")],
+  ["read_store", t("chat.memory.both")],
 ];
 
 /** The contact wiki choices under Fine-tune, in the owner's words. */
-export const WIKI_MODE_OPTIONS: ReadonlyArray<readonly [ContactWikiMode, string]> = [
-  ["off", "Off"],
-  ["own", "Own wiki"],
-  ["all_read_own_write", "Read trusted, edit own"],
-  ["all_read_write", "Read & edit trusted"],
+export const WIKI_MODE_OPTIONS = (): ReadonlyArray<readonly [ContactWikiMode, string]> => [
+  ["off", t("chat.off")],
+  ["own", t("chat.wikis.own")],
+  ["all_read_own_write", t("chat.wikis.trusted")],
+  ["all_read_write", t("chat.wikis.all")],
 ];
 
 /** The hive mind choices under Fine-tune, as the hub labels them (`AssistantHiveMindMode::label`). */
-export const HIVE_MIND_OPTIONS: ReadonlyArray<readonly [HiveMind, string]> = [
-  ["off", "Off"],
-  ["with_owner", "With you"],
-  ["trusted_circle", "Trusted circle"],
+export const HIVE_MIND_OPTIONS = (): ReadonlyArray<readonly [HiveMind, string]> => [
+  ["off", t("chat.off")],
+  ["with_owner", t("chat.hive.you")],
+  ["trusted_circle", t("chat.hive.circle")],
 ];
 
 export type CapKey = keyof Caps;
 /** What one capability is set to: on or off, a memory, a contact wiki or a hive mind choice. */
 export type CapValue = boolean | Memory | ContactWikiMode | HiveMind;
-export const CAPS_META: ReadonlyArray<{ key: CapKey; name: string; sub?: string }> = [
-  { key: "auto_reply", name: "Auto-reply" },
-  { key: "public_lookups", name: "Public lookups", sub: "Web, places, general questions" },
-  { key: "memory", name: "Memory", sub: "Sessions tagged by contact" },
-  { key: "run_tools", name: "Run tools and tasks", sub: "Orders, bookings, calendar" },
-  { key: "a2a_enabled", name: "Agent-to-agent communication", sub: "Spends and approvals go to your agent, which approves or asks you" },
-  { key: "wiki", name: "Contact wiki", sub: "What it keeps about people" },
-  { key: "hive_mind", name: "Hive mind", sub: "Whose live chats it continues" },
-  { key: "private_from_contacts", name: "Keep private from other contacts", sub: "Chats, memory, wiki and notes stay between you and them" },
+export const CAPS_META = (): ReadonlyArray<{ key: CapKey; name: string; sub?: string }> => [
+  { key: "auto_reply", name: t("chat.cap.autoReply") },
+  { key: "public_lookups", name: t("chat.cap.lookups"), sub: t("chat.cap.lookupsHow") },
+  { key: "memory", name: t("chat.cap.memory"), sub: t("chat.cap.memoryHow") },
+  { key: "run_tools", name: t("chat.cap.tools"), sub: t("chat.cap.toolsHow") },
+  { key: "a2a_enabled", name: t("chat.cap.a2a"), sub: t("chat.cap.a2aHow") },
+  { key: "wiki", name: t("chat.cap.wiki"), sub: t("chat.cap.wikiHow") },
+  { key: "hive_mind", name: t("chat.cap.hive"), sub: t("chat.cap.hiveHow") },
+  { key: "private_from_contacts", name: t("chat.cap.private"), sub: t("chat.cap.privateHow") },
 ];
 /** Under Keep private, while they still read others: what they still see. */
-export const PRIVATE_STILL_SEES = "They still see what is shared with them";
+export const PRIVATE_STILL_SEES = (): string => t("chat.cap.stillSees");
 /**
  * Whether a contact kept private still reads what others share (Review 1, m1): privacy walls their own conversations
  * off, never what reaches them. They do while their hive mind shares, or while their contact wiki reads other
@@ -176,7 +181,7 @@ export function walledOf(contact: Bag | null | undefined): boolean {
 }
 
 /** A hive mind as a person reads it: "Off", "With you", "Trusted circle". */
-export const hiveMindWords = (m: HiveMind): string => HIVE_MIND_OPTIONS.find(([k]) => k === m)?.[1] ?? "Off";
+export const hiveMindWords = (m: HiveMind): string => HIVE_MIND_OPTIONS().find(([k]) => k === m)?.[1] ?? t("chat.off");
 
 /** A person whose contact wiki a group reaches: their id and name, and whether they are the owner. */
 export interface MemberWiki {
@@ -222,11 +227,11 @@ export function memberWikis(group: Bag, contacts: readonly Bag[], memberAddress:
 
 /** How a group uses its people's wikis, in one line: Trusted ones read and write them; a read-only one only reads. */
 export function memberWikisLine(mode: ContactWikiMode): string {
-  return mode === "own" ? "Uses read-only members’ wikis (read-only)." : "Uses members’ wikis (read & write).";
+  return mode === "own" ? t("chat.wikis.usesOwn") : t("chat.wikis.uses");
 }
 
 /** A wiki's count as the contact's row says it: "No docs yet", "1 doc", "4 docs". */
-export const docsWords = (n: number): string => (n <= 0 ? "No docs yet" : n === 1 ? "1 doc" : `${n} docs`);
+export const docsWords = (n: number): string => (n <= 0 ? t("chat.docs.none") : n === 1 ? t("chat.docs.one") : t("chat.docs.many", { n }));
 
 /** The Wiki row's count: its live docs once the contact's pages are in; nothing before, never a flash of "No docs yet". */
 export const docsLine = (d: { live: number; loaded: boolean }): string => (d.loaded ? docsWords(d.live) : "");
@@ -236,9 +241,9 @@ export const docsLine = (d: { live: number; loaded: boolean }): string => (d.loa
  * many docs the person's wiki holds.
  */
 export function removeWords(name: string, group: boolean, docs: number): string {
-  if (group) return `Removes ${name} from your assistant.`;
-  if (docs <= 0) return `Removes ${name} and permanently deletes their wiki.`;
-  return `Removes ${name} and permanently deletes their ${docs === 1 ? "1 wiki doc" : `${docs} wiki docs`}.`;
+  if (group) return t("chat.remove.group", { name });
+  if (docs <= 0) return t("chat.remove.person", { name });
+  return docs === 1 ? t("chat.remove.doc", { name }) : t("chat.remove.docs", { name, n: docs });
 }
 
 /** Switching to Fine-tune starts from where it was: the preset it came from, or its own. */
@@ -351,13 +356,13 @@ export function capsSaver(send: (caps: Caps) => Promise<{ ok: boolean; rev?: num
  */
 export function privacyNote(tier: Choice, wasPrivate: boolean): string | undefined {
   if (!wasPrivate || tier === "custom") return undefined;
-  return tier === "trusted" ? "No longer private from other contacts" : "Chats still private from other contacts";
+  return tier === "trusted" ? t("chat.private.gone") : t("chat.private.stays");
 }
 
 /** The switch's name on a contact's page: whether their conversation may share public pill.link cards. */
-export const PUBLIC_CARDS_NAME = "Share public pill.link cards";
+export const PUBLIC_CARDS_NAME = (): string => t("chat.cards.name");
 /** Under it, while it is on: the hub raises no ask for a card a contact's conversation shares. */
-export const publicCardsNote = (group: boolean): string => (group ? "For anyone in the group, without asking you" : "Without asking you");
+export const publicCardsNote = (group: boolean): string => (group ? t("chat.cards.group") : t("chat.cards.one"));
 /** Whether a contact's conversation may share public cards (`Contact::may_share_public_cards`): on unless turned off. */
 export const publicCardsOn = (contact: Bag | null | undefined): boolean => contact?.cards_public_links !== false;
 /**
@@ -446,26 +451,26 @@ export function tierOf(contact: Bag | null | undefined): Tier {
 // --------------------------------------------------------------- policy
 
 export type UnknownMode = "notify_owner_line" | "hold_silent" | "ignore";
-export const POLICY_MODES: ReadonlyArray<{ mode: UnknownMode; name: string; sub: string }> = [
-  { mode: "notify_owner_line", name: "Text me to approve", sub: "Holds the message and texts you with reply options." },
-  { mode: "hold_silent", name: "Hold in Requests", sub: "Waits here. No text to you." },
-  { mode: "ignore", name: "Ignore", sub: "Dropped and logged." },
+export const POLICY_MODES = (): ReadonlyArray<{ mode: UnknownMode; name: string; sub: string }> => [
+  { mode: "notify_owner_line", name: t("chat.policy.text"), sub: t("chat.policy.textHow") },
+  { mode: "hold_silent", name: t("chat.policy.hold"), sub: t("chat.policy.holdHow") },
+  { mode: "ignore", name: t("chat.policy.ignore"), sub: t("chat.policy.ignoreHow") },
 ];
-export const modeName = (m: unknown): string => POLICY_MODES.find((p) => p.mode === m)?.name ?? POLICY_MODES[0]!.name;
+export const modeName = (m: unknown): string => POLICY_MODES().find((p) => p.mode === m)?.name ?? POLICY_MODES()[0]!.name;
 
-export const DEBOUNCE_OPTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["none", "None"],
+export const DEBOUNCE_OPTIONS = (): ReadonlyArray<readonly [string, string]> => [
+  ["none", t("chat.none")],
   ["quiet1500", "1.5s"],
-  ["typing2000", "2s, waits while typing"],
+  ["typing2000", t("chat.debounce.s2")],
   ["quiet5000", "5s"],
 ];
 
 /** Bundling windows a person picks from, in milliseconds. */
-export const BUNDLE_OPTIONS: ReadonlyArray<readonly [number, string]> = [
-  [0, "Off"],
-  [5 * 60_000, "5 min"],
-  [10 * 60_000, "10 min"],
-  [30 * 60_000, "30 min"],
+export const BUNDLE_OPTIONS = (): ReadonlyArray<readonly [number, string]> => [
+  [0, t("chat.off")],
+  [5 * 60_000, t("chat.bundle.m5")],
+  [10 * 60_000, t("chat.bundle.m10")],
+  [30 * 60_000, t("chat.bundle.m30")],
 ];
 
 /** Minutes after midnight as `23:00`. */
@@ -557,11 +562,11 @@ export function lineIcon(kind: string, name: string): string {
 }
 
 export const HANDLE_FIELD: Readonly<Record<HandleKind, { label: string; placeholder: string; type: string; inputmode: string; autocomplete: string }>> = {
-  phone_or_apple_id: { label: "Phone number or Apple ID", placeholder: "+1 202 555 0100 or Apple ID", type: "text", inputmode: "text", autocomplete: "off" },
-  phone: { label: "Phone number", placeholder: "+1 202 555 0100", type: "tel", inputmode: "tel", autocomplete: "tel" },
-  username: { label: "Telegram username", placeholder: "@username", type: "text", inputmode: "text", autocomplete: "off" },
-  email: { label: "Email address", placeholder: "name@domain.com", type: "email", inputmode: "email", autocomplete: "email" },
-  any: { label: "Handle", placeholder: "", type: "text", inputmode: "text", autocomplete: "off" },
+  phone_or_apple_id: { get label() { return t("chat.handle.apple"); }, get placeholder() { return t("chat.handle.appleHint"); }, type: "text", inputmode: "text", autocomplete: "off" },
+  phone: { get label() { return t("chat.handle.phone"); }, placeholder: "+1 202 555 0100", type: "tel", inputmode: "tel", autocomplete: "tel" },
+  username: { get label() { return t("chat.handle.telegram"); }, placeholder: "@username", type: "text", inputmode: "text", autocomplete: "off" },
+  email: { get label() { return t("chat.handle.email"); }, placeholder: "name@domain.com", type: "email", inputmode: "email", autocomplete: "email" },
+  any: { get label() { return t("chat.handle.any"); }, placeholder: "", type: "text", inputmode: "text", autocomplete: "off" },
 };
 
 export function normalPhone(text: string): string | null {
@@ -607,11 +612,11 @@ export function normalHandle(kind: HandleKind, text: string): { kind: string; ad
 /** Why a handle is refused, in the line's words. */
 export function handleRefusal(kind: HandleKind): string {
   return {
-    phone_or_apple_id: "Enter a phone number with its country code, or an Apple ID.",
-    phone: "Enter a phone number with its country code.",
-    username: "Enter a Telegram username, like @username.",
-    email: "Enter an email address.",
-    any: "Enter a handle.",
+    phone_or_apple_id: t("chat.handle.needApple"),
+    phone: t("chat.handle.needPhone"),
+    username: t("chat.handle.needTelegram"),
+    email: t("chat.handle.needEmail"),
+    any: t("chat.handle.need"),
   }[kind];
 }
 
@@ -669,20 +674,20 @@ export function targetGroups(providers: readonly Bag[], nodes: readonly Bag[], l
   const groups: TargetGroup[] = [
     {
       cls: "sandbox",
-      name: "Sandbox providers",
+      name: t("chat.target.sandboxes"),
       items: providers
         .filter((p) => s(p.id) && providerTakesContacts(p, places))
-        .map((p) => ({ value: `sandbox:${s(p.id)}`, cls: "sandbox" as const, name: s(p.name) || "Sandbox", sub: s(p.kind) === "custom" ? "Custom plugin" : "Sandbox provider", icon: s(p.kind) === "custom" ? "i-plug" : "i-layers", full: s(p.name) || "Sandbox" })),
+        .map((p) => ({ value: `sandbox:${s(p.id)}`, cls: "sandbox" as const, name: s(p.name) || t("chat.target.sandbox"), sub: s(p.kind) === "custom" ? t("chat.target.custom") : t("chat.target.provider"), icon: s(p.kind) === "custom" ? "i-plug" : "i-layers", full: s(p.name) || t("chat.target.sandbox") })),
     },
     {
       cls: "vm",
-      name: "Isolated VMs on machines",
-      items: live.filter(nodeHasVm).map((n) => ({ value: `vm:${s(n.id)}`, cls: "vm" as const, name: named(n), sub: "Isolated VM", icon: "i-box", full: `${named(n)}, Isolated VM` })),
+      name: t("chat.target.vms"),
+      items: live.filter(nodeHasVm).map((n) => ({ value: `vm:${s(n.id)}`, cls: "vm" as const, name: named(n), sub: t("chat.target.vm"), icon: "i-box", full: t("chat.target.vmOn", { name: named(n) }) })),
     },
     {
       cls: "node",
-      name: "Machines (direct)",
-      items: live.map((n) => ({ value: `node:${s(n.id)}`, cls: "node" as const, name: named(n), sub: "Direct on machine", icon: /mac|book|laptop/i.test(s(n.name) + s(n.os)) ? "i-laptop" : "i-server", full: named(n) })),
+      name: t("chat.target.machines"),
+      items: live.map((n) => ({ value: `node:${s(n.id)}`, cls: "node" as const, name: named(n), sub: t("chat.target.direct"), icon: /mac|book|laptop/i.test(s(n.name) + s(n.os)) ? "i-laptop" : "i-server", full: named(n) })),
     },
   ];
   return groups.filter((g) => g.items.length > 0);
@@ -711,7 +716,7 @@ export function targetWords(value: string | null | undefined, groups: readonly T
   if (on) {
     const n = nodes.find((x) => s(x.id) === on[2]);
     const name = n && !n.revoked ? machineLabel(s(n.name), !!localNode && s(n.id) === localNode) : "";
-    if (name) return on[1] === "vm" ? `${name}, Isolated VM` : name;
+    if (name) return on[1] === "vm" ? t("chat.target.vmOn", { name }) : name;
   }
   return "";
 }
@@ -763,19 +768,26 @@ export function when(at: number | null | undefined, now = Date.now()): string {
   if (!at) return "";
   const days = Math.round((startOfDay(now) - startOfDay(at)) / DAY);
   if (days <= 0) return hhmm(at);
-  if (days === 1) return "Yesterday";
-  if (days < 7) return WEEKDAYS[new Date(at).getDay()]!;
+  if (days === 1) return t("chat.yesterday");
+  if (days < 7) return weekday(at);
   return dayMonth(at);
 }
-/** `3 Oct`. */
+/** `Mon`, in Chinese `周一`. */
+function weekday(at: number): string {
+  const day = new Date(at).getDay();
+  return timeWords(localeNow())?.("weekdays").split(" ")[day] ?? WEEKDAYS[day]!;
+}
+/** `3 Oct`, in Chinese `10月3日`. */
 export function dayMonth(at: number): string {
   const d = new Date(at);
+  const say = timeWords(localeNow());
+  if (say) return dayWords(say, d, false);
   return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 /** A day heading in a thread: `Today`, `Yesterday`, `Mon`, `3 Oct`. */
 export function dayHeading(at: number, now = Date.now()): string {
   const days = Math.round((startOfDay(now) - startOfDay(at)) / DAY);
-  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? WEEKDAYS[new Date(at).getDay()]! : dayMonth(at);
+  return days <= 0 ? t("chat.today") : days === 1 ? t("chat.yesterday") : days < 7 ? weekday(at) : dayMonth(at);
 }
 /** A change's time: `09:12`, `Yesterday 22:40`, `3 Oct 22:40`. */
 export function stamp(at: number, now = Date.now()): string {
@@ -784,42 +796,42 @@ export function stamp(at: number, now = Date.now()): string {
 }
 /** What is left before an expiry: `6 d left`, `5 h left`; `No expiry` with none. */
 export function left(expires: number | null | undefined, now = Date.now()): string {
-  if (!expires) return "No expiry";
+  if (!expires) return t("chat.link.noExpiry");
   const ms = expires - now;
-  if (ms <= 0) return "Expired";
-  if (ms < 3_600_000) return `${Math.max(1, Math.round(ms / 60_000))} min left`;
-  if (ms < DAY) return `${Math.round(ms / 3_600_000)} h left`;
-  return `${Math.round(ms / DAY)} d left`;
+  if (ms <= 0) return t("chat.link.expired");
+  if (ms < 3_600_000) return t("chat.left.min", { n: Math.max(1, Math.round(ms / 60_000)) });
+  if (ms < DAY) return t("chat.left.hours", { n: Math.round(ms / 3_600_000) });
+  return t("chat.left.days", { n: Math.round(ms / DAY) });
 }
-export const EXPIRY_OPTIONS: ReadonlyArray<readonly [string, string, number | null]> = [
-  ["48h", "48 hours", 2 * DAY],
-  ["7d", "7 days", 7 * DAY],
-  ["none", "No expiry", null],
+export const EXPIRY_OPTIONS = (): ReadonlyArray<readonly [string, string, number | null]> => [
+  ["48h", t("chat.expiry.h48"), 2 * DAY],
+  ["7d", t("chat.expiry.d7"), 7 * DAY],
+  ["none", t("chat.link.noExpiry"), null],
 ];
 
-const DAYS_FULL: Readonly<Record<string, string>> = { mon: "Mondays", tue: "Tuesdays", wed: "Wednesdays", thu: "Thursdays", fri: "Fridays", sat: "Saturdays", sun: "Sundays" };
+const DAYS_FULL: Readonly<Record<string, string>> = { get mon() { return t("chat.every.mon"); }, get tue() { return t("chat.every.tue"); }, get wed() { return t("chat.every.wed"); }, get thu() { return t("chat.every.thu"); }, get fri() { return t("chat.every.fri"); }, get sat() { return t("chat.every.sat"); }, get sun() { return t("chat.every.sun"); } };
 /** A routine's schedule in words: `Daily 08:30`, `Fridays 10:00`, `Every 2 h`, `On new email`. */
 export function scheduleWords(w: unknown): string {
   const x = (w && typeof w === "object" ? w : {}) as Bag;
   const kind = s(x.kind);
   if (kind === "every") {
     const ms = Number(x.interval ?? 0);
-    if (ms >= DAY && ms % DAY === 0) return ms === DAY ? "Daily" : `Every ${ms / DAY} d`;
-    if (ms >= 3_600_000) return `Every ${Math.round(ms / 3_600_000)} h`;
-    return `Every ${Math.max(1, Math.round(ms / 60_000))} min`;
+    if (ms >= DAY && ms % DAY === 0) return ms === DAY ? t("chat.every.day") : t("chat.every.days", { n: ms / DAY });
+    if (ms >= 3_600_000) return t("chat.every.hours", { n: Math.round(ms / 3_600_000) });
+    return t("chat.every.min", { n: Math.max(1, Math.round(ms / 60_000)) });
   }
   if (kind === "at") {
     const at = (x.at ?? {}) as Bag;
-    const times = ((at.times as number[] | undefined) ?? []).map(hm).join(", ");
+    const times = ((at.times as number[] | undefined) ?? []).map(hm);
     const days = ((at.days as string[] | undefined) ?? []).map((d) => DAYS_FULL[s(d).toLowerCase()] ?? s(d));
-    return `${days.length ? days.join(", ") : "Daily"}${times ? ` ${times}` : ""}`;
+    return `${days.length ? joinList(days) : t("chat.every.day")}${times.length ? ` ${joinList(times)}` : ""}`;
   }
   if (kind === "on") {
     // An event name is the record's (`email.received`): its words, never its dots.
     const words = s(x.event).replace(/[._:-]+/g, " ").trim().toLowerCase();
-    return words ? `On ${words}` : "On an event";
+    return words ? t("chat.every.on", { event: words }) : t("chat.every.event");
   }
-  return "By hand";
+  return t("chat.every.hand");
 }
 
 // -------------------------------------------------------------- hygiene
@@ -1308,7 +1320,7 @@ function saidOnChannel(p: Bag, who: ChatWho): ThreadMessage | null {
 /** A `channel.send` the thread made, as the assistant's message in the chat: only one to this person, with something in it. */
 function sentMessage(x: Bag, who: ChatWho): ThreadMessage | null {
   const messages = Array.isArray(x.messages) ? (x.messages as unknown[]).map(s).filter(Boolean) : [];
-  const files = Array.isArray(x.attachments) ? (x.attachments as unknown[]).map(s).filter(Boolean).map((f) => (f === "Attachment" ? "Sent attachment" : f)) : [];
+  const files = Array.isArray(x.attachments) ? (x.attachments as unknown[]).map(s).filter(Boolean).map((f) => (f === "Attachment" ? t("chat.sentFile") : f)) : [];
   if (!messages.length && !files.length) return null;
   const contact = s(x.contact);
   const theirs = who.owner ? x.member === true || !contact || contact === who.contact : !!contact && contact === who.contact;
@@ -1323,7 +1335,7 @@ function pieceMessage(p: Bag, agent: boolean): ThreadMessage | null {
   if (!e) return null;
   // A message of files alone (a line's photo) is said by its files' names, never dropped.
   const files = e.kind === "message" && Array.isArray(e.files) ? (e.files as Bag[]).map((f) => s(f?.name).trim()).filter(Boolean) : [];
-  const text = s(e.text) || files.join(", ");
+  const text = s(e.text) || joinList(files);
   if (!text) return null;
   const at = num(p.at);
   const seq = num(p.seq);
@@ -1442,24 +1454,24 @@ export function threadFromAnswer(got: unknown, view: "messages" | "agent", limit
 // ---------------------------------------------------------- what a refusal says
 
 /** Refusals the hub words for its own logs, in the owner's words. First match wins. */
-const REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/add_owner_line|never approved as a sender|never made the owner|added to you with|owner on every line/i, "You're added from your own channels, not approved as a sender."],
-  [/is the owner's|owner's alone|members? only|not allowed/i, "Only you can change this."],
-  [/request is not waiting|no longer waiting/i, "Someone already dealt with this request."],
-  [/pre-?approval (?:has expired|is used|was revoked)|used or revoked/i, "That pre-approval has expired or was revoked."],
-  [/changed again since/i, "Undo the later change first."],
-  [/cannot be undone|can no longer be undone/i, "That change can't be undone."],
-  [/no answer from the hub|not reached|unreachable|timed? ?out|network/i, "Couldn't reach your hub. Try again."],
-  [/signed out/i, "You're signed out. Sign in again."],
-  [/choose where it runs/i, "Choose where it runs."],
+const REFUSALS = (): ReadonlyArray<readonly [RegExp, string]> => [
+  [/add_owner_line|never approved as a sender|never made the owner|added to you with|owner on every line/i, t("chat.no.ownChannels")],
+  [/is the owner's|owner's alone|members? only|not allowed/i, t("chat.no.onlyYou")],
+  [/request is not waiting|no longer waiting/i, t("chat.no.dealt")],
+  [/pre-?approval (?:has expired|is used|was revoked)|used or revoked/i, t("chat.no.preGone")],
+  [/changed again since/i, t("chat.no.undoLater")],
+  [/cannot be undone|can no longer be undone/i, t("chat.no.cantUndo")],
+  [/no answer from the hub|not reached|unreachable|timed? ?out|network/i, t("chat.avatar.noHub")],
+  [/signed out/i, t("chat.no.signedOut")],
+  [/choose where it runs/i, t("chat.no.chooseRuns")],
 ];
 
 /** A hub refusal as a person reads it: never an id, a command's name or a row reference. */
 export function humanError(reason: unknown): string {
   const raw = s(reason).trim();
-  if (!raw) return "That didn't go through. Try again.";
-  for (const [re, words] of REFUSALS) if (re.test(raw)) return words;
-  if (hygiene(raw).length || /[{}<>]|::|=>/.test(raw)) return "That didn't go through. Try again.";
+  if (!raw) return t("chat.no.failed");
+  for (const [re, words] of REFUSALS()) if (re.test(raw)) return words;
+  if (hygiene(raw).length || /[{}<>]|::|=>/.test(raw)) return t("chat.no.failed");
   // The hub's own sentence, made one: a capital, `: ` as a stop, a full stop.
   const said = raw.replace(/:\s+/g, ". ").replace(/\s+/g, " ");
   const sentences = said.split(/(?<=\.)\s+/).map((x) => x.charAt(0).toUpperCase() + x.slice(1));

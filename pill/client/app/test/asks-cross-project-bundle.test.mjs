@@ -10,9 +10,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 const [B, P, R, F] = await loadMany(["asks/bundleScope", "asks/proposalFacts", "asks/rowAnswer", "asks/refusal"]);
 
 const id = (kind, n) => `${kind}_01JD00000000000000000000${String(n).padStart(2, "0")}`;
@@ -155,15 +156,15 @@ test("one change that could not be made: said on it alone, by the part the hub n
     "The programs of the routine Digest changed after this was asked, so the change was not made. The thread will propose it again if it still applies.",
   ]) {
     const words = F.refusalWords(why + tail);
-    assert.equal(words, F.ONE_STOPPED, why);
+    assert.equal(words, F.ONE_STOPPED(), why);
     assert.equal(F.faultKindOf(words), "refused", "never offered as Retry");
     assert.equal(F.isRewrittenRefusal(why + tail), false);
   }
-  for (const words of [F.ONE_STOPPED, F.THIS_STOPPED]) assert.doesNotMatch(words, /try again|connection/i);
+  for (const words of [F.ONE_STOPPED(), F.THIS_STOPPED()]) assert.doesNotMatch(words, /try again|connection/i);
   assert.equal(F.stoppedPart({ why: "ask_part", part: "c2", reason: "x" }), "c2");
   for (const other of [null, undefined, {}, { why: "conflict", part: "c2" }, { why: "ask_part" }, { why: "ask_part", part: 2 }]) assert.equal(F.stoppedPart(other), null);
   // A line lost is still one.
-  assert.equal(F.refusalWords("network error"), F.NO_CONNECTION);
+  assert.equal(F.refusalWords("network error"), F.NO_CONNECTION());
   // Every way a bundle's answers go reads the part, and says why on it before it would on them all.
   assert.equal(source("asks/sendRow.ts").match(/stoppedPart\(res\.rejected\)/g).length, 2);
   assert.match(source("asks/AskView.tsx"), /if \(stopped && answers\.some\(\(a\) => a\.part === stopped\)\) stopAt\(props\.id, stopped\);\s*else setRefused\(why\);/);

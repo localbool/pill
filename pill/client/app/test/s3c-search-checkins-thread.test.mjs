@@ -14,7 +14,7 @@ import { SYNC_FRAMES, load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const order = await load("search/order", { "@pill/sync": 'import { THREADS_PAGE_QUERY_MAX } from "../../../sync/src/frames";' });
 const hive = await load("thread/hive-activity");
@@ -129,7 +129,7 @@ test("an outcome's check-ins: the project's newest pages read on their own, no f
   assert.match(ci, /<Show when=\{props\.rows\.length > 0\}>\s*<Fold class="tkci" summary=\{checkInsSummary\(props\.rows\.length, runningCount\(props\.rows\)\)\}/);
   assert.doesNotMatch(ci, /CHECK_INS|const shown = /, "no empty-fold state");
   assert.match(ci, /class="pgm" aria-label=\{moreName\(\)\}/, "a screen reader hears what it loads");
-  assert.match(ci, /return label === "Load more" \? "Load more check-ins" : `\$\{label\}, check-ins`;/);
+  assert.match(ci, /return !page\.state\(\)\.loading && !scoped\(\) \? "Load more check-ins" : `\$\{label\}, check-ins`;/);
 });
 
 test("a removed contact's older conversations are still read; a malformed id asks nothing (S3c-FU N2, #26706 M3)", async () => {

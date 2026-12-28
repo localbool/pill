@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { NOOR, contactWikis } from "../demo/seed.mjs";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
@@ -43,7 +44,7 @@ test("on until it is turned off, and a press sends that field alone", () => {
   assert.deepEqual(L.publicCardsArgs("ctc_1", true), { contact: "ctc_1", cards_public_links: true });
   assert.equal(L.publicCardsNote(false), "Without asking you");
   assert.equal(L.publicCardsNote(true), "For anyone in the group, without asking you");
-  for (const words of [L.PUBLIC_CARDS_NAME, L.publicCardsNote(false), L.publicCardsNote(true)]) assert.deepEqual(L.hygiene(words), [], words);
+  for (const words of [L.PUBLIC_CARDS_NAME(), L.publicCardsNote(false), L.publicCardsNote(true)]) assert.deepEqual(L.hygiene(words), [], words);
 });
 
 /** A saver whose sends the test answers by hand: what was sent, what was said of a refusal, and what `ctc_1` shows. */
@@ -147,7 +148,7 @@ test("a hub switch or restore lets go of the row a press waited for, and one sti
   await p.answer(4, { ok: true, rev: 520 });
   assert.equal(p.shows(true, 515), false);
   stop();
-  assert.match(readFileSync(resolve(HERE, "../src/assistant/Approved.tsx"), "utf8"), /onHubSwitch\(\(\) => cardPresses\.forget\(\)\);/);
+  assert.match(asEnglish(readFileSync(resolve(HERE, "../src/assistant/Approved.tsx"), "utf8")), /onHubSwitch\(\(\) => cardPresses\.forget\(\)\);/);
 });
 
 const ROW = `document.querySelector('.asx .adp [data-cap=public_cards]')`;
@@ -179,7 +180,7 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
     // Cards come on while the page is open, as a hub's next welcome brings them.
     await app.run(`__pill.inApp.cards({ cards: [] })`);
     await app.until(`!!${ROW}`, 15_000);
-    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME} for Sam`, note: ALONE, tied: ALONE });
+    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME()} for Sam`, note: ALONE, tied: ALONE });
     const card = await app.run(CARD);
     assert.deepEqual([card.list, card.after], ["Cards", null], "Trusted: a card of its own");
 
@@ -191,7 +192,7 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
 
     // Another contact's page says that contact's own; a group says who can ask, while it is on.
     await open(app, WEEKEND);
-    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME} for Weekend plans`, note: NOTE, tied: NOTE });
+    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME()} for Weekend plans`, note: NOTE, tied: NOTE });
     await press(app);
     await is(app, false);
     assert.equal((await app.run(SAID)).note, null);
@@ -213,7 +214,7 @@ test("the switch, on the stand-in", { skip: NO_CHROME, timeout: 240_000 }, async
 
     // Fine-tuned: in its capabilities, right after what it goes with, and gone as that is turned off.
     await open(app, ALI);
-    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME} for Ali`, note: ALONE, tied: ALONE });
+    assert.deepEqual(await app.run(SAID), { on: "true", label: `${L.PUBLIC_CARDS_NAME()} for Ali`, note: ALONE, tied: ALONE });
     const fine = await app.run(CARD);
     assert.deepEqual([fine.list, fine.after], ["Capabilities", "run_tools"]);
     assert.equal(await app.run(`document.querySelectorAll('.asx .adp .acapl').length`), 1, "no second card");

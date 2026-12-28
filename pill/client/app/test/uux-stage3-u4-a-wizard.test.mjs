@@ -147,7 +147,7 @@ test("W3: troubles land on their field, a rate limit counts down, and no control
   assert.match(connect, /askingButton\(e\(\)\)/, "Asking {X}…");
   assert.match(connect, /readOnly=\{busy\(\)\}/, "fields read only while it asks");
   const page = source("assistant/setup/ChannelSetup.tsx");
-  assert.match(page, /if \(t\.focus\.to === "field"\) focusField\(t\.focus\.name, t\.focus\.more\);\s*else focusConnect\(\);/);
+  assert.match(page, /if \(x\.focus\.to === "field"\) focusField\(x\.focus\.name, x\.focus\.more\);\s*else focusConnect\(\);/);
   assert.match(page, /localTroubles\(e, values, kept\(\)\)/, "what the client finds itself never asks the hub");
   // Ruling 2: no control is named "Fix", in any word the wizard draws.
   assert.doesNotMatch(CODE, />\s*Fix\s*</);
@@ -266,11 +266,11 @@ test("W5: Open only goes to a safe address; the phrase opens Messages with it", 
 test("W6 Done: connected, how to write, New senders as one segmented control, the plan, Done and Add another channel", () => {
   const done = source("assistant/setup/DonePane.tsx");
   assert.match(done, /<Seg label=\{WORDS\.newSenders\}/, "one segmented control on both frames");
-  assert.match(done, /NEW_SENDER_RULES\.map/);
+  assert.match(done, /NEW_SENDER_RULES\(\)\.map/);
   assert.match(done, /WORDS\.whoCanWrite/, "a channel that reaches only you says who can write");
   assert.match(done, /<Show when=\{!phone\(\)\}>\s*<h2/, "the phone's bar says it is connected; the body does not again");
   assert.match(done, /WORDS\.addAnother/);
-  assert.deepEqual(W.NEW_SENDER_RULES.map((r) => r.name), ["Text me to approve", "Hold in Requests", "Ignore"], "the three shipped rules (ruling 12)");
+  assert.deepEqual(W.NEW_SENDER_RULES().map((r) => r.name), ["Text me to approve", "Hold in Requests", "Ignore"], "the three shipped rules (ruling 12)");
   assert.deepEqual(M.ruleCommand("Telegram", "hold_silent"), { name: "assistant.line.update", args: { line: "Telegram", unknown: "hold_silent" } });
   assert.equal(W.doneHeading("Telegram"), "Telegram is connected");
   assert.match(source("assistant/setup/ChannelSetup.tsx"), /if \(s\.open === "done"\) \{\s*if \(s\.channel\) toast\(`\$\{madeName\(s\)\} saved`\);\s*return toLines\(s\.channel\);\s*\}/, "Done leaves for the channel's row, saying it is saved");

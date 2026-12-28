@@ -112,10 +112,10 @@ test("access: two presets, Fine-tune seeded from the one it came from, and what 
   assert.equal(L.tierOf({ access: { tier: "blocked" } }), "blocked");
   assert.equal(L.capsFrom({ memory: "everything" }).memory, "off");
   // The three choices, in the owner's words.
-  assert.deepEqual(L.ACCESS_CHOICES.map((c) => c.name), ["Read only", "Trusted", "Fine-tune"]);
-  assert.equal(L.CAPS_META.find((m) => m.key === "memory").sub, "Sessions tagged by contact");
-  assert.deepEqual(L.DEBOUNCE_OPTIONS.map((o) => o[1]), ["None", "1.5s", "2s, waits while typing", "5s"]);
-  assert.deepEqual(L.DEBOUNCE_OPTIONS.map((o) => o[0]), ["none", "quiet1500", "typing2000", "quiet5000"]);
+  assert.deepEqual(L.ACCESS_CHOICES().map((c) => c.name), ["Read only", "Trusted", "Fine-tune"]);
+  assert.equal(L.CAPS_META().find((m) => m.key === "memory").sub, "Sessions tagged by contact");
+  assert.deepEqual(L.DEBOUNCE_OPTIONS().map((o) => o[1]), ["None", "1.5s", "2s, waits while typing", "5s"]);
+  assert.deepEqual(L.DEBOUNCE_OPTIONS().map((o) => o[0]), ["none", "quiet1500", "typing2000", "quiet5000"]);
 });
 
 test("a line's name as it reads: a bare service word in its spelling, a provider's line by its own name", () => {

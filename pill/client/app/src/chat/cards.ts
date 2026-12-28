@@ -4,6 +4,8 @@
 // a card reads the same in the chat as at its link. No page, no hub: tested alone.
 
 import { CARD_PASSWORD_LEAST, PREVIEW_WORD, TEMPLATE_WORD, passwordTrouble } from "../secret-form/early";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "");
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -138,9 +140,9 @@ export function readFeedCard(raw: unknown): FeedCard | null {
 /** A card's type, one word: its template, its preview's kind, or Mini-app. For a screen reader's name of the card only:
  *  drawn, a card's content says what it is. */
 export function typeWord(v: Pick<CardView, "kind" | "subkind">): string {
-  if (v.kind === "interactive_html") return "Mini-app";
+  if (v.kind === "interactive_html") return t("chat.card.app");
   const sub = v.subkind ?? "";
-  return (v.kind === "preview" ? PREVIEW_WORD[sub] : TEMPLATE_WORD[sub]) ?? (v.kind === "preview" ? "Preview" : "Card");
+  return (v.kind === "preview" ? PREVIEW_WORD[sub] : TEMPLATE_WORD[sub]) ?? (v.kind === "preview" ? t("chat.card.preview") : t("chat.card"));
 }
 
 const DAY = 86_400_000;
@@ -148,13 +150,13 @@ const HOUR = 3_600_000;
 
 /** Where a link stands, as the ledger says it: `Revoked`, `Expired`, `No expiry`, `6d left`, `5h left`, `Under 1h`. */
 export function expiryWord(v: Pick<CardView, "status" | "expires_at">, now: number): string {
-  if (v.status === "revoked") return "Revoked";
-  if (v.status === "expired" || (v.expires_at != null && v.expires_at <= now)) return "Expired";
-  if (v.expires_at == null) return "No expiry";
+  if (v.status === "revoked") return t("chat.link.revoked");
+  if (v.status === "expired" || (v.expires_at != null && v.expires_at <= now)) return t("chat.link.expired");
+  if (v.expires_at == null) return t("chat.link.noExpiry");
   const left = v.expires_at - now;
-  if (left >= DAY) return `${Math.floor(left / DAY)}d left`;
-  if (left >= HOUR) return `${Math.floor(left / HOUR)}h left`;
-  return "Under 1h";
+  if (left >= DAY) return t("chat.link.daysLeft", { n: Math.floor(left / DAY) });
+  if (left >= HOUR) return t("chat.link.hoursLeft", { n: Math.floor(left / HOUR) });
+  return t("chat.link.underHour");
 }
 
 /** Whether a card is live: neither revoked nor past its expiry. */
@@ -167,7 +169,7 @@ export const live = (v: Pick<CardView, "status" | "expires_at">, now: number): b
  */
 export function linkNote(v: Pick<CardView, "status" | "expires_at" | "visibility">, now: number): string {
   if (v.visibility !== "public_link" || v.status === "revoked") return "";
-  if (!live(v, now)) return "Link expired";
+  if (!live(v, now)) return t("chat.link.linkExpired");
   return v.expires_at != null && v.expires_at - now < DAY ? expiryWord(v, now) : "";
 }
 
@@ -180,10 +182,10 @@ export function ledgerOrder(views: readonly CardView[], now: number): CardView[]
 
 /** The expiry choices the share sheet offers, in days (0: no expiry); 7 is the default. */
 export const EXPIRY_CHOICES: readonly { days: number; name: string }[] = [
-  { days: 1, name: "1 day" },
-  { days: 7, name: "7 days" },
-  { days: 30, name: "30 days" },
-  { days: 0, name: "No expiry" },
+  { days: 1, get name() { return t("chat.link.day1"); } },
+  { days: 7, get name() { return t("chat.link.day7"); } },
+  { days: 30, get name() { return t("chat.link.day30"); } },
+  { days: 0, get name() { return t("chat.link.noExpiry"); } },
 ];
 export const PASSWORD_LEAST = CARD_PASSWORD_LEAST;
 
@@ -361,7 +363,7 @@ export function statModel(d: Record<string, unknown>): StatModel {
     stats: list(d.stats)
       .slice(0, 8)
       .map((s) => ({ label: str(obj(s).label), value: str(obj(s).value) })),
-    statsTitle: str(d.stats_title) || "Details",
+    statsTitle: str(d.stats_title) || t("chat.details"),
     rows: rows(d),
     note: str(d.note),
   };
@@ -415,9 +417,9 @@ export function compareModel(d: Record<string, unknown>): CompareModel {
     options,
     fields,
     best,
-    bestLabel: str(d.best_label) || "Best pick",
-    headline: win ? win.name : `${n} options`,
-    verdict: str(d.verdict) || (win ? `Best of ${n}` : ""),
+    bestLabel: str(d.best_label) || t("chat.bestPick"),
+    headline: win ? win.name : t("chat.options", { n }),
+    verdict: str(d.verdict) || (win ? t("chat.bestOf", { n }) : ""),
     note: str(d.note),
   };
 }
@@ -446,9 +448,9 @@ export function listModel(d: Record<string, unknown>, subtitle = ""): ListModel 
     items,
     check,
     done,
-    headline: check ? `${done} of ${items.length}` : String(items.length),
+    headline: check ? t("chat.doneOf", { done, n: items.length }) : String(items.length),
     sub: subtitle || (check ? "done" : "items"),
-    title: str(d.list_title) || "Items",
+    title: str(d.list_title) || t("chat.items"),
     note: str(d.note),
   };
 }
@@ -479,7 +481,7 @@ export function timelineModel(d: Record<string, unknown>): TimelineModel {
     state: (x.given === "done" ? "done" : x.given === "now" ? "now" : x.given ? "" : i < now ? "done" : i === now ? "now" : "") as "done" | "now" | "",
   }));
   const given = str(d.big);
-  return { events, now, headline: given || (raw[now]?.text ?? ""), when: given ? "" : (raw[now]?.when ?? ""), title: str(d.list_title) || "Timeline", note: str(d.note) };
+  return { events, now, headline: given || (raw[now]?.text ?? ""), when: given ? "" : (raw[now]?.when ?? ""), title: str(d.list_title) || t("chat.timeline"), note: str(d.note) };
 }
 
 /** The breakdown's colours, in order, as the templates give them (never orange: the logo's alone). */
@@ -527,9 +529,9 @@ export function breakdownModel(d: Record<string, unknown>): BreakdownModel {
   return {
     items: parts.map((p, k) => ({ label: p.label, value: p.value, shown: `${money(p.value, currency, dec)}${unit ? ` ${unit}` : ""}`, share: (100 * p.value) / sm, bar: (100 * p.value) / top, colour: p.colour || PALETTE[k % PALETTE.length]! })),
     big: big(total, currency, unit, dec),
-    totalLabel: str(d.total_label) || "Total",
+    totalLabel: str(d.total_label) || t("chat.total"),
     donut: d.kind === "donut",
-    title: str(d.list_title) || "Breakdown",
+    title: str(d.list_title) || t("chat.breakdown"),
     note: str(d.note),
   };
 }
@@ -554,7 +556,7 @@ export function donutArcs(items: ReadonlyArray<{ share: number; colour: string }
 export function cellWords(v: unknown): string {
   if (v == null) return "";
   if (typeof v === "number") return Number.isInteger(v) ? grouped(v, 0) : grouped(v, Math.min(4, (String(v).split(".")[1] ?? "").length));
-  if (typeof v === "boolean") return v ? "Yes" : "No";
+  if (typeof v === "boolean") return v ? t("chat.w.yes") : t("chat.w.no");
   return str(v);
 }
 export const numericCell = (v: unknown): boolean => typeof v === "number";

@@ -10,10 +10,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const C = await load("settings/channelPlugins", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A file's code with its comments taken out, so a word in a comment never passes for one on screen. */
 const code = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -71,9 +72,9 @@ test("R2: three tabs, Requests with its count in its name, Approved with none, t
   const a = code("assistant/Assistant.tsx");
   assert.match(a, /lines: "Channels and routines"/);
   assert.doesNotMatch(a, /Channels & routines/);
-  assert.match(a, /<span class="sr">, <\/span>\s*\{waiting\(\)\}\s*<span class="sr"> waiting<\/span>/, "Requests, 3 waiting");
+  assert.match(a, /<span class="sr">, <\/span>\s*\{waiting\(\)\}\s*<span class="sr">\{" "\}waiting<\/span>/, "Requests, 3 waiting");
   assert.doesNotMatch(a, /counts\(\)\[/, "the shipped count beside Approved goes");
-  assert.match(a, /<span class="atl-l">\{label\[t\]\}<\/span>\s*<span class="atl-s" aria-hidden="true">\s*Channels\s*<\/span>/, "Channels on the phone, read in full");
+  assert.match(a, /<span class="atl-l">\{label\[x\]\}<\/span>\s*<span class="atl-s" aria-hidden="true">\s*Channels\s*<\/span>/, "Channels on the phone, read in full");
   const css = source("design/assistant.css");
   assert.match(css, /\.asx\.aphn \.atabs \.atl-l\{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset\(50%\)/, "the full name stays for a screen reader");
   assert.match(css, /\.asx\.aphn \.atabs\{display:grid;grid-template-columns:repeat\(3,minmax\(0,1fr\)\)/, "three equal segments");

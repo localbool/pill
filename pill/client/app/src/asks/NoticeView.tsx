@@ -76,6 +76,8 @@ import { noticeLinks } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** The notice's first line, as its title in plain words (kept with the dismissal's toast, which says it). */
 export { noticeTitle };
@@ -448,10 +450,10 @@ export function NoticeView(props: { id: string }): JSX.Element {
     const items: MenuLine[] = [];
     const one = sole();
     if (!one) return items;
-    if (inFilesOf(one.deliverable)) items.push({ value: "files", label: "Open in Files", icon: "i-folder" });
+    if (inFilesOf(one.deliverable)) items.push({ value: "files", label: t("asks.not.openFiles"), icon: "i-folder" });
     const sp = sidebarPin(one.deliverable);
-    if (sp) items.push({ value: "pin-sidebar", label: sp.pinned ? "Unpin from sidebar" : "Pin to sidebar", icon: "i-pin", disabled: sp.disabled });
-    if (items.length) items.push({ value: "copy", label: "Copy ID", icon: "i-copy" });
+    if (sp) items.push({ value: "pin-sidebar", label: sp.pinned ? t("asks.not.unpin") : t("asks.not.pin"), icon: "i-pin", disabled: sp.disabled });
+    if (items.length) items.push({ value: "copy", label: t("asks.copyId"), icon: "i-copy" });
     return items;
   });
   const onMenuSelect = (value: string) => {
@@ -619,7 +621,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
   /** Start's words: the file it speaks for (`noticePinModel`), else the notice's own (several files in the column). */
   const startWords = () => {
     const p = focus();
-    return p ? modelOf(p).actions[1] : fromThread() ? "Start new thread" : "Start thread";
+    return p ? modelOf(p).actions[1] : fromThread() ? t("asks.not.newThread") : t("asks.not.startThread");
   };
   /** A comment on the notice as a whole, back to the thread that posted it: never a note on its file. */
   const comment = createNoticeComment();
@@ -639,11 +641,11 @@ export function NoticeView(props: { id: string }): JSX.Element {
           return <NoticeCommentBox comment={comment} notice={props.id} thread={t()} title={title() || (notice() ? noticeLead(notice()!) : "")} deliverableName={name} />;
         }}
       </Show>
-      <div class="akn-actions" role="group" aria-label="Notice">
+      <div class="akn-actions" role="group" aria-label={t("asks.notice")}>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}
         <Show when={!past()}>
           <button type="button" class={sendsBack() ? "btn" : "btn pri"} onClick={dismiss}>
-            Dismiss
+            {t("asks.w.dismiss")}
           </button>
         </Show>
         {/* About a file, so never on a plain notice. Its place is kept while the files its row says it has are still read or
@@ -666,7 +668,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
     () => void setWhole(false),
   );
   /** Its first line as it was written, as its row in the list has it. */
-  const heading = () => parts().title || (notice() ? noticeLead(notice()!) : "Notice");
+  const heading = () => parts().title || (notice() ? noticeLead(notice()!) : t("asks.notice"));
   const head = () => (
     <h1
       id={`akn-${props.id}-h`}
@@ -688,19 +690,19 @@ export function NoticeView(props: { id: string }): JSX.Element {
   /** What is done with the notice besides its foot, in its title's row as an ask's is: Open thread, Copy ID, then More. */
   const ways = () => (
     <Show when={notice()}>
-      <span class="akv-acts" role="group" aria-label="This notice">
+      <span class="akv-acts" role="group" aria-label={t("asks.not.this")}>
         <Show when={fromThread()}>
-          {(t) => (
-            <button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick={() => openThread(t())}>
+          {(x) => (
+            <button type="button" class="btn ask-src" aria-label={t("asks.w.openThread")} title={t("asks.w.openThread")} onClick={() => openThread(x())}>
               <Ic i="i-open" class="ic s" />
-              <span class="akv-al">Open thread</span>
+              <span class="akv-al">{t("asks.w.openThread")}</span>
             </button>
           )}
         </Show>
         <CopyIdButton id={props.id} kind="notice" class="ib" />
         <Show when={menuItems().length > 0}>
           <span class="akn-ways">
-            <Menu label="Notice actions" trigger={<Ic i="i-more" class="u-ic" />} align="end" items={menuItems()} onSelect={onMenuSelect} />
+            <Menu label={t("asks.not.actions")} trigger={<Ic i="i-more" class="u-ic" />} align="end" items={menuItems()} onSelect={onMenuSelect} />
           </span>
         </Show>
       </span>
@@ -724,7 +726,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
         when={notice() !== undefined}
         fallback={
           <p class="nil akv-ld" role="status">
-            Loading
+            {t("asks.w.loading")}
           </p>
         }
       >
@@ -732,8 +734,8 @@ export function NoticeView(props: { id: string }): JSX.Element {
           when={notice()}
           fallback={
             <div class="akv-nf">
-              <p class="nil">Notice not found</p>
-              <p class="q">It may have been dismissed.</p>
+              <p class="nil">{t("asks.not.notFound")}</p>
+              <p class="q">{t("asks.not.maybeDismissed")}</p>
               <button type="button" class="btn" onClick={toInbox}>
                 {backName()}
               </button>
@@ -744,12 +746,12 @@ export function NoticeView(props: { id: string }): JSX.Element {
             <>
               {/* Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, no Back of its own (#38479). */}
               <Show when={inboxBeside() || wideDetailBack()}>
-                <nav class="akv-nav" aria-label="Back">
+                <nav class="akv-nav" aria-label={t("asks.w.back")}>
                   {/* Beside the Inbox's list there is nothing to go back to: it closes. */}
                   <Show
                     when={!inboxBeside()}
                     fallback={
-                      <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={toInbox}>
+                      <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={toInbox}>
                         <Ic i="i-x" />
                       </button>
                     }
@@ -764,7 +766,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                     <Show when={inboxBeside() && noticeSteps(props.id)}>
                       <p class="kh q akv-kh">
                         <span>
-                          <kbd>J</kbd> <kbd>K</kbd> Move
+                          <kbd>J</kbd> <kbd>K</kbd>{" "}{t("asks.view.move")}
                         </span>
                       </p>
                     </Show>
@@ -782,22 +784,22 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 {/* Where it came from and when, as an ask says who asked: its project, its thread, how many files. */}
                 <div class="akv-m">
                   <Show when={delivers()}>
-                    <span class="akn-chip">Delivered</span>
+                    <span class="akn-chip">{t("asks.not.delivered")}</span>
                   </Show>
                   <Show when={past()}>
-                    <span class="akn-chip akn-past">Dismissed</span>
+                    <span class="akn-chip akn-past">{t("asks.dis.dismissed")}</span>
                   </Show>
                   <Show when={originProject() || fromThread()}>
                     <p class="q akv-from ask-from">
                       <ProjectTag project={originProject()} />
                       <Show when={fromThread()}>
-                        {(t) => <To to={{ project: originProject() || place().project, screen: { kind: "thread", id: t() } }}>{str(thread()?.title) || "Thread"}</To>}
+                        {(x) => <To to={{ project: originProject() || place().project, screen: { kind: "thread", id: x() } }}>{str(thread()?.title) || t("asks.w.thread")}</To>}
                       </Show>
                     </p>
                   </Show>
                   <Show when={many()}>
                     <span class="q num akv-fact">
-                      <bdi>{pins()!.length} files</bdi>
+                      <bdi>{t("asks.nFiles", { n: pins()!.length })}</bdi>
                     </span>
                   </Show>
                   <span class="q num akv-fact">
@@ -818,7 +820,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 )}
               </Show>
               <Show when={links().length > 0}>
-                <section class="akn-links" aria-label="Links">
+                <section class="akn-links" aria-label={t("asks.not.links")}>
                   <For each={links()}>{(l) => <LinkCard block={l} />}</For>
                 </section>
               </Show>
@@ -829,7 +831,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 <PinsFailed label={noticePinsWords(pinsCount()).failed} onRetry={pins.retry} />
               </Show>
               <Show when={(pins()?.length ?? 0) > 0}>
-                <section class={["akpin", { "akn-files": many() }]} aria-label={many() ? "Delivered files" : "Delivered file"}>
+                <section class={["akpin", { "akn-files": many() }]} aria-label={many() ? t("asks.not.deliveredFiles") : t("asks.not.deliveredFile")}>
                   <For each={pins()!.map((p) => p.deliverable)}>
                     {(id, index) => (
                       <Show when={pins()?.find((p) => p.deliverable === id)}>
@@ -877,10 +879,10 @@ export function NoticeView(props: { id: string }): JSX.Element {
                 <Portal>
                   <Confirm
                     open
-                    title="Dismiss without sending?"
-                    lead="What you wrote and changed here stays on the file, unsent."
-                    ok="Dismiss"
-                    safe="Keep"
+                    title={t("asks.not.unsentAsk")}
+                    lead={t("asks.not.unsentHow")}
+                    ok={t("asks.w.dismiss")}
+                    safe={t("asks.not.keep")}
                     onOk={dismissNow}
                     onCancel={keepNotice}
                   />
@@ -984,9 +986,9 @@ function NoticeFile(props: {
   /** What a send says: the thread by name when it is not the one this page names. */
   const sentWords = () => {
     const to = props.sendBack;
-    if (!to || to === props.fromThread) return "Sent to thread";
+    if (!to || to === props.fromThread) return t("asks.not.sentThread");
     const title = str(sendBackRow()?.title);
-    return title ? `Sent to ${title}` : "Sent to file's thread";
+    return title ? t("asks.not.sentTo", { thread: title }) : t("asks.not.sentFileThread");
   };
   const back = () => {
     props.onOpen("panel");
@@ -1060,7 +1062,7 @@ function NoticeFile(props: {
                   closeCheck={close}
                   saveCheck={saveHere}
                   pendingCheck={pendingHere}
-                  backLabel="Back to the notice"
+                  backLabel={t("asks.not.back")}
                   onOpenThread={props.onOpenThread}
                   onOpenInFiles={props.onOpenInFiles}
                   filesInBar={props.filesInBar}
@@ -1070,7 +1072,7 @@ function NoticeFile(props: {
                   foot={props.foot}
                   trayMount={props.trayMount}
                   onLoaded={props.onLoaded}
-                  onSaid={(w) => toast(w === "Sent to thread" ? sentWords() : w)}
+                  onSaid={(w) => toast(w === t("asks.not.sentThread") ? sentWords() : w)}
                 />
               );
             }}
@@ -1100,7 +1102,7 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
   const word = () => {
     const p = pin();
     if (!p) return "";
-    if (more() > 0) return `+${more()} more`;
+    if (more() > 0) return t("asks.nMore", { n: more() });
     const seq = p.revision ? loaded()?.revisions.find((r) => r.id === p.revision)?.seq : undefined;
     return noticePinModel({ pin: p, pinnedSeq: seq }).cardWord;
   };
@@ -1127,7 +1129,7 @@ export function NoticeCard(props: { notice: string; project: string | null }): J
               <Show when={providerName()}>{(name) => <span class="dlc-prov dlv-prov-badge">{name()}</span>}</Show>
               <span class="dlc-rev">{word()}</span>
               <button type="button" class="btn dlc-act" onClick={open}>
-                Open
+                {t("asks.w.open")}
               </button>
             </header>
             <div class={["dlc-crop", { "dlc-live": release() }]} aria-hidden={release() ? undefined : "true"} onClick={() => !release() && open()} ref={(el) => setCrop(el)}>

@@ -15,13 +15,16 @@ import { Ic, ProjectIcon, str } from "../ui";
 import { QuestionIndex } from "./Ledger";
 import type { Indexed } from "./Ledger";
 import type { QState } from "./Questions";
-import { bundleFacts, bundleOf, endedWords, isBundledSettingsAsk, morePlaces, partIndexLabel, pickedAny, picksOf } from "./bundleScope";
+import { bundleFacts, bundleOf, endedWords, isBundledSettingsAsk, morePlaces, partIndexLabel, pickedAny, picksOf, scopeShown } from "./bundleScope";
 import type { Bundle, ChangeLabel, Look, Picks, Scope, ScopeGroup } from "./bundleScope";
 import { HOLD, clickStart } from "./focusQueue";
 import { hold } from "./held";
 import { commandOf } from "./native";
 import { sameContent } from "./sameContent";
 import "./ask-bundle.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
 
 export interface BundleView {
   /** The ask's changes in their places, where they are reviewed so; null for every other ask, drawn as it ever was. */
@@ -142,28 +145,28 @@ export function BundleActs(props: { bulk: Bulk; held: boolean; onApproveAll: (e:
     <div class={props.class} ref={(el: HTMLDivElement) => (root = el)}>
       <Show when={state() !== "some"}>
         <button type="button" class="btn pri" data-hold="" disabled={props.held} onClick={send}>
-          {state() === "mix" ? `Send ${props.bulk.total()} answers` : `Approve all ${props.bulk.total()}`}
+          {state() === "mix" ? t("asks.bundle.send", { n: props.bulk.total() }) : t("inbox.queue.approveAll", { n: props.bulk.total() })}
         </button>
       </Show>
       <Show when={state() === "some"}>
         <button type="button" class="btn" disabled={props.held} onClick={(e) => pick(e, "yes")}>
-          Approve the rest
+          {t("asks.bundle.rest")}
         </button>
       </Show>
       <Show when={props.bulk.picks().left > 0}>
         <button type="button" class="btn" disabled={props.held} onClick={(e) => pick(e, "no")}>
-          {state() === "none" ? "Not now for all" : "Not now for the rest"}
+          {state() === "none" ? t("asks.bundle.notNowAll") : t("asks.bundle.notNowRest")}
         </button>
       </Show>
       <Show when={props.bulk.undoable()}>
         <button type="button" class="btn" data-undo="" disabled={props.held} onClick={(e) => then(e, () => props.bulk.undo(), ".btn:not(.pri)")}>
-          Undo
+          {t("asks.w.undo")}
         </button>
       </Show>
       <Show when={state() === "some" || state() === "mix"}>
         <span class="abn-tl num">
-          <Show when={state() === "mix"} fallback={<span>{props.bulk.picks().left} left</span>}>
-            <For each={(["yes", "no", "words"] as const).filter((k) => props.bulk.picks()[k] > 0)}>{(k) => <span>{`${props.bulk.picks()[k]} ${{ yes: "approve", no: "not now", words: "in words" }[k]}`}</span>}</For>
+          <Show when={state() === "mix"} fallback={<span>{t("asks.bundle.left", { n: props.bulk.picks().left })}</span>}>
+            <For each={(["yes", "no", "words"] as const).filter((k) => props.bulk.picks()[k] > 0)}>{(k) => <span>{t(({ yes: "asks.bundle.yes", no: "asks.bundle.no", words: "asks.bundle.words" } as const)[k], { n: props.bulk.picks()[k] })}</span>}</For>
           </Show>
         </span>
       </Show>
@@ -208,7 +211,7 @@ const UNLISTED_MOST = 3;
 /** What the bundle holds, over its changes: a line that opens their index; under it on a phone, their actions (`children`). */
 export function BundleStrip(props: { bundle: Bundle; ask: Standing; index: readonly Indexed[]; onJump: (part: string, by: "pointer" | "key") => void; children?: JSX.Element }): JSX.Element {
   return (
-    <div class="abn" role="group" aria-label="All changes">
+    <div class="abn" role="group" aria-label={t("asks.bundle.all")}>
       <Show
         when={props.bundle.changes > UNLISTED_MOST}
         fallback={
@@ -235,10 +238,10 @@ export function ScopeHead(props: { group: ScopeGroup; id: string }): JSX.Element
     <h2 class="abn-h" id={props.id}>
       <ScopeMark scope={props.group.scope} />
       <span class="abn-n">
-        <bdi>{props.group.scope.name}</bdi>
+        <bdi>{scopeShown(props.group.scope)}</bdi>
       </span>
       <Show when={props.group.parts.length > 1}>
-        <span class="abn-hn num" aria-label={`${props.group.parts.length} changes`}>
+        <span class="abn-hn num" aria-label={t("asks.bundle.changes", { n: props.group.parts.length })}>
           {props.group.parts.length}
         </span>
       </Show>
@@ -258,8 +261,8 @@ export function BundlePreview(props: { bundle: Bundle; ask: Standing; labelOf: B
     if (props.bundle.crossScope)
       return props.bundle.groups.map((g) => ({
         scope: g.scope,
-        label: g.scope.name,
-        ...(g.parts.length > 1 ? { words: `${g.parts.length} changes`, model: "" } : about(g.parts[0]!.part)),
+        label: scopeShown(g.scope),
+        ...(g.parts.length > 1 ? { words: t("asks.bundle.changes", { n: g.parts.length }), model: "" } : about(g.parts[0]!.part)),
         ended: endedWords(g.parts.map((x) => x.part), props.ask.state),
       }));
     return props.bundle.laidOut.map((part) => ((a) => ({ scope: null, label: a.words, words: "", model: a.model, ended: endedWords([part], props.ask.state) }))(about(part)));
@@ -270,7 +273,7 @@ export function BundlePreview(props: { bundle: Bundle; ask: Standing; labelOf: B
       <p class="abn-f">
         <Facts bundle={props.bundle} ask={props.ask} />
       </p>
-      <ul class="abn-l" data-one={props.bundle.crossScope ? undefined : ""} aria-label={props.bundle.crossScope ? "Where it changes" : "Changes"}>
+      <ul class="abn-l" data-one={props.bundle.crossScope ? undefined : ""} aria-label={props.bundle.crossScope ? t("asks.bundle.where") : t("asks.bundle.name")}>
         <For each={rows().slice(0, PLACES_MOST)}>
           {(r) => (
             <li class="abn-r" data-ended={r.ended ? "" : undefined}>
