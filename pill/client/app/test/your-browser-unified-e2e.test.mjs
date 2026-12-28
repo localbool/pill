@@ -816,11 +816,11 @@ test("Disconnect cancelled while it runs, then refused for Dia: a toast says so,
     await app.run(`(globalThis.__wbHold = {}, globalThis.__wbRelease())`);
     assert.ok(await until(async () => (await toasts()).replace(/\s+/g, " ").includes(`${STANDS} The hub refused it (e2e).`), 15_000), `how things stand, what was left and why: ${await toasts()}`);
     for (const width of [1440, 390]) {
-      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await app.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 0, mobile: false });
       await sleep(200);
       assert.deepEqual(await app.run(`[...document.querySelectorAll('.u-toast-item:not([data-leaving]) :is(.u-toast-t, .u-toast-s)')].map((x) => x.scrollHeight <= x.clientHeight + 1)`), [true, true], `${width}: said whole, never cut short`);
     }
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
     assert.equal(await dialog(), "", "nothing opens by itself");
     await until(() => !conns(app.hub, "your-browser").length, 10_000);
     assert.deepEqual([conns(app.hub, "your-browser").length, conns(app.hub, "dia").length], [0, 1]);
