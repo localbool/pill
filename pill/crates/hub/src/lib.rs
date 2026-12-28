@@ -2179,6 +2179,9 @@ impl Hub {
                 // What the owner is owed of the Vault password, from a hub
                 // that stopped before it told him.
                 syncing.vault_notices_told().await;
+                // Then what a disconnected password manager left behind, from
+                // a hub that stopped before it was done with it.
+                syncing.vault_orphans_swept().await;
                 let every = vault_sync::VAULT_SYNC_TICK_EVERY;
                 let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

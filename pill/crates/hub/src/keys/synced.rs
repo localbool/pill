@@ -27,6 +27,10 @@ pub(crate) const PROVENANCE_COLUMNS: [(&str, &str); 12] = [
     ("upstream_meta", "TEXT"),
 ];
 
+/// What `meta` notes a disconnected source's kept items under, before its id
+/// ([`Keys::note_items_kept`]).
+const ITEMS_KEPT: &str = "vault_items_kept:";
+
 /// Where a synced item came from and how its sync stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Provenance {
@@ -210,6 +214,59 @@ impl Keys {
         };
         let rows = stmt.query_map([source_id], |row| Ok((row.get::<_, String>(0)?, provenance_of(row, 1)?)));
         rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// The names of one source's items, or why they could not be read: for
+    /// what is let go of once none is left, where "not read" is never "none"
+    /// (as [`Keys::synced_items`] has it).
+    pub(crate) fn synced_names(&self, source_id: &str) -> Result<Vec<String>, String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT m.name FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id = ?1 ORDER BY m.name")?;
+            let names = stmt.query_map([source_id], |row| row.get(0))?;
+            names.collect()
+        };
+        read().map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Every source something is kept of here: its key, an item it synced, or
+    /// a write-back owed to it.
+    pub(crate) fn vault_source_ids(&self) -> Result<Vec<String>, String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT substr(name, length(?1) + 1) AS id FROM secret WHERE substr(name, 1, length(?1)) = ?1 \
+                 UNION SELECT m.source_id FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id IS NOT NULL \
+                 UNION SELECT source_id FROM vault_sync_queue ORDER BY id",
+            )?;
+            let ids = stmt.query_map([pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX], |row| row.get(0))?;
+            ids.collect()
+        };
+        Ok(read().map_err(|err| format!("keys.db: {err}"))?.into_iter().filter(|id| !id.is_empty()).collect())
+    }
+
+    /// Notes, before the record lets source `id` go, that the owner keeps its
+    /// items, all but `valueless` (they have no value here); `None`: that he
+    /// does not. Should the hub stop on the way, its next start knows
+    /// ([`Keys::items_kept`]). It says nothing of a source the record has.
+    pub(crate) fn note_items_kept(&self, id: &str, valueless: Option<&[String]>) -> Result<(), String> {
+        let name = format!("{ITEMS_KEPT}{id}");
+        let done = match valueless {
+            Some(names) => {
+                let names = serde_json::to_string(names).map_err(|err| err.to_string())?;
+                self.conn().execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![name, names])
+            }
+            None => self.conn().execute("DELETE FROM meta WHERE name = ?1", [name]),
+        };
+        done.map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Whether the owner keeps the items of source `id`, being let go: those
+    /// that have no value here, or none where he does not
+    /// ([`Keys::note_items_kept`]).
+    pub(crate) fn items_kept(&self, id: &str) -> Result<Option<Vec<String>>, String> {
+        let noted: Option<String> = self.conn().query_row("SELECT value FROM meta WHERE name = ?1", [format!("{ITEMS_KEPT}{id}")], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
+        noted.map(|names| serde_json::from_str(&names).map_err(|err| format!("keys.db: which items of `{id}` are kept: {err}"))).transpose()
     }
 
     /// The name a source's item (by the manager's id) is kept under.

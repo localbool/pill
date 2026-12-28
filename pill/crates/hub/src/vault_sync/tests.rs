@@ -375,12 +375,25 @@ impl Hub {
     async fn start_with(name: &str, features: Option<&str>) -> Hub {
         let dir = scratch(name);
         let clock = std::sync::Arc::new(crate::ManualClock::at(1_900_000_000_000));
-        let mut config = crate::Config::at(&dir);
-        config.master_key = Some(crate::keys::Kek::from_hex(&"02".repeat(32)).unwrap());
-        config.features_override = features.map(str::to_owned);
+        let config = Hub::config(&dir, features);
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
         Hub { hub, clock, member: Actor::Member { member: owner }, _dir: dir }
+    }
+
+    fn config(dir: &std::path::Path, features: Option<&str>) -> crate::Config {
+        let mut config = crate::Config::at(dir);
+        config.master_key = Some(crate::keys::Kek::from_hex(&"02".repeat(32)).unwrap());
+        config.features_override = features.map(str::to_owned);
+        config
+    }
+
+    /// Stopped, and started again on what it kept.
+    async fn again(self) -> Hub {
+        let Hub { hub, clock, member, _dir } = self;
+        hub.stop().await;
+        let hub = crate::Hub::start(Hub::config(&_dir, None), clock.clone()).await.unwrap();
+        Hub { hub, clock, member, _dir }
     }
 
     async fn send(&self, actor: &Actor, name: &str, args: Value) -> Result<Applied, Rejected> {
@@ -3466,4 +3479,272 @@ async fn a_vault_found_read_alone_as_the_hub_moves_is_not_told_on_its_items() {
     assert_eq!(vault_now(&h), was);
     assert!(names.iter().all(|name| !keys.provenance(name).unwrap().read_only));
     h.hub.record.freeze(false).await;
+}
+
+// ------------------------------------------- what a source let go leaves
+
+/// The record's writer, held until what is given is dropped: what is asked of
+/// it waits in its queue.
+async fn writer_held(h: &Hub) -> std::sync::mpsc::Sender<()> {
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let record = h.hub.record.clone();
+    tokio::spawn(async move {
+        let hold = move |_: &pill_record::SqliteStore| {
+            let _ = held.send(());
+            let _ = wait.recv();
+            Ok(())
+        };
+        record.maintain(hold).await
+    });
+    holding.await.expect("the writer is held");
+    go
+}
+
+/// Waits until one more than `queued` waits for the record.
+async fn queued_past(h: &Hub, queued: usize) {
+    for _ in 0..500 {
+        if h.hub.record.write_queue_depth() > queued {
+            return;
+        }
+        later(20).await;
+    }
+    panic!("nothing waits for the record");
+}
+
+/// Source `id` let go as by a hub that stops once the record has said so and
+/// before anything kept of it goes: its delete, cut off as it waits for the
+/// record's answer.
+async fn cut_short(h: &Hub, id: &str, keep_items: bool) {
+    let go = writer_held(h).await;
+    let queued = h.hub.record.write_queue_depth();
+    let args: Command = serde_json::from_value(json!({ "name": "vault.source_delete", "args": { "id": id, "keep_items": keep_items } })).unwrap();
+    let Command::VaultSourceDelete(delete) = args.clone() else { panic!() };
+    let (way, envelope) = (h.hub.way.clone(), Envelope::new(format!("cut-{id}"), h.member.clone(), args));
+    let asked = tokio::spawn(async move { way.vault_source_let_go(envelope, delete, None).await });
+    queued_past(h, queued).await;
+    asked.abort();
+    assert!(asked.await.is_err_and(|err| err.is_cancelled()), "the premise: it was not done");
+    drop(go);
+    for _ in 0..500 {
+        if h.hub.way.vault_source(id).await.is_err() {
+            assert!(h.hub.way.keys.secret_kept(&v::source_secret_name(id)), "the premise: its key is left");
+            return;
+        }
+        later(20).await;
+    }
+    panic!("the record never let it go");
+}
+
+/// `name` given to the owner's assistant without asking.
+async fn granted(h: &Hub, name: &str) {
+    h.owner("secret.set_policy", json!({ "secret": name, "assistant": { "mode": "blanket" } })).await.unwrap();
+    policy_of(h, name).await;
+}
+
+async fn has_policy(h: &Hub, name: &str) -> bool {
+    h.workspace().await.vault_policies.iter().any(|policy| policy.secret == name)
+}
+
+/// Nothing is kept of source `id`: no key, item or write-back, nor a word on
+/// its items.
+fn nothing_left(h: &Hub, id: &str) {
+    let keys = &h.hub.way.keys;
+    assert!(!keys.vault_source_ids().unwrap().iter().any(|kept| kept == id));
+    assert!(!keys.secret_kept(&v::source_secret_name(id)) && keys.synced_items(id).is_empty() && keys.writebacks(id).is_empty());
+    assert_eq!(keys.items_kept(id).unwrap(), None);
+}
+
+/// #85052 Minor 1: an item synced anew under the name of one gone before is
+/// granted nothing by that one's policy, left behind by a move; those kept,
+/// changed or gone upstream, keep theirs at every sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_synced_item_is_granted_nothing_by_one_gone_before_it() {
+    let h = Hub::start("left-policies").await;
+    let keys = &h.hub.way.keys;
+    let labels = ["Changed", "Gone", "Same"];
+    let (first, names) = synced_vault(&h, "LeftPolicies", &labels).await;
+    let (_, others) = synced_vault(&h, "LeftPoliciesOther", &["Other"]).await;
+    for name in names.iter().chain(&others) {
+        granted(&h, name).await;
+    }
+    // Let go with its items, their policies left, as a move leaves them.
+    cut_short(&h, &first, false).await;
+    source_let_go(keys, &first, names.clone(), None);
+    for name in &names {
+        assert!(!keys.secret_kept(name) && has_policy(&h, name).await, "the premise");
+    }
+
+    // A policy that cannot be let go keeps the new item out: never there with
+    // the old one's grants.
+    let add = json!({ "provider": "onepassword", "label": "Again", "locality": "hub", "direction": "two_way", "schedule": { "every": "manual" }, "scope": { "vaults": ["LeftPolicies"] } });
+    let Output::VaultSourceKept { id } = h.owner("vault.source_add", add).await.unwrap().output else { panic!() };
+    let was = vault_now(&h);
+    let (way, member, args) = (h.hub.way.clone(), h.member.clone(), json!({ "id": id, "mode": "pull" }));
+    let refused = crate::vault_unlock::moving::frozen_at_the_record(&h.hub, &h.member, async move { way.send(member, None, "vault.source_sync", args, vec![]).await }).await;
+    assert!(frozen_out(refused));
+    assert_eq!(vault_now(&h), was, "nothing of the pull is kept");
+    h.hub.record.freeze(false).await;
+
+    let ran = sync(&h, &id, "pull").await;
+    assert_eq!((ran["changed"].as_u64(), ran["error"].as_str()), (Some(3), None), "{ran}");
+    for name in &names {
+        assert_eq!(keys.provenance(name).unwrap().source_id, id, "the premise: it took the name");
+        assert!(!has_policy(&h, name).await, "{name}");
+    }
+    policy_of(&h, &others[0]).await;
+
+    // The new items' own policies stay, whatever becomes of them upstream.
+    for name in &names {
+        granted(&h, name).await;
+    }
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let in_vault = |label: &str, password: &str| login(&format!("LeftPolicies-{label}"), label, password).with(|i| i.vault = Some("LeftPolicies".to_owned()));
+    adapters().onepassword.put_upstream(&salt, in_vault("Changed", "upstream-two"));
+    adapters().onepassword.put_upstream(&salt, in_vault("New", "upstream"));
+    adapters().onepassword.vault.lock().unwrap().items.remove("LeftPolicies-Gone").expect("the premise");
+    let ran = sync(&h, &id, "pull").await;
+    assert_eq!((ran["changed"].as_u64(), ran["tombstoned"].as_u64()), (Some(2), Some(1)), "{ran}");
+    for name in &names {
+        policy_of(&h, name).await;
+    }
+}
+
+/// #85052 P2: what a hub that stopped as it let a source go left behind goes
+/// at its next start: the key, items, write-backs and policies. Items the
+/// owner keeps are his own then, but for one with no value here. A source
+/// that is there is left as it is; swept again, nothing changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_source_let_go_left_behind_goes_at_the_next_start() {
+    let h = Hub::start("orphans").await;
+    let keys = h.hub.way.keys.clone();
+    let (live, live_names) = synced_vault(&h, "OrphansLive", &["Edited", "Granted"]).await;
+    let (dropped, dropped_names) = synced_vault(&h, "OrphansDropped", &["Edited", "Granted"]).await;
+    let (kept, kept_names) = synced_vault(&h, "OrphansKept", &["Edited", "Granted"]).await;
+    for names in [&live_names, &dropped_names, &kept_names] {
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        granted(&h, &names[1]).await;
+    }
+    let live_fetched = "1p/orphanskept/live-fetched";
+    let prov = Provenance { source_id: kept.clone(), external_id: "live-fetched".into(), ..Default::default() };
+    keys.put_synced_secret(live_fetched, JIT_SEALED, 1, &Typed { kind: SecretKind::Password, ..Default::default() }, &prov).unwrap();
+    let live_was = (keys.synced_items(&live), keys.writebacks(&live));
+    cut_short(&h, &dropped, false).await;
+    cut_short(&h, &kept, true).await;
+    assert!(dropped_names.iter().chain(&kept_names).all(|name| keys.provenance(name).is_some()), "the premise: all of it is left");
+    drop(keys);
+
+    let h = h.again().await;
+    let keys = &h.hub.way.keys;
+    let mut left = true;
+    for _ in 0..500 {
+        left = keys.vault_source_ids().unwrap() != [live.clone()] || has_policy(&h, &dropped_names[1]).await;
+        if !left {
+            break;
+        }
+        later(20).await;
+    }
+    assert!(!left, "something was left behind");
+    nothing_left(&h, &dropped);
+    nothing_left(&h, &kept);
+    assert!(dropped_names.iter().all(|name| !keys.secret_kept(name)));
+    for name in &kept_names {
+        assert!(keys.secret_kept(name) && keys.provenance(name).is_none(), "{name} is the owner's own");
+    }
+    assert!(keys.try_secret_raw(&kept_names[0]).unwrap().unwrap().0.contains("local-edit"));
+    assert!(!keys.secret_kept(live_fetched), "it had no value to keep");
+    policy_of(&h, &kept_names[1]).await;
+
+    assert_eq!((keys.synced_items(&live), keys.writebacks(&live)), live_was);
+    open_source(keys, &live).unwrap();
+    policy_of(&h, &live_names[1]).await;
+    let was = vault_now(&h);
+    h.hub.way.vault_orphans_swept().await;
+    assert_eq!(vault_now(&h), was);
+}
+
+/// The sweep opens nothing: what a Vault password locks goes, or is kept as
+/// the owner's own, all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_is_left_behind_goes_though_the_vault_password_locks_it() {
+    let h = Hub::start("orphans-locked").await;
+    let keys = &h.hub.way.keys;
+    let (dropped, dropped_names) = synced_vault(&h, "OrphansLockedDropped", &["One"]).await;
+    let (kept, kept_names) = synced_vault(&h, "OrphansLockedKept", &["One"]).await;
+    cut_short(&h, &dropped, false).await;
+    cut_short(&h, &kept, true).await;
+    let (lock, _, _) = crate::keys::vault_lock::LockRow::make("a vault password", 1).unwrap();
+    keys.vault_lock_enable(&lock, &Default::default(), crate::vault_unlock::TypedIn::App).unwrap();
+    assert!(keys.vault_sealed(&dropped_names[0]) && keys.vault_sealed(&kept_names[0]), "the premise");
+    h.hub.way.vault_orphans_swept().await;
+    nothing_left(&h, &dropped);
+    nothing_left(&h, &kept);
+    assert!(!keys.secret_kept(&dropped_names[0]));
+    assert!(keys.vault_sealed(&kept_names[0]) && keys.provenance(&kept_names[0]).is_none());
+}
+
+/// A hub being copied for its move, or that has moved, sweeps nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_swept_as_the_hub_moves_nor_after() {
+    let h = Hub::start("orphans-moving").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "OrphansMoving", &["One"]).await;
+    cut_short(&h, &id, false).await;
+    let was = vault_now(&h);
+    // Overtaken as it waits for the vault, and begun after.
+    let copying = keys.vault_rekey.write().await;
+    let way = h.hub.way.clone();
+    let sweeping = tokio::spawn(async move { way.vault_orphans_swept().await });
+    later(500).await;
+    assert!(!sweeping.is_finished(), "the premise: it waits for the move");
+    h.hub.record.freeze(true).await;
+    drop(copying);
+    sweeping.await.unwrap();
+    h.hub.way.vault_orphans_swept().await;
+    assert_eq!(vault_now(&h), was);
+    h.hub.record.freeze(false).await;
+
+    let to = scratch("orphans-moving-snapshot").join("hub");
+    h.owner("workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } })).await.unwrap();
+    crate::mobility::export(&h.hub.record, keys, None, &h._dir, &to, &h.member, std::time::Duration::from_secs(5)).await.unwrap();
+    assert!(h.hub.record.is_demoted(), "the premise");
+    h.hub.way.vault_orphans_swept().await;
+    assert_eq!(vault_now(&h), was);
+}
+
+/// A source being added has its key before the record has it: the sweep waits
+/// for it, though whoever added it is gone, and asks the record again. One
+/// refused, or sent again, leaves no key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_being_added_is_never_swept() {
+    let h = Hub::start("orphans-adding").await;
+    let keys = &h.hub.way.keys;
+    let add = |label: &str| json!({ "provider": "onepassword", "label": label, "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["OrphansAdding"] }, "credential": "ops_added" });
+    let go = writer_held(&h).await;
+    let queued = h.hub.record.write_queue_depth();
+    let asked = sent(&h, None, "vault.source_add", add("Added"));
+    queued_past(&h, queued).await;
+    asked.abort();
+    let _ = asked.await;
+    let ids = keys.vault_source_ids().unwrap();
+    let [id] = ids.as_slice() else { panic!("the premise: its key is kept: {ids:?}") };
+    let way = h.hub.way.clone();
+    let sweeping = tokio::spawn(async move { way.vault_orphans_swept().await });
+    later(500).await;
+    assert!(!sweeping.is_finished(), "it waits for the add");
+    drop(go);
+    sweeping.await.unwrap();
+    h.hub.way.vault_source(id).await.expect("added");
+    assert_eq!(credential_of(&h, id).as_deref(), Some("ops_added"));
+
+    // Refused, or sent again under one id (each try is another source to the
+    // record, so the second is refused): no key of it is left.
+    h.owner("vault.source_add", add("two\nlines")).await.expect_err("no such label");
+    let once = sent(&h, Some("added-once"), "vault.source_add", add("Once")).await.unwrap().unwrap();
+    let again = sent(&h, Some("added-once"), "vault.source_add", add("Once")).await.unwrap();
+    assert!(matches!(again, Err(Rejected::IdReused { .. })), "{again:?}");
+    let Output::VaultSourceKept { id: other } = once.output else { panic!() };
+    let mut both = vec![id.clone(), other];
+    both.sort();
+    assert_eq!(keys.vault_source_ids().unwrap(), both);
 }
