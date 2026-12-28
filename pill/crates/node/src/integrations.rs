@@ -113,6 +113,7 @@ use crate::tasks::{AbortOnDrop, REAP, kill_within};
 mod appdrop;
 mod aws_sso;
 mod browser_use_live;
+mod helper_service;
 mod home_secrets;
 mod oauth_device;
 mod imagemagick_policy;
@@ -2204,7 +2205,10 @@ impl Runner {
                 // Its leased values (`ephemeral_secrets`): in its
                 // environment alone, scrubbed from all it gives back, zeroed
                 // once it ends. Never the vault's own session.
+                // Its helper's shared service is never started again under it.
+                let using = helper_service::in_use(self, &run).await;
                 let result = self.exec(&run, timeout_ms, max_output_bytes, stdin.as_deref().map(str::as_bytes), raw_stdout, &ephemeral_secrets, given).await;
+                drop(using);
                 drop(ephemeral_secrets);
                 drop(paused);
                 if matches!(need, Some(wacli::Need::Nothing | wacli::Need::Pause)) {
@@ -2227,25 +2231,37 @@ impl Runner {
             // A profile's pairing steps that change something (a link made,
             // a test, a revoke, a setup called off) run one at a time, from
             // any screen: a cancel never tears the helper down under a start.
-            // The checklist (a poll) only reads, and never waits on them.
+            // The checklist (a poll) only reads, and never waits on them. After
+            // it, a service left from before an update is started again where
+            // nothing uses it ([`helper_service`]).
             IntegrationOp::ExtensionPairStart { pair, replace_browser_id, host_proof } => {
                 if !self.on_host(host_proof.as_ref()) {
                     return refused(NOT_ON_HOST);
                 }
                 let _turn = self.profile_lock(&pair.run.integration_id, &pair.run.profile).lock_owned().await;
+                let _using = helper_service::in_use(self, &pair.run).await;
                 self.pair_start(&pair, replace_browser_id.as_deref()).await
             }
-            IntegrationOp::ExtensionPairPoll { pair } => IntegrationResult::PairStatus(self.pair_poll(&pair).await),
+            IntegrationOp::ExtensionPairPoll { pair } => {
+                let using = helper_service::in_use(self, &pair.run).await;
+                let (status, browsers) = self.pair_look(&pair).await;
+                drop(using);
+                helper_service::renew(self, &pair, &status, browsers.as_ref()).await;
+                IntegrationResult::PairStatus(status)
+            }
             IntegrationOp::ExtensionPairTest { pair, browser_id } => {
                 let _turn = self.profile_lock(&pair.run.integration_id, &pair.run.profile).lock_owned().await;
+                let _using = helper_service::in_use(self, &pair.run).await;
                 self.pair_test(&pair, browser_id.as_deref()).await
             }
             IntegrationOp::ExtensionPairRevoke { pair, browser_id } => {
                 let _turn = self.profile_lock(&pair.run.integration_id, &pair.run.profile).lock_owned().await;
+                let _using = helper_service::in_use(self, &pair.run).await;
                 self.pair_revoke(&pair, browser_id.as_deref()).await
             }
             IntegrationOp::ExtensionPairCancel { pair, remove_helper, stop_service } => {
                 let _turn = self.profile_lock(&pair.run.integration_id, &pair.run.profile).lock_owned().await;
+                let _using = helper_service::in_use(self, &pair.run).await;
                 self.pair_cancel(&pair, remove_helper, stop_service).await
             }
             IntegrationOp::ExtensionPairOpenStore { browser, url, host_proof } => {
@@ -4151,13 +4167,18 @@ impl Runner {
 
     /// How the helper, its service and the extension stand.
     pub async fn pair_poll(&self, pair: &ExtensionPairSpec) -> pill_proto::integrations_exec::ExtensionPairStatus {
+        self.pair_look(pair).await.0
+    }
+
+    /// [`Self::pair_poll`], and what the helper printed of its browsers.
+    async fn pair_look(&self, pair: &ExtensionPairSpec) -> (pill_proto::integrations_exec::ExtensionPairStatus, Option<Value>) {
         let installed = matches!(self.locate(&pair.run), Ok(Located::Found(_)));
         // The machine's browsers are said before the helper is installed:
         // the sheet offers them before anything is set up there.
         if !installed {
             let mut status = pair_status_of(false, None, None, None);
             status.detected_browsers = detected_browsers(&self.path);
-            return status;
+            return (status, None);
         }
         let doctor = self.step_json(pair, &pair.verify_args).await;
         // After the health check, never beside it: a helper starts its own
@@ -4165,7 +4186,7 @@ impl Runner {
         let (browsers, devices) = tokio::join!(self.step_json(pair, &pair.browsers_args), self.step_json(pair, &pair.devices_args));
         let mut status = pair_status_of(true, doctor.as_ref(), browsers.as_ref(), devices.as_ref());
         status.detected_browsers = detected_browsers(&self.path);
-        status
+        (status, browsers)
     }
 
     async fn pair_test(&self, pair: &ExtensionPairSpec, browser_id: Option<&str>) -> IntegrationResult {
