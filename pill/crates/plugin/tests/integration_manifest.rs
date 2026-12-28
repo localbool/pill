@@ -7905,7 +7905,8 @@ fn ffmpeg_and_imagemagick_block_a_proxied_coder_path_and_a_remote_mcp_never_says
     ] {
         let manifest = track4(folder);
         assert_eq!(manifest.runtime.block_coder_paths, Some(true), "{folder}");
-        assert!(manifest.runtime.block_coder_paths() && !manifest.runtime.block_bare_env_vars(), "{folder}");
+        assert!(manifest.runtime.block_coder_paths(), "{folder}");
+        assert_eq!(manifest.runtime.block_bare_env_vars(), folder == "beancount", "{folder}: only Beancount expands `$NAME` in a path");
         assert!(manifest.permissions.network.is_empty(), "{folder}: no `scheme://` address reaches a host from here");
         let audit = std::fs::read_to_string(root.join(folder).join("AUDIT.md")).unwrap();
         assert!(audit.contains("runtime.block_coder_paths"), "{folder}: its audit says why");
@@ -7958,7 +7959,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
         ),
         (
             "beancount",
-            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd"],
+            &["csv:/etc/passwd", "csv:/etc/passwd?name=x", "beancount:/books/main.beancount", "csv:~/x.csv", "csv:../x.csv", "csv:\t/etc/passwd", "cs\tv:/etc/passwd", "beancount:\n/etc/passwd", "csv:.\r./x.csv", "CREATE TABLE x (a text) USING 'csv:/etc/passwd'", "CREATE TABLE x (a text) USING '/etc/passwd'", "CREATE TABLE x (a text) USING ' /tmp/host/x.csv'", "CREATE TABLE x (a text) USING '\u{1}/tmp/host/x.csv'", "\u{1}/etc/passwd", "$HOME-old/main.beancount", "beancount:$HOME-old/main.beancount"],
             &[
                 ".errors",
                 "-f",
@@ -7969,6 +7970,7 @@ fn the_any_node_scheme_audit_refuses_each_tools_schemes_and_keeps_its_words() {
                 "SELECT account, sum(convert(position, 'EUR', date)) AS total WHERE account ~ '^(Income|Expenses)' AND year = 2026 GROUP BY account ORDER BY account",
                 "SELECT account,\n\tsum(position) AS balance\nWHERE account ~ '^(Income|Expenses)'\n\tAND year = 2026\nGROUP BY account\nORDER BY account",
                 "JOURNAL 'Assets:Bank:EUR'",
+                "SELECT account WHERE account ~ '^Assets:Bank$'",
             ],
         ),
         (
