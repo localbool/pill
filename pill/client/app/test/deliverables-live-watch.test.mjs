@@ -81,8 +81,8 @@ const lists = () => app.run(`window.__lists`);
 /** The page hidden or seen, as a phone put away and taken out says it. */
 const SHOWN = (on) => `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => ${!on} }); Object.defineProperty(document, "visibilityState", { configurable: true, get: () => ${J(on ? "visible" : "hidden")} }); document.dispatchEvent(new Event("visibilitychange")); return true; })()`;
 const shown = (on) => app.run(SHOWN(on));
-async function device({ width, height, scale, mobile }) {
-  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile });
+async function device({ width, height, mobile }) {
+  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile });
   await app.send("Emulation.setTouchEmulationEnabled", mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   await sleep(300);
 }
@@ -107,8 +107,8 @@ after(async () => {
 });
 
 for (const [where, size] of [
-  ["a phone", { width: 412, height: 915, scale: 2, mobile: true }],
-  ["a desktop", { width: 1440, height: 900, scale: 1, mobile: false }],
+  ["a phone", { width: 412, height: 915, mobile: true }],
+  ["a desktop", { width: 1440, height: 900, mobile: false }],
 ])
   test(`on ${where}, a PNG another thread commits is on the open grid and drawn at once`, { timeout: 120_000 }, async () => {
     await leave();
@@ -287,7 +287,7 @@ const IOS = `(() => {
 
 /** `fn`, in the iOS app on a phone. */
 async function inIos(fn) {
-  await device({ width: 412, height: 915, scale: 2, mobile: true });
+  await device({ width: 412, height: 915, mobile: true });
   const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: IOS });
   try {
     await app.send("Page.reload");
