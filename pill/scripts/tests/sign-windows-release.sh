@@ -1,0 +1,618 @@
+#!/usr/bin/env bash
+# Tests of pill/scripts/sign-windows-release.py, sign-windows-file.py and
+# windows-files-list.py --no-uninstaller, offline, with nothing of Windows and
+# no secret. The programs are fake-pe.py's. The signer is a stand-in that
+# writes its signature at the end of a file, over what is before it, and checks
+# it as Windows would (a file changed since is not Valid); AzureSignTool,
+# CodeSignTool, signtool, PowerShell, 7z, msiextract, MpCmdRun and the Tauri CLI
+# (which has Pill.exe signed again for each installer, and goes on, as makensis
+# does, when the uninstaller could not be signed) are stand-ins too. Checks:
+#   - the list with and without the uninstaller;
+#   - one file: NSIS's .tmp, what each backend's tool is given, the timestamp
+#     server and the tries at it, each refusal with the file left as it was, and
+#     that no secret is printed or put where it may not be;
+#   - a release: every file of it, the lists' sizes after signing, the hashes
+#     from before, the offer of source naming the release, the checkout
+#     untouched, the same bytes for the same signed files;
+#   - each way it can fail, with nothing in --out-dir and nothing left beside it;
+#   - the .ps1 entries: run under PowerShell where there is one (pwsh).
+#
+#   bash pill/scripts/tests/sign-windows-release.sh            all of it, its parts at once
+#   bash pill/scripts/tests/sign-windows-release.sh <part>     files, release, packed or given
+set -uo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$#" -eq 0 ]; then
+  # Each part has a folder of its own and shares nothing with the others.
+  logs="$(mktemp -d "${TMPDIR:-/tmp}/pill-sign-windows-logs.XXXXXX")" || exit 1
+  [ -n "$logs" ] || exit 1
+  trap 'rm -rf "$logs"' EXIT
+  parts=(files release packed given) pids=() failed=0
+  for part in "${parts[@]}"; do bash "$0" "$part" >"$logs/$part" 2>&1 & pids+=($!); done
+  for i in "${!parts[@]}"; do
+    wait "${pids[$i]}" || failed=1
+    echo "-- ${parts[$i]}"; cat "$logs/${parts[$i]}"
+  done
+  exit "$failed"
+fi
+case "$1" in files | release | packed | given) part="$1" ;; *) echo "usage: sign-windows-release.sh [files|release|packed|given]" >&2; exit 2 ;; esac
+pill="$(cd "$here/.." && pwd)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-sign-windows-test.XXXXXX")" || exit 1
+[ -n "$tmp" ] || exit 1
+tmp="$(cd "$tmp" && pwd -P)" || exit 1
+trap 'rm -rf "$tmp"' EXIT
+failed=0 passed=0
+ok() { passed=$((passed + 1)); echo "ok   $1"; }
+bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
+holds() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
+lacks() { local name="$1"; shift; if "$@"; then bad "$name"; else ok "$name"; fi; }
+says() { if grep -qF -- "$2" "$tmp/out"; then ok "$1"; else bad "$1: '$2' not in: $(tail -n 30 "$tmp/out")"; fi; }
+pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+size() { wc -c <"$1" | tr -d ' '; }
+
+# Nothing of whoever runs this.
+for v in $(compgen -e | grep -E '^(PILL_|AZURE_|TAURI_)'); do unset "$v"; done
+
+target=x86_64-pc-windows-msvc
+repo="$tmp/repo" tools="$tmp/tools" fake="$tmp/fake"
+mkdir -p "$tools" "$fake"
+
+# --- The stand-ins. ---
+cat >"$fake/signature.py" <<'PY'
+"""sign <file> <url> | verify <file>: a signature of the bytes before it."""
+import base64, hashlib, json, os, sys
+what, file = sys.argv[1:3]
+MARK = b"\n# PILL-TEST-SIGNATURE "
+env = os.environ.get
+data = open(file, "rb").read()
+body, mark, told = data.rpartition(MARK)
+if what == "sign":
+    name = os.path.basename(file)
+    with open(env("FAKE") + "/signed", "a") as log:
+        print(name, sys.argv[3], file=log)
+    if env("LEAK"):
+        print("signing with", env("LEAK"))
+    left = env("FAKE") + "/transient"
+    if os.path.exists(left):
+        n = int(open(left).read())
+        if n:
+            open(left, "w").write(str(n - 1))
+            # Half done, as a tool that signs and then timestamps leaves it.
+            open(file, "ab").write(b"half a signature")
+            sys.exit("SignTool Error: The specified timestamp server either could not be reached or returned an invalid response.")
+    if env("FAIL_FOR") and env("FAIL_FOR") in name:
+        sys.exit("SignTool Error: No certificates were found that met all the given criteria.")
+    if env("SIGNS_NOTHING") and env("SIGNS_NOTHING") in name:
+        sys.exit(0)
+    if mark:
+        sys.exit(f"{name} is signed already: signed twice")
+    said = {"sha": hashlib.sha256(data).hexdigest(), "ts": not (env("NO_TIMESTAMP") and env("NO_TIMESTAMP") in name), "by": "Pill Technologies OÜ"}
+    if env("OTHER_SIGNER") and env("OTHER_SIGNER") in name:
+        said["by"] = "Somebody Else"
+    if env("BROKEN_FOR") and env("BROKEN_FOR") in name:
+        said["sha"] = "0" * 64
+    open(file, "wb").write(data + MARK + json.dumps(said).encode())
+else:
+    said, end = json.JSONDecoder().raw_decode(told.decode("utf-8", "replace")) if mark else ({"ts": False, "by": ""}, 0)
+    whole = mark and end == len(told) and said["sha"] == hashlib.sha256(body).hexdigest()
+    status = "NotSigned" if not mark else "Valid" if whole else "HashMismatch"
+    print(f"pill-signature status={status} timestamped={bool(said['ts'])} signer={base64.b64encode(said['by'].encode()).decode()}")
+PY
+cat >"$fake/sign" <<'SH2'
+#!/bin/sh
+exec python3 -IS "$FAKE/signature.py" sign "$@"
+SH2
+cat >"$fake/verify" <<'SH2'
+#!/bin/sh
+exec python3 -IS "$FAKE/signature.py" verify "$@"
+SH2
+# Windows' own answer, and what runs a .ps1: its .py beside it, as it does.
+cat >"$tools/powershell" <<'SH2'
+#!/usr/bin/env bash
+[ -z "${PSModulePath:-}" ] || [ "${*: -2:1}" != -Command ] || { echo "Get-AuthenticodeSignature: the module could not be loaded"; exit 1; }
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -NoProfile | -NonInteractive) shift ;;
+    -ExecutionPolicy) shift 2 ;;
+    -File) [ -f "$2" ] || exit 1; script="${2%.ps1}.py"; shift 2; exec "$PILL_PYTHON" -I "$script" "$@" ;;
+    -Command)
+      case "$2" in *'Get-AuthenticodeSignature -LiteralPath $env:PILL_WIN_VERIFY_PATH'*) ;; *) exit 1 ;; esac
+      env >"$FAKE/verify.env"
+      exec python3 -IS "$FAKE/signature.py" verify "$PILL_WIN_VERIFY_PATH" ;;
+    *) exit 1 ;;
+  esac
+done
+SH2
+# Each signing tool writes down what it was given, and its environment, and signs.
+cat >"$tools/AzureSignTool" <<'SH2'
+#!/usr/bin/env bash
+printf '%s\n' "${0##*/}" "$@" >"$FAKE/args"; env >"$FAKE/env"
+exec python3 -IS "$FAKE/signature.py" sign "${!#}" x
+SH2
+cat >"$tools/signtool" <<'SH2'
+#!/usr/bin/env bash
+if [ "$1" = verify ]; then
+  printf '%s\n' "$@" >"$FAKE/verify.args"
+  said="$(python3 -IS "$FAKE/signature.py" verify "${!#}")"
+  case "$said" in *status=Valid*timestamped=True*) exit 0 ;; *status=Valid*) echo "SignTool Warning: not timestamped"; exit 2 ;; *) echo "SignTool Error: $said"; exit 1 ;; esac
+fi
+printf '%s\n' "${0##*/}" "$@" >"$FAKE/args"; env >"$FAKE/env"
+exec python3 -IS "$FAKE/signature.py" sign "${!#}" x
+SH2
+cat >"$tools/CodeSignTool" <<'SH2'
+#!/usr/bin/env bash
+printf '%s\n' "${0##*/}" "$@" >"$FAKE/args"; env >"$FAKE/env"
+for a in "$@"; do case "$a" in -input_file_path=*) from="${a#*=}" ;; -output_dir_path=*) to="${a#*=}" ;; esac; done
+[ -z "${SAYS_DONE:-}" ] || { echo "Error: invalid otp"; exit 0; }
+cp "$from" "$to/" && exec python3 -IS "$FAKE/signature.py" sign "$to/${from##*/}" x
+SH2
+# `cargo tauri bundle ...` in the copy of desktop/. $CHANGE is run in the folder
+# the installer is unpacked to, with what a bad bundler would do.
+cat >"$tools/cargo" <<'SH2'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >>"$FAKE/cargo.args"; pwd >"$FAKE/cargo.pwd"
+[ "$1 $2" = "tauri bundle" ]
+kind="$(printf '%s\n' "$@" | sed -n '/^--bundles$/{n;p;}')"
+conf="$(printf '%s\n' "$@" | sed -n '/^--config$/{n;p;}')"
+jq -s '.[0] * .[1]' tauri.windows.conf.json "$conf" >"$FAKE/$kind.json"
+conf="$FAKE/$kind.json"
+[ -f ../crates/release/Cargo.toml ] && [ -f ../Cargo.toml ] || { echo "failed to load manifest" >&2; exit 1; }
+mapfile -t sign < <(jq -r '.bundle.windows.signCommand | .cmd, .args[]' "$conf")
+sign() { "${sign[@]/#%1/$1}"; }
+rel="$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release"
+held="$FAKE/held-$kind"; rm -rf "$held"
+app="$held"; [ "$kind" = nsis ] || app="$held/PFiles64/Pill"
+mkdir -p "$app" "$rel/bundle/$kind"
+case " $* " in *" --no-binary-patching "*) ;; *) printf NSS >>"$rel/Pill.exe" ;; esac
+sign "$rel/Pill.exe"
+cp "$rel/Pill.exe" "$app/Pill.exe"
+for f in binaries/*; do n="${f##*/}"; cp "$f" "$app/${n%-x86_64-pc-windows-msvc.exe}.exe"; done
+while IFS=$'\t' read -r from to; do
+  case "$from" in
+    */) mkdir -p "$app/$to"; cp -R "$from." "$app/$to" ;;
+    *) mkdir -p "$(dirname "$app/$to")"; cp "$from" "$app/$to" ;;
+  esac
+done < <(jq -r '.bundle.resources | to_entries[] | "\(.key)\t\(.value)"' "$conf")
+version="$(jq -r .version "$conf")"
+if [ "$kind" = nsis ]; then
+  hooks="$(jq -r .bundle.windows.nsis.installerHooks "$conf")"
+  cp "$(dirname "$hooks")/../resources/pill-files.json" "$app/pill-files.part.json"
+  mkdir "$app/\$PLUGINSDIR"
+  python3 -I "$FAKE_PE" "$app/\$PLUGINSDIR/System.dll" KERNEL32.dll
+  sign "$app/\$PLUGINSDIR/System.dll"
+  python3 -I "$FAKE_PE" "$FAKE/nst1A2B.tmp" KERNEL32.dll
+  sign "$FAKE/nst1A2B.tmp" || echo "!uninstfinalize: a warning alone"
+  mv "$FAKE/nst1A2B.tmp" "$app/uninstall.exe"
+  made="$rel/bundle/nsis/Pill_${version}_x64-setup.exe"
+  python3 -I "$FAKE_PE" "$made" KERNEL32.dll
+else
+  jq -r .bundle.windows.wix.version "$conf" >"$FAKE/wix.version"
+  made="$rel/bundle/msi/Pill_${version}_x64_en-US.msi"
+  printf '\320\317\021\340\241\261\032\341 an .msi' >"$made"
+  cp "$made" "$held/Pill.msi"
+fi
+(cd "$app" && eval "${CHANGE:-:}")
+[ "${UNSIGNED:-}" = "$kind" ] || sign "$made"
+SH2
+cat >"$tools/7z" <<'SH2'
+#!/usr/bin/env bash
+env >"$FAKE/7z.env"
+for a in "$@"; do case "$a" in -o*) mkdir -p "${a#-o}" && cp -R "$FAKE/held-nsis/." "${a#-o}" ;; esac; done
+SH2
+cat >"$tools/msiextract" <<'SH2'
+#!/usr/bin/env bash
+[ "$1" = -C ] && cp -R "$FAKE/held-msi/." "$2"
+SH2
+cat >"$tools/MpCmdRun" <<'SH2'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FAKE/defender"
+ls "$5" >"$FAKE/scanned"
+[ -z "${INFECTED:-}" ] || { echo "Threat : Trojan:Win32/Test"; exit 2; }
+[ -z "${TAKES_AWAY:-}" ] || rm "$5"/*.msi
+SH2
+chmod +x "$tools/"* "$fake/sign" "$fake/verify"
+
+export FAKE="$fake" FAKE_PE="$here/tests/fake-pe.py" PATH="$tools:$PATH" PILL_WIN_SIGN_RETRY_DELAY=0
+test_signer=(PILL_WIN_SIGN_BACKEND=command PILL_WIN_SIGN_ALLOW_TEST_BACKEND=1 PILL_WIN_SIGN_COMMAND="$fake/sign" PILL_WIN_VERIFY_COMMAND="$fake/verify")
+
+valid() { "$fake/verify" "$1" | grep -q 'status=Valid timestamped=True'; }
+secret='s3cr3t/Value+1=' otp='totp+Secret/2=='
+
+if [ "$part" = files ]; then
+# --- The list. ---
+mkdir -p "$tmp/list/binaries"
+echo program >"$tmp/list/Pill.exe"; echo hub >"$tmp/list/binaries/pill-hub-$target.exe"; echo l >"$tmp/list/l"
+echo '{"mainBinaryName": "Pill", "bundle": {"externalBin": ["binaries/pill-hub"], "resources": {"l": "notices/L"}}}' >"$tmp/list/conf.json"
+listed() { python3 -I "$here/windows-files-list.py" "$@" "$tmp/list/conf.json" "$tmp/list" 1.2.3 "$target" "$tmp/list/Pill.exe" "$tmp/list/out.json" >"$tmp/out" 2>&1; }
+holds "a list for the installer" listed
+holds "  ... names the uninstaller, of no size" test "$(jq -c .files "$tmp/list/out.json")" = '{"Pill.exe":8,"notices/L":2,"pill-files.json":null,"pill-hub.exe":4,"uninstall.exe":null}'
+holds "a list for the .msi" listed --no-uninstaller
+holds "  ... names none, and all the rest" test "$(jq -c .files "$tmp/list/out.json")" = '{"Pill.exe":8,"notices/L":2,"pill-files.json":null,"pill-hub.exe":4}'
+lacks "nor any other option" listed --uninstaller
+
+# --- One file. ---
+one() { # name exit-code [VAR=value]... -- argument...
+  local name="$1" want="$2" got=0 set=()
+  shift 2
+  while [ "$1" != -- ]; do set+=("$1"); shift; done
+  shift
+  rm -f "$fake/signed" "$fake/args" "$fake/env" "$fake/verify.args" "$fake/verify.env"
+  env "${set[@]}" python3 -I "$here/sign-windows-file.py" "$@" >"$tmp/out" 2>&1 || got=$?
+  if [ "$got" = "$want" ]; then ok "$name"; else bad "$name: exit $got, not $want: $(cat "$tmp/out")"; fi
+  if grep -q Traceback "$tmp/out"; then bad "  ... with no traceback: $(cat "$tmp/out")"; fi
+}
+f="$tmp/one/a b.exe"
+fresh() { rm -rf "$tmp/one"; mkdir -p "$tmp/one"; pe "$tmp/one/a b.exe" KERNEL32.dll; pe "$tmp/one/nstF00.tmp" KERNEL32.dll; cp "$f" "$tmp/one-as-it-was"; rm -f "$fake/transient"; }
+untouched() { holds "  ... the file left as it was" cmp -s "$f" "$tmp/one-as-it-was"; holds "  ... and nothing beside it" test "$(find "$tmp/one" -type f | wc -l | tr -d ' ')$(find "$tmp/one" -mindepth 1 -type d)" = 2; }
+
+fresh
+one "a program is signed" 0 "${test_signer[@]}" -- "$f"
+holds "  ... and it is" valid "$f"
+holds "  ... timestamped by DigiCert's server" grep -qx 'a b.exe http://timestamp.digicert.com' "$fake/signed"
+one "  ... and checked again" 0 "${test_signer[@]}" -- --verify "$f"
+sha "$f" >"$tmp/done"; cp "$f" "$tmp/kept"
+one "one signed here before is left as it is" 0 "${test_signer[@]}" PILL_WIN_SIGN_DONE="$tmp/done" -- "$f"
+holds "  ... the same bytes" cmp -s "$f" "$tmp/kept"
+holds "  ... signed by nothing" test ! -e "$fake/signed"
+printf x >>"$f"; sha "$f" >"$tmp/done"
+one "  ... but never unless its signature holds" 1 "${test_signer[@]}" PILL_WIN_SIGN_DONE="$tmp/done" -- "$f"
+one "a file changed since it was signed does not pass" 1 "${test_signer[@]}" -- --verify "$f"
+says "  ... said" "not valid (HashMismatch)"
+fresh
+one "nor one nobody signed" 1 "${test_signer[@]}" -- --verify "$f"
+says "  ... said" "not valid (NotSigned)"
+
+one "NSIS's uninstaller, a .tmp" 0 "${test_signer[@]}" -- "$tmp/one/nstF00.tmp"
+holds "  ... signed as a .exe" grep -q '^nstF00.exe ' "$fake/signed"
+holds "  ... in its place, by its name" valid "$tmp/one/nstF00.tmp"
+holds "  ... with nothing left beside it" test "$(find "$tmp/one" -mindepth 1 | wc -l | tr -d ' ')" = 2
+pe "$tmp/one/makensisAb12Cd" KERNEL32.dll
+one "  ... and makensis on Linux's, with no ending" 0 "${test_signer[@]}" -- "$tmp/one/makensisAb12Cd"
+holds "  ... in its place too" valid "$tmp/one/makensisAb12Cd"
+echo text >"$tmp/one/x.tmp"
+one "a .tmp that is no program" 1 "${test_signer[@]}" -- "$tmp/one/x.tmp"
+says "  ... said" "nothing that can be signed"
+cp "$tmp/one/x.tmp" "$tmp/one/x.dll"
+one "a .dll that is no library" 1 "${test_signer[@]}" -- "$tmp/one/x.dll"
+ln -s "$f" "$tmp/one/link.exe"
+one "a link" 1 "${test_signer[@]}" -- "$tmp/one/link.exe"
+
+# Who signs is said, and is one of those there are.
+fresh
+one "no backend" 1 -- "$f"
+says "  ... said" "no signing backend"
+one "an empty one" 1 PILL_WIN_SIGN_BACKEND= -- "$f"
+one "one there is not" 1 PILL_WIN_SIGN_BACKEND=pfx -- "$f"
+says "  ... said" "'pfx' is no signing backend"
+one "the tests' own, not said to be a test" 1 "${test_signer[@]}" PILL_WIN_SIGN_ALLOW_TEST_BACKEND=0 -- "$f"
+says "  ... said" "for tests alone"
+for name in azure-keyvault esigner artifact-signing; do one "$name with nothing set" 1 PILL_WIN_SIGN_BACKEND="$name" -- "$f"; says "  ... said" "is not set"; done
+for url in '' ftp://x.example timestamp.example 'http://' 'http://u:p@x.example' 'http://x.example/a b' 'file:///x' 'http://x.example/";calc'; do
+  one "the timestamp URL '$url'" 1 "${test_signer[@]}" PILL_WIN_SIGN_TIMESTAMP_URL="$url" -- "$f"
+  says "  ... refused" "the timestamp URL is"
+done
+holds "  ... before anything is signed" test ! -e "$fake/signed"
+untouched
+one "another timestamp server" 0 "${test_signer[@]}" PILL_WIN_SIGN_TIMESTAMP_URL=https://ts.example/rfc3161 -- "$f"
+holds "  ... asked" grep -qF ' https://ts.example/rfc3161' "$fake/signed"
+
+# What each tool is given.
+given() { # name line...
+  local name="$1"; shift
+  if cmp -s <(printf '%s\n' "$@") <(sed 's|/[^ ]*/\.pill-sign-[^/]*/|<copy>/|' "$fake/args"); then ok "$name"; else bad "$name: $(cat "$fake/args")"; fi
+}
+vault=(PILL_WIN_SIGN_BACKEND=azure-keyvault PILL_WIN_SIGN_KEYVAULT_URL=https://v.vault.azure.net PILL_WIN_SIGN_KEYVAULT_CERTIFICATE=pill-ov GITHUB_TOKEN=ghp_other_secret)
+fresh
+one "Azure Key Vault, by Azure's own chain" 0 "${vault[@]}" AZURE_CLIENT_SECRET="$secret" PSModulePath=seven -- "$f"
+given "  ... no secret on its command line" AzureSignTool sign -kvu https://v.vault.azure.net -kvc pill-ov -kvm -tr http://timestamp.digicert.com -td sha256 -fd sha256 -v '<copy>/a b.exe'
+holds "  ... Azure's in its environment" grep -qxF "AZURE_CLIENT_SECRET=$secret" "$fake/env"
+lacks "  ... and no other" grep -q ghp_other_secret "$fake/env"
+holds "  ... checked by signtool, with its timestamp" test "$(head -n 4 "$fake/verify.args" | paste -sd' ' -)" = 'verify /pa /all /tw'
+lacks "  ... and by Windows, which is given no secret" grep -qE 'ghp_other_secret|s3cr3t' "$fake/verify.env"
+fresh
+one "  ... with an access token" 0 "${vault[@]}" PILL_WIN_SIGN_KEYVAULT_AUTH=access-token PILL_WIN_SIGN_KEYVAULT_ACCESS_TOKEN="$secret" -- "$f"
+given "  ... given" AzureSignTool sign -kvu https://v.vault.azure.net -kvc pill-ov -kva "$secret" -tr http://timestamp.digicert.com -td sha256 -fd sha256 -v '<copy>/a b.exe'
+fresh
+one "  ... with a client's secret" 0 "${vault[@]}" PILL_WIN_SIGN_KEYVAULT_AUTH=client-secret AZURE_TENANT_ID=ten AZURE_CLIENT_ID=cli AZURE_CLIENT_SECRET="$secret" -- "$f"
+given "  ... given" AzureSignTool sign -kvu https://v.vault.azure.net -kvc pill-ov -kvt ten -kvi cli -kvs "$secret" -tr http://timestamp.digicert.com -td sha256 -fd sha256 -v '<copy>/a b.exe'
+lacks "  ... never printed" grep -qF "$secret" "$tmp/out"
+fresh
+one "  ... in no other way" 1 "${vault[@]}" PILL_WIN_SIGN_KEYVAULT_AUTH=password -- "$f"
+one "  ... nor at an address that is no vault's" 1 "${vault[@]}" PILL_WIN_SIGN_KEYVAULT_URL=http://v.vault.azure.net -- "$f"
+one "a secret where it has no place" 1 "${vault[@]}" AZURE_CLIENT_SECRET="$secret" PILL_WIN_SIGN_KEYVAULT_CERTIFICATE="$secret" -- "$f"
+says "  ... said" "a secret would be on AzureSignTool's command line"
+lacks "  ... and not shown" grep -qF "$secret" "$tmp/out"
+holds "  ... nor run" test ! -e "$fake/args"
+untouched
+
+ssl=(PILL_WIN_SIGN_BACKEND=esigner PILL_WIN_SIGN_ESIGNER_USERNAME=u@example.com PILL_WIN_SIGN_ESIGNER_PASSWORD="$secret" PILL_WIN_SIGN_ESIGNER_TOTP_SECRET="$otp")
+one "eSigner" 0 "${ssl[@]}" PILL_WIN_SIGN_ESIGNER_CREDENTIAL_ID=cred-1 -- "$f"
+given "  ... given" CodeSignTool sign -username=u@example.com "-password=$secret" "-totp_secret=$otp" -credential_id=cred-1 '-input_file_path=<copy>/a b.exe' "$(grep '^-output_dir_path=' "$fake/args" | sed 's|/[^ ]*/\.pill-sign-[^/]*/|<copy>/|')"
+holds "  ... and signed" valid "$f"
+lacks "  ... its secrets not in its environment too" grep -qF "$secret" "$fake/env"
+fresh
+one "  ... saying it signed what it did not" 1 "${ssl[@]}" SAYS_DONE=1 -- "$f"
+says "  ... is not believed" "said it signed it, and did not"
+untouched
+one "  ... with no TOTP secret, never asking for one" 1 "${ssl[@]}" PILL_WIN_SIGN_ESIGNER_TOTP_SECRET= -- "$f"
+one "  ... whose own timestamp server is not the one asked for" 1 "${ssl[@]}" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
+says "  ... said" "CodeSignTool timestamps by its own configuration"
+mkdir -p "$tmp/cst/conf"; cp "$tools/CodeSignTool" "$tmp/cst/CodeSignTool.bat"; printf 'CLIENT_ID=x\nTSA_URL=http\\://timestamp.digicert.com\n' >"$tmp/cst/conf/code_sign_tool.properties"
+one "  ... and is, by its configuration" 0 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
+fresh
+one "  ... its .bat and a password cmd.exe would read" 1 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com PILL_WIN_SIGN_ESIGNER_PASSWORD='abcdef&calc' -- "$f"
+says "  ... said" "CodeSignTool.bat cannot be given"
+lacks "  ... and not shown" grep -qF 'abcdef&calc' "$tmp/out"
+
+echo dll >"$tmp/dlib.dll"
+echo '{"Endpoint": "https://weu.codesigning.azure.net", "CodeSigningAccountName": "pill", "CertificateProfileName": "public"}' >"$tmp/metadata.json"
+artifact=(PILL_WIN_SIGN_BACKEND=artifact-signing PILL_WIN_SIGN_ARTIFACT_DLIB="$tmp/dlib.dll" PILL_WIN_SIGN_ARTIFACT_METADATA="$tmp/metadata.json")
+one "Azure Artifact Signing" 0 "${artifact[@]}" -- "$f"
+given "  ... given" signtool sign /v /fd SHA256 /tr http://timestamp.acs.microsoft.com /td SHA256 /dlib "$tmp/dlib.dll" /dmdf "$tmp/metadata.json" '<copy>/a b.exe'
+fresh
+echo '{"Endpoint": "https://weu.codesigning.azure.net"}' >"$tmp/metadata.json"
+one "  ... with half its metadata" 1 "${artifact[@]}" -- "$f"
+one "  ... or no library" 1 "${artifact[@]}" PILL_WIN_SIGN_ARTIFACT_DLIB="$tmp/none.dll" -- "$f"
+
+# The timestamp server, tried again and not for ever.
+echo 2 >"$fake/transient"
+one "a timestamp server that answers the third time" 0 "${test_signer[@]}" -- "$f"
+holds "  ... asked three times" test "$(wc -l <"$fake/signed" | tr -d ' ')" = 3
+holds "  ... and the file signed once, from as it was" valid "$f"
+fresh; echo 9 >"$fake/transient"
+one "one that never does" 1 "${test_signer[@]}" -- "$f"
+says "  ... said" "did not answer in 3 tries"
+holds "  ... asked no more than that" test "$(wc -l <"$fake/signed" | tr -d ' ')" = 3
+untouched
+one "tries without end" 1 "${test_signer[@]}" PILL_WIN_SIGN_ATTEMPTS=99999 -- "$f"
+rm -f "$fake/transient"
+one "any other failure" 1 "${test_signer[@]}" FAIL_FOR=a -- "$f"
+holds "  ... is not tried again" test "$(wc -l <"$fake/signed" | tr -d ' ')" = 1
+untouched
+# What a tool says of its own work is never enough.
+one "a signer that signs nothing" 1 "${test_signer[@]}" SIGNS_NOTHING=a -- "$f"
+says "  ... said" "said it signed it, and did not"
+one "a signature with no timestamp" 1 "${test_signer[@]}" NO_TIMESTAMP=a -- "$f"
+says "  ... said" "has no timestamp"
+fresh
+one "  ... by signtool's own check" 1 "${vault[@]}" NO_TIMESTAMP=a -- "$f"
+says "  ... said" "signtool does not take its signature (exit 2)"
+one "a signature that does not hold" 1 "${test_signer[@]}" BROKEN_FOR=a -- "$f"
+says "  ... said" "not valid (HashMismatch)"
+one "a check that says nothing" 1 "${test_signer[@]}" PILL_WIN_VERIFY_COMMAND=/bin/true -- "$f"
+says "  ... said" "could not be read"
+one "a publisher other than the one said" 1 "${test_signer[@]}" PILL_WIN_SIGN_PUBLISHER='Somebody Else' -- "$f"
+untouched
+one "  ... and the one said" 0 "${test_signer[@]}" PILL_WIN_SIGN_PUBLISHER='Pill Technologies OÜ' -- "$f"
+# Secrets.
+fresh
+for form in "$secret" "$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$secret")"; do
+  one "a tool that prints a secret" 1 "${test_signer[@]}" AZURE_CLIENT_SECRET="$secret" LEAK="$form" -- "$f"
+  says "  ... said" "printed a secret"
+  says "  ... taken out" "signing with [redacted]"
+  lacks "  ... and not shown" grep -qF "$form" "$tmp/out"
+done
+untouched
+
+
+# --- The .ps1 entries. ---
+for n in sign-windows-file sign-windows-release; do
+  lacks "$n.ps1 is ASCII, as Windows PowerShell reads a file with no mark" env LC_ALL=C grep -q '[^ -~]' "$here/$n.ps1"
+  holds "  ... runs the .py beside it" grep -qF "[IO.Path]::Combine(\$PSScriptRoot, '$n.py')" "$here/$n.ps1"
+  holds "  ... and ends with its exit code" test "$(tail -n 2 "$here/$n.ps1" | paste -sd'|' -)" = 'if ($null -eq $LASTEXITCODE) { exit 1 }|exit $LASTEXITCODE'
+done
+if command -v pwsh >/dev/null 2>&1; then
+  mkdir "$tmp/ps"; cp "$here"/sign-windows-*.ps1 "$tmp/ps/"
+  for n in sign-windows-file sign-windows-release; do
+    printf 'import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(int(sys.argv[-1]))\n' >"$tmp/ps/$n.py"
+    ps() { PILL_PYTHON="${py:-python3}" pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$tmp/ps/$n.ps1" "$@" >"$tmp/out" 2>&1; echo $?; }
+    holds "$n.ps1 under PowerShell passes on 0" test "$(ps --version 'a b' -File 0)" = 0
+    holds "  ... and every argument as it is" grep -qxF '["--version", "a b", "-File", "0"]' "$tmp/out"
+    holds "  ... and 3" test "$(ps --verify 3)" = 3
+    holds "  ... and 1 when there is no Python" test "$(py="$tmp/none" ps 0)" = 1
+  done
+else
+  echo "skip the .ps1 entries under PowerShell: no pwsh here"
+fi
+fi
+
+if [ "$part" != files ]; then
+# --- A release. ---
+mkdir -p "$repo/pill/scripts" "$repo/pill/desktop/windows" "$repo/pill/desktop/target" "$repo/pill/desktop/resources" "$repo/pill/packaging" "$repo/pill/crates"
+cp "$here"/{sign-windows-release.py,sign-windows-file.py,sign-windows-file.ps1,check-windows-crt.py,windows-files-list.py,package.sh} "$repo/pill/scripts/"
+cp "$pill/desktop/tauri.windows.conf.json" "$pill/desktop/Cargo.toml" "$repo/pill/desktop/"
+cp "$pill/desktop/windows/installer-hooks.nsh" "$repo/pill/desktop/windows/"
+cp "$pill/packaging/WRITTEN_OFFER.txt" "$repo/pill/packaging/"
+cp "$pill/Cargo.toml" "$repo/pill/"
+for c in release platform; do mkdir -p "$repo/pill/crates/$c/src"; cp "$pill/crates/$c/Cargo.toml" "$repo/pill/crates/$c/"; echo '//' >"$repo/pill/crates/$c/src/lib.rs"; done
+echo old >"$repo/pill/desktop/target/old"; echo old >"$repo/pill/desktop/resources/old"
+for n in LICENSE NOTICE THIRD_PARTY_NOTICES.md pill/README.md pill/packaging/cua-driver.LICENSE pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md; do echo "text of $n" >"$repo/$n"; done
+for plugin in sendblue linq photon whatsapp telegram integrations/x; do
+  mkdir -p "$repo/pill/plugins/$plugin/tests"
+  echo "{\"id\":\"$plugin\"}" >"$repo/pill/plugins/$plugin/pill-plugin.json"
+  echo test >"$repo/pill/plugins/$plugin/tests/t"
+done
+mkdir -p "$tmp/bin/cua" "$tmp/bin/lib" "$tmp/app/assets" "$tmp/shell"
+echo '<html>' >"$tmp/app/index.html"; echo js >"$tmp/app/assets/a.js"
+sidecars=()
+while IFS= read -r name; do
+  sidecars+=("$name")
+  to="$tmp/bin/$name.exe"; [ "$name" != cua-driver ] || to="$tmp/bin/cua/$name.exe"
+  pe "$to" KERNEL32.dll; echo "$name" >>"$to"
+done < <(jq -r '.bundle.externalBin[] | ltrimstr("binaries/")' "$repo/pill/desktop/tauri.windows.conf.json")
+for n in pill.exe krun.dll libkrunfw.dll; do pe "$tmp/bin/$n" KERNEL32.dll; echo "$n" >>"$tmp/bin/$n"; done
+for n in lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do echo "text of $n" >"$tmp/bin/$n"; done
+pe "$tmp/shell/Pill.exe" KERNEL32.dll; echo shell >>"$tmp/shell/Pill.exe"
+printf "# Installs pill\nexit 0\n" >"$tmp/install.ps1"
+state() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2); }
+state "$repo" >"$tmp/repo.before"; state "$tmp/bin" >"$tmp/bin.before"
+
+v=1.2.3
+release() { # name exit-code [VAR=value]... -- argument...
+  local name="$1" want="$2" got=0 set=()
+  shift 2
+  while [ "$1" != -- ]; do set+=("$1"); shift; done
+  shift
+  rm -rf "$tmp/dist"; mkdir -p "$tmp/dist/out" "$tmp/work"; rm -f "$fake/signed" "$fake/cargo.args" "$fake/transient"
+  env "${test_signer[@]}" SOURCE_DATE_EPOCH=1700000000 TMPDIR="$tmp/work" "${set[@]}" python3 -I "$repo/pill/scripts/sign-windows-release.py" \
+    --version "$v" --bin-dir "$tmp/bin" --pill-exe "$tmp/shell/Pill.exe" --app-dist "$tmp/app" --install-ps1 "$tmp/install.ps1" --out-dir "$tmp/dist/out" "$@" >"$tmp/out" 2>&1 || got=$?
+  if [ "$got" = "$want" ]; then ok "$name"; else bad "$name: exit $got, not $want: $(cat "$tmp/out")"; fi
+  if grep -q Traceback "$tmp/out"; then bad "  ... with no traceback"; fi
+  [ "$want" = 0 ] || holds "  ... nothing in --out-dir, or beside it" test "$(find "$tmp/dist" -mindepth 1)" = "$tmp/dist/out"
+  holds "  ... nor left where it worked" test -z "$(ls -A "$tmp/work")"
+}
+out="$tmp/dist/out" cli="pill-v$v-windows-x86_64" app="pill-desktop-v$v-windows-x86_64"
+
+if [ "$part" = release ]; then
+release "a release" 0 -- --defender-scan
+holds "  ... every file of it, and no other" test "$(ls "$out" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.sums $cli.tar.gz"
+holds "  ... its sums right" bash -c "cd '$out' && sha256sum --quiet -c '$cli.sums'"
+holds "  ... of every file but themselves" test "$(sed 's/^[^ ]*  //' "$out/$cli.sums" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.tar.gz"
+for n in install.ps1 "$app.exe" "$app.msi"; do holds "  ... $n signed" valid "$out/$n"; done
+holds "  ... install.ps1 with its own text first" test "$(head -n 2 "$out/install.ps1")" = "$(cat "$tmp/install.ps1")"
+# The hashes from before.
+hashed="$out/$cli-unsigned.sha256"
+holds "  ... the hashes of ${#sidecars[@]} sidecars, the CLI, two libraries and the app from before" test "$(wc -l <"$hashed" | tr -d ' ')" = $((${#sidecars[@]} + 4))
+mkdir -p "$tmp/before/desktop"; cp -R "$tmp/bin/." "$tmp/before/"; cp "$tmp/shell/Pill.exe" "$tmp/before/desktop/"
+holds "  ... which are those of what was built" bash -c "cd '$tmp/before' && sha256sum --quiet -c '$hashed'"
+# The CLI's tarball.
+mkdir "$tmp/cli"; tar -xzf "$out/$cli.tar.gz" -C "$tmp/cli"
+n=0; for at in $(cd "$tmp/cli/$cli" && find . \( -name '*.exe' -o -name '*.dll' \)); do valid "$tmp/cli/$cli/$at" && n=$((n + 1)); done
+holds "  ... all $((${#sidecars[@]} + 3)) programs in the tarball signed" test "$n" = $((${#sidecars[@]} + 3))
+holds "  ... beside the web app, the plugins and the notices" test -f "$tmp/cli/$cli/app/index.html" -a -f "$tmp/cli/$cli/plugins/integrations/x/pill-plugin.json" -a -f "$tmp/cli/$cli/lib/LICENSE-libkrun"
+holds "  ... its offer of source naming this release" cmp -s "$tmp/cli/$cli/WRITTEN_OFFER.txt" <(sed "s/<RELEASE_VERSION>/$v/g" "$pill/packaging/WRITTEN_OFFER.txt")
+holds "  ... owned by nobody, at the commit's time, modes fixed" test "$(TZ=UTC tar --numeric-owner --full-time -tvzf "$out/$cli.tar.gz" | awk '{ print $1, $2, $4, $5 }' | sort -u | paste -sd'|' -)" = "-rw-r--r-- 0/0 2023-11-14 22:13:20|-rwxr-xr-x 0/0 2023-11-14 22:13:20|drwxr-xr-x 0/0 2023-11-14 22:13:20"
+holds "  ... in order" bash -c "tar -tzf '$out/$cli.tar.gz' | sed 's|/\$||' | LC_ALL=C sort -c"
+# The installers.
+for kind in nsis msi; do
+  root="$fake/held-$kind"; [ "$kind" = nsis ] || root="$root/PFiles64/Pill"
+  list="$root/pill-files.json"
+  holds "  ... $kind: its list has Pill.exe's size as signed" test "$(jq '.files["Pill.exe"]' "$list")" = "$(size "$root/Pill.exe")"
+  holds "  ... $kind: which is more than it was" test "$(jq '.files["Pill.exe"]' "$list")" -gt "$(size "$tmp/shell/Pill.exe")"
+  holds "  ... $kind: and pill-hub.exe's" test "$(jq '.files["pill-hub.exe"]' "$list")" = "$(size "$root/pill-hub.exe")" -a "$(size "$root/pill-hub.exe")" -gt "$(size "$tmp/bin/pill-hub.exe")"
+  holds "  ... $kind: and names every file" cmp -s <(jq -r '.files | keys[]' "$list" | sort) <(cd "$root" && find . -type f ! -path './$PLUGINSDIR/*' ! -name pill-files.part.json | sed 's|^\./||' | sort)
+  holds "  ... $kind: the offer of source names this release" cmp -s "$root/notices/WRITTEN_OFFER.txt" <(sed "s/<RELEASE_VERSION>/$v/g" "$pill/packaging/WRITTEN_OFFER.txt")
+  lacks "  ... $kind: and nowhere its place alone" grep -rqF '<RELEASE_VERSION>' "$root"
+  holds "  ... $kind: no plugin's tests in it" test ! -e "$root/plugins/linq/tests"
+done
+holds "  ... the installer's list names the uninstaller, of no size" test "$(jq -c '.files | has("uninstall.exe"), .["uninstall.exe"]' "$fake/held-nsis/pill-files.json" | paste -sd' ' -)" = "true null"
+holds "  ... the .msi's does not" test "$(jq '.files | has("uninstall.exe")' "$fake/held-msi/PFiles64/Pill/pill-files.json")" = false
+holds "  ... the uninstaller signed" valid "$fake/held-nsis/uninstall.exe"
+holds "  ... Pill.exe signed once, whatever Tauri asks" test "$(grep -c '^Pill.exe ' "$fake/signed")" = 1
+holds "  ... Tauri told to compile nothing and leave Pill.exe be" test "$(grep -cE '^tauri bundle --ci --target x86_64-pc-windows-msvc --bundles (nsis|msi) --no-binary-patching --config ' "$fake/cargo.args")" = 2
+holds "  ... in a copy of desktop/, outside the checkout" grep -q "^$tmp/work/" "$fake/cargo.pwd"
+holds "  ... the offer never in the configuration itself" test "$(jq '.bundle.resources | has("resources/WRITTEN_OFFER.txt")' "$repo/pill/desktop/tauri.windows.conf.json")" = false
+holds "  ... Defender told to look, and take nothing away" test "$(sed '5d' "$fake/defender" | paste -sd' ' -)" = "-Scan -ScanType 3 -File -DisableRemediation"
+holds "  ... at every file" test "$(paste -sd' ' - <"$fake/scanned")" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.tar.gz"
+holds "the checkout is as it was" cmp -s "$tmp/repo.before" <(state "$repo")
+holds "  ... and what was built" cmp -s "$tmp/bin.before" <(state "$tmp/bin")
+says "a stand-in's release says it is one" "for a test, never a release"
+cp -R "$out" "$tmp/first"
+release "the same again" 0 --
+holds "  ... the same bytes" diff -r "$tmp/first" "$out"
+holds "the plugins are build-windows-desktop.sh's" grep -qF "for plugin in $(sed -n 's/^PLUGINS = (\(.*\))$/\1/p' "$here/sign-windows-release.py" | tr -d '",'); do" "$here/build-windows-desktop.sh"
+
+release "the installer alone" 0 -- --targets nsis
+holds "  ... and no .msi" test -f "$out/$app.exe" -a ! -e "$out/$app.msi"
+release "the .msi alone" 0 -- --targets msi
+holds "  ... and no installer" test -f "$out/$app.msi" -a ! -e "$out/$app.exe"
+release "a target there is not" 1 -- --targets nsis,deb
+v=1.2.3-redpill.4 release "a Redpill's release" 0 --
+holds "  ... its .msi's version in numbers" grep -qx 1.2.3.4 "$fake/wix.version"
+v=1.2.3-rc release "a pre-release Windows Installer cannot count" 1 --
+v=1.2.3-rc release "  ... can still have an installer" 0 -- --targets nsis
+v=1.2 release "no version" 1 --
+
+fi
+
+fails() { release "$1" 1 "${@:3}" --; says "  ... said" "$2"; }
+if [ "$part" = packed ]; then
+# --- Each way what is packed can be wrong. ---
+fails "an installer with an inner program changed" "holds another pill-node.exe than the one made for it" CHANGE='printf x >>pill-node.exe'
+fails "an inner program as it was before it was signed" "holds another pill-hub.exe than the one made for it" CHANGE="cp '$tmp/bin/pill-hub.exe' pill-hub.exe"
+says "  ... and unsigned, too" "pill-hub.exe, a program that is not one signed here"
+fails "an uninstaller that was not signed" "uninstall.exe, not signed as it must be" FAIL_FOR=nst1A2B
+says "  ... though Tauri went on" "a warning alone"
+fails "an uninstaller with no timestamp" "uninstall.exe, not signed as it must be" NO_TIMESTAMP=nst1A2B
+fails "an uninstaller somebody else signed" "signed by another than the rest" OTHER_SIGNER=nst1A2B
+fails "no uninstaller" "holds no uninstall.exe" CHANGE='rm -f uninstall.exe'
+fails "a plugin of NSIS's that is not signed" 'bad.dll, not signed as it must be' CHANGE='[ ! -d "\$PLUGINSDIR" ] || python3 -I "$FAKE_PE" "\$PLUGINSDIR/bad.dll" KERNEL32.dll'
+stale="for l in pill-files.json pill-files.part.json; do [ ! -f \$l ] || { jq '.files[\"pill-hub.exe\"] = $(size "$tmp/bin/pill-hub.exe")' \$l >l && mv l \$l; }; done"
+fails "a list with a size from before signing" "holds a list that says pill-hub.exe is $(size "$tmp/bin/pill-hub.exe") bytes, not" CHANGE="$stale"
+release "  ... in the .msi alone" 1 CHANGE="$stale" -- --targets msi
+says "  ... said" "holds a list that says pill-hub.exe is"
+release "a .msi whose list names an uninstaller" 1 CHANGE="jq '.files[\"uninstall.exe\"] = null' pill-files.json >l && mv l pill-files.json" -- --targets msi
+says "  ... said" "holds a list that is wrong about uninstall.exe"
+fails "a first list that is not the last" "holds another pill-files.part.json" CHANGE='echo >>pill-files.part.json'
+for kind in nsis msi; do
+  release "$kind: no offer of source" 1 CHANGE='rm notices/WRITTEN_OFFER.txt' -- --targets $kind
+  says "  ... said" "holds no notices/WRITTEN_OFFER.txt"
+  release "$kind: an offer that names no release" 1 CHANGE="cp '$pill/packaging/WRITTEN_OFFER.txt' notices/" -- --targets $kind
+  says "  ... said" "holds a notices/WRITTEN_OFFER.txt that names no release"
+  release "$kind: a file of its own" 1 CHANGE='echo x >extra.txt' -- --targets $kind
+  says "  ... said" "holds extra.txt, which nothing here put in it"
+done
+release "a .msi with files outside the app's folder" 1 CHANGE='echo x >../../x.txt' -- --targets msi
+says "  ... said" "puts files outside the app's folder: x.txt"
+fi
+
+if [ "$part" = given ]; then
+# --- Each way signing can fail. ---
+fails "an installer that was not signed" "$app.exe: its signature is not valid (NotSigned)" UNSIGNED=nsis
+fails "a .msi that was not signed" "$app.msi: its signature is not valid (NotSigned)" UNSIGNED=msi
+fails "install.ps1 that was not signed" "install.ps1: command failed" FAIL_FOR=install.ps1
+fails "  ... and a signer that says it was" "install.ps1: command said it signed it, and did not" SIGNS_NOTHING=install.ps1
+fails "one program no signature could be put on" "libkrunfw.dll: command failed" FAIL_FOR=libkrunfw
+fails "one somebody else signed" "signed by another than the rest" OTHER_SIGNER=pill-shim
+fails "a plugin that needs the C runtime's DLLs" "needs the C runtime's DLLs (VCRUNTIME140.dll)" CHANGE='[ ! -d "\$PLUGINSDIR" ] || { python3 -I "$FAKE_PE" "\$PLUGINSDIR/crt.dll" VCRUNTIME140.dll; "$FAKE/sign" "\$PLUGINSDIR/crt.dll" x; }'
+release "Defender finding something" 1 INFECTED=1 -- --defender-scan
+says "  ... said" "Microsoft Defender found something"
+release "Defender taking something away" 1 TAKES_AWAY=1 -- --defender-scan
+says "  ... said" "has changed since"
+fails "a signer that prints a secret" "printed a secret" AZURE_CLIENT_SECRET="$secret" LEAK="$secret"
+lacks "  ... which is not shown" grep -qF "$secret" "$tmp/out"
+release "a secret and no trouble" 0 AZURE_CLIENT_SECRET="$secret" --
+lacks "  ... 7z is not given it" grep -qF "$secret" "$fake/7z.env"
+fails "a secret on a command line" "a secret would be on" SOME_TOKEN="$repo"
+fails "a signing backend not said" "no signing backend" PILL_WIN_SIGN_BACKEND=
+fails "the tests' own backend, not said to be a test" "for tests alone" PILL_WIN_SIGN_ALLOW_TEST_BACKEND=
+fails "no timestamp server" "the timestamp URL is empty" PILL_WIN_SIGN_TIMESTAMP_URL=
+fails "no time to pack at" "SOURCE_DATE_EPOCH is not set" SOURCE_DATE_EPOCH=
+
+# What came: whole, and refused before anything is signed.
+without() { # name says file command...
+  local at="$3"
+  cp -p "$at" "$tmp/aside"; eval "$4"
+  fails "$1" "$2"
+  holds "  ... with nothing signed" test ! -e "$fake/signed"
+  rm -rf "$at"; cp -p "$tmp/aside" "$at"
+}
+for n in pill-vm-krun.exe cua/cua-driver.exe pill.exe krun.dll lib/NOTICE-libkrun; do without "no $n" "no $n: it is needed" "$tmp/bin/$n" 'rm "$at"'; done
+without "no Pill.exe" "no Pill.exe: it is needed" "$tmp/shell/Pill.exe" 'rm "$at"'
+without "an empty one" "no Pill.exe: it is needed" "$tmp/shell/Pill.exe" ': >"$at"'
+without "no install.ps1" "no install.ps1: it is needed" "$tmp/install.ps1" 'rm "$at"'
+without "no web app" "no index.html in the web app" "$tmp/app/index.html" 'rm "$at"'
+without "a sidecar that is a link" "pill-hub.exe is a link" "$tmp/bin/pill-hub.exe" 'ln -sf /bin/true "$at"'
+without "a link in the web app" "assets/a.js is a link" "$tmp/app/assets/a.js" 'ln -sf /etc/hosts "$at"'
+without "a program that needs the C runtime's DLLs" "needs the C runtime's DLLs (VCRUNTIME140.dll)" "$tmp/bin/pill-hub.exe" 'pe "$at" VCRUNTIME140.dll'
+without "no written offer" "no pill/packaging/WRITTEN_OFFER.txt: it is needed" "$repo/pill/packaging/WRITTEN_OFFER.txt" 'rm "$at"'
+without "one with no place for the release" "names no release" "$repo/pill/packaging/WRITTEN_OFFER.txt" 'echo offer >"$at"'
+without "a checkout with Windows' line ends" "LICENSE has Windows' line ends" "$repo/LICENSE" 'printf "a\r\n" >"$at"'
+pe "$tmp/app/x.exe" KERNEL32.dll
+fails "a program in the web app" "app/x.exe, a program that is not one signed here"
+rm -f "$tmp/app/x.exe"
+# --out-dir as it was.
+release "a release to go over" 0 --
+state "$out" >"$tmp/there"
+env "${test_signer[@]}" SOURCE_DATE_EPOCH=1 python3 -I "$repo/pill/scripts/sign-windows-release.py" --version 1.2.3 --bin-dir "$tmp/bin" --pill-exe "$tmp/shell/Pill.exe" \
+  --app-dist "$tmp/app" --install-ps1 "$tmp/install.ps1" --out-dir "$out" >"$tmp/out" 2>&1 && bad "a folder with something in it" || ok "a folder with something in it"
+says "  ... said" "--out-dir is there already"
+holds "  ... and left as it was" cmp -s "$tmp/there" <(state "$out")
+fi
+holds "the checkout is as it was, after all of it" cmp -s "$tmp/repo.before" <(state "$repo")
+
+fi
+
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]

@@ -3,7 +3,7 @@
 folder, which the app updates itself by (pill/desktop/src/shipped.rs): it moves
 and removes those alone, and takes a version for whole once each is there.
 
-    python3 -I pill/scripts/windows-files-list.py <conf.json> <desktop-dir> <version> <target> <Pill.exe> <out>
+    python3 -I pill/scripts/windows-files-list.py [--no-uninstaller] <conf.json> <desktop-dir> <version> <target> <Pill.exe> <out>
 
 From the bundle's configuration (its programs and resources: all of
 tauri.windows.conf.json, and what build-windows-desktop.sh adds), as they lie in
@@ -12,6 +12,10 @@ uninstaller, which the installer makes as it runs, and this list itself; and
 for <Pill.exe> while it is not built yet: build-windows-desktop.sh has the list
 made before Tauri builds, which looks for every resource then, and again
 (beforeBundleCommand) once it is.
+
+--no-uninstaller leaves uninstall.exe out, for the .msi (sign-windows-release.py):
+Windows Installer takes that one away itself and puts no uninstaller in the
+folder, and an app whose list names a file that is not there is never whole.
 """
 
 import json
@@ -21,11 +25,13 @@ import sys
 LIST = "pill-files.json"
 
 
-def main(conf_file, desktop, version, target, program, out):
+def main(conf_file, desktop, version, target, program, out, uninstaller=True):
     with open(conf_file, encoding="utf-8") as f:
         conf = json.load(f)
     size = os.path.getsize
-    files = {conf["mainBinaryName"] + ".exe": size(program) if os.path.isfile(program) else None, "uninstall.exe": None, LIST: None}
+    files = {conf["mainBinaryName"] + ".exe": size(program) if os.path.isfile(program) else None, LIST: None}
+    if uninstaller:
+        files["uninstall.exe"] = None
 
     def put(name, at):
         if name.lower() in {had.lower() for had in files}:
@@ -53,6 +59,10 @@ def main(conf_file, desktop, version, target, program, out):
     os.replace(out + ".part", out)
 
 
-if len(sys.argv) != 7:
-    sys.exit("usage: windows-files-list.py <conf.json> <desktop-dir> <version> <target> <Pill.exe> <out>")
-main(*sys.argv[1:])
+args = sys.argv[1:]
+uninstaller = args[:1] != ["--no-uninstaller"]
+if not uninstaller:
+    args = args[1:]
+if len(args) != 6 or args[0].startswith("-"):
+    sys.exit("usage: windows-files-list.py [--no-uninstaller] <conf.json> <desktop-dir> <version> <target> <Pill.exe> <out>")
+main(*args, uninstaller=uninstaller)
