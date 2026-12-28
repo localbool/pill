@@ -30,7 +30,10 @@
 //!   (`content`), so another new card of the same title is not taken for it;
 //!   and one whose *Always* was carried out keeps which answer said it
 //!   (`always_given`), so an *Always* pressed again later, which turned
-//!   nothing on, is not taken for one that did.
+//!   nothing on, is not taken for one that did. One not used is held to the
+//!   link the member was asked about: a write that puts its card's link out,
+//!   or moves its end later, spends every other about that card
+//!   ([`Store::put_ending`]).
 //! - **The member's last word on a card** (`card_word`): *kept*, once an
 //!   answer kept it in Pill, till it is public again; or *shared*, as the
 //!   member put its link out in the app or said yes to it, at the time he
@@ -416,6 +419,16 @@ fn keep_in(conn: &Connection, card: &CardId, at: Millis, asked_by: Millis) -> ru
     conn.execute(&format!("{SPEND} card = ?1 AND created_at <= ?2"), params![card.as_str(), asked_by]).map(|_| ())
 }
 
+/// Whether a link's end `after` is later than `before` (none: it never ends).
+pub(crate) fn ends_later(before: Option<Millis>, after: Option<Millis>) -> bool {
+    before.is_some_and(|old| after.is_none_or(|new| new > old))
+}
+
+/// Whether a write of a card puts its link out, or leaves it out for longer.
+fn outlasts(before: &Card, after: &Card) -> bool {
+    after.visibility == CardVisibility::PublicLink && after.revoked_at.is_none() && (before.visibility != CardVisibility::PublicLink || ends_later(before.expires_at, after.expires_at))
+}
+
 /// The approvals where `cond` holds, oldest first, and who asked each.
 fn approvals_about(conn: &Connection, cond: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<(AskId, ThreadId)>> {
     let mut stmt = conn.prepare(&format!("SELECT ask, thread FROM card_approval WHERE {cond} ORDER BY created_at, ask"))?;
@@ -565,6 +578,16 @@ impl Store {
 
     /// [`Store::put_checked`], on the member's `word`.
     pub fn put_over(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<Card, PutError> {
+        self.put_ending(card, expected, files, word).map(|(kept, _)| kept)
+    }
+
+    /// [`Store::put_over`], and the approvals it ended, with who asked each.
+    /// Where it puts the card's link out, or moves its end later, those are
+    /// all others about the card not used yet, answered or not: each was
+    /// asked while the link was to end sooner, which their terms do not
+    /// always say, so none is ever used on this one. Spent, never forgotten:
+    /// *Keep in-app only* said on one later still takes the link down.
+    pub fn put_ending(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<(Card, Vec<(AskId, ThreadId)>), PutError> {
         let mut conn = self.conn();
         let tx = writing(&mut conn)?;
         let before: Option<String> = tx.query_row("SELECT body FROM card WHERE id = ?1", [card.id.as_str()], |row| row.get(0)).optional()?;
@@ -609,6 +632,11 @@ impl Store {
             let (at, asked_by) = word.kept_at.map_or((kept.updated_at, Millis::MAX), |at| (at, at));
             keep_in(&tx, &kept.id, at, asked_by)?;
         }
+        let mut ended = Vec::new();
+        if before.as_ref().is_some_and(|before| outlasts(before, &kept)) {
+            ended = approvals_about(&tx, "card = ?1 AND used_by IS NULL", [kept.id.as_str()])?;
+            tx.execute(&format!("{SPEND} card = ?1"), [kept.id.as_str()])?;
+        }
         let body = serde_json::to_string(&kept).map_err(|err| PutError::Store(err.to_string()))?;
         tx.execute(
             "INSERT INTO card (id, token, project, thread, updated_at, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -639,7 +667,7 @@ impl Store {
             }
         }
         tx.commit()?;
-        Ok(kept)
+        Ok((kept, ended))
     }
 
     /// Keeps an approval ask the gate raised. `card`: the card there is
@@ -856,6 +884,13 @@ impl Store {
     pub fn get(&self, id: &CardId) -> Result<Option<Card>, String> {
         let body: Option<String> = self.conn().query_row("SELECT body FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
         Ok(body.and_then(Self::card_of))
+    }
+
+    /// The project of a card there is (none: of no project), as its row says
+    /// beside its body: told of one whose body is damaged too.
+    pub fn project_of(&self, id: &CardId) -> Result<Option<Option<ProjectId>>, String> {
+        let project: Option<Option<String>> = self.conn().query_row("SELECT project FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
+        project.map(|project| project.map(|project| ProjectId::parse(&project).map_err(|why| format!("{id}'s project is not read: {why}"))).transpose()).transpose()
     }
 
     /// [`Store::get`], where a card not found must be told from one whose row

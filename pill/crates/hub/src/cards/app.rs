@@ -275,7 +275,8 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
         }
         SHARE_READ => {
             let a: ShareArgs = args_of(name, args)?;
-            let card = share(&cards, a, now).await?;
+            let (card, ended) = share_inner(&cards, a, now, async {}).await?;
+            super::end_older(way, &card.id, ended, None).await;
             // Wherever it went out as a native app card, it changes in place.
             super::channel::push_live(way, &card.id);
             let view = card.view(now, base);
@@ -480,16 +481,21 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<
 }
 
 /// Why a spent approval takes no password: its ask was over, its card was
-/// kept in Pill, or its link was made with it.
+/// kept in Pill, its link was made with it, or it opened none.
 async fn used_words(cards: &Cards, kept: store::Approval) -> Result<&'static str, String> {
     if kept.retired {
         return Ok("this request was declined or withdrawn, so it is over: the agent has to ask again to share this card");
     }
+    let opened = kept.opened_at.is_some();
     let kept_in = match kept.used_by {
         Some(card) => cards.blocking(move |store| store.kept_in(&card)).await??,
         None => false,
     };
-    Ok(if kept_in { "this card was kept in Pill, so its link is off: the agent has to ask again to share it" } else { "this share was approved already" })
+    Ok(match (kept_in, opened) {
+        (true, _) => "this card was kept in Pill, so its link is off: the agent has to ask again to share it",
+        (false, true) => "this share was approved already",
+        (false, false) => "this request is over: it was used already, or the card's link was changed since. The agent has to ask again if it still needs this",
+    })
 }
 
 /// The project of a thread or a discussion (none: a thread of no project).
@@ -547,18 +553,22 @@ pub(crate) fn list(cards: &Cards, a: ListArgs, now: Millis, base: Option<&str>) 
 /// A password is hashed (slowly) before anything is written, and the card
 /// is read again after: one revoked or changed meanwhile is never written
 /// over (never revived, never two changes at one version).
+#[cfg(test)]
 pub(crate) async fn share(cards: &Cards, a: ShareArgs, now: Millis) -> Result<Card, String> {
-    share_inner(cards, a, now, async {}).await
+    share_inner(cards, a, now, async {}).await.map(|(card, _)| card)
 }
 
 /// [`share`], with `while_hashing` run to its end while the password is
 /// hashed: after the card is first read, before its lock is taken.
 #[cfg(test)]
 pub(crate) async fn share_while_hashing<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<Card, String> {
-    share_inner(cards, a, now, while_hashing).await
+    share_inner(cards, a, now, while_hashing).await.map(|(card, _)| card)
 }
 
-async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<Card, String> {
+/// [`share`], and the approvals about the card it ended
+/// ([`store::Store::put_ending`]), whose asks the caller withdraws
+/// ([`super::end_older`]).
+async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<(Card, Vec<(AskId, ThreadId)>), String> {
     let id = a.card.clone();
     let before = cards.blocking(move |store| store.get(&id)).await??.ok_or_else(|| format!("{} names no card", a.card))?;
     match before.status(now) {
@@ -610,7 +620,7 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
     cards
         .blocking(move |store| {
             // Later than any answer before it: none takes this link down.
-            store.put_over(&card, Some(read), None, store::Word { yes_at: Some(at), ..store::Word::default() })
+            store.put_ending(&card, Some(read), None, store::Word { yes_at: Some(at), ..store::Word::default() })
         })
         .await?
         .map_err(|err| match err {

@@ -19,7 +19,7 @@
 use crate::common;
 
 use common::*;
-use pill_hub::{Config, Hub, ManualClock};
+use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::command::*;
 use pill_proto::*;
 use serde_json::{json, Value};
@@ -772,6 +772,214 @@ async fn keep_in_app_only_on_a_yes_that_put_no_link_out_takes_the_newer_link_dow
     }
 }
 
+/// Asked to take the member's own password off a link that was to end within
+/// days, he said yes, and the link was then put out, or given a later end, for
+/// a year without that yes: by blanket approval, by another yes, or by himself
+/// in the app. It takes no password off that link, named or found for the
+/// password he set with it; asked anew, he is told how long the link lasts.
+/// *Keep in-app only* said on it since still takes the link down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_its_link_is_put_out_or_given_a_later_end() {
+    const YEAR: i64 = 365 * 86_400_000;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-ends", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let days = async |ask: &str| app_read(&s, &member, "cards.approval", json!({ "ask": ask })).await.unwrap()["terms"]["expires_in_days"].clone();
+    // `dated`: the yes was to put the card out without it, for seven days.
+    for (by, dated) in [("blanket", false), ("another yes", false), ("the member", false), ("blanket", true), ("another yes", true), ("the member", true)] {
+        for guarded in [false, true] {
+            let name = format!("{by}, dated {dated}, guarded {guarded}");
+            let atlas = project(&s, &name).await;
+            let worker = thread(&s, Some(&atlas), "Worker").await;
+            let create = merge(stat("Payroll"), json!({ "expires_in_days": 1 }));
+            let first = asked(&s, &worker, "card_create", create.clone()).await;
+            approve(&s, &first, "allow_once", "open sesame").await.unwrap();
+            let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+            let card = made["card"]["id"].as_str().unwrap().to_owned();
+            let take_in = json!({ "card": card, "visibility": "in_app_only" });
+            let bare = json!({ "card": card, "clear_password": true });
+            if dated {
+                call(&s, &worker, "card_update", take_in.clone()).await.unwrap();
+            }
+            let older = asked(&s, &worker, "card_update", if dated { merge(bare.clone(), json!({ "visibility": "public_link" })) } else { bare.clone() }).await;
+            assert_eq!(days(&older).await, if dated { 7 } else { 1 }, "{name}: the premise");
+            if guarded {
+                approve(&s, &older, "allow_once", "another one").await.unwrap();
+            } else {
+                answer(&s, &older, "allow_once").await;
+            }
+
+            let year = json!({ "card": card, "visibility": "public_link", "expires_in_days": 365 });
+            match by {
+                "blanket" => {
+                    blanket(&s, &atlas).await;
+                    if !dated {
+                        call(&s, &worker, "card_update", take_in).await.unwrap();
+                    }
+                    let out = call(&s, &worker, "card_update", year).await.unwrap();
+                    assert!(out["note"].as_str().unwrap().contains(&older), "{name}: {out}");
+                }
+                "another yes" => {
+                    let longer = asked(&s, &worker, "card_update", year.clone()).await;
+                    answer(&s, &longer, "allow_once").await;
+                    let out = call(&s, &worker, "card_update", merge(year, json!({ "approval": longer }))).await.unwrap();
+                    assert!(out["note"].as_str().unwrap().contains(&older), "{name}: {out}");
+                }
+                _ => {
+                    app_read(&s, &member, "cards.share", json!({ "card": card, "expires_in_days": 365 })).await.unwrap();
+                }
+            }
+            let before = kept_card(&s, &card);
+            assert!(is_public(&s, &card) && before.expires_at == Some(clock.now() + YEAR), "{name}: the premise");
+            assert!(spent(&s, &older).await, "{name}");
+
+            let told = call(&s, &worker, "card_update", merge(bare.clone(), json!({ "approval": older }))).await.unwrap_err();
+            assert!(told.contains("opens nothing any more") && told.contains("without `approval`"), "{name}: {told}");
+            let anew = asked(&s, &worker, "card_update", bare.clone()).await;
+            assert_ne!(anew, older, "{name}");
+            assert_eq!(days(&anew).await, 365, "{name}: told as the link is now");
+            assert_eq!(kept_card(&s, &card), before, "{name}: nothing changed");
+            assert!(opens_with(&s, &card, "open sesame"), "{name}: his password still guards it");
+
+            clock.advance(1_000);
+            take_back(&s, &older).await;
+            answer(&s, &older, "in_app_only").await;
+            wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+            assert_eq!(kept_card(&s, &card).version, before.version + 1, "{name}");
+        }
+    }
+}
+
+/// What was asked about a card and waits still is withdrawn as its link is
+/// given a later end without it, and each thread that asked is told: the one
+/// whose change it was in its answer, any other by a message. A change that
+/// leaves the link no longer out ends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asks_that_wait_are_withdrawn_as_their_link_is_given_a_later_end() {
+    use pill_proto::ask::AskState;
+    let s = start("cards-older-asks-end").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    for shared in [false, true] {
+        let atlas = project(&s, if shared { "Shared" } else { "Allowed" }).await;
+        let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let first = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let own = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+        let theirs = asked(&s, &peer, "card_update", json!({ "card": card, "no_expiry": true })).await;
+        let longer = json!({ "card": card, "expires_in_days": 30 });
+        let yes = asked(&s, &worker, "card_update", longer.clone()).await;
+
+        for same in [json!({ "expires_in_days": 3 }), json!({ "data": { "value": 80 } })] {
+            let out = call(&s, &worker, "card_update", merge(json!({ "card": card }), same)).await.unwrap();
+            assert!(!out.to_string().contains(&own), "{out}");
+        }
+        app_read(&s, &member, "cards.share", json!({ "card": card, "hide_preview_metadata": false })).await.unwrap();
+        for ask in [&own, &theirs, &yes] {
+            assert!(ask_row(&s, ask).await.state == AskState::Open && !spent(&s, ask).await, "it still waits for him");
+        }
+
+        if shared {
+            app_read(&s, &member, "cards.share", json!({ "card": card, "expires_in_days": 30 })).await.unwrap();
+            assert!(told_by_hub(&s, &worker, &own).await.text.contains("was withdrawn"));
+        } else {
+            answer(&s, &yes, "allow_once").await;
+            let out = call(&s, &worker, "card_update", merge(longer, json!({ "approval": yes }))).await.unwrap();
+            let note = out["note"].as_str().unwrap();
+            assert!(note.contains(&own) && !note.contains(&theirs), "{out}");
+        }
+        for ask in [&own, &theirs] {
+            assert!(ask_row(&s, ask).await.state == AskState::Withdrawn && spent(&s, ask).await, "shared: {shared}");
+        }
+        assert!(told_by_hub(&s, &peer, &theirs).await.text.contains("was withdrawn"));
+    }
+}
+
+/// *Always* on an ask about a card whose link another yes gave a later end:
+/// that ask opens nothing, and what he allowed the project stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_that_ends_with_its_link_still_counts_for_the_project() {
+    let s = start("cards-older-always").await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    allowed_once(&s, &worker).await;
+    let card = kept_titled(&s, "Early");
+    let always = asked(&s, &worker, "card_update", json!({ "card": card, "no_expiry": true })).await;
+    let month = json!({ "card": card, "expires_in_days": 30 });
+    let yes = asked(&s, &worker, "card_update", month.clone()).await;
+    answer(&s, &always, "always").await;
+    answer(&s, &yes, "allow_once").await;
+    assert!(!blanket_on(&s, &atlas).await, "not used yet");
+    call(&s, &worker, "card_update", merge(month, json!({ "approval": yes }))).await.unwrap();
+    assert!(blanket_on(&s, &atlas).await && spent(&s, &always).await);
+    assert_eq!(kept_card(&s, &card).expires_at, Some(T0 + 30 * 86_400_000), "as the other allowed");
+    // Taken back, it is what blanket approval stood on.
+    take_back(&s, &always).await;
+    blanket_turns(&s, &atlas, false).await;
+    assert!(is_public(&s, &card), "it let no link out");
+}
+
+/// #82469 note 1: a yes with a password, changed to *Decline*, or taken back
+/// and given again without one, is over as the agent asks anew. The older ask
+/// is in his Inbox still: changed to *Keep in-app only*, it takes down the
+/// link the newer yes changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keep_in_app_only_on_a_yes_whose_password_went_takes_the_newer_link_down() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-password-went-keep-in", clock.clone()).await;
+    for then in ["decline", "allow_once"] {
+        let atlas = project(&s, then).await;
+        let worker = thread(&s, Some(&atlas), "Worker").await;
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let yes = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &yes, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": yes }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        let change = json!({ "card": card, "clear_password": true });
+        let older = asked(&s, &worker, "card_update", change.clone()).await;
+        approve(&s, &older, "allow_once", "open sesame").await.unwrap();
+        take_back(&s, &older).await;
+        answer(&s, &older, then).await;
+        clock.advance(ASKED_ANEW);
+        let anew = asked(&s, &worker, "card_update", change.clone()).await;
+        assert_ne!(anew, older, "{then}");
+        assert!(spent(&s, &older).await, "{then}: over");
+        answer(&s, &anew, "allow_once").await;
+        call(&s, &worker, "card_update", merge(change, json!({ "approval": anew }))).await.unwrap();
+        assert!(is_public(&s, &card) && kept_card(&s, &card).password_hash.is_none(), "{then}: as the newer yes allowed");
+        clock.advance(1_000);
+        take_back(&s, &older).await;
+        answer(&s, &older, "in_app_only").await;
+        wait(&format!("{then}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
+    }
+}
+
+/// An *Always* taken back while its card's row is damaged turns the project's
+/// blanket approval off at once: only that card's link waits to be mended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_always_taken_back_on_a_damaged_card_turns_blanket_approval_off() {
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-always-damaged", clock.clone()).await;
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let ask = asked(&s, &worker, "card_create", stat("Plan")).await;
+    answer(&s, &ask, "always").await;
+    let made = call(&s, &worker, "card_create", merge(stat("Plan"), json!({ "approval": ask }))).await.unwrap();
+    let card = made["card"]["id"].as_str().unwrap().to_owned();
+    assert!(blanket_on(&s, &atlas).await);
+    let db = cards_db(&s.hub.config);
+    db.execute_batch(&format!("CREATE TABLE whole AS SELECT body FROM card WHERE id = '{card}'; UPDATE card SET body = 'damaged' WHERE id = '{card}'")).unwrap();
+    clock.advance(1_000);
+    take_back(&s, &ask).await;
+    blanket_turns(&s, &atlas, false).await;
+    tried_and_failed(&s);
+    db.execute_batch(&format!("UPDATE card SET body = (SELECT body FROM whole) WHERE id = '{card}'")).unwrap();
+    none_tried_again(&s);
+    assert!(!is_public(&s, &card), "down once it is mended");
+}
+
 /// A yes not used yet to change the member's own password, on a card kept in
 /// Pill since: the agent is told to ask anew for the link, which ends that
 /// change, not that the password is the member's alone, which it is told with
@@ -1267,8 +1475,9 @@ fn kept_titled(s: &Started, title: &str) -> String {
 }
 
 /// #59442 M5: an older yes that decides a share withdraws a newer ask for
-/// the same share that still waits, named or not, and the agent is told; one
-/// for other terms still waits.
+/// the same share that still waits, named or not, and the agent is told. One
+/// for other terms still waits where the card is new, and ends with the rest
+/// where it is of the card whose link went out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_yes_leaves_no_newer_ask_for_the_same_share() {
     use pill_proto::ask::AskState;
@@ -1290,7 +1499,12 @@ async fn an_older_yes_leaves_no_newer_ask_for_the_same_share() {
         assert!(made["note"].as_str().unwrap().contains("was withdrawn"), "{made}");
         assert_eq!(ask_row(&s, &newer).await.state, AskState::Withdrawn, "{tool}");
         assert!(spent(&s, &newer).await, "{tool}: it opens nothing");
-        assert_eq!(ask_row(&s, &other).await.state, AskState::Open, "{tool}: other terms");
+        // On other terms: of a new card, maybe another's, so it waits still. Of
+        // the card there is, it was asked before this link was out, and ends.
+        let of_the_card = tool == "card_update";
+        assert_eq!(ask_row(&s, &other).await.state, if of_the_card { AskState::Withdrawn } else { AskState::Open }, "{tool}: other terms");
+        assert_eq!(spent(&s, &other).await, of_the_card, "{tool}: other terms");
+        assert_eq!(made["note"].as_str().unwrap().contains(other.as_str()), of_the_card, "{tool}: told of it: {made}");
     }
 }
 
