@@ -13,7 +13,7 @@ Reserved Font Name.
 
 standard-fonts.bin  The fourteen Foxit Type 1 fonts (PDFium's substitutes for
                     the PDF standard 14), packed by scripts/pack-assets.py from
-                    github.com/anomalyco/darkline @ 4f4f23da47df2237f3922386529af3288b98d0f4,
+                    github.com/anomalyco/darkline @ 735171a1166b1afcaf605198f13c81bdb2358478,
                     vendor/hayro-font/assets. BSD-3-Clause (PDFium Authors):
                     LICENSE-standard-fonts.txt.
 cmaps.brotli        Adobe's CMap resources as hayro-cmap bundles them

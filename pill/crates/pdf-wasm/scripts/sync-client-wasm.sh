@@ -59,7 +59,8 @@ for f in "${files[@]}"; do
   cp "$web/$f" "$dest/$f"
 done
 rm -rf "$dest/fonts" && cp -R "$web/fonts" "$dest/fonts"
-(cd "$dest" && sha256sum "${files[@]}" fonts/*.ttf.z fonts/LICENSE-*.txt >SHA256SUMS)
+# In byte order, whatever the locale: the list then changes only with the files.
+(cd "$dest" && LC_ALL=C && sha256sum "${files[@]}" fonts/*.ttf.z fonts/LICENSE-*.txt >SHA256SUMS)
 bash "$here/client-wasm-sources.sh" >"$dest/SOURCES"
 # What was just written is what the light check expects (its list of files too).
 bash "$here/client-wasm-sources.sh" --check

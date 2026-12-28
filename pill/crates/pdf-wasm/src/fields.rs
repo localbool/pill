@@ -12,6 +12,7 @@ use crate::api::{edit_stream, invalid, text_string};
 use reader_ops::edit::forms::{FormField, Kind, Value};
 use reader_ops::edit::{EditDoc, FontSpec, Op, StandardFont, measure_text};
 use reader_ops::pdf::{Data, Dict, Obj, Ref, StreamObj};
+use skrifa::{FontRef, MetadataProvider};
 use std::sync::{Arc, OnceLock};
 
 /// The faces, in the order they are tried. One draws all of a field's words,
@@ -96,15 +97,38 @@ fn faces(d: &EditDoc) -> &'static [FontSpec; 2] {
     })
 }
 
+/// Whether a standard font has `c` as Darkline sets it: by the character's own
+/// code in Symbol and ZapfDingbats, else as WinAnsi.
+pub(crate) fn standard_has(font: StandardFont, c: char) -> bool {
+    if font.own_encoding() {
+        return matches!(c, ' '..='\u{FF}');
+    }
+    matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}') || "€•–—‘’“”…™".contains(c)
+}
+
+/// Whether `font` itself has `c`. `measure_text` alone can't say: Darkline also
+/// takes what a font lacks from its bundled faces, which the browser has only
+/// once something was stamped, and what a field takes must not turn on that.
+fn has(font: &FontSpec, c: char) -> bool {
+    match font {
+        FontSpec::Embedded { bytes, index, .. } => FontRef::from_index(bytes.as_slice(), *index)
+            .is_ok_and(|face| face.charmap().map(c).is_some()),
+        FontSpec::Standard(f) => standard_has(*f, c),
+        // This build has no system fonts.
+        FontSpec::System(_) => false,
+    }
+}
+
 /// The first character of `words` that `font` lacks.
 fn missing(font: &FontSpec, words: &str) -> Option<char> {
+    let lacks =
+        |c: &char| !has(font, *c) || measure_text(font, c.encode_utf8(&mut [0; 4]), 1.0).is_err();
     words
         .split('\n')
-        .filter(|line| measure_text(font, line, 1.0).is_err())
-        .find_map(|line| {
-            line.chars()
-                .find(|c| measure_text(font, c.encode_utf8(&mut [0; 4]), 1.0).is_err())
+        .filter(|line| {
+            !line.chars().all(|c| has(font, c)) || measure_text(font, line, 1.0).is_err()
         })
+        .find_map(|line| line.chars().find(lacks))
 }
 
 /// The face that has all of `words`; else the refusal's words, which say when

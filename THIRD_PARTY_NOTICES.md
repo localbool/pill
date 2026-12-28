@@ -944,13 +944,11 @@ for:
 
 `pill/crates/pdf-wasm` (`pill-pdf-wasm`) links, unmodified, the `reader-ops` and
 `reader-core` crates of [Darkline](https://github.com/anomalyco/darkline), and
-through them `reader-3d`, at commit `4f4f23da47df2237f3922386529af3288b98d0f4`,
+through them `reader-3d`, at commit `735171a1166b1afcaf605198f13c81bdb2358478`,
 pinned as a git dependency in `pill/crates/pdf-wasm/Cargo.toml` and
 `pill/crates/pdf-wasm/Cargo.lock`. Darkline declares the license
 `MIT OR Apache-2.0` for all of its crates (its workspace `Cargo.toml`); Pill uses
-them under the MIT License. At that commit the repository carries no license
-file or copyright line of its own, so the notice here names it as the work of
-the Darkline authors (`anomalyco` on GitHub). Nothing of Darkline's desktop app, its `rune` UI
+them under the MIT License, whose text (its `LICENSE-MIT`) is below. Nothing of Darkline's desktop app, its `rune` UI
 toolkit or its GPU renderer (`vello`, `wgpu`) is built in.
 
 The crates are built for WebAssembly into
@@ -963,9 +961,11 @@ where it is made) and `pill-pdf-wasm` builds with its patched copies from the
 same commit, through `[patch.crates-io]`:
 `hayro-syntax`, `hayro-interpret`, `hayro-font`, `hayro-cmap`, `hayro-jpeg2000`
 and `hayro-jbig2` ([LaurenzV/hayro](https://github.com/LaurenzV/hayro),
-Copyright (c) The Hayro Authors, `MIT OR Apache-2.0`), and `zune-jpeg`
+Copyright (c) The Hayro Authors, `MIT OR Apache-2.0`), `zune-jpeg`
 ([etemesi254/zune-image](https://github.com/etemesi254/zune-image),
-`MIT OR Apache-2.0 OR Zlib`). `pill-pdf-wasm` builds `hayro-font` and
+`MIT OR Apache-2.0 OR Zlib`), and `vello_common` and `vello_cpu`
+([linebender/vello](https://github.com/linebender/vello), Vello's CPU renderer,
+Copyright the Vello Authors, `Apache-2.0 OR MIT`). `pill-pdf-wasm` builds `hayro-font` and
 `hayro-cmap` with their data compiled in, so the WebAssembly carries:
 
 - the fourteen standard PDF fonts' substitutes, Foxit's Type 1 fonts as PDFium
@@ -1018,8 +1018,31 @@ beside them and ship in the app's `licenses/`, and their notices read:
   Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea)
   ```
 
-It links `jpeg-encoder` 0.6.1 (`(MIT OR Apache-2.0) AND IJG`): this software is
-based in part on the work of the Independent JPEG Group.
+Darkline's `LICENSE-MIT`:
+
+```text
+MIT License
+
+Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ```text
 Copyright 2014 PDFium Authors. All rights reserved.

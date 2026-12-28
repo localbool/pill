@@ -55,24 +55,23 @@ inside libgit2.
 
 `pill-pdf-wasm` is a workspace of its own (excluded from `pill/Cargo.toml`), so Darkline's patched
 crates never reach the hub's lock. It links Darkline's `reader-ops`, `reader-core` and `reader-3d`
-at commit `4f4f23da47df2237f3922386529af3288b98d0f4` (`MIT OR Apache-2.0`, declared in Darkline's
-`Cargo.toml`; the repository has no license file of its own at that commit) and Darkline's patched
-`hayro-*` and `zune-jpeg` (`[patch.crates-io]`, same commit). Built without Darkline's default
-features: no threads, no system fonts, no SVG, and nothing of its desktop app, `rune` or the GPU
+at commit `735171a1166b1afcaf605198f13c81bdb2358478` (v1.7.9, `MIT OR Apache-2.0`, Copyright (c)
+2026 Anomaly) and Darkline's patched `hayro-*`, `zune-jpeg`, `vello_common` and `vello_cpu`
+(`[patch.crates-io]`, same commit). Built without Darkline's default features: no threads, no system
+fonts, no SVG, no HTTP form submission, no JPEG encoder, and nothing of its desktop app, `rune` or the GPU
 renderer. `pill/crates/pdf-wasm/scripts/license-check.sh` lists every crate it links, for the host
 and for `wasm32-unknown-unknown`, and fails on any license that is the GPL, the AGPL, the LGPL or
-the SSPL alone. The 2026-12-18 audit:
+the SSPL alone. The 2026-12-28 audit:
 
 | Target | Crates | Result |
 | --- | --- | --- |
-| `wasm32-unknown-unknown` (what ships) | 149 | Every crate permissive; MIT, Apache-2.0 or both for nearly all |
-| Host (native tests only) | 188 | Every crate permissive |
+| `wasm32-unknown-unknown` (what ships) | 147 | Every crate permissive; MIT, Apache-2.0 or both for nearly all |
+| Host (native tests only) | 154 | Every crate permissive |
 
 The ones that need a note:
 
 | Crate | Declared license | Note |
 | --- | --- | --- |
-| `jpeg-encoder` 0.6.1 | (MIT OR Apache-2.0) AND IJG | Through `reader-ops` (compressing saves). The IJG terms ask for "this software is based in part on the work of the Independent JPEG Group" in the documentation: in `THIRD_PARTY_NOTICES.md` |
 | `self_cell` 1.3.0 | Apache-2.0 OR GPL-2.0-only | Used under Apache-2.0 |
 | `r-efi` 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | Host only, never in the WebAssembly; used under MIT or Apache-2.0 |
 

@@ -688,7 +688,7 @@ Pill opens, edits and compares the files your agents make right in the page, wit
 round trip and no container, because of these open-source projects:
 
 - **[Darkline](https://github.com/anomalyco/darkline)** by the Darkline authors (`anomalyco` on
-  GitHub, `MIT OR Apache-2.0`), pinned at `4f4f23da`. Its pure-Rust PDF engine (`reader-ops`,
+  GitHub, `MIT OR Apache-2.0`), pinned at v1.7.9 (`735171a1`). Its pure-Rust PDF engine (`reader-ops`,
   `reader-core` and its hardened `hayro` crates) is what `pill/crates/pdf-wasm` compiles to
   WebAssembly: marking up, filling forms, signing, rearranging pages, true redaction and comparing
   revisions. Darkline's editor was also the inspiration for how PDF editing feels in Pill.

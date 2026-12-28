@@ -23,7 +23,7 @@ version keep a Reserved Font Name ("Liberation", "Carlito"). Every TTF and
 licence is held to its publisher's sha256 below.
 
   python3 -I scripts/pack-assets.py DARKLINE VAZIRMATN_ZIP LIBERATION_TGZ GOOGLE_FONTS
-      DARKLINE        a checkout at 4f4f23da47df2237f3922386529af3288b98d0f4
+      DARKLINE        a checkout at 735171a1166b1afcaf605198f13c81bdb2358478
       VAZIRMATN_ZIP   github.com/rastikerdar/vazirmatn v33.003,
                       vazirmatn-v33.003.zip
       LIBERATION_TGZ  github.com/liberationfonts/liberation-fonts 2.1.5,

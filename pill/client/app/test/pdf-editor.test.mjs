@@ -6,6 +6,7 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -1391,13 +1392,133 @@ const GLUE = resolve(PDFDIR, "wasm/pill_pdf_wasm.js");
 
 describe("pill-pdf-wasm, the real engine", { skip: !existsSync(WASM) && "the prebuilt engine is not in the tree" }, () => {
   test("SHA256SUMS holds every prebuilt file", async () => {
-    const { createHash } = await import("node:crypto");
     const sums = readFileSync(resolve(PDFDIR, "wasm/SHA256SUMS"), "utf8").trim().split("\n");
     assert.ok(sums.length >= 3);
     for (const line of sums) {
       const [sum, name] = line.trim().split(/\s+/);
       assert.equal(createHash("sha256").update(readFileSync(resolve(PDFDIR, "wasm", name))).digest("hex"), sum, name);
     }
+  });
+
+  /** The engine as a fresh worker has it: an instance of its own, the stamps' faces not in. */
+  const freshEngine = async (name) => {
+    const g = await import(`${pathToFileURL(GLUE).href}?${name}`);
+    g.initSync({ module: readFileSync(WASM) });
+    assert.equal(g.bundled_fonts_ready(), false);
+    return g;
+  };
+  const addFaces = (g) => {
+    for (const f of g.bundled_font_files()) g.add_bundled_font(f, readFileSync(resolve(PDFDIR, "wasm/fonts", f)));
+    assert.equal(g.bundled_fonts_ready(), true);
+  };
+  const DATE = "2026-12-18T10:00:00Z";
+  /** A PDF's sha256 but for its trailers' `/ID`, which every save makes new. */
+  const madeSha = (bytes) => createHash("sha256").update(Buffer.from(bytes).toString("latin1").replace(/\/ID\s*\[[^\]]*\]/g, "/ID[]"), "latin1").digest("hex");
+  /** `samplePdf` with a saved text box: its bytes and the box's id. */
+  const withTextBox = (g, text) => {
+    const { bytes } = g.apply_pdf_ops(samplePdf(), JSON.stringify({ ops: [{ op: "text_box", page: 0, rect: [100, 300, 400, 340], text }], date: DATE }));
+    return { bytes, id: g.inspect_pdf(bytes).annotations.find((a) => a.subtype === "FreeText").id };
+  };
+
+  test("a form and a text box take the same words before and after the stamps' faces are in", async () => {
+    const g = await freshEngine("faces");
+    // Every letter that could stand in for œ is taken.
+    const latin1 = Array.from({ length: 95 }, (_, k) => String.fromCharCode(0xa1 + k)).join("");
+    const words = ["Ada", "Привет", "Привет شركة", "Итого: 100 ₽", "100 ₸", "Tokyo 東京", "a → b", "příteľ", `${latin1} œ`];
+    const box = withTextBox(g, "Reviewed by the vendor's own legal team");
+    // The same box as another program can have saved it, with a letter Helvetica lacks: its words' string written over
+    // in place, as long as it was, so every offset in the file stands.
+    const arrow = Buffer.from(box.bytes);
+    const was = "(Reviewed by the vendor's own legal team)";
+    const at = arrow.indexOf(`/Contents${was}`) + "/Contents".length;
+    assert.ok(at > "/Contents".length, "the box's words, written plainly");
+    arrow.write("<FEFF00610020219200200062>".padEnd(was.length), at, "latin1");
+    assert.equal(g.inspect_pdf(arrow).annotations.find((a) => a.id === box.id).contents, "a → b");
+    const asked = [
+      ...words.map((value) => [samplePdf(), { op: "set_field", name: "name", value }]),
+      ...words.map((text) => [samplePdf(), { op: "text_box", page: 0, rect: [100, 200, 300, 220], text }]),
+      ...words.map((contents) => [box.bytes, { op: "edit_note", page: 0, id: box.id, contents }]),
+      [box.bytes, { op: "move_annot", page: 0, id: box.id, rect: [120, 400, 420, 440] }],
+      [arrow, { op: "move_annot", page: 0, id: box.id, rect: [120, 400, 420, 440] }],
+      [arrow, { op: "edit_note", page: 0, id: box.id, contents: "a → c" }],
+      [arrow, { op: "edit_note", page: 0, id: box.id, contents: "a to b" }],
+    ];
+    const answers = () =>
+      asked.map(([pdf, op]) => {
+        try {
+          const { bytes } = g.apply_pdf_ops(pdf, JSON.stringify({ ops: [op], date: DATE }));
+          return madeSha(bytes);
+        } catch (e) {
+          // The engine's refusal alone: anything else is this test's own mistake.
+          if (!e?.code) throw e;
+          return e.message;
+        }
+      });
+    const before = answers();
+    const MADE = /^[0-9a-f]{64}$/;
+    const REFUSED = /^no font on this system has .* for a text box$/;
+    const n = words.length;
+    assert.deepEqual(before.slice(2, 6), [
+      "A form field can't hold “П” and “ش” together.",
+      "A form field can't hold “И” and “₽” together.",
+      "A form field can't hold “₸”.",
+      "A form field can't hold “東”.",
+    ]);
+    for (const from of [n, 2 * n]) {
+      assert.match(before[from], MADE);
+      for (const said of before.slice(from + 1, from + n)) assert.match(said, REFUSED);
+    }
+    const [moved, movedArrow, keptArrow, putRight] = before.slice(3 * n);
+    assert.match(moved, MADE);
+    assert.match(movedArrow, REFUSED);
+    assert.match(keptArrow, REFUSED);
+    assert.match(putRight, MADE);
+    addFaces(g);
+    assert.deepEqual(answers(), before);
+  });
+
+  test("a reload before the first save puts back every edit, a refused edit to the file's text box never among them", async () => {
+    /** The engine behind a worker of its own, the faces fetched as `pdf.worker.ts` fetches them: at the first stamp. */
+    const worker = async (name) => {
+      const g = await freshEngine(name);
+      const call = (run) => {
+        try {
+          return run();
+        } catch (e) {
+          throw e?.code ? new C.PdfRefusal(e) : e;
+        }
+      };
+      return {
+        inspect: async (bytes) => call(() => g.inspect_pdf(bytes)),
+        apply: async (bytes, ops, date) => {
+          const json = JSON.stringify({ ops, date });
+          if (/"op":"stamp"/.test(json) && !g.bundled_fonts_ready()) addFaces(g);
+          return call(() => g.apply_pdf_ops(bytes, json));
+        },
+        faces: () => g.bundled_fonts_ready(),
+      };
+    };
+    const { bytes, id } = withTextBox(await freshEngine("reload-file"), "Reviewed");
+    const st = memoryStorage();
+    const first = await worker("reload-first");
+    const { session: s } = await S.PdfEditSession.open(bytes, first, new S.PdfJournal(KEY, st));
+    const stage = (label, op) => s.stage({ label, ops: [op] });
+    assert.equal((await stage("Highlight", { op: "highlight", page: 0, rects: [[72, 74, 300, 94]], oid: "a" })).ok, true);
+    assert.equal((await stage("Stamp", { op: "stamp", page: 0, center: [450, 500], width: 150, text: "APPROVED", oid: "b" })).ok, true);
+    assert.equal(first.faces(), true, "the stamp brought the faces in");
+    const edit = (contents) => stage("Edit note", { op: "edit_note", page: 0, id, contents, oid: `note:${id}` });
+    const refused = await edit("Привет");
+    assert.equal(refused.ok, false, "refused with the faces in, as without them");
+    assert.match(refused.message, /no font on this system has 'П' \(U\+041F\) for a text box/);
+    assert.equal((await edit("Checked by Šárka")).ok, true);
+    assert.equal(s.state.staged, 3);
+
+    const next = await worker("reload-next");
+    const again = await S.PdfEditSession.open(bytes, next, new S.PdfJournal(KEY, st));
+    assert.equal(again.restored, 3);
+    assert.equal(again.session.state.staged, 3);
+    const box = (await next.inspect(again.session.view.bytes)).annotations.find((a) => a.id === id);
+    assert.equal(box.contents, "Checked by Šárka");
   });
 
   test("inspect, then the editor's ops staged as the editor stages them, then opened again", async () => {
