@@ -1344,7 +1344,11 @@ pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_con
 /// such a run: an older node would drop the ask without a word, and on
 /// macOS the tool would read and write its owner's own home
 /// (`~/.cache/cntb/token`) in its place. The hub says to update that
-/// machine.
+/// machine. The one exception is a Telegram sign-out
+/// ([`OwnerStep::Logout`] of an [`IntegrationRunSpec::telegram_auth`] run):
+/// the node only removes the kept session, launching no program and
+/// touching no `HOME`, so an older Mac is still sent it
+/// ([`IntegrationOp::needs_isolate_home_feature`]).
 pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 
 /// The feature that says a node starts a run in the folder it names
@@ -1809,7 +1813,9 @@ pub struct IntegrationRunSpec {
     /// under `~/.cache` whatever `XDG_CACHE_HOME` says, and Telegram's
     /// `stdio_mcp` server its lock under `~`). Never for a CLI or a server
     /// that needs the Keychain or `~/Library`. Only to a node with
-    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
+    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`], but for a Telegram sign-out,
+    /// which runs nothing in any `HOME`
+    /// ([`IntegrationOp::needs_isolate_home_feature`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_home: bool,
     /// It drives a browser this machine holds for a call from elsewhere

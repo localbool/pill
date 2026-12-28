@@ -211,7 +211,10 @@ pub const BULK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// folder on macOS too where a run asks for it
 /// ([`crate::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]). A node
 /// without it is never sent one: an older node would drop the ask and, on
-/// macOS, run the tool in its owner's own home.
+/// macOS, run the tool in its owner's own home. A Telegram sign-out alone
+/// still goes to an older Mac: it only removes the kept session and runs
+/// nothing in any `HOME`
+/// ([`crate::integrations_exec::IntegrationOp::needs_isolate_home_feature`]).
 /// `integration_run_folder`: the node starts a run in the folder it names,
 /// the calling thread's own or one its profile keeps
 /// ([`crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE`]). A node

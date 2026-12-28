@@ -2685,30 +2685,46 @@ impl McpHub {
             // Still under way, put on its host's line and given what settles
             // it, all in one hold of the lock every end of a call takes (a
             // cancel, a sweep, a link's drop, its answer): one ended before
-            // is never sent, and one ended after was, and is told so.
+            // is never sent, and one ended after was, and is told so. A
+            // host back on a newer connection that cannot hold it is found
+            // there too, so its approval and its caller are told the same.
+            enum Unsent {
+                Stopped,
+                Refused(&'static str),
+                Away,
+            }
             let unsent = {
                 let mut state = self.state();
-                let on = self.hosts_in(&state, host).filter(|on| needs.refused_by(*on).is_none());
+                let on = self.hosts_in(&state, host);
+                let refused = on.and_then(|on| needs.refused_by(on));
                 if !state.pending.contains_key(&hub_id) {
-                    Some((settle, false))
-                } else if on.is_some_and(|on| self.outbox.send_text_on(host, on.conn, text)) {
+                    Some((settle, Unsent::Stopped))
+                } else if refused.is_none() && on.is_some_and(|on| self.outbox.send_text_on(host, on.conn, text)) {
                     if let Some(pending) = state.pending.get_mut(&hub_id) {
                         pending.outward_settle = Some(settle);
                     }
                     None
                 } else {
                     Self::forget_unsent(&mut state, &hub_id, &key, host, opened_session);
-                    Some((settle, true))
+                    Some((settle, refused.map_or(Unsent::Away, Unsent::Refused)))
                 }
             };
-            let Some((settle, away)) = unsent else { return Ok(Relayed::Done) };
+            let Some((settle, unsent)) = unsent else { return Ok(Relayed::Done) };
             // Its yes is spent, so it is not sent again by itself.
-            if away {
-                not_sent(Some(settle), "its machine went away before it was sent").await;
-                return Err(self.why_unsent(host, integration));
-            }
-            not_sent(Some(settle), "its call was stopped before it was sent").await;
-            return Ok(Relayed::Done);
+            return match unsent {
+                Unsent::Stopped => {
+                    not_sent(Some(settle), "its call was stopped before it was sent").await;
+                    Ok(Relayed::Done)
+                }
+                Unsent::Refused(why) => {
+                    not_sent(Some(settle), why).await;
+                    Err((MCP_ACCESS_DENIED, why))
+                }
+                Unsent::Away => {
+                    not_sent(Some(settle), "its machine went away before it was sent").await;
+                    Err(self.why_unsent(host, integration))
+                }
+            };
         }
         if called.is_some() {
             // Its host went as it was checked: nothing spent, nothing sent.
@@ -17404,7 +17420,9 @@ mod tests {
                 continue;
             }
             let (used, status, summary) = at.settled(&ask).await;
-            assert!(used && status == "cancelled" && summary.starts_with("Not sent: "), "{how}: {summary}");
+            let why = if how == "host" { "its machine went away before it was sent" } else { "its call was stopped before it was sent" };
+            assert!(used && status == "cancelled", "{how}: {status}");
+            assert_eq!(summary, format!("Not sent: {why}"), "{how}");
             let sent = frames(&mut at.at_host);
             assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
             assert!(at.mail.state().pending.is_empty(), "{how}");
@@ -17413,10 +17431,11 @@ mod tests {
 
     /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: a machine that could hold the server
     /// as the yes was spent, and is back on a newer connection that says it
-    /// cannot, is never sent the approved call there: it is said not sent, and
-    /// its caller told why. No server that sends approved email needs a `HOME`
-    /// of its own or address ranges yet, so what it needs is said here; a
-    /// machine that holds no server at all is refused one as it ships.
+    /// cannot, is never sent the approved call there: it is said not sent and
+    /// its caller refused, both told the same why. No server that sends
+    /// approved email needs a `HOME` of its own or address ranges yet, so what
+    /// it needs is said here; a machine that holds no server at all is refused
+    /// one as it ships.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_outward_call_is_never_sent_to_a_host_back_unable_to_hold_it_as_its_yes_is_spent() {
         use pill_proto::integrations_exec::{
@@ -17460,7 +17479,8 @@ mod tests {
             assert_eq!(told.error.as_deref(), Some(why), "{how}");
             assert_eq!(told.message.unwrap()["error"]["code"], json!(MCP_ACCESS_DENIED), "{how}");
             let (used, status, summary) = at.settled(&ask).await;
-            assert!(used && status == "cancelled" && summary.starts_with("Not sent: "), "{how}: {summary}");
+            assert!(used && status == "cancelled", "{how}: {status}");
+            assert_eq!(summary, format!("Not sent: {why}"), "{how}");
             let sent = frames(&mut back);
             assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
             at.never_asked();

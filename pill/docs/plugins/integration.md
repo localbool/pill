@@ -892,7 +892,9 @@ also has any of these:
 Nothing else is checked: leave it out for any other tool that needs the
 login Keychain or `~/Library`. It needs a node that says
 `integration_isolate_home`, or a Linux one; an older Mac is never sent the
-run, nor a call of the server.
+run, nor a call of the server. The one exception is the owner's Telegram
+sign-out: it only removes the kept session, launching no program and touching
+no `$HOME`, so an older Mac can still sign out.
 
 `config_dir_scope` says whose that config folder is: each profile's own
 (`per_profile`, left out), or one per machine that every profile there
