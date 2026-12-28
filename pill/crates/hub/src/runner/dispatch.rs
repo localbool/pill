@@ -853,6 +853,10 @@ pub struct LeaseHold {
     /// ([`Runner::hold_gateway_link`]) goes as soon as the gateway is back.
     /// Of no meaning for a lease (`lease_held`).
     pub hold: HoldFor,
+    /// The hub's one notice of this wait is posted
+    /// ([`Runner::tell_provider_wait`]): kept as the message is held again,
+    /// so no later try posts it again. Of no meaning for a lease.
+    pub noticed: bool,
 }
 
 /// A message refused for what its thread runs on
@@ -868,11 +872,13 @@ pub struct RunsRefused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunsRefusalKind {
     /// No harness is named for it: pill-router answering again, or serving
-    /// a model again, names it none.
+    /// a model again, names it none. One of its models served to other
+    /// harnesses may.
     NoHarness,
     /// A model Antigravity cannot run where it is signed in (B129), or one
     /// Codex Security may not: where that is judged by what pill-router
-    /// says it serves, pill-router answering again may lift it.
+    /// says it serves, pill-router answering again, or any model turned on
+    /// there (by whatever name the thread has it), may lift it.
     PolicyOrRouter,
 }
 
@@ -2201,7 +2207,7 @@ impl Runner {
         .min(most)
         .max(least);
         let until = now + wait.as_millis() as Millis;
-        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::Record });
+        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::Record, noticed: false });
         eprintln!("pill-hub: thread {thread} waits for an Antigravity lease ({why}); asking again in {}s (attempt {attempts})", wait.as_secs());
         self.later(wait, Msg::LeaseRetry { thread: thread.clone(), message: message.to_owned() });
         let shown = pill_proto::LeaseWait {
@@ -3650,8 +3656,7 @@ impl Runner {
                     let now = self.clock.now();
                     let wait = crate::codex_security::PROBE_WITHIN.as_millis() as Millis + 1_000;
                     let before = self.signin_held.get(thread).filter(|held| held.message == message.id).cloned();
-                    let (attempts, since) = before.map_or((0, now), |held| (held.attempts, held.since));
-                    self.signin_held.insert(thread.clone(), LeaseHold { message: message.id.clone(), attempts, since, until: now + wait, hold: HoldFor::ProviderAnswer });
+                    self.signin_held.insert(thread.clone(), held_while_asked(before, &message.id, now, now + wait));
                     let (tx, waiting, about) = (self.tx.clone(), thread.clone(), message.id.clone());
                     crate::codex_security::probe_in_background(address, key, move || {
                         let _ = tx.send(Msg::SigninRetry { thread: waiting, message: about });

@@ -34,6 +34,8 @@ const A_WHILE: Duration = Duration::from_millis(500);
 /// sent ([`World::send`]).
 struct World {
     hub: crate::Hub,
+    /// The hub's clock, which stands still unless it is moved on.
+    clock: Arc<crate::ManualClock>,
     owner: Actor,
     dir: std::path::PathBuf,
     node: NodeId,
@@ -65,7 +67,7 @@ impl World {
         let mut config = crate::Config::at(&dir);
         set(&mut config);
         let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
-        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
         let owner = Actor::Member { member };
         let made = |id: &'static str, command: Command| {
             let (record, owner) = (hub.record.clone(), owner.clone());
@@ -85,7 +87,7 @@ impl World {
         let thread = made("thread", Command::ThreadCreate(serde_json::from_value(json!({ "title": "Errands", "harness": harness, "model": model })).unwrap())).await;
         crate::mirror(&hub.record, &hub.keys).await.unwrap();
         hub.settle().await;
-        World { node: node.parse().unwrap(), thread: thread.parse().unwrap(), project: project.parse().unwrap(), hub, owner, dir }
+        World { node: node.parse().unwrap(), thread: thread.parse().unwrap(), project: project.parse().unwrap(), hub, clock, owner, dir }
     }
 
     /// The owner's message, which tags the project.
@@ -1169,6 +1171,41 @@ impl World {
         failures
     }
 
+    /// The hub's look at pill-router found that it answers, saying what it
+    /// serves or not (`capabilities`), with `models`.
+    async fn found(&self, id: &str, capabilities: bool, models: serde_json::Value) {
+        self.made(id, Actor::Hub, "hub.pill_router_synced", json!({ "status": { "ok": true, "checked_at": 0, "capabilities_endpoint": capabilities }, "models": models })).await;
+        self.hub.settle().await;
+    }
+
+    /// The hub found `model` in `state`.
+    async fn stands(&self, id: &str, model: &str, state: pill_proto::ModelState) {
+        self.hub.record.hub(id.to_owned(), Command::HubModelState(pill_proto::command::ModelStateSet { model: model.into(), state })).await.unwrap();
+        self.hub.settle().await;
+    }
+
+    /// Codex Security on a connected pill-router. Nothing listens there: what
+    /// the hub's look finds is said by [`World::found`] or
+    /// [`World::looked`].
+    async fn on_pill_router(name: &str) -> World {
+        let world = World::start_on(name, "codex-security").await;
+        world.command("router", "pill_router.connect", json!({ "url": "http://127.0.0.1:9", "verify": false })).await;
+        world.command("auth", "harness.set_auth", json!({ "harness": "codex-security", "mode": "pill_router" })).await;
+        world
+    }
+
+    /// The notices posted of `thread`'s wait for its provider: their text.
+    async fn waits_told(&self, thread: &ThreadId) -> Vec<String> {
+        let prefix = format!("provider-wait:{thread}:");
+        let posted = self.hub.record.read(move |store| store.all::<pill_proto::Notice>()).await.unwrap();
+        posted.into_iter().filter(|notice| notice.key.as_deref().is_some_and(|key| key.starts_with(&prefix))).map(|notice| notice.text).collect()
+    }
+
+    /// The message at the head of the thread's queue.
+    async fn head(&self) -> String {
+        self.row().await.queued[0].id.clone()
+    }
+
     /// What the hub's look at pill-router found: it answers, serving
     /// `gpt-6-sol` to Codex Security, or gives no answer.
     async fn looked(&self, id: &str, answers: bool) {
@@ -1266,6 +1303,189 @@ async fn a_turn_whose_provider_gives_no_answer_waits_and_runs_once_it_does() {
     assert_eq!(turn.message.text, "Scan it");
     world.failed(&thread, 0, "never failed").await;
     world.end().await;
+}
+
+/// The wait's own timer has the provider asked again, with nothing else to
+/// wake it: the turn runs once that finds an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_whose_provider_gave_no_answer_is_tried_again_by_its_own_timer() {
+    use crate::codex_security::{remember_probe, RouterProbe};
+    let address = "http://127.0.0.1:39/v1";
+    let world = World::on_provider("provider-timer", address, |_| {}).await;
+    let mut line = world.dialled().await;
+    remember_probe(address, None, RouterProbe::Unverified);
+    let thread = world.thread.clone();
+    let asked = tokio::time::Instant::now();
+    world.ask(&thread, "Scan it").await;
+    line.hears_no_more().await;
+    world.failed(&thread, 0, "held, not refused").await;
+    // It answers from here on, and nobody tells the runner.
+    remember_probe(address, None, RouterProbe::NotPillRouter);
+    line.hears_no_more().await;
+    let turn = line.made_and_handed().await;
+    assert_eq!(turn.message.text, "Scan it");
+    assert!(asked.elapsed() >= crate::codex_security::PROBE_UNVERIFIED_KEPT, "not before its wait was over: {:?}", asked.elapsed());
+    world.failed(&thread, 0, "never failed").await;
+    assert!(world.waits_told(&thread).await.is_empty(), "a short wait is told to nobody");
+    world.end().await;
+}
+
+/// A turn that has waited long for its provider is told of in one notice,
+/// under its thread, and never again however often it is tried after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_wait_for_a_provider_is_told_of_once() {
+    use crate::codex_security::{remember_probe, RouterProbe};
+    let address = "http://127.0.0.1:49/v1";
+    let world = World::on_provider("provider-told", address, |config| config.provider_notice_after_ms = 120_000).await;
+    let mut line = world.dialled().await;
+    let thread = world.thread.clone();
+    remember_probe(address, None, RouterProbe::Unverified);
+    world.ask(&thread, "Scan it").await;
+    let message = world.head().await;
+    let again = || async {
+        remember_probe(address, None, RouterProbe::Unverified);
+        world.tell(Msg::SigninRetry { thread: thread.clone(), message: message.clone() }).await;
+        world.waits_told(&thread).await
+    };
+    world.clock.advance(119_999);
+    assert!(again().await.is_empty(), "not long enough yet");
+    world.clock.advance(1);
+    let told = again().await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("\"Scan the site\" has waited 2m to start"), "{told:?}");
+    assert!(!told[0].contains("127.0.0.1"), "no address: {told:?}");
+    for _ in 0..3 {
+        world.clock.advance(120_000);
+        assert_eq!(again().await, told, "told once");
+    }
+    line.hears_no_more().await;
+    world.failed(&thread, 0, "held all along").await;
+
+    // It answers, and the turn runs.
+    remember_probe(address, None, RouterProbe::NotPillRouter);
+    world.tell(Msg::SigninRetry { thread: thread.clone(), message: message.clone() }).await;
+    assert_eq!(line.made_and_handed().await.message.text, "Scan it");
+    assert_eq!(world.waits_told(&thread).await, told);
+    world.end().await;
+}
+
+/// A turn refused on what its role fell back on runs once the model its role
+/// puts first is up: not as the model it was refused on comes back up, and
+/// never on a thread put on that model by someone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_on_a_fallback_runs_once_its_roles_own_model_is_up() {
+    use pill_proto::ModelState;
+    let mut world = World::on_pill_router("fallback-refused").await;
+    world.command("second harness", "harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+    world.command("first", "model.add", json!({ "name": "first", "names": { "harnesses": [{ "harness": "a-harness", "name": "first" }] } })).await;
+    world.looked("answers", true).await;
+    let role = json!({ "scope": { "kind": "project", "project": world.project }, "name": "Scanner", "harness": "a-harness", "model": "first", "fallbacks": [{ "model": "gpt-6-sol", "harness": "codex-security" }] });
+    let role = world.made("role", world.owner.clone(), "role.create", role).await;
+    // Started by the hub: a member names no role for a thread.
+    let origin = json!({ "kind": "hub", "why": "a test" });
+    world.thread = world.made("own-thread", Actor::Hub, "thread.create", json!({ "title": "Scan the site", "project": world.project, "role": role, "origin": origin })).await.parse().unwrap();
+    let chosen: ThreadId = world.made("chosen", Actor::Hub, "thread.create", json!({ "title": "On a model of its own", "project": world.project, "role": role, "origin": origin, "harness": "codex-security", "model": "gpt-6-sol" })).await.parse().unwrap();
+    let mut line = world.dialled().await;
+    world.stands("first down", "first", ModelState::Down { since: 1 }).await;
+    world.looked("silent", false).await;
+
+    let thread = world.thread.clone();
+    world.ask(&thread, "Scan it").await;
+    world.ask(&chosen, "Scan that").await;
+    for thread in [&thread, &chosen] {
+        let why = world.failed(thread, 1, "refused on the fallback").await;
+        assert!(why[0].contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED), "{why:?}");
+    }
+    let row = world.row().await;
+    assert_eq!((row.chosen, row.model.as_deref()), (false, Some("gpt-6-sol")), "the premise: it fell back");
+
+    // The very model it was refused on, limited and up again.
+    world.stands("fallback limited", "gpt-6-sol", ModelState::Limited { until: None }).await;
+    world.stands("fallback up", "gpt-6-sol", ModelState::Up).await;
+    world.failed(&thread, 1, "the model it was refused on").await;
+    world.failed(&chosen, 1, "the model it was refused on").await;
+
+    world.stands("first up", "first", ModelState::Up).await;
+    let turn = line.made_and_handed().await;
+    assert_eq!((turn.thread.clone(), turn.message.text.as_str()), (thread.clone(), "Scan it"));
+    world.failed(&thread, 1, "it runs").await;
+    world.failed(&chosen, 1, "on a model of its own, it takes nothing from its role").await;
+    world.end().await;
+}
+
+/// A turn refused on a model turned off at pill-router runs once it is
+/// turned on there, though its thread has it by the id it went by before,
+/// an alias now: the event names it by its id. One turned off lifts nothing,
+/// nor does any name a harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_on_an_alias_runs_once_its_model_is_turned_on_at_pill_router() {
+    let mut world = World::on_pill_router("alias-refused").await;
+    let served = |id: &str, aliases: &[&str]| json!({ "id": id, "aliases": aliases, "wires": ["openai_responses"], "harnesses": ["codex-security"] });
+    world.found("answers", true, json!([served("gpt-6-sol", &[]), served("gpt-6-luna", &[])])).await;
+    // A thread is made on a model's id alone: it has an alias once
+    // pill-router serves that model by another id.
+    world.on_thread(json!({ "title": "Scan the site", "harness": "codex-security", "model": "gpt-6-sol" })).await;
+    world.found("renamed", true, json!([served("gpt-6.1-sol", &["gpt-6-sol"]), served("gpt-6-luna", &[])])).await;
+    world.command("sol off", "pill_router.set_model", json!({ "model": "gpt-6.1-sol", "enabled": false })).await;
+    let nameless: ThreadId = world.made("nameless", world.owner.clone(), "thread.create", json!({ "title": "On a model nobody runs", "model": "unheard-of" })).await.parse().unwrap();
+    let mut line = world.dialled().await;
+    let thread = world.thread.clone();
+    world.ask(&thread, "Scan it").await;
+    world.ask(&nameless, "Plan it").await;
+    let why = world.failed(&thread, 1, "refused while it is off").await;
+    assert!(why[0].contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED), "{why:?}");
+    world.failed(&nameless, 1, "refused for no harness").await;
+    assert_eq!(world.row().await.model.as_deref(), Some("gpt-6-sol"), "the premise: it has it by its alias");
+
+    world.command("luna off", "pill_router.set_model", json!({ "model": "gpt-6-luna", "enabled": false })).await;
+    world.failed(&thread, 1, "one turned off").await;
+    world.command("sol on", "pill_router.set_model", json!({ "model": "gpt-6.1-sol", "enabled": true })).await;
+    let turn = line.made_and_handed().await;
+    assert_eq!((turn.thread.clone(), turn.message.text.as_str()), (thread.clone(), "Scan it"));
+    world.failed(&thread, 1, "it runs").await;
+    world.failed(&nameless, 1, "another model turned on names it no harness").await;
+    world.end().await;
+}
+
+/// A turn refused for what pill-router did not say, or whom it routed its
+/// model to, runs once a look finds that changed: never by a look like the
+/// last. One no harness was named for is tried again by the second alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_refused_for_what_pill_router_said_runs_once_a_look_finds_it_changed() {
+    let for_harnesses = |harnesses: &[&str]| json!([{ "id": "gpt-6-sol", "wires": ["openai_responses", "openai_chat"], "harnesses": harnesses }]);
+    let both = for_harnesses(&["codex", "codex-security"]);
+    // (its name, what it answered, what it answers then, how often the
+    // thread with no harness is tried in all)
+    for (name, before, after, nameless_tries) in [("capabilities", (false, both.clone()), (true, both.clone()), 1), ("rerouted", (true, for_harnesses(&["codex"])), (true, both.clone()), 2)] {
+        let mut world = World::on_pill_router(name).await;
+        // Made while pill-router serves its model to its harness: it could
+        // not be otherwise.
+        world.found("served", true, both.clone()).await;
+        world.on_thread(json!({ "title": "Scan the site", "harness": "codex-security", "model": "gpt-6-sol" })).await;
+        world.found("first", before.0, before.1.clone()).await;
+        let nameless: ThreadId = world.made("nameless", world.owner.clone(), "thread.create", json!({ "title": "On a model nobody runs", "model": "unheard-of" })).await.parse().unwrap();
+        let mut line = world.dialled().await;
+        let thread = world.thread.clone();
+        world.ask(&thread, "Scan it").await;
+        world.ask(&nameless, "Plan it").await;
+        let why = world.failed(&thread, 1, name).await;
+        assert!(why[0].contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED), "{name}: {why:?}");
+        let why = world.failed(&nameless, 1, name).await;
+        assert!(why[0].contains("no harness is named for this thread"), "{name}: {why:?}");
+
+        world.found("same", before.0, before.1).await;
+        world.failed(&thread, 1, "a look like the last").await;
+        world.failed(&nameless, 1, "a look like the last").await;
+
+        world.found("changed", after.0, after.1.clone()).await;
+        let turn = line.made_and_handed().await;
+        assert_eq!((turn.thread.clone(), turn.message.text.as_str()), (thread.clone(), "Scan it"), "{name}");
+        world.failed(&nameless, nameless_tries, name).await;
+        world.found("same again", after.0, after.1).await;
+        world.failed(&thread, 1, name).await;
+        world.failed(&nameless, nameless_tries, name).await;
+        world.end().await;
+    }
 }
 
 /// Step 2 Minor 1: a turn run again after an overload, and refused then for

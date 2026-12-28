@@ -83,7 +83,9 @@ async fn a_turn_at_a_limit_is_held_and_tried_again_until_it_gets_through() {
     assert_eq!(row["last_turn"]["how"], "completed", "{row}");
     // One turn in the record, never failed, and nobody was told of it.
     let events = client.events();
-    assert!(events_of(&events, "turn.ended", &thread).iter().all(|e| e["detail"]["how"] != "failed"));
+    let ended = events_of(&events, "thread.turn_ended", &thread);
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert!(ended.iter().all(|e| e["detail"]["how"] != "failed"), "{ended:?}");
     assert!(
         events.iter().all(|e| e["kind"] != "notice.posted" || !e.to_string().contains(thread.as_str())),
         "a notice was posted about the thread"

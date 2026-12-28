@@ -35,6 +35,34 @@ pub(super) fn signin_wait(attempt: u32, least: Duration, most: Duration) -> Dura
     least.saturating_mul(1u32 << attempt.saturating_sub(1).min(16)).min(most)
 }
 
+/// `message`'s turn held until `until` while its API provider is asked
+/// whether it is a pill-router: no try of its own, so what was held of it
+/// `before` (its tries, since when, whether its wait was told of) goes on.
+pub(super) fn held_while_asked(before: Option<LeaseHold>, message: &str, now: Millis, until: Millis) -> LeaseHold {
+    let (attempts, since, noticed) = before.map_or((0, now, false), |held| (held.attempts, held.since, held.noticed));
+    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed }
+}
+
+/// Whether the hub's one notice of a held turn's wait is due: it waits for
+/// its provider to answer, has for `after` (in milliseconds) by `now`, and
+/// none was posted of it yet.
+pub(super) fn provider_wait_untold(held: &LeaseHold, now: Millis, after: u64) -> bool {
+    held.hold == HoldFor::ProviderAnswer && !held.noticed && u64::try_from(now.saturating_sub(held.since)).unwrap_or(0) >= after
+}
+
+/// The hub's own notice of a turn that has waited `held_for` milliseconds
+/// for its API provider to answer: the thread by its title, and `why` it
+/// waits, which names no address and no key.
+pub(super) fn provider_wait_notice(row: Option<&Thread>, held_for: Millis, why: &str) -> String {
+    let prefix = format!("{}: ", crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED);
+    let why = why.strip_prefix(&prefix).unwrap_or(why);
+    format!(
+        "{} has waited {} to start because its provider does not answer. {why} Pill keeps asking until the provider answers or the thread is stopped.",
+        thread_label(row),
+        crate::session_rotation::span(held_for)
+    )
+}
+
 /// Whether the record's refusal to admit a thread's turn (`HubTurnWanted`)
 /// is worth asking again ([`Runner::hold_want`]): only the store failing to
 /// read or write what admitting it reads (SQL, JSON), never a writer that
@@ -3796,7 +3824,9 @@ impl Runner {
     /// so no node coming up tries it sooner. It is held for as long as any
     /// held turn is, whatever its tries, and is not watched for a limit.
     /// Past that it fails, not marked as lasting: whatever tries it again
-    /// holds it as long again, so it never fails often.
+    /// holds it as long again, so it never fails often. Held for the hub's
+    /// `provider_notice_after_ms`, it is told of once
+    /// ([`Runner::tell_provider_wait`]).
     pub(super) async fn hold_provider_answer(&mut self, thread: &ThreadId, message: &str, why: &str) {
         self.hold_start(thread, message, why, HoldFor::ProviderAnswer).await;
     }
@@ -3822,11 +3852,40 @@ impl Runner {
             HoldFor::GatewayLink => signin_wait(attempts, least, most.min(GATEWAY_LINK_WAIT_MOST)),
             HoldFor::ProviderAnswer => signin_wait(attempts, crate::codex_security::PROBE_UNVERIFIED_KEPT, PROVIDER_ANSWER_WAIT_MOST),
         };
-        self.signin_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind });
+        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.is_some_and(|held| held.noticed) };
+        let untold = provider_wait_untold(&held, now, self.config.provider_notice_after_ms);
+        self.signin_held.insert(thread.clone(), held);
         eprintln!("pill-hub: warning: thread {thread}'s turn was not started: {why}; nothing was granted or taken back; reading again in {}ms (attempt {attempts})", wait.as_millis());
         self.later(wait, Msg::SigninRetry { thread: thread.clone(), message: message.to_owned() });
         if kind == HoldFor::Record {
             self.watch_held(thread).await;
+        }
+        if untold && self.tell_provider_wait(thread, message, now.saturating_sub(since), why).await {
+            if let Some(held) = self.signin_held.get_mut(thread).filter(|held| held.message == message) {
+                held.noticed = true;
+            }
+        }
+    }
+
+    /// One notice of a turn that waits for its API provider to answer
+    /// ([`Runner::hold_provider_answer`]), kept in the record under its
+    /// thread's project for Hive and diagnostics (as
+    /// [`quiet_undecided_notice`] is), keyed by the thread and the message
+    /// held, so the record posts it once however often the hub restarts. An
+    /// operational alert (`Actor::Hub`): never listed in the member's Inbox.
+    /// Whether the record has it: not, it is posted at the next try.
+    async fn tell_provider_wait(&self, thread: &ThreadId, message: &str, held_for: Millis, why: &str) -> bool {
+        let row = self.thread(thread).await;
+        let text = provider_wait_notice(row.as_ref(), held_for, why);
+        let key = format!("provider-wait:{thread}:{message}");
+        let project = row.and_then(|row| row.project);
+        let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project, thread: Some(thread.clone()), supersedes: Vec::new() });
+        match self.record.hub(format!("notice:{key}"), post).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("pill-hub: a notice could not be posted: {err}");
+                false
+            }
         }
     }
 

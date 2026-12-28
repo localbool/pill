@@ -1953,7 +1953,20 @@ fn pill_router_serves_again_only_when_something_came_back() {
     assert!(pill_router_serves_again(&synced(true, serde_json::json!([]))));
     assert!(pill_router_serves_again(&synced(false, serde_json::json!(["gpt-6-sol"]))));
     assert!(!pill_router_serves_again(&synced(false, serde_json::json!([]))));
-    assert!(!pill_router_serves_again(&watch_event(EventKind::PillRouterSynced, RowKind::Workspace, WORKSPACE_KEY, Actor::Hub, serde_json::json!({ "ok": false, "recovered": false }))));
+    let said = |kind: EventKind, detail: serde_json::Value| watch_event(kind, RowKind::Workspace, WORKSPACE_KEY, Actor::Hub, detail);
+    assert!(!pill_router_serves_again(&said(EventKind::PillRouterSynced, serde_json::json!({ "ok": false, "recovered": false }))));
+    // Saying what it serves where it did not, or routing a model otherwise:
+    // the second alone may name a harness.
+    let gained = said(EventKind::PillRouterSynced, serde_json::json!({ "ok": true, "recovered": false, "available_again": [], "capabilities_gained": true }));
+    assert!(pill_router_serves_again(&gained) && !pill_router_routes_otherwise(&gained));
+    let routed = said(EventKind::PillRouterSynced, serde_json::json!({ "ok": true, "recovered": false, "available_again": [], "routing_changed": ["gpt-6-sol"] }));
+    assert!(pill_router_serves_again(&routed) && pill_router_routes_otherwise(&routed));
+    for detail in [serde_json::json!({ "ok": true, "capabilities_gained": false }), serde_json::json!({ "ok": true, "routing_changed": [] })] {
+        let same = said(EventKind::PillRouterSynced, detail.clone());
+        assert!(!pill_router_serves_again(&same) && !pill_router_routes_otherwise(&same), "{detail}");
+    }
+    let other_kind = said(EventKind::PillRouterSet, serde_json::json!({ "capabilities_gained": true, "routing_changed": ["gpt-6-sol"] }));
+    assert!(!pill_router_serves_again(&other_kind) && !pill_router_routes_otherwise(&other_kind));
 }
 
 /// A turn held for its provider to answer never asks again while the last
@@ -1964,6 +1977,39 @@ fn a_turn_held_for_its_provider_asks_again_once_no_answer_is_kept_no_more() {
     let waits: Vec<Duration> = (1..=5).map(|attempt| signin_wait(attempt, kept, PROVIDER_ANSWER_WAIT_MOST)).collect();
     assert_eq!(waits, [15, 30, 60, 60, 60].map(Duration::from_secs));
     assert!(waits.iter().all(|wait| *wait >= kept));
+}
+
+/// The wait of a turn held for its provider is told of once, as it has
+/// lasted long enough: never one held for anything else, nor again once
+/// told, through each time its provider is asked meanwhile.
+#[test]
+fn a_wait_for_a_provider_is_told_of_once_and_only_when_long() {
+    let asked = held_while_asked(None, "m-1", 1_000, 5_000);
+    assert_eq!((asked.message.as_str(), asked.attempts, asked.since, asked.until, asked.hold, asked.noticed), ("m-1", 0, 1_000, 5_000, HoldFor::ProviderAnswer, false));
+    let held = LeaseHold { attempts: 3, ..asked };
+    assert!(!provider_wait_untold(&held, 180_999, 180_000));
+    assert!(provider_wait_untold(&held, 181_000, 180_000));
+    assert!(!provider_wait_untold(&held, 0, 1), "a clock that stepped back");
+    for hold in [HoldFor::Record, HoldFor::GatewayLink] {
+        assert!(!provider_wait_untold(&LeaseHold { hold, ..held.clone() }, 181_000, 180_000), "{hold:?}");
+    }
+    let told = LeaseHold { noticed: true, ..held };
+    assert!(!provider_wait_untold(&told, 9_000_000, 180_000));
+    let again = held_while_asked(Some(told), "m-1", 200_000, 204_000);
+    assert_eq!((again.attempts, again.since, again.until, again.noticed), (3, 1_000, 204_000, true), "asked again: the same wait, told of already");
+}
+
+/// What the notice of that wait says: the thread by its title, how long,
+/// why, and what happens next, with no code of the hub's own.
+#[test]
+fn the_notice_of_a_wait_for_a_provider_is_plain() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    row.title = "Scan the site".into();
+    let said = provider_wait_notice(Some(&row), 200_000, &crate::codex_security::unverified_router_refusal());
+    assert!(said.starts_with("\"Scan the site\" has waited 3m to start because its provider does not answer. Codex Security cannot confirm"), "{said}");
+    assert!(said.ends_with(" Pill keeps asking until the provider answers or the thread is stopped."), "{said}");
+    assert!(!said.contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED) && !said.contains("://"), "{said}");
 }
 
 /// Why a turn has no harness says what its thread names: a role that names

@@ -254,6 +254,9 @@ pub struct Config {
     /// How long after its first limit a turn is still run again; past this
     /// it fails with the error it last stopped at.
     pub retry_for_most_ms: u64,
+    /// How long a turn of Codex Security waits for its API provider to
+    /// answer before the hub posts its one notice of the wait.
+    pub provider_notice_after_ms: u64,
     /// What a thread is told when its turn is run again after a limit.
     pub retry_text: String,
     /// How often each harness's usage-limit watch looks whether the
@@ -730,6 +733,7 @@ impl Config {
             retry_least_ms: 1_000,
             retry_tries_most: 40,
             retry_for_most_ms: 6 * 3_600_000,
+            provider_notice_after_ms: 180_000,
             limit_watch_ms: 30_000,
             limit_drain_step_ms: 1_500,
             limit_drain_jitter_ms: 750,

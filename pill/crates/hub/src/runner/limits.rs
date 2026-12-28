@@ -103,10 +103,21 @@ pub(super) fn pill_router_recovered(event: &Event) -> bool {
 }
 
 /// Whether `event` says pill-router serves something it did not at its
-/// last look: it answers again ([`pill_router_recovered`]), or serves a
-/// model again or anew (`available_again`). Never an answer like the last.
+/// last look: it answers again ([`pill_router_recovered`]), serves a model
+/// again or anew (`available_again`), says what it serves where it did not
+/// (`capabilities_gained`), or routes a model otherwise
+/// ([`pill_router_routes_otherwise`]). Never an answer like the last.
 pub(super) fn pill_router_serves_again(event: &Event) -> bool {
-    pill_router_recovered(event) || (event.kind == EventKind::PillRouterSynced && event.detail["available_again"].as_array().is_some_and(|models| !models.is_empty()))
+    pill_router_recovered(event)
+        || pill_router_routes_otherwise(event)
+        || (event.kind == EventKind::PillRouterSynced && (event.detail["capabilities_gained"] == true || event.detail["available_again"].as_array().is_some_and(|models| !models.is_empty())))
+}
+
+/// Whether `event` says pill-router serves a model it served at its last
+/// look to other harnesses, by other aliases or in other wires
+/// (`routing_changed`), which may name a harness for a thread that had none.
+pub(super) fn pill_router_routes_otherwise(event: &Event) -> bool {
+    event.kind == EventKind::PillRouterSynced && event.detail["routing_changed"].as_array().is_some_and(|models| !models.is_empty())
 }
 
 /// Whether `event` may change what the gateway is told of the accounts
@@ -2931,18 +2942,27 @@ impl Runner {
 
     /// The threads whose message, refused for what they run on
     /// (`runs_refused`), one of `runs_on` may repair
-    /// ([`runs_on_lifts_refusal`]), or pill-router serving again
-    /// (`router_back`, [`pill_router_serves_again`]) where its word may have
-    /// refused it.
-    pub(super) async fn runs_refused_lifted_by(&self, runs_on: &[&Event], router_back: bool) -> std::collections::HashSet<ThreadId> {
+    /// ([`runs_on_lifts_refusal`]), or, of all its `events`, one of
+    /// pill-router's: serving again ([`pill_router_serves_again`]), or any
+    /// model turned on there, where its word may have refused it (whatever
+    /// the model: a thread may name it by an alias, and the event by its
+    /// id); or a model routed otherwise ([`pill_router_routes_otherwise`]),
+    /// where no harness was named for it either.
+    pub(super) async fn runs_refused_lifted_by(&self, runs_on: &[&Event], events: &[Event]) -> std::collections::HashSet<ThreadId> {
         let mut lifted = std::collections::HashSet::new();
+        let router_back = events.iter().any(pill_router_serves_again) || runs_on.iter().any(|event| event.kind == EventKind::PillRouterModelSet);
+        let routed_otherwise = events.iter().any(pill_router_routes_otherwise);
         if runs_on.is_empty() && !router_back {
             return lifted;
         }
         // Only a model up again is weighed by the role's order.
         let by_role = runs_on.iter().any(|event| event.kind == EventKind::ModelStateSet);
         for (thread, runs) in self.runs_refused.iter().filter(|(thread, _)| self.runs_refusal_holds(thread)) {
-            if router_back && runs.kind == RunsRefusalKind::PolicyOrRouter {
+            let by_router = match runs.kind {
+                RunsRefusalKind::PolicyOrRouter => router_back,
+                RunsRefusalKind::NoHarness => routed_otherwise,
+            };
+            if by_router {
                 lifted.insert(thread.clone());
                 continue;
             }

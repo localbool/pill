@@ -780,11 +780,13 @@ pub(crate) struct Runner {
     /// by someone's message, an edit of it, a change to the thread itself,
     /// or one of what it runs on: the routing, an account set up otherwise
     /// ([`account_config_changed`]), or its own role, model or harness
-    /// ([`runs_on_lifts_refusal`]). pill-router answering again, or serving
-    /// a model again, lets go only of one that may have been judged by it
-    /// ([`RunsRefusalKind::PolicyOrRouter`]). Never a provider that gave no
-    /// answer, which is held instead ([`Runner::hold_provider_answer`]).
-    /// Honoured only while `refused` names the same message.
+    /// ([`runs_on_lifts_refusal`]). pill-router answering again, serving a
+    /// model again or having one turned on lets go only of one that may have
+    /// been judged by it ([`RunsRefusalKind::PolicyOrRouter`]); routing one
+    /// otherwise, of one no harness was named for too. Never a provider that
+    /// gave no answer, which is held instead
+    /// ([`Runner::hold_provider_answer`]). Honoured only while `refused`
+    /// names the same message.
     pub runs_refused: HashMap<ThreadId, RunsRefused>,
     /// What a turn that was cut under its harness was told, read from its
     /// transcript, to be run again ahead of the thread's queue.
@@ -1248,10 +1250,15 @@ pub(crate) struct Runner {
     /// Turns waiting to ask again for a lease the broker could not give
     /// yet: by thread.
     pub lease_held: HashMap<ThreadId, LeaseHold>,
-    /// Turns that could not start because the record did not answer what
-    /// they start from (their sign-in, where heavy jobs run): each waits and
-    /// reads again ([`Runner::hold_signin`], [`Msg::SigninRetry`]), within
-    /// the tries and time any held turn is given. Apart from B69's
+    /// Turns that could not start yet, each for what its
+    /// [`LeaseHold::hold`] says: the record did not answer what they start
+    /// from (their sign-in, where heavy jobs run; [`Runner::hold_signin`]),
+    /// Pill's gateway is not connected to the hub
+    /// ([`Runner::hold_gateway_link`]), or the API provider of a turn of
+    /// Codex Security is being asked whether it is a pill-router, or did not
+    /// answer ([`Runner::hold_provider_answer`]). Each waits and is
+    /// dispatched again ([`Msg::SigninRetry`]), within the time any held
+    /// turn is given (and, for the record, its tries). Apart from B69's
     /// `resume_after`: nothing ran, and nothing is run again.
     pub signin_held: HashMap<ThreadId, LeaseHold>,
     /// Threads whose message the record could not be asked to run, because
@@ -2832,12 +2839,12 @@ impl Runner {
         // only by a change that may repair that: the routing, an account set
         // up otherwise (never a limit that ended), what that thread itself
         // runs on, or, where pill-router's word may have refused it,
-        // pill-router serving again. Tried again at any of the rest, it
-        // would only fail again, each time.
+        // pill-router serving again or otherwise. Tried again at any of the
+        // rest, it would only fail again, each time.
         let runs_config_moved = !self.runs_refused.is_empty() && (routing_moved || events.iter().any(account_config_changed));
         let runs_lifted = match runs_config_moved || self.runs_refused.is_empty() {
             true => Default::default(),
-            false => self.runs_refused_lifted_by(&runs_on, events.iter().any(pill_router_serves_again)).await,
+            false => self.runs_refused_lifted_by(&runs_on, &events).await,
         };
         if (repaired || runs_config_moved || !runs_lifted.is_empty()) && !self.refused.is_empty() {
             let parked: Vec<ThreadId> = self.refused.keys().filter(|thread| self.limit_watch.is_outage_parked(thread)).cloned().collect();
@@ -3486,11 +3493,12 @@ impl Runner {
                 (EventKind::ThreadInterruptAsked, Some(thread))
                     if self.signin_held.contains_key(&thread) && !self.handed.contains_key(&thread) && !self.transcripts.view(&thread).is_some_and(|view| view.turn_open) =>
                 {
-                    // Held while the record could not say how its turn
-                    // starts: nothing was sent to its node, so the stop ends
-                    // the turn here, and its message leaves the queue for
-                    // good, as a stop before a turn began takes it: never
-                    // run once the record answers again.
+                    // Held until the record says how its turn starts, Pill's
+                    // gateway connects or its provider answers: nothing was
+                    // sent to its node, so the stop ends the turn here, and
+                    // its message leaves the queue for good, as a stop
+                    // before a turn began takes it: never run once what it
+                    // waited for is there.
                     let Some(held) = self.signin_held.remove(&thread) else { continue };
                     if held.message.starts_with(AGAIN) {
                         if self.again.get(&thread).is_some_and(|m| m.id == held.message) {

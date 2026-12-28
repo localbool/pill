@@ -335,8 +335,10 @@ pub fn pill_router_provider_refusal(account: &Account, model: Option<&str>, serv
 
 /// How long what a provider answered about being pill-router is kept.
 const PROBE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
-/// How long a provider that could not be asked is kept as such: on a
-/// private network it is refused meanwhile, never asked again on every turn.
+/// How long a provider that could not be asked is kept as such, never asked
+/// again on every turn: on a private network, a turn that only its answer
+/// stops is held meanwhile, not refused ([`TurnCheck::Defer`]), and asks
+/// again once this is over.
 pub const PROBE_UNVERIFIED_KEPT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How long a provider is given to answer whether it is pill-router.
 pub const PROBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
