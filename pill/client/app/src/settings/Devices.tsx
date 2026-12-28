@@ -40,7 +40,7 @@ import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
-import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, linkableMachines, runsOf, selfDevice, sortDevices } from "./deviceState";
+import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, linkableMachines, mayBeMachine, runsOf, selfDevice, sortDevices } from "./deviceState";
 import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
 
@@ -789,7 +789,7 @@ export function devicesIndex(): Array<{ words: string; name: string; path: strin
     { name: "Pair a device", path: ["pair"], words: "pairing link code scan qr add phone tablet sign in tailscale relay pill.link" },
     { name: "Signed in", path: [], words: `devices sessions screens${activityKept() ? " last active" : ""}` },
     { name: "Connections", path: ["connections"], words: "ways to reach your hub this device route address pill.link tailscale local network lan pin hub key trust" },
-    ...deviceNames().map((d) => ({ name: d.name, path: [d.id], words: `${d.runs} rename${deviceNodeOffered() ? " machine" : ""}` })),
+    ...deviceNames().map((d) => ({ name: d.name, path: [d.id], words: `${d.runs} rename` })),
     { name: "Sign out a device", path: [], words: "revoke remove log out" },
   ];
 }
@@ -1090,26 +1090,37 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
 /**
  * "Machine": which of the workspace's machines a device runs on, `None` until one is said. The device's own member, and
  * the owner, choose it from a sheet; anyone else reads it. Drawn on a hub that keeps it alone, where there is a machine
- * to choose or one is chosen.
+ * to choose or one is chosen; for a phone or a tablet, which is no machine, only while one is. `nodes`, and whether they
+ * are all here (`loaded`), are the page's own, read as its devices are, so the row comes with the others.
  */
-function MachineRow(props: { d: Row; mine: boolean }): JSX.Element {
-  const nodes = useRows("node", () => ({ kind: "node", order: [{ field: "name" }] }));
+function MachineRow(props: { d: Row; mine: boolean; nodes: Row[]; loaded: boolean }): JSX.Element {
   const me = useRow("member", () => status()?.member);
-  const { why, busy, act, setWhy } = useAct("Not saved");
+  const { busy, run } = useAct("Not saved");
   const [open, setOpen] = createSignal(false);
-  const linked = () => str(props.d.node);
-  const machines = createMemo(() => linkableMachines(nodes(), linked()));
-  const name = () => (linked() ? str(machines().find((n) => str(n.id) === linked())?.name) || "A machine" : "None");
+  // What was picked, shown at once and until the row holds it: the hub answers a write (`rev`) before its row comes, and
+  // the row as it was would show in between.
+  const [chosen, setChosen] = createSignal<{ node: string; rev: number } | null>(null);
+  const linked = () => {
+    const c = chosen();
+    return c && Number(props.d.rev ?? 0) < c.rev ? c.node : str(props.d.node);
+  };
+  const machines = createMemo(() => linkableMachines(props.nodes, linked()));
+  const name = () => (linked() ? str(machines().find((n) => str(n.id) === linked())?.name) || (props.loaded ? "A machine" : "") : "None");
   const mayChoose = () => props.mine || me()?.role === "owner";
   const choose = (node: string) => {
     if (busy()) return;
-    if (node === linked()) return void setOpen(false);
-    void act("device.set_node", { device: str(props.d.id), node: node || null }).then((ok) => ok && setOpen(false));
+    setOpen(false);
+    if (node === linked()) return;
+    setChosen({ node, rev: Infinity });
+    void run("device.set_node", { device: str(props.d.id), node: node || null }).then((a) => {
+      setChosen(a.ok ? { node, rev: a.rev } : null);
+      if (!a.ok) toast({ text: a.why, tone: "fault" });
+    });
   };
   const value = () => <span class="u-set-v">{name()}</span>;
   const option = (node: string, label: string, line?: string) => (
     <li role="none">
-      <button type="button" class="us-row" role="radio" data-machine={node} aria-checked={node === linked() ? "true" : "false"} aria-disabled={busy() ? "true" : undefined} onClick={() => choose(node)}>
+      <button type="button" class="us-row" role="radio" data-machine={node} aria-checked={node === linked() ? "true" : "false"} onClick={() => choose(node)}>
         <LWords name={label} line={line} />
         <span class="us-row-e">
           <Ic i="i-check" class="ic s" />
@@ -1118,19 +1129,18 @@ function MachineRow(props: { d: Row; mine: boolean }): JSX.Element {
     </li>
   );
   return (
-    <Show when={deviceNodeOffered() && (machines().length > 0 || !!linked())}>
+    <Show when={deviceNodeOffered() && (!!linked() || (mayBeMachine(props.d) && machines().length > 0))}>
       <li>
         <Show when={mayChoose()} fallback={<LRow name="Machine" trail={value()} />}>
-          <LRow name="Machine" trail={value()} chevron onClick={() => (setWhy(""), setOpen(true))} />
+          <LRow name="Machine" trail={value()} chevron onClick={() => busy() || setOpen(true)} />
         </Show>
         <Sheet open={open()} title="Machine" onClose={() => setOpen(false)} initialFocus="[role=radio][aria-checked=true]">
-          <ul class="us-rows us-checks" role="radiogroup" aria-label="Machine" aria-busy={busy() ? "true" : undefined}>
+          <ul class="us-rows us-checks" role="radiogroup" aria-label="Machine">
             {option("", "None")}
             <For each={machines()} keyed={(n) => str(n.id)}>
               {(n) => option(str(n().id), str(n().name) || "A machine", str(n().os) || undefined)}
             </For>
           </ul>
-          <Why why={why()} />
         </Sheet>
       </li>
     </Show>
@@ -1140,6 +1150,7 @@ function MachineRow(props: { d: Row; mine: boolean }): JSX.Element {
 /** A device's page: its name (a text that renames it), its facts, what is kept on this one, and signing it out last. */
 function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
   const d = useDevicesData();
+  const nodes = useRowsLoaded("node", () => (deviceNodeOffered() ? { kind: "node", order: [{ field: "name" }] } : null));
   const now = useSecond();
   const x = createMemo(() => (d.shown().find((r) => str(r.id) === props.id) ?? null) as Row | null);
   const here = () => props.id === d.self();
@@ -1203,7 +1214,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
                 </li>
               )}
             </Show>
-            <MachineRow d={x()!} mine={own()} />
+            <MachineRow d={x()!} mine={own()} nodes={nodes.rows()} loaded={nodes.loaded()} />
             <Show when={activityKept()}>
               <li>
                 <LRow name="Last active" second={lastAt()} trail={<LastActive page d={x()!} here={here()} now={now()} />} />

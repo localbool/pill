@@ -339,7 +339,7 @@ const speaking = (locale, read) => {
 const deviceSays = () => {
   const state = read("settings/deviceState.ts");
   const body = `${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
-  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, linkableMachines, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, mayBeMachine, linkableMachines, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function("ago", "saysDate", js)(ago, saysDate);
 };
 
@@ -591,7 +591,7 @@ test("a hub that does not say it keeps when devices were last active: what this 
 });
 
 test("a device's Machine: which may be chosen, by whom, and only on a hub that keeps it", () => {
-  const { linkableMachines } = deviceSays();
+  const { linkableMachines, mayBeMachine } = deviceSays();
   const nodes = [
     { id: "mini", name: "Mac mini" },
     { id: "air", name: "Air" },
@@ -603,10 +603,21 @@ test("a device's Machine: which may be chosen, by whom, and only on a hub that k
   assert.deepEqual(linkableMachines(nodes, "mini").map((n) => n.id), ["air", "mini"]);
   assert.deepEqual(linkableMachines(nodes, "srv").map((n) => n.id), ["air", "mini", "srv"], "the one it is linked to stays listed");
   const row = tsx.Devices.match(/function MachineRow[\s\S]*?\n\}/)[0];
-  assert.match(row, /<Show when=\{deviceNodeOffered\(\) && \(machines\(\)\.length > 0 \|\| !!linked\(\)\)\}>/);
+  // A phone or a tablet is no machine: its row is there only while it is linked, to be taken away.
+  assert.match(row, /<Show when=\{deviceNodeOffered\(\) && \(!!linked\(\) \|\| \(mayBeMachine\(props\.d\) && machines\(\)\.length > 0\)\)\}>/);
+  for (const os of ["iOS 26", "iPadOS 26.1", "Android 16", "iOS"]) assert.equal(mayBeMachine({ os }), false, os);
+  for (const os of ["macOS 26", "Ubuntu 24.04", "Windows 11", "", undefined, "iOSish"]) assert.equal(mayBeMachine({ os }), true, String(os));
   assert.match(row, /const mayChoose = \(\) => props\.mine \|\| me\(\)\?\.role === "owner";/);
-  assert.match(row, /act\("device\.set_node", \{ device: str\(props\.d\.id\), node: node \|\| null \}\)/);
-  assert.match(tsx.Devices, /<MachineRow d=\{x\(\)!\} mine=\{own\(\)\} \/>\s*<Show when=\{activityKept\(\)\}>\s*<li>\s*<LRow name="Last active"/, "above Last active");
+  assert.match(row, /run\("device\.set_node", \{ device: str\(props\.d\.id\), node: node \|\| null \}\)/);
+  // The sheet closes on the press, the row says the pick at once, and a refusal is a toast: nothing waits in the sheet.
+  assert.match(row, /if \(busy\(\)\) return;\s*setOpen\(false\);\s*if \(node === linked\(\)\) return;\s*setChosen\(\{ node, rev: Infinity \}\);/);
+  assert.match(row, /setChosen\(a\.ok \? \{ node, rev: a\.rev \} : null\);\s*if \(!a\.ok\) toast\(\{ text: a\.why, tone: "fault" \}\);/);
+  assert.doesNotMatch(row, /<Why\b/);
+  // The machines are read with the devices, by the page: none is named "A machine" while they are on their way.
+  assert.match(row, /\(props\.loaded \? "A machine" : ""\)/);
+  assert.doesNotMatch(row, /useRows/);
+  assert.match(tsx.Devices.match(/function DevicePage[\s\S]*?\n\}/)[0], /const d = useDevicesData\(\);\s*const nodes = useRowsLoaded\("node", /);
+  assert.match(tsx.Devices, /<MachineRow d=\{x\(\)!\} mine=\{own\(\)\} nodes=\{nodes\.rows\(\)\} loaded=\{nodes\.loaded\(\)\} \/>\s*<Show when=\{activityKept\(\)\}>\s*<li>\s*<LRow name="Last active"/, "above Last active");
   assert.doesNotMatch(row, /[>"`](Node|Nodes)\b/, "a machine, never a node");
   // Offered only where the hub said both: it knows the command, and shows when devices were last active.
   assert.match(read("features.ts"), /export const deviceNodeOffered = \(\): boolean => hasFeature\("device_last_active"\) && status\(\)\?\.features\?\.includes\(DEVICE_NODE_LINK_FEATURE\) === true;/);
@@ -630,6 +641,103 @@ test("the desktop app's screen is linked to its machine once, and never again af
   for (const [d, n] of [[undefined, node], [null, node], [{ ...device, revoked: true }, node], [device, undefined], [device, null], [device, { ...node, revoked: true }], [device, { ...node, sandbox: "sbx" }]]) assert.equal(linkStep(d, n, false), "");
   assert.match(src, /desktopMode\(\) !== "local"/, "never connected to another device's Pill");
   assert.match(read("App.tsx"), /"__pillHere" in globalThis && import\("\.\/shell\/deviceNode"\)/, "fetched by the desktop app alone");
+});
+
+/** `linkThisDevice` as the desktop app starts it, over a stand-in of the sync: what it sends, and what it keeps. */
+async function desktopApp({ caughtUp = false, device = { id: "dev" }, node = { id: "nod" }, answer = { ok: true }, kept = {} } = {}) {
+  const at = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+  const solid = await import(at);
+  const held = new Map(Object.entries(kept));
+  const [status, setStatus] = solid.createSignal({ caughtUp, device: "dev" }, { ownedWrite: true });
+  const [rows, setRows] = solid.createSignal({ device, node }, { ownedWrite: true });
+  const sent = [];
+  globalThis.__deviceNode = { status, useRow: (kind, id) => () => (id() ? rows()[kind] : undefined), send: (name, args) => (sent.push([name, args]), { answer: Promise.resolve().then(() => (typeof answer === "function" ? answer() : answer)) }) };
+  globalThis.localStorage = { getItem: (k) => held.get(k) ?? null, setItem: (k, v) => void held.set(k, v) };
+  const [{ linkThisDevice }] = await loadMany(["shell/deviceNode"], {
+    "solid-js": `import { createEffect, createRoot, runWithOwner } from "${at}";`,
+    "../features": "const deviceNodeOffered = () => true;",
+    "../settings/integrations/api": "const hereMachine = () => 'nod';",
+    "../settings/deviceState": "const selfDevice = () => globalThis.__deviceNode.status().device;",
+    "../sync": "const { send, status, useRow } = globalThis.__deviceNode;",
+    "../ui": "const str = (v) => (typeof v === 'string' ? v : '');",
+    "./workspace": "const desktopMode = () => 'local';",
+  });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) solid.flush(), await new Promise((r) => setTimeout(r, 0));
+  };
+  linkThisDevice();
+  await settle();
+  return { sent, held, settle, setStatus, setRows };
+}
+const LINK = [["device.set_node", { device: "dev", node: "nod" }]];
+const TRIED = "pill.device-node.dev.nod";
+
+test("the desktop app links its screen only once caught up: a copy kept from before never undoes what its member chose since", async () => {
+  const storage = globalThis.localStorage;
+  try {
+    // The copy still says no machine: another screen linked it to one, or this machine lost its access, meanwhile.
+    for (const now of [{ device: { id: "dev", node: "other" }, node: { id: "nod" } }, { device: { id: "dev" }, node: { id: "nod", revoked: true } }]) {
+      const app = await desktopApp();
+      assert.deepEqual(app.sent, [], "nothing is sent by a copy that is behind");
+      app.setRows(now);
+      app.setStatus({ caughtUp: true, device: "dev" });
+      await app.settle();
+      assert.deepEqual(app.sent, [], "nor once it has the choice");
+      assert.equal(app.held.has(TRIED), !!now.device.node, "which stands, taken away again too");
+    }
+    const app = await desktopApp();
+    app.setStatus({ caughtUp: true, device: "dev" });
+    await app.settle();
+    assert.deepEqual(app.sent, LINK, "caught up and still on none, it is linked");
+    // The line drops and catches up again: once a start.
+    app.setStatus({ caughtUp: false, device: "dev" });
+    await app.settle();
+    app.setStatus({ caughtUp: true, device: "dev" });
+    await app.settle();
+    assert.deepEqual(app.sent, LINK);
+  } finally {
+    globalThis.localStorage = storage;
+    delete globalThis.__deviceNode;
+  }
+});
+
+test("a link the hub could not make just then is asked for again at the next start; one made, or refused for good, never", async () => {
+  const storage = globalThis.localStorage;
+  const refused = (why) => ({ ok: false, rejected: { why }, reason: why });
+  try {
+    for (const [what, answer, settled] of [
+      ["ok", { ok: true }, true],
+      ["not_allowed", refused("not_allowed"), true],
+      ["invalid", refused("invalid"), true],
+      ["not_found", refused("not_found"), true],
+      ["failed (its disk is full)", refused("failed"), false],
+      ["full", refused("full"), false],
+      ["conflict (frozen for its move)", refused("conflict"), false],
+      ["a refusal with no reason", { ok: false }, false],
+      ["an answer that was lost", () => Promise.reject(new Error("the line closed")), false],
+    ]) {
+      const first = await desktopApp({ caughtUp: true, answer });
+      assert.deepEqual([first.sent, first.held.has(TRIED)], [LINK, settled], what);
+      // The next start, with what the last one kept.
+      const next = await desktopApp({ caughtUp: true, kept: Object.fromEntries(first.held) });
+      assert.deepEqual(next.sent, settled ? [] : LINK, `${what}: the next start`);
+    }
+  } finally {
+    globalThis.localStorage = storage;
+    delete globalThis.__deviceNode;
+  }
+});
+
+test("Settings' search finds a device by its name and what it runs: \"mac\" is no iPhone, though it may be linked to a machine", async () => {
+  const [{ wordsFound }] = await loadMany(["settings/find"]);
+  const { runsOf } = deviceSays();
+  const js = ts.transpileModule(tsx.Devices.match(/export function devicesIndex[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const devices = [{ name: "iPhone", os: "iOS 26", client: "pill.dev app" }, { name: "Studio screen", os: "Ubuntu 24.04", client: "Firefox" }, { name: "MacBook Air", os: "macOS 26", client: "Safari" }];
+  const index = new Function("deviceNames", "activityKept", "deviceNodeOffered", `${js}\nreturn devicesIndex;`)(() => devices.map((d) => ({ id: d.name, name: d.name, runs: runsOf(d) })), () => true, () => true)();
+  const found = (typed) => index.filter((e) => wordsFound(`${e.name} ${e.words}`, typed)).map((e) => e.name);
+  assert.deepEqual(found("mac"), ["MacBook Air"]);
+  assert.deepEqual(found("ios"), ["iPhone"]);
+  assert.deepEqual(found("machine"), []);
 });
 
 test("the list of areas: what Models, Voice and Devices say of themselves, and what waits there", () => {

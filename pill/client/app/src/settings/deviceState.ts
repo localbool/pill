@@ -61,6 +61,9 @@ export function defaultVia(c: ReturnType<typeof connectionOf>): Via {
 /** What a device runs: its system and what it runs in, where it said either. */
 export const runsOf = (d: Row): string => [str(d.os), str(d.client)].filter(Boolean).join(", ");
 
+/** Whether a device can be a machine too: a phone or a tablet never is. */
+export const mayBeMachine = (d: Row): boolean => !/^(iOS|iPadOS|Android)\b/.test(str(d.os));
+
 /**
  * The machines a device may be said to run on, by name: those with their access, never a cloud sandbox nor a server an
  * agent made for itself. The one it is linked to (`linked`) stays listed whatever it is.

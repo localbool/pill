@@ -7,7 +7,7 @@ import type { Row } from "@pill/sync";
 import { deviceNodeOffered } from "../features";
 import { hereMachine } from "../settings/integrations/api";
 import { selfDevice } from "../settings/deviceState";
-import { send, useRow } from "../sync";
+import { send, status, useRow } from "../sync";
 import { str } from "../ui";
 import { desktopMode } from "./workspace";
 
@@ -23,6 +23,11 @@ export function linkStep(device: Row | null | undefined, node: Row | null | unde
   if (str(device.node)) return "keep";
   return node && !node.revoked && !node.sandbox ? "link" : "";
 }
+
+/** The hub's refusals that would be the same at every start. Any other (it is full, busy or being moved) may pass. */
+const FINAL = new Set<unknown>(["invalid", "not_allowed", "not_found"]);
+/** Whether the hub's answer settles the link for good, made or refused, so it is never asked for again. */
+export const linkSettled = (answer: { ok: boolean; rejected?: { why?: unknown } | null }): boolean => answer.ok || FINAL.has(answer.rejected?.why);
 
 const tried = (key: string): boolean => {
   try {
@@ -47,7 +52,9 @@ export function linkThisDevice(): void {
   following = true;
   runWithOwner(null, () =>
     createRoot(() => {
-      const self = () => (deviceNodeOffered() ? selfDevice() : "");
+      // Read only once caught up: a copy kept from before may lack the link its member made, or took away, since, or
+      // that the machine lost its access, and a link made by it would undo theirs.
+      const self = () => (status()?.caughtUp && deviceNodeOffered() ? selfDevice() : "");
       const device = useRow("device", self);
       const node = useRow("node", () => (self() ? here : ""));
       const asked = new Set<string>();
@@ -61,8 +68,13 @@ export function linkThisDevice(): void {
           if (!step) return;
           if (step === "keep") return keep(key);
           asked.add(key);
-          // Answered, whichever way, it is not asked again; one whose answer was lost is, at the next start.
-          send("device.set_node", { device: id, node: here }).answer.then(() => keep(key), () => undefined);
+          // A refusal is an answer too: one that may pass, or an answer that was lost, is asked again at the next start.
+          send("device.set_node", { device: id, node: here }).answer.then(
+            (answer) => {
+              if (linkSettled(answer)) keep(key);
+            },
+            () => undefined,
+          );
         },
       );
     }),
