@@ -597,7 +597,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         let path = pill_proto::normal_path(path).unwrap_or_else(|| path.trim().to_owned());
         return invalid(format!("an item never names a thread's own folder: `{path}`; leave `paths` out and share the files another way (a page, a board post, the repo), or name a path outside `~/.pill` you already hold; to hand a worker your own folder, start it with `thread_create` `paths` and `claim_item`"));
     }
-    let paths = pill_proto::task_paths_ok(&a.paths).or_else(invalid)?;
+    let paths = pill_proto::task_paths_ok(&a.paths).or_else(|why| invalid(format!("paths: {why}")))?;
     paths_the_caller_holds(ctx, &paths)?;
     // The wall the new item is on: its owing thread's and its project's
     // work, taken together, as `item_wall` reads it once it is filed.

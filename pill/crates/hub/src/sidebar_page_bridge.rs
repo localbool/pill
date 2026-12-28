@@ -1223,7 +1223,8 @@ async fn call_unboxed(record: &Record, with: &ReadWith<'_>, actor: &Actor, args:
     if let Err(why) = record.hub(format!("spg-note:{}:v{version}:{call}", page.id), pill_proto::Command::HubSidebarPageCalled(noted)).await {
         eprintln!("pill-hub: a call page {} made through its bridge ({name}) was not noted: {why}", page.id);
     }
-    let mut answer = crate::tools::command_answer(&applied);
+    // Read by the member viewing the page: an ask it raised, whole.
+    let mut answer = crate::tools::whole_command_answer(&applied);
     answer["tool"] = json!(name);
     answer["command"] = json!(id);
     answer["via"] = json!(format!("via page \"{}\" v{version}", page.title));

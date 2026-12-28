@@ -250,7 +250,7 @@ async fn a_projects_hive_uploads_and_sets_its_own_icon_at_once() {
     assert!(!offered.iter().any(|tool| tool.name == "picture_upload"), "a worker is offered the upload");
     running(&mut client, &mut node, &worker, 1).await;
     let refused = call(&mut node, "u2", &worker, "picture_upload", json!({ "data": base64_encode(b"GIF89a another picture") })).await;
-    assert!(refused.error.as_deref().is_some_and(|why| why.contains("not one of this thread's tools")), "{refused:?}");
+    assert_eq!(refused.error.as_deref(), Some("`picture_upload` is a Hive-only tool: finish your task and say in your report if the Hive should run it"), "{refused:?}");
     assert!(Pictures::new(data.join("pictures")).get(&Pictures::at_of(b"GIF89a another picture")).is_none());
     hub.stop().await;
 }

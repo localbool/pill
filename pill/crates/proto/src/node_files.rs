@@ -640,7 +640,9 @@ pub fn task_paths_ok_of(given: &[String], threads: &[&str]) -> Result<Vec<String
             return Err(format!("a task's path has no control characters: `{}`", path.escape_debug()));
         }
         if !(path.starts_with('/') || path == "~" || path.starts_with("~/")) {
-            return Err(format!("a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{path}` is not"));
+            // As it was given (`./repo`, `.`), never as put right: what
+            // the caller sent is what it looks for.
+            return Err(format!("a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{}` is not", raw.trim()));
         }
         if path.split('/').any(|part| part == "..") {
             return Err(format!("a task's path never climbs out with `..`: `{path}`"));

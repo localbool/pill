@@ -231,6 +231,28 @@ fn a_sandbox_job_sends_a_volume_or_login_folder_unasked_only_when_given() {
     assert_eq!(sends(&mut w, &worker, "~/.codex"), "ran");
 }
 
+/// Hill-Climb Wave 24C: a relative path an item names is refused by the
+/// name of its argument, with the path as given, and never made absolute;
+/// so is any other the rules refuse. Nothing is filed.
+#[test]
+fn a_refused_item_path_names_its_argument() {
+    let mut w = World::new();
+    let p = w.project("Film");
+    let hive: ThreadId = made(&w.ok(w.member(), started(&p, "Cut the trailer", &["/srv/footage"])));
+    for given in ["repo", "./repo", "pill/crates/hub", "."] {
+        for by in [World::agent(&hive), w.member()] {
+            let refused = w.refused(by, filed(&p, "Grade", &["/srv/footage", given]));
+            let Rejected::Invalid { reason } = &refused else { panic!("{given}: {refused:?}") };
+            assert_eq!(*reason, format!("paths: a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+        }
+    }
+    for given in ["/", "~/.ssh", "/srv/../etc"] {
+        let refused = w.refused(World::agent(&hive), filed(&p, "Grade", &[given])).to_string();
+        assert!(refused.contains("paths: a task ") || refused.contains("paths: a task's path "), "{given}: {refused}");
+    }
+    assert!(w.store.all::<Item>().unwrap().is_empty(), "a refused item was filed");
+}
+
 /// M4: a folder of logins the member has the project send with its work
 /// is given to its threads as their own: sent unasked, and passed on to
 /// the threads and items they make.

@@ -3013,7 +3013,9 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     let ask = raised(w.result(&call).await);
     assert_eq!(ask["title"], "Add Weatherdesk, in test", "{ask}");
     assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "Machine")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
-    let shown = ask["parts"][0]["blocks"].to_string();
+    // The thread is told its long texts cut short; the ask the owner reads,
+    // as the record holds it, says all of it.
+    let shown = w.client.ask_row(ask["id"].as_str().unwrap())["parts"][0]["blocks"].to_string();
     for part in ["DO_NOT_TRACK=1", "EXAMPLE_TOKEN", "example_1.4.2_linux_x86_64.tar.gz", "Deploy failed", "auth status --json", "api.example.com"] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
