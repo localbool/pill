@@ -1,6 +1,8 @@
 // The typefaces the Appearance choices offer, by name, each with the stack it is drawn in: the picker writes every
-// choice in its own face. The stacks are `appearance.css`'s, held to it by `test/appearance-settings.test.mjs`.
+// choice in its own face. The stacks are `appearance.css`'s, held to it by `test/appearance-settings.test.mjs`; each ends
+// in a tail said there once, which is the page's language's.
 
+import type { SupportedLocale } from "../i18n/types";
 import type { CodeFont, ReadingFont, UiFont } from "./types";
 
 export interface Face<V extends string> {
@@ -10,10 +12,10 @@ export interface Face<V extends string> {
   stack: string;
 }
 
-const INSTRUMENT = '"Instrument Sans", ui-sans-serif, system-ui, sans-serif';
-const SYSTEM = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
-const INTER = '"Pill Inter", ui-sans-serif, system-ui, sans-serif';
-const ATKINSON = '"Pill Atkinson Hyperlegible Next", ui-sans-serif, system-ui, sans-serif';
+const INSTRUMENT = '"Instrument Sans", var(--u-tail)';
+const SYSTEM = "var(--u-system)";
+const INTER = '"Pill Inter", var(--u-tail)';
+const ATKINSON = '"Pill Atkinson Hyperlegible Next", var(--u-tail)';
 
 export const UI_FACES: ReadonlyArray<Face<UiFont>> = [
   { value: "instrument_sans", name: "Instrument Sans", stack: INSTRUMENT },
@@ -24,17 +26,24 @@ export const UI_FACES: ReadonlyArray<Face<UiFont>> = [
 export const READING_FACES: ReadonlyArray<Face<ReadingFont>> = [
   { value: "same", name: "Same as interface", stack: "var(--u-sans)" },
   ...UI_FACES,
-  { value: "newsreader", name: "Newsreader", stack: '"Pill Newsreader", ui-serif, Georgia, serif' },
+  { value: "newsreader", name: "Newsreader", stack: '"Pill Newsreader", var(--u-tail-serif)' },
 ];
 export const CODE_FACES: ReadonlyArray<Face<CodeFont>> = [
-  { value: "jetbrains_mono", name: "JetBrains Mono", stack: '"JetBrains Mono", ui-monospace, monospace' },
-  { value: "system_mono", name: "System Mono", stack: 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", monospace' },
-  { value: "ibm_plex_mono", name: "IBM Plex Mono", stack: '"Pill IBM Plex Mono", ui-monospace, monospace' },
-  { value: "fira_code", name: "Fira Code", stack: '"Pill Fira Code", ui-monospace, monospace' },
+  { value: "jetbrains_mono", name: "JetBrains Mono", stack: '"JetBrains Mono", var(--u-tail-mono)' },
+  { value: "system_mono", name: "System Mono", stack: 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "Roboto Mono", var(--u-tail-mono)' },
+  { value: "ibm_plex_mono", name: "IBM Plex Mono", stack: '"Pill IBM Plex Mono", var(--u-tail-mono)' },
+  { value: "fira_code", name: "Fira Code", stack: '"Pill Fira Code", var(--u-tail-mono)' },
 ];
 
-/** What a choice is shown with, under its name. */
-export const SPECIMEN = { ui: "Aa Bb 0123", read: "Sphinx of black quartz, judge my vow.", code: "{ } => 0O 1lI" } as const;
+/**
+ * What a choice is shown with, under its name: in Chinese the opening of the Thousand Character Classic, the Latin kept
+ * beside it, as that is what each choice changes. Code is Latin in every language.
+ */
+export const SPECIMEN = {
+  en: { ui: "Aa Bb 0123", read: "Sphinx of black quartz, judge my vow.", code: "{ } => 0O 1lI" },
+  "zh-CN": { ui: "天地玄黄 Aa Bb 0123", read: "天地玄黄，宇宙洪荒。Sphinx 0123", code: "{ } => 0O 1lI" },
+  "zh-TW": { ui: "天地玄黃 Aa Bb 0123", read: "天地玄黃，宇宙洪荒。Sphinx 0123", code: "{ } => 0O 1lI" },
+} as const satisfies Record<SupportedLocale, { ui: string; read: string; code: string }>;
 
 /** Asks for the files of a list's faces, so each is drawn in its own as soon as it is in. Never rejects. */
 export function loadFaces(faces: ReadonlyArray<Face<string>>, set: Pick<FontFaceSet, "load"> | undefined = globalThis.document?.fonts): void {

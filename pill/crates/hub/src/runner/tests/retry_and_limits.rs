@@ -1774,12 +1774,272 @@ fn what_a_thread_runs_on_changes_only_with_its_role_default_model_or_harness() {
     assert!(runs_on_changed(&event(EventKind::ModelAdded, RowKind::Model)));
     assert!(runs_on_changed(&event(EventKind::ModelUpdated, RowKind::Model)));
     assert!(runs_on_changed(&event(EventKind::HarnessAdded, RowKind::Harness)));
+    assert!(runs_on_changed(&event(EventKind::HarnessRemoved, RowKind::Harness)), "one fewer may leave the only one that runs its model");
+    assert!(runs_on_changed(&event(EventKind::ThreadModelCleared, RowKind::Thread)), "it runs on its role's, or the default, again");
     assert!(!runs_on_changed(&event(EventKind::HarnessUpdated, RowKind::Harness)), "an icon or a version");
     assert!(!runs_on_changed(&event(EventKind::HarnessSettingsSet, RowKind::Harness)));
     assert!(!runs_on_changed(&event(EventKind::RoleCreated, RowKind::Role)));
-    assert!(!runs_on_changed(&event(EventKind::ModelStateSet, RowKind::Model)), "a model's state wakes what waits on it, not what was refused");
+    let state = |to: serde_json::Value| Event { detail: serde_json::json!({ "from": { "state": "off" }, "to": to }), ..event(EventKind::ModelStateSet, RowKind::Model) };
+    assert!(runs_on_changed(&state(serde_json::json!({ "state": "up" }))), "a role's own model back, for one refused on its fallback");
+    for to in [serde_json::json!({ "state": "off" }), serde_json::json!({ "state": "sign_in" }), serde_json::json!({ "state": "limited", "until": null }), serde_json::json!({ "state": "down", "since": 1 })] {
+        assert!(!runs_on_changed(&state(to.clone())), "{to}");
+    }
+    let turned = |enabled: bool| Event { detail: serde_json::json!({ "model": "m", "enabled": enabled }), ..event(EventKind::PillRouterModelSet, RowKind::Workspace) };
+    assert!(runs_on_changed(&turned(true)) && !runs_on_changed(&turned(false)), "turned on at pill-router, never off");
     assert!(!runs_on_changed(&event(EventKind::ThreadRenamed, RowKind::Thread)));
     assert!(!runs_on_changed(&event(EventKind::RoleUpdated, RowKind::Thread)), "only on a role's row");
+}
+
+/// A turn refused for what its thread runs on is tried again by an account
+/// set up otherwise (added, removed, switched on or off, signed in to, its
+/// API, address, format, models or harnesses changed), never by a limit of
+/// one over: that comes and goes by itself, and names no harness; nor by
+/// what is only read of it (a test, a listing).
+#[test]
+fn only_an_account_set_up_otherwise_changes_what_a_refused_turn_may_run_on() {
+    let account = |kind: EventKind, detail: serde_json::Value| watch_event(kind, RowKind::Account, "ag-1", Actor::Hub, detail);
+    for (kind, detail) in [
+        (EventKind::AccountAdded, serde_json::json!({})),
+        (EventKind::AccountRemoved, serde_json::json!({})),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "ok" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "api": { "preset": "custom" } })),
+        (EventKind::AccountUpdated, serde_json::json!({ "models": ["everyday"] })),
+        (EventKind::AccountUpdated, serde_json::json!({ "harnesses": ["pi"] })),
+        (EventKind::AccountUpdated, serde_json::json!({ "address": "https://models.invalid" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "format": "messages" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "off" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "why": "signed in" })),
+    ] {
+        assert!(account_config_changed(&account(kind, detail.clone())), "{kind:?} {detail}");
+    }
+    let limit_over = account(EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "why": "a limit of its ended" }));
+    assert!(account_usable_again(&limit_over) && !account_config_changed(&limit_over), "a limit that ended");
+    for (kind, detail) in [
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "cause": "429" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "limited", "cause": "429" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "off", "why": "signed in" })),
+        (EventKind::AccountStateSet, serde_json::json!({ "state": "ok", "locked": "Opus", "until": 9, "cause": "429" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "warm_up": true })),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "limited" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "state": "sign_in" })),
+        (EventKind::AccountUpdated, serde_json::json!({ "tested": { "ok": true } })),
+        (EventKind::AccountUpdated, serde_json::json!({ "discovery": { "at": 1 } })),
+        (EventKind::AccountUpdated, serde_json::json!({ "catalog": { "tried_again": 1 } })),
+        (EventKind::AccountRead, serde_json::json!({ "state": "ok", "was": "limited" })),
+    ] {
+        assert!(!account_config_changed(&account(kind, detail.clone())), "{kind:?} {detail}");
+    }
+    assert!(!account_config_changed(&watch_event(EventKind::AccountAdded, RowKind::Model, "m", Actor::Hub, serde_json::json!({}))), "only on an account's row");
+}
+
+/// A turn refused for what its thread runs on is tried again only by a
+/// change of what that thread runs on: never its role's for one put on a
+/// model of its own, nor another role's, model's or harness's.
+#[test]
+fn a_refusal_for_what_a_thread_runs_on_lifts_only_by_what_that_thread_runs_on() {
+    let w = HiveWorld::new();
+    let event = |kind: EventKind, row: RowKind, id: &str| watch_event(kind, row, id, Actor::Hub, serde_json::json!({}));
+    let mut row = w.row(&w.task);
+    let (id, role) = (row.id.to_string(), row.role.clone().expect("a role").to_string());
+    let role_updated = event(EventKind::RoleUpdated, RowKind::Role, &role);
+    let default_set = event(EventKind::WorkspaceDefaultModelSet, RowKind::Workspace, WORKSPACE_KEY);
+    let assistant_set = event(EventKind::WorkspaceAssistantModelSet, RowKind::Workspace, WORKSPACE_KEY);
+    let model = |kind: EventKind, name: &str| event(kind, RowKind::Model, name);
+    let harness = |kind: EventKind, name: &str| event(kind, RowKind::Harness, name);
+
+    // On a model of its own that decides no harness.
+    (row.chosen, row.model, row.harness, row.follows_assistant) = (true, Some("shared".into()), None, None);
+    assert!(!runs_on_lifts_refusal(&role_updated, &row, None, None), "it takes nothing from its role");
+    assert!(!runs_on_lifts_refusal(&default_set, &row, None, None), "nor from the default");
+    assert!(!runs_on_lifts_refusal(&assistant_set, &row, None, None));
+    for kind in [EventKind::ModelAdded, EventKind::ModelUpdated] {
+        assert!(runs_on_lifts_refusal(&model(kind, "shared"), &row, None, None), "{kind:?}");
+        assert!(!runs_on_lifts_refusal(&model(kind, "another"), &row, None, None), "{kind:?}");
+    }
+    for kind in [EventKind::HarnessAdded, EventKind::HarnessRemoved] {
+        assert!(runs_on_lifts_refusal(&harness(kind, "codex"), &row, None, None), "{kind:?}: with none named, any may decide it");
+    }
+    assert!(runs_on_lifts_refusal(&event(EventKind::ThreadModelCleared, RowKind::Thread, &id), &row, None, None));
+    assert!(!runs_on_lifts_refusal(&event(EventKind::ThreadModelCleared, RowKind::Thread, "thr_01M97WB894DPXTHJX8MZNCYCZY"), &row, None, None), "another thread's");
+
+    // In a harness of its own (a model it may not run there).
+    row.harness = Some("Codex".into());
+    assert!(runs_on_lifts_refusal(&harness(EventKind::HarnessAdded, "codex"), &row, None, None));
+    assert!(!runs_on_lifts_refusal(&harness(EventKind::HarnessRemoved, "pi"), &row, None, None), "another harness");
+
+    // On its role's, or the default.
+    (row.chosen, row.model, row.harness) = (false, None, None);
+    assert!(runs_on_lifts_refusal(&role_updated, &row, None, None));
+    assert!(!runs_on_lifts_refusal(&event(EventKind::RoleUpdated, RowKind::Role, "rol_01M97WB894DPXTHJX8MZNCYCZY"), &row, None, None), "another role");
+    assert!(runs_on_lifts_refusal(&default_set, &row, None, None) && runs_on_lifts_refusal(&assistant_set, &row, None, None));
+    assert!(runs_on_lifts_refusal(&model(EventKind::ModelUpdated, "any"), &row, None, None), "naming none, any may decide it");
+    row.model = Some("shared".into());
+    assert!(!runs_on_lifts_refusal(&default_set, &row, None, None), "it names its own model");
+
+    // One of the Assistant's that follows its model, only outside a project.
+    (row.chosen, row.follows_assistant) = (true, Some(true));
+    assert!(row.project.is_some() && !runs_on_lifts_refusal(&assistant_set, &row, None, None), "a project's work follows nothing");
+    row.project = None;
+    assert!(runs_on_lifts_refusal(&assistant_set, &row, None, None));
+
+    // The hub's own harness stands for none named: only that one counts.
+    row.harness = None;
+    assert!(runs_on_lifts_refusal(&harness(EventKind::HarnessAdded, "codex"), &row, None, Some("Codex")));
+    assert!(!runs_on_lifts_refusal(&harness(EventKind::HarnessAdded, "pi"), &row, None, Some("Codex")), "another than the default");
+
+    // Never by what says nothing of what it runs on.
+    for kind in [EventKind::ThreadRenamed, EventKind::ThreadQueuedEdited] {
+        assert!(!runs_on_lifts_refusal(&event(kind, RowKind::Thread, &id), &row, None, None), "{kind:?}");
+    }
+}
+
+/// A model turned on at pill-router lifts a refusal of a thread on that
+/// model, or on none; turned off, or another, it lifts nothing.
+#[test]
+fn a_model_turned_on_at_pill_router_lifts_a_refusal_on_that_model_alone() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    let turned = |model: &str, enabled: bool| watch_event(EventKind::PillRouterModelSet, RowKind::Workspace, WORKSPACE_KEY, w.me.clone(), serde_json::json!({ "model": model, "enabled": enabled }));
+    for chosen in [true, false] {
+        (row.chosen, row.model) = (chosen, Some("gpt-6-sol".into()));
+        assert!(runs_on_lifts_refusal(&turned("gpt-6-sol", true), &row, None, None), "chosen: {chosen}");
+        assert!(!runs_on_lifts_refusal(&turned("gpt-6-sol", false), &row, None, None), "turned off");
+        assert!(!runs_on_lifts_refusal(&turned("glm-5", true), &row, None, None), "another model");
+        row.model = None;
+        assert!(runs_on_lifts_refusal(&turned("glm-5", true), &row, None, None), "naming none, any may be what it lacked");
+        assert!(!runs_on_lifts_refusal(&turned("glm-5", false), &row, None, None));
+    }
+}
+
+/// A turn refused on what its role fell back on is tried again once a model
+/// the role puts first is up: never the model it was refused on, one the
+/// role puts after it, another's, one in any state but up, nor for a thread
+/// on a model of its own.
+#[test]
+fn a_refusal_on_a_fallback_lifts_once_a_model_its_role_prefers_is_up() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    let mut role = w.store.find::<Role>(row.role.as_ref().expect("a role").as_str()).unwrap().expect("its role");
+    let fallback = |model: &str| -> pill_proto::Fallback { serde_json::from_value(serde_json::json!({ "model": model })).unwrap() };
+    role.model = Some("first".into());
+    role.fallbacks = vec![fallback("second"), fallback("third")];
+    let state = |model: &str, to: serde_json::Value| watch_event(EventKind::ModelStateSet, RowKind::Model, model, Actor::Hub, serde_json::json!({ "from": { "state": "off" }, "to": to }));
+    let up = |model: &str| state(model, serde_json::json!({ "state": "up" }));
+    (row.chosen, row.model) = (false, Some("second".into()));
+    let lifts = |event: &Event, row: &Thread| runs_on_lifts_refusal(event, row, Some(&role), None);
+    assert!(lifts(&up("first"), &row), "its role's own model is back");
+    assert!(!lifts(&up("second"), &row), "the model it was refused on");
+    assert!(!lifts(&up("third"), &row), "one it would run on only later");
+    assert!(!lifts(&up("elsewhere"), &row), "none of its role's");
+    for to in [serde_json::json!({ "state": "off" }), serde_json::json!({ "state": "limited", "until": 9 })] {
+        assert!(!lifts(&state("first", to.clone()), &row), "{to}");
+    }
+    assert!(!runs_on_lifts_refusal(&up("first"), &row, None, None), "no role to prefer it");
+    row.model = Some("third".into());
+    assert!(lifts(&up("first"), &row) && lifts(&up("second"), &row), "either fallback before it");
+    row.model = Some("first".into());
+    for model in ["first", "second", "third"] {
+        assert!(!lifts(&up(model), &row), "refused on the role's own model: {model}");
+    }
+    (row.chosen, row.model) = (true, Some("second".into()));
+    assert!(!lifts(&up("first"), &row), "on a model of its own, it takes nothing from its role");
+}
+
+/// pill-router serves again when it answers after it did not, or serves a
+/// model anew: never by an answer like the last one, nor by a failed look.
+#[test]
+fn pill_router_serves_again_only_when_something_came_back() {
+    let synced = |recovered: bool, again: serde_json::Value| watch_event(EventKind::PillRouterSynced, RowKind::Workspace, WORKSPACE_KEY, Actor::Hub, serde_json::json!({ "ok": true, "recovered": recovered, "available_again": again }));
+    assert!(pill_router_serves_again(&synced(true, serde_json::json!([]))));
+    assert!(pill_router_serves_again(&synced(false, serde_json::json!(["gpt-6-sol"]))));
+    assert!(!pill_router_serves_again(&synced(false, serde_json::json!([]))));
+    let said = |kind: EventKind, detail: serde_json::Value| watch_event(kind, RowKind::Workspace, WORKSPACE_KEY, Actor::Hub, detail);
+    assert!(!pill_router_serves_again(&said(EventKind::PillRouterSynced, serde_json::json!({ "ok": false, "recovered": false }))));
+    // Saying what it serves where it did not, or routing a model otherwise:
+    // the second alone may name a harness.
+    let gained = said(EventKind::PillRouterSynced, serde_json::json!({ "ok": true, "recovered": false, "available_again": [], "capabilities_gained": true }));
+    assert!(pill_router_serves_again(&gained) && !pill_router_routes_otherwise(&gained));
+    let routed = said(EventKind::PillRouterSynced, serde_json::json!({ "ok": true, "recovered": false, "available_again": [], "routing_changed": ["gpt-6-sol"] }));
+    assert!(pill_router_serves_again(&routed) && pill_router_routes_otherwise(&routed));
+    for detail in [serde_json::json!({ "ok": true, "capabilities_gained": false }), serde_json::json!({ "ok": true, "routing_changed": [] })] {
+        let same = said(EventKind::PillRouterSynced, detail.clone());
+        assert!(!pill_router_serves_again(&same) && !pill_router_routes_otherwise(&same), "{detail}");
+    }
+    let other_kind = said(EventKind::PillRouterSet, serde_json::json!({ "capabilities_gained": true, "routing_changed": ["gpt-6-sol"] }));
+    assert!(!pill_router_serves_again(&other_kind) && !pill_router_routes_otherwise(&other_kind));
+}
+
+/// A turn held for its provider to answer never asks again while the last
+/// silence is still kept, and never waits past a minute.
+#[test]
+fn a_turn_held_for_its_provider_asks_again_once_no_answer_is_kept_no_more() {
+    let kept = crate::codex_security::PROBE_UNVERIFIED_KEPT;
+    let waits: Vec<Duration> = (1..=5).map(|attempt| signin_wait(attempt, kept, PROVIDER_ANSWER_WAIT_MOST)).collect();
+    assert_eq!(waits, [15, 30, 60, 60, 60].map(Duration::from_secs));
+    assert!(waits.iter().all(|wait| *wait >= kept));
+}
+
+/// The wait of a turn held for its provider is told of once, as it has
+/// lasted long enough: never one held for anything else, nor again once
+/// told, through each time its provider is asked meanwhile.
+#[test]
+fn a_wait_for_a_provider_is_told_of_once_and_only_when_long() {
+    let asked = held_while_asked(None, "m-1", 1_000, 5_000);
+    assert_eq!((asked.message.as_str(), asked.attempts, asked.since, asked.until, asked.hold, asked.noticed), ("m-1", 0, 1_000, 5_000, HoldFor::ProviderAnswer, false));
+    let held = LeaseHold { attempts: 3, ..asked };
+    assert!(!provider_wait_untold(&held, 180_999, 180_000));
+    assert!(provider_wait_untold(&held, 181_000, 180_000));
+    assert!(!provider_wait_untold(&held, 0, 1), "a clock that stepped back");
+    for hold in [HoldFor::Record, HoldFor::GatewayLink] {
+        assert!(!provider_wait_untold(&LeaseHold { hold, ..held.clone() }, 181_000, 180_000), "{hold:?}");
+    }
+    let told = LeaseHold { noticed: true, ..held };
+    assert!(!provider_wait_untold(&told, 9_000_000, 180_000));
+    let again = held_while_asked(Some(told), "m-1", 200_000, 204_000);
+    assert_eq!((again.attempts, again.since, again.until, again.noticed), (3, 1_000, 204_000, true), "asked again: the same wait, told of already");
+}
+
+/// What the notice of that wait says: the thread by its title, how long,
+/// why, and what happens next, with no code of the hub's own.
+#[test]
+fn the_notice_of_a_wait_for_a_provider_is_plain() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    row.title = "Scan the site".into();
+    let said = provider_wait_notice(Some(&row), 200_000, &crate::codex_security::unverified_router_refusal());
+    assert!(said.starts_with("\"Scan the site\" has waited 3m to start because its provider does not answer. Codex Security cannot confirm"), "{said}");
+    assert!(said.ends_with(" Pill keeps asking until the provider answers or the thread is stopped."), "{said}");
+    assert!(!said.contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED) && !said.contains("://"), "{said}");
+}
+
+/// Why a turn has no harness says what its thread names: a role that names
+/// one is never said to name none, nor a thread with no role to have one.
+#[test]
+fn why_a_thread_has_no_harness_says_what_it_does_name() {
+    let w = HiveWorld::new();
+    let mut row = w.row(&w.task);
+    assert!(row.role.is_some());
+    let gemini = Some("gemini-3.1-pro-preview");
+    let said = |row: &Thread, role_harness: Option<&str>, model: Option<&str>| {
+        let why = no_harness_why(row, role_harness, model);
+        why.strip_prefix("no harness is named for this thread: ").unwrap_or_else(|| panic!("{why}")).to_owned()
+    };
+    row.chosen = true;
+    let overrides = said(&row, Some("antigravity"), gemini);
+    assert_eq!(overrides, "it chose model `gemini-3.1-pro-preview` without a harness (overriding its role's harness `antigravity`), and `gemini-3.1-pro-preview` does not uniquely decide a harness");
+    assert!(!overrides.contains("its role names none"), "{overrides}");
+    assert_eq!(said(&row, None, gemini), "it chose model `gemini-3.1-pro-preview` without a harness, and `gemini-3.1-pro-preview` does not uniquely decide a harness");
+    for role_harness in [Some("antigravity"), None] {
+        assert_eq!(said(&row, role_harness, None), "its chosen configuration names neither a harness nor a model that decides one");
+    }
+    row.chosen = false;
+    assert_eq!(said(&row, Some("codex"), gemini), "its role's harness `codex` was not applied to model `gemini-3.1-pro-preview` and `gemini-3.1-pro-preview` does not uniquely decide another harness");
+    assert_eq!(said(&row, Some("codex"), None), "its role's harness `codex` could not be paired and no model decides another harness");
+    assert_eq!(said(&row, None, gemini), "its role names none and model `gemini-3.1-pro-preview` does not uniquely decide one");
+    assert_eq!(said(&row, None, None), "its role names none and it has no model to decide one");
+    row.role = None;
+    assert_eq!(said(&row, None, gemini), "it has no role and model `gemini-3.1-pro-preview` does not uniquely decide a harness");
+    assert_eq!(said(&row, None, None), "it has no role and no model to decide a harness");
 }
 
 /// What the gateway is told of the accounts is worked out from the

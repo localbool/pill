@@ -54,6 +54,7 @@
     "appUrlOpen": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},
     "keyboardInset": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},
     "resume": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},
+    "background": {"platforms": ["ios", "android"], "introduced_in": "1.0.4", "fallback_safe": true},
     "quickReply": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},
     "oauthCapture": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},
     "selectionAction": {"platforms": ["ios", "android"], "introduced_in": "1.0.0", "fallback_safe": true},

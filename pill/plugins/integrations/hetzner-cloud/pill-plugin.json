@@ -26,15 +26,18 @@
       "darwin_arm64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-darwin-arm64.tar.gz",
       "darwin_x86_64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-darwin-amd64.tar.gz",
       "linux_x86_64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-amd64.tar.gz",
-      "linux_arm64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-arm64.tar.gz"
+      "linux_arm64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/hetznercloud/cli/releases/download/v1.72.1/hcloud-windows-amd64.zip"
     },
     "sha256": {
       "darwin_arm64": "d29d66796fb8f85055cac6e9c164bdb0503309127e795f156db9cf24b08c11db",
       "darwin_x86_64": "9a64c6b91d3448d330c9bd0c75483b04af4d0391a3a73423227d880f6edf545d",
       "linux_x86_64": "5b2fa697a333166b316444524d0e3763c9f94240d079acdef9519666c6a74a10",
-      "linux_arm64": "679a7a1bf8b59d4a4c4228e0f9c7ef59c0f2e5e85fd9d12a52fba3687a89ff24"
+      "linux_arm64": "679a7a1bf8b59d4a4c4228e0f9c7ef59c0f2e5e85fd9d12a52fba3687a89ff24",
+      "windows_x86_64": "6d8ab5474134b73fff705bdca1dff0da1a3c900f0dd6d5184a90ac64cc5549a6"
     },
     "asset_pattern": "hcloud",
+    "asset_patterns": { "windows_x86_64": "hcloud.exe" },
     "no_auto_update": true
   },
   "runtime": {
@@ -65,7 +68,7 @@
       { "flag": "--allow-sensitive" }
     ],
     "block_dotted_flags": true,
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only", "standard", "admin"],
     "proxy_allowed": true

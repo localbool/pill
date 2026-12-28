@@ -173,6 +173,11 @@ export interface RuntimeDeps {
    * that lay over the app, the line is only asked. Left out: the page's own events alone wake it.
    */
   wake?(info?: ResumeInfo): void;
+  /**
+   * The app was put away, as the device says it (`platform.onBackground`), which a phone's web view may say late or not at
+   * all: the sync client saves its copy now (`Pill.backgrounded`). May be said again before it is back.
+   */
+  backgrounded?(): void;
   /** Timers; left out, the real ones. */
   clock?: RuntimeClock;
   /**
@@ -359,10 +364,21 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
   // shade pulled down over it): opened from a notification, or launched cold, the page is in use before any touch.
   const phone = platform.kind === "ios" || platform.kind === "android";
   let blurred = false;
+  // Put away, as the device says it: in use no more, whatever the web view says, until it or the device says it is back.
+  let putAway = false;
+  // Back in front as the device says it, with the web view still hidden (`foreground.ts`): in use all the same, until the
+  // page next says anything or the app is put away; a glance then is a glance.
+  let backHidden = false;
+  // Whether this app says it is put away: a web view that says hidden already has no word of its own for it, and a screen
+  // held in use after would keep the member's pushes off. iOS always does (before 1.0.4, as its grace in the back ends);
+  // an Android app before 1.0.4 never does, and one that does has said so before any return from the back, so there it is
+  // believed over its page only once heard.
+  let saysAway = platform.kind === "ios";
   const pageFocused = () => {
+    if (putAway) return false;
     const d = deps.doc;
     if (!d) return true;
-    if (d.visibilityState !== "visible") return false;
+    if (d.visibilityState !== "visible") return phone && backHidden && saysAway && !blurred;
     if (phone) return !blurred;
     return d.hasFocus ? d.hasFocus() : true;
   };
@@ -377,19 +393,27 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
     on(deps.doc, "visibilitychange", () => {
       // Hidden, a blur is forgotten: shown again, the page is in use again.
       if (deps.doc?.visibilityState !== "visible") blurred = false;
+      else putAway = false;
+      backHidden = false;
       look();
     });
     on(deps.win, "focus", () => {
       blurred = false;
+      // iOS Safari and a home-screen app may say they are back with this alone.
+      if (deps.doc?.visibilityState === "visible") putAway = false;
       look();
     });
     on(deps.win, "blur", () => {
       // Focus gone into a frame of the page (an HTML view, a View, an editor) leaves the page in use: only a blur that
       // leaves the page's frames altogether takes it away.
       blurred = !(deps.doc?.hasFocus?.() ?? false);
+      backHidden = false;
       look();
     });
-    on(deps.win, "pagehide", () => say(false));
+    on(deps.win, "pagehide", () => {
+      backHidden = false;
+      say(false);
+    });
   }
   // The hub forgets a focus it has not heard for 30 minutes: a screen still in front says so again well before.
   offs.push(
@@ -778,7 +802,7 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
     // Back from under something that lay over the app (Notification Center, the shade) while it stayed in use: no
     // return begins (unless an answer was given there, `glanced`), the focus is as it was said and the registration stands. The line is asked and what was answered or
     // typed on a notification there still goes.
-    const glance = info?.fromBackground === false && focused;
+    const glance = info?.fromBackground === false && (focused || backHidden);
     // An owner prompt's sheet coming down (or one just ended) is not the member coming back: only a real return starts
     // a new one. Only when it ended counts, never whether one is up: the App lock prompts as the app comes back, before this.
     if (!glance && clock.now() - prompts.endedAt >= PROMPT_GRACE_MS) resumes++;
@@ -792,6 +816,8 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
     if (!glance && !platform.focus) {
       // Back in front: in use again, whatever the web view said before it went.
       blurred = false;
+      putAway = false;
+      backHidden = phone && deps.doc?.visibilityState === "hidden";
       say(pageFocused());
     }
     if (!glance) void push();
@@ -799,6 +825,21 @@ export function startBridgeRuntime(deps: RuntimeDeps): BridgeRuntime {
     void drainReplies();
   };
   offs.push(platform.onResume(resumed));
+  offs.push(
+    platform.onBackground(() => {
+      try {
+        deps.backgrounded?.();
+      } catch {
+        // Not started yet: it has nothing to save.
+      }
+      // The desktop's window says itself whether it is in front.
+      if (platform.focus) return;
+      saysAway = true;
+      putAway = true;
+      backHidden = false;
+      say(false);
+    }),
+  );
   offs.push(platform.push.onTokenChange(() => void push()));
   offs.push(
     deps.onCaughtUp(() => {
@@ -999,5 +1040,26 @@ export function createAppLock(deps: AppLockDeps): AppLock {
       void unlock();
     },
     unlock,
+  };
+}
+
+/**
+ * Locks as the app goes to the back and asks again as it comes back, by the page's word and the device's, until undone.
+ * The device's counts even while the page says hidden: a phone's web view may still say so from before the app came
+ * back, and says nothing as it is put away again. Each word is passed on, never the first alone: one that comes as the
+ * owner is asked locks nothing (`background`), and the next still does.
+ */
+export function followAppLock(lock: Pick<AppLock, "background" | "front">, deps: { doc: Document; win: Window; platform: Pick<PlatformBridge, "onResume" | "onBackground"> }): () => void {
+  const { doc, win, platform } = deps;
+  const away = () => lock.background();
+  const front = () => lock.front();
+  const look = () => (doc.visibilityState === "hidden" ? away() : front());
+  doc.addEventListener("visibilitychange", look);
+  win.addEventListener("pagehide", away);
+  const offs = [platform.onResume(front), platform.onBackground(away)];
+  return () => {
+    doc.removeEventListener("visibilitychange", look);
+    win.removeEventListener("pagehide", away);
+    for (const off of offs) off();
   };
 }

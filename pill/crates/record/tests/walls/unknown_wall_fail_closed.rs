@@ -177,10 +177,16 @@ fn a_secret_is_never_the_workspaces_from_behind_an_unknown_wall() {
 /// one can see goes with it, never left standing alone as open work, and
 /// is said to go as work whose wall could not be told, never as sealed
 /// work. One handed off from open Home work stays, as before.
+///
+/// The one lost runs on a machine the hub placed it on, as any thread that
+/// calls does: else its missing parent's harness might run it in an Isolated VM
+/// (`containment::helps_in_vm`), and it would start none.
 #[test]
 fn a_handoff_from_behind_an_unknown_wall_is_removed_not_detached() {
     let (_scratch, mut w, path) = on_disk("handoff");
     let Lost { home, lost, .. } = lost(&mut w, &path);
+    let mac: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "MacBook Pro".into(), public_key: format!("sha256:{}", "01".repeat(32)) })));
+    rewrite(&w, &path, &lost, |t| (t.node, t.turn_node) = (Some(mac.clone()), Some(mac)));
     let carry = under(&mut w, World::agent(&lost), &lost, ParentAs::Handoff, None, "Carry");
     let errand = under(&mut w, World::agent(&home), &home, ParentAs::Handoff, None, "Errand");
     behind_an_unknown_wall(&w, &carry, "carry");

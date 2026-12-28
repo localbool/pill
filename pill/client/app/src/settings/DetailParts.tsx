@@ -17,6 +17,7 @@ import { reachOf, tidy } from "@pill/sync";
 import type { Reach, ReachTarget, Row } from "@pill/sync";
 import { Ic, iso } from "../ui";
 import { Help, LWords, Why, uid, useAct } from "./Form";
+import { findOf } from "./find";
 import { ReachPicker, UsedBy } from "./Reach";
 import { Confirm } from "./Overlay";
 import { plainWords } from "../shell/refusals";
@@ -387,14 +388,14 @@ export interface LAction {
   busy?: string;
   /** The button's own name where its label does not say what it changes ("Change Studio server" for "Edit"). */
   name?: string;
-  /** Whether it adds, so the phone draws it as the last row behind a plus: by default only "Add …" and "New …". */
+  /** Whether it adds, so the phone draws it as the last row behind a plus. Said, never read off its label. */
   add?: boolean;
   /** The page's main action ("Update"): the head's button takes the primary fill. At most one on a page. */
   primary?: boolean;
 }
 
-/** Whether an action adds something, unless it says otherwise: the phone's last row, led by a plus. Any other stays in the head. */
-const showPlus = (a: LAction) => a.add ?? /^(Add|New)\b/i.test(a.label);
+/** Whether an action adds something, as it says: the phone's last row, led by a plus. Any other stays in the head. */
+const showPlus = (a: LAction) => a.add === true;
 
 /** A name in capitals (the desktop's heads) keeps the small s of "VMs": its words are the same. */
 const headWords = (name: string): JSX.Element =>
@@ -412,6 +413,8 @@ const headWords = (name: string): JSX.Element =>
 /** A section: its name over a hairline, an optional note ("Not synced", a count) and one action, then what it holds. */
 export function LSection(props: {
   name: string;
+  /** What the search of Settings finds it by, where its name is translated. */
+  find?: string;
   id?: string;
   note?: JSX.Element | string;
   action?: LAction;
@@ -425,7 +428,7 @@ export function LSection(props: {
   // While what it sent is out the action waits (K21): its busy word, dimmed, the focus kept, a press doing nothing.
   const press = (a: LAction) => !a.busy && !a.disabled && a.onPress();
   return (
-    <section {...(props.data ?? {})} class={props.class ? `us-sec ${props.class}` : "us-sec"} aria-labelledby={hid} data-sec-name={props.name} data-sec-action={act() ? (showPlus(act()!) ? "add" : "head") : undefined}>
+    <section {...(props.data ?? {})} class={props.class ? `us-sec ${props.class}` : "us-sec"} aria-labelledby={hid} data-sec-name={props.name} data-find={findOf(props)} data-sec-action={act() ? (showPlus(act()!) ? "add" : "head") : undefined}>
       <div class="us-sec-h">
         <h2 id={hid}>{headWords(props.name)}</h2>
         <Show when={props.note !== undefined && props.note !== ""}>
@@ -473,6 +476,8 @@ export function LRows(props: { label?: string; class?: string; ref?: (el: HTMLUL
  */
 export function LRow(props: {
   name: JSX.Element | string;
+  /** What the search of Settings finds it by, where its name is translated or is no plain words. */
+  find?: string;
   line?: JSX.Element | string;
   lineFault?: boolean;
   value?: JSX.Element | string;
@@ -521,7 +526,7 @@ export function LRow(props: {
   // A row that opens its page and has a More: the row's press and the More side by side, never one inside the other.
   const cls = () => [props.class, props.onOpen && !props.help && props.more ? "us-more-r" : ""].filter(Boolean).join(" ") || undefined;
   return (
-    <li {...(props.data ?? {})} class={cls()}>
+    <li {...(props.data ?? {})} class={cls()} data-find={findOf(props)}>
       {props.grip}
       <Show
         when={props.onOpen && !props.help}
@@ -550,11 +555,11 @@ export function LRow(props: {
  * A row that leads out of the app: one link (https only, in a new tab or the system browser), its name, an optional
  * value, and the open mark at its end where another row's chevron stands.
  */
-export function LLink(props: { name: string; href: string; value?: string }): JSX.Element {
+export function LLink(props: { name: string; find?: string; href: string; value?: string }): JSX.Element {
   const href = () => safeHref(props.href);
   return (
     <Show when={href()}>
-      <li>
+      <li data-find={findOf(props)}>
         <a class="us-row" href={href()} target="_blank" rel="noopener noreferrer" aria-label={`${[props.name, props.value].filter(Boolean).join(", ")} (opens in a new tab)`}>
           <LWords name={props.name} />
           <span class="us-row-e">
@@ -628,9 +633,9 @@ export function LDanger(props: { label: string; onPress: () => void; disabled?: 
  * column. While something is in the way of the chosen model's harness the second line says so in the picker's words,
  * in the fault colour unless it passes by itself.
  */
-export function LModel(props: { name: string; line?: string; lineFault?: boolean; help?: string; children: JSX.Element }): JSX.Element {
+export function LModel(props: { name: string; find?: string; line?: string; lineFault?: boolean; help?: string; children: JSX.Element }): JSX.Element {
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <div class="us-row us-model">
         <LWords name={props.name} line={props.line} lineFault={props.lineFault} help={props.help} />
         <span class="us-row-e">{props.children}</span>

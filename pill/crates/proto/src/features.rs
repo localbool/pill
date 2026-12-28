@@ -323,12 +323,23 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // so the app draws and sends them only where this is said, and agents are
     // offered them only there (`tools::Catalog::without_view_badges`).
     redpill("sidebar_view_badges", "Views: status badges on the sidebar, icons that lead their rows, and brand, picture and SVG icons"),
+    // The hub acts on it by itself, and the app draws nothing of it: unsaid, a
+    // call of Web Browser's from another machine or a sandbox is held as any
+    // other is, where no browser starts. A machine says whether it can hold one
+    // (`integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`) whatever is
+    // said here.
+    redpill("integration_remote_browser_calls", "Web Browser for threads on other machines and in sandboxes, in a browser held on the machine that keeps it"),
     // The hub keeps when each device was last seen, and tells its screens
     // which are connected, whatever is said here. Unsaid, the app reads
     // neither: a hub from before them never takes back a `connected` an app
     // still holds from a newer one, nor moves a time on.
     redpill("device_last_active", "Live Active now and Last active timestamps in Settings > Devices and Notifications"),
     redpill("cross_project_settings_propose", "Bundled settings proposals spanning multiple projects and workspace settings (up to 32 changes) with grouped review and one-click approval"),
+    // The hub takes and keeps `member.set_ui_prefs`'s `locale` whatever is
+    // said here; the app offers it, and speaks anything but English, and a
+    // thread's tool names it, only where this is said
+    // (`ui_prefs::I18N_CHINESE_FEATURE`).
+    hidden("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -673,6 +684,20 @@ mod tests {
         assert!(!says(Stable, None) && says(Stable, Some("appearance_customization")) && says(Stable, Some("redpill")));
     }
 
+    /// Merged before every screen is translated: on neither track until its
+    /// wave is whole, and only where a hub is told to by name.
+    #[test]
+    fn chinese_is_hidden_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == crate::ui_prefs::I18N_CHINESE_FEATURE).expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:i18n_chinese");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
+            assert!(says(channel, Some("i18n_chinese")) && says(channel, Some("feat:i18n_chinese")), "{channel:?}");
+            assert!(!says(channel, Some("all,-i18n_chinese")), "{channel:?}");
+        }
+    }
+
     /// Until it has been lived with on Redpill, a public build draws a
     /// View's row as it was, with no badge and no icon of its own.
     #[test]
@@ -719,6 +744,19 @@ mod tests {
         assert!(!cards(Stable, None));
         assert!(cards(Stable, Some("pill_link_cards")));
         assert!(!cards(Redpill, Some("-pill_link_cards")));
+    }
+
+    /// Being lived with on Redpill: a public build opens no browser for
+    /// another machine or a sandbox unless it is told to.
+    #[test]
+    fn a_browser_for_other_machines_is_a_redpill_hubs_alone() {
+        let id = crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let says = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        assert!(says("1.0.2-redpill.1", None) && !says("1.0.2-redpill.1", Some("-integration_remote_browser_calls")));
+        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!says(public, None) && says(public, Some(id)), "{public}");
+        }
     }
 
     /// Being lived with: a Redpill hub says it, a Stable one only when told.

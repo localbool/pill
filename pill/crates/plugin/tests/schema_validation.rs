@@ -1505,6 +1505,22 @@ fn a_run_folder_is_an_audited_built_in_clis_word() {
     cases.refused("a run_folder of its own making", pandoc(), |m| m["runtime"]["run_folder"] = json!("/tmp"), "/runtime/run_folder", "enum");
 }
 
+/// `runtime.remote_browser` is an audited built-in CLI's switch, never a
+/// custom plugin's, an MCP server's or a remote one's.
+#[test]
+fn a_remote_browser_is_an_audited_built_in_clis_switch() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let browser = || read_json(&pill_dir().join("plugins/integrations/agent-browser/pill-plugin.json"));
+    cases.valid("the one Pill ships", browser(), |m| assert_eq!(m["runtime"]["remote_browser"], json!(true)));
+    cases.valid("left out", browser(), |m| drop(m["runtime"].as_object_mut().unwrap().remove("remote_browser")));
+    cases.refused("a word", browser(), |m| m["runtime"]["remote_browser"] = json!("yes"), "/runtime/remote_browser", "type");
+    cases.refused("a custom plugin", template(), |m| m["runtime"]["remote_browser"] = json!(true), "/runtime/remote_browser", "false");
+    cases.refused("a remote MCP", remote(), |m| m["runtime"]["remote_browser"] = json!(true), "/runtime/remote_browser", "false");
+    cases.refused("given files", browser(), |m| m["runtime"]["allow_input_files"] = json!(true), "/runtime/remote_browser", "const");
+    cases.valid("given none", browser(), |m| m["runtime"]["allow_input_files"] = json!(false));
+}
+
 /// A run given files starts where they are put: `runtime.run_folder` is
 /// never beside `runtime.allow_input_files: true`, which the schema and
 /// `IntegrationManifest::check` refuse alike.
@@ -2633,6 +2649,19 @@ fn buns_escape_hatches_cannot_be_set() {
     // Not Bun's debugger, but pill-node's backstop (`env_reserved`) refuses
     // every `BUN_INSPECT*` at every run, so the schema does too.
     cases.refused("a variable that only starts like Bun's debugger", template(), |m| m["auth"]["secrets"][0]["env"] = json!("BUN_INSPECTOR_TOKEN"), "/auth/secrets/0/env", "not");
+}
+
+/// Where Lua loads code from, under its plain names and those of one version
+/// (`LUA_PATH_5_4`), is never set nor named by a secret.
+#[test]
+fn where_lua_loads_code_from_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for name in ["LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4"] {
+        cases.refused(&format!("an override {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!("1"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+        cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
+    }
+    cases.valid("a variable that only starts like Lua's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("LUA_PATHS_TOKEN"));
 }
 
 /// Platform Enabler E2 Review 1 P2-1 / M4: a JVM's escape hatches (its

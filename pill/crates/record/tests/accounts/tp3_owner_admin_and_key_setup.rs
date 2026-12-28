@@ -145,10 +145,10 @@ fn only_the_owners_assistant_thread_says_a_stranger_is_not_who_a_pre_approval_na
     let Desk { mut w, mine, worker, hive, home } = desk();
     let ghost: RequestId = IdGen::new().id(w.now);
     for thread in [&worker, &hive, &home] {
-        let refused = w.refused(World::agent(thread), Command::AssistantRequestDismissMatch(RequestDismissMatch { request: ghost.clone() }));
+        let refused = w.refused(World::agent(thread), Command::AssistantRequestDismissMatch(RequestDismissMatch { request: ghost.clone(), preapproval: None }));
         assert!(not_allowed(&refused), "{refused:?}");
     }
-    let refused = w.refused(World::agent(&mine), Command::AssistantRequestDismissMatch(RequestDismissMatch { request: ghost }));
+    let refused = w.refused(World::agent(&mine), Command::AssistantRequestDismissMatch(RequestDismissMatch { request: ghost, preapproval: None }));
     assert!(!not_allowed(&refused), "the owner's assistant passes the gate: {refused:?}");
 }
 

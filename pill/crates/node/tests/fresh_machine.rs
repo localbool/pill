@@ -164,6 +164,31 @@ async fn order_behind_a_turns_install(name: &str, install: &str) -> (Machine, Ap
     (machine, turn)
 }
 
+/// Versions of one harness ordered one behind another are installed in that
+/// order: the one ordered last is the one left there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn versions_ordered_one_behind_another_are_installed_in_that_order() {
+    let mut settings = settings("exit 9", None);
+    let plan = settings.harnesses[0].setup.as_mut().unwrap().install.as_mut().unwrap();
+    // The first holds the rest up, so all of them wait in line at once.
+    plan.run_version = Some(format!(r#"echo {{version}} >> "$HOME/installs"; if [ {{version}} = 0.200.0 ]; then sleep 2; fi; {}"#, puts_codex("{version}")));
+    let machine = Machine::with("fresh-versions", settings).await;
+    let versions: Vec<String> = (0..12).map(|n| format!("0.200.{n}")).collect();
+    let id = |version: &str| format!("harness:codex:{version}");
+    for version in &versions {
+        let order = HarnessOrder { id: id(version), harness: "codex".into(), version: Some(version.clone()), source: None };
+        assert!(machine.hub.send(&HubFrame::Harness(order)));
+    }
+    for version in &versions {
+        let ordered = machine.hub.wait(&format!("{version}'s answer"), SOON, |seen| seen.applied.get(&id(version)).cloned()).await;
+        assert!(ordered.ok, "{version}: {:?}\n{}", ordered.error, machine.node.log_tail());
+    }
+    let ran = std::fs::read_to_string(machine.home.join("installs")).unwrap();
+    assert_eq!(ran.lines().collect::<Vec<_>>(), versions);
+    assert!(std::fs::read_to_string(machine.codex()).unwrap().contains("0.200.11"));
+    machine.end();
+}
+
 /// `after`, but the first time the installer runs `then`, which ends it.
 fn at_first(then: &str, after: &str) -> String {
     format!(r#"if [ "$(wc -l < "$HOME/installs")" -lt 2 ]; then {then}; fi; {after}"#)

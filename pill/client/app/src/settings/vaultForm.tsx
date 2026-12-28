@@ -4,6 +4,7 @@
 // under a row that says what it comes to.
 
 import { For, Show, createEffect, createSignal } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import { domainFromInput } from "@pill/sync";
 import { Ic } from "../ui";
@@ -13,11 +14,11 @@ import { toast } from "../kit/Toast";
 import { SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 
-/** One setting: its name, a quiet line, and the control it ends with. `sub`: it belongs to the row over it, and is said more quietly on the same edges. */
-export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; sub?: boolean; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
+/** One setting: its name, a quiet line, and the control it ends with. */
+export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
   return (
     <li {...(props.data ?? {})}>
-      <div class="us-row vt-set-r" data-sub={props.sub ? "" : undefined}>
+      <div class="us-row vt-set-r">
         <span class="vt-set-t">
           <span class="vt-set-n" id={props.id}>
             {props.name}
@@ -129,6 +130,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           aria-describedby={why() ? `${props.id}-h` : undefined}
           onInput={(e) => (setTyped(e.currentTarget.value), setOwn(""))}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === "Enter" || (e.key === "," && props.domains)) (e.preventDefault(), void add());
             // One press, one entry: a key held to clear what was typed never goes on into what is kept.
             else if (e.key === "Backspace" && !e.repeat && !e.currentTarget.value && props.value.length) drop(props.value[props.value.length - 1]!);

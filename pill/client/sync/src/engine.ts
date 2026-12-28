@@ -12,7 +12,7 @@ import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
-import { BINARY_BYTES, COLLECTIONS, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
 import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
@@ -26,7 +26,7 @@ import type { LastRoute, Route } from "./routes.js";
 import { List, pick, specKey } from "./lists.js";
 import { PREDICT } from "./predict.js";
 import type { Edit } from "./predict.js";
-import type { Answer, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
+import type { Answer, LowBandwidth, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
 import { BOUNDS, Threads, liveLast } from "./threads.js";
 import type { Bounds, Run } from "./threads.js";
 
@@ -126,6 +126,8 @@ export interface EngineOptions {
    * `https://localhost`, yet its web view lets plain ways to this machine, the local network and the tailnet through).
    */
   pageSecure?: boolean;
+  /** Whether the line is taken as on a slow link (`Engine.setLowBandwidth`): `auto`, as measured, by default. */
+  lowBandwidth?: LowBandwidth;
   /** How the ways are raced and moved between, for tests: `MultiLineOptions` past the ways and the keys. */
   multi?: Omit<MultiLineOptions, "primary" | "routes" | "hubKey" | "e2eKey" | "idle" | "learned" | "keyChanged" | "changed" | "lastRoute" | "won">;
 }
@@ -233,6 +235,18 @@ export function healthzOf(feed: string): string {
   const u = new URL(feed);
   u.protocol = u.protocol === "wss:" ? "https:" : u.protocol === "ws:" ? "http:" : u.protocol;
   return new URL("/healthz", u).href;
+}
+
+/** The smoothed round trip from which a line through a relay is on a slow link, and up to which it no longer is; and the sample that counts toward one. */
+const SLOW_RTT = 500;
+const NEAR_SLOW_RTT = 450;
+const FAST_RTT = 300;
+/** How often a line through a relay is measured, at least, while the page is shown. */
+const MEASURE_EVERY = 15_000;
+
+/** The mode given, or `auto` for anything that is none. */
+function lowBandwidthOf(mode: unknown): LowBandwidth {
+  return mode === "on" || mode === "off" ? mode : "auto";
 }
 
 interface Pending extends Waiting {
@@ -631,6 +645,19 @@ export class Engine {
    * then, and the hub may have gone back to a version that knows no such read.
    */
   private jobsLine = false;
+  /** Whether the line is taken as on a slow link: as measured, or as the person says. */
+  private lowBandwidth: LowBandwidth;
+  /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
+  private slowMeasured = false;
+  private slowSamples = 0;
+  private fastSamples = 0;
+  /** The hub said `slow_link_tuning` in its last welcome; and on this line, once welcomed. */
+  private paces = false;
+  private paceLine = false;
+  /** What the hub was told of this line (`pace`, or the hello's `low_bandwidth`): false until it is. */
+  private paceSaid = false;
+  /** The round trip the last status said. */
+  private rttSaid: number | null = null;
   /**
    * The collections whose rows past a first screen's (`FIRST`) are on the device, not read at the start: a copy too
    * large to (`start`), or one whose second read failed (`readRest`). Not written over, nor counted, until the hub
@@ -837,6 +864,14 @@ export class Engine {
    * or the count would go back up. One drawn back where they have it (its command refused) is moved no longer.
    */
   private otherMovesHeld = new Map<Place, OtherMove>();
+  /**
+   * While they wait: the project whose "Other" counts each item the catch-up brought or took, by place, as the counts
+   * held have it (null: none's). The copy is past those counts there: a task filed since is in none of them, so one
+   * closed here before the catch-up ends takes nothing off (`keepOtherWas`). Kept over a line cut short, as they are.
+   */
+  private otherWas = new Map<Place, string | null>();
+  /** The revision the counts held are of, as the last catch-up began or they were said. Zero: not known. */
+  private otherCountsAt = 0;
   /** The counts moved since the last save. */
   private otherCountsDirty = false;
   /** What the page is to be told of the counts may have moved; and what it was last told. */
@@ -940,6 +975,7 @@ export class Engine {
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
+    this.lowBandwidth = lowBandwidthOf(opts.lowBandwidth);
     // Said in every hello, which the hub reads strictly: a project id it cannot read is Home (as `view` takes it).
     this.project = opts.project != null && isProjectId(opts.project) ? opts.project : null;
     this.appVersion = opts.appVersion || null;
@@ -962,6 +998,7 @@ export class Engine {
       frame: (frame, size) => this.frame(frame, size),
       state: (state, why) => this.lineState(state, why),
       signedOut: (reason) => this.signOut(reason),
+      rtt: (sample) => this.sawRtt(sample),
     });
     this.hubKey = isHubKey(opts.hubKey) ? opts.hubKey : null;
     const relayKey = opts.relay?.hubKey;
@@ -1001,6 +1038,9 @@ export class Engine {
     multi.attach(this.line);
     // Made while the line is open on a socket of its own: that socket is the paired way's, and better ways are tried soon.
     if (this.line.open) multi.adopt();
+    // What was measured of the line before is said to it, as it is from now on.
+    if (this.line.rttMs !== null) multi.sawRtt(this.line.rttMs);
+    multi.setSlow(this.throughRelay() && this.slowLink);
     if (this.signedOut !== null) multi.stop();
     this.fitDial();
     // Its ways said at once: what it said while being made came before `this.multi` was set, so said none.
@@ -1600,6 +1640,11 @@ export class Engine {
     this.jobsLine = false;
     this.deliverablesLine = false;
     this.line.takesBytes = false;
+    this.paceLine = false;
+    // Off the relay: what was measured of it says nothing of this way.
+    if (!this.throughRelay()) this.measuredFast();
+    // The catch-up begins at the hello: a hub known to pace a line is told in it, any other after its welcome.
+    this.paceSaid = this.paces && this.slowLink;
     // A new line: nothing of it is in flight. Reads waiting their turn on the line before (moved off it while open)
     // are offered again below; commands are, as every command not yet answered is.
     const turns = this.pacer.reset(this.throughRelay(), this.lineFragment());
@@ -1618,6 +1663,7 @@ export class Engine {
         min_version: MIN_VERSION,
         max_version: VERSION,
         features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
+        ...(this.paceSaid ? { low_bandwidth: true } : {}),
       },
     ];
     // Thread rows asked for whole on the line before are asked for again.
@@ -1794,7 +1840,7 @@ export class Engine {
         this.line.welcomed();
         this.welcomes++;
         // A catch-up follows: said so before anything below posts a status, so none says `ready` in between.
-        this.copy.beginCatchUp();
+        this.beginCatchUp();
         this.threadsWhole = this.openWhole = false;
         // Moved to another way without closing, the copy caught up: what it missed is a moment's, and `caughtUp` stays
         // true while it comes, as on `behind`. After a drop, or on a first line, it is not caught up until it says so.
@@ -1839,12 +1885,14 @@ export class Engine {
         // A new line knows nothing of this device's focus or push registration: both said again.
         this.sayFocus();
         this.sayPushReg();
+        this.paces = this.paceLine = this.features.includes(SLOW_LINK_TUNING);
+        this.linkChanged();
         this.status();
         break;
       case "behind":
         // A catch-up again on a line already caught up: `caughtUp` stays true (the copy is whole as of before) while
         // `copy.catching` is, so the phase says `history`, as for the rest of a first catch-up.
-        this.copy.beginCatchUp();
+        this.beginCatchUp();
         this.threadsWhole = this.openWhole = false;
         // The catch-up says nothing of jobs that came and went in threads the working set does not hold.
         this.forgetJobsAsked();
@@ -1852,6 +1900,7 @@ export class Engine {
         this.status();
         break;
       case "rows": {
+        this.keepOtherWas(frame);
         const applied = this.copy.applyRows(frame, undefined, !this.bloated);
         let nowWhole = false;
         if (frame.to === undefined && frame.reset) {
@@ -2460,6 +2509,60 @@ export class Engine {
     if (n !== null) this.line.send({ t: "ping", n });
   }
 
+  /** The line is taken as on a slow link: as the person says, else as measured. */
+  get slowLink(): boolean {
+    return this.lowBandwidth === "auto" ? this.slowMeasured : this.lowBandwidth === "on";
+  }
+
+  /** Whether the line is taken as on a slow link: as measured (`auto`), or always, or never. Kept for the session. */
+  setLowBandwidth(mode: LowBandwidth): void {
+    const next = lowBandwidthOf(mode);
+    if (next === this.lowBandwidth) return;
+    this.lowBandwidth = next;
+    this.linkChanged();
+    this.status();
+  }
+
+  private measuredFast() {
+    this.slowMeasured = false;
+    this.slowSamples = this.fastSamples = 0;
+  }
+
+  /**
+   * A round trip was measured on the line. A line through a relay is on a slow link once its smoothed round trip is
+   * `SLOW_RTT`, or two samples in a row are near it (the smoothed one takes a while to climb); and no more once the
+   * smoothed one was `FAST_RTT` or less for two in a row. Between the two it stays as it was.
+   */
+  private sawRtt(sample: number) {
+    const srtt = this.line.srttMs ?? sample;
+    this.multi?.sawRtt(srtt);
+    const was = this.slowLink;
+    if (!this.throughRelay()) this.measuredFast();
+    else if (this.slowMeasured) {
+      this.fastSamples = srtt <= FAST_RTT ? this.fastSamples + 1 : 0;
+      if (this.fastSamples >= 2) this.measuredFast();
+    } else {
+      this.slowSamples = sample >= NEAR_SLOW_RTT ? this.slowSamples + 1 : 0;
+      if (srtt >= SLOW_RTT || this.slowSamples >= 2) {
+        this.slowMeasured = true;
+        this.slowSamples = this.fastSamples = 0;
+      }
+    }
+    if (was !== this.slowLink) this.linkChanged();
+    // The welcome's own is said with it.
+    if (this.welcomed && (was !== this.slowLink || this.rttSaid === null || Math.abs(srtt - this.rttSaid) >= Math.max(20, this.rttSaid / 10))) this.status();
+  }
+
+  /** The link, or what is taken of it, changed: the hub, the ways and the line's own measuring go by it. */
+  private linkChanged() {
+    const relay = this.throughRelay();
+    this.multi?.setSlow(relay && this.slowLink);
+    // A busy line sends no pings of its own: one through a relay is measured all the same while the page is shown.
+    this.line.measureEvery = relay && this.visible && this.lowBandwidth === "auto" ? MEASURE_EVERY : 0;
+    if (!this.paceLine || !this.line.open || this.paceSaid === this.slowLink) return;
+    if (this.line.send({ t: "pace", low_bandwidth: this.slowLink })) this.paceSaid = this.slowLink;
+  }
+
   /** Whether the line is on a pill.link relay now: the way it won the race by, else the way the device was paired by. */
   private throughRelay(): boolean {
     return this.lineRoute()?.kind === "relay";
@@ -2581,12 +2684,59 @@ export class Engine {
     this.schedule();
   }
 
-  /** The counts are these from now on, and none wait for a catch-up's end: nor does what was held against those before. */
-  private standOtherCounts(counts: Record<string, number> | null) {
+  /** The counts are these from now on, of revision `at`, and none wait for a catch-up's end: nor does what was held against those before. */
+  private standOtherCounts(counts: Record<string, number> | null, at = 0) {
     if (this.otherCountsNext) this.otherCountsOwed = true;
     this.otherCountsNext = null;
     this.otherMovesHeld.clear();
+    this.otherWas.clear();
+    this.otherCountsAt = at;
     this.setOtherCounts(counts);
+  }
+
+  /** A catch-up follows. The counts held are of the copy's revision, unless one before it was cut short: then as they were. */
+  private beginCatchUp() {
+    const { core, open, threads } = this.copy.have;
+    if (core === open && open === threads) this.otherCountsAt = open;
+    this.copy.beginCatchUp();
+  }
+
+  /**
+   * Before a catch-up's rows are taken, while its counts wait for its end: where the counts held have each item they
+   * bring or take (`otherWas`), the first time alone, as a second catch-up finds the copy moved by one cut short. An item
+   * the copy does not hold is in none of them when it was made since; one made before was only not held here (a working
+   * set), and is counted where its row has it. So is one last changed no later than those counts, whatever was held or
+   * kept of it: counts that stood before a line was cut are past the items that line never brought.
+   */
+  private keepOtherWas(frame: Rows) {
+    if (!this.otherCountsNext || frame.to !== undefined) return;
+    const keep = (key: string, held: Row | undefined, came?: Row, rev: unknown = came?.rev) => {
+      const place = placeOf("item", key);
+      if (Number(rev ?? Infinity) <= this.otherCountsAt) {
+        const was = otherProjectOf(came);
+        this.otherWas.set(place, was);
+        // Moved here before its row came, from where the device held it: from where the counts have it now.
+        const moved = this.otherMovesHeld.get(place);
+        if (moved && moved.was !== was) {
+          this.otherMovesHeld.set(place, { ...moved, was });
+          this.otherCountsOwed = true;
+        }
+        return;
+      }
+      if (this.otherWas.has(place)) return;
+      const since = !held && this.otherCountsAt > 0 && Number(came?.created_rev ?? 0) > this.otherCountsAt;
+      this.otherWas.set(place, since ? null : otherProjectOf(held ?? came));
+    };
+    const items = this.copy.kind("item");
+    // Sent whole: those held may go at once (`applyRows`).
+    if (frame.reset?.includes("open")) for (const [key, row] of items) keep(key, row);
+    for (const change of frame.changes) {
+      if (heldKind(change.row.kind) !== "item") continue;
+      if (change.change === "put") {
+        const key = keyOf("item", change.row.row);
+        keep(key, items.get(key), change.row.row);
+      } else if (change.change === "gone") keep(change.row.id, items.get(change.row.id), undefined, change.rev);
+    }
   }
 
   /**
@@ -2603,15 +2753,15 @@ export class Engine {
         this.otherCountsNext = said;
         // Those of now, before any row of the catch-up.
         this.otherMoves();
-      } else this.standOtherCounts(said);
+      } else this.standOtherCounts(said, frame.rev);
     }
-    if (!frame.part && this.otherCountsNext) this.standOtherCounts(this.otherCountsNext);
+    if (!frame.part && this.otherCountsNext) this.standOtherCounts(this.otherCountsNext, frame.rev);
   }
 
   /**
    * The items in no outcome that the waiting commands draw elsewhere than the counts held have them: the project each
    * leaves, and comes to. That is where the copy holds the item, or, while a catch-up's counts wait for its end, where
-   * it was held as they began to (`otherMovesHeld`): the copy may be past the counts held by then.
+   * it was held as they began to (`otherMovesHeld`, `otherWas`): the copy may be past the counts held by then.
    */
   private otherMoves(): OtherMove[] {
     const out = this.otherCountsNext ? this.otherMovesHeld : new Map<Place, OtherMove>();
@@ -2619,7 +2769,8 @@ export class Engine {
       const [kind, key] = splitPlace(place);
       if (kind !== "item") continue;
       const held = out.get(place);
-      const was = held ? held.was : otherProjectOf(this.copy.get(kind, key));
+      const kept = this.otherWas.get(place);
+      const was = held ? held.was : kept !== undefined ? kept : otherProjectOf(this.copy.get(kind, key));
       const is = otherProjectOf(this.read(kind, key));
       if (was !== is) out.set(place, { was, is });
       else out.delete(place);
@@ -2875,6 +3026,7 @@ export class Engine {
         if (!message.visible && this.visible) this.hiddenAt = now();
         this.visible = message.visible;
         this.multi?.setVisible(message.visible);
+        this.linkChanged();
         // Before the device's copy is read the engine has not dialled, and dials by itself once it has (`start`): a
         // wake then would dial with nothing held, and a save would have nothing to save.
         if (!this.ready) break;
@@ -2886,6 +3038,9 @@ export class Engine {
       case "nudge":
         // The page was never put away: its ways and their pace stay as they are, only the line is asked.
         if (this.ready) this.line.nudge("gentle");
+        break;
+      case "low_bandwidth":
+        this.setLowBandwidth(message.mode);
         break;
       case "trust_hub_key":
         this.trustHubKey();
@@ -4427,8 +4582,13 @@ export class Engine {
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
     this.lastStatusAt = now();
+    const rtt = this.line.rttMs;
+    this.rttSaid = rtt;
     const status: Status = {
       line: this.line.state,
+      rttMs: rtt === null ? null : Math.round(rtt),
+      slowLink: this.slowLink,
+      lowBandwidth: this.lowBandwidth,
       sync: this.syncProgress(),
       ready: this.ready,
       whole: this.whole && !this.short(),
@@ -4492,7 +4652,7 @@ export class Engine {
   /** A way to the hub answered (`MultiLine`): kept on the device, to be dialled first and at once next time. */
   private wonRoute(route: LastRoute) {
     const last = this.lastRoute;
-    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey) return;
+    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined)) return;
     this.lastRoute = route;
     if (!this.disk.saveRoute) return;
     void this.decided

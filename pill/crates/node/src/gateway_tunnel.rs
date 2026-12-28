@@ -51,8 +51,8 @@ use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Frame, Incoming};
 use hyper::{Request, Response, StatusCode};
 use pill_proto::sandbox_tunnel::{
-    GatewayHttpCancel, GatewayHttpReq, GatewayHttpReqChunk, GatewayHttpReqEnd, MAX_IN_FLIGHT, REQ_BODY_MAX, REQ_CHUNK, REQ_INLINE_MAX, b64_decode, b64_encode, check_method, check_path,
-    strip_hop_by_hop,
+    BODY_CUT, BODY_STALLED, GatewayHttpCancel, GatewayHttpReq, GatewayHttpReqChunk, GatewayHttpReqEnd, MAX_IN_FLIGHT, REQ_BODY_MAX, REQ_CHUNK, REQ_INLINE_MAX, b64_decode, b64_encode,
+    check_method, check_path, strip_hop_by_hop,
 };
 use pill_proto::wire::{HubFrame, NodeFrame};
 use tokio::sync::{mpsc, watch};
@@ -514,7 +514,10 @@ impl GatewayTunnel {
             Some(RespEvent::End(error)) => {
                 guard.done = true;
                 let why = error.unwrap_or_else(|| "the hub ended the request without an answer".to_owned());
-                return refuse(StatusCode::BAD_GATEWAY, &why);
+                // The body did not reach the hub whole: the same request
+                // sent again in a moment does.
+                let passes = why.contains(BODY_STALLED) || why.contains(BODY_CUT);
+                return if passes { refuse_retry(StatusCode::BAD_GATEWAY, &why) } else { refuse(StatusCode::BAD_GATEWAY, &why) };
             }
             Some(RespEvent::Chunk(_)) => return refuse(StatusCode::BAD_GATEWAY, "the hub sent the answer's body before its head"),
             None => return refuse_retry(StatusCode::BAD_GATEWAY, DROPPED),
@@ -669,7 +672,8 @@ fn refuse(status: StatusCode, why: &str) -> Response<Body> {
 }
 
 /// [`refuse`], with `Retry-After: 1`: for no hub connected, its connection
-/// dropped, the tunnel stopping or full, which pass in a moment, so the
+/// dropped, the tunnel stopping or full, or a body that stopped coming to
+/// the hub ([`BODY_STALLED`], [`BODY_CUT`]), which pass in a moment, so the
 /// harness tries again after a second.
 fn refuse_retry(status: StatusCode, why: &str) -> Response<Body> {
     let mut response = refuse(status, why);
@@ -921,6 +925,36 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(body.trim()).unwrap();
         assert_eq!((json["error"]["type"].as_str(), json["error"]["origin"].as_str()), (Some("gateway_tunnel"), Some("gateway")), "{answer}");
         assert_eq!(json["error"]["message"], "the gateway did not answer", "{answer}");
+        assert_eq!(tunnel.in_flight(), 0);
+    }
+
+    /// The hub ending a request because its body stopped coming, or was cut,
+    /// is a `502` the harness tries again after a second; any other reason
+    /// the hub gives is left to the harness's own backoff.
+    #[tokio::test]
+    async fn a_request_whose_body_stalled_on_its_way_to_the_hub_is_a_502_to_try_again() {
+        let tunnel = GatewayTunnel::start().await.unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        tunnel.attach(tx);
+        let addr = tunnel.local_addr();
+        let mut ended_with = async |why: &str| {
+            let client = tokio::spawn(async move { raw(addr, "GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").await });
+            let Some(NodeFrame::GatewayHttpReq(req)) = rx.recv().await else { panic!("no request") };
+            tunnel.deliver(HubFrame::GatewayHttpEnd(GatewayHttpEnd { req_id: req.req_id, error: Some(why.to_owned()) }));
+            client.await.unwrap()
+        };
+        for why in [
+            "no more of the sandbox's request body came for 25 s",
+            "the gateway did not answer: client error (SendRequest): error from user's Body stream: no more of the sandbox's request body came for 25 s",
+            "the gateway did not answer: client error (SendRequest): the sandbox's request body was cut off",
+        ] {
+            assert_refused(&ended_with(why).await, 502, why);
+        }
+        for why in ["path refused: it names a host", "a request body over 32 MiB is not passed to the gateway", "this hub's threads have no model access: the gateway is off"] {
+            let answer = ended_with(why).await;
+            assert!(answer.starts_with("HTTP/1.1 502 ") && answer.contains(why), "{answer}");
+            assert!(!answer.to_ascii_lowercase().contains("retry-after"), "{answer}");
+        }
         assert_eq!(tunnel.in_flight(), 0);
     }
 

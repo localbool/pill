@@ -55,7 +55,11 @@
 # the ship run takes its gate.json, a --dist publish without one is refused
 # before anything is done, a --build publish runs it on a VM of its own once
 # the build's is saved and gone, and one that does not pass, or a gate.json of
-# other bytes, signs nothing and keeps the files. Runs under macOS's
+# other bytes, signs nothing and keeps the files. And the pill-release it
+# runs: this checkout's before PATH's, refused before anything is done when
+# older than pill/Cargo.toml's version or not saying one; and the signed
+# manifest held to the release's files, so one that leaves out the web UI or
+# any other never gets to publish, dry run or not. Runs under macOS's
 # /bin/bash 3.2 too.
 #
 #   bash pill/scripts/tests/pill-redpill-release.sh
@@ -193,8 +197,18 @@ STUB
 cat >"$bin/pill-release" <<'EOF'
 #!/usr/bin/env bash
 # Stand-in pill-release: logs each call, does what the script relies on.
+# --version says FAKE_PILL_RELEASE_VERSION (0.1.0), or exits with
+# FAKE_PILL_RELEASE_VERSION_RC. sign names every release file in the
+# manifest, as the real one does, but for: FAKE_SIGN_DROP_WEB_UI=1 and
+# FAKE_SIGN_DROP_ARTIFACT=<name>, left out as an older build leaves out what
+# it does not know (a line on stderr, exit 0); FAKE_SIGN_BAD_WEB_UI_SHA=1;
+# FAKE_SIGN_DUP_WEB_UI=1, named twice; FAKE_SIGN_DROP_MIN_NATIVE=1.
 set -euo pipefail
 echo "pill-release $*" >>"$CALLS"
+if [ "$*" = --version ]; then
+  [ "${FAKE_PILL_RELEASE_VERSION_RC:-0}" = 0 ] || { echo "pill-release: --version needs a value" >&2; exit "$FAKE_PILL_RELEASE_VERSION_RC"; }
+  echo "pill-release ${FAKE_PILL_RELEASE_VERSION:-0.1.0}"; exit 0
+fi
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 opt() { local want="$1"; shift; while [ $# -gt 0 ]; do [ "$1" = "$want" ] && { echo "$2"; return; }; shift; done; }
 case "$1 ${2:-}" in
@@ -221,7 +235,36 @@ case "$1 ${2:-}" in
       [ -f "$vm" ] || continue
       echo "vm-in-release $(basename "$vm") version=$(tar -xzOf "$vm" manifest.json | jq -r .version) files=$(tar -tzf "$vm" | sed 's#^\./##' | sort | tr '\n' ',')" >>"$CALLS"
     done
-    printf '{"channel":"%s","version":"%s","manifest_seq":%s}\n' "$(opt --channel "$@")" "${2#v}" "$(opt --seq "$@")" >"$d/manifest.json"
+    v="${2#v}" listed=""
+    for a in "$d"/*; do
+      n="$(basename "$a")"
+      case "$n" in
+        SHA256SUMS* | manifest.json* | node-manifest.json*) continue ;;
+        "pill-web-ui-v$v.zip") kind=web-ui ;;
+        "pill-v$v-"*.tar.gz) kind=cli ;;
+        "pill-desktop-v$v-"*.tar.gz | "pill-desktop-v$v-windows-"*.exe) kind=desktop ;;
+        "pill-vm-image-v$v-"*.tar.gz) kind=vm-image ;;
+        "pill-vm-source-v$v-"*.json) kind=vm-source ;;
+        "pill-vm-gpl-sources-v$v-"*.tar) kind=vm-gpl-sources ;;
+        *) kind="" ;;
+      esac
+      if [ "$kind" = web-ui ] && [ "${FAKE_SIGN_DROP_WEB_UI:-0}" = 1 ]; then kind=""; fi
+      if [ "$n" = "${FAKE_SIGN_DROP_ARTIFACT:-}" ]; then kind=""; fi
+      [ -n "$kind" ] || { echo "pill-release: $n is not a release artifact of v$v; left out of the manifest" >&2; continue; }
+      target="${n#*-v"$v"-}"; target="${target%%.*}"; os="${target%%-*}" arch="${target#*-}" sum="$(sha "$a")"
+      if [ "$kind" = web-ui ]; then
+        os=any arch=any
+        [ "${FAKE_SIGN_BAD_WEB_UI_SHA:-0}" = 0 ] || sum="$(printf '%064d' 0)"
+        [ "${FAKE_SIGN_DUP_WEB_UI:-0}" = 0 ] || listed="$listed$n $kind $os $arch $sum"$'\n'
+      fi
+      listed="$listed$n $kind $os $arch $sum"$'\n'
+    done
+    oldest="$(opt --min-native-version "$@")"
+    [ "${FAKE_SIGN_DROP_MIN_NATIVE:-0}" = 0 ] || oldest=""
+    printf '%s' "$listed" | jq -Rn --arg channel "$(opt --channel "$@")" --arg version "$v" --argjson seq "$(opt --seq "$@")" --arg oldest "$oldest" \
+      '{channel: $channel, version: $version, manifest_seq: $seq}
+        + (if $oldest == "" then {} else {min_native_version: $oldest} end)
+        + {artifacts: [inputs | split(" ") | {name: .[0], kind: .[1], os: .[2], arch: .[3], sha256: .[4]}]}' >"$d/manifest.json"
     echo sig >"$d/manifest.json.sig"; echo sig >"$f.sig" ;;
   verify*) echo '{"ok":true}' ;;
   publish*)
@@ -878,7 +921,127 @@ holds "  ... macOS aarch64 the same, beside its dylib" \
 holds "  ... macOS universal the same" test "$(tarball_helpers_of pill-v1-macos-universal)" = "$(tarball_helpers_of pill-v1-macos-aarch64)"
 holds "  ... macOS x86_64 no libkrun's, pill-vm-net's alone" \
   test "$(tarball_helpers_of pill-v1-macos-x86_64)" = "cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt "
-holds "  ... Windows none" test -z "$(tarball_helpers_of pill-v1-windows-x86_64)"
+holds "  ... Windows its libkrun's two DLLs beside the helper" \
+  test "$(tarball_helpers_of pill-v1-windows-x86_64)" = "cua/cua-driver.exe pill-vm-krun.exe pill-vm-net.exe krun.dll libkrunfw.dll lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt "
+
+# --------------------------------------------- --include-windows, --feed-out
+# The two Windows files, in a --dist beside Linux's: programs a PE reader
+# takes (fake-pe.py), and the sums their build writes.
+# 7z, "unpacking" what $INSIDE names; none of it when that is not set.
+mkdir -p "$tmp/7z" "$tmp/inside"
+cat >"$tmp/7z/7z" <<'STUB'
+#!/usr/bin/env bash
+for a in "$@"; do case "$a" in -o*) mkdir -p "${a#-o}" && cp -R "$INSIDE/." "${a#-o}" ;; esac; done
+STUB
+chmod +x "$tmp/7z/7z"
+export INSIDE="$tmp/inside"
+for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+PATH="$tmp/7z:$PATH"
+windist() { # dir [missing] [crt-dll]
+  local d="$1" v=0.1.1-redpill.2 top f
+  top="pill-v$v-windows-x86_64"
+  rm -rf "$d" "$tmp/winstage"; cp -R "$dist" "$d"
+  mkdir -p "$tmp/winstage"
+  tar -xzf "$d/pill-v$v-linux-x86_64.tar.gz" -C "$tmp/winstage"
+  mv "$tmp/winstage/pill-v$v-linux-x86_64" "$tmp/winstage/$top"
+  for f in pill pill-hub pill-node pill-gateway pill-shim pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-vm-krun pill-vm-net cua/cua-driver; do
+    rm -f "$tmp/winstage/$top/$f"
+    python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/$f.exe" KERNEL32.dll
+  done
+  rm -f "$tmp/winstage/$top/lib/libkrun.so.1"
+  python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/krun.dll" KERNEL32.dll ${3:+"$3"}
+  python3 -I "$here/tests/fake-pe.py" "$tmp/winstage/$top/libkrunfw.dll" KERNEL32.dll
+  [ -z "${2:-}" ] || rm -f "$tmp/winstage/$top/$2"
+  tar -czf "$d/$top.tar.gz" -C "$tmp/winstage" "$top"
+  python3 -I "$here/tests/fake-pe.py" "$d/pill-desktop-v$v-windows-x86_64.exe" KERNEL32.dll USER32.dll
+  winsums "$d" https://releases.pill.dev
+}
+winsums() { # dir updates-from
+  (cd "$1" && echo "# updates from $2" && sha256sum pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe) >"$1/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+}
+winargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key")
+windist "$tmp/windist"
+: >"$log"
+exits "--include-windows with no --dry-run is refused" 2 run "${winargs[@]}" --dist "$tmp/windist" --include-windows
+says "  ... saying nothing of Windows is published" "$tmp/err" "Windows is a private pre-release, and no file of it is published"
+exits "  ... a build too" 2 run "${winargs[@]}" --allow-dirty --build --include-windows
+check "  ... no call at all" test ! -s "$log"
+exits "--dist with Windows files and no --include-windows" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
+says "  ... leaves the installer out" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe in --dist is left out (no --include-windows)"
+says_not "  ... and the tarball" "$tmp/out" "windows-x86_64"
+exits "--include-windows --dist --dry-run takes both" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
+says "  ... held to their sums and imports" "$tmp/out" "as their build summed them, no C runtime DLL needed"
+says_not "  ... nothing published" "$log" "PUBLISHED"
+for f in v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz v0.1.1-redpill.2/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe v0.1.1-redpill.2/manifest.json.sig \
+  channels/redpill.json channels/redpill.json.sig channels/redpill-whats-new.json channels/redpill-whats-new.json.sig; do
+  check "  ... --feed-out keeps $f" test -f "$tmp/winfeed/$f"
+done
+check "  ... the channel names Windows' app" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "desktop")' "$tmp/winfeed/channels/redpill.json"
+check "  ... and its programs" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "cli")' "$tmp/winfeed/channels/redpill.json"
+check "  ... the sums are no release file" test ! -e "$tmp/winfeed/v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+# Signed with one of them left out, as an older pill-release does: refused,
+# the tarball as any release file is, the installer as Windows' app.
+for f in pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe; do
+  : >"$log"
+  FAKE_SIGN_DROP_ARTIFACT="$f" exits "a manifest with no $f is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+  case "$f" in
+    pill-desktop-*) says "  ... saying so" "$tmp/err" "the manifest's windows x86_64 desktop is 'none', not '$f " ;;
+    *) says "  ... saying so" "$tmp/err" "the signed manifest leaves out $f" ;;
+  esac
+  says_not "  ... publish not even as a dry run" "$log" "pill-release publish"
+done
+exits "--feed-out never writes into a folder with files in it" 2 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
+exits "--feed-out needs --dry-run" 2 run "${winargs[@]}" --dist "$dist" --feed-out "$tmp/winfeed2"
+python3 -I "$here/tests/fake-pe.py" "$tmp/inside/pill-node.exe" KERNEL32.dll VCRUNTIME140.dll
+exits "a program in the installer that needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "pill-node.exe: needs the C runtime's DLLs (VCRUNTIME140.dll)"
+rm "$tmp/inside/Pill.exe" "$tmp/inside/pill-node.exe"
+exits "an installer 7z finds no app in is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+for f in Pill pill-node; do python3 -I "$here/tests/fake-pe.py" "$tmp/inside/$f.exe" KERNEL32.dll; done
+cp "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.tar.gz" "$tmp/windist/pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz"
+exits "a Windows file by another case is no way in" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run
+says "  ... left out as the others" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz in --dist is left out (no --include-windows)"
+exits "  ... and refused beside them" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... by its name" "$tmp/err" "pill-v0.1.1-redpill.2-Windows-x86_64.tar.gz is not one of"
+windist "$tmp/windist"
+printf 'x' >>"$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+exits "an installer that is not the one summed is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming it" "$tmp/err" "pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe is not the one its build summed"
+windist "$tmp/windist"; rm "$tmp/windist/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+exits "Windows files with no sums are refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+windist "$tmp/windist"; rm "$tmp/windist/pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+exits "a tarball with no installer is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... saying what is missing" "$tmp/err" "no pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe"
+windist "$tmp/windist" "" VCRUNTIME140.dll
+exits "a DLL that needs the C runtime's is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... naming both" "$tmp/err" "krun.dll: needs the C runtime's DLLs (VCRUNTIME140.dll)"
+for missing in krun.dll libkrunfw.dll pill-vm-net.exe cua/cua-driver.exe; do
+  windist "$tmp/windist" "$missing"
+  exits "a Windows tarball with no $missing is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+  says "  ... naming it" "$tmp/err" "has no $missing"
+done
+windist "$tmp/windist"; winsums "$tmp/windist" http://127.0.0.1:8899
+exits "an app built to look elsewhere for updates is taken for a test" 0 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+says "  ... and said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899"
+# What a publish would do, were Windows ever let through to one. The sums are
+# out of the folder by then, as a run moves them.
+check_dist_of() { # dry
+  mv "$tmp/winonly/pill-v0.1.1-redpill.2-windows-x86_64.sums" "$tmp/winonly.sums" 2>/dev/null
+  (cd "$tmp" && bash -c '. "$1"; check_windows_dist "$2" 0.1.1-redpill.2 "$2.sums" "$3"' _ "$script" "$tmp/winonly" "$1")
+}
+rm -rf "$tmp/winonly"; mkdir "$tmp/winonly"
+cp "$tmp/windist/"*-windows-x86_64.tar.gz "$tmp/windist/"*-windows-x86_64.exe "$tmp/winonly/"
+winsums "$tmp/winonly" http://127.0.0.1:8899
+exits "  ... never when it is no dry run" 1 check_dist_of 0
+says "  ... said" "$tmp/err" "looks for its updates at http://127.0.0.1:8899: for a test, never a release"
+exits "  ... as it is in one" 0 check_dist_of 1
+winsums "$tmp/winonly" https://releases.pill.dev
+exits "  ... one that looks at the live site passes both" 0 check_dist_of 0
+exits "--print-job --include-windows" 0 run "${winargs[@]}" --allow-dirty --print-job --include-windows
+says "  ... a job of its own for Windows" "$tmp/out" "build_script windows-all"
+says "  ... shipped by a dry run alone" "$tmp/out" "--include-windows --dry-run --feed-out"
+exits "--print-job without it" 0 run "${winargs[@]}" --allow-dirty --print-job
+says_not "  ... says nothing of Windows" "$tmp/out" "windows"
 
 # ------------------------------------- --allow-missing: a dry run's alone
 # A real release ships every program it builds (Cua Driver in cua/ and the
@@ -943,6 +1106,154 @@ smoke_sha12="$(printf '%s' "$smoke_sha" | cut -c1-12)"
 pubdist="$tmp/pubdist"
 rm -rf "$pubdist"; cp -R "$dist" "$pubdist"
 mkdist "$pubdist" 0.1.1-redpill.2 linux-x86_64 "0.1.1-redpill.2+$smoke_sha12"
+# --------------------------------------------- which pill-release it runs
+# A checkout with a pill-release built in it, and another on PATH: each logs
+# itself, and says the version its own variable holds.
+rc_repo="$tmp/built"
+mkdir -p "$rc_repo/pill/scripts" "$rc_repo/pill/target/release" "$tmp/pathbin"
+cp "$script" "$rc_repo/pill/scripts/"
+for w in checkout path given env; do
+  case "$w" in checkout) at="$rc_repo/pill/target/release/pill-release" ;; path) at="$tmp/pathbin/pill-release" ;; *) at="$tmp/pill-release-$w" ;; esac
+  cat >"$at" <<STUB
+#!/usr/bin/env bash
+echo "ran $w" >>"\$CALLS"
+FAKE_PILL_RELEASE_VERSION="\${FAKE_VERSION_$w:-0.1.0}" exec '$bin/pill-release' "\$@"
+STUB
+  chmod +x "$at"
+done
+rc_run() { # [VAR=value...] [-- args...]: the version it would cut
+  local -a vars=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do vars+=("$1"); shift; done
+  [ $# = 0 ] || shift
+  env -u PILL_RELEASE_BIN -u PILL_RELEASES_BASE HOME="$tmp/home" PATH="$tmp/pathbin:$bin:$PATH" CALLS="$log" ${vars[@]+"${vars[@]}"} \
+    bash "$rc_repo/pill/scripts/pill-redpill-release" "$@" --print-next --changelog "$feed"
+}
+only_ran() { # who: every call was to it, and there was one
+  [ "$(grep '^ran ' "$log" | sort -u)" = "ran $1" ]
+}
+: >"$log"
+exits "pill-release: the checkout's own and one on PATH" 0 rc_run
+holds "  ... the checkout's runs" only_ran checkout
+: >"$log"
+exits "  ... an old one on PATH does not matter" 0 rc_run FAKE_VERSION_path=0.0.9
+holds "  ... never run" only_ran checkout
+: >"$log"
+exits "  ... PILL_RELEASE_BIN before both" 0 rc_run PILL_RELEASE_BIN="$tmp/pill-release-env"
+holds "  ... it runs" only_ran env
+: >"$log"
+exits "  ... --pill-release before all" 0 rc_run PILL_RELEASE_BIN="$tmp/pill-release-env" -- --pill-release "$tmp/pill-release-given"
+holds "  ... it runs" only_ran given
+# Whichever it is, an old one is refused by name, before it is used.
+for w in checkout env given; do
+  case "$w" in
+    checkout) at="$rc_repo/pill/target/release/pill-release"; set -- ;;
+    env) at="$tmp/pill-release-env"; set -- PILL_RELEASE_BIN="$at" ;;
+    given) at="$tmp/pill-release-given"; set -- -- --pill-release "$at" ;;
+  esac
+  : >"$log"
+  exits "  ... an old one is refused ($w)" 1 rc_run "FAKE_VERSION_$w=0.0.9" "$@"
+  says "  ... by name" "$tmp/err" "$at is pill-release 0.0.9, older than 0.1.0 (pill/Cargo.toml)"
+  holds "  ... nothing else run" test "$(grep -v '^ran ' "$log")" = "pill-release --version"
+done
+set --
+mv "$rc_repo/pill/target/release/pill-release" "$tmp/pill-release-checkout"
+: >"$log"
+exits "  ... PATH's when the checkout has none" 0 rc_run
+holds "  ... it runs" only_ran path
+: >"$log"
+exits "  ... an old one is refused (path)" 1 rc_run FAKE_VERSION_path=0.0.9
+says "  ... by name" "$tmp/err" "$tmp/pathbin/pill-release is pill-release 0.0.9, older than 0.1.0 (pill/Cargo.toml)"
+# Said or not, before a build, the live channel or a signature.
+old_pr() { # name says VAR=value
+  local how
+  for how in "--build --allow-dirty" "--dist $dist --dry-run"; do
+    : >"$log"
+    # shellcheck disable=SC2086 # the flags split on purpose
+    exits "pill-release --version $1 (${how%% *}): refused" 1 env "$3" R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
+      HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HOME_RUST="$bin/home-rust" FAKE_BOX="$tmp/box" \
+      bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" $how
+    says "  ... naming it" "$tmp/err" "$bin/pill-release $2"
+    says "  ... and the fix" "$tmp/err" "cd pill && cargo build --release --locked -p pill-release"
+    holds "  ... with nothing done" test "$(cat "$log")" = "pill-release --version"
+  done
+}
+old_pr "0.0.9" "is pill-release 0.0.9, older than 0.1.0" FAKE_PILL_RELEASE_VERSION=0.0.9
+old_pr "0.0.9-redpill.7" "is pill-release 0.0.9, older than 0.1.0" FAKE_PILL_RELEASE_VERSION=0.0.9-redpill.7
+old_pr "of no version" "--version says no version (pill-release X.Y.Z) but 'pill-release unknown'" FAKE_PILL_RELEASE_VERSION=unknown
+old_pr "of two numbers" "--version says no version (pill-release X.Y.Z) but 'pill-release 1.0'" FAKE_PILL_RELEASE_VERSION=1.0
+old_pr "failing" "--version failed" FAKE_PILL_RELEASE_VERSION_RC=1
+version_ok() { env "FAKE_PILL_RELEASE_VERSION=$1" CALLS="$log" bash -c '. "$1"; check_pill_release_version "$2"' _ "$script" "$bin/pill-release"; }
+for v in 0.1.0 0.1.1 0.10.0 1.0.0 0.1.0-redpill.3 0.1.0+abc; do check "pill-release $v is new enough for 0.1.0" version_ok "$v"; done
+
+# ---------------------------------------- the signed manifest, whole
+# sign exits 0 having left a file out, as a pill-release of this version but
+# an older commit does: no dry run passes and nothing is published.
+vmi=pill-vm-image-v0.1.1-redpill.2-linux-x86_64.tar.gz
+half_signed() { # name says VAR=value
+  : >"$log"
+  exits "$1: a dry run fails" 1 env "$3" HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" \
+    bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --dist "$dist" --key "$key" --dry-run
+  says "  ... saying so" "$tmp/err" "$2"
+  says "  ... and to rebuild pill-release" "$tmp/err" "cd pill && cargo build --release --locked -p pill-release"
+  says "  ... it was signed" "$log" "pill-release sign v0.1.1-redpill.2"
+  says_not "  ... publish not even as a dry run" "$log" "pill-release publish"
+  : >"$log"
+  exits "$1: a publish fails" 1 env "$3" R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
+    HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_HARNESS_SMOKE_GIT="$smokegit" \
+    bash "$script" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --dist "$pubdist" --key "$key" --commit "$smoke_sha"
+  says "  ... saying so" "$tmp/err" "$2"
+  says "  ... it was signed" "$log" "pill-release sign v0.1.1-redpill.2"
+  says_not "  ... nothing published" "$log" "pill-release publish"
+}
+half_signed "a manifest with no web UI" "leaves out pill-web-ui-v0.1.1-redpill.2.zip" FAKE_SIGN_DROP_WEB_UI=1
+says "  ... pill-release's own line is there to read" "$tmp/err" "pill-release: pill-web-ui-v0.1.1-redpill.2.zip is not a release artifact of v0.1.1-redpill.2; left out of the manifest"
+half_signed "a manifest with no Linux tarball" "leaves out pill-v0.1.1-redpill.2-linux-x86_64.tar.gz" FAKE_SIGN_DROP_ARTIFACT=pill-v0.1.1-redpill.2-linux-x86_64.tar.gz
+half_signed "a manifest with no x86_64 guest image" "leaves out $vmi" "FAKE_SIGN_DROP_ARTIFACT=$vmi"
+half_signed "a manifest with another web UI's SHA-256" "gives pill-web-ui-v0.1.1-redpill.2.zip the SHA-256 $(printf '%064d' 0)" FAKE_SIGN_BAD_WEB_UI_SHA=1
+half_signed "a manifest naming the web UI twice" "names pill-web-ui-v0.1.1-redpill.2.zip more than once" FAKE_SIGN_DUP_WEB_UI=1
+half_signed "a manifest with no min_native_version" "min_native_version is none, not $(jq -r .min_native_version "$here/../mobile/ota-compat.json")" FAKE_SIGN_DROP_MIN_NATIVE=1
+
+# check_signed_manifest itself, sourced: a folder with a file of each kind.
+sm="$tmp/signed"
+mkdir -p "$sm"
+for f in pill-v1.2.3-redpill.4-linux-x86_64.tar.gz pill-v1.2.3-redpill.4-macos-aarch64.tar.gz pill-web-ui-v1.2.3-redpill.4.zip \
+  pill-vm-image-v1.2.3-redpill.4-linux-aarch64.tar.gz pill-vm-source-v1.2.3-redpill.4-linux-aarch64.json pill-vm-gpl-sources-v1.2.3-redpill.4-linux-aarch64.tar; do
+  printf '%s' "$f" >"$sm/$f"
+done
+CALLS=/dev/null "$bin/pill-release" sign v1.2.3-redpill.4 --channel redpill --dist "$sm" --seq 3 --key "$key" --whats-new "$tmp/signed-feed" --min-native-version 1.0.2 >/dev/null 2>&1 || bad "the stand-in signs $sm"
+cp "$sm/manifest.json" "$tmp/signed.json"
+signed_ok() { bash -c '. "$1"; check_signed_manifest "$2" 1.2.3-redpill.4 "$3"' _ "$script" "$sm" "${1-1.0.2}"; }
+check "check_signed_manifest: every file named" signed_ok
+check "  ... no min_native_version asked for" signed_ok ""
+exits "  ... another one asked for" 1 signed_ok 1.0.3
+says "  ... naming both" "$tmp/err" "min_native_version is 1.0.2, not 1.0.3"
+for f in "$sm"/pill-*; do
+  jq --arg n "$(basename "$f")" 'del(.artifacts[] | select(.name == $n))' "$tmp/signed.json" >"$sm/manifest.json"
+  exits "  ... $(basename "$f") left out" 1 signed_ok
+  says "  ... named" "$tmp/err" "leaves out $(basename "$f")"
+done
+edited() { # name jq-filter says
+  jq "$2" "$tmp/signed.json" >"$sm/manifest.json"
+  exits "  ... $1" 1 signed_ok
+  says "  ... said" "$tmp/err" "$3"
+}
+edited "a tarball named twice" '.artifacts += [.artifacts[] | select(.name | startswith("pill-v1.2.3-redpill.4-linux"))]' "names pill-v1.2.3-redpill.4-linux-x86_64.tar.gz more than once"
+edited "a second web-ui of another name" '.artifacts += [{name: "pill-web-ui-v1.2.3-redpill.3.zip", kind: "web-ui", os: "any", arch: "any"}]' "has 2 web-ui artifacts"
+edited "the web UI of another kind" '(.artifacts[] | select(.kind == "web-ui") | .kind) = "cli"' "has 0 web-ui artifacts"
+edited "the web UI for one os" '(.artifacts[] | select(.kind == "web-ui") | .os) = "linux"' "web-ui artifact is pill-web-ui-v1.2.3-redpill.4.zip for linux/any"
+edited "the web UI for one arch" '(.artifacts[] | select(.kind == "web-ui") | .arch) = "x86_64"' "web-ui artifact is pill-web-ui-v1.2.3-redpill.4.zip for any/x86_64"
+edited "the web UI with no SHA-256" 'del(.artifacts[] | select(.kind == "web-ui") | .sha256)' "the SHA-256 null"
+edited "no artifacts at all" 'del(.artifacts)' "lists no artifacts by name"
+printf 'not json' >"$sm/manifest.json"
+exits "  ... no JSON" 1 signed_ok
+rm "$sm/manifest.json"
+exits "  ... no manifest" 1 signed_ok
+says "  ... said" "$tmp/err" "is not there or lists no artifacts by name"
+cp "$tmp/signed.json" "$sm/manifest.json"
+rm "$sm/pill-web-ui-v1.2.3-redpill.4.zip"
+exits "  ... no web UI among the files" 1 signed_ok
+says "  ... said" "$tmp/err" "pill-web-ui-v1.2.3-redpill.4.zip is not among the release's files"
+
 # ------------------------------------------------------------- publish
 : >"$log"
 exits "publish needs R2 keys" 1 run --version 0.1.1-redpill.2 --changelog "$feed" --dist "$dist" --key "$key"
@@ -1474,9 +1785,11 @@ holds "  ... its values" test -n "$recipe_vars"
 (cd "$tmp/recipe/pill" && bash -c ". scripts/pill-redpill-release && $recipe_vars box_out=\$(cd .. && pwd)/.pill-redpill-out && build_script all") >"$tmp/recipe.sh" 2>"$tmp/recipe.err"
 holds "  ... sourcing the script gives build_script" grep -q '^step=all; ver=0.1.1-redpill.2; ' "$tmp/recipe.sh"
 holds "  ... its output in the work folder, for the pull" grep -qF "out=$tmp/recipe/.pill-redpill-out;" "$tmp/recipe.sh"
-holds "  ... building build-release.sh linux" grep -qF 'bash scripts/build-release.sh --app-dist client/app/dist' "$tmp/recipe.sh"
+holds "  ... building build-release.sh linux" grep -qE 'bash scripts/build-release\.sh --app-dist client/app/dist .*"\$ver" linux "\$out/build"$' "$tmp/recipe.sh"
 holds "  ... the brand icon gate before the web app's build" sh -c "i=\$(grep -n 'node scripts/check-brand-icons.mjs' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'npm --prefix client/app run build' '$tmp/recipe.sh' | cut -d: -f1); [ -n \"\$i\" ] && [ -n \"\$b\" ] && [ \"\$i\" -lt \"\$b\" ]"
-holds "  ... setup-musl.sh before build-release.sh" sh -c "m=\$(grep -n 'bash scripts/ci/setup-musl.sh' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'bash scripts/build-release.sh' '$tmp/recipe.sh' | cut -d: -f1); [ -n \"\$m\" ] && [ -n \"\$b\" ] && [ \"\$m\" -lt \"\$b\" ]"
+# Two lines run build-release.sh, Linux's and (its own step) Windows's: the
+# first of them, so before either.
+holds "  ... setup-musl.sh before build-release.sh" sh -c "m=\$(grep -n 'bash scripts/ci/setup-musl.sh' '$tmp/recipe.sh' | cut -d: -f1); b=\$(grep -n 'bash scripts/build-release.sh' '$tmp/recipe.sh' | head -n 1 | cut -d: -f1); [ -n \"\$m\" ] && [ -n \"\$b\" ] && [ \"\$m\" -lt \"\$b\" ]"
 holds "  ... a script bash reads" bash -n "$tmp/recipe.sh"
 holds "  ... AG_CLIENT_SECRET_IN re-exported for pill-hub's build" grep -qF 'export PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET="$AG_CLIENT_SECRET_IN"' "$tmp/recipe.sh"
 holds "  ... and unset" grep -qxF 'unset AG_CLIENT_SECRET_IN' "$tmp/recipe.sh"
@@ -3030,6 +3343,38 @@ if [ -n "$real" ] && [ -x "$real" ] && command -v ssh-keygen >/dev/null 2>&1; th
   exits "real: an image changed after signing is refused" 1 "$real" verify --manifest "$rd/dist/manifest.json" --channel redpill --root "$rd/root.json" \
     --artifact "$rd/dist/pill-vm-image-v0.1.1-redpill.2-linux-x86_64.tar.gz"
   exits "real: a redpill manifest is not stable's" 1 "$real" verify --manifest "$rd/dist/manifest.json" --channel stable --root "$rd/root.json"
+  # The whole script with it, the test key's root handed to each call that
+  # checks one. FAKE_OLD=1: a build that does not know the web UI, whose
+  # manifest is otherwise as good (signed, and verified).
+  check "real: its version is this checkout's or later" env -u PILL_REDPILL_CARGO_TOML bash -c '. "$1"; check_pill_release_version "$2"' _ "$script" "$real"
+  cat >"$rd/pill-release" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+echo "pill-release \$*" >>"\$CALLS"
+case "\$1" in
+  sums)
+    '$real' "\$@"
+    [ "\${FAKE_OLD:-0}" = 0 ] || { grep -v 'pill-web-ui-v' "\$3/SHA256SUMS" >"\$3/sums.new"; mv "\$3/sums.new" "\$3/SHA256SUMS"; } ;;
+  sign | verify | publish) exec '$real' "\$@" --root '$rd/root.json' ;;
+  *) exec '$real' "\$@" ;;
+esac
+STUB
+  chmod +x "$rd/pill-release"
+  printf '%s\n' '{"schema":1,"channel":"redpill","releases":[{"version":"0.1.1-redpill.2","title":"Two","summary":"Something better.","released_at":"2026-12-09","highlights":[{"id":"better","title":"Better","description":"It is better."}],"sections":[]}]}' >"$rd/redpill.json"
+  "$bin/mkparts" "$rd/vm-cache/x86_64-$kx" x86_64 cached
+  "$bin/mkparts" "$rd/vm-cache/aarch64-$ka" aarch64 cached
+  real_run() { # [VAR=value...]
+    env "$@" HOME="$tmp/home" PATH="$bin:$PATH" CALLS="$log" PILL_VM_IMAGE_CACHE="$rd/vm-cache" \
+      bash "$script" --pill-release "$rd/pill-release" --version 0.1.1-redpill.2 --changelog "$rd/redpill.json" --dist "$dist" --key "$rd/key" --dry-run
+  }
+  : >"$log"
+  exits "real: a dry run of the whole script" 0 real_run FAKE_OLD=0
+  says "  ... signed, verified and its publish shown" "$tmp/out" "channels/redpill.json"
+  : >"$log"
+  exits "real: a signed, verified manifest with no web UI: the dry run fails" 1 real_run FAKE_OLD=1
+  says "  ... verified" "$log" "pill-release verify --manifest"
+  says "  ... saying what it leaves out" "$tmp/err" "leaves out pill-web-ui-v0.1.1-redpill.2.zip"
+  says_not "  ... publish never run" "$log" "pill-release publish"
 else
   echo "skip real pill-release sign/verify (PILL_RELEASE_REAL names no built pill-release)"
 fi

@@ -36,7 +36,10 @@
 // it names is the one pinned. Nothing of the device's goes down it before
 // then (the hello goes only once the race is won), and a way that now reaches
 // another hub is a `mismatch`, as any way's. Not won within `fastWait`
-// (400 ms), or failed, the other ways are raced as ever.
+// (400 ms), or failed, the other ways are raced as ever. A relay whose round
+// trips are slow (a satellite's WiFi) goes first in every race, and is given
+// longer alone: ways that cannot be reached from there would only take up the
+// link beside it.
 //
 // While the line is up on a way that is not the best, and the page is shown,
 // the better ways are tried now and then in the background. One that answers
@@ -48,7 +51,7 @@
 import type { Line, LineState } from "./line.js";
 import { RELAY_DIAL_MOST, E2E_KEY_MISMATCH, e2eSocket, relaySocket } from "./relay.js";
 import type { Activity, RelayTarget } from "./relay.js";
-import { ROUTE_ORDER, e2eUrlOf, feedOf, isE2eKey, isHubKey, kindOfFeed, mixedContentBlocked, needsE2e, pageIsSecure, pillJsonOf, relayRoute, routeRank, sortRoutes, wayOf } from "./routes.js";
+import { ROUTE_ORDER, SLOW_ROUTE_RTT, e2eUrlOf, feedOf, isE2eKey, isHubKey, kindOfFeed, mixedContentBlocked, needsE2e, pageIsSecure, pillJsonOf, relayRoute, routeRank, sortRoutes, wayOf } from "./routes.js";
 import type { LastRoute, Route, RouteKind, RouteState, RouteStatus } from "./routes.js";
 
 export interface MultiLineOptions {
@@ -74,7 +77,7 @@ export interface MultiLineOptions {
   stagger?: number;
   /** The way that answered last (`LastRoute`): dialled first, at once. */
   lastRoute?: LastRoute | null;
-  /** How long the way that answered last is given alone before the other ways are raced too: 400 ms by default. */
+  /** How long the way that answered last is given alone before the other ways are raced too: 400 ms by default, and up to 3 s for a relay as slow (`headStart`). */
   fastWait?: number;
   /** A way won a race, or took the line over: kept, to be dialled first next time. */
   won?: (route: LastRoute) => void;
@@ -96,7 +99,7 @@ export interface MultiLineOptions {
   mismatchHold?: number;
   /**
    * How long a chosen way waits for nothing to be in flight before the line moves to it anyway, by closing and
-   * dialling: 5 s by default, well under the hub's 10 s for a new connection's hello (`hello_within`), so the way
+   * dialling: 5 s by default, well under the hub's 20 s for a new connection's hello (`hello_within`), so the way
    * proved is still open when the line moves onto it.
    */
   selectWait?: number;
@@ -155,6 +158,11 @@ const PROBE_MOST = 10_000;
 export const QUICK_RETURN_MS = 15_000;
 /** The longest a way that keeps dropping goes last. */
 const COOLDOWN_MOST = 5 * 60_000;
+/** How long the way that answered last is given alone, and the longest for a relay whose round trips are slow. */
+const FAST_WAIT = 400;
+const FAST_WAIT_MOST = 3_000;
+/** On a slow relay, better ways are tried in the background this many times less often: each try takes some of the link. */
+const SLOW_UPGRADE_TIMES = 4;
 /** A way that has not dropped for this long starts its count again. */
 const DROPS_FORGOTTEN = 5 * 60_000;
 
@@ -370,6 +378,8 @@ export class MultiLine {
   private last: LastRoute | null;
   /** The next race dials `last` first: the first race after it was read from the device (a start), not every redial. */
   private fastArmed: boolean;
+  /** The line is on a slow link through a relay (`setSlow`). */
+  private slow = false;
 
   constructor(opts: MultiLineOptions) {
     this.opts = opts;
@@ -390,15 +400,55 @@ export class MultiLine {
 
   /**
    * Of the ways a race may try, the one that answered last, unless it dropped lately: dialled first and at once, its
-   * socket opened while it is checked (`attempt`'s `together`).
+   * socket opened while it is checked (`attempt`'s `together`). A slow relay goes first in every race, one drop lately
+   * or none: a satellite link drops now and then, and nothing better is in reach. Dropping again and again it goes last,
+   * as any way does, so it cannot keep the line from one that holds.
    */
   private fastRoute(list: Route[]): Route | null {
     const last = this.last;
-    if (!last || !this.fastArmed) return null;
+    const slow = this.slowLast() !== null;
+    if (!last || !(this.fastArmed || slow)) return null;
     this.fastArmed = false;
     const route = list.find((r) => r.id === last.id && r.url === last.url && r.kind === last.kind);
-    if (!route || this.cooldown(route) > 0) return null;
+    if (!route) return null;
+    if (this.cooldown(route) > 0 && !(slow && (this.drops.get(route.id)?.count ?? 0) <= 1)) return null;
     return route;
+  }
+
+  /** The round trip of the way that answered last, when it is a relay whose round trips are slow. */
+  private slowLast(): number | null {
+    const rtt = this.last?.kind === "relay" ? this.last.rttMs : undefined;
+    return typeof rtt === "number" && Number.isFinite(rtt) && rtt > SLOW_ROUTE_RTT ? rtt : null;
+  }
+
+  /** How long the way dialled first is given alone: a relay whose round trips are slow, long enough for one of them. */
+  private headStart(): number {
+    if (this.opts.fastWait !== undefined) return this.opts.fastWait;
+    const rtt = this.slowLast();
+    return rtt === null ? FAST_WAIT : Math.min(FAST_WAIT_MOST, Math.max(FAST_WAIT, Math.round(rtt * 1.5)));
+  }
+
+  /** The round trip on the way in use, as the line measures it: kept with the way (`LastRoute.rttMs`) while it is a slow relay's. */
+  sawRtt(ms: number): void {
+    const last = this.last;
+    if (!last || !this.active || this.active.id !== last.id) return;
+    const was = this.slowLast() !== null;
+    const { rttMs: _, ...rest } = last;
+    const slow = last.kind === "relay" && ms > SLOW_ROUTE_RTT;
+    this.last = slow ? { ...rest, rttMs: Math.round(ms) } : rest;
+    if (was !== slow) this.opts.won?.(this.last);
+  }
+
+  /** Whether the line is on a slow link through a relay: better ways are tried in the background less often then. */
+  setSlow(slow: boolean): void {
+    if (slow === this.slow) return;
+    this.slow = slow;
+    if (!this.upgradeTimer) return;
+    clearInterval(this.upgradeTimer);
+    this.upgradeTimer = null;
+    this.startUpgrades();
+    // Back on a quick link, a better way may be in reach again: not only at the next try.
+    if (!slow) this.soon();
   }
 
   private now(): number {
@@ -439,6 +489,8 @@ export class MultiLine {
     this.active = paired;
     this.activeSocket = null;
     this.activeSince = this.now();
+    // Its round trip is kept with it once measured (`sawRtt`).
+    this.last = this.answered(paired);
     this.set(paired, "ok");
     this.changed();
     this.soon();
@@ -948,7 +1000,7 @@ export class MultiLine {
           launch();
         },
       );
-      if (next < list.length) timer = setTimeout(launch, isFast ? (this.opts.fastWait ?? 400) : (this.opts.stagger ?? 250));
+      if (next < list.length) timer = setTimeout(launch, isFast ? this.headStart() : (this.opts.stagger ?? 250));
     };
     if (list.length === 0) queueMicrotask(() => finish(new Error(this.noWay(failures))));
     else launch();
@@ -971,9 +1023,15 @@ export class MultiLine {
     this.active = route;
     this.activeSince = this.now();
     this.wins.delete(route.id);
-    this.last = { id: route.id, kind: route.kind, url: route.url, hubKey: this.key, at: Date.now() };
+    this.last = this.answered(route);
     this.opts.won?.(this.last);
     this.changed();
+  }
+
+  /** `route` as the way that answered last. The same way as before is as slow as it was until measured again. */
+  private answered(route: Route): LastRoute {
+    const rtt = this.last?.id === route.id && this.last.url === route.url ? this.last.rttMs : undefined;
+    return { id: route.id, kind: route.kind, url: route.url, hubKey: this.key, at: Date.now(), ...(rtt !== undefined ? { rttMs: rtt } : {}) };
   }
 
   /** A socket of the line's closed: `dropped` when its way went away, not when the line closed or left it, nor when the hub is updating. */
@@ -1043,7 +1101,7 @@ export class MultiLine {
   // ------------------------------------------------------------- upgrading
 
   private startUpgrades() {
-    const every = this.opts.upgradeEvery ?? 30_000;
+    const every = (this.opts.upgradeEvery ?? 30_000) * (this.slow ? SLOW_UPGRADE_TIMES : 1);
     if (this.upgradeTimer || every <= 0 || this.stopped || !this.visible) return;
     this.upgradeTimer = setInterval(() => void this.upgrade(), every);
   }

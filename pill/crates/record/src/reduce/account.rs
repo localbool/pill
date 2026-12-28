@@ -5,7 +5,7 @@
 //! catches to finish a sign-in goes to the provider and is written nowhere:
 //! not in a row, not in an event.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use pill_proto::command::*;
 use pill_proto::*;
@@ -4978,6 +4978,26 @@ fn models_available_again(
         .collect()
 }
 
+/// The models `next` serves (on and available) that were served at the last
+/// look too, and are now routed otherwise: to other harnesses, by other
+/// aliases or in other wires. In id order, and whatever order each list
+/// came in. One served anew is [`models_available_again`]'s.
+fn models_routed_otherwise(prev: &BTreeMap<String, PillRouterModel>, next: &BTreeMap<String, PillRouterModel>) -> Vec<String> {
+    fn moved<T: Ord>(before: &[T], now: &[T]) -> bool {
+        before.iter().collect::<BTreeSet<_>>() != now.iter().collect::<BTreeSet<_>>()
+    }
+    let served = |m: &&PillRouterModel| m.enabled && m.available;
+    next.values()
+        .filter(served)
+        .filter(|m| {
+            prev.get(&m.id)
+                .filter(served)
+                .is_some_and(|before| moved(&before.harnesses, &m.harnesses) || moved(&before.aliases, &m.aliases) || moved(&before.wires, &m.wires))
+        })
+        .map(|m| m.id.clone())
+        .collect()
+}
+
 /// What `status` says of pill-router's Sound server: as new turns are given
 /// it, and as turns that have it keep it. One that no account could serve
 /// and is then gone for good differs in the second alone.
@@ -5005,6 +5025,7 @@ pub(crate) fn hub_pill_router_synced(ctx: &mut Ctx, a: &HubPillRouterSynced) -> 
         return skipped("pill-router was changed while it was looked at");
     }
     let was_ok = pr.status.as_ref().is_some_and(|status| status.ok);
+    let had_capabilities = pr.status.as_ref().is_some_and(|status| status.ok && status.capabilities_endpoint);
     let sound_before = sound_said(pr.status.as_ref());
     // A look that failed (pill-router restarting, a passing outage) says
     // nothing of what it takes: the version a look of this very address
@@ -5032,7 +5053,11 @@ pub(crate) fn hub_pill_router_synced(ctx: &mut Ctx, a: &HubPillRouterSynced) -> 
         sound,
     });
     let sound_changed = sound_before != sound_said(pr.status.as_ref());
+    // Only beside an answer before that was ok: one that answers again, or
+    // for the first time, says all of it as `recovered`.
+    let capabilities_gained = was_ok && a.status.ok && a.status.capabilities_endpoint && !had_capabilities;
     let mut available_again: Vec<String> = Vec::new();
+    let mut routing_changed: Vec<String> = Vec::new();
     if a.status.ok {
         let mut next: BTreeMap<String, PillRouterModel> = BTreeMap::new();
         for model in a.models.iter().filter_map(synced_model) {
@@ -5045,6 +5070,9 @@ pub(crate) fn hub_pill_router_synced(ctx: &mut Ctx, a: &HubPillRouterSynced) -> 
         }
         if !next.is_empty() {
             available_again = models_available_again(&pr.models, &next, was_ok);
+            if was_ok {
+                routing_changed = models_routed_otherwise(&pr.models, &next);
+            }
             pr.models = next;
         }
     }
@@ -5055,9 +5083,19 @@ pub(crate) fn hub_pill_router_synced(ctx: &mut Ctx, a: &HubPillRouterSynced) -> 
     // lift the turns that wait on it.
     // `sound_changed`, only where so: its Sound server came, went or moved,
     // so what threads are given of it is worked out again.
+    // `capabilities_gained`, only where so: it says what it serves now, and
+    // did not at its last answer. `routing_changed`, only where any: the
+    // models it served then and serves now by other harnesses, aliases or
+    // wires. Either may lift a turn refused for what it said before.
     let mut detail = json!({ "ok": a.status.ok, "was_ok": was_ok, "recovered": a.status.ok && !was_ok, "models": pr.models.len(), "available_again": available_again });
     if sound_changed {
         detail["sound_changed"] = json!(true);
+    }
+    if capabilities_gained {
+        detail["capabilities_gained"] = json!(true);
+    }
+    if !routing_changed.is_empty() {
+        detail["routing_changed"] = json!(routing_changed);
     }
     let words = pill_router_words(ctx)?;
     ctx.put(&mut ws)?;

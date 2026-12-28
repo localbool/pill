@@ -3,6 +3,7 @@
 // refusal comes back in plain words. The pieces here hold no view: the words typed, the taps, the keys.
 
 import { send } from "../sync";
+import { isImeComposing } from "../kit/ime";
 import { plainWords } from "./refusals";
 
 /** What a rename the hub refused says, in plain words. */
@@ -30,9 +31,7 @@ export function renamed(typed: string, current: string): string | null {
 }
 
 /** A key pressed while an input method is still composing a word (Japanese, Chinese, an accent): not the field's. */
-export function composing(e: Pick<KeyboardEvent, "isComposing" | "keyCode">): boolean {
-  return !!e.isComposing || e.keyCode === 229;
-}
+export const composing = isImeComposing;
 
 /** Two taps this close in time (ms) and place (px) are a double-tap, of the row the first was on. */
 export const DOUBLE_TAP_MS = 350;

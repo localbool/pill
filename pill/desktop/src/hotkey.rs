@@ -18,6 +18,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::{DesktopLocale, T};
+
 /// What the shortcut does when pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -220,7 +222,7 @@ pub enum Problem {
     /// A key with no Command, Control, Alt or Super (only F1–F12 may be bare).
     NeedsModifier,
     /// The system keeps it for itself.
-    Reserved { owner: String },
+    Reserved { owner: T },
 }
 
 /// The most characters an accelerator is read from.
@@ -265,12 +267,13 @@ pub fn validate_accelerator(text: &str, platform: Platform) -> Result<Accelerato
         return Err(Problem::NeedsModifier);
     }
     if let Some(owner) = check_os_reserved(&acc, platform) {
-        return Err(Problem::Reserved { owner: owner.to_owned() });
+        return Err(Problem::Reserved { owner });
     }
     Ok(acc)
 }
 
-/// One shortcut the system keeps: Command, Control, Alt, Shift, the key, who has it.
+/// One shortcut the system keeps: Command, Control, Alt, Shift, the key, who has it (in English, as the page's own
+/// lists name it: `desktopCompanion.ts`).
 type Reserved = (bool, bool, bool, bool, Key, &'static str);
 
 const MAC_RESERVED: [Reserved; 16] = [
@@ -302,11 +305,36 @@ const OTHER_RESERVED: [Reserved; 7] = [
     (false, true, false, false, Key::Letter('Z'), "Undo"),
 ];
 
+/// Everyone the lists name, as each is said in the shell's language.
+const OWNERS: [T; 16] = [
+    T::Spotlight,
+    T::InputSources,
+    T::EmojiSymbols,
+    T::AppSwitcher,
+    T::WindowSwitcher,
+    T::Quit,
+    T::Hide,
+    T::Minimize,
+    T::CloseWindow,
+    T::Copy,
+    T::Paste,
+    T::Cut,
+    T::Undo,
+    T::LockScreen,
+    T::Screenshot,
+    T::System,
+];
+
+/// The words for the one a list names in English: the system itself for a name with none, which the tests let no list have.
+fn owner(name: &str) -> T {
+    OWNERS.into_iter().find(|words| words.of(DesktopLocale::En) == name).unwrap_or(T::System)
+}
+
 /// Who has the shortcut on this system, when the system keeps it.
-pub fn check_os_reserved(acc: &Accelerator, platform: Platform) -> Option<&'static str> {
+pub fn check_os_reserved(acc: &Accelerator, platform: Platform) -> Option<T> {
     let e = acc.effective(platform);
     let list: &[Reserved] = if platform == Platform::MacOs { &MAC_RESERVED } else { &OTHER_RESERVED };
-    list.iter().find(|(cmd, ctrl, alt, shift, key, _)| e.cmd == *cmd && e.ctrl == *ctrl && e.alt == *alt && e.shift == *shift && acc.key == *key).map(|r| r.5)
+    list.iter().find(|(cmd, ctrl, alt, shift, key, _)| e.cmd == *cmd && e.ctrl == *ctrl && e.alt == *alt && e.shift == *shift && acc.key == *key).map(|r| owner(r.5))
 }
 
 /// Why the system did not take a shortcut.
@@ -856,7 +884,7 @@ mod tests {
     fn what_macos_keeps_is_a_conflict() {
         let mac = |s: &str| validate_accelerator(s, Platform::MacOs);
         let owner = |s: &str| match mac(s) {
-            Err(Problem::Reserved { owner }) => owner,
+            Err(Problem::Reserved { owner }) => owner.of(DesktopLocale::En),
             other => panic!("{s}: {other:?}"),
         };
         assert_eq!(owner("CommandOrControl+Space"), "Spotlight");
@@ -879,7 +907,7 @@ mod tests {
     fn what_linux_and_windows_keep_is_a_conflict() {
         for p in [Platform::Linux, Platform::Windows] {
             let owner = |s: &str| match validate_accelerator(s, p) {
-                Err(Problem::Reserved { owner }) => owner,
+                Err(Problem::Reserved { owner }) => owner.of(DesktopLocale::En),
                 other => panic!("{s}: {other:?}"),
             };
             assert_eq!(owner("Alt+Tab"), "Window Switcher");
@@ -893,8 +921,22 @@ mod tests {
     }
 
     #[test]
+    fn everyone_the_lists_name_has_words() {
+        for (.., name) in MAC_RESERVED.iter().chain(OTHER_RESERVED.iter()) {
+            assert_eq!(owner(name).of(DesktopLocale::En), *name);
+        }
+        for words in OWNERS {
+            assert!(MAC_RESERVED.iter().chain(OTHER_RESERVED.iter()).any(|(.., name)| owner(name) == words), "{words:?}: no list names it");
+        }
+        // As the page is told it.
+        let said = validate_accelerator("Ctrl+Space", Platform::MacOs).unwrap_err();
+        assert_eq!(said, Problem::Reserved { owner: T::InputSources });
+        assert_eq!((T::InputSources.of(DesktopLocale::ZhCn), T::InputSources.of(DesktopLocale::ZhTw)), ("输入法", "輸入方式"));
+    }
+
+    #[test]
     fn problems_are_said_as_structured_codes() {
-        assert_eq!(serde_json::to_value(Problem::Reserved { owner: "Spotlight".into() }).unwrap(), serde_json::json!({ "code": "reserved", "owner": "Spotlight" }));
+        assert_eq!(serde_json::to_value(Problem::Reserved { owner: T::Spotlight }).unwrap(), serde_json::json!({ "code": "reserved", "owner": "Spotlight" }));
         assert_eq!(serde_json::to_value(Problem::NeedsModifier).unwrap(), serde_json::json!({ "code": "needs_modifier" }));
         assert_eq!(serde_json::to_value(Action::QuickCapture).unwrap(), serde_json::json!("quick_capture"));
         assert_eq!(serde_json::from_value::<Action>(serde_json::json!("summon")).unwrap(), Action::Summon);

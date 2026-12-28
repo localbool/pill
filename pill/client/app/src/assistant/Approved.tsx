@@ -13,6 +13,7 @@
 // Block beside Remove. A blocked contact's Unblock sits with what blocking does.
 
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
@@ -921,6 +922,7 @@ function MemberName(props: { handle: string; shown: string; value: string; known
           spellcheck="false"
           enterkeyhint="done"
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === "Enter") (e.preventDefault(), void commit());
             else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), close());
           }}

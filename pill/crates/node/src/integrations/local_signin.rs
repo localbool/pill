@@ -799,6 +799,10 @@ async fn tailscale(runner: &Runner) -> Result<Option<String>, LocalSigninFault> 
     };
     let mut command = tokio::process::Command::new(program);
     command.args(["status", "--json", "--peers=false"]).env_clear().env("PATH", &runner.path).env("HOME", crate::harness_tools::real_home()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    // Windows' own, as a run of it inherits: where the system is.
+    if cfg!(windows) {
+        command.envs(pill_proto::integrations_exec::WINDOWS_PASSTHROUGH_ENV.iter().filter_map(|name| std::env::var_os(name).map(|value| (name, value))));
+    }
     if let Some(root) = runner.data.ancestors().last() {
         command.current_dir(root);
     }

@@ -274,6 +274,10 @@ pub struct WayIn {
     /// DocuSign envelopes sent under a pre-flight approval (NI-W6), set once
     /// at start: what `deliverables.signature_status` reads.
     pub(crate) envelopes: OnceLock<Arc<crate::integrations::docusign_envelopes::DocusignEnvelopes>>,
+    /// Connected built-ins kept at their pinned versions: the leader's
+    /// follow owns it (held weakly here, as the node welcome holds it), read
+    /// for `integration.catalog`'s `pinned_installs`.
+    pub(crate) integration_reconciler: OnceLock<std::sync::Weak<crate::integrations::reconcile::IntegrationReconciler>>,
 }
 
 /// What a finished sign-in the hub holds hands on: the account, what to
@@ -342,7 +346,7 @@ struct Settled {
 }
 
 /// The command's id, its sender and the command as the record took it, with
-/// the record's answer: what `apply_now` hands on to `beside`.
+/// the record's answer: what `apply_now` hands on to `after_taken`.
 type Taken = (String, Actor, Command, Result<Applied, Rejected>);
 
 /// What `finish_held` does once the setting it applies again as the member
@@ -572,6 +576,14 @@ impl WayIn {
     /// thread's own files (`channel_send` attachments by path).
     pub fn files(&self) -> Option<&Arc<crate::files::Files>> {
         self.files.get()
+    }
+
+    /// Where each connected built-in's pinned install stands on its
+    /// machines ([`crate::integrations::reconcile::IntegrationReconciler::status`]):
+    /// none where the reconciler is off (`PILL_HUB_INTEGRATION_RECONCILE`),
+    /// on a hub that is not the leader, or once a demotion ended it.
+    pub fn pinned_installs(&self) -> Option<Vec<crate::integrations::reconcile::PinStatus>> {
+        self.integration_reconciler.get().and_then(std::sync::Weak::upgrade).map(|reconciler| reconciler.status())
     }
 
     /// The member's own sign-ins for a View (`pill.auth`, through
@@ -1115,9 +1127,10 @@ impl WayIn {
             _ => None,
         };
         drop(ask);
-        // Until this is settled the vault's key stays the one a locked item
-        // is put back under, should the record refuse the answer.
-        let _same_key = self.keys.vault_rekey.read().await;
+        // Until the record takes the answer the vault's key stays the one a
+        // locked item is put back under should it refuse, and a hub move
+        // copies nothing of a write that may be put back.
+        let mut same_key = Some(self.keys.vault_rekey.read().await);
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened.
@@ -1218,7 +1231,24 @@ impl WayIn {
         // the answer lends is read back from it (`kept_secret_answers`), not
         // from the ask's project as a later move re-files it.
         answer.value = pill_proto::AnswerValue::kept_how_for(name.clone(), how, reach.filed_project);
-        let applied = self.apply_now(envelope).await;
+        // As `apply_now`, but for the vault's key let go once the record took
+        // the answer: what follows (a yes of the same ask finished) may wait
+        // on a machine for half a minute. Kept to the end only where a locked
+        // row may still be put back; any other goes back under whatever key
+        // there is by then.
+        let applied = match self.settle(envelope).await {
+            Ok(Settling::Answered(held)) => Ok(*held),
+            Ok(Settling::Settled(settled)) => match self.record_and_after(*settled).await {
+                Ok(taken) => {
+                    if taken.3.is_ok() && !undo.as_ref().is_some_and(Before::locked) {
+                        drop(same_key.take());
+                    }
+                    self.after_taken(taken).await
+                }
+                Err(refused) => Err(refused),
+            },
+            Err(refused) => Err(refused),
+        };
         if applied.is_err() {
             if let Some(before) = undo {
                 self.put_back(&name, &before);
@@ -3110,15 +3140,29 @@ impl WayIn {
     async fn apply_now_unboxed(&self, envelope: Envelope) -> Result<Applied, Rejected> {
         // Each phase on the heap, in its own short-lived frame: what is
         // checked and kept before the record takes the command, then the
-        // record and what follows from its answer. Only what is left here
-        // stays on the stack while `beside` runs, and through it a yes the
-        // hub finishes takes this way in again (`finish_held`): wiki
+        // record, then what follows from its answer (`after_taken`). Only
+        // what is left here stays on the stack while `beside` runs, and
+        // through it a yes the hub finishes takes this way in again
+        // (`finish_held`): wiki
         // `engineering/hub-debug-stack-headroom`.
         let settled = match self.settle(envelope).await? {
             Settling::Answered(held) => return Ok(*held),
             Settling::Settled(settled) => settled,
         };
-        let (id, actor, command, applied) = self.record_and_after(*settled).await?;
+        let taken = self.record_and_after(*settled).await?;
+        self.after_taken(taken).await
+    }
+
+    /// `after_taken_unboxed`, on the heap: a yes the hub finishes takes the
+    /// way in again through it.
+    fn after_taken(&self, taken: Taken) -> OnHeap<'_, Result<Applied, Rejected>> {
+        Box::pin(self.after_taken_unboxed(taken))
+    }
+
+    /// What `apply_now` does once the record answered: what follows from a
+    /// command taken, a yes of an ask finished. Call only through
+    /// `after_taken`.
+    async fn after_taken_unboxed(&self, (id, actor, command, applied): Taken) -> Result<Applied, Rejected> {
         match applied {
             // The record has no such command yet.
             Err(Rejected::NotYet { .. }) => built_on_heap(|| self.stand_in(id, actor, command)).await,
@@ -13902,6 +13946,13 @@ mod future_sizes {
         std::mem::size_of::<Fut>()
     }
 
+    fn of_taken<'a, F, Fut>(_: F) -> usize
+    where
+        F: FnOnce(&'a WayIn, Taken) -> Fut,
+    {
+        std::mem::size_of::<Fut>()
+    }
+
     fn of_beside<'a, F, Fut>(_: F) -> usize
     where
         F: FnOnce(&'a WayIn, &'a str, &'a Actor, Command, Applied) -> Fut,
@@ -13938,6 +13989,7 @@ mod future_sizes {
         assert_eq!(of_envelope(WayIn::apply_first), POINTER, "`apply_first` keeps `apply`'s checks on the heap");
         assert_eq!(of_envelope(WayIn::settle), POINTER, "`settle` keeps `apply_now`'s checks on the heap");
         assert_eq!(of_settled(WayIn::record_and_after), POINTER, "`record_and_after` keeps the record and what follows on the heap");
+        assert_eq!(of_taken(WayIn::after_taken), POINTER, "`after_taken` keeps what follows the record's answer on the heap");
         assert_eq!(of_beside(WayIn::beside), POINTER, "`beside` keeps its work on the heap");
         assert_eq!(of_finish(WayIn::finish_approved), POINTER, "`finish_approved` keeps its work on the heap");
         assert_eq!(of_places(places_before), POINTER, "`places_before` keeps `Places::before` on the heap");
@@ -14102,6 +14154,95 @@ mod staged_sweeps {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// SEC-7A Review 2: an answer lets go of the vault's key once the record
+    /// took it, though a yes of the same ask is still being finished (a
+    /// machine may take half a minute to), so a change of the Vault password
+    /// never waits for that; only one that wrote over a locked item keeps it
+    /// to the end, as it may still put that row back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_answer_holds_the_vaults_key_through_what_follows_only_over_a_locked_item() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Kept {
+            Nothing,
+            Open,
+            Locked,
+        }
+        for kept in [Kept::Nothing, Kept::Open, Kept::Locked] {
+            let dir = std::env::temp_dir().join(format!("pill-way-in-rekey-{kept:?}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+            let config = crate::Config::at(&dir);
+            let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+            let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+            let member = Actor::Member { member: owner };
+            let ids = std::sync::atomic::AtomicU32::new(0);
+            let record = |actor: &Actor, name: &str, args: Value| {
+                let command: Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}"));
+                let envelope = Envelope::new(format!("rekey-{}", ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), actor.clone(), command);
+                let (record, name) = (hub.record.clone(), name.to_owned());
+                async move { record.apply(envelope).await.unwrap_or_else(|refused| panic!("{name}: {refused:?}")).output }
+            };
+            let made = |output: pill_proto::Output| match output {
+                pill_proto::Output::Created { row } => row.id,
+                other => panic!("{other:?}"),
+            };
+            // Straight into the record: no machine is here to run any of it.
+            record(&member, "integration.connect", json!({ "integration_id": "aws" })).await;
+            let profile = made(record(&member, "integration.profile_add", json!({ "integration_id": "aws", "name": "Work", "account_label": "ops" })).await);
+            let thread = made(record(&member, "thread.create", json!({ "title": "Set up AWS" })).await);
+            let worker = Actor::Thread { thread: thread.parse().unwrap() };
+            let raised = record(&worker, "integration.profile_secret_set", json!({ "integration_id": "aws", "profile_id": profile, "field": "secret_access_key" })).await;
+            let pill_proto::Output::Raised { ask } = raised else { panic!("{raised:?}") };
+            let (secret, name) = ask.parts.iter().find_map(|part| match &part.spec {
+                pill_proto::PartSpec::Secret { name, .. } => Some((part.id.clone(), name.clone())),
+                _ => None,
+            }).expect("a secret part");
+            let change = ask.parts.iter().find(|part| part.id != secret).expect("the change").id.clone();
+            record(&member, "ask.answer", json!({ "ask": ask.id, "part": change, "value": { "kind": "yes" } })).await;
+            if kept != Kept::Nothing {
+                hub.keys.put_secret(&name, "kept-before", 1).unwrap();
+            }
+            if kept == Kept::Locked {
+                // No password locks a name staged for a setup, the one kind
+                // an ask with a yes to finish asks for: marked so by hand.
+                let db = rusqlite::Connection::open(hub.config.keys_path()).unwrap();
+                db.busy_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(db.execute("UPDATE secret SET vault_sealed = 1 WHERE name = ?1", [&name]).unwrap(), 1);
+            }
+            assert_eq!(hub.keys.vault_sealed(&name), kept == Kept::Locked, "the premise: {kept:?}");
+
+            // The yes is as slow to finish as a machine may be.
+            let finishing = hub.way.lock(&hub.way.finishing).entry(format!("{}:{change}", ask.id)).or_default().clone();
+            let slow = finishing.lock().await;
+            let (way, by) = (hub.way.clone(), member.clone());
+            let args = json!({ "ask": ask.id, "part": secret, "value": { "kind": "given", "secret": "pasted-now-0123456789", "replace": true } });
+            let asked = tokio::spawn(async move { way.send(by, None, "ask.answer", args, vec![]).await });
+            let mut taken = false;
+            for _ in 0..1000 {
+                let (id, part) = (ask.id.clone(), secret.clone());
+                let now = hub.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.unwrap().unwrap();
+                taken = now.part(&part).is_some_and(|part| part.answer.is_some());
+                if taken || asked.is_finished() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(taken, "the record took the answer: {kept:?}");
+            if kept == Kept::Locked {
+                assert!(tokio::time::timeout(Duration::from_millis(500), hub.keys.vault_rekey.write()).await.is_err(), "a locked row may still be put back");
+            } else {
+                drop(tokio::time::timeout(Duration::from_secs(10), hub.keys.vault_rekey.write()).await.unwrap_or_else(|_| panic!("held through what follows: {kept:?}")));
+            }
+            assert!(!asked.is_finished(), "the premise: its yes is still being finished: {kept:?}");
+            drop(slow);
+            let _ = tokio::time::timeout(Duration::from_secs(60), asked).await.expect("finished").unwrap();
+            drop(tokio::time::timeout(Duration::from_secs(10), hub.keys.vault_rekey.write()).await.expect("let go once settled"));
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// An ask that stages nothing, answered or withdrawn, sweeps nothing:

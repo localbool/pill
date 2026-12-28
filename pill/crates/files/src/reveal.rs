@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+use pill_git_confine::system_program;
+
 /// The longest a reveal waits for the program that shows it.
 pub const WAIT: Duration = Duration::from_secs(5);
 /// How often a program started is looked at to see whether it ended.
@@ -112,18 +115,6 @@ fn show(path: &Path) -> Result<(), String> {
     }
 }
 
-/// One of the desktop's own programs, looked for in the absolute entries of
-/// `search` (a `PATH`) alone and started by its whole path. `xdg-open` is a
-/// script that starts others by their bare names: it is given those entries
-/// alone too, and stands in `/`, where nobody else puts files, so nothing in
-/// the folder this process stands in is ever taken for one of them.
-#[cfg(target_os = "linux")]
-fn desktop_program(name: &str, search: &std::ffi::OsStr) -> Command {
-    let mut command = Command::new(pill_git_confine::resolved_in(Path::new(name), search));
-    command.env("PATH", pill_git_confine::absolute_only(search)).current_dir("/");
-    command
-}
-
 #[cfg(target_os = "linux")]
 fn show(path: &Path) -> Result<(), String> {
     show_by(path, &std::env::var_os("PATH").unwrap_or_default())
@@ -134,7 +125,7 @@ fn show(path: &Path) -> Result<(), String> {
 fn show_by(path: &Path, search: &std::ffi::OsStr) -> Result<(), String> {
     // The desktop's file manager, selected in its folder: Nautilus,
     // Dolphin, Nemo, Caja and Thunar answer FileManager1.
-    let mut gdbus = desktop_program("gdbus", search);
+    let mut gdbus = system_program("gdbus", search);
     gdbus.args(show_items_args(path));
     let shown = match run_for(gdbus, WAIT) {
         Ok(Ran::Exited(status)) => status.success(),
@@ -150,7 +141,7 @@ fn show_by(path: &Path, search: &std::ffi::OsStr) -> Result<(), String> {
     }
     // None answers: its folder opened by the desktop's default.
     let folder = folder_of(path);
-    let mut xdg = desktop_program("xdg-open", search);
+    let mut xdg = system_program("xdg-open", search);
     xdg.arg(folder);
     match run_for(xdg, WAIT).map_err(|err| format!("the folder could not be opened: {err}"))? {
         Ran::Exited(status) if status.success() => Ok(()),
@@ -396,7 +387,7 @@ mod tests {
             std::fs::remove_file(&ran).unwrap();
             // The same folder, with the list it is given.
             for name in ["gdbus", "xdg-open"] {
-                let mut command = desktop_program(name, search);
+                let mut command = system_program(name, search);
                 assert_eq!(command.get_program(), host.join(name));
                 command.current_dir(&planted).stderr(Stdio::null()).status().unwrap();
                 assert!(!ran.exists(), "{name} {search:?}");
@@ -409,7 +400,7 @@ mod tests {
         }
         // In no absolute entry, it is still no bare name.
         for search in ["", ":", ".", "planted"] {
-            let command = desktop_program("gdbus", OsStr::new(search));
+            let command = system_program("gdbus", OsStr::new(search));
             assert_eq!(command.get_program(), "/usr/bin/gdbus", "{search:?}");
             assert!(command.get_envs().any(|(name, value)| name == "PATH" && value == Some(OsStr::new("/usr/bin:/bin"))), "{search:?}");
         }

@@ -222,7 +222,9 @@ pub struct Keys {
     /// Held to write while the Vault password is set, changed or turned off,
     /// and to read from before a locked item is written over to the change
     /// it is for being settled ([`Keys::undo_write`]): a row held over a new
-    /// key opens nothing, and the item in it would be lost. A hub move takes
+    /// key opens nothing, and the item in it would be lost. One written over
+    /// that was not locked is held for only until the record takes the change,
+    /// never through what follows from it. A hub move takes
     /// it once its record is frozen, so no change of the password is under
     /// way as `keys.db` is copied. An ask's answer is the one such write: a
     /// key the hub keeps for itself (dictation's, a provider's,
@@ -1083,6 +1085,11 @@ impl Keys {
     /// label and safe metadata. A plain one's kind is `generic`. None when
     /// none is kept. Never its value.
     pub fn secret_typed(&self, name: &str) -> Option<Typed> {
+        self.try_secret_typed(name).ok().flatten()
+    }
+
+    /// [`Keys::secret_typed`], or why it could not be read.
+    pub(crate) fn try_secret_typed(&self, name: &str) -> Result<Option<Typed>, String> {
         self.conn()
             .query_row(
                 "SELECT m.kind, m.label, m.meta_json FROM secret s LEFT JOIN secret_meta m ON m.name = s.name WHERE s.name = ?1",
@@ -1090,8 +1097,7 @@ impl Keys {
                 |row| Ok(Typed::read(row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
-            .ok()
-            .flatten()
+            .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Every kept secret noted as typed (any kind but `generic`, or one

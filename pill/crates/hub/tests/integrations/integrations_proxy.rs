@@ -776,10 +776,12 @@ async fn a_tool_that_works_on_files_starts_in_its_threads_folder_on_its_own_mach
 
 /// Fix Wave L7-A: a call from another machine is never given a folder of the
 /// thread's, which is not there: MLflow keeps its store with its profile,
-/// Bruno is told it had none, and Web Browser says why no browser started.
+/// Bruno is told it had none, and Web Browser says why no browser started. On a
+/// hub as it ships, Web Browser's call goes as it always did, whatever its
+/// machine can hold.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
     let mut w = World::open_with("integrations-run-folder-elsewhere", &features, Runs::Laptop, |hub, plugins, _studio| {
         every_bundled(plugins);
         hub.stop();
@@ -811,9 +813,71 @@ async fn a_call_from_elsewhere_keeps_its_store_and_is_told_what_it_cannot_do() {
         let ended = IntegrationRunOutput { exit_code: Some(1), stderr: stderr.into(), ..IntegrationRunOutput::default() };
         w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
         let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+        assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser), "{:?}", order.op);
         assert_eq!((answer["exit_code"].as_i64(), answer["stderr"].as_str()), (Some(1), Some(stderr)), "its own words, as they were");
         assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("only for threads on its own machine")), "{answer}");
     }
+}
+
+/// On a hub that offers it, a machine that does not say it holds a browser for
+/// a call from elsewhere (an older one, Windows, a Linux kernel that cannot) is
+/// never sent one; a cloud browser's call goes as it always did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_holds_no_browser_is_never_sent_a_call_for_one() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let mut w = World::open_with("integrations-no-held-browser", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("agent-browser", &studio, None, "standard");
+    let why = w.refused(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+    assert!(why.contains("cannot open a browser for another machine or a sandbox") && why.contains("Update it"), "{why}");
+
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["-p", "browser-use", "open", "https://example.com"] })).await;
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser), "{:?}", order.op);
+    let ended = IntegrationRunOutput { exit_code: Some(1), stderr: "✗ Daemon process exited during startup with no error output.".into(), ..IntegrationRunOutput::default() };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("cloud browser only for threads on its own machine")), "{answer}");
+}
+
+/// A machine that says it holds a browser for calls from elsewhere is sent
+/// one, marked as such; one that did not come up there is told what to do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_from_elsewhere_drives_a_browser_where_its_machine_holds_one() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
+    let mut w = World::open_with("integrations-held-browser", &features, Runs::Laptop, |hub, plugins, _studio| {
+        every_bundled(plugins);
+        hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+        hub.stop();
+        hub.start_again();
+    })
+    .await;
+    let studio = w.studio_id.clone();
+    w.connect("agent-browser", &studio, None, "standard");
+    w.connect("bruno", &studio, None, "standard");
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+    let order = w.studio_runs("✓ Example Domain\n").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && run.remote_browser), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
+
+    let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": ["open", "https://example.com"] })).await;
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
+    let ended = IntegrationRunOutput { exit_code: Some(1), stderr: "✗ Auto-launch failed: Failed to launch Chrome".into(), ..IntegrationRunOutput::default() };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+    let answer: Value = serde_json::from_str(&w.result(&call).await.content).unwrap();
+    assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("could not start its browser")), "{answer}");
+
+    // No other integration is ever marked so.
+    let call = w.call(EXEC_TOOL, json!({ "integration": "bruno", "args": ["run"] })).await;
+    let order = w.studio_runs("").await;
+    assert!(matches!(&order.op, IntegrationOp::Exec { run, .. } if run.proxied && !run.remote_browser), "{:?}", order.op);
+    assert_eq!(w.result(&call).await.error, None);
 }
 
 /// Wave AMN-4: an agent reaching for a cloud through the Layer-2 tools is
@@ -2739,8 +2803,8 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
         assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
-    // Removed: its connection and its access go with it; nothing is asked
-    // of the studio, so its file is never touched.
+    // Removed: its connection and its access go with it, though the studio,
+    // not linked since the restart, cannot wipe what it ran there.
     let removed = w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
     assert_eq!(removed["output"], json!({ "kind": "integration_plugin_removed", "id": WEATHERDESK }));
     assert_eq!(catalog(&w)["plugins"], json!([]));
@@ -3013,7 +3077,9 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     let ask = raised(w.result(&call).await);
     assert_eq!(ask["title"], "Add Weatherdesk, in test", "{ask}");
     assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "Machine")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
-    let shown = ask["parts"][0]["blocks"].to_string();
+    // The thread is told its long texts cut short; the ask the owner reads,
+    // as the record holds it, says all of it.
+    let shown = w.client.ask_row(ask["id"].as_str().unwrap())["parts"][0]["blocks"].to_string();
     for part in ["DO_NOT_TRACK=1", "EXAMPLE_TOKEN", "example_1.4.2_linux_x86_64.tar.gz", "Deploy failed", "auth status --json", "api.example.com"] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
@@ -3252,6 +3318,9 @@ async fn a_failed_approve_stays_in_test_and_a_broken_plugin_is_shown_and_removed
     assert_eq!(catalog(&w)["plugins"], json!([]));
     let stale = connections_of(&mut w, STALE)[0]["id"].as_str().unwrap().to_owned();
     w.client.done("integration.disconnect", json!({ "connection": stale }));
+    // It had no profile: what it ran with none is wiped off its machine.
+    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false }).await;
+    assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: STALE.into(), profile: "default".into() });
 
     // Added, then its machine revoked: approving cannot connect it, so it
     // stays in test and agents never see it.
@@ -3343,8 +3412,11 @@ async fn a_plugin_approved_before_its_sign_in_was_refused_is_an_error_until_it_i
     let call = w.call("integration_catalog", json!({ "query": "weatherdesk" })).await;
     assert!(!w.result(&call).await.content.contains(WEATHERDESK), "no agent finds it");
 
-    // Removed, its connection with it.
+    // Removed, its connection with it, and what that ran with no profile
+    // wiped off its machine. The other was never connected: nothing to wipe.
     w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
+    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false }).await;
+    assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: WEATHERDESK.into(), profile: "default".into() });
     w.client.done("integration.plugin_remove", json!({ "plugin": QUERIED }));
     assert_eq!(plugins(&w), json!([]));
     assert!(!w.client.get("rows", json!({ "kind": "integration_connection" })).to_string().contains(WEATHERDESK));
@@ -5459,6 +5531,65 @@ async fn a_connected_built_in_is_installed_at_its_pin_once_on_each_connection_of
     studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: again.id.clone(), result: IntegrationResult::Installed { installed: true, version: Some(pinned.clone()), reason: None } })).await;
     assert!(tokio::time::timeout(Duration::from_secs(3), studio.until("a third install", install_of)).await.is_err(), "once per connection");
     assert!(tokio::time::timeout(Duration::from_secs(1), old.until("an install", install_of)).await.is_err());
+}
+
+/// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`, Review 1 P2-1: where each connected
+/// built-in's pinned install stands (`pinned_installs`: what is connected,
+/// and on which machines) is the member's to read, in the whole catalog and
+/// beside `node_capabilities` alone, and never a thread's: not one in an open
+/// project, nor one sealed in a compartment, which
+/// `record.rows` tells of no integration connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connected_built_ins_pinned_install_is_a_members_to_read_and_never_a_threads() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let reconciling = |hub: &mut HubProcess, _: &Path, _: &str| {
+        hub.stop();
+        hub.set_env("PILL_HUB_INTEGRATION_RECONCILE", "on");
+        hub.start_again();
+    };
+    let mut w = World::open_full("integrations-pinned-installs", &features, Runs::Laptop, reconciling, Some(false)).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's install", install_of)).await.expect("the studio is sent an install");
+    let IntegrationOp::Install { install } = &order.op else { unreachable!() };
+    let pinned = install.version.clone().expect("a pinned version");
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Installed { installed: true, version: Some("2.0.0 (as the studio says)".into()), reason: None } })).await;
+
+    // The member: installed against pinned, in both answers.
+    let only = json!({ "name": "integration.catalog", "args": { "only": "node_capabilities" } });
+    let client = &mut w.client;
+    let rows = wait("the studio's install to be said", QUICK, || {
+        let rows = client.get("read", only.clone())["pinned_installs"].clone();
+        (rows[0]["state"] == "current").then_some(rows)
+    });
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    let row = &rows[0];
+    assert_eq!((&row["node"], &row["integration_ids"], &row["pinned_version"], &row["installed_version"]), (&json!(studio), &json!(["github"]), &json!(pinned), &json!("2.0.0 (as the studio says)")), "{row}");
+    let whole = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+    assert_eq!(whole["pinned_installs"], rows);
+
+    // A thread, in an open project and then sealed: none, asked either way.
+    let (project, _) = w.project.clone().unwrap();
+    for sealed in [false, true] {
+        if sealed {
+            // The laptop its turn runs on names the project, so it still
+            // reaches it past the wall and the turn goes on.
+            let places = w.client.get("rows", json!({ "kind": "place" }));
+            let place = places.as_array().unwrap().iter().map(|place| &place["row"]).find(|place| place["node"].as_str() == Some(w.laptop_id.as_str())).and_then(|place| place["id"].as_str()).expect("the laptop's place").to_owned();
+            w.client.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } }));
+            let compartment = w.client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+            w.client.done("project.set_compartment", json!({ "project": project, "compartment": compartment }));
+            let connections = w.answered("record_rows", json!({ "collection": "integration_connections" })).await;
+            assert_eq!(connections["rows"], json!([]), "the wall is up: {connections}");
+        }
+        for args in [json!({ "setup": true, "only": "node_capabilities" }), json!({ "setup": true, "query": "github" }), json!({ "setup": true })] {
+            let told = w.answered("integration_catalog", args.clone()).await;
+            assert!(told["node_capabilities"].is_object(), "sealed={sealed} {args}: {told}");
+            assert!(told.get("pinned_installs").is_none() && !told.to_string().contains("as the studio says"), "sealed={sealed} {args}: {told}");
+        }
+    }
+    // The member still reads it.
+    assert_eq!(w.client.get("read", only)["pinned_installs"], rows);
 }
 
 /// The laptop answers the hub's read of an `output_file`'s version: where

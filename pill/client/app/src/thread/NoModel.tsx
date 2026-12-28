@@ -46,7 +46,7 @@ export function NoModel(props: { role: Row | null; thread: string | null; start:
             </button>
           )}
         </Show>
-        <ModelPicker rows={data.baseRows} index={data.index} favs={data.favs} iconOf={data.iconOf} value={{ model: null, harness: null, effort: null }} none="Pick a model" label={`${whose()}: Pick a model`} allowSpeed={false} onChange={pick} />
+        <ModelPicker rows={data.baseRows} ready={data.ready} index={data.index} favs={data.favs} iconOf={data.iconOf} value={{ model: null, harness: null, effort: null }} none="Pick a model" label={`${whose()}: Pick a model`} allowSpeed={false} onChange={pick} />
       </div>
     </div>
   );

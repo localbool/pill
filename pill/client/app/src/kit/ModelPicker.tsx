@@ -25,6 +25,7 @@
 // worked out once for every picker on the screen): its rows, their lookups (`index`), the stars and the pictures.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "./ime";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { favoriteModelKey, resolveMemberUiPrefs, toggleFavoriteModel } from "@pill/sync";
@@ -175,6 +176,8 @@ const markOf = (r: PickRow, iconOf: IconOf | undefined, small?: boolean): JSX.El
 export interface ModelPickerProps {
   /** The catalogue: one entry a row. A function is read as the picker opens, and watched while it is open with no rows. */
   rows: readonly PickRow[] | (() => readonly PickRow[]);
+  /** Whether `rows` is the whole catalogue: opened before it is, the picker has no rows until then. Left out, it is. */
+  ready?: () => boolean;
   value: Partial<PickValue> | null | undefined;
   /** Called once for every settled change, with a new value. A press on the row already chosen calls it with an equal one. */
   onChange: (v: PickValue) => void;
@@ -242,7 +245,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   };
   // The catalogue as it was when the picker opened (or as it first came, opened before it): the box is sized to it, and
   // a row never moves under the pointer.
-  const { rows, take } = openRows(open, rowsNow);
+  const { rows, take } = openRows(open, rowsNow, () => props.ready?.() ?? true);
   const speeds = () => props.allowSpeed !== false;
   const value = createMemo(() => {
     const v = readValue(props.value);
@@ -656,6 +659,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
     }
   };
   const fieldKeys = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       // Enter takes the first match once something is typed, and the picker is done.

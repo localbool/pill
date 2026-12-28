@@ -3,18 +3,21 @@
 //! its program's name before it is ever killed). Owner-only access lists and
 //! atomic replace are `pill-platform`'s (no access-list code here).
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{AsRawHandle, RawHandle};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use pill_platform::storage::{OsStorage, PrivateStorage};
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INVALID_FUNCTION, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, DuplicateHandle, GetLastError, DUPLICATE_SAME_ACCESS, ERROR_INVALID_FUNCTION, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    GetFileInformationByHandle, GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_NAME_NORMALIZED,
 };
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows_sys::Win32::System::Console::{
@@ -23,7 +26,7 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows_sys::Win32::System::Threading::{
-    GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -83,6 +86,57 @@ pub fn folder_id(dir: &Path) -> io::Result<(u64, u64)> {
         return Err(io::Error::last_os_error());
     }
     Ok((u64::from(info.dwVolumeSerialNumber), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+/// Whether this user may add files and folders to the folder `dir`: asked of
+/// Windows by opening it for that, and nothing written. Taking a file away is
+/// that file's own right (`DELETE`), which "Modify" on the folder gives for
+/// what is in it; `FILE_DELETE_CHILD` on the folder is "Full control" alone,
+/// and not asked for.
+pub fn may_change(dir: &Path) -> bool {
+    const FILE_ADD_FILE: u32 = 0x2;
+    const FILE_ADD_SUBDIRECTORY: u32 = 0x4;
+    OpenOptions::new().access_mode(FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).is_ok_and(|held| held.metadata().is_ok_and(|meta| meta.is_dir()))
+}
+
+/// Where an open file is, with no link left in the path: its volume's name
+/// for it, as other programs take one (`C:\...`, `\\server\...`).
+pub fn path_of(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 32_768];
+    // SAFETY: a handle held open for the call, and a buffer as long as is said.
+    let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as HANDLE, buffer.as_mut_ptr(), buffer.len() as u32, FILE_NAME_NORMALIZED) } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = buffer.get(..length).ok_or(io::ErrorKind::InvalidData)?;
+    Ok(plain_path(&PathBuf::from(OsString::from_wide(path))))
+}
+
+/// `path` without the `\\?\` that turns Windows' reading of names off, where it
+/// says the same without: NSIS, and much else, takes none that has it.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return path.to_path_buf() };
+    let start = match prefix.kind() {
+        Prefix::VerbatimDisk(drive) => OsString::from(format!("{}:", char::from(drive))),
+        Prefix::VerbatimUNC(server, share) => [OsStr::new(r"\\"), server, OsStr::new(r"\"), share].into_iter().collect(),
+        _ => return path.to_path_buf(),
+    };
+    let mut plain = start;
+    plain.push(path.components().skip(1).collect::<PathBuf>());
+    plain.into()
+}
+
+/// Gives the process `to` (a handle to it with the right to be given one) a
+/// handle of its own to what this process's `handle` is open on; its value
+/// there.
+pub fn duplicate_into(handle: RawHandle, to: RawHandle) -> io::Result<u64> {
+    let mut given: HANDLE = std::ptr::null_mut();
+    // SAFETY: two live handles, this process's own pseudo-handle, and a place for the new one, which is `to`'s to close.
+    let done = unsafe { DuplicateHandle(GetCurrentProcess(), handle as HANDLE, to as HANDLE, &mut given, 0, 0, DUPLICATE_SAME_ACCESS) };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(given as usize as u64)
 }
 
 /// Opens `file` in its default app: the shell's own `open` verb on that one

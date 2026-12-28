@@ -637,6 +637,8 @@ export const machineName = (machines: readonly Machine[], id: string | undefined
  * paired machine. The hub's machine by name where it is listed, else "This hub".
  */
 export const hubName = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? "This hub";
+/** The same inside a sentence: "Its sign-in is removed from this hub." */
+export const hubIn = (machines: readonly Machine[]): string => machines.find((m) => m.hub)?.name ?? "this hub";
 /** A machine's name inside a sentence: "The sign-in never leaves a machine that is gone." */
 export const machineIn = (machines: readonly Machine[], id: string | undefined): string => machines.find((m) => m.id === id)?.name ?? GONE_IN;
 
@@ -946,6 +948,9 @@ export function signsIn(e: Pick<Entry, "auth"> & { setup?: Pick<Entry["setup"], 
   if (way) return (way.flow ?? "none") !== "none";
   return ways.length > 0 && ways.every((w) => (w.flow ?? "none") !== "none");
 }
+
+/** Whether one profile signs in to anything, by its own way in; one that names none, by its connection's. */
+export const profileSignsIn = (e: Parameters<typeof signsIn>[0], p: Pick<ProfileRow, "provider">, k?: Pick<ConnectionRow, "way">): boolean => signsIn(e, { way: p.provider || k?.way });
 
 /** The flow a connection signs in with: its way's, where it has several. */
 export const flowOf = (e: Pick<Entry, "auth"> & { setup?: Pick<Entry["setup"], "providers"> }, k?: Pick<ConnectionRow, "way">): string =>

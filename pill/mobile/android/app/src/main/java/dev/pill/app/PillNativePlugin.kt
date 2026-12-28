@@ -373,9 +373,12 @@ class PillNativePlugin : Plugin() {
     /** The activity was stopped (another app, the Home Screen, the screen off) since it was last in front. Main thread only. */
     private var didStop = false
 
+    /** Put away: the page is told at once, as its web view may say nothing. Not when only paused, with the shade over it. */
     override fun handleOnStop() {
         super.handleOnStop()
         didStop = true
+        inFront = false
+        notifyListeners("background", JSObject())
     }
 
     /**

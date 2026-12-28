@@ -7,6 +7,8 @@ export interface SelectOption {
   value: string;
   name: string;
   disabled?: boolean;
+  /** The language its name is in, where that is not the page's. */
+  lang?: string;
 }
 
 export interface SelectGroup {
@@ -109,6 +111,8 @@ export function Select(props: SelectProps): JSX.Element {
       if (el && props.title === undefined) setCut(el.matches(":hover") && clipped(el, words));
     },
   );
+  /** The option the control shows, where it is one of the list's: its name may be in a language of its own. */
+  const shown = () => (props.options ?? []).find((o) => o.value === props.value) ?? (props.groups ?? []).flatMap((g) => g.options).find((o) => o.value === props.value);
   // An option that is offered and matches the value: until there is one, a `fault` choice says so.
   const chosen = () => {
     const v = props.value;
@@ -151,7 +155,7 @@ export function Select(props: SelectProps): JSX.Element {
         </Show>
         <For each={props.options ?? []}>
           {(o) => (
-            <option value={o.value} disabled={o.disabled} selected={o.value === props.value}>
+            <option value={o.value} lang={o.lang} disabled={o.disabled} selected={o.value === props.value}>
               {o.name}
             </option>
           )}
@@ -161,7 +165,7 @@ export function Select(props: SelectProps): JSX.Element {
             <optgroup label={g.label}>
               <For each={g.options}>
                 {(o) => (
-                  <option value={o.value} disabled={o.disabled} selected={o.value === props.value}>
+                  <option value={o.value} lang={o.lang} disabled={o.disabled} selected={o.value === props.value}>
                     {o.name}
                   </option>
                 )}
@@ -179,7 +183,7 @@ export function Select(props: SelectProps): JSX.Element {
       </select>
       {/* The choice in the interface's type on a finger's frame (r5c-polish.css); the desktop never shows it. */}
       {/* Dimmed with its select while it cannot be changed: said so (`data-disabled`) as the select says it by `:disabled`. */}
-      <span class="sel-v" aria-hidden="true" data-disabled={props.disabled ? "" : undefined}>
+      <span class="sel-v" lang={shown()?.lang} aria-hidden="true" data-disabled={props.disabled ? "" : undefined}>
         {selectedLabel(props)}
       </span>
       <Show when={!props.fixed}>

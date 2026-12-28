@@ -1939,7 +1939,8 @@ pub struct PageMeta {
 /// work is (`member` or `owner`, never a contact's conversation or a thread
 /// the record never had). A thread asking is held to `page.read`'s own
 /// rule besides (`reduce::page::sees_page_on`): never a page of a thread it
-/// does not see, nor of one that is gone. Pages of projects it does not
+/// does not see, nor of one that is gone, but for a hidden check-in the hub
+/// has swept (`reduce::swept::sees_swept_hidden_worker`). Pages of projects it does not
 /// reach are left out in SQL, before any is read.
 pub(crate) fn pages(conn: &Connection, reach: &CuratedReach, after: Option<Millis>, before: Option<Millis>, limit: u32) -> R<Vec<PageMeta>> {
     if limit == 0 || reach.is_empty() {

@@ -365,7 +365,8 @@ test("where it runs: a hosted server's address, each profile's machine for the p
   const yb = byId("your-browser");
   assert.equal(C.runsOn(yb, K({ integration_id: "your-browser" }), [P({ node_id: "nod_a" }), P({ id: "ipf_2", node_id: "nod_b" })], ms), "Mac Studio and Build box");
   assert.deepEqual(C.eligible(byId("imessage"), ms).map((e) => e.why), ["", "Needs a Mac", "Needs a Mac"]);
-  assert.deepEqual(C.eligible(byId("github"), ms).map((e) => e.why), ["", "", "Not for Windows"], "the system's reason first");
+  assert.deepEqual(C.eligible(byId("aws"), ms).map((e) => e.why), ["", "", "Not for Windows"], "the system's reason first");
+  assert.deepEqual(C.eligible(byId("github"), ms).map((e) => e.why), ["", "", "Not connected"], "it runs on Windows: only the connection is in the way");
   assert.deepEqual(C.eligible(byId("github"), [M({ os: "Linux", connected: false })]).map((e) => e.why), ["Not connected"]);
   assert.deepEqual(C.eligible(byId("github"), [M({ screen: false })], { screen: true }).map((e) => e.why), ["No screen"]);
   assert.equal(C.eligible(byId("blender"), [M({ id: "w", os: "Windows" })])[0].why, "Not for Windows");

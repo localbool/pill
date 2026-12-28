@@ -161,6 +161,7 @@ export function ModelField(props: { hideLabel?: boolean; label: string; value: M
       </Show>
       <ModelPicker
         rows={props.data.baseRows}
+        ready={props.data.ready}
         index={props.data.index}
         favs={props.data.favs}
         iconOf={props.data.iconOf}

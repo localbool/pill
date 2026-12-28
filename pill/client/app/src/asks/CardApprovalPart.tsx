@@ -8,6 +8,7 @@
 import { For, Show, createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { approveShare, shareTerms } from "../chat/cardsData";
 import { passwordTrouble } from "../chat/cards";
 import { lineDown, status } from "../sync";
@@ -263,7 +264,7 @@ export function CardApprovalPart(props: {
       aria-live="off"
       onKeyDown={(e) => {
         // Enter in the password's field allows it once, with that password: never with none.
-        if (e.key !== "Enter" || e.isComposing || e.repeat || !(e.target instanceof HTMLInputElement) || !password() || !canAllow()) return;
+        if (e.key !== "Enter" || isImeComposing(e) || e.repeat || !(e.target instanceof HTMLInputElement) || !password() || !canAllow()) return;
         e.preventDefault();
         void act("allow_once", e);
       }}

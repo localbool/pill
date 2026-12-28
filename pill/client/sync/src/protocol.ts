@@ -270,6 +270,8 @@ export type ToWorker =
   | { op: "probe_routes"; req?: number }
   /** The person trusts the key the paired hub says now (`Status.hubKeyChanged`): it is pinned, and the line dials again. */
   | { op: "trust_hub_key" }
+  /** Whether the line is taken as on a slow link (`Status.lowBandwidth`): kept for the session. */
+  | { op: "low_bandwidth"; mode: LowBandwidth }
   /** Whether this device is in use now (`notifications_v1`): kept, and said again on every welcome. */
   | { op: "focus"; focused: boolean; surface?: string }
   /** This device takes pushes (`notifications_v1`): kept for the session, and said again on every welcome. */
@@ -369,8 +371,19 @@ export interface SyncProgress {
   viaRelay: boolean;
 }
 
+/** Whether the line is taken as on a slow link: as measured (`auto`), or as the person says. */
+export type LowBandwidth = "auto" | "on" | "off";
+
 export interface Status {
   line: LineState;
+  /** The round trip to the hub on the line open now, smoothed, in milliseconds; null while none is open, or before one was measured on it. */
+  rttMs: number | null;
+  /**
+   * The line is taken as on a slow link: as `lowBandwidth` says, else (`auto`) when it goes through a relay and its round
+   * trips are slow. It holds through a moment's better or worse, so a screen may draw from it.
+   */
+  slowLink: boolean;
+  lowBandwidth: LowBandwidth;
   /** How far the line and the catch-up are: for a screen that shows it. */
   sync?: SyncProgress;
   why?: string;

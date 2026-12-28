@@ -396,13 +396,17 @@ pub(super) fn given(data: &Path, run: &IntegrationRunSpec, files: Vec<ExecInputF
 /// sandbox (`proxied`): a machine that cannot hold one refuses it before its
 /// program starts, so it is given none either. Nor one that starts in a
 /// folder it names (`run_folder`): the files go in its own, so it would not
-/// find them, and would be among others nobody gave it.
+/// find them, and would be among others nobody gave it. Nor one that drives
+/// a held browser (`remote_browser`), whatever its hub says of its manifest.
 fn held(run: &IntegrationRunSpec, files: &[ExecInputFile], staged: Option<Option<&Staged>>) -> Result<(), String> {
     if run.disallow_input_files {
         return Err(format!("{} takes no `input_files`: its manifest lets it be given none (`runtime.allow_input_files`), or this call runs at read-only", run.integration_id));
     }
     if run.run_folder.is_some() {
         return Err(format!("{} takes no `input_files` in a run that starts in another folder (`run_folder`): one given files starts in the folder they are put in", run.integration_id));
+    }
+    if run.needs_remote_browser_feature() {
+        return Err(format!("{} takes no `input_files` in a call that drives a browser held for another machine or a sandbox", run.integration_id));
     }
     if !run.proxied {
         return Err(format!("{} is given `input_files` only in a run held in this machine's sandbox, and this one is not: update the hub's pill.dev, then retry", run.integration_id));

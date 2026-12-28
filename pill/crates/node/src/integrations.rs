@@ -96,7 +96,7 @@ use pill_proto::integrations_exec::{
     baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
-    PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
+    PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
     cut_outside_patterns, partial_secret_tail_bytes, scrub_bytes_with_forms, expect_json_matches, includes_card, output_file, output_redaction_check, profile_file_check, redact_output, trim_cut_edges, OutputRedactionRule, RedactionPreset, CARD_REDACTED, REDACTION_HEADROOM,
     interpreter_family, interpreter_isolation, is_interpreter, pinned_len, pins_script,
     render_secret_config, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigValue,
@@ -126,7 +126,12 @@ mod owner_step;
 mod output_spool;
 pub use output_spool::sweep_orphaned_outputs;
 pub(crate) use owner_step::callback_for;
+/// Whether this machine holds a browser for a call from elsewhere.
+pub(crate) use remote_browser::held as browser_held;
+/// Ends every browser held for other machines, as the node stops.
+pub use remote_browser::end_all as end_held_browsers;
 mod prereqs;
+mod remote_browser;
 mod run_folder;
 mod short_dirs;
 mod telegram_auth;
@@ -311,6 +316,9 @@ pub const SECRET_VALUE_MOST: usize = 64 * 1024;
 const INSTALL_WAIT: Duration = Duration::from_secs(15 * 60);
 /// How long a program has to say its version.
 const VERSION_WAIT: Duration = Duration::from_secs(30);
+/// What an npm install says on Windows, where Pill runs none yet: never that
+/// npm is missing, which it may not be.
+const NO_NPM_ON_WINDOWS: &str = "this installs with npm, which Pill cannot use on Windows yet: set it up on a Mac or Linux machine";
 /// The largest release artifact downloaded.
 const DOWNLOAD_MOST: u64 = 512 * 1024 * 1024;
 /// What a release archive may unpack to, at most: in all, per entry, and
@@ -365,10 +373,10 @@ const REFUSED: &[&str] = &[
 /// and release installs a crash left behind is swept
 /// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
 /// no hub came back for and the files staged for no run too
-/// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the short
-/// temporary folders whose profile is gone ([`short_dirs::sweep`]), and a new
-/// host proof made ([`renew_host_proof`]). Never fatal: each is logged, never its
-/// proof.
+/// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the browsers held
+/// for other machines ([`remote_browser::sweep`]), the short temporary folders
+/// whose profile is gone ([`short_dirs::sweep`]), and a new host proof made
+/// ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
     if swept > 0 {
@@ -385,6 +393,11 @@ pub fn start(data: &Path) {
     let swept = sweep_orphaned_inputs(data);
     if swept > 0 {
         tracing::info!(swept, "files staged for integration runs left behind were removed");
+    }
+    // Before the folders it may still run in are looked at.
+    let swept = remote_browser::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "browsers held for other machines, left by a node that did not stop, were ended");
     }
     let swept = short_dirs::sweep(data);
     if swept > 0 {
@@ -429,16 +442,8 @@ pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
             IntegrationOp::PurgeThreadSessions { threads } => crate::retention::purge_thread_sessions(&node, threads).await,
             op => Runner::of(&node).answer(op).await,
         };
-        if let (Some(program), IntegrationResult::Installed { installed: true, .. }) = (&installed_program, &result) {
-            let refreshed = node.shared.mcp.host.refresh_integration_program(program);
-            if refreshed.servers > 0 {
-                tracing::info!(program = %program, servers = refreshed.servers, sessions = refreshed.ended_sessions, "the MCP servers an install backs were started again from it");
-            }
-            // WhatsApp's background syncs it runs, started again from it.
-            let restarted = wacli::refresh_program(&node.shared.config.data, program);
-            if restarted > 0 {
-                tracing::info!(program = %program, syncs = restarted, "the background syncs an install backs were started again from it");
-            }
+        if let Some(program) = &installed_program {
+            refresh_after_install(&node.shared.mcp.host, &node.shared.config.data, program, &result);
         }
         // What ran and how it ended; never what it printed, nor a link. A
         // live sign-in's polls, every few seconds, and a large output's or
@@ -450,6 +455,29 @@ pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
         }
         node.link.send(NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result }));
     });
+}
+
+/// After an install of `program` answered: once installed (a pin bumped
+/// turns `<data>/integrations/bin/<program>` to the new version), the MCP
+/// servers it backs here are started again from what is linked now (their
+/// stale sessions ended: the next call opens one on the new program), and
+/// WhatsApp's background syncs it runs too. An install that failed or was
+/// refused touches nothing: what runs keeps running on what was linked.
+/// The servers and sessions refreshed, and the syncs started again.
+pub(crate) fn refresh_after_install(host: &crate::mcp_host::McpHost, data: &Path, program: &str, result: &IntegrationResult) -> (crate::mcp_host::RefreshReport, usize) {
+    if !matches!(result, IntegrationResult::Installed { installed: true, .. }) {
+        return (crate::mcp_host::RefreshReport::default(), 0);
+    }
+    let refreshed = host.refresh_integration_program(program);
+    if refreshed.servers > 0 {
+        tracing::info!(program = %program, servers = refreshed.servers, sessions = refreshed.ended_sessions, "the MCP servers an install backs were started again from it");
+    }
+    // WhatsApp's background syncs it runs, started again from it.
+    let restarted = wacli::refresh_program(data, program);
+    if restarted > 0 {
+        tracing::info!(program = %program, syncs = restarted, "the background syncs an install backs were started again from it");
+    }
+    (refreshed, restarted)
 }
 
 fn kind_of(result: &IntegrationResult) -> &'static str {
@@ -543,6 +571,16 @@ impl Drop for Scratch {
             tracing::warn!(folder = %self.0.display(), "a scratch folder of integrations could not be removed: tried again at the next start: {err}");
         }
     }
+}
+
+/// A new, empty [`Scratch`] of a run's own, in `root`'s [`RUNS`].
+fn own_scratch(root: &Path) -> Result<Scratch, String> {
+    private_dir(&root.join(RUNS))?;
+    let folder = root.join(RUNS).join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir(&folder).map_err(|err| format!("a folder for the run could not be made: {err}"))?;
+    let scratch = Scratch(folder);
+    private_dir(&scratch.0)?;
+    Ok(scratch)
 }
 
 /// Deletes the folder `path` and all in it, following no link: one a run was
@@ -842,6 +880,9 @@ struct Prepared {
     /// The run's own folder (its `cwd`), removed when this is dropped: every
     /// integration run has one; an install's steps alone run elsewhere.
     _scratch: Option<Scratch>,
+    /// Its place in the room its profile's browser is held in, for a call
+    /// from elsewhere that drives one ([`remote_browser`]).
+    _browser: Option<remote_browser::Entered>,
     /// An owner's sign-in run at a terminal ([`IntegrationRunSpec::terminal`]):
     /// its standard input and output on a pseudo-terminal. Never an agent's
     /// run, never a confined one.
@@ -880,6 +921,19 @@ impl Prepared {
         for secret in self.secrets.iter_mut().chain(self.secret_forms.iter_mut()) {
             secret.zeroize();
         }
+    }
+}
+
+impl Prepared {
+    /// Starts it: `command`, made of it. One that drives a browser only while
+    /// that browser's room is not ending ([`remote_browser::Entered::start`]).
+    fn start(&self, command: &mut tokio::process::Command) -> Result<tokio::process::Child, String> {
+        let mut start = || crate::process::with_spawn_lock(|| command.spawn());
+        let started = match &self._browser {
+            Some(held) => held.start(start)?,
+            None => start(),
+        };
+        started.map_err(|err| format!("{} could not start: {err}", self.program.display()))
     }
 }
 
@@ -931,6 +985,10 @@ impl McpRun {
     /// ([`crate::mcp_host::THREAD_ID_ENV`], over any its profile sets; unset
     /// when none is).
     pub(crate) fn command(&self, owner: Option<&pill_proto::ThreadId>) -> Result<tokio::process::Command, String> {
+        // A browser is driven a call at a time, each let in by its room.
+        if self.prepared._browser.is_some() {
+            return Err("a browser held for another machine is driven by no server: it is never run so".into());
+        }
         let mut command = confined_command(&self.prepared, None)?;
         command.env_clear().envs(&self.prepared.env);
         match owner {
@@ -1210,6 +1268,9 @@ impl Runner {
             }
         }
         let dir = self.profile_dir(integration, profile)?;
+        // Its browser held for other machines first: one that does not end
+        // leaves the rest as it is, for the removal to be asked for again.
+        remote_browser::end_profile(&self.data, integration, profile, &dir)?;
         let profiles = self.data.join(DIR).join(PROFILES).join(integration_ok(integration)?);
         let mut aside = None;
         let removed_profile_dir = match std::fs::symlink_metadata(&dir) {
@@ -1534,7 +1595,7 @@ impl Runner {
                 if let Some(program) = &order.program
                     && install_files_match(&dir, files)
                     && let Ok(Some(found)) = self.find(program)
-                    && found.starts_with(std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone()))
+                    && found.starts_with(crate::vm::paths::resolved(&dir))
                     && let Ok(checked) = self.install_checked(&dir, env, expected_version, uv_package.as_deref(), npm_pkg, &found).await
                 {
                     if cfg!(unix) && npm_pkg.is_some() && bin_dir.is_some() {
@@ -1632,10 +1693,11 @@ impl Runner {
                 match (&order.program, bin_dir) {
                     (Some(program), Some(sub)) => {
                         install_relative(sub)?;
-                        let built = dir.join(sub).join(program);
-                        if !crate::setup::runnable(&built) {
+                        // As the system runs it: uv's `<program>.exe` on
+                        // Windows.
+                        let Some(built) = crate::setup::runnable_as(dir.join(sub).join(program)) else {
                             return Ok((false, None, Some(format!("the install left no {program} where it should be"))));
-                        }
+                        };
                         // `#23456` Minor 5b: linked to what was checked (for
                         // npm, the package's own file, canonical), never
                         // through `.bin`'s link again, which npm may change.
@@ -1681,14 +1743,14 @@ impl Runner {
                         install_relative(path)?;
                         Some(dir.join(path))
                     }
-                    None => [dir.join(program)].into_iter().chain(found_in(&dir, program).ok().map(|inside| dir.join(inside))).find(|at| kept_program(at, program)),
+                    None => [dir.join(release_file(program, cfg!(windows)))].into_iter().chain(found_in(&dir, program).ok().map(|inside| dir.join(inside))).find(|at| kept_program(at, program)),
                 };
                 if let Some(kept) = kept.filter(|at| kept_program(at, program))
                     && std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
                 {
                     self.link_install(program, &kept)?;
                     self.gc_installs(&order.plugin_id, version).await;
-                    if let Some(why) = self.missing_interpreter(&order.integration_id, &kept).await {
+                    if let Some(why) = self.cannot_start(&order.integration_id, program, &kept).await {
                         return Ok((false, None, Some(why)));
                     }
                     return Ok((true, Some(version.to_owned()), None));
@@ -1727,8 +1789,9 @@ impl Runner {
                 self.gc_installs(&order.plugin_id, version).await;
                 // A script whose interpreter is not here (WP-CLI's
                 // `#!/usr/bin/env php`): put in place, but not ready, and
-                // why in words.
-                if let Some(why) = self.missing_interpreter(&order.integration_id, &dir.join(&inside)).await {
+                // why in words. So is one whose libraries Windows does not
+                // have (`bsk.exe`'s Visual C++ runtime).
+                if let Some(why) = self.cannot_start(&order.integration_id, program, &dir.join(&inside)).await {
                     return Ok((false, None, Some(why)));
                 }
                 Ok((true, Some(version.to_owned()), None))
@@ -1789,9 +1852,14 @@ impl Runner {
         if !INSTALLERS.contains(&first.as_str()) {
             return Err(format!("{first} is not one of the package managers an install runs"));
         }
+        // npm is a batch file there, and so is what it links: neither is
+        // started ([`check_npm_program`]'s residual).
+        if cfg!(windows) && first == "npm" {
+            return Err(NO_NPM_ON_WINDOWS.to_owned());
+        }
         let program = self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?;
         let args: Vec<String> = rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text)).collect();
-        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None };
         bounded(&prepared, wait, 16 * 1024, false).await
     }
 
@@ -1842,6 +1910,28 @@ impl Runner {
         prereqs::missing_interpreter(who, program, &self.path).await
     }
 
+    /// Why a release's program, just put in place at `at`, cannot start on
+    /// this machine, in words: its script's interpreter is not here
+    /// ([`Self::missing_interpreter`]), or, on Windows, a library it was
+    /// built against is not ([`library_missing`]), which Windows says only
+    /// as it starts: run once with `--version` to ask it, its answer and any
+    /// other ending never read, in an empty folder of its own that is its
+    /// home too ([`start_check_env`]). A JAR is never run itself.
+    async fn cannot_start(&self, who: &str, program: &str, at: &Path) -> Option<String> {
+        if let Some(why) = self.missing_interpreter(who, at).await {
+            return Some(why);
+        }
+        if !cfg!(windows) || is_jar(program) {
+            return None;
+        }
+        let scratch = own_scratch(&self.data.join(DIR)).ok()?;
+        let env = start_check_env(&self.path, &scratch.0, |name| std::env::var(name).ok());
+        let cwd = scratch.0.clone();
+        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(scratch), _browser: None, terminal: false, enter_on: None };
+        let said = library_missing_said(at);
+        bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await.err().filter(|why| *why == said)
+    }
+
     /// Whether what an install put in place is at `expected`: by uv's own
     /// list (`uv tool list`, with the install's environment) for a uv tool,
     /// by the installed package's own `package.json` for an npm install
@@ -1875,7 +1965,7 @@ impl Runner {
         let bare = expected.strip_prefix('v').unwrap_or(expected);
         let env = self.install_env(&BTreeMap::new(), program.parent().unwrap_or(program))?;
         let cwd = std::env::temp_dir();
-        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None };
         let ended = bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await?;
         let said = format!("{}\n{}", ended.stdout, ended.stderr);
         let found = said.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/' | '@')).any(|word| word.trim_start_matches('v') == bare);
@@ -1918,21 +2008,25 @@ impl Runner {
         let fresh = self.bin().join(format!(".{program}.pill-{}", uuid::Uuid::new_v4().simple()));
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, &fresh).map_err(|err| format!("{program} could not be linked: {err}"))?;
-        // With no links to make (Windows), a program is copied; a JAR is
-        // pointed at where its release put it ([`format_jar_pointer`]), so
-        // it runs from its version's folder as a linked one does, beside the
-        // JARs its `Class-Path` names: never copied out of Pill's installs.
+        // With no links to make (Windows), what was installed is pointed at
+        // where its release put it ([`format_pointer`]), so it runs from its
+        // version's folder as a linked one does, beside what it came with (a
+        // JAR's `Class-Path`, a program's own libraries): never copied out of
+        // Pill's installs, nor written over while a copy runs.
         #[cfg(not(unix))]
         {
-            if is_jar(program) {
-                let pointer = format_jar_pointer(&root.join(INSTALLS), target).map_err(|why| format!("{program} could not be linked: {why}"))?;
-                std::fs::write(&fresh, pointer).map_err(|err| {
-                    let _ = std::fs::remove_file(&fresh);
-                    format!("{program} could not be put in place: {err}")
-                })?;
-            } else {
-                std::fs::copy(target, &fresh).map(|_| ()).map_err(|err| format!("{program} could not be put in place: {err}"))?;
+            let to = if is_jar(program) { Pointed::Jar } else { Pointed::Program };
+            let pointer = format_pointer(to, &root.join(INSTALLS), target).map_err(|why| format!("{program} could not be linked: {why}"))?;
+            // Pointed there already: left as it is, as a link is above. A
+            // server hosted from it is told changed by when this was written
+            // (`mcp_host::program_identity`), and its sessions would end.
+            if there.is_ok_and(|meta| meta.is_file() && meta.len() == pointer.len() as u64) && std::fs::read(&at).is_ok_and(|said| said == pointer.as_bytes()) {
+                return Ok(());
             }
+            std::fs::write(&fresh, pointer).map_err(|err| {
+                let _ = std::fs::remove_file(&fresh);
+                format!("{program} could not be put in place: {err}")
+            })?;
         }
         std::fs::rename(&fresh, &at).map_err(|err| {
             let _ = std::fs::remove_file(&fresh);
@@ -2031,7 +2125,8 @@ impl Runner {
     }
 
     /// The versions of the plugin in `plugin_dir` a link in `<data>`'s
-    /// [`BIN`] names: as written, and resolved.
+    /// [`BIN`] names, as written and resolved, or a pointer there does
+    /// ([`format_pointer`]).
     fn bin_linked_versions(data: &Path, plugin_dir: &Path) -> std::collections::HashSet<String> {
         let mut linked = std::collections::HashSet::new();
         let roots: Vec<PathBuf> = [Some(plugin_dir.to_path_buf()), std::fs::canonicalize(plugin_dir).ok()].into_iter().flatten().collect();
@@ -2039,7 +2134,20 @@ impl Runner {
         let Ok(links) = std::fs::read_dir(&bin) else { return linked };
         for link in links.flatten() {
             let at = link.path();
-            if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            let Ok(meta) = std::fs::symlink_metadata(&at) else { continue };
+            // A pointer, where no link was made (Windows): the version it
+            // names, as written.
+            if meta.is_file() && meta.len() <= POINTER_MOST {
+                for to in [Pointed::Jar, Pointed::Program] {
+                    if let Ok(Some(text)) = read_pointer_file(to, &at, "")
+                        && let Some([plugin, version, _, ..]) = pointer_parts(to, &text).as_deref()
+                        && plugin_dir.file_name() == Some(std::ffi::OsStr::new(plugin))
+                    {
+                        linked.insert((*version).to_owned());
+                    }
+                }
+            }
+            if !meta.file_type().is_symlink() {
                 continue;
             }
             let raw = std::fs::read_link(&at).ok().map(|target| if target.is_absolute() { target } else { bin.join(target) });
@@ -2383,7 +2491,7 @@ impl Runner {
         command.env_clear().envs(&prepared.env).current_dir(&prepared.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let child = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| format!("{} could not start: {err}", prepared.program.display()))?;
+        let child = prepared.start(&mut command)?;
         // Its proxy, once it runs: a proxy that cannot start drops (kills) it.
         if let Some(egress) = &prepared.egress {
             egress.started()?;
@@ -2415,17 +2523,74 @@ impl Runner {
         if never_program(program) {
             return Err(format!("{program} runs other programs or code: it is never run as an integration"));
         }
-        let found = std::iter::once(self.bin())
-            .chain(sidecar_dir(program))
-            .chain(std::env::split_paths(&self.path).filter(|dir| dir.is_absolute()))
-            .find_map(|dir| crate::setup::runnable_as(dir.join(program)));
+        // Where no link is made (Windows), Pill's own install is pointed at.
+        let pointed = if cfg!(windows) { self.pointed_program(program)? } else { None };
+        let found = pointed.or_else(|| self.found_among(cfg!(windows), program).into_iter().find_map(|dir| crate::setup::runnable_as(dir.join(program))));
         let Some(found) = found else { return Ok(None) };
         let real = std::fs::canonicalize(&found).map_err(|err| format!("{program}: {err}"))?;
         if real.file_name().is_some_and(|name| never_program(&name.to_string_lossy())) {
             return Err(format!("{program} is {}, which runs other programs or code: it is never run as an integration", real.display()));
         }
         check_apart(&found, &self.data.join(DIR).join(PROFILES))?;
-        Ok(Some(real))
+        // Started without Windows' verbatim prefix (`\\?\`): a program that
+        // looks for what it came with from its own path may not read one.
+        Ok(Some(crate::vm::paths::plain(&real)))
+    }
+
+    /// The folders a program is looked for in, in order: Pill's own installs,
+    /// what came with the node, the `PATH`. Pill's installs not on Windows
+    /// (`windows`): all they hold there is pointers, read before
+    /// ([`Self::pointed_program`]), and one left by a removed install of a
+    /// `tool.exe` would by its name be taken for the program.
+    fn found_among(&self, windows: bool, program: &str) -> Vec<PathBuf> {
+        let own = (!windows).then(|| self.bin());
+        own.into_iter().chain(sidecar_dir(program)).chain(std::env::split_paths(&self.path).filter(|dir| dir.is_absolute())).collect()
+    }
+
+    /// Whether the node's own installs ([`Self::bin`]) are there: refused
+    /// where they are a link or a file, or cannot be read, so nothing is
+    /// ever run from where a link leads.
+    fn bin_there(&self) -> Result<bool, String> {
+        match std::fs::symlink_metadata(self.bin()) {
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(true),
+            Ok(_) => Err("Pill's installs folder is not a folder of its own (a link or a file)".into()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(format!("Pill's installs folder cannot be read: {}", err.kind())),
+        }
+    }
+
+    /// The program Pill's own install of `program` points at
+    /// ([`format_pointer`]), where no link was made (Windows): none where
+    /// nothing is there, what is there is no pointer (a copy an older node
+    /// put there, which never ran), or its install is gone. Refused where a
+    /// pointer names anything but a program in one install's version folder,
+    /// or the folder it is in is not Pill's own ([`Self::bin_there`]).
+    /// Built on every platform so it is tested on each.
+    fn pointed_program(&self, program: &str) -> Result<Option<PathBuf>, String> {
+        use std::io::Read;
+        if !self.bin_there()? {
+            return Ok(None);
+        }
+        let at = self.bin().join(program);
+        if !std::fs::symlink_metadata(&at).is_ok_and(|meta| meta.is_file() && meta.len() <= POINTER_MOST) {
+            return Ok(None);
+        }
+        // Told a pointer by its first bytes, before it must read as text: a
+        // small program copied there is none.
+        let prefix = Pointed::Program.prefix().as_bytes();
+        let mut head = Vec::with_capacity(prefix.len());
+        std::fs::File::open(&at)
+            .and_then(|file| file.take(prefix.len() as u64).read_to_end(&mut head))
+            .map_err(|err| format!("{} {program} cannot be read: {}", Pointed::Program.looked_for(), err.kind()))?;
+        if head != prefix {
+            return Ok(None);
+        }
+        let Some(text) = read_pointer_file(Pointed::Program, &at, program)? else { return Ok(None) };
+        if std::fs::symlink_metadata(self.data.join(DIR).join(INSTALLS)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(None);
+        }
+        let installs = self.installs_real(Pointed::Program, program)?;
+        Ok(resolve_pointer(Pointed::Program, &installs, program, &text)?.map(|(_, real)| real))
     }
 
     /// The `PATH` a run is given: the node's own, and last on it the folder
@@ -2518,7 +2683,7 @@ impl Runner {
     /// when it sits under it and that folder keeps uv's tools
     /// ([`UV_TOOLS`]). `None` for any other program.
     fn uv_install_of(&self, program: &Path) -> Option<PathBuf> {
-        let installs = std::fs::canonicalize(self.data.join(DIR).join(INSTALLS)).ok()?;
+        let installs = crate::vm::paths::plain(&std::fs::canonicalize(self.data.join(DIR).join(INSTALLS)).ok()?);
         let mut parts = program.strip_prefix(&installs).ok()?.components();
         let (plugin, version) = (parts.next()?, parts.next()?);
         parts.next()?;
@@ -2587,20 +2752,16 @@ impl Runner {
         let Some(name) = jar.strip_prefix("./").filter(|name| !name.contains('/') && program_check(name).is_ok()) else {
             return Err(format!("the pinned JAR {jar:?} of a built-in is a bare file name in its install"));
         };
-        let bin = self.bin();
-        match std::fs::symlink_metadata(&bin) {
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
-            Ok(_) => return Err("Pill's installs folder is not a folder of its own (a link or a file)".into()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(format!("Pill's installs folder cannot be read: {}", err.kind())),
+        if !self.bin_there()? {
+            return Ok(None);
         }
-        let at = bin.join(name);
+        let at = self.bin().join(name);
         if std::fs::symlink_metadata(&at).is_err() {
             return Ok(None);
         }
         // With no links (Windows, short of Developer Mode), Pill's install
         // points at its JAR in a small file of its own
-        // ([`format_jar_pointer`]), read as a link is: to a regular `.jar`
+        // ([`format_pointer`]), read as a link is: to a regular `.jar`
         // file in one install's version folder, or not installed. A link
         // there is still followed below.
         #[cfg(not(unix))]
@@ -2613,7 +2774,7 @@ impl Runner {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(format!("the pinned JAR {name} cannot be read: {}", err.kind())),
         };
-        let installs = self.installs_real(name)?;
+        let installs = self.installs_real(Pointed::Jar, name)?;
         let parts: Vec<&std::ffi::OsStr> = match real.strip_prefix(&installs) {
             Ok(rest) => rest.components().map(|part| part.as_os_str()).collect(),
             Err(_) => return Err(format!("the pinned JAR {name} is not in Pill's installs")),
@@ -2629,7 +2790,7 @@ impl Runner {
     }
 
     /// [`Self::pinned_jar`]'s JAR from the pointer file at `at` in Pill's
-    /// installs ([`format_jar_pointer`]), where no link was made (Windows):
+    /// installs ([`format_pointer`]), where no link was made (Windows):
     /// none while nothing is there or no release was ever installed (no
     /// installs folder at all, as a link left dangling is not installed);
     /// refused when `at` is not a regular file, or the installs folder is a
@@ -2646,24 +2807,25 @@ impl Runner {
         if std::fs::symlink_metadata(self.data.join(DIR).join(INSTALLS)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
             return Ok(None);
         }
-        let installs = self.installs_real(name)?;
-        match read_jar_pointer_file(at, name)? {
-            Some(text) => resolve_jar_pointer(&installs, name, &text),
+        let installs = self.installs_real(Pointed::Jar, name)?;
+        match read_pointer_file(Pointed::Jar, at, name)? {
+            Some(text) => resolve_pointer(Pointed::Jar, &installs, name, &text),
             None => Ok(None),
         }
     }
 
     /// The folder releases are installed in, by its real path: as `bin`
-    /// is, never a link. `name`: the pinned JAR looked for, said when it
-    /// cannot be read.
-    fn installs_real(&self, name: &str) -> Result<PathBuf, String> {
+    /// is, never a link. `name`: what is looked for there (`to`), said when
+    /// it cannot be read.
+    fn installs_real(&self, to: Pointed, name: &str) -> Result<PathBuf, String> {
+        let not_in = || format!("{} {name} is not in Pill's installs", to.looked_for());
         let installs_at = self.data.join(DIR).join(INSTALLS);
         match std::fs::symlink_metadata(&installs_at) {
             Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
             Ok(_) => return Err("the folder Pill installs releases in is not a folder of its own (a link or a file)".into()),
-            Err(_) => return Err(format!("the pinned JAR {name} is not in Pill's installs")),
+            Err(_) => return Err(not_in()),
         }
-        std::fs::canonicalize(&installs_at).map_err(|_| format!("the pinned JAR {name} is not in Pill's installs"))
+        std::fs::canonicalize(&installs_at).map_err(|_| not_in())
     }
 
     /// A pinned `./script`'s package and the script in it, both by their
@@ -2865,6 +3027,12 @@ impl Runner {
                 return Err(format!("this integration's own arguments pass `{}`, the flag its config file is given with", config.flag.trim_end_matches('=')));
             }
         }
+        // A browser is held for a call from elsewhere alone: on this
+        // machine's own runs the word says nothing.
+        let drives_browser = proxied && run.remote_browser;
+        if drives_browser {
+            remote_browser::check(run, argv)?;
+        }
         let link = match run.pair_link_regex.as_deref() {
             Some(pattern) => Some(link_pattern(Some(pattern))?),
             None => None,
@@ -2934,6 +3102,14 @@ impl Runner {
         // asks for the profile's own there too (`profiles.isolate_home`).
         if let Some(home) = home_of(isolates_home(), run, &dir, std::env::var(ISOLATED_HOME.0).ok()) {
             env.insert(ISOLATED_HOME.0.to_owned(), home);
+        }
+        if cfg!(windows) {
+            for (name, folder) in windows_home_env(&dir.join(ISOLATED_HOME.1), &short.tmp) {
+                env.insert(name.to_owned(), folder.to_string_lossy().into_owned());
+            }
+            for (_, sub) in WINDOWS_HOME_ENV.iter().filter(|(_, sub)| !sub.is_empty()) {
+                private_dirs_under(&dir, &format!("{}/{}", ISOLATED_HOME.1, sub.join("/")))?;
+            }
         }
         // More folders of the profile's own (`profiles.extra_dir_envs`),
         // each made `0700` with its parents.
@@ -3204,18 +3380,22 @@ impl Runner {
         // is ever the folder a later unconfined run starts in. Made after
         // the secret and config checks, so a run they refuse leaves nothing
         // behind; one refused later drops it, and with it the folder.
-        let scratch = {
-            private_dir(&root.join(RUNS))?;
-            let folder = root.join(RUNS).join(uuid::Uuid::new_v4().simple().to_string());
-            std::fs::create_dir(&folder).map_err(|err| format!("a folder for the run could not be made: {err}"))?;
-            let scratch = Scratch(folder);
-            private_dir(&scratch.0)?;
-            // The caller's own files, before the folder is granted to the
-            // run in the OS's sandbox: written by the node alone.
-            given.put_in(&scratch.0)?;
-            scratch
+        let scratch = own_scratch(&root)?;
+        // The caller's own files, before the folder is granted to the run
+        // in the OS's sandbox: written by the node alone.
+        given.put_in(&scratch.0)?;
+        // The browser it drives, and that browser's room.
+        let browser = if drives_browser {
+            let homes: Vec<PathBuf> = home_of(isolates_home(), run, &dir, std::env::var(ISOLATED_HOME.0).ok()).map(PathBuf::from).into_iter().collect();
+            let browser = remote_browser::find_browser(&homes).ok_or("this machine has no browser for it: install one in Settings -> Integrations -> Web Browser on that machine, or Google Chrome")?;
+            Some((remote_browser::enter(&self.data, run, argv, &short)?, browser))
+        } else {
+            None
         };
-        let cwd = run_folder.unwrap_or_else(|| scratch.0.clone());
+        let cwd = match &browser {
+            Some((room, _)) => room.cwd(),
+            None => run_folder.unwrap_or_else(|| scratch.0.clone()),
+        };
         // Git looks for a repository in the run's folder alone, never one
         // above it, nor above pill's data from a folder below it (the
         // profile's `home`) ([`git_ceiling`]): local runs and calls from
@@ -3235,10 +3415,26 @@ impl Runner {
         // neither, whose every connection is refused): set after every other
         // variable, never overridden (`env_reserved` holds the hub's to none
         // of them).
-        let egress = if proxied { Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?) } else { None };
+        let egress = match &browser {
+            Some((room, _)) => Some(room.egress()?),
+            None if proxied => Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?),
+            None => None,
+        };
         if let Some(egress) = &egress {
             crate::integration_egress::set_proxy_env(&mut env, egress, &run.integration_id, &run.program);
         }
+        // An empty folder its view of this machine is made on.
+        let browser_stage = scratch.0.join("view");
+        // Any other call of the browser's tool from elsewhere is kept from the
+        // folders the browser is in ([`remote_browser::keep_apart`]).
+        let kept_apart = match &browser {
+            Some((room, browser)) => {
+                private_dir(&browser_stage)?;
+                room.set_env(&mut env, &run.secret_envs, browser)?;
+                false
+            }
+            None => proxied && remote_browser::keep_apart(run, &mut env, &scratch.0)?,
+        };
         // AppDrop's CLI is never pointed at another server, handed a key or
         // bound to a conversation by anything a run carries
         // ([`appdrop::strip_env`]).
@@ -3258,6 +3454,9 @@ impl Runner {
             // (off Unix).
             let mut write = vec![scratch.0.clone(), dir.clone()];
             write.extend([&short.tmp, &short.sockets].into_iter().filter(|own| !own.starts_with(&dir)).cloned());
+            if kept_apart {
+                write = vec![scratch.0.clone()];
+            }
             if names_shared {
                 write.push(shared.clone());
             }
@@ -3320,7 +3519,16 @@ impl Runner {
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
             (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
-            Some(Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
+            let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone(), browser: None };
+            if let Some((room, browser)) = &browser {
+                // Never the profile's own folder, which this machine's own
+                // runs keep their browser and sign-ins in, nor any secret's.
+                confine.write = room.folders();
+                confine.read = vec![browser.dir.clone(), room.settings()?];
+                confine.exec_dirs.push(browser.dir.clone());
+                confine.browser = Some(room.hold(browser_stage.clone(), browser));
+            }
+            Some(confine)
         } else {
             None
         };
@@ -3358,7 +3566,7 @@ impl Runner {
             }
             pill_proto::integrations_exec::terminal_enter_on_check(words).map_err(|why| format!("what {} prints before it waits for a key {why}", run.program))?;
         }
-        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), terminal, enter_on })
+        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), _browser: browser.map(|(room, _)| room), terminal, enter_on })
     }
 
     /// One of the manifest's own setup commands for the owner on this
@@ -3506,7 +3714,7 @@ impl Runner {
         if run.disallow_stdin && stdin.is_some() {
             return refused(&format!("{} takes no `stdin` at read-only: its manifest lets no read-only call pipe input (`runtime.allow_read_only_stdin`)", run.integration_id));
         }
-        if let Err(why) = vault_lease::ephemeral_check(run, leased) {
+        if let Err(why) = remote_browser::check_input(run, stdin).and_then(|()| vault_lease::ephemeral_check(run, leased)) {
             return refused(&why);
         }
         // An IAM Identity Center profile's role credentials, fresh, before
@@ -4068,6 +4276,7 @@ impl Runner {
         let group = child.id().and_then(|pid| i32::try_from(pid).ok()).filter(|pid| *pid > 0);
         match tokio::time::timeout(DAEMON_GRACE, child.wait()).await {
             Ok(Ok(status)) if status.success() => Ok(None),
+            Ok(Ok(status)) if library_missing(status.code(), 0) => Err(library_missing_said(&prepared.program)),
             Ok(Ok(_)) => Err("the helper's local service did not start".into()),
             Ok(Err(err)) => Err(format!("the helper's local service could not be waited for: {err}")),
             Err(_) => Ok(Some((child, group))),
@@ -4194,15 +4403,43 @@ fn launch_env(windows: bool, lookup: impl Fn(&str) -> Option<String>) -> Vec<(&'
 /// (`#42419`): a CLI that expands `$NAME` in a path argument
 /// (`shellexpand::full`) would otherwise turn `.$LANG.` into `..` mid-word,
 /// with no `${` or literal `..` for the escape check to see; unset, the
-/// expansion fails instead.
+/// expansion fails instead. On Windows the system's own too
+/// ([`WINDOWS_PASSTHROUGH_ENV`]).
 fn passthrough_env(path: &OsString, lookup: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
+    passthrough_env_for(cfg!(windows), path, lookup)
+}
+
+/// [`passthrough_env`] for a system (`windows`), so each one's is tested on
+/// any.
+fn passthrough_env_for(windows: bool, path: &OsString, lookup: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    for name in PASSTHROUGH_ENV {
+    for name in PASSTHROUGH_ENV.iter().chain(if windows { WINDOWS_PASSTHROUGH_ENV } else { &[] }) {
         if *name == "PATH" {
             env.insert("PATH".to_owned(), path.to_string_lossy().into_owned());
         } else if let Some(value) = lookup(name).filter(|value| !value.is_empty()) {
             env.insert((*name).to_owned(), value);
         }
+    }
+    env
+}
+
+/// Where a Windows program finds the person's folders and its temporary
+/// one, each in the run's own: [`WINDOWS_HOME_ENV`] under `home` (what
+/// `HOME` is) and `TEMP` and `TMP` at `tmp` (what `TMPDIR` is). Windows'
+/// programs read these, never `HOME`: given the person's, a profile's tool
+/// would read and write the person's own sign-ins.
+fn windows_home_env(home: &Path, tmp: &Path) -> Vec<(&'static str, PathBuf)> {
+    let inside = WINDOWS_HOME_ENV.iter().map(|(name, sub)| (*name, sub.iter().fold(home.to_path_buf(), |at, part| at.join(part))));
+    inside.chain(["TEMP", "TMP"].map(|name| (name, tmp.to_path_buf()))).collect()
+}
+
+/// What a release's program is asked whether it starts with on Windows
+/// ([`Runner::cannot_start`]): what a run inherits there, and `folder` for
+/// its home and its temporary files, never the person's.
+fn start_check_env(path: &OsString, folder: &Path, lookup: impl Fn(&str) -> Option<String>) -> BTreeMap<String, String> {
+    let mut env = passthrough_env_for(true, path, lookup);
+    for (name, at) in [(ISOLATED_HOME.0, folder.to_path_buf())].into_iter().chain(windows_home_env(folder, folder)) {
+        env.insert(name.to_owned(), at.to_string_lossy().into_owned());
     }
     env
 }
@@ -5248,7 +5485,15 @@ fn stage_release(bytes: &[u8], asset_path: Option<&str>, program: &str, staging:
 /// is the artifact itself, written as it came: never unpacked, though it
 /// starts as a zip does.
 fn stage_release_within(bytes: &[u8], asset_path: Option<&str>, program: &str, staging: &Path, caps: UnpackCaps) -> Result<String, String> {
+    stage_release_for(bytes, asset_path, program, staging, caps, cfg!(windows))
+}
+
+/// [`stage_release_within`] for a system (`windows`): its program is found,
+/// and a bare one written, under the name that system runs it by
+/// ([`release_file`]).
+fn stage_release_for(bytes: &[u8], asset_path: Option<&str>, program: &str, staging: &Path, caps: UnpackCaps, windows: bool) -> Result<String, String> {
     let jar = is_jar(program);
+    let file = release_file(program, windows);
     let inside = match asset_path {
         Some(path) => {
             unpack_within(bytes, staging, caps)?;
@@ -5265,12 +5510,12 @@ fn stage_release_within(bytes: &[u8], asset_path: Option<&str>, program: &str, s
             if !bytes.starts_with(JAR_MAGIC) {
                 return Err(format!("the release is not a JAR, as {program} says it is: nothing was installed"));
             }
-            write_new(&staging.join(program), bytes, false)?;
-            program.to_owned()
+            write_new(&staging.join(&file), bytes, false)?;
+            file
         }
         None if looks_archived(bytes) => {
             unpack_within(bytes, staging, caps)?;
-            found_in(staging, program)?
+            found_in_for(staging, program, windows)?
         }
         None => {
             // A bare program is one file: held to a file's cap and the
@@ -5278,8 +5523,8 @@ fn stage_release_within(bytes: &[u8], asset_path: Option<&str>, program: &str, s
             if bytes.len() as u64 > caps.entry.min(caps.total) {
                 return Err("the release unpacks to more than an install takes".into());
             }
-            write_new(&staging.join(program), bytes, true)?;
-            program.to_owned()
+            write_new(&staging.join(&file), bytes, true)?;
+            file
         }
     };
     install_relative(&inside)?;
@@ -5297,114 +5542,176 @@ fn is_jar(program: &str) -> bool {
     lower.len() > ".jar".len() && lower.ends_with(".jar")
 }
 
-/// How a JAR pointer starts ([`format_jar_pointer`]): its format's version.
-const JAR_POINTER_PREFIX: &str = "pill-jar-v1:";
+/// What a pointer file in Pill's installs ([`BIN`]) names: a JAR, or a
+/// program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pointed {
+    Jar,
+    Program,
+}
 
-/// The most a JAR pointer file holds: a pointer is a short path, never a
-/// JAR's bytes.
-const JAR_POINTER_MOST: u64 = 1024;
+impl Pointed {
+    /// How its pointer starts: its format's version.
+    const fn prefix(self) -> &'static str {
+        match self {
+            Pointed::Jar => "pill-jar-v1:",
+            Pointed::Program => "pill-bin-v1:",
+        }
+    }
 
-/// Whether `part` may be one folder or file name of a JAR pointer: a plain
+    /// It, as an install that points at it says it.
+    const fn said(self) -> &'static str {
+        match self {
+            Pointed::Jar => "the JAR",
+            Pointed::Program => "the program",
+        }
+    }
+
+    /// It, as a run that looks for it says it, before its name.
+    const fn looked_for(self) -> &'static str {
+        match self {
+            Pointed::Jar => "the pinned JAR",
+            Pointed::Program => "the installed program",
+        }
+    }
+
+    /// What kind of file it must be, in words.
+    const fn kind(self) -> &'static str {
+        match self {
+            Pointed::Jar => "a regular .jar file",
+            Pointed::Program => "a regular .exe or .com file",
+        }
+    }
+
+    /// Whether a file of this name is of its kind: a program is one Windows
+    /// starts itself, never a batch file or a script.
+    fn is(self, file: &str) -> bool {
+        match self {
+            Pointed::Jar => is_jar(file),
+            Pointed::Program => Path::new(file).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com")),
+        }
+    }
+}
+
+/// The most a pointer file holds: a pointer is a short path, never a JAR's
+/// or a program's bytes.
+const POINTER_MOST: u64 = 1024;
+
+/// Whether `part` may be one folder or file name of a pointer: a plain
 /// name, never empty, `.` or `..`, nor holding a separator (`/`, `\`), a
 /// drive's or stream's `:` or a control character.
 #[cfg_attr(unix, allow(dead_code))]
-fn jar_pointer_part(part: &str) -> bool {
+fn pointer_part(part: &str) -> bool {
     !part.is_empty() && part != "." && part != ".." && !part.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
 }
 
-/// Pill's link to a built-in's JAR where it can make no link (Windows): a
-/// small text file in its installs ([`BIN`]) naming the JAR by its path in
-/// Pill's installs, `pill-jar-v1:<plugin>/<version>/<path>` and a line
-/// break, so the JAR runs from its version's folder as a linked one does
-/// ([`resolve_jar_pointer`]), never a copy outside it. Refused unless
+/// Pill's link to a built-in's JAR or program where it can make no link
+/// (Windows): a small text file in its installs ([`BIN`]) naming it by its
+/// path in Pill's installs, `pill-jar-v1:<plugin>/<version>/<path>` (a
+/// program's starts `pill-bin-v1:`) and a line break, so it runs from its
+/// version's folder as a linked one does ([`resolve_pointer`]), beside the
+/// files it came with, never a copy outside it. Refused unless
 /// `installs_at` is a real folder of its own and `target`, its real path,
-/// is a regular `.jar` file inside one install's version folder, every
-/// name on the way plain ([`jar_pointer_part`]). Built on every platform so
+/// is a regular file of its kind inside one install's version folder, every
+/// name on the way plain ([`pointer_part`]). Built on every platform so
 /// it is tested on each; run where links are not.
 #[cfg_attr(unix, allow(dead_code))]
-fn format_jar_pointer(installs_at: &Path, target: &Path) -> Result<String, String> {
+fn format_pointer(to: Pointed, installs_at: &Path, target: &Path) -> Result<String, String> {
+    let it = to.said();
     match std::fs::symlink_metadata(installs_at) {
         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {}
         Ok(_) => return Err("the folder Pill installs releases in is not a folder of its own (a link or a file)".into()),
         Err(err) => return Err(format!("the folder Pill installs releases in cannot be read: {}", err.kind())),
     }
     let installs = std::fs::canonicalize(installs_at).map_err(|err| format!("the folder Pill installs releases in cannot be read: {}", err.kind()))?;
-    let real = std::fs::canonicalize(target).map_err(|err| format!("the JAR cannot be read: {}", err.kind()))?;
-    let rest = real.strip_prefix(&installs).map_err(|_| "the JAR is not in Pill's installs".to_owned())?;
+    let real = std::fs::canonicalize(target).map_err(|err| format!("{it} cannot be read: {}", err.kind()))?;
+    let rest = real.strip_prefix(&installs).map_err(|_| format!("{it} is not in Pill's installs"))?;
     let mut parts: Vec<&str> = Vec::new();
     for part in rest.components() {
-        let std::path::Component::Normal(name) = part else { return Err("the JAR's path in Pill's installs is not plain".into()) };
+        let std::path::Component::Normal(name) = part else { return Err(format!("{it}'s path in Pill's installs is not plain")) };
         match name.to_str() {
-            Some(name) if jar_pointer_part(name) => parts.push(name),
-            _ => return Err("the JAR's path in Pill's installs is not plain".into()),
+            Some(name) if pointer_part(name) => parts.push(name),
+            _ => return Err(format!("{it}'s path in Pill's installs is not plain")),
         }
     }
     if parts.len() < 3 {
-        return Err("the JAR is not in an install's own folder".into());
+        return Err(format!("{it} is not in an install's own folder"));
     }
-    if !std::fs::metadata(&real).is_ok_and(|meta| meta.is_file()) || !real.file_name().and_then(|file| file.to_str()).is_some_and(is_jar) {
-        return Err("the JAR is not a regular .jar file".into());
+    if !std::fs::metadata(&real).is_ok_and(|meta| meta.is_file()) || !real.file_name().and_then(|file| file.to_str()).is_some_and(|file| to.is(file)) {
+        return Err(format!("{it} is not {}", to.kind()));
     }
-    Ok(format!("{JAR_POINTER_PREFIX}{}\n", parts.join("/")))
+    let text = format!("{}{}\n", to.prefix(), parts.join("/"));
+    // Never one a run would refuse as too long to be a pointer.
+    if text.len() as u64 > POINTER_MOST {
+        return Err(format!("{it}'s path in Pill's installs is too long"));
+    }
+    Ok(text)
 }
 
-/// A JAR pointer file's text, read at most [`JAR_POINTER_MOST`] bytes of a
-/// regular file: none when it is gone; refused when it is bigger (a JAR
-/// copied there, never a pointer) or not UTF-8. `name`: the pinned JAR, as
-/// said.
+/// A pointer file's text, read at most [`POINTER_MOST`] bytes of a regular
+/// file: none when it is gone; refused when it is bigger (a JAR or a program
+/// copied there, never a pointer) or not UTF-8. `name`: what it points at,
+/// as said.
 #[cfg_attr(unix, allow(dead_code))]
-fn read_jar_pointer_file(at: &Path, name: &str) -> Result<Option<String>, String> {
+fn read_pointer_file(to: Pointed, at: &Path, name: &str) -> Result<Option<String>, String> {
     use std::io::Read;
+    let it = to.looked_for();
     let file = match std::fs::File::open(at) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("the pinned JAR {name} cannot be read: {}", err.kind())),
+        Err(err) => return Err(format!("{it} {name} cannot be read: {}", err.kind())),
     };
     if !file.metadata().is_ok_and(|meta| meta.is_file()) {
-        return Err(format!("the pinned JAR {name} is not a regular .jar file"));
+        return Err(format!("{it} {name} is not {}", to.kind()));
     }
     let mut bytes = Vec::new();
-    file.take(JAR_POINTER_MOST + 1).read_to_end(&mut bytes).map_err(|err| format!("the pinned JAR {name} cannot be read: {}", err.kind()))?;
-    if bytes.len() as u64 > JAR_POINTER_MOST {
-        return Err(format!("the pinned JAR {name} is not in Pill's installs"));
+    file.take(POINTER_MOST + 1).read_to_end(&mut bytes).map_err(|err| format!("{it} {name} cannot be read: {}", err.kind()))?;
+    if bytes.len() as u64 > POINTER_MOST {
+        return Err(format!("{it} {name} is not in Pill's installs"));
     }
-    String::from_utf8(bytes).map(Some).map_err(|_| format!("the pinned JAR {name} is not in Pill's installs"))
+    String::from_utf8(bytes).map(Some).map_err(|_| format!("{it} {name} is not in Pill's installs"))
 }
 
-/// The JAR a pointer's `text` names in Pill's installs (`installs_real`,
-/// its real path), as [`Runner::pinned_jar`] reads a link there: its
-/// version's folder and its real path; none while it is gone (an install
-/// removed: not installed). Refused, fail closed, unless it is
-/// `pill-jar-v1:` and plain names ([`jar_pointer_part`]) joined by `/`,
-/// at least `<plugin>/<version>/<file>`, and its real path is still in
-/// that very install's version folder (no link inside Pill's installs
-/// leads out of it, nor to another version) and a regular `.jar` file.
-#[cfg_attr(unix, allow(dead_code))]
-fn resolve_jar_pointer(installs_real: &Path, name: &str, text: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let not_in = || format!("the pinned JAR {name} is not in Pill's installs");
-    let Some(body) = text.strip_prefix(JAR_POINTER_PREFIX) else { return Err(not_in()) };
+/// The names a pointer's `text` gives, `<plugin>/<version>/<path>`: none
+/// unless it is its kind's prefix and plain names ([`pointer_part`]) joined
+/// by `/`.
+fn pointer_parts(to: Pointed, text: &str) -> Option<Vec<&str>> {
+    let body = text.strip_prefix(to.prefix())?;
     let body = body.strip_suffix('\n').map_or(body, |line| line.strip_suffix('\r').unwrap_or(line));
     let parts: Vec<&str> = body.split('/').collect();
-    if !parts.iter().all(|part| jar_pointer_part(part)) {
-        return Err(not_in());
-    }
+    parts.iter().all(|part| pointer_part(part)).then_some(parts)
+}
+
+/// What a pointer's `text` names in Pill's installs (`installs_real`, its
+/// real path), as [`Runner::pinned_jar`] reads a link there: its version's
+/// folder and its real path; none while it is gone (an install removed: not
+/// installed). Refused, fail closed, unless its names read
+/// ([`pointer_parts`]), are at least `<plugin>/<version>/<file>`, and its
+/// real path is still in that very install's version folder (no link inside
+/// Pill's installs leads out of it, nor to another version) and a regular
+/// file of its kind.
+#[cfg_attr(unix, allow(dead_code))]
+fn resolve_pointer(to: Pointed, installs_real: &Path, name: &str, text: &str) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let it = to.looked_for();
+    let not_in = || format!("{it} {name} is not in Pill's installs");
+    let Some(parts) = pointer_parts(to, text) else { return Err(not_in()) };
     let [plugin, version, _, ..] = parts.as_slice() else {
-        return Err(format!("the pinned JAR {name} is not in an install's own folder"));
+        return Err(format!("{it} {name} is not in an install's own folder"));
     };
     let at = parts.iter().fold(installs_real.to_path_buf(), |at, part| at.join(part));
     let real = match std::fs::canonicalize(&at) {
         Ok(real) => real,
         // Its install removed: not installed.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("the pinned JAR {name} cannot be read: {}", err.kind())),
+        Err(err) => return Err(format!("{it} {name} cannot be read: {}", err.kind())),
     };
     let held: Option<Vec<&std::ffi::OsStr>> = real.strip_prefix(installs_real).ok().map(|rest| rest.components().map(|part| part.as_os_str()).collect());
     match held.as_deref() {
         Some([real_plugin, real_version, _, ..]) if *real_plugin == std::ffi::OsStr::new(plugin) && *real_version == std::ffi::OsStr::new(version) => {}
         _ => return Err(not_in()),
     }
-    if !std::fs::metadata(&real).is_ok_and(|meta| meta.is_file()) || !real.file_name().and_then(|file| file.to_str()).is_some_and(is_jar) {
-        return Err(format!("the pinned JAR {name} is not a regular .jar file"));
+    if !std::fs::metadata(&real).is_ok_and(|meta| meta.is_file()) || !real.file_name().and_then(|file| file.to_str()).is_some_and(|file| to.is(file)) {
+        return Err(format!("{it} {name} is not {}", to.kind()));
     }
     Ok(Some((installs_real.join(plugin).join(version), real)))
 }
@@ -5555,10 +5862,27 @@ fn write_new(path: &Path, bytes: &[u8], runs: bool) -> Result<(), String> {
     out.write_all(bytes).and_then(|()| out.sync_all()).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-/// The one file named `program` in an unpacked release, as a path inside
-/// `root`: the shallowest, never through a link; an error where there is
-/// none, or two as shallow.
+/// The file name `program` has in a release for a system (`windows`): its
+/// own, and on Windows, where a file runs by its extension, `<program>.exe`
+/// (`bsk` is `bsk.exe`). One that names its extension already (`.exe`,
+/// `.com`) and a JAR, which `java` reads, are as they are.
+fn release_file(program: &str, windows: bool) -> String {
+    let lower = program.to_ascii_lowercase();
+    if !windows || is_jar(program) || lower.ends_with(".exe") || lower.ends_with(".com") { program.to_owned() } else { format!("{program}.exe") }
+}
+
+/// [`found_in_for`] on this system.
 fn found_in(root: &Path, program: &str) -> Result<String, String> {
+    found_in_for(root, program, cfg!(windows))
+}
+
+/// The one file named `program` ([`release_file`]; in any case on Windows)
+/// in an unpacked release, as a path inside `root`: the shallowest, never
+/// through a link; an error where there is none, or two as shallow. The
+/// system is given, so each one's is tested on any.
+fn found_in_for(root: &Path, program: &str, windows: bool) -> Result<String, String> {
+    let program = release_file(program, windows);
+    let named = |name: &str| if windows { name.eq_ignore_ascii_case(&program) } else { name == program };
     let mut found: Vec<(usize, String)> = Vec::new();
     let mut folders = vec![(root.to_path_buf(), String::new(), 0usize)];
     while let Some((folder, prefix, depth)) = folders.pop() {
@@ -5572,7 +5896,7 @@ fn found_in(root: &Path, program: &str) -> Result<String, String> {
             let inside = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
             if meta.is_dir() {
                 folders.push((entry.path(), inside, depth + 1));
-            } else if meta.is_file() && name == program {
+            } else if meta.is_file() && named(&name) {
                 found.push((depth, inside));
             }
         }
@@ -6240,13 +6564,25 @@ struct Pinned {
 /// The most a custom plugin's `pill-plugin.json` is read to check its id.
 const PACKAGE_MANIFEST_MOST: u64 = pill_proto::integrations_exec::MAX_PLUGIN_MANIFEST_BYTES;
 
+/// Windows' own clipboard tool, `System32\clip.exe` in the system's folder
+/// (`root`: `SystemRoot`), never one found on the `PATH`. It reads plain
+/// ASCII as it is, which is all a pairing link holds.
+fn windows_clipboard(root: Option<OsString>) -> Option<(PathBuf, Vec<String>)> {
+    let clip = root.map(PathBuf::from).filter(|root| root.is_absolute())?.join("System32").join("clip.exe");
+    crate::setup::runnable(&clip).then(|| (clip, Vec::new()))
+}
+
 /// The system's clipboard tool and its arguments: `pbcopy` on macOS;
-/// `wl-copy` under Wayland, else `xclip -selection clipboard` under X.
+/// `clip.exe` on Windows ([`windows_clipboard`]); `wl-copy` under Wayland,
+/// else `xclip -selection clipboard` under X.
 fn system_clipboard(path: &OsString) -> Option<(PathBuf, Vec<String>)> {
     let find = |name: &str| std::env::split_paths(path).filter(|dir| dir.is_absolute()).find_map(|dir| crate::setup::runnable_as(dir.join(name)));
     if cfg!(target_os = "macos") {
         let pbcopy = PathBuf::from("/usr/bin/pbcopy");
         return crate::setup::runnable(&pbcopy).then(|| (pbcopy, Vec::new()));
+    }
+    if cfg!(windows) {
+        return windows_clipboard(std::env::var_os("SystemRoot"));
     }
     if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty())
         && let Some(found) = find("wl-copy")
@@ -6723,6 +7059,30 @@ async fn bounded_fed(prepared: &Prepared, wait: Duration, cap: usize, keep_group
     bounded_in(prepared, wait, cap, keep_group, None, stdin, raw, None).await
 }
 
+/// How a program Windows could not load ends (`STATUS_DLL_NOT_FOUND`,
+/// `0xC0000135`): a library it was built against is not on the machine, and
+/// not a line of it ran.
+const DLL_NOT_FOUND: i32 = 0xC000_0135_u32 as i32;
+
+/// Whether a program that ended with `code`, having written `wrote` bytes
+/// in all, never started, for want of a library ([`DLL_NOT_FOUND`]). One
+/// that wrote anything did start, and only passes on another's code (`docker
+/// run`, its container's). On Windows alone: no other system ends a program
+/// with a code that wide.
+fn library_missing(code: Option<i32>, wrote: usize) -> bool {
+    code == Some(DLL_NOT_FOUND) && wrote == 0
+}
+
+/// What a program that never started for want of a library says
+/// ([`library_missing`]), in its place: it wrote nothing itself, and Windows
+/// names no library. Microsoft's Visual C++ runtime is by far the usual one:
+/// a clean Windows does not have it, and a program built with Rust or C++
+/// may need it (`bsk.exe` does).
+fn library_missing_said(program: &Path) -> String {
+    let name = program.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    format!("{name} could not start: a library it needs is not on this PC, most likely Microsoft's Visual C++ runtime. Install the Visual C++ Redistributable (x64) from https://aka.ms/vs/17/release/vc_redist.x64.exe, then try again")
+}
+
 /// What a step's standard output is read from: its pipe, or the near end of
 /// its terminal ([`Prepared::terminal`]).
 type StdoutReader = Box<dyn AsyncRead + Unpin + Send>;
@@ -6811,7 +7171,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
         }
     }
     let started = std::time::Instant::now();
-    let mut child = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| format!("{} could not start: {err}", prepared.program.display()))?;
+    let mut child = prepared.start(&mut command)?;
     // The terminal's far end is the step's alone from here: its end reads
     // as the end once the step (and what it left holding it) is gone.
     drop(command);
@@ -6901,6 +7261,9 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     drain(out).await;
     drain(err).await;
     let ((out, out_total, out_eof), (err, err_total, err_eof)) = (taken(&out_read), taken(&err_read));
+    if library_missing(status.code(), out_total.saturating_add(err_total)) {
+        return Err(library_missing_said(&prepared.program));
+    }
     let link = prepared.link.as_ref();
     let redact = prepared.redact.as_ref();
     let (stdout, stdout_raw, out_cut) = match raw {
@@ -7007,6 +7370,9 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     drain(err, err_abort).await;
     run.end().await;
     let ((out, out_total, out_eof), (err, err_total, err_eof)) = (taken(&out_read), taken(&err_read));
+    if library_missing(Some(code as i32), out_total.saturating_add(err_total)) {
+        return Err(library_missing_said(&prepared.program));
+    }
     let link = prepared.link.as_ref();
     let redact = prepared.redact.as_ref();
     let (stdout, stdout_raw, out_cut) = match raw {
@@ -7573,6 +7939,10 @@ pub(crate) struct Confine {
     /// are named under it, [`crate::integration_egress::w0`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) install: PathBuf,
+    /// A browser's run alone: the sockets, ports and namespaces it has that no
+    /// other call from elsewhere does ([`remote_browser`]).
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    pub(crate) browser: Option<remote_browser::Hold>,
 }
 
 /// Seatbelt's `/usr/bin/sandbox-exec`.
@@ -7609,6 +7979,11 @@ fn both_names(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// `confine.private` denies the person's real home either way.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
+    // A browser's is another altogether.
+    #[cfg(target_os = "macos")]
+    if let Some(browser) = &confine.browser {
+        return browser.seatbelt(confine);
+    }
     let q = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
     let subpaths = |paths: &[PathBuf]| both_names(paths).iter().map(|p| format!("(subpath {})", q(p))).collect::<Vec<_>>().join(" ");
     let own: Vec<PathBuf> = confine.write.iter().chain(&confine.read).cloned().collect();
@@ -9613,6 +9988,12 @@ mod tests {
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nfor f in .cloudflare/output/v1/* .cloudflare/output/v1/worker/* site/* *; do [ -f \"$f\" ] && echo \"$f\"; done\nexit 0\n");
         let off = IntegrationRunSpec { disallow_input_files: true, ..held_spec("ex-tool", &[]) };
         assert!(ran_given(&runner, off, vec![input("a.txt", b"account")], None).await.unwrap_err().contains("runtime.allow_input_files"));
+        // Nor one that drives a held browser, though its hub says it may be.
+        let browser = IntegrationRunSpec { remote_browser: true, ..held_spec("ex-tool", &[]) };
+        assert!(ran_given(&runner, browser.clone(), vec![input("a.txt", b"x")], None).await.unwrap_err().contains("drives a browser held"));
+        let (token, _) = staged_piece(&runner, None, "a.txt", 0, b"x", Some(b"x")).await.unwrap();
+        assert!(ran_given(&runner, browser, Vec::new(), Some(&token)).await.unwrap_err().contains("drives a browser held"));
+        assert!(staged_inputs(&runner).is_empty(), "used up all the same");
         // As Cloudflare's own manifest blocks them.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cloudflare/pill-plugin.json");
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -11045,8 +11426,9 @@ esac
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Every Chromium browser Your Browser pairs is found on each system
-    /// by where it is installed there, and Dia on macOS alone.
+    /// Every Chromium browser Your Browser pairs is found on macOS and Linux
+    /// by where it is installed there, and Dia on macOS alone (Windows':
+    /// `every_system_tests`).
     #[test]
     fn every_chromium_browser_and_dia_are_found_where_each_system_keeps_them() {
         let every = ["chrome", "edge", "arc", "brave", "vivaldi", "opera", "opera_gx", "chromium", "helium", "comet", "chrome_beta", "chrome_canary"];
@@ -11088,32 +11470,6 @@ esac
         assert_eq!(detect_browsers_linux(&path), ["chrome", "edge", "brave", "vivaldi", "opera", "chromium", "helium", "chrome_beta"], "Arc, Opera GX, Comet and Chrome Canary have no Linux build; Dia none");
         assert!(detect_browsers_linux(&OsString::from("relative/bin")).is_empty(), "a relative PATH entry is never searched");
 
-        // Windows: the program under %LOCALAPPDATA%, %PROGRAMFILES% or
-        // %PROGRAMFILES(X86)%.
-        let (local, programs, x86) = (dir.join("Local"), dir.join("Program Files"), dir.join("Program Files (x86)"));
-        let roots = [local.clone(), programs.clone(), x86.clone()];
-        assert!(detect_browsers_windows(&roots).is_empty());
-        let put = |root: &Path, parts: &[&str]| {
-            let file = parts.iter().fold(root.to_path_buf(), |at, part| at.join(part));
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, "MZ").unwrap();
-            file
-        };
-        for (i, b) in BROWSERS.iter().enumerate() {
-            put(&roots[i % 3], b.windows[b.windows.len() - 1]);
-        }
-        assert_eq!(detect_browsers_windows(&roots), every);
-        // Opened by its own program with the page alone: no shell.
-        let opened = windows_launch(browser("edge").unwrap(), "https://microsoftedge.microsoft.com/addons/x", &roots).unwrap();
-        assert_eq!(opened.program, programs.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
-        assert_eq!((opened.args.as_slice(), opened.launcher), (&["https://microsoftedge.microsoft.com/addons/x".to_owned()][..], false));
-        // Opera's own program first, its launcher where that is all there is.
-        let opera_only = dir.join("opera-only");
-        let launcher = put(&opera_only, &["Programs", "Opera", "launcher.exe"]);
-        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", std::slice::from_ref(&opera_only)).unwrap().program, launcher);
-        let own = put(&opera_only, &["Programs", "Opera", "opera.exe"]);
-        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", &[opera_only]).unwrap().program, own);
-        assert!(windows_launch(browser("comet").unwrap(), "https://x", &[dir.join("nowhere")]).is_none());
         // Dia is set up by its own integration: never opened here.
         assert!(browser("dia").is_none() && browser_launcher("dia", "https://x", &path).is_none());
         let _ = std::fs::remove_dir_all(dir);
@@ -11145,18 +11501,6 @@ esac
             other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn browsers_are_found_without_failing() {
-        let found = detected_browsers(&OsString::from("/nonexistent"));
-        assert!(found.iter().all(|b| browser(b).is_some() || b == "dia"), "{found:?}");
-        assert!(browser_launcher("netscape", "https://x", &OsString::new()).is_none());
-        assert!(store_url_ok("https://chromewebstore.google.com/detail/x").is_ok());
-        for bad in ["http://x", "https://", "https://a b", "https://x\n", "file:///etc"] {
-            assert!(store_url_ok(bad).is_err(), "{bad:?}");
-        }
-        assert!(constant_time_eq(b"abc", b"abc") && !constant_time_eq(b"abc", b"abd") && !constant_time_eq(b"abc", b"ab"));
     }
 
     /// `#19020` P2-5: a blocked substring (`${`) mid-word is refused on the
@@ -11497,24 +11841,6 @@ esac
         let before = poll(three, pair_spec()).await;
         assert!(before.extension_connected && before.browsers.len() == 3 && !before.paired, "{before:?}");
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Opera ends 24 having handed the page to its open window: opened.
-    /// Nothing else is taken for it.
-    #[test]
-    fn only_operas_own_handing_on_is_no_failure() {
-        for browser in ["opera", "opera_gx"] {
-            assert!(store_opened(browser, false, false, Some(24)), "{browser}");
-            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
-            for code in [Some(1), Some(2), Some(21), Some(127), None] {
-                assert!(!store_opened(browser, false, false, code), "{browser} {code:?}: a real failure");
-            }
-            assert!(!store_opened(browser, true, false, Some(24)), "{browser}: a launcher's 24 is its own failure");
-        }
-        for browser in BROWSERS.iter().map(|b| b.id).filter(|id| !id.starts_with("opera")) {
-            assert!(!store_opened(browser, false, false, Some(24)), "{browser}: 24 is a failure");
-            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
-        }
     }
 
     #[test]
@@ -16062,18 +16388,8 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
                 if bytes.len() as u64 > download_most {
                     return Err(format!("{} bytes, past the {download_most} an install downloads", bytes.len()));
                 }
-                // A Windows release names its program `.exe`: the node
-                // installs on macOS and Linux, so it is only said.
-                let windows = target.starts_with("windows");
-                let inside = match stage_release_within(&bytes, row["asset_path"].as_str(), &program, &staging, caps) {
-                    Err(why) if windows && why.contains("holds no") => {
-                        let exe = format!("{program}.exe");
-                        let _ = std::fs::remove_dir_all(&staging);
-                        std::fs::create_dir_all(&staging).map_err(|err| err.to_string())?;
-                        stage_release_within(&bytes, row["asset_path"].as_str(), &exe, &staging, caps)?
-                    }
-                    other => other?,
-                };
+                // Staged under the name its own system runs it by.
+                let inside = stage_release_for(&bytes, row["asset_path"].as_str(), &program, &staging, caps, target.starts_with("windows"))?;
                 let mut said = format!("{inside} ({} bytes)", std::fs::metadata(staging.join(&inside)).map(|meta| meta.len()).unwrap_or(0));
                 if here == Some(target.as_str()) {
                     said.push_str(&format!("; --version: {}", version_of(&staging.join(&inside))));
@@ -17574,7 +17890,7 @@ done
         let version_dir = runner.install_dir("dev.pill.x", "1.0.0").unwrap();
         runner.private_install_dirs("dev.pill.x", &version_dir).unwrap();
         std::fs::write(version_dir.join("x.jar"), b"PK\x03\x04 the JAR").unwrap();
-        let pointer = format_jar_pointer(&runner.data.join(DIR).join(INSTALLS), &version_dir.join("x.jar")).unwrap();
+        let pointer = format_pointer(Pointed::Jar, &runner.data.join(DIR).join(INSTALLS), &version_dir.join("x.jar")).unwrap();
         std::fs::write(&at, &pointer).unwrap();
         let real_version = std::fs::canonicalize(&version_dir).unwrap();
         assert_eq!(runner.pinned_jar_from_pointer(&at, "x.jar").unwrap(), Some((real_version.clone(), real_version.join("x.jar"))));
@@ -17614,13 +17930,13 @@ done
         std::fs::write(other_version.join("x.jar"), b"PK\x03\x04 another version").unwrap();
         let installs = std::fs::canonicalize(&installs_at).unwrap();
         let real_version = installs.join("dev.pill.x").join("1.0.0");
-        let follow = |text: &str| resolve_jar_pointer(&installs, "x.jar", text);
+        let follow = |text: &str| resolve_pointer(Pointed::Jar, &installs, "x.jar", text);
 
         // A bare JAR, and one deep in its archive: its version's folder.
-        let bare = format_jar_pointer(&installs_at, &version.join("x.jar")).unwrap();
+        let bare = format_pointer(Pointed::Jar, &installs_at, &version.join("x.jar")).unwrap();
         assert_eq!(bare, "pill-jar-v1:dev.pill.x/1.0.0/x.jar\n");
         assert_eq!(follow(&bare).unwrap(), Some((real_version.clone(), real_version.join("x.jar"))));
-        let archived = format_jar_pointer(&installs_at, &version.join("lib/y.jar")).unwrap();
+        let archived = format_pointer(Pointed::Jar, &installs_at, &version.join("lib/y.jar")).unwrap();
         assert_eq!(archived, "pill-jar-v1:dev.pill.x/1.0.0/lib/y.jar\n");
         assert_eq!(follow(&archived).unwrap(), Some((real_version.clone(), real_version.join("lib/y.jar"))));
         assert_eq!(follow("pill-jar-v1:dev.pill.x/1.0.0/x.jar\r\n").unwrap().map(|(_, jar)| jar), Some(real_version.join("x.jar")), "a CRLF line");
@@ -17629,14 +17945,14 @@ done
         // Written to a file and read back; a file that is gone is none.
         let at = dir.join("x.jar");
         std::fs::write(&at, &bare).unwrap();
-        assert_eq!(read_jar_pointer_file(&at, "x.jar").unwrap().as_deref(), Some(bare.as_str()));
-        assert_eq!(read_jar_pointer_file(&dir.join("gone.jar"), "gone.jar").unwrap(), None);
+        assert_eq!(read_pointer_file(Pointed::Jar, &at, "x.jar").unwrap().as_deref(), Some(bare.as_str()));
+        assert_eq!(read_pointer_file(Pointed::Jar, &dir.join("gone.jar"), "gone.jar").unwrap(), None);
         // A JAR's own bytes there (a copy, never a pointer): refused.
         std::fs::write(&at, b"PK\x03\x04\x14\x00\x08\x00\xff\xfe\x80 a raw zip").unwrap();
-        assert!(read_jar_pointer_file(&at, "x.jar").unwrap_err().contains("not in Pill's installs"));
+        assert!(read_pointer_file(Pointed::Jar, &at, "x.jar").unwrap_err().contains("not in Pill's installs"));
         std::fs::write(&at, "pill-jar-v1:".to_owned() + &"a/".repeat(600) + "x.jar\n").unwrap();
-        assert!(read_jar_pointer_file(&at, "x.jar").unwrap_err().contains("not in Pill's installs"), "bigger than any pointer");
-        assert!(read_jar_pointer_file(&dir, "x.jar").unwrap_err().contains("not a regular .jar file"), "a folder");
+        assert!(read_pointer_file(Pointed::Jar, &at, "x.jar").unwrap_err().contains("not in Pill's installs"), "bigger than any pointer");
+        assert!(read_pointer_file(Pointed::Jar, &dir, "x.jar").unwrap_err().contains("not a regular .jar file"), "a folder");
         assert!(follow("PK\u{3}\u{4} text with no prefix").unwrap_err().contains("not in Pill's installs"));
 
         // Gone: not installed, as a dangling link is.
@@ -17690,21 +18006,21 @@ done
         // folder, of a real installs folder.
         std::fs::write(installs_at.join("loose.jar"), b"PK\x03\x04").unwrap();
         std::fs::write(installs_at.join("dev.pill.x").join("loose.jar"), b"PK\x03\x04").unwrap();
-        assert!(format_jar_pointer(&installs_at, &outside).unwrap_err().contains("not in Pill's installs"));
-        assert!(format_jar_pointer(&installs_at, &version.join("escape.jar")).unwrap_err().contains("not in Pill's installs"), "by its real path");
-        assert!(format_jar_pointer(&installs_at, &installs_at.join("loose.jar")).unwrap_err().contains("not in an install's own folder"));
-        assert!(format_jar_pointer(&installs_at, &installs_at.join("dev.pill.x").join("loose.jar")).unwrap_err().contains("not in an install's own folder"));
-        assert!(format_jar_pointer(&installs_at, &version.join("tool.bin")).unwrap_err().contains("not a regular .jar file"));
-        assert!(format_jar_pointer(&installs_at, &version.join("folder.jar")).unwrap_err().contains("not a regular .jar file"));
-        assert!(format_jar_pointer(&installs_at, &version.join("gone.jar")).unwrap_err().contains("cannot be read"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &outside).unwrap_err().contains("not in Pill's installs"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &version.join("escape.jar")).unwrap_err().contains("not in Pill's installs"), "by its real path");
+        assert!(format_pointer(Pointed::Jar, &installs_at, &installs_at.join("loose.jar")).unwrap_err().contains("not in an install's own folder"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &installs_at.join("dev.pill.x").join("loose.jar")).unwrap_err().contains("not in an install's own folder"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &version.join("tool.bin")).unwrap_err().contains("not a regular .jar file"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &version.join("folder.jar")).unwrap_err().contains("not a regular .jar file"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &version.join("gone.jar")).unwrap_err().contains("cannot be read"));
         let weird = installs_at.join("dev.pill.x").join("1:0");
         std::fs::create_dir_all(&weird).unwrap();
         std::fs::write(weird.join("x.jar"), b"PK\x03\x04").unwrap();
-        assert!(format_jar_pointer(&installs_at, &weird.join("x.jar")).unwrap_err().contains("not plain"));
+        assert!(format_pointer(Pointed::Jar, &installs_at, &weird.join("x.jar")).unwrap_err().contains("not plain"));
         let linked_installs = dir.join("linked-installs");
         std::os::unix::fs::symlink(&installs_at, &linked_installs).unwrap();
-        assert!(format_jar_pointer(&linked_installs, &version.join("x.jar")).unwrap_err().contains("not a folder of its own"));
-        assert!(format_jar_pointer(&dir.join("no-installs"), &version.join("x.jar")).unwrap_err().contains("cannot be read"));
+        assert!(format_pointer(Pointed::Jar, &linked_installs, &version.join("x.jar")).unwrap_err().contains("not a folder of its own"));
+        assert!(format_pointer(Pointed::Jar, &dir.join("no-installs"), &version.join("x.jar")).unwrap_err().contains("cannot be read"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -18756,6 +19072,65 @@ esac
         assert_eq!(refused(&held), None, "a program of its own");
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// What no system's own calls are needed for, Windows' rules above all: run
+/// on every system, Windows included (the module above is Unix's alone).
+#[cfg(test)]
+mod every_system_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pill-int-every-{name}-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    fn put(root: &Path, parts: &[&str], bytes: &[u8]) -> PathBuf {
+        let file = parts.iter().fold(root.to_path_buf(), |at, part| at.join(part));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, bytes).unwrap();
+        file
+    }
+
+    /// A zip of `files`, as a Windows release comes.
+    fn zipped(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// Windows' browsers, found by their programs under `%LOCALAPPDATA%`,
+    /// `%PROGRAMFILES%` or `%PROGRAMFILES(X86)%`, and opened by them.
+    #[test]
+    fn every_chromium_browser_is_found_and_opened_where_windows_keeps_it() {
+        let every = BROWSERS.iter().map(|b| b.id).collect::<Vec<_>>();
+        let dir = scratch("browsers");
+        let put = |root: &Path, parts: &[&str]| put(root, parts, b"MZ");
+        let (local, programs, x86) = (dir.join("Local"), dir.join("Program Files"), dir.join("Program Files (x86)"));
+        let roots = [local.clone(), programs.clone(), x86.clone()];
+        assert!(detect_browsers_windows(&roots).is_empty());
+        for (i, b) in BROWSERS.iter().enumerate() {
+            put(&roots[i % 3], b.windows[b.windows.len() - 1]);
+        }
+        assert_eq!(detect_browsers_windows(&roots), every);
+        // Opened by its own program with the page alone: no shell.
+        let opened = windows_launch(browser("edge").unwrap(), "https://microsoftedge.microsoft.com/addons/x", &roots).unwrap();
+        assert_eq!(opened.program, programs.join("Microsoft").join("Edge").join("Application").join("msedge.exe"));
+        assert_eq!((opened.args.as_slice(), opened.launcher), (&["https://microsoftedge.microsoft.com/addons/x".to_owned()][..], false));
+        // Opera's own program first, its launcher where that is all there is.
+        let opera_only = dir.join("opera-only");
+        let launcher = put(&opera_only, &["Programs", "Opera", "launcher.exe"]);
+        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", std::slice::from_ref(&opera_only)).unwrap().program, launcher);
+        let own = put(&opera_only, &["Programs", "Opera", "opera.exe"]);
+        assert_eq!(windows_launch(browser("opera").unwrap(), "https://x", &[opera_only]).unwrap().program, own);
+        assert!(windows_launch(browser("comet").unwrap(), "https://x", &[dir.join("nowhere")]).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn launch_env_on_windows_forwards_what_chromium_needs_and_nothing_else() {
@@ -18781,12 +19156,284 @@ esac
         }
         assert!(launch_env(false, |_| None).is_empty());
     }
+
+    /// Opera ends 24 having handed the page to its open window: opened.
+    /// Nothing else is taken for it.
+    #[test]
+    fn only_operas_own_handing_on_is_no_failure() {
+        for browser in ["opera", "opera_gx"] {
+            assert!(store_opened(browser, false, false, Some(24)), "{browser}");
+            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
+            for code in [Some(1), Some(2), Some(21), Some(127), None] {
+                assert!(!store_opened(browser, false, false, code), "{browser} {code:?}: a real failure");
+            }
+            assert!(!store_opened(browser, true, false, Some(24)), "{browser}: a launcher's 24 is its own failure");
+        }
+        for browser in BROWSERS.iter().map(|b| b.id).filter(|id| !id.starts_with("opera")) {
+            assert!(!store_opened(browser, false, false, Some(24)), "{browser}: 24 is a failure");
+            assert!(store_opened(browser, false, true, Some(0)), "{browser}");
+        }
+    }
+
+    #[test]
+    fn browsers_are_found_without_failing() {
+        let found = detected_browsers(&OsString::from("/nonexistent"));
+        assert!(found.iter().all(|b| browser(b).is_some() || b == "dia"), "{found:?}");
+        assert!(browser_launcher("netscape", "https://x", &OsString::new()).is_none());
+        assert!(store_url_ok("https://chromewebstore.google.com/detail/x").is_ok());
+        for bad in ["http://x", "https://", "https://a b", "https://x\n", "file:///etc"] {
+            assert!(store_url_ok(bad).is_err(), "{bad:?}");
+        }
+        assert!(constant_time_eq(b"abc", b"abc") && !constant_time_eq(b"abc", b"abd") && !constant_time_eq(b"abc", b"ab"));
+    }
+
+    /// A Windows release names its program `.exe` (`bsk.exe` for `bsk`), in
+    /// a zip or bare, in any case; elsewhere a program is its bare name, and
+    /// a `.exe` beside it is none.
+    #[test]
+    fn a_releases_program_is_found_by_the_name_its_system_runs() {
+        for (program, on_windows) in [("bsk", "bsk.exe"), ("python3.12", "python3.12.exe"), ("tool.exe", "tool.exe"), ("Tool.EXE", "Tool.EXE"), ("old.com", "old.com"), ("x.jar", "x.jar")] {
+            assert_eq!(release_file(program, true), on_windows);
+            assert_eq!(release_file(program, false), program);
+        }
+        let dir = scratch("release-names");
+        let stage = |name: &str, bytes: &[u8], asset_path: Option<&str>, windows: bool| {
+            let staging = dir.join(name);
+            std::fs::create_dir_all(&staging).unwrap();
+            stage_release_for(bytes, asset_path, "bsk", &staging, RELEASE_CAPS, windows).map(|inside| {
+                assert!(staging.join(&inside).is_file(), "{inside}");
+                inside
+            })
+        };
+        let release = zipped(&[("README.md", b"hi"), ("bsk.exe", b"MZ")]);
+        assert_eq!(stage("zip", &release, None, true).unwrap(), "bsk.exe");
+        assert_eq!(stage("zip-unix", &release, None, false).unwrap_err(), "the release holds no bsk");
+        assert_eq!(stage("nested", &zipped(&[("bsk-0.6/bin/BSK.EXE", b"MZ"), ("bsk-0.6/bsk", b"#!/bin/sh")]), None, true).unwrap(), "bsk-0.6/bin/BSK.EXE", "never the extensionless script beside it");
+        assert_eq!(stage("none", &zipped(&[("bsk", b"#!/bin/sh")]), None, true).unwrap_err(), "the release holds no bsk.exe");
+        assert!(stage("two", &zipped(&[("a/bsk.exe", b"MZ"), ("b/bsk.exe", b"MZ")]), None, true).unwrap_err().contains("more than one"));
+        // Where the manifest pins its path: that, as it is written.
+        assert_eq!(stage("pinned", &zipped(&[("a/bsk.exe", b"MZ"), ("b/bsk.exe", b"MZ")]), Some("b/bsk.exe"), true).unwrap(), "b/bsk.exe");
+        // A bare program is written under the name it runs by.
+        assert_eq!(stage("bare", b"MZ bare", None, true).unwrap(), "bsk.exe");
+        assert_eq!(stage("bare-unix", b"\x7fELF bare", None, false).unwrap(), "bsk");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Where no link is made (Windows), Pill's install of a program points
+    /// at it in its version's folder, beside what it came with; a pointer
+    /// anywhere else is refused, and what is no pointer is not installed.
+    #[test]
+    fn an_installed_program_is_pointed_at_in_its_versions_folder() {
+        let dir = scratch("pointer");
+        let runner = Runner { data: dir.clone(), path: OsString::new(), clipboard: Clipboard::Unavailable, mcp: None };
+        let (installs, bin) = (dir.join(DIR).join(INSTALLS), runner.bin());
+        let exe = put(&installs, &["dev.pill.lean", "4.1", "lean-4.1", "bin", "lean.exe"], b"MZ");
+        std::fs::create_dir_all(&bin).unwrap();
+        assert_eq!(runner.pointed_program("lean"), Ok(None), "nothing there");
+        let pointer = format_pointer(Pointed::Program, &installs, &exe).unwrap();
+        assert_eq!(pointer, "pill-bin-v1:dev.pill.lean/4.1/lean-4.1/bin/lean.exe\n");
+        std::fs::write(bin.join("lean"), &pointer).unwrap();
+        assert_eq!(runner.pointed_program("lean"), Ok(Some(exe.clone())));
+        // Kept from the older versions' removal, as a linked one is.
+        assert!(Runner::bin_linked_versions(&dir, &installs.join("dev.pill.lean")).contains("4.1"));
+        assert!(Runner::bin_linked_versions(&dir, &installs.join("dev.pill.other")).is_empty(), "another integration's version");
+        // Only what Windows starts itself.
+        for name in ["lean.cmd", "lean.bat", "lean.js", "lean"] {
+            let other = put(&installs, &["dev.pill.lean", "4.1", name], b"x");
+            assert_eq!(format_pointer(Pointed::Program, &installs, &other).unwrap_err(), "the program is not a regular .exe or .com file", "{name}");
+        }
+        let outside = put(&dir, &["elsewhere", "a", "b", "lean.exe"], b"MZ");
+        assert_eq!(format_pointer(Pointed::Program, &installs, &outside).unwrap_err(), "the program is not in Pill's installs");
+        for text in ["pill-bin-v1:../../elsewhere/a/lean.exe", "pill-bin-v1:dev.pill.lean/4.1/..\\..\\x.exe", "pill-bin-v1:C:/Windows/System32/cmd.exe", "pill-bin-v1:/a/b/lean.exe", "pill-bin-v1:"] {
+            std::fs::write(bin.join("lean"), text).unwrap();
+            assert_eq!(runner.pointed_program("lean").unwrap_err(), "the installed program lean is not in Pill's installs", "{text}");
+        }
+        // Its install gone, a JAR's pointer, and a copy from an older node:
+        // not installed, so it is installed again.
+        for text in ["pill-bin-v1:dev.pill.lean/4.0/lean.exe".to_owned(), "pill-jar-v1:dev.pill.lean/4.1/x.jar".into(), "MZ".into(), "x".repeat(4096)] {
+            std::fs::write(bin.join("lean"), &text).unwrap();
+            assert_eq!(runner.pointed_program("lean"), Ok(None), "{}", &text[..text.len().min(40)]);
+        }
+        // A small copy that is not text: no pointer either. A pointer that is
+        // not text is refused.
+        std::fs::write(bin.join("lean"), b"MZ\x90\x00\xff\xfe").unwrap();
+        assert_eq!(runner.pointed_program("lean"), Ok(None));
+        std::fs::write(bin.join("lean"), b"pill-bin-v1:\xff\xfe").unwrap();
+        assert_eq!(runner.pointed_program("lean").unwrap_err(), "the installed program lean is not in Pill's installs");
+        // Nor is a pointer ever taken for the program itself, by a name that
+        // ends in `.exe`: Pill's installs hold no other thing on Windows.
+        assert!(!runner.found_among(true, "lean.exe").contains(&bin) && runner.found_among(false, "lean").contains(&bin));
+        // Removed as any of Pill's own installs is.
+        assert_eq!(remove_managed(&bin, "lean"), Ok(true));
+        assert_eq!(runner.pointed_program("lean"), Ok(None));
+        // Never read through a folder that is a link, or is no folder.
+        let elsewhere = dir.join("elsewhere-bin");
+        std::fs::rename(&bin, &elsewhere).unwrap();
+        assert_eq!(runner.pointed_program("lean"), Ok(None), "no installs at all");
+        std::fs::write(elsewhere.join("lean"), &pointer).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&elsewhere, &bin).unwrap();
+            assert_eq!(runner.pointed_program("lean").unwrap_err(), "Pill's installs folder is not a folder of its own (a link or a file)");
+            std::fs::remove_file(&bin).unwrap();
+        }
+        std::fs::write(&bin, "x").unwrap();
+        assert_eq!(runner.pointed_program("lean").unwrap_err(), "Pill's installs folder is not a folder of its own (a link or a file)");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On Windows a run inherits where the system is (with no `SYSTEMROOT`
+    /// no name is looked up), nothing of the person's folders and nothing
+    /// that is secret; elsewhere none of it.
+    #[test]
+    fn a_run_inherits_the_systems_own_variables_on_windows_and_no_secret() {
+        let path = OsString::from("p");
+        let all = |name: &str| Some(format!("v-{name}"));
+        let names = |windows: bool| passthrough_env_for(windows, &path, all).into_keys().collect::<Vec<_>>();
+        let unix = names(false);
+        let windows = names(true);
+        assert_eq!(windows.iter().filter(|name| !unix.contains(name)).collect::<Vec<_>>(), ["COMSPEC", "PATHEXT", "PROGRAMDATA", "PROGRAMFILES", "SYSTEMDRIVE", "SYSTEMROOT", "WINDIR"]);
+        assert!(unix.iter().all(|name| windows.contains(name)));
+        for never in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "HOME", "PILL_NODE_TOKEN", "PILL_MASTER_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN"] {
+            assert!(!windows.iter().any(|name| name == never), "{never}");
+        }
+        assert_eq!(passthrough_env_for(true, &path, |name| (name == "SYSTEMROOT").then(String::new)).into_keys().collect::<Vec<_>>(), ["PATH"], "an empty one is left out");
+    }
+
+    /// The person's folders, as a Windows program finds them, are the run's
+    /// own: every one inside its home, laid out as Windows does.
+    #[test]
+    fn a_windows_runs_person_folders_are_its_own() {
+        let (home, tmp) = (Path::new("profile").join("home"), Path::new("profile").join("tmp"));
+        let env = windows_home_env(&home, &tmp);
+        assert_eq!(
+            env,
+            [("USERPROFILE", home.clone()), ("APPDATA", home.join("AppData").join("Roaming")), ("LOCALAPPDATA", home.join("AppData").join("Local")), ("TEMP", tmp.clone()), ("TMP", tmp)]
+        );
+        // Never a manifest's, a profile's or a secret's to move.
+        for name in env.iter().map(|(name, _)| *name).chain(WINDOWS_PASSTHROUGH_ENV.iter().copied()) {
+            assert!(env_reserved(name) && env_reserved(&name.to_ascii_lowercase()), "{name}");
+        }
+        for (_, sub) in WINDOWS_HOME_ENV.iter().filter(|(_, sub)| !sub.is_empty()) {
+            assert_eq!(profile_subdir_check(&format!("{}/{}", ISOLATED_HOME.1, sub.join("/"))), Ok(()));
+        }
+    }
+
+    /// A release asked whether it starts has nothing of the person's: its
+    /// home and temporary folders are the empty one made for it.
+    #[test]
+    fn a_program_asked_whether_it_starts_has_none_of_the_persons_folders() {
+        let folder = Path::new("runs").join("r1");
+        let env = start_check_env(&OsString::from("p"), &folder, |name| Some(format!("person-{name}")));
+        for name in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+            assert!(Path::new(&env[name]).starts_with(&folder), "{name}: {}", env[name]);
+        }
+        assert_eq!((env["PATH"].as_str(), env["SYSTEMROOT"].as_str()), ("p", "person-SYSTEMROOT"));
+    }
+
+    /// Windows' own `clip.exe` alone, by its full path.
+    #[test]
+    fn the_windows_clipboard_is_the_systems_own_program() {
+        let root = scratch("clip");
+        assert_eq!(windows_clipboard(Some(root.clone().into_os_string())), None, "not there");
+        let clip = put(&root, &["System32", "clip.exe"], b"MZ");
+        #[cfg(unix)]
+        std::fs::set_permissions(&clip, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(windows_clipboard(Some(root.clone().into_os_string())), Some((clip, Vec::new())));
+        assert_eq!(windows_clipboard(Some("relative".into())), None);
+        assert_eq!(windows_clipboard(None), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// `0xC0000135`: said as a missing library, with what to install, and
+    /// no other ending is.
+    #[test]
+    fn a_program_with_a_library_missing_says_what_to_install() {
+        assert_eq!(DLL_NOT_FOUND, -1_073_741_515);
+        assert!(library_missing(Some(-1_073_741_515), 0));
+        assert!(!library_missing(Some(-1_073_741_515), 1), "it ran: a container's own code, passed on");
+        for code in [None, Some(0), Some(1), Some(127), Some(-1), Some(-1_073_741_819)] {
+            assert!(!library_missing(code, 0), "{code:?}");
+        }
+        let said = library_missing_said(&Path::new("installs").join("bsk.exe"));
+        assert!(said.starts_with("bsk.exe could not start") && said.contains("Visual C++ Redistributable (x64)") && !said.contains("installs"), "{said}");
+    }
 }
 
 /// Live on Windows (Phase 3B W0); the module above is Unix's alone.
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+
+    /// A release's program, installed as Pill installs one, is found, runs
+    /// from its version's folder and copies: Windows' own `clip.exe` and
+    /// `where.exe` stand in for the release's.
+    #[tokio::test]
+    async fn an_installed_program_is_found_and_run_on_windows() {
+        let data = std::env::temp_dir().join(format!("pill-win-install-{}", uuid::Uuid::new_v4().simple()));
+        let root = PathBuf::from(std::env::var("SystemRoot").unwrap());
+        let version = data.join(DIR).join(INSTALLS).join("dev.pill.example").join("1.0");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::copy(root.join("System32").join("where.exe"), version.join("pill-example.exe")).unwrap();
+        let runner = Runner { data: data.clone(), path: OsString::from(root.join("System32")), clipboard: Clipboard::System, mcp: None };
+        runner.link_install("pill-example", &version.join("pill-example.exe")).unwrap();
+        // Installed again as it is: the pointer is not written again, so a
+        // server hosted from it is not told its program changed.
+        let pointer = runner.bin().join("pill-example");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        std::fs::File::options().write(true).open(&pointer).unwrap().set_modified(old).unwrap();
+        runner.link_install("pill-example", &version.join("pill-example.exe")).unwrap();
+        assert_eq!(std::fs::metadata(&pointer).unwrap().modified().unwrap(), old);
+        let found = runner.find("pill-example").unwrap().expect("found where it was installed");
+        assert!(found.ends_with(Path::new("1.0").join("pill-example.exe")) && !found.to_string_lossy().starts_with(r"\\?\"), "{}", found.display());
+        let run = IntegrationRunSpec { integration_id: "example".into(), profile: "default".into(), program: "pill-example".into(), argv: vec!["cmd".into()], ..IntegrationRunSpec::default() };
+        let prepared = runner.prepare(&run, &run.argv, false, false).unwrap();
+        for name in ["SYSTEMROOT", "PATHEXT", "COMSPEC", "SYSTEMDRIVE", "PROGRAMFILES"] {
+            assert!(prepared.env.contains_key(name), "{name}");
+        }
+        for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            let folder = PathBuf::from(&prepared.env[name]);
+            assert!(folder.starts_with(data.join(DIR).join(PROFILES)) && folder.is_dir(), "{name}: {}", folder.display());
+        }
+        let ended = bounded(&prepared, Duration::from_secs(30), 4096, false).await.unwrap();
+        assert_eq!(ended.exit_code, Some(0), "{}{}", ended.stdout, ended.stderr);
+        assert!(ended.stdout.to_lowercase().contains("cmd.exe"), "{}", ended.stdout);
+        assert!(system_clipboard(&OsString::new()).is_some_and(|(clip, args)| clip.ends_with("clip.exe") && args.is_empty()));
+        // Its install gone, one named as a program is not found either: the
+        // pointer left is never what runs.
+        runner.link_install("pill-example.exe", &version.join("pill-example.exe")).unwrap();
+        assert!(runner.find("pill-example.exe").unwrap().is_some());
+        std::fs::remove_dir_all(&version).unwrap();
+        assert_eq!((runner.find("pill-example.exe"), runner.find("pill-example")), (Ok(None), Ok(None)));
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A release whose library is not on this PC is said to need it as it is
+    /// installed, at once and with no box waited on: Windows' own
+    /// `where.exe`, a library it names renamed to one no machine has.
+    #[tokio::test]
+    async fn a_release_with_a_library_missing_is_said_not_ready_on_windows() {
+        crate::process::no_load_error_boxes();
+        let data = std::env::temp_dir().join(format!("pill-win-library-{}", uuid::Uuid::new_v4().simple()));
+        let system = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32");
+        std::fs::create_dir_all(data.join(DIR)).unwrap();
+        let mut bytes = std::fs::read(system.join("where.exe")).unwrap();
+        let (named, renamed) = (b"kernel32.dll", b"pillnone.dll");
+        let at: Vec<usize> = bytes.windows(named.len()).enumerate().filter(|(_, held)| held.eq_ignore_ascii_case(named)).map(|(at, _)| at).collect();
+        assert!(!at.is_empty(), "where.exe names kernel32.dll");
+        for at in at {
+            bytes[at..at + renamed.len()].copy_from_slice(renamed);
+        }
+        let program = data.join("pill-example.exe");
+        std::fs::write(&program, bytes).unwrap();
+        let runner = Runner { data: data.clone(), path: OsString::from(&system), clipboard: Clipboard::System, mcp: None };
+        let started = std::time::Instant::now();
+        assert_eq!(runner.cannot_start("example", "pill-example", &program).await, Some(library_missing_said(&program)));
+        assert!(started.elapsed() < VERSION_WAIT, "no box was waited on");
+        assert_eq!(runner.cannot_start("example", "where", &system.join("where.exe")).await, None);
+        assert_eq!(std::fs::read_dir(data.join(DIR).join(RUNS)).unwrap().count(), 0, "its folder goes with it");
+        let _ = std::fs::remove_dir_all(data);
+    }
 
     /// Live on Windows (Phase 3B W0): a call from elsewhere through the
     /// integration path itself ([`bounded_fed`]): fed, read and torn down,
@@ -18817,6 +19464,7 @@ mod windows_tests {
             egress: Some(Egress::plan_with(&[], &[], &[], Net::AppContainer).unwrap()),
             _secret_files: None,
             _scratch: None,
+            _browser: None,
             terminal: false,
             enter_on: None,
         };
@@ -18876,6 +19524,7 @@ mod windows_tests {
             egress: Some(egress),
             _secret_files: None,
             _scratch: None,
+            _browser: None,
             terminal: false,
             enter_on: None,
         };

@@ -2463,7 +2463,10 @@ pub enum Rejected {
     /// this caller, never to be retried while the lease runs. `code` is
     /// always `claim_conflict`; `holder_state` is `running`, `idle` or
     /// `parked`; `dispatched` is `auto` (the hub started the holder for the
-    /// item) or `manual`; `retry` is always false.
+    /// item) or `manual`; `retry` is always false. Only to a caller that
+    /// sees the holder: one that does not (across a sealed wall, or held by
+    /// the assistant from it) is refused with a plain `conflict`, saying
+    /// only that another thread holds it, until when, and not to retry.
     #[error("{item} is claimed by {holder} ({holder_state}, dispatched {dispatched}) until {lease_until}. Do not retry; take another item or thread_ask_peer {holder}")]
     ClaimConflict {
         code: ClaimConflictCode,

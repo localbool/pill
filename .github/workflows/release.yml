@@ -1534,6 +1534,9 @@ jobs:
           # macOS: the app alone; its disk image is made around the signed
           # app below (pill/scripts/make-macos-dmg.sh).
           case "$RUNNER_OS" in macOS) bundles=app ;; Linux) bundles=appimage,deb,rpm ;; esac
+          # linuxdeploy's patchelf, kept off the static sidecars: an rpath set
+          # on a static-pie program (pill-node on x86_64) breaks it.
+          export PATCHELF="$GITHUB_WORKSPACE/pill/scripts/appimage-patchelf.sh"
           cargo tauri build --target "$TARGET" --bundles "$bundles" --config "{\"version\":\"$VERSION\"}" -- --locked
       - name: Inspect the macOS app
         if: runner.os == 'macOS'
@@ -1548,7 +1551,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         # What each of the .deb, .rpm and .AppImage holds and asks for: the
         # app, every sidecar, libkrun, the AppArmor profile and its scripts,
-        # and no libssl.
+        # and no libssl; and that the .AppImage's static sidecars are the
+        # .deb's and run.
         run: bash pill/scripts/check-linux-packages.sh "pill/desktop/target/$TARGET/release/bundle"
       - name: Disk image (macOS, dry run)
         if: runner.os == 'macOS' && needs.prepare.outputs.dry_run == 'true'

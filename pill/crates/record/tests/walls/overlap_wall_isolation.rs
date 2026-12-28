@@ -1539,3 +1539,73 @@ fn an_edit_in_a_straddler_is_never_told_to_hive() {
         }
     }
 }
+
+/// `#82858` Minor 1, as it comes about: a helper the owner's assistant
+/// started outside projects, moved into one by the member, is a Hive thread
+/// there that the project's work does not see. Told of the item it holds
+/// the claim of as a peer's report joins it, it reads that the claim is its
+/// own.
+#[test]
+fn the_assistants_helper_moved_in_reads_its_own_claim_as_its_own() {
+    let mut w = World::new();
+    let open = side(&mut w, "Spring launch");
+    let owner = assistant(&mut w);
+    let mut create = new_thread(None, "Launch errands");
+    create.parent = Some(ThreadParent { thread: owner.clone(), parent_as: ParentAs::Helper });
+    let helper: ThreadId = made(&w.ok(World::agent(&owner), Command::ThreadCreate(create)));
+    move_thread(&mut w, &helper, &open.project);
+    let row = thread_row(&w, &helper);
+    assert!(row.assistant.is_some() && row.role == Some(w.project_role(&open.project, ProjectRole::Hive)), "the premise: a Hive thread, his still: {row:?}");
+    let item = other(&mut w, &open.outcome, "Fix the sign-in check", Some(KEY));
+    w.ok(World::agent(&helper), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: LEASE }));
+    drain(&mut w, &open.project);
+    // The hidden worker filing it opened is gone: its owner hears of it next.
+    let hidden: Vec<ThreadId> = w.store.all::<Thread>().unwrap().into_iter().filter(|t| t.origin.is_hidden_hub() && t.state != ThreadState::Archived).map(|t| t.id).collect();
+    for thread in hidden {
+        w.ok(w.member(), command("thread.archive", json!({ "thread": thread })));
+    }
+
+    let peer = w.thread_in(&open.project, &open.role, "Audit");
+    let joined = w.ok(World::agent(&peer), Command::ItemFile(same_report(None, Some(&open.project), None)));
+    assert!(matches!(&joined.output, Output::Filed { how: FiledAs::Merged, item: into, .. } if *into == item), "the premise: joined: {:?}", joined.output);
+    let told = thread_row(&w, &helper).queued.iter().map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
+    assert!(told.contains(&format!("claimed by `{helper}`")) && !told.contains("another thread"), "{told}: {:?}", joined.events);
+}
+
+/// `#82858` Note, as it comes about: a worker's helper chain reaches behind
+/// a sealed wall once its parent moves there, and a place that serves both
+/// projects (and threads outside them) still runs its turn. That turn failing, Hive is told nothing of
+/// the worker, though the item it holds is the project's own. The control,
+/// its parent left where it was, is told.
+#[test]
+fn a_failed_worker_the_project_does_not_see_is_never_told_to_hive() {
+    for moved in [false, true] {
+        let mut w = World::new();
+        let open = side(&mut w, "Spring launch");
+        let sealed = side(&mut w, "Client A");
+        seal(&mut w, &sealed.project, "Vault");
+        let deployer = w.role("Deployer", |_| {});
+        let root = w.thread(None, "Client brief");
+        let mut create = new_thread(None, "Launch, from the brief");
+        create.parent = Some(ThreadParent { thread: root.clone(), parent_as: ParentAs::Helper });
+        create.role = Some(deployer.clone());
+        let worker: ThreadId = made(&w.ok(World::agent(&root), Command::ThreadCreate(create)));
+        move_thread(&mut w, &worker, &open.project);
+        assert_eq!(thread_row(&w, &worker).role, Some(deployer), "the premise: a worker, not Hive");
+        let item = other(&mut w, &open.outcome, STRADDLER, None);
+        w.ok(World::agent(&worker), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: LEASE }));
+        if moved {
+            move_thread(&mut w, &root, &sealed.project);
+        }
+        let place = w.place("Shared", 4);
+        let reach = Reach { projects: ProjectReach::Only { projects: vec![open.project.clone(), sealed.project.clone()] }, threads: ThreadReach::AllOutside, ..Reach::nowhere() };
+        w.ok(w.member(), Command::ReachSet(ReachSet { inherit: false, target: ReachTarget::Place { place }, reach: Some(reach), force: true }));
+        drain(&mut w, &open.project);
+        run(&mut w, &worker);
+        assert_eq!(w.item(&item).claim.map(|c| c.thread), Some(worker.clone()), "the premise: still the worker's");
+        let failed = end(&mut w, &worker, HowEnded::Failed);
+        assert_eq!(told_why(&failed.events, "A worker failed holding"), !moved, "moved: {moved}: {:?}", events_of(&failed.events, EventKind::HiveTold));
+        let said = serde_json::to_string(&events_of(&failed.events, EventKind::HiveTold)).unwrap();
+        assert_eq!(said.contains(worker.as_str()), !moved, "moved: {moved}: {said}");
+    }
+}

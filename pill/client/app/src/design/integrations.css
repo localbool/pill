@@ -611,13 +611,30 @@ html:not([data-u-at="phone"]) .u-confirm.u-sheet-in:has(.um-int-approve-cf) {
   border-radius: var(--u-r-panel);
   background: var(--u-control);
 }
-/* Under it, where the code goes and how long it lasts: a fact on each edge, wrapping apart where a name is long. */
+/* Round a code the room is even, a finger's too. */
+.um-int-code:has(> .um-int-code-v) {
+  gap: 12px 16px;
+  padding: 16px;
+}
+/* Under a link, what to do with it and how long it lasts: a fact on each edge, wrapping apart where a name is long. */
 .um-int-code-m {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 16px;
+}
+/* Under a code's address, whom it waits on and how long it lasts, on one line: the wait on the start edge, the clock on
+   the end edge, alone there too. */
+.um-int-code-wait {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+.um-int-code-wait > .um-int-say {
+  margin-inline-start: auto;
 }
 .um-int-code-v {
   color: var(--u-text);

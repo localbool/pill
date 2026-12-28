@@ -147,6 +147,26 @@ pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
 /// every connection to them, so the hub says to update it.
 pub const INTEGRATION_EGRESS_PORTS_FEATURE: &str = "integration_egress_ports";
 
+/// The feature that says a node holds a browser for a call from elsewhere
+/// ([`IntegrationRunSpec::remote_browser`], an audited built-in's
+/// `runtime.remote_browser`): Agent Browser's service and its Chrome kept
+/// between calls, with files, sockets and a network of their own that reaches
+/// the public web alone. Said only beside
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`], by macOS and by a Linux machine
+/// that can make namespaces and holds a sandbox's signals (Landlock's ABI 6,
+/// Linux 6.12) ([`crate::wire::HOST_FEATURES`]); never by Windows, nor by Linux
+/// held by Landlock's TCP rules alone. A node without it would
+/// drop the ask without a word and run the program where no browser starts:
+/// the hub says so, and never sends it the call
+/// ([`IntegrationRunSpec::needs_remote_browser_feature`]).
+pub const INTEGRATION_REMOTE_BROWSER_FEATURE: &str = "integration_remote_browser";
+
+/// The product feature a hub sends such a call under
+/// ([`crate::features::PRODUCT_FEATURES`]): where it is not offered, none is
+/// marked [`IntegrationRunSpec::remote_browser`]. Apart from what a machine can
+/// hold ([`INTEGRATION_REMOTE_BROWSER_FEATURE`]).
+pub const REMOTE_BROWSER_PRODUCT_FEATURE: &str = "integration_remote_browser_calls";
+
 /// The confinement tier a node holds a call from elsewhere's network in,
 /// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
 /// ([`crate::wire::HOST_FEATURES`]): read by the hub alone, to show which
@@ -1545,6 +1565,19 @@ pub const GIT_CONFIG_GLOBAL: (&str, &str) = ("GIT_CONFIG_GLOBAL", "config/gitcon
 /// The only ambient variables a program inherits from the node.
 pub const PASSTHROUGH_ENV: &[&str] = &["PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR"];
 
+/// The ones it inherits on Windows too: where the system is, which Winsock
+/// needs to look up any name (`SYSTEMROOT`), where programs are installed
+/// for everyone (`PROGRAMFILES`: Docker finds Compose and Buildx by it), and
+/// what runs there by which extension. None holds anything of the person's or the node's own. Where
+/// the person's folders are ([`WINDOWS_HOME_ENV`]) is the profile's, never
+/// inherited.
+pub const WINDOWS_PASSTHROUGH_ENV: &[&str] = &["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES", "PATHEXT", "COMSPEC"];
+
+/// What a Windows program finds the person's folders by, and where each is
+/// inside the profile's own home ([`ISOLATED_HOME`]), folder by folder: laid
+/// out as Windows lays out a person's.
+pub const WINDOWS_HOME_ENV: &[(&str, &[&str])] = &[("USERPROFILE", &[]), ("APPDATA", &["AppData", "Roaming"]), ("LOCALAPPDATA", &["AppData", "Local"])];
+
 // ------------------------------------------------------------------ orders
 
 /// What one run is, as the hub worked it out from the manifest and the
@@ -1778,6 +1811,14 @@ pub struct IntegrationRunSpec {
     /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_home: bool,
+    /// It drives a browser this machine holds for a call from elsewhere
+    /// (`runtime.remote_browser`, an audited built-in's alone): it reaches the
+    /// public web and not [`IntegrationRunSpec::allowed_hosts`]. Said of a
+    /// [`IntegrationRunSpec::proxied`] run alone, and nothing on any other.
+    /// Only to a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`], which holds
+    /// it to the one integration it knows, whatever the hub says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_browser: bool,
     /// Those of [`Self::secret_envs`] the node writes to a `0600` file under
     /// the profile's own [`ISOLATED_HOME`] (variable, path from there,
     /// [`home_secret_files_check`]), kept out of the program's environment:
@@ -2420,6 +2461,13 @@ impl IntegrationRunSpec {
     /// every system.
     pub fn needs_isolate_home_feature(&self) -> bool {
         self.isolate_home
+    }
+
+    /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may run
+    /// it: a call from elsewhere that drives a browser. This machine's own runs
+    /// open one as they always did, so they need nothing new.
+    pub fn needs_remote_browser_feature(&self) -> bool {
+        self.proxied && self.remote_browser
     }
 
     /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may run
@@ -3618,6 +3666,12 @@ impl IntegrationOp {
     /// know to move it.
     pub fn needs_isolate_home_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may be
+    /// sent it: any run of a call from elsewhere that drives a browser.
+    pub fn needs_remote_browser_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_remote_browser_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may be
@@ -5634,7 +5688,7 @@ pub const DANGEROUS_ENV: &[&str] = &[
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
 /// traffic goes (one more set per account, by suffix): the node alone says
 /// it, on a call from elsewhere.
-pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
+pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
 
 /// Words that, anywhere in a variable's name, mark a switch that weakens
 /// TLS or another safety check (`TOOL_SKIP_VERIFY`, `X_NO_VERIFY`,
@@ -5663,9 +5717,14 @@ pub const HOST_SET_ENV: &[&str] = &["PILL_THREAD_ID"];
 
 /// Beyond the manifest's lists, exact names [`env_reserved`] refuses: what
 /// the node keeps as the person's (`USER`, `EDITOR`, ...) or loads code from
-/// (`GEM_*`, `CLASSPATH`). `scripts/audit-integrations.mjs`
+/// (`GEM_*`, `CLASSPATH`), and where Windows and the run's own folders are
+/// there ([`WINDOWS_PASSTHROUGH_ENV`], [`WINDOWS_HOME_ENV`], `TEMP`).
+/// `scripts/audit-integrations.mjs`
 /// (`ENV_RESERVED_EXTRA`) and the schema's `safe_env_name` list them too.
-pub const NODE_RESERVED_ENV: &[&str] = &["GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME"];
+pub const NODE_RESERVED_ENV: &[&str] = &[
+    "GEM_HOME", "GEM_PATH", "CLASSPATH", "EDITOR", "VISUAL", "PAGER", "USER", "LOGNAME",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "TEMP", "TMP", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "PROGRAMDATA", "PROGRAMFILES",
+];
 
 /// Prefixes [`env_reserved`] refuses, wider than the manifest's: every
 /// `GIT_CONFIG*` (the profile's own Git config is the node's to set) and
@@ -7743,6 +7802,16 @@ pub fn blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String 
         None => format!("the flag `{}` is blocked for {integration}", rule.flag),
         Some(prefix) => format!("the flag `{}` is blocked for `{}` in {integration}", rule.flag, prefix.join(" ")),
     }
+}
+
+/// [`blocked_flag_reason`] for a caller held to `held`, where the higher
+/// level `allowed_at` lets the same call pass its flags: says both, so a
+/// flag blocked at a lower level alone is not read as blocked for good.
+/// Only for a level found to let it: a flag blocked at every level is
+/// [`blocked_flag_reason`]'s.
+pub fn blocked_flag_reason_at(rule: &BlockedFlagRule, integration: &str, held: CapabilityTier, allowed_at: CapabilityTier) -> String {
+    let said = |tier: CapabilityTier| tier.as_str().replace('_', "-");
+    format!("{} at {}: the {} level allows it", blocked_flag_reason(rule, integration), said(held), said(allowed_at))
 }
 
 // ------------------------------------------------- secret config files
@@ -12450,6 +12519,15 @@ mod tests {
         assert_eq!(blocked_flag(&rules, &none, &v(&["--webhook"]), &v(&["sync"])), None, "a manifest's own flag is never refused");
         assert_eq!(blocked_flag(&rules, &none, &none, &v(&["--webhook-secret"])), None);
         assert!(blocked_flag_reason(&rules[1], "Tool").contains("`sync`"));
+        assert_eq!(blocked_flag_reason(&rules[0], "Tool"), "the flag `--webhook` is blocked for Tool", "blocked at every level: no level is named");
+        assert_eq!(
+            blocked_flag_reason_at(&rules[0], "Tool", CapabilityTier::ReadOnly, CapabilityTier::Standard),
+            "the flag `--webhook` is blocked for Tool at read-only: the standard level allows it"
+        );
+        assert_eq!(
+            blocked_flag_reason_at(&rules[1], "Tool", CapabilityTier::Standard, CapabilityTier::Admin),
+            "the flag `-L` is blocked for `sync` in Tool at standard: the admin level allows it"
+        );
     }
 
     #[test]
@@ -12666,7 +12744,7 @@ mod tests {
         }
         // The ones Review 1 (#13527) found the node's backstop missing.
         for name in [
-            "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_CPATH", "GCONV_PATH", "PYTHONUSERBASE",
+            "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "GCONV_PATH", "PYTHONUSERBASE",
             "PYTHONSAFEPATH", "GOSUMDB", "CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION", "RCLONE_NO_CHECK_CERTIFICATE", "NPM_STRICT_SSL", "DOCKER_TLS_VERIFY", "PIP_VERIFY_SSL", "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION",
             "PYTHONHTTPSVERIFY", "PATHEXT", "COMSPEC", "ZDOTDIR", "PERLLIB", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "LOCALDOMAIN",
             "HOSTALIASES", "RES_OPTIONS",
@@ -16759,6 +16837,25 @@ mod tests {
             assert!(why.contains(says), "{bad:?}: {why}");
         }
         assert!(run_folder_within_check(&"a".repeat(RUN_FOLDER_WITHIN_MOST + 1)).is_err());
+    }
+
+    /// A call from elsewhere that drives a browser goes only to a node that
+    /// says `integration_remote_browser`; a machine's own run needs nothing
+    /// new. Left out of the wire when off, and off when left out.
+    #[test]
+    fn an_integration_exec_remote_browser_run_needs_its_own_feature() {
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_REMOTE_BROWSER_FEATURE) && !crate::wire::WIRE_FEATURES.contains(&INTEGRATION_REMOTE_BROWSER_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "agent-browser".into(), profile: DEFAULT_PROFILE.into(), program: "agent-browser".into(), proxied: true, ..IntegrationRunSpec::default() };
+        let held = IntegrationRunSpec { remote_browser: true, ..plain.clone() };
+        let own = IntegrationRunSpec { proxied: false, ..held.clone() };
+        assert!(held.needs_remote_browser_feature() && !plain.needs_remote_browser_feature() && !own.needs_remote_browser_feature());
+        let op = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        assert!(op(&held).needs_remote_browser_feature() && !op(&plain).needs_remote_browser_feature() && !op(&own).needs_remote_browser_feature());
+        assert!(!IntegrationOp::OwnerStepCancel { session_id: "ostep_01".into() }.needs_remote_browser_feature());
+        assert_eq!(serde_json::to_value(&held).unwrap()["remote_browser"], json!(true));
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("remote_browser").is_none());
+        assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().remote_browser);
     }
 
     /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's

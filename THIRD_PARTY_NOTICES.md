@@ -1264,7 +1264,12 @@ patches in `pill/crates/node/vm/krun/patches` (`libkrun.sh` applies them; each
 says what it changes and why) and built with block and network devices.
 Release tarballs and the desktop app ship it as `lib/libkrun.so.1` /
 `libkrun.1.dylib` with `LICENSE-libkrun` and `NOTICE-libkrun` (which names the
-modification) beside it.
+modification) beside it. On Windows it is libkrun 2.0.0
+(`pill/crates/node/vm/krun/libkrun-windows.lock`), modified by patch 0002 and
+those in `patches/windows` and built by `build-windows.sh`, shipped as
+`krun.dll` with the same two files. The `libkrunfw.dll` beside it is Pill's own
+code (`pill/crates/node/vm/krun/krunfw`, MIT), not libkrunfw: it holds no
+kernel, and reads the guest image's when a VM starts.
 
 Each VM's network process `pill-vm-net` (`pill/crates/node/vm/net`) is built
 from [gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) and
@@ -1367,7 +1372,9 @@ the desktop app.
   licensed under the GNU Lesser General Public License, version 2.1 or later.
 - libgit2 also bundles code under other licenses (PCRE2, BSD-3-Clause; the
   SHA-1 collision detection code, MIT; llhttp, MIT; and others listed below).
-  Which of them a build compiles depends on the target.
+  Which of them a build compiles depends on the target. Its `deps/winhttp`
+  (LGPL-2.1-or-later) is in none, Windows' included: only its HTTPS transport
+  takes it, which pill builds without.
 
 The source is exactly libgit2 1.9.7 as vendored by
 [`libgit2-sys` 0.18.8+1.9.7](https://crates.io/crates/libgit2-sys/0.18.8+1.9.7)
@@ -1375,7 +1382,9 @@ on crates.io (the crate's `libgit2/` folder; its SHA-256,
 `7f7c568b25d7489bc3fb2988ed69ab111d2944d2f5fec3d5c987fe545ea97b50`, is pinned
 in `Cargo.lock` and `pill/crates/node/Cargo.lock`), and upstream at
 [libgit2 v1.9.7](https://github.com/libgit2/libgit2/tree/v1.9.7). pill.dev
-will also provide it on request at `security@pill.dev`.
+will also provide it on request at `security@pill.dev`. What is made for
+Windows also carries a written offer of source (`notices/WRITTEN_OFFER.txt` in
+the desktop app, `WRITTEN_OFFER.txt` in the release tarball).
 
 libgit2's `COPYING`, reproduced in full below, holds the GPL-2.0 text, the
 linking exception, the LGPL-2.1 text that covers LibXDiff and the licenses of

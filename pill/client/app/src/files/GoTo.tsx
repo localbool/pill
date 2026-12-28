@@ -22,6 +22,7 @@ import type { JSX } from "@solidjs/web";
 import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
 import { isMachine } from "@pill/sync";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { Btn, Kbd } from "../kit/Button";
 import { Empty, Fail, Note } from "../kit/States";
 import { useLeaving } from "../kit/leaving";
@@ -309,7 +310,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (n) setActive((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + n) % n);
-    } else if (e.key === "Enter" && !e.isComposing) {
+    } else if (e.key === "Enter" && !isImeComposing(e)) {
       e.preventDefault();
       const reveal = e.metaKey || e.ctrlKey;
       // Typed faster than the answer: the row it opens is the first of the answer to what is typed now.

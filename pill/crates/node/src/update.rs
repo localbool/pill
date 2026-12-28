@@ -209,6 +209,10 @@ const RUNTIME: &[(&str, u32)] = &[
     ("LICENSES-pill-vm-net.txt", 0o644),
     ("lib/libkrun.1.dylib", 0o755),
     ("lib/libkrun.so.1", 0o755),
+    // Windows' libkrun and its firmware: beside `pill-vm-krun.exe`, where
+    // Windows looks for a program's DLLs.
+    ("krun.dll", 0o755),
+    ("libkrunfw.dll", 0o755),
     ("lib/LICENSE-libkrun", 0o644),
     ("lib/NOTICE-libkrun", 0o644),
     ("cua/cua-driver", 0o755),
@@ -3639,6 +3643,9 @@ mod tests {
             ("LICENSES-pill-vm-net.txt", 0o644),
             ("lib/libkrun.1.dylib", 0o755),
             ("lib/libkrun.so.1", 0o755),
+            ("pill-vm-krun.exe", 0o755),
+            ("krun.dll", 0o755),
+            ("libkrunfw.dll", 0o755),
             ("lib/LICENSE-libkrun", 0o644),
             ("lib/NOTICE-libkrun", 0o644),
             ("cua/cua-driver", 0o755),
@@ -3669,6 +3676,7 @@ mod tests {
             "lib/LICENSE-libkrun.exe",
             "lib/libkrun.so",
             "lib/libkrun.dylib",
+            "lib/krun.dll",
             "lib/pill-node",
             "cua/pill-node",
             "cua/cua-driver.prev",

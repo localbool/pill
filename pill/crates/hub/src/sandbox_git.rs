@@ -352,7 +352,10 @@ base64 -d > "$d/$1"
 /// is named `.tgz`), whole or in pieces (`$4.p000000` and on, in order,
 /// never joined on disk): unpacked as the sandbox user's own whoever packed
 /// it, its remote the plain address, its branch tracking the remote's. What was received is removed on any
-/// exit, and a checkout that fails leaves nothing of itself. A checkout
+/// exit, and a checkout that fails leaves nothing of itself: it is moved
+/// aside whole (`<it>.pill-gone.$4`, beside it, so in one step) before it is
+/// deleted, so one killed as it cleans up never leaves a `.git` that lost
+/// its mark; the next try deletes what one left aside. A checkout
 /// already there is left as it is; one still being made (by an earlier try
 /// whose `exec` was cut, marked `.git/.pill-seeding` until it is whole)
 /// fails ([`STILL_MADE`]), never taken for one made. Stopped by a signal it
@@ -373,12 +376,17 @@ ok=0; made=0
 if [ "$dir" = "." ]; then dest="$w"; mine="$w/.git"; else dest="$w/$dir"; mine="$dest"; fi
 finish() {
   rm -f "$b" "$b".p*
-  if [ "$ok" -ne 1 ] && [ "$made" -eq 1 ]; then rm -rf "$mine"; fi
+  if [ "$ok" -ne 1 ] && [ "$made" -eq 1 ] && [ -e "$mine" ]; then
+    # Not moved, it stays, marked: never deleted in place.
+    if mv -f "$mine" "$mine.pill-gone.$name"; then rm -rf "$mine.pill-gone.$name" || true; fi
+  fi
 }
 trap finish EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# What an earlier try, killed as it cleaned up, left aside.
+rm -rf "$mine".pill-gone.* || true
 if [ -e "$dest/.git" ]; then
   if [ -e "$dest/.git/.pill-seeding" ]; then
     ok=1
@@ -2477,6 +2485,8 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
     let mut reached_checkout = false;
     let mut cut_off: Option<SeedError> = None;
     loop {
+        // What this try hit, where an earlier one's cut is said instead.
+        let mut hit: Option<SeedError> = None;
         let fail = match send_and_check_out(sandboxes, provider, sandbox, at, seed, n, &cloned, (gname, gmail), until, retry.piece_backoffs, &mut reached_checkout).await {
             Ok(()) => break,
             Err(Attempt::Final(fail)) => return Err(fail.into()),
@@ -2486,20 +2496,41 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
                 cut_off = Some(fail.clone());
                 fail
             }
-            Err(Attempt::InTheWay(fail)) => cut_off.clone().unwrap_or(fail),
+            Err(Attempt::InTheWay(fail)) => match cut_off.clone() {
+                Some(cut) => {
+                    hit = Some(fail);
+                    cut
+                }
+                None => fail,
+            },
         };
-        let Some(wait) = retry.backoffs.get(attempt).copied() else { return Err(fail.into()) };
-        attempt += 1;
-        if until.saturating_duration_since(tokio::time::Instant::now()) < wait + MIN_RETRY_HEADROOM {
+        let wait = retry.backoffs.get(attempt).copied().filter(|wait| until.saturating_duration_since(tokio::time::Instant::now()) >= *wait + MIN_RETRY_HEADROOM);
+        let Some(wait) = wait else {
+            // The seeding says the earlier cut alone: this is said here.
+            if hit.is_some() {
+                eprintln!("pill-hub: {}; not tried again", not_put(seed, &fail, hit.as_ref()));
+            }
             return Err(fail.into());
-        }
-        let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
-        eprintln!("pill-hub: {} could not be put in a thread's sandbox ({}); trying again", seed.url, redact_secret(&fail.why, &hidden));
+        };
+        attempt += 1;
+        eprintln!("pill-hub: {}; trying again", not_put(seed, &fail, hit.as_ref()));
         tokio::time::sleep(wait).await;
     }
     // Kept until here: what was sent is checked out.
     drop(cloned);
     Ok(())
+}
+
+/// What the hub's log says of a try that failed ([`seed_one`]), any key
+/// hidden: `fail`, or, where that is an earlier try's cut kept past what
+/// this one `hit`, both.
+fn not_put(seed: &Seed, fail: &SeedError, hit: Option<&SeedError>) -> String {
+    let hidden: Vec<&str> = seed.token.iter().map(String::as_str).collect();
+    let why = match hit {
+        Some(hit) => format!("{}; an earlier try was cut off: {}", hit.why, fail.why),
+        None => fail.why.clone(),
+    };
+    format!("{} could not be put in a thread's sandbox ({})", seed.url, redact_secret(&why, &hidden))
 }
 
 /// One attempt's failure ([`seed_one`]): worth another, not, or its
@@ -3350,13 +3381,15 @@ pub(crate) mod tests {
     /// writes anything down.
     const EXEC_PROBE: &str = "PILL_TEST_EXEC_PROBE";
 
-    /// Writes the `#!/bin/sh` `script` to `path`, executable, with a guard
-    /// right after its first line that a pre-flight run takes to exit at
+    /// Writes `script`, run by an `sh` its first line names (`#!/bin/sh`,
+    /// or a test's own `#!<dir>/tools/sh`), to `path`, executable, with a
+    /// guard right after that line that a pre-flight run takes to exit at
     /// once (`$?` stays 0 on a real run), and runs it so until it can be
     /// run ([`exec_ready`]).
     pub(crate) fn exec_ready_script(path: &std::path::Path, script: &str) {
-        let body = script.strip_prefix("#!/bin/sh\n").expect("a stand-in is a #!/bin/sh script");
-        std::fs::write(path, format!("#!/bin/sh\n[ -z \"${EXEC_PROBE}\" ] || exit 0\n{body}")).unwrap();
+        let (run_by, body) = script.split_once('\n').expect("a stand-in's first line says what runs it");
+        assert!(run_by.starts_with("#!") && run_by.ends_with("/sh"), "a stand-in is an sh script: {run_by}");
+        std::fs::write(path, format!("{run_by}\n[ -z \"${EXEC_PROBE}\" ] || exit 0\n{body}")).unwrap();
         set_mode(path, 0o755).unwrap();
         exec_ready(path);
     }
@@ -3393,6 +3426,21 @@ pub(crate) mod tests {
 
     #[cfg(not(unix))]
     fn exec_ready(_path: &std::path::Path) {}
+
+    /// A stand-in may name an `sh` of its test's own: its pre-flight runs
+    /// nothing of it, and a real run starts it with `$?` at 0.
+    #[cfg(unix)]
+    #[test]
+    fn a_stand_in_run_by_a_tests_own_sh_is_ready_and_its_pre_flight_does_nothing() {
+        let dir = scratch("exec-ready");
+        let (sh, program, ran) = (dir.join("sh"), dir.join("stand-in"), dir.join("ran"));
+        std::os::unix::fs::symlink("/bin/sh", &sh).unwrap();
+        exec_ready_script(&program, &format!("#!{}\necho \"$? $1\" >> \"{}\"\n", sh.display(), ran.display()));
+        assert!(!ran.exists(), "the pre-flight does nothing");
+        assert!(std::process::Command::new(&program).arg("asked").env_remove(EXEC_PROBE).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "0 asked\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_real_clone_goes_through_its_tarball_into_a_working_checkout() {
@@ -5414,6 +5462,97 @@ case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
         packed(&root, &src, &home, "three.tgz");
         assert_eq!(String::from_utf8_lossy(&checkout(&home, &w, "site", "three.tgz").stdout).trim(), "already");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An `rm` that is killed, and the script that ran it with it, once it
+    /// has deleted the mark of what it was to delete whole.
+    const CUT_RM: &str = r#"#!/bin/sh
+if [ "$1" = "-rf" ] && [ -e "$2" ]; then
+  PATH="$CUT_PATH" find "$2" -name .pill-seeding -exec rm -f {} +
+  kill -s KILL "$PPID"
+  exit 0
+fi
+PATH="$CUT_PATH" exec rm "$@"
+"#;
+
+    /// A checkout killed as it cleans up after itself never leaves a `.git`
+    /// that lost its mark, which the next try would take for one made: that
+    /// makes it whole, and nothing is left aside. The same in each shell a
+    /// sandbox's `sh` may be.
+    #[test]
+    fn a_checkout_killed_as_it_cleans_up_is_made_whole_by_the_next() {
+        let root = scratch("seeding-cleanup");
+        let (src, cut) = (root.join("src"), root.join("cut"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&cut).unwrap();
+        exec_ready_script(&cut.join("rm"), CUT_RM);
+        ok(git(&src, &["init", "-q"]));
+        std::fs::write(src.join("README.md"), "hello\n").unwrap();
+        ok(git(&src, &["add", "README.md"]));
+        ok(git(&src, &["commit", "-q", "-m", "first"]));
+        let path = std::env::var("PATH").unwrap();
+        for shell in ["sh", "dash", "bash"] {
+            if std::process::Command::new(shell).args(["-c", ":"]).output().is_err() {
+                assert_ne!(shell, "sh");
+                continue;
+            }
+            for dir in [".", "site"] {
+                let case = format!("{shell}-{}", if dir == "." { "root" } else { dir });
+                let (home, w) = (root.join(format!("{case}-home")), root.join(format!("{case}-w")));
+                std::fs::create_dir_all(&w).unwrap();
+                let run = |name: &str, path: &str| {
+                    std::process::Command::new(shell)
+                        .args(["-c", CHECKOUT, "pill", w.to_str().unwrap(), dir, "https://forge.invalid/acme/site.git", name])
+                        .env("HOME", &home)
+                        .env("PATH", path)
+                        .env("CUT_PATH", std::env::var("PATH").unwrap())
+                        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                        .env("GIT_CONFIG_NOSYSTEM", "1")
+                        .env_remove("PILL_SANDBOX_HOME")
+                        .output()
+                        .unwrap()
+                };
+                // Its clone never came, so it fails, and is killed cleaning
+                // up; twice, so a try finds what one before left aside.
+                for name in ["lost-1.tar", "lost-2.tar"] {
+                    let ran = run(name, &format!("{}:{path}", cut.display()));
+                    assert_eq!(ran.status.code(), None, "{case}: killed: {ran:?}");
+                    assert!(!w.join(dir).join(".git").exists(), "{case}: nothing to take for a checkout");
+                }
+                let name = format!("{case}.tar");
+                packed(&root, &src, &home, &name);
+                let ran = run(&name, &path);
+                assert!(ran.status.success(), "{case}: {}", String::from_utf8_lossy(&ran.stderr));
+                assert_eq!(String::from_utf8_lossy(&ran.stdout).trim(), "cloned", "{case}");
+                assert_eq!(std::fs::read_to_string(w.join(dir).join("README.md")).unwrap(), "hello\n", "{case}");
+                for at in [w.clone(), w.join(dir)] {
+                    let left: Vec<_> = std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().file_name()).filter(|n| n.to_string_lossy().contains(".pill-gone.")).collect();
+                    assert!(left.is_empty(), "{case}: {left:?}");
+                }
+                // One that only fails leaves nothing of itself, nor aside.
+                if dir == "site" {
+                    std::fs::remove_dir_all(w.join(dir)).unwrap();
+                    assert_eq!(run("lost-3.tar", &path).status.code(), Some(1), "{case}");
+                    assert_eq!(std::fs::read_dir(&w).unwrap().count(), 0, "{case}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The hub's log says both what a try hit and the earlier cut its
+    /// seeding ends with, neither with the key in it.
+    #[test]
+    fn a_try_that_hit_what_a_cut_one_left_is_logged_with_both() {
+        let seed = Seed { url: URL.into(), ..seed_of(Some("ghp_kept")) };
+        let cut = SeedError::sandbox("its checkout failed: ghp_kept (it exited 124)".into());
+        let hit = SeedError::sandbox(format!("its checkout failed: {STILL_MADE} ghp_kept"));
+        let both = not_put(&seed, &cut, Some(&hit));
+        assert!(both.starts_with(&format!("{URL} could not be put in a thread's sandbox (its checkout failed: {STILL_MADE} ")), "{both}");
+        assert!(both.contains("; an earlier try was cut off: its checkout failed: ") && both.ends_with(" (it exited 124))"), "{both}");
+        assert!(!both.contains("ghp_kept"), "{both}");
+        let one = not_put(&seed, &cut, None);
+        assert!(one.ends_with(" (it exited 124))") && !one.contains("earlier try") && !one.contains("ghp_kept"), "{one}");
     }
 
     /// A branch handed off from another checkout (as a bundle on the seeded

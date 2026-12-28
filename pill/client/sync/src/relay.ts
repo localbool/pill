@@ -30,9 +30,9 @@ export const RELAY_MAX_MESSAGE = 36 * 1024 * 1024;
 export const RELAY_MAX_QUEUED = 48 * 1024 * 1024;
 /**
  * How long a dial through the relay may take before it is given up: the
- * relay's answer and then the hub's (each up to 15 s), not a socket's 10 s.
+ * relay's answer and then the hub's (each up to 30 s), not a socket's 10 s.
  */
-export const RELAY_DIAL_MOST = 35_000;
+export const RELAY_DIAL_MOST = 65_000;
 
 /**
  * Whether `host` (a URL's `hostname`) is this machine: where a plain http hub address is allowed. Exactly

@@ -87,6 +87,66 @@
   }
 })();
 
+// The app's language before anything is painted (wiki architecture/i18n-chinese-localization): what the page says it is
+// in, which picks the Chinese face, and the boot loader's few words, so a reload in Chinese never shows English. Only
+// where the hub was last known to offer it (`pill.locale.enabled`, src/i18n/store.ts): else nothing here is touched and
+// the page is index.html's own. The choice kept (`pill.locale.synced`), or System: the device's own, worked out as
+// src/i18n/detect.ts does; the words are the catalogs' `boot` ones. Both are held alike by test/i18n-boot.test.mjs.
+// `WORDS` stays with the guard below, which says two of them, and is read by main.tsx until the app's own are in.
+var pillBootWords = (function () {
+  var WORDS = {
+    en: { lang: "en", connecting: "Connecting…", failed: "Pill couldn't start", reload: "Reload" },
+    "zh-CN": { lang: "zh-Hans", connecting: "正在连接…", failed: "Pill 未能启动", reload: "重新加载" },
+    "zh-TW": { lang: "zh-Hant", connecting: "正在連線…", failed: "Pill 未能啟動", reload: "重新載入" },
+  };
+  var own = Object.prototype.hasOwnProperty;
+  function resolve(kept, languages) {
+    if (kept && own.call(WORDS, kept)) return kept;
+    for (var i = 0; i < languages.length; i++) {
+      var parts = String(languages[i]).toLowerCase().replace(/_/g, "-").split("-");
+      if (parts[0] === "en") return "en";
+      if (parts[0] !== "zh") continue;
+      if (parts.indexOf("hant", 1) > 0) return "zh-TW";
+      if (parts.indexOf("hans", 1) > 0) return "zh-CN";
+      return parts.indexOf("tw", 1) > 0 || parts.indexOf("hk", 1) > 0 || parts.indexOf("mo", 1) > 0 ? "zh-TW" : "zh-CN";
+    }
+    return "en";
+  }
+  try {
+    if (localStorage.getItem("pill.locale.enabled") === null) return WORDS.en;
+    var languages = navigator.languages && navigator.languages.length ? navigator.languages : navigator.language ? [navigator.language] : [];
+    var words = WORDS[resolve(localStorage.getItem("pill.locale.synced"), languages)];
+    var root = document.documentElement;
+    root.setAttribute("lang", words.lang);
+    if (words === WORDS.en) return words;
+    // The loader stands in the body, not read yet: its words are changed as it is, before a frame is painted with them.
+    // A page that comes in two parts may end the first inside them, and the reader then adds the rest of the English to
+    // what was put: they are watched, alone, until the page is read. That very element: another says its own words.
+    var said = null;
+    var put = function () {
+      said = said || document.querySelector("#root>.boot>b");
+      if (said && said.textContent !== words.connecting) said.textContent = words.connecting;
+      return !!said;
+    };
+    var alone = false;
+    var seen = new MutationObserver(function () {
+      if (!put() || alone) return;
+      alone = true;
+      seen.disconnect();
+      seen.observe(said, { childList: true, characterData: true, subtree: true });
+    });
+    seen.observe(root, { childList: true, subtree: true });
+    document.addEventListener("DOMContentLoaded", function () {
+      seen.disconnect();
+      put();
+    });
+    return words;
+  } catch (e) {
+    /* no storage, or a page of another kind: English, as index.html has it */
+    return WORDS.en;
+  }
+})();
+
 // The boot loader's guard (itm_01MACRDDR8JYGK0AKM3ZZND03Z): a classic script `index.html` runs before the app's module,
 // never inline (the page's Content-Security-Policy allows `script-src 'self'` alone). Until `main.tsx` has run (its
 // module and every module it imports evaluated, which then calls `__pillBootGuard.off()`), a failure of the app's own
@@ -158,10 +218,10 @@
     boot.className = "boot now failed";
     boot.setAttribute("role", "alert");
     var words = document.createElement("b");
-    words.textContent = "Pill couldn't start";
+    words.textContent = pillBootWords.failed;
     var again = document.createElement("button");
     again.type = "button";
-    again.textContent = "Reload";
+    again.textContent = pillBootWords.reload;
     again.addEventListener("click", function () {
       location.reload();
     });
@@ -191,6 +251,7 @@
 
   window.addEventListener("error", onError, true);
   window.__pillBootGuard = {
+    words: pillBootWords,
     off: function () {
       running = true;
       off();

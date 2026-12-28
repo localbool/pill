@@ -26,7 +26,7 @@ const BASE = { "strict-transport-security": HSTS, "referrer-policy": "no-referre
 const RELAY = { ...BASE, "x-frame-options": "DENY" };
 const LOCKED = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const APP_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'";
-const CALLBACK_CSP = "default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; frame-ancestors 'none'; base-uri 'none'";
+const CALLBACK_CSP = "default-src 'none'; script-src 'sha256-vUmR7wlSgw0yTNA4FQNdgXAUn0+QH0rBaDxNnjny3r4='; frame-ancestors 'none'; base-uri 'none'";
 const SECRETS_CSP = "default-src 'none'; script-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const STORE = "no-store, no-cache, must-revalidate";
 const APP = { ...BASE, "cache-control": STORE, "permissions-policy": "camera=()", "content-security-policy": APP_CSP };
@@ -791,6 +791,43 @@ test("cf is never run twice at once, whether its calls answer or fail", async ()
   assert.deepEqual([seen.calls, seen.most], [3, 1]);
 });
 
+const latencies = (r) => Object.fromEntries(r.checks.filter((c) => c.surface === "cloudflare").map((c) => [c.id.split(".")[1], c.latency_ms]));
+
+test("cf is asked for the relay Worker first, so its P0 is told though every Pages list hangs to the deadline", async () => {
+  const calls = [];
+  const well = cfWith();
+  await probe({ cf: true, runCf: (args, bounds) => (calls.push(args.slice(2, 4).join(" ")), well(args, bounds)) });
+  assert.deepEqual(calls, ["workers list", "pages deployments", "pages deployments", "accounts list", "sql query", "sql query"]);
+
+  const hangs = (args, { signal }) =>
+    args.includes("workers")
+      ? JSON.stringify([relayWorker({ observability: { enabled: true } })])
+      : new Promise((_, failed) => signal.addEventListener("abort", () => failed(new Error("cf timed out"))));
+  const r = await probe({ cf: true, runCf: async (...call) => hangs(...call), timeoutMs: 60_000, deadlineMs: 1000 });
+  assert.deepEqual(found(r), ["P0 cloudflare.relay-worker:logging", "P2 cloudflare.access:unavailable"]);
+});
+
+test("latency by cf is how long a check's own calls ran, not their wait for a turn", async () => {
+  // The first call is the slow one, and every other waits for it.
+  const SLOW = 600;
+  const well = cfWith();
+  const slowFirst = async (args, bounds) => {
+    await sleep(args.includes("workers") ? SLOW : 20);
+    return well(args, bounds);
+  };
+  const { access, ...ms } = latencies(await probe({ cf: true, runCf: slowFirst }));
+  assert.equal(access, null);
+  assert.ok(ms["relay-worker"] >= SLOW - 5, JSON.stringify(ms));
+  for (const name of ["pill-app-deploy", "pill-app-release", "pill-secrets-deploy", "usage"]) assert.ok(ms[name] >= 15 && ms[name] < SLOW - 100, JSON.stringify(ms));
+  assert.equal(ms["pill-app-release"], ms["pill-app-deploy"]);
+  // Usage is three calls, all its own.
+  assert.ok(ms.usage >= 55, JSON.stringify(ms));
+
+  // A call that fails ran too.
+  const failed = latencies(await probe({ cf: true, runCf: async () => { await sleep(20); throw new Error("cf exited 1"); } }));
+  for (const name of Object.keys(ms)) assert.ok(failed[name] >= 15, JSON.stringify(failed));
+});
+
 test("Cloudflare's API is still asked everything at once", async () => {
   // No answer is given until all four are asked for.
   let waiting = 0;
@@ -819,8 +856,12 @@ test("the deadline ends the cf call under way, and none behind it is started", a
   assert.ok(performance.now() - started < 5000);
   assert.equal(calls, 1);
   assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
-  assert.match(r.anomalies[0].detail, /pill-app-deploy: cf timed out/);
-  assert.match(r.anomalies[0].detail, /relay-worker: cf not run: out of time/);
+  assert.match(r.anomalies[0].detail, /relay-worker: cf timed out/);
+  assert.match(r.anomalies[0].detail, /pill-app-deploy: cf not run: out of time/);
+  // What never ran took no time, rather than the time it waited.
+  const ms = latencies(r);
+  assert.ok(ms["relay-worker"] >= 900);
+  assert.deepEqual([ms["pill-app-deploy"], ms["pill-secrets-deploy"], ms.usage], [null, null, null]);
   assert.match(r.skipped.find((s) => s.check === "cloudflare.usage").reason, /cf not run: out of time/);
 });
 

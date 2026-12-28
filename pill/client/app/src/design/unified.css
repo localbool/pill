@@ -24,8 +24,14 @@
   --u-paper-3: #deded9; /* Light's float: a step down from the paper (1.23:1), as the boards' `--control` (app.css head) */
   --u-ash: #9fa197;
   --u-graphite: #5a5c54;
-  --u-sans: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
-  --u-mono: "JetBrains Mono", ui-monospace, monospace;
+  /* What every typeface falls back to, once for all of them (`appearance/faces.ts` names these too). Here and not with
+     the choices: a page that brings this sheet alone (secrets.pill.link) has its type whole. Chinese's own are in
+     appearance/appearance.css. */
+  --u-tail: ui-sans-serif, system-ui, sans-serif;
+  --u-tail-serif: ui-serif, Georgia, serif;
+  --u-tail-mono: ui-monospace, monospace;
+  --u-sans: "Instrument Sans", var(--u-tail);
+  --u-mono: "JetBrains Mono", var(--u-tail-mono);
 
   /* 2. Roles (Dark, the default) */
   --u-ground: var(--u-ink);

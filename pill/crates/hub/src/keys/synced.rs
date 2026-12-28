@@ -176,6 +176,12 @@ impl Keys {
 
     /// A kept secret's provenance, when a source synced it.
     pub fn provenance(&self, name: &str) -> Option<Provenance> {
+        self.try_provenance(name).ok().flatten()
+    }
+
+    /// [`Keys::provenance`], or why it could not be read: for what is let go
+    /// of only where there is none.
+    pub(crate) fn try_provenance(&self, name: &str) -> Result<Option<Provenance>, String> {
         let conn = self.conn();
         conn.query_row(
             &format!("SELECT {SELECT_PROVENANCE} FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.name = ?1 AND m.source_id IS NOT NULL"),
@@ -183,8 +189,7 @@ impl Keys {
             |row| provenance_of(row, 0),
         )
         .optional()
-        .ok()
-        .flatten()
+        .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Every synced item's provenance, by name.

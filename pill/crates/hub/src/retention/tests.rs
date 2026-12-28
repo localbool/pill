@@ -804,6 +804,51 @@ fn a_call_cut_for_its_size_is_matched_by_the_names_it_keeps() {
     }
 }
 
+/// A call that no longer says what it called is told as one, in a node's
+/// envelope or by its own arguments: an `integration_exec` that names no
+/// integration (one written into `tool_run`'s `name`, scrubbed), a
+/// `tool_run` with no tool that reads, a name scrubbed. One that says is
+/// not, nor is another server's.
+#[test]
+fn a_call_that_names_nothing_it_called_is_told_from_one_that_does() {
+    let r = pill_proto::REDACTED_RECORD_TEXT;
+    let run = |given: Value| json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": given });
+    let nothing = [
+        ("pill: tool_run", run(json!({ "name": "integration_exec" }))),
+        ("pill: tool_run", run(json!({ "name": "integration_exec", "args": {} }))),
+        ("pill: tool_run", run(json!({ "name": "tool_run", "args": { "name": "integration_exec" } }))),
+        ("pill: tool_run", run(json!({ "name": "integration_exec", "args": { "integration": r } }))),
+        ("pill: tool_run", run(json!({ "name": "integration_exec", "args": r }))),
+        ("pill: tool_run", run(json!({ "name": r, "args": {} }))),
+        ("unknown", json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec" } })),
+        ("unknown", json!({ "kind": "unknown", "name": r, "input": {} })),
+        ("integration_exec", json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "args": [r] } })),
+        // A Code Mode step's own arguments.
+        ("tool_run", json!({ "name": "integration_exec" })),
+        ("pill:tool_run", json!({ "name": "tool_run" })),
+        ("integration_exec", json!({ "args": [r] })),
+    ];
+    for (tool, input) in nothing {
+        assert!(names_no_call(tool, &input), "{tool}: {input}");
+    }
+    let given = json!({ "integration": "gws", "args": [r] });
+    let says = [
+        ("pill: tool_run", run(json!({ "name": "integration_exec", "args": given }))),
+        ("pill: tool_run", run(json!({ "name": format!("integration_exec\", \"args\": {given}") }))),
+        ("pill: tool_run", run(json!({ "name": "integration_request_access" }))),
+        ("pill: tool_run", run(json!({ "name": "mcp:gws:logs/tail" }))),
+        ("integration_exec", json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": given })),
+        ("tool_run", json!({ "name": "integration_exec", "args": given })),
+        ("integration_exec", given.clone()),
+        ("item_file", json!({ "title": r })),
+        ("slack: tool_run", json!({ "kind": "mcp", "server": "slack", "tool": "tool_run", "input": { "name": "integration_exec" } })),
+        ("mcp:slack:integration_exec", json!({})),
+    ];
+    for (tool, input) in says {
+        assert!(!names_no_call(tool, &input), "{tool}: {input}");
+    }
+}
+
 fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
     RetentionJob {
         id: "rtn_test".into(),

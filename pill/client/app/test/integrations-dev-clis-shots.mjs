@@ -61,7 +61,7 @@ async function shot(app, name, tag, must, never = []) {
     const out = []; const r = s.getBoundingClientRect(); const coarse = matchMedia('(pointer: coarse)').matches;
     if (document.documentElement.scrollWidth > innerWidth) out.push('sideways');
     const b = s.querySelector('.u-sheet-b'); if (b && b.scrollWidth > b.clientWidth + 1) out.push('body sideways');
-    for (const e of s.querySelectorAll('.um-int-paste *, .um-int-code, .um-int-approve, .um-int-approve > *, .um-int-code-m *, .u-seg, .u-seg button, .u-sheet-f button')) { const q = e.getBoundingClientRect(); if (q.width && (q.left < r.left - 1 || q.right > r.right + 1)) out.push('clipped ' + e.className); }
+    for (const e of s.querySelectorAll('.um-int-paste *, .um-int-code, .um-int-approve, .um-int-approve > *, .um-int-code-m *, .um-int-code-wait, .um-int-code-wait *, .u-seg, .u-seg button, .u-sheet-f button')) { const q = e.getBoundingClientRect(); if (q.width && (q.left < r.left - 1 || q.right > r.right + 1)) out.push('clipped ' + e.className); }
     for (const e of s.querySelectorAll('.u-sheet-f button')) if (e.scrollWidth > e.clientWidth + 1) out.push('cut ' + e.textContent.trim());
     if (coarse) for (const e of s.querySelectorAll('.um-int-paste input, .um-int-code button, .um-int-approve button, .u-seg button, .u-sheet-f button')) { const q = e.getBoundingClientRect(); if (q.width && q.height < 43.5) out.push('short ' + Math.round(q.height) + ' ' + (e.textContent.trim() || e.className)); }
     return out; })()`);

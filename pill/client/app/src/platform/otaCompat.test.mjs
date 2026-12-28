@@ -24,7 +24,7 @@ const MIN = COMPAT.min_native_version;
 
 /** The folder's `index.ts`, which the loader takes by its own name alone. */
 const PLATFORM = { "../platform": 'import { getPlatform, isConnectOnly } from "../platform/index";' };
-const [platform, native, boot, logic, stream] = await loadMany(["platform/index", "platform/native", "shell/mobileOtaBoot", "shell/mobileOtaLogic", "files/relayStream"], PLATFORM);
+const [platform, native, boot, logic, stream, front] = await loadMany(["platform/index", "platform/native", "shell/mobileOtaBoot", "shell/mobileOtaLogic", "files/relayStream", "platform/foreground"], PLATFORM);
 
 const STAGED = { version: "1.0.7", commit: "0123456789ab", manifestSeq: 9, headline: "New", notes: "## New", publishedAt: 1_798_000_000 };
 const UUID = "0f0e0d0c-0b0a-4908-8706-050403020100";
@@ -266,7 +266,7 @@ test("a listener for an event an app never sends is quiet, and is taken off", as
   for (const kind of KINDS) {
     const { bridge: b, listeners, plugin } = shell(kind);
     const none = () => assert.fail("nothing was sent");
-    const offs = [b.push.onQuickReply(none), b.push.onTokenChange(none), b.keyboard.onInset(none), b.links.onOpen(none), b.selectionMenu.onAction(none), b.onOauthCapture(none), b.onResume(none), b.onOtaStateChanged(none)];
+    const offs = [b.push.onQuickReply(none), b.push.onTokenChange(none), b.keyboard.onInset(none), b.links.onOpen(none), b.selectionMenu.onAction(none), b.onOauthCapture(none), b.onResume(none), b.onBackground(none), b.onOtaStateChanged(none)];
     await new Promise((r) => setTimeout(r, 0));
     // `fileSaveReady` is listened for only while a file is saved.
     assert.deepEqual([...listeners.keys(), "fileSaveReady"].sort(), Object.keys(CONTRACT.events).sort());
@@ -295,6 +295,45 @@ test("what older apps leave out of an answer or an event is read as it always wa
   listeners.get("keyboardInset")({ height: 300 });
   for (const odd of [{}, null, { enabled: "yes" }]) listeners.get("otaStateChanged")(odd);
   assert.deepEqual(got, [{ fromBackground: true }, [300, undefined]]);
+});
+
+test("every app that is out, none of which says it was put away: iOS's grace ending says it, and the page's own word on both", async () => {
+  const shells = Object.keys(json("native-shells.json").shells);
+  assert.ok(shells.length >= 3);
+  for (const version of [...shells, COMPAT.current_native_version]) {
+    for (const kind of KINDS) {
+      const { plugin, listeners } = shell(kind, { version });
+      const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+      const win = new EventTarget();
+      const fg = front.createForeground(() => ({ document: page, window: win, platform: native.createNativeBridge(kind, plugin, win) }));
+      const got = [];
+      const undo = fg.onEvent((e) => got.push(e.kind));
+      await new Promise((r) => setTimeout(r, 0));
+      const at = `${kind} ${version}`;
+      const see = (v) => ((page.visibilityState = v), page.dispatchEvent(new Event("visibilitychange")));
+      see("hidden");
+      listeners.get("resume")({ fromBackground: true });
+      assert.equal(fg.isForeground(), true, `${at}: the app is believed over its page`);
+      if (has(CONTRACT.events.background, kind, version)) {
+        listeners.get("background")({});
+        assert.equal(fg.isForeground(), false, `${at}: said at once`);
+      }
+      if (kind === "ios") {
+        win.dispatchEvent(new Event("pillbackgroundexpiring"));
+        assert.equal(fg.isForeground(), false, `${at}: said as the grace ends, at the latest`);
+      }
+      // The page's own word, on every app.
+      see("visible");
+      assert.equal(fg.isForeground(), true, at);
+      see("hidden");
+      assert.equal(fg.isForeground(), false, at);
+      see("visible");
+      win.dispatchEvent(new Event("pagehide"));
+      assert.equal(fg.isForeground(), false, at);
+      undo();
+      assert.equal(listeners.size, 0, `${at}: let go`);
+    }
+  }
 });
 
 test("foss, which takes no updates, is read as off and offered none, whatever it says beside it", async () => {

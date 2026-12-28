@@ -5641,7 +5641,9 @@ fn notice_withdraw_refused(notice: &Notice) -> &'static str {
 /// thread's own project ([`super::registry::thread_answers_for`], as
 /// `ask.withdraw` judges an ask's raiser: a thread that only reads, for
 /// its own line alone), or is the writing Hive of the project a routine
-/// posted it in. Never a worker on another's notice, another project's
+/// posted it in. A hidden check-in the hub has swept is answered for as it
+/// was while it was there, by its kept row (`swept::seen_row`); any other
+/// poster that is gone, by none of them. Never a worker on another's notice, another project's
 /// thread, nor any thread but the owner's assistant on one the member, the
 /// hub or an outside caller posted. A notice across a sealed wall is refused before this, as
 /// no notice at all (`setting::guard`).
@@ -5662,10 +5664,14 @@ pub(crate) fn actor_may_withdraw_notice(ctx: &Ctx, notice: &Notice) -> R<bool> {
             if poster == thread {
                 return Ok(true);
             }
-            let Some(row) = ctx.get::<Thread>(poster.as_str())? else {
-                return Ok(false);
+            let row = match ctx.get::<Thread>(poster.as_str())? {
+                Some(row) => Some(row),
+                None => super::swept::seen_row(ctx.conn, thread, poster)?,
             };
-            super::registry::thread_answers_for(ctx.conn, thread, &row)
+            match row {
+                Some(row) => super::registry::thread_answers_for(ctx.conn, thread, &row),
+                None => Ok(false),
+            }
         }
         Actor::Routine { .. } => {
             // `may::hive` asks nothing of reading only: a Hive that only

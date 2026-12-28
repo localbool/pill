@@ -7,7 +7,7 @@ import { createRoot, onCleanup, runWithOwner } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { ListSpec, Row } from "@pill/sync";
 import { onHubSwitch } from "../shell/hubSwitch";
-import { engine, useRowsLoaded } from "../sync";
+import { engine, status, useRowsIn } from "../sync";
 
 export const SHARED_SPECS = {
   role: { kind: "role", order: [{ field: "name" }] },
@@ -21,8 +21,11 @@ export type SharedKind = keyof typeof SHARED_SPECS;
 
 export interface SharedRows {
   rows: Accessor<Row[]>;
-  /** The copy has caught up and every row is in (`useRowsLoaded`). */
+  /** The copy has caught up and every row is in: as `useRowsLoaded` says it. */
   loaded: Accessor<boolean>;
+  /** Every row is in, from a copy kept from before too: true with no network, as `useRowsIn` says it. Not for
+   *  `compartment`, which is no core row: such a copy may hold only some. */
+  whole: Accessor<boolean>;
 }
 
 /** How long a watch outlives the last screen that read it. */
@@ -39,13 +42,19 @@ interface Kept {
 
 const shared = new Map<SharedKind, Kept>();
 
+/** One watch of `kind`, and both ways a reader asks whether it is all there. */
+function read(kind: SharedKind): SharedRows {
+  const { rows, loaded: whole } = useRowsIn(kind, () => SHARED_SPECS[kind]);
+  return { rows, whole, loaded: () => !!status()?.caughtUp && whole() };
+}
+
 /** The rows of `kind`, from the one watch every caller shares: let go of with the owner that asked. */
 export function useSharedRows(kind: SharedKind): SharedRows {
   const of = engine();
   let kept = shared.get(kind);
   if (!kept || kept.of !== of) {
     // Detached: made inside the first reader, it would go with that reader while the others still read it.
-    const made = runWithOwner(null, () => createRoot((dispose) => ({ data: useRowsLoaded(kind, () => SHARED_SPECS[kind]), dispose })))!;
+    const made = runWithOwner(null, () => createRoot((dispose) => ({ data: read(kind), dispose })))!;
     kept = { ...made, users: 0, of };
     const old = shared.get(kind);
     shared.set(kind, kept);

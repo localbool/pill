@@ -737,8 +737,11 @@ pub struct Device {
     /// the hub began to keep it.
     #[serde(default)]
     pub last_seen: Option<Millis>,
-    /// Whether it has a line to the hub open now. The hub lays it over the
-    /// row as the row is read: never kept true in the record.
+    /// Whether it is connected: it has a line to the hub open, or its last
+    /// one closed less than 4 seconds ago, so a page loaded again never
+    /// shows as gone. Not once it is revoked, and a hub that is stopping
+    /// waits for none. The hub lays it over the row as the row is read:
+    /// never kept true in the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connected: bool,
     #[serde(default)]
@@ -2646,20 +2649,23 @@ pub struct Counts {
 
 // --------------------------------------------------------------------- item
 
-/// Who holds an item. Exactly one at any revision.
+/// Who holds an item.
+//
+// Exactly one at any revision.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Holder {
-    /// Silent (On you), never notified: ask them with `ask_raise` instead.
+    /// On you, never notified: `ask_raise` instead.
     Member {
         member: MemberId,
     },
-    /// A person or body outside the workspace.
+    /// A person or body outside Pill.
     Outside {
         who: String,
     },
-    /// An agent. The role the item is for, or none for any. The thread
-    /// that takes it is in the item's `claim`.
+    /// An agent: its role (none: any).
+    //
+    // The thread that takes it is in the item's `claim`.
     Agent {
         #[serde(default)]
         role: Option<RoleId>,
@@ -6710,7 +6716,10 @@ pub struct Thread {
     /// `turn_in_vm` goes with it, until the next is placed, for what may be
     /// left of it in the VM, or until its parent on a machine gives it, idle,
     /// a task there. A row written before it was kept says none, but for a
-    /// turn still in the VM then: named as it ends.
+    /// turn still in the VM then: named as it ends. On a helper started, or
+    /// given a task, by a parent held to an Isolated VM, that parent's turn
+    /// (or none known, all zeros), not one of its own: its parent's harness
+    /// runs it there, and the hub places it nowhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last

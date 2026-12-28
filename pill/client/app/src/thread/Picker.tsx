@@ -504,6 +504,7 @@ export function Picker(props: { value: Choice; onChange: (c: Choice) => void; al
         <ModelPicker
           opener={(open) => (openModel = open)}
           rows={rows}
+          ready={d.ready}
           index={d.index}
           favs={d.favs}
           iconOf={d.iconOf}

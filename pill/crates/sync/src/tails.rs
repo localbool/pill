@@ -105,11 +105,30 @@ impl Inner {
     }
 
     fn push(&mut self, piece: Piece, keeping: &Keeping) {
+        let size = size_of(&piece);
+        self.push_sized(piece, size, keeping);
+    }
+
+    /// The last piece let go of when one of `size` bytes is pushed; the one
+    /// before the first held when none is.
+    fn lets_go(&self, size: usize, keeping: &Keeping) -> u64 {
+        let (mut pieces, mut bytes, mut after) = (self.held.len() + 1, self.bytes + size, self.after);
+        for held in &self.held {
+            if pieces <= keeping.pieces && bytes <= keeping.bytes {
+                break;
+            }
+            pieces -= 1;
+            bytes -= held.size;
+            after = held.piece.seq;
+        }
+        after
+    }
+
+    fn push_sized(&mut self, piece: Piece, size: usize, keeping: &Keeping) {
         self.whole = [None, None];
         if piece.retract && piece.block != 0 {
             self.retract(piece.block);
         }
-        let size = json_len(&piece);
         self.bytes += size;
         self.held.push_back(Held { piece, size });
         while self.held.len() > 1 && (self.held.len() > keeping.pieces || self.bytes > keeping.bytes) {
@@ -133,7 +152,7 @@ impl Inner {
             piece.entry = None;
             piece.open = false;
             piece.retract = true;
-            let size = json_len(piece);
+            let size = size_of(piece);
             self.bytes = self.bytes - held.size + size;
             held.size = size;
         }
@@ -151,6 +170,11 @@ impl Inner {
     fn joined(&self, from: u64) -> Vec<Piece> {
         join(self.held.iter().filter(|held| held.piece.seq > from).map(|held| held.piece.clone()))
     }
+}
+
+/// A piece's bytes as a tail counts them: its JSON.
+fn size_of(piece: &Piece) -> usize {
+    json_len(piece)
 }
 
 pub(crate) struct Tail {
@@ -270,6 +294,7 @@ impl Tail {
                 have => have,
             };
             cursor.open = true;
+            cursor.waits = false;
             cursor.claim = 0;
             cursor.sent = last.max(from);
         }
@@ -681,6 +706,8 @@ async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, 
             if let Ok(read) = pieces.before(tail.thread.clone(), piece.seq, keeping.pieces).await {
                 let mut inner = tail.lock();
                 if !inner.rewrites.since() && read.first().is_some_and(|first| first.seq > inner.last() + 1) {
+                    let last = inner.last();
+                    send_gathered(tail, &mut inner, last);
                     seed(&mut inner, &read, &keeping, None);
                     Counts::add(&counts.holes, 1);
                     nudge_open(&inner);
@@ -727,6 +754,7 @@ async fn take(tail: &Arc<Tail>, pieces: &Arc<dyn Pieces>, counts: &Arc<Counts>, 
         // one, and a client that had the earlier ones is shown where the
         // hole is by the number its next pieces start after.
         Counts::add(&counts.holes, 1);
+        send_gathered(tail, &mut inner, last);
         inner.restart(piece.seq - 1);
         inner.push(stamped(piece, sent_seq), &keeping);
         nudge_open(&inner);
@@ -741,18 +769,32 @@ fn nudge_open(inner: &Inner) {
     }
 }
 
+/// Sends each slow line what it gathers of the thread's pieces, when any up
+/// to `upto` is among it: those are about to leave the tail, which it is sent
+/// them from.
+fn send_gathered(tail: &Tail, inner: &mut Inner, upto: u64) {
+    // Taken out first: making the message may keep it with the tail.
+    let waiting: Vec<Arc<Conn>> = inner.open.values().filter(|conn| conn.waits_for(&tail.thread, upto)).cloned().collect();
+    for conn in waiting {
+        conn.top_up(&tail.thread, inner.after, inner.last(), |from, live| tail.frame(inner, from, live));
+    }
+}
+
 /// Adds the next piece to the tail and offers it to every client that has
 /// the thread on screen, as one message made once.
 fn append(tail: &Tail, inner: &mut Inner, stored: &EntryFrame, sent_seq: Option<u64>, born: Instant, keeping: &Keeping) {
     let piece = stamped(stored, sent_seq);
+    let size = size_of(&piece);
     if !inner.open.is_empty() {
+        let upto = inner.lets_go(size, keeping);
+        send_gathered(tail, inner, upto);
         let frame = FeedFrame::Piece(OnePiece { thread: tail.thread.clone(), p: piece.clone() });
         let bytes = encode(&frame, keeping.packing);
         for conn in inner.open.values() {
-            conn.offer_piece(&tail.thread, piece.seq, &bytes, born);
+            conn.offer_piece(&tail.thread, piece.seq, &bytes, size, born);
         }
     }
-    inner.push(piece, keeping);
+    inner.push_sized(piece, size, keeping);
 }
 
 #[cfg(test)]

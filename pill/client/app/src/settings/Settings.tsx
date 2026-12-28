@@ -73,7 +73,7 @@ import { THEMES, setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
 import type { Theme } from "../theme";
 import { coreIn, listed, openSettings, routeArea, useSettings } from "./state";
-import { agentsDrawn, generalDrawn, wordsFound } from "./find";
+import { LANGUAGE, agentsDrawn, generalDrawn, wordsFound } from "./find";
 import { agentsFinds, generalFinds, projectFinds } from "./findSettings";
 import type { PageFind } from "./find";
 import { AdvancedRow, openAdvanced, useSent } from "./Advanced";
@@ -84,6 +84,13 @@ import { resourceFinds } from "./resourceReach";
 import { offersSignOutHere } from "../shell/link";
 import { CONNECTED_FINDS, ConnectedTo, connectedToDrawn } from "./ConnectedTo";
 import { hasFeature } from "../features";
+import { UI_LOCALES } from "@pill/sync";
+import "../i18n/catalogs/en/settings";
+import { htmlLangFor } from "../i18n/detect";
+import { activeLocale, localePref, preloadLocales, setLocalePref, wordsMissing } from "../i18n/store";
+import { formatLocaleLabel, t } from "../i18n/t";
+import type { LocalePref } from "../i18n/types";
+import { announce } from "../shell/Announcer";
 import { usePageSections } from "./onPage";
 import { AssistantAvatar, AssistantPicturePlaceholder, useAssistantPicture, useAssistantPictureEdit } from "../assistant/AssistantAvatar";
 import { changeSetting } from "./briefs";
@@ -328,7 +335,7 @@ function SnoozeList(props: { go: GoTo }): JSX.Element {
   const labels = () => DEFAULT_SNOOZE_PRESETS.map((p) => p.label);
   return (
     <LPage>
-      <LSection name="Intervals" action={{ label: "Add interval", onPress: add }}>
+      <LSection name="Intervals" action={{ label: "Add interval", add: true, onPress: add }}>
         <LRows>
           <For each={snoozePresets()} keyed={(p) => p.id}>
             {(p) => <LRow name={p().label} value={wakesWords(p())} onOpen={() => props.go("general", ["snooze", p().id])} detailKey={`snooze:${p().id}`} />}
@@ -651,6 +658,43 @@ function AssistantPictureRow(): JSX.Element {
   );
 }
 
+/** The part of the app its languages are (`features.ts`). */
+const I18N_CHINESE = "i18n_chinese";
+
+/** The languages by their own names, each in its own script, in one order whatever the app speaks. */
+const LANGUAGES = UI_LOCALES.map((locale) => ({ value: locale as string, name: formatLocaleLabel(locale), lang: htmlLangFor(locale) as string }));
+
+/**
+ * The member's language, kept by their hub for every device of theirs. On System, each device's own, the line under the
+ * name says which that is here. The page changes in place once the language's words are in, this row where it stood.
+ */
+function LanguageRow(): JSX.Element {
+  let row: HTMLLIElement | undefined;
+  const options = createMemo(() => [{ value: "auto", name: t("settings.language.system") }, ...LANGUAGES]);
+  const choose = async (v: string): Promise<Wrote> => {
+    const held = await setLocalePref(v as LocalePref, {
+      anchor: row,
+      onSpoken: (locale) => announce(t("settings.language.said", { language: formatLocaleLabel(locale) })),
+    });
+    // Said in the language it stayed in.
+    return held || t("settings.language.unchanged");
+  };
+  return (
+    <LChoice
+      find={LANGUAGE}
+      ref={(el) => (row = el)}
+      name={t("settings.language.name")}
+      line={localePref() === "auto" && !wordsMissing() ? formatLocaleLabel(activeLocale()) : undefined}
+      // Where the chosen one's words did not come, the row says the language the page is in, so choosing the other again
+      // is a change, and asks for them again.
+      value={wordsMissing() ? activeLocale() : localePref()}
+      options={options()}
+      onNear={preloadLocales}
+      onChange={choose}
+    />
+  );
+}
+
 /** The page "General": Workspace, Resources, Sidebar, then This device; Snooze intervals opens its list. */
 function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   const m = useModel();
@@ -702,6 +746,9 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
           <LRows>
             <Show when={drawn().yourName && me()}>
               <LText name="Your name" value={str(me()!.name)} check={(v) => (v ? "" : "Enter a name.")} onSave={(v) => wrote("member.rename", { member: str(me()!.id), name: v }, "Not saved. Try again.")} />
+            </Show>
+            <Show when={hasFeature(I18N_CHINESE)}>
+              <LanguageRow />
             </Show>
             <LText name="Assistant name" value={str(ws()?.assistant_name) || ASSISTANT_NAME} most={40} check={(v) => (v ? "" : "Enter a name.")} onSave={(v) => wrote("workspace.name_assistant", { name: v }, "Not saved. Try again.")} />
             <Show when={drawn().assistantPicture}>
@@ -793,7 +840,7 @@ export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }
 export function generalIndex(list: Row[] = []): PageFind[] {
   return [
     // "Disconnect & sign out this device" only where General draws it: never in the desktop app (`SignOutHere`).
-    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), appimage: appImageOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed() }),
+    ...generalFinds(list, { signOutHere: offersSignOutHere(isConnectOnly(), globalThis.location?.origin ?? "", globalThis), companion: companionOffered(), appimage: appImageOffered(), connected: connectedToDrawn() ? CONNECTED_FINDS : null, appearance: !appearanceListed(), language: hasFeature(I18N_CHINESE) ? t("settings.language.name") : null }),
     // "Sidebar", by the switches' spoken names.
     ...SECTION_SWITCHES.map((k) => ({ name: k.spoken, words: k.words, path: [] })),
     ...snoozePresets().map((p) => ({ name: p.label, words: `snooze ${p.label}`, path: ["snooze", p.id] })),
@@ -1023,7 +1070,7 @@ export type SettingsFind = Omit<PageFind, "words">;
 const IN_PROJECT = "project";
 
 /** What a find is drawn by, so a write behind it leaves its row (and the keyboard on it) where it is: a project by its id. */
-export const findKey = (area: string, f: SettingsFind): string => (area === "projects" ? f.path.join("/") : `${f.name}\n${f.path.join("/")}`);
+export const findKey = (area: string, f: SettingsFind): string => (area === "projects" ? f.path.join("/") : `${f.key ?? f.name}\n${f.path.join("/")}`);
 
 /**
  * The search of Settings over the areas, then the projects: what is found by its own name before what is found by a
@@ -1042,7 +1089,7 @@ export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects
     const seen = new Set<string>();
     const own: SettingsFind[] = wordsFound(a.name, q) ? [{ name: a.name, path: [] }] : [];
     const hits = [...own, ...found(defs[a.id]?.index?.() ?? [])].filter((e) => {
-      const k = `${e.name}\n${e.path.join("/")}`;
+      const k = findKey(a.id, e);
       return !seen.has(k) && !!seen.add(k);
     });
     if (!hits.length) continue;
@@ -1177,8 +1224,10 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
     open(area, f.path, () => {
       openAdvanced(f.adv ?? null);
       f.run?.();
-      if (f.run || (area === "projects" && !f.adv) || f.name === AREA_NAME.get(area)) return;
-      reveal(f.name, area === "projects" ? ".pjp" : ".us-page", { or: f.or, focus: !!f.adv });
+      // By its key, never the words it is drawn with: those are the language's.
+      const key = f.key ?? f.name;
+      if (f.run || (area === "projects" && !f.adv) || key === AREA_NAME.get(area)) return;
+      reveal(key, area === "projects" ? ".pjp" : ".us-page", { or: f.or, focus: !!f.adv });
     });
   };
   const search = (
@@ -1276,7 +1325,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
                 </LSection>
               )}
             </For>
-            <LSection name="Projects" action={{ label: "New project", onPress: () => openNewProject() }}>
+            <LSection name="Projects" action={{ label: "New project", add: true, onPress: () => openNewProject() }}>
               <LRows>
                 <For each={live()} keyed={(p) => str(p.id)}>
                   {(p) => <LRow name={str(p().name)} lead={<ProjectIcon name={str(p().name)} icon={p().icon} class="us-side-ic" />} onOpen={() => open("projects", [str(p().id)])} />}

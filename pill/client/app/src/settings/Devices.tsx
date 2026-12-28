@@ -954,6 +954,12 @@ export function signOutWhich(d: Row, now: number, kept: boolean): string {
   return kept ? deviceLineOf(d, false, now, kept) : runsOf(d);
 }
 
+/** What a device's More is called: its name and what it runs, so two of one name are told apart by ear too. */
+export function deviceMoreLabel(d: Row): string {
+  const runs = runsOf(d);
+  return `More for ${str(d.name).trim() || "device"}${runs ? ` (${runs})` : ""}`;
+}
+
 /** Signing out one of the member's other devices, asked first: which one it is on a line of its own, then what it takes to undo. */
 function SignOutConfirm(props: { d: Row | null; open: boolean; now: number; busy: boolean; why: string; onOk: () => void; onCancel: () => void }): JSX.Element {
   const id = uid("so");
@@ -1017,7 +1023,7 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
   const asked = () => d.shown().find((x) => x.id === asking()?.id) ?? asking();
   const moreOf = (x: Row): LMoreProps | undefined =>
     phone() && d.mine(x) && x.id !== d.self()
-      ? { label: `More for ${str(x.name)}`, items: [{ value: "out", label: "Sign out", danger: true }], onSelect: () => (out.setWhy(""), setAsking(x)) }
+      ? { label: deviceMoreLabel(x), items: [{ value: "out", label: "Sign out", danger: true }], onSelect: () => (out.setWhy(""), setAsking(x)) }
       : undefined;
   const signOut = () => {
     const x = asking();

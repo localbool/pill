@@ -220,7 +220,7 @@ fn writable_configure_dirs_for(env: &BTreeMap<String, String>, write: &[PathBuf]
     // Windows tells no variable apart by its case, so every one that names
     // it is read: which one a program would see is not ours to say.
     let values = |name: &str| -> Vec<&str> { env.iter().filter(|(key, value)| !value.is_empty() && if windows { key.eq_ignore_ascii_case(name) } else { key.as_str() == name }).map(|(_, value)| value.as_str()).collect() };
-    let written = |folder: &str| if windows { windows_inside(folder, write) } else { Path::new(folder).is_absolute() && write.iter().any(|dir| Path::new(folder).starts_with(dir)) };
+    let written = |folder: &str| if windows { windows_inside(folder, write) } else { folder.starts_with('/') && write.iter().any(|dir| Path::new(folder).starts_with(dir)) };
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut add = |folders: &[&str], below: &[&[&str]]| {
         for folder in folders.iter().filter(|folder| written(folder)) {
@@ -517,6 +517,8 @@ mod tests {
 
     #[test]
     fn only_a_home_or_xdg_folder_the_run_writes_is_looked_in() {
+        // Unix's rule, on any system (Windows' own has a test below).
+        let writable_configure_dirs = |env: &BTreeMap<String, String>, write: &[PathBuf]| writable_configure_dirs_for(env, write, false);
         let profile = PathBuf::from("/data/integrations/profiles/imagemagick/default");
         let write = vec![PathBuf::from("/data/integrations/runs/r1"), profile.clone()];
         let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<BTreeMap<_, _>>();

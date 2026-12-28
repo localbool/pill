@@ -161,7 +161,7 @@ pub(crate) fn add(ctx: &mut Ctx, a: &WaitAdd) -> R<Output> {
                 )?,
                 _ => None,
             };
-            if super::item::needed_place_ok(ctx, &a.on, row.target.as_ref())? {
+            if super::item::needed_place_ok(ctx, &row, &a.on)? {
                 super::item::item_placed_by_caller(ctx, &mut row);
             }
             let mut wait = super::item::new_wait(

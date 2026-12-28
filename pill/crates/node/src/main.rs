@@ -129,6 +129,9 @@ fn kickstart_node_job() {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Before anything is started: what this node starts inherits it.
+    #[cfg(windows)]
+    pill_node::process::no_load_error_boxes();
     // Started as a harness (`<data>\engine\vm-launch\claude.exe`): its run, in its
     // thread's Isolated VM when it has one.
     #[cfg(windows)]
@@ -833,6 +836,11 @@ async fn run(shared: Arc<node::Shared>, engine_dir: std::path::PathBuf, orphans:
         },
         stop_watchdog::within("routines", ROUTINES_BOUND, node.routines.stop_all()),
         stop_watchdog::within("computer use", CUA_BOUND, node.shared.cua.shutdown()),
+        // The browsers held for other machines, which outlive the calls that
+        // opened them.
+        stop_watchdog::within("browsers", CUA_BOUND, async {
+            let _ = tokio::task::spawn_blocking(pill_node::integrations::end_held_browsers).await;
+        }),
     );
     // The background agents the engine's stop cuts (model work with no turn
     // running: an update's drain waited for them up to its bound) are kept,

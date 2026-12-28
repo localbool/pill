@@ -10,7 +10,7 @@
 | Pinned | `1.13.11` via `github_release` |
 | Catalog | `development` / `cloud_infra` · tier `open_source_cli` |
 | Sign-in | `none` |
-| Runs | `any_node` on macos, linux |
+| Runs | `any_node` on macos, linux, windows |
 
 ## Provenance
 
@@ -87,3 +87,9 @@ The verdicts above were written when an integration was reached from other machi
 - **What is left is too little to call a level.** `version`, `metadata functions` and `state list -state=<file>`, for a state kept in a local file.
 
 A profile kept at Read-only from before is refused every call until its owner raises it: **Raise to Standard** on the profile's page. A project granted Read-only needs its access set to Standard.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [tofu_1.13.11_windows_amd64.zip](https://github.com/opentofu/opentofu/releases/download/v1.13.11/tofu_1.13.11_windows_amd64.zip), SHA-256 `69c12bbd6b32a1f65bf7450a81085beae105ba40a06fc9d71f3009eac91182f0`, computed over the download and equal to the one its publisher gives. The program is `tofu.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. Only `tofu version` was run (started by hand from Pill's install, with the environment Pill gives a run); no provider was downloaded.

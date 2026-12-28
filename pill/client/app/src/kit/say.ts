@@ -1,6 +1,9 @@
 // Words for a size, a time and a count: one way of saying each, on every screen (spec 5.1, "Words for sizes and
 // times"; rulings 27 and 40). Pure, so the node tests read it with no page (test/kit-words.test.mjs).
 
+import { localeNow } from "../i18n/current";
+import { dayWords, timeWords } from "../i18n/timeWords";
+import type { SupportedLocale } from "../i18n/types";
 import { dur, hm, hmOf, hmSpan, took, UNDER_A_SECOND } from "../times";
 
 export { dur, hm, hmOf, hmSpan, took, UNDER_A_SECOND };
@@ -8,9 +11,9 @@ export { dur, hm, hmOf, hmSpan, took, UNDER_A_SECOND };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** A number as the interface writes it: `1,204`. */
-export const num = (n: number) => n.toLocaleString("en-US");
+export const num = (n: number, locale: SupportedLocale = localeNow()) => n.toLocaleString(locale === "en" ? "en-US" : locale);
 
-/** A size in bytes, in steps of a thousand: `512 B`, `1.5 KB`, `12.4 MB`, `120 GB`. "" when it is not known. */
+/** A size in bytes, in steps of a thousand: `512 B`, `1.5 KB`, `12.4 MB`, `120 GB`, the same in every language. "" when it is not known. */
 export function size(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "";
   // How a number is shown: whole from 100, one decimal under it, a trailing ".0" dropped.
@@ -31,9 +34,18 @@ export function size(n: number | null | undefined): string {
  * How long ago, for a row's second line: `Just now`, `12 min ago`, `3 h ago`, `2 d ago`, then the date (`7 Dec`, and
  * `7 Dec 2025` in another year). "" when it is not known.
  */
-export function ago(at: number | null | undefined, now = Date.now()): string {
+export function ago(at: number | null | undefined, now = Date.now(), locale: SupportedLocale = localeNow()): string {
   if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) return "";
   const s = Math.max(0, (now - at) / 1000);
+  const say = timeWords(locale);
+  if (say) {
+    if (s < 60) return say("justNow");
+    if (s < 3600) return say("minutesAgo", { n: Math.floor(s / 60) });
+    if (s < 86_400) return say("hoursAgo", { n: Math.floor(s / 3600) });
+    if (s < 86_400 * 7) return say("daysAgo", { n: Math.floor(s / 86_400) });
+    const day = new Date(at);
+    return dayWords(say, day, day.getFullYear() !== new Date(now).getFullYear());
+  }
   if (s < 60) return "Just now";
   if (s < 3600) return `${Math.floor(s / 60)} min ago`;
   if (s < 86_400) return `${Math.floor(s / 3600)} h ago`;

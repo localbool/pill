@@ -10,7 +10,7 @@
 | Pinned | `4.3.3` via `github_release` |
 | Catalog | `development` / `cloud_infra` · tier `open_source_cli` |
 | Sign-in | `none` |
-| Runs | `any_node` on macos, linux |
+| Runs | `any_node` on macos, linux, windows |
 
 ## Provenance
 
@@ -130,3 +130,11 @@ Blocked at Read-only, on every listed command, beside the `--kube-` flags above:
 `-v` is refused inside any one-dash word, so a namespace is given as `-n dev`, not `-ndev`.
 
 Still open: a password typed into a repository's address is printed when a chart's download fails (`repo add --username --password` keeps it out). `show readme` and `show crds` on a folder follow its links, so a link there to another file prints that file.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [helm-v4.3.3-windows-amd64.zip](https://get.helm.sh/helm-v4.3.3-windows-amd64.zip), SHA-256 `ba71dfd72058f833fdbda342c8679afe934e5685b453c8adb5eea32ed56b8d18`, computed over the download and equal to the one its publisher gives. The program is `windows-amd64/helm.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+The machine's own kubeconfig is `%USERPROFILE%\.kube\config` there: Pill names it in `KUBECONFIG` for this machine's own runs, as on Linux.
+
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. `helm version` ran through Pill, called from another machine, and `helm show chart` read a public chart repository (started by hand from Pill's install, with the environment Pill gives a run); no cluster was reached.

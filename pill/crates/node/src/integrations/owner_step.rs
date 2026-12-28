@@ -3146,6 +3146,7 @@ sleep "${WAIT:-30}"
             egress: None,
             _secret_files: None,
             _scratch: None,
+            _browser: None,
             terminal: false,
             enter_on: None,
         };

@@ -564,7 +564,7 @@ function SkillList(props: { skills: Row[]; go: AreaProps["go"] }): JSX.Element {
   });
   return (
     <LPage>
-      <LSection name="Installed" action={{ label: "Add skill", onPress: () => props.go("skills", [SLUG_KEPT]) }}>
+      <LSection name="Installed" action={{ label: "Add skill", add: true, onPress: () => props.go("skills", [SLUG_KEPT]) }}>
         <Show when={props.skills.length > SEARCH_FROM}>
           <KitSearch label="Search skills" value={q()} onInput={setQ} class="us-find" />
         </Show>

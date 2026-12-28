@@ -3201,6 +3201,10 @@ pub const READS_ONLY_HELD: &[&str] = &[
     // Nor rewinds a thread: that stops its turn and may put files back. It
     // reads what one would do (`thread_rewind_preview`) alone.
     "thread_rewind",
+    // Nor writes or removes its project's Kept-in-Pill rows: it lists them
+    // (`sidebar_page_contract_store_list`), and `view_contracts` refuses
+    // it too.
+    "sidebar_page_contract_store_upsert",
 ];
 
 /// What a thread in an Isolated VM (`file_write::runs_in_vm`) is never
@@ -3320,6 +3324,10 @@ pub const FILES_WRITE_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message
 
 /// Why a thread that only reads is refused `thread_rewind`.
 pub const REWIND_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may read what a rewind would do (`thread_rewind_preview`), never rewind a thread; flag one that needs it to your own Hive (ask_raise or board_post)"}"#;
+
+/// Why a thread that only reads is refused
+/// `sidebar_page_contract_store_upsert`.
+pub const KEPT_ROWS_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list its project's Kept-in-Pill rows (`sidebar_page_contract_store_list`), never write or remove one; flag a row that should change to your own Hive (ask_raise or board_post)"}"#;
 
 /// Why a thread that only reads is refused `integration_appdrop_publish`.
 pub const APPDROP_READS_ONLY_REFUSED: &str = r#"{"code":"read_only","message":"this thread only reads: it may list AppDrop links (`integration_appdrop_drops`) and read their crash reports (`integration_appdrop_crashes`), never publish"}"#;
@@ -3476,6 +3484,8 @@ pub fn reads_only_refused(tool: &str) -> &'static str {
         VAULT_READS_ONLY_REFUSED
     } else if tool == "thread_rewind" {
         REWIND_READS_ONLY_REFUSED
+    } else if tool == "sidebar_page_contract_store_upsert" {
+        KEPT_ROWS_READS_ONLY_REFUSED
     } else if SNIPPET_TOOLS.contains(&tool) {
         SNIPPETS_READS_ONLY_REFUSED
     } else {
@@ -5904,6 +5914,43 @@ fn hive_notice_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) ->
     }
 }
 
+/// For a project's worker calling a built-in tool only its Hive is offered
+/// (`queue_run_next`): whose it is and what to do instead, the whole of its
+/// refusal, with no nearest tool offered in its place. None for anything
+/// else, refused as ever ([`not_one_of`]).
+///
+/// `built_in` is Pill's own catalog ([`Catalog`]), the same for every
+/// workspace: a name that is not in it (an integration's, an MCP server's,
+/// one made up under a Hive's prefix) is told nothing here, so this never
+/// says what the owner has connected. What is the owner's alone, or of his
+/// contacts, is told nothing either, looked at before anything is said of
+/// the Hive. Each kind of caller is named: a new one is decided on, never
+/// told a worker's words by chance.
+fn hive_only_hint(name: &str, built_in: &[ToolSpec], caller: &AssistantCaller) -> Option<String> {
+    match caller {
+        AssistantCaller::Worker { .. } => {}
+        AssistantCaller::Owner | AssistantCaller::Work | AssistantCaller::Hive | AssistantCaller::Contact(_) => return None,
+    }
+    let name = name.trim().to_lowercase().replace(['.', '-'], "_");
+    let name = name.as_str();
+    if OWNER_ONLY_TOOLS.contains(&name) || name.starts_with("assistant_") || name.starts_with("contact_") {
+        return None;
+    }
+    // The Hive's notices have words of their own ([`hive_notice_hint`]).
+    if matches!(name, "notice_post" | "notice_withdraw") {
+        return None;
+    }
+    let hives = !allowed(name, caller) && allowed(name, &AssistantCaller::Hive) && built_in.iter().any(|tool| tool.name == name);
+    hives.then(|| format!("`{name}` is a Hive-only tool: finish your task and say in your report if the Hive should run it"))
+}
+
+/// Why a thread may not call `name`: that it is its Hive's
+/// ([`hive_only_hint`]), else that it is none of its tools, with the
+/// nearest it may call ([`not_one_of`]).
+fn refused_tool(name: &str, among: &[ToolSpec], built_in: &[ToolSpec], caller: &AssistantCaller) -> String {
+    hive_only_hint(name, built_in, caller).unwrap_or_else(|| not_one_of(name, among, caller))
+}
+
 /// For a name a model reaches for to look rows up (`item_get`,
 /// `items_list`, `record_read`, `project_get_check_in_ledger`, `job_status`), the tool
 /// that reads them and how, said before the nearest names (which, read by
@@ -6541,8 +6588,72 @@ pub fn command_id(thread: &ThreadId, call: &str, command: &str, key: Option<&str
 /// back. A thread reads an ask's count only through `record.rows`, over
 /// the waiters it sees. Nor with what a proposed project hands its setup
 /// discussion (`metadata`, up to 32 KiB): the thread sent it in this very
-/// call, and the ask's own words say it is included.
+/// call, and the ask's own words say it is included. Nor with its long
+/// texts whole ([`compact_raised`]).
 pub(crate) fn command_answer(applied: &pill_proto::Applied) -> Value {
+    let mut answer = whole_command_answer(applied);
+    if matches!(applied.output, pill_proto::Output::Raised { .. }) {
+        if let Some(bytes) = answer.pointer_mut("/output/ask").and_then(compact_raised) {
+            answer["compacted"] = json!(true);
+            answer["original_bytes"] = json!(bytes);
+        }
+    }
+    answer
+}
+
+/// What the ask in a thread's answer is brought down to where a long text
+/// in it is cut, in bytes of JSON: with what goes around it (its revision,
+/// a note), under 2 KB.
+const RAISED_ASK_BYTES: usize = 1_600;
+
+/// The most one cut text of a raised ask keeps, tried in turn until the
+/// ask fits [`RAISED_ASK_BYTES`]: a proposal says one text several times
+/// over (its words, the command it replays, its blocks).
+const RAISED_TEXT_KEEPS: [usize; 4] = [crate::projection::ENTRY_TEXT_BYTES, 256, 128, 64];
+
+/// Cuts every text of a raised ask longer than
+/// [`crate::projection::ENTRY_TEXT_BYTES`] as sent, on a character's
+/// boundary with `…` after: what the thread sent in this very call (a
+/// routine's whole prompt), or what the hub wrote for the member to read (a
+/// plugin's facts). The ask kept for the member is whole. Its title stays as
+/// it is, and so does every shorter text. Gives back the ask's size before,
+/// or None where nothing was cut and it is untouched.
+fn compact_raised(ask: &mut Value) -> Option<usize> {
+    use crate::projection::{json_bytes, truncate_json_bytes, ENTRY_TEXT_BYTES};
+    /// Cuts each long text under `value` to `keep`; whether any was.
+    fn cut(value: &mut Value, keep: usize) -> bool {
+        match value {
+            Value::String(text) => {
+                let long = truncate_json_bytes(text, ENTRY_TEXT_BYTES).1;
+                if long {
+                    *text = truncate_json_bytes(text, keep).0;
+                }
+                long
+            }
+            // Each looked at: none is skipped once one was cut.
+            Value::Array(items) => items.iter_mut().fold(false, |any, item| cut(item, keep) | any),
+            Value::Object(fields) => fields.values_mut().fold(false, |any, field| cut(field, keep) | any),
+            Value::Null | Value::Bool(_) | Value::Number(_) => false,
+        }
+    }
+    let whole = ask.clone();
+    for keep in RAISED_TEXT_KEEPS {
+        let mut shorter = whole.clone();
+        let fields = shorter.as_object_mut()?;
+        if !fields.iter_mut().filter(|(name, _)| *name != "title").fold(false, |any, (_, field)| cut(field, keep) | any) {
+            return None;
+        }
+        *ask = shorter;
+        if json_bytes(ask) <= RAISED_ASK_BYTES {
+            break;
+        }
+    }
+    Some(json_bytes(&whole))
+}
+
+/// [`command_answer`] with each text of a raised ask whole: what a View's
+/// bridge answers the member viewing it, whose own command it was.
+pub(crate) fn whole_command_answer(applied: &pill_proto::Applied) -> Value {
     let mut answer = json!({ "output": applied.output, "revision": applied.revision });
     if matches!(applied.output, pill_proto::Output::Raised { .. }) {
         if let Some(ask) = answer["output"]["ask"].as_object_mut() {
@@ -7126,6 +7237,20 @@ impl Catalog {
         for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_ui_prefs") {
             without_properties(&mut spec.input, &["appearance"]);
             // The definitions it alone used go with it.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools as a hub that does not offer the app's languages
+    /// (`ui_prefs::I18N_CHINESE_FEATURE`) lists them: `member_set_ui_prefs`
+    /// says nothing of `locale`, so no agent sets what no screen speaks. What
+    /// a call's arguments are read against is as it was.
+    pub fn without_locale(mut self) -> Catalog {
+        for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_ui_prefs") {
+            without_properties(&mut spec.input, &["locale"]);
+            // The definition it alone used goes with it.
             spec.input = compact_schema(std::mem::take(&mut spec.input));
         }
         self.digest = digest_of(&self.list);
@@ -8367,7 +8492,7 @@ impl Tools {
             let (listed_now, unlisted) = split_as(held.clone(), &caller, &listing);
             if !tiered || unlisted.is_empty() {
                 let name = if *via == Via::Direct { frame.tool.as_str() } else { TOOL_RUN };
-                return (String::new(), Some(not_one_of(name, &held, &caller)));
+                return (String::new(), Some(refused_tool(name, &held, &self.catalog().list, &caller)));
             }
             match via {
                 Via::BadToolRun(why) => return (String::new(), Some(refusal_for(&frame.arguments, &listed_now, &unlisted, why))),
@@ -8437,7 +8562,7 @@ impl Tools {
     /// Why `tool` is not a tool the thread may call, with the nearest it
     /// may: read from what it is allowed, never more.
     async fn refused(&self, thread: &ThreadId, caller: &AssistantCaller, tool: &str) -> String {
-        not_one_of(tool, &self.held_for(thread, caller, self.thread_flags(thread).await).await, caller)
+        refused_tool(tool, &self.held_for(thread, caller, self.thread_flags(thread).await).await, &self.catalog().list, caller)
     }
 
     /// [`Tools::dispatch`], its future built here and kept on the heap: a
@@ -9883,6 +10008,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// As the appearance: a hub that does not offer the app's languages
+    /// lists `member_set_ui_prefs` with nothing of them, and no other tool
+    /// differs.
+    #[test]
+    fn a_locale_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_locale());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                let mut less = with.input.clone();
+                assert!(less["properties"].as_object_mut().unwrap().remove("locale").is_some());
+                assert_eq!(less["properties"], without.input["properties"], "{}", with.name);
+                differ.push(with.name.as_str());
+            }
+        }
+        assert_eq!(differ, ["member_set_ui_prefs"]);
+        let said = serde_json::to_string(off.list.iter().find(|tool| tool.name == "member_set_ui_prefs").unwrap()).unwrap();
+        for word in ["locale", "Locale", "zh-", "language"] {
+            assert!(!said.contains(word), "it says `{word}`: {said}");
+        }
+    }
+
     /// Where Views' badges and icons are not offered no tool says a word of
     /// them; the rest of each tool is as it was.
     #[test]
@@ -10382,6 +10533,112 @@ pub(crate) mod tests {
         assert!(serde_json::to_string(&ask).unwrap().contains("Close March"), "the premise: the ask keeps it");
         let answer = command_answer(&pill_proto::Applied { revision: pill_proto::Revision(7), events: Vec::new(), output: pill_proto::Output::Raised { ask: Box::new(ask) }, replayed: false });
         assert_eq!(answer["output"]["ask"]["parts"][0]["spec"]["of"]["setup"], json!({ "name": "Books" }), "{answer}");
+    }
+
+    /// Hill-Climb Wave 24C: a thread that proposed a routine is not read its
+    /// whole prompt back. Every long text of the ask is cut on a
+    /// character's boundary, the answer is under 2 KB however many times the
+    /// ask says it, and what tells the thread its ask waits stays whole. The
+    /// ask as the record made it is untouched, and read whole by a member.
+    #[test]
+    fn a_raised_asks_long_texts_are_cut_for_its_thread_alone() {
+        let prompt: String = "Read the \"news\" of today,\nthen sum it up — 日本語 — for the team.\n".chars().cycle().take(24 * 1024).collect();
+        let ask: pill_proto::Ask = serde_json::from_value(json!({
+            "id": "ask_01JD0000000000000000000001",
+            "thread": "thr_01JD0000000000000000000001",
+            "project": "prj_01JD0000000000000000000001",
+            "title": "Add the routine Morning news",
+            "state": "open",
+            "parts": [{
+                "id": "p1",
+                "required": true,
+                "spec": {
+                    "kind": "change",
+                    "before": prompt,
+                    "after": prompt,
+                    "of": { "kind": "routine", "routine": { "scope": { "kind": "workspace" }, "name": "Morning news", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": prompt } } }
+                },
+                "blocks": [{ "kind": "quote", "text": prompt }, { "kind": "quote", "text": prompt }]
+            }],
+            "raised": { "by": { "kind": "thread", "thread": "thr_01JD0000000000000000000001" }, "at": 1_900_000_000_000_u64 },
+            "rev": 7,
+            "created_rev": 7
+        }))
+        .expect("an ask");
+        let kept = serde_json::to_string(&ask).unwrap();
+        let applied = pill_proto::Applied { revision: pill_proto::Revision(7), events: Vec::new(), output: pill_proto::Output::Raised { ask: Box::new(ask.clone()) }, replayed: false };
+        let whole = whole_command_answer(&applied);
+        assert!(whole.to_string().len() > 5 * 24 * 1024, "the premise: {} B", whole.to_string().len());
+        assert_eq!(whole["output"]["ask"]["parts"], serde_json::to_value(&ask.parts).unwrap(), "a member's View reads it whole");
+        assert!(whole.get("compacted").is_none(), "{whole}");
+
+        let mut answer = command_answer(&applied);
+        let told = &answer["output"]["ask"];
+        assert_eq!(answer["output"]["kind"], "raised");
+        for kept in ["id", "thread", "project", "title", "state", "raised"] {
+            assert_eq!(told[kept], whole["output"]["ask"][kept], "{kept}");
+        }
+        assert_eq!(told["parts"][0]["id"], "p1");
+        assert_eq!(told["parts"][0]["spec"]["of"]["routine"]["name"], "Morning news");
+        let mut keep = 0;
+        for at in ["/spec/before", "/spec/after", "/spec/of/routine/does/text", "/blocks/0/text", "/blocks/1/text"] {
+            let said = told["parts"][0].pointer(at).and_then(Value::as_str).unwrap_or_else(|| panic!("{at}: {told}"));
+            let head = said.strip_suffix('…').unwrap_or_else(|| panic!("{at} is marked cut: {said}"));
+            assert!(prompt.starts_with(head) && !head.is_empty(), "{at}: {said}");
+            keep = json!(said).to_string().len() - 2;
+            assert!(keep <= crate::projection::ENTRY_TEXT_BYTES, "{at}: {keep} B");
+        }
+        assert!(keep >= 48, "some of it is still read: {keep} B");
+        assert_eq!(answer["compacted"], true);
+        assert_eq!(answer["original_bytes"], json!(whole["output"]["ask"].to_string().len()));
+        // With the longest note a raised ask's answer carries.
+        answer["note"] = json!(ASK_RAISED_NOTE);
+        assert!(answer.to_string().len() < 2_048, "{} B: {answer}", answer.to_string().len());
+        assert_eq!(serde_json::to_string(&ask).unwrap(), kept, "the ask itself is whole");
+        let pill_proto::Output::Raised { ask: made } = &applied.output else { unreachable!() };
+        assert_eq!(serde_json::to_string(made).unwrap(), kept);
+    }
+
+    /// An ask with no text past the limit is told exactly as before, one at
+    /// the limit too; one past it is cut within it, beside shorter texts
+    /// left as they are. A title is never cut.
+    #[test]
+    fn a_raised_ask_with_no_long_text_is_told_as_it_is() {
+        let most = crate::projection::ENTRY_TEXT_BYTES;
+        let answered = |title: &str, question: &str, beside: &str| {
+            let ask: pill_proto::Ask = serde_json::from_value(json!({
+                "id": "ask_01JD0000000000000000000001",
+                "title": title,
+                "state": "open",
+                "parts": [{ "id": "p1", "spec": { "kind": "text", "question": question } }, { "id": "p2", "spec": { "kind": "text", "question": beside } }],
+                "raised": { "by": { "kind": "hub" }, "at": 1_900_000_000_000_u64 },
+                "rev": 7,
+                "created_rev": 7
+            }))
+            .expect("an ask");
+            let applied = pill_proto::Applied { revision: pill_proto::Revision(7), events: Vec::new(), output: pill_proto::Output::Raised { ask: Box::new(ask) }, replayed: false };
+            (command_answer(&applied), whole_command_answer(&applied))
+        };
+        // Each a character of 1, 2 (escaped) and 3 bytes as sent.
+        for (question, over) in [("a".repeat(most), "a"), ("\n".repeat(most / 2), "\n"), (format!("{}aa", "日".repeat(most / 3)), "日")] {
+            assert_eq!(json!(question).to_string().len() - 2, most, "the premise: at the limit");
+            let (told, whole) = answered("Which paper?", &question, "Why?");
+            assert_eq!(told.to_string(), whole.to_string(), "at the limit: byte for byte");
+            let beside = "b".repeat(most);
+            let (told, whole) = answered(&"t".repeat(most + 1), &format!("{question}{over}"), &beside);
+            let parts = &told["output"]["ask"]["parts"];
+            let cut = parts[0]["spec"]["question"].as_str().unwrap();
+            assert!(cut.ends_with('…') && json!(cut).to_string().len() - 2 <= most, "{cut}");
+            assert_eq!(parts[1]["spec"]["question"], json!(beside), "a text within the limit is never cut");
+            assert_eq!(told["output"]["ask"]["title"], whole["output"]["ask"]["title"]);
+            assert_eq!((&told["compacted"], &told["original_bytes"]), (&json!(true), &json!(whole["output"]["ask"].to_string().len())));
+        }
+        // A long title alone cuts nothing, and says nothing was.
+        let (told, whole) = answered(&"t".repeat(most + 1), "Which?", "Why?");
+        assert_eq!(told.to_string(), whole.to_string());
+        // Nothing but a raised ask is touched.
+        let done = pill_proto::Applied { revision: pill_proto::Revision(8), events: Vec::new(), output: pill_proto::Output::Done, replayed: true };
+        assert_eq!(command_answer(&done), whole_command_answer(&done));
     }
 
     /// AB-3C: a raised ask's answer tells its thread to point to Inbox and
@@ -13568,6 +13825,22 @@ pub(crate) mod tests {
         assert!(CARDS_READS_ONLY_REFUSED.contains("\"read_only\"") && CARDS_READS_ONLY_REFUSED.contains("`card_list`"));
     }
 
+    /// A project's Kept-in-Pill rows (Foundations F2): a worker lists and
+    /// writes them, a thread that only reads lists them alone, and is told
+    /// so in their own words. `view_contracts` refused its write already;
+    /// now it is never offered one either.
+    #[test]
+    fn a_reader_lists_kept_in_pill_rows_and_is_never_offered_their_write() {
+        const LIST: &str = "sidebar_page_contract_store_list";
+        const UPSERT: &str = "sidebar_page_contract_store_upsert";
+        assert!(WORKER_TOOLS.contains(&LIST) && WORKER_TOOLS.contains(&UPSERT));
+        assert!(!held_from_reader(LIST) && held_from_reader(UPSERT) && READS_ONLY_HELD.contains(&UPSERT));
+        let said = reads_only_refused(UPSERT);
+        assert_eq!(said, KEPT_ROWS_READS_ONLY_REFUSED);
+        assert!(said.contains("\"read_only\"") && said.contains(LIST) && said.contains("(ask_raise or board_post)"), "{said}");
+        assert!(serde_json::from_str::<Value>(said).is_ok());
+    }
+
     #[test]
     fn a_worker_is_offered_what_the_record_lets_it_do_and_a_reader_none_of_its_writes() {
         let reads = ["board_leases", "attachment_file", "attachment_picture"];
@@ -15934,6 +16207,85 @@ pub(crate) mod tests {
                 assert_eq!(lookup_hint(asked, &without, &caller), None, "{asked}: {caller:?}");
                 let said = not_one_of(asked, &without, &caller);
                 assert!(!said.contains("only the project's Hive") && !said.contains("your Hive"), "{caller:?}: {said}");
+            }
+        }
+    }
+
+    /// Hill-Climb Wave 24C: who is told a tool is its Hive's, caller by
+    /// caller and kind of tool by kind. A worker alone, of a built-in tool
+    /// its Hive alone is offered, and with no nearest tool; a notice in the
+    /// words it had; and everything else, and everyone else, refused word
+    /// for word as before, so nothing is said of what is the owner's, of his
+    /// contacts, or of what he has connected.
+    #[test]
+    fn wave_24c_a_worker_alone_is_told_a_built_in_tool_is_its_hives() {
+        let built_in = all_registered();
+        let workers = [WORKER, AssistantCaller::Worker { drafts_outward: true }];
+        let others = [
+            AssistantCaller::Hive,
+            AssistantCaller::Work,
+            AssistantCaller::Owner,
+            AssistantCaller::Contact((pill_proto::Capabilities::preset(pill_proto::Tier::Trusted).unwrap()).into()),
+            AssistantCaller::Contact(ContactCaller::default()),
+        ];
+        let told = |name: &str| format!("`{name}` is a Hive-only tool: finish your task and say in your report if the Hive should run it");
+        let notices = [
+            ("notice_post", "`notice_post` is not one of this thread's tools: only the project's Hive posts Inbox notices: hand finished work or deliverables back to your Hive"),
+            ("notice_withdraw", "`notice_withdraw` is not one of this thread's tools: only the project's Hive withdraws Inbox notices: ask your Hive to withdraw a stale notice"),
+        ];
+        // Never built in: an integration's, an MCP server's, one a server
+        // names under a Hive's prefix, and none at all.
+        let not_built_in = ["linear_create_issue", "mcp__linear__create_issue", "queue_linear_sync", "project_acme__deploy", "thread_no_such_tool", "no_such_tool", ""];
+        for name in not_built_in {
+            assert!(!built_in.iter().any(|tool| tool.name == name), "the premise: {name}");
+        }
+        assert!(allowed("queue_linear_sync", &AssistantCaller::Hive), "the premise: a prefix alone would let the Hive have it");
+        // A contact's: held by the owner's assistant alone.
+        let contacts: Vec<&str> = built_in.iter().map(|tool| tool.name.as_str()).filter(|name| name.starts_with("assistant_contact_") || name.starts_with("assistant_request_")).collect();
+        assert!(contacts.len() > 3, "{contacts:?}");
+
+        for caller in &workers {
+            let held = held_to(built_in.clone(), caller);
+            for (asked, name) in [("queue_run_next", "queue_run_next"), ("queue.run_next", "queue_run_next"), (" Queue-Run-Next ", "queue_run_next"), ("hub_status", "hub_status"), ("project_rename", "project_rename")] {
+                let said = refused_tool(asked, &held, &built_in, caller);
+                assert_eq!(said, told(name), "{caller:?}");
+                assert!(!said.contains("nearest"), "{said}");
+            }
+            for (name, said) in notices {
+                assert_eq!(refused_tool(name, &held, &built_in, caller), said, "{caller:?}");
+            }
+            for name in OWNER_ONLY_TOOLS.iter().chain(&contacts).chain(&not_built_in).chain(HIVE_EXCLUDED).chain(RETIRED_TOOLS) {
+                let said = refused_tool(name, &held, &built_in, caller);
+                assert!(!said.contains("Hive-only"), "{caller:?}: {said}");
+                assert_eq!(said, not_one_of(name, &held, caller), "{caller:?}");
+            }
+            // A command no thread is offered is no built-in tool, whatever
+            // its prefix would allow.
+            let unoffered: Vec<String> = registry().iter().map(|spec| tool_name(spec.name)).filter(|name| !built_in.iter().any(|tool| tool.name == *name)).collect();
+            assert!(unoffered.iter().any(|name| allowed(name, &AssistantCaller::Hive)), "the premise");
+            for name in &unoffered {
+                assert_eq!(hive_only_hint(name, &built_in, caller), None, "{name}");
+            }
+            // Every built-in tool, one way or the other; and none that is
+            // told so had a better answer (a tool of its own that reads it).
+            for tool in &built_in {
+                let name = tool.name.as_str();
+                let hives = !allowed(name, caller) && allowed(name, &AssistantCaller::Hive) && !name.starts_with("notice_");
+                assert_eq!(hive_only_hint(name, &built_in, caller), hives.then(|| told(name)), "{caller:?}");
+                if hives {
+                    assert_eq!(lookup_hint(name, &held, caller), None, "{name}");
+                }
+            }
+            // One this hub does not offer is not said to be the Hive's.
+            let without: Vec<ToolSpec> = built_in.iter().filter(|tool| tool.name != "queue_run_next").cloned().collect();
+            assert_eq!(refused_tool("queue_run_next", &held, &without, caller), not_one_of("queue_run_next", &held, caller));
+        }
+        for caller in &others {
+            let held = held_to(built_in.clone(), caller);
+            let names = ["queue_run_next", "queue.run_next", "hub_status", "notice_post", "notice_withdraw"];
+            for name in names.iter().chain(OWNER_ONLY_TOOLS).chain(&contacts).chain(&not_built_in) {
+                assert_eq!(hive_only_hint(name, &built_in, caller), None, "{caller:?}: {name}");
+                assert_eq!(refused_tool(name, &held, &built_in, caller), not_one_of(name, &held, caller), "{caller:?}: {name}");
             }
         }
     }

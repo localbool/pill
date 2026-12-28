@@ -53,6 +53,9 @@ export function the(): Pill {
 /** The engine running now, or null before the first starts: to tell a watch of one from a watch of the one after it. */
 export const engine = (): Pill | null => pill;
 
+/** As `the`, null before `start`. */
+export const started = engine;
+
 const [status, setStatus] = createStatus();
 export { status };
 
@@ -619,10 +622,11 @@ export interface PageHandle {
  * page once per line as the screen shows it (`pages` more on their own, while the hub has more), then a page at each
  * "Load more". `eager: false` reads nothing until the first "Load more". `held`: how many of the list's rows the screen
  * shows already (a working set holds some before any page): the count says what a press adds, a press reads past them,
- * and "Load more" goes once the screen shows them all. Its rows go into the copy, so the screen's own lists draw them;
- * on an older hub nothing is asked and nothing is offered.
+ * and "Load more" goes once the screen shows them all. `past`: how many of those a press reads past, when some came by
+ * another list's pages and may stand further down this one (left out: all of `held`). Its rows go into the copy, so the
+ * screen's own lists draw them; on an older hub nothing is asked and nothing is offered.
  */
-export function usePage(kind: PageKind, query: () => PageQuery | null | undefined, opts: { pages?: number; eager?: boolean; held?: () => number } = {}): PageHandle {
+export function usePage(kind: PageKind, query: () => PageQuery | null | undefined, opts: { pages?: number; eager?: boolean; held?: () => number; past?: () => number } = {}): PageHandle {
   // Through a memo, so a query built from busier rows that asks the same list does not ask again.
   const asked = createMemo(() => query() ?? null, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
   const on = createMemo(workingSetActive);
@@ -655,7 +659,7 @@ export function usePage(kind: PageKind, query: () => PageQuery | null | undefine
     },
     more: () => {
       const q = untrack(asked);
-      if (q) void paging.more(kind, q, { atLeast: untrack(() => opts.held?.() ?? 0) + 1 });
+      if (q) void paging.more(kind, q, { atLeast: untrack(() => (opts.past ?? opts.held)?.() ?? 0) + 1 });
     },
   };
 }
@@ -861,6 +865,30 @@ export function useRowsLoaded(kind: string, spec: () => ListSpec | null): { rows
     return !!status()?.caughtUp && k !== undefined && rows().length >= k.length;
   };
   return { rows, loaded };
+}
+
+/**
+ * Whether the copy holds every row of the kinds every screen reads (the accounts, the models, the harnesses, the
+ * workspace: the hub's core rows), so a list of them can be read as all there is. Caught up; or a copy kept from before
+ * and whole, drawn as it is with no network (at `rev` 0 a collection of it may have come in part); or one being sent
+ * again whose first screen is in, which the core rows come before. Never while a device just paired takes its first
+ * copy, while the device's own is still being read, nor while one emptied since it was drawn is sent again (`resent`).
+ */
+export function copyWhole(s: Status | null = status()): boolean {
+  if (!s) return false;
+  if (s.caughtUp) return true;
+  return s.whole && !s.resent && !s.sync?.initial && (s.rev > 0 || s.first);
+}
+
+/**
+ * Every row a list holds like `useRows`, and whether they are all in: the copy holds the hub's core rows (`copyWhole`),
+ * the worker has given the list, and it has said how each member stands. Unlike `useRowsLoaded`, true with no network
+ * over a copy kept from before, and a member deleted as the list comes holds nothing up. For the core kinds alone.
+ */
+export function useRowsIn(kind: string, spec: () => ListSpec | null): { rows: Accessor<Row[]>; loaded: Accessor<boolean> } {
+  const keys = useListLoaded(spec);
+  const { rows, settled } = useRowsSettled(kind, () => keys() ?? []);
+  return { rows, loaded: () => copyWhole() && keys() !== undefined && settled() };
 }
 
 /**

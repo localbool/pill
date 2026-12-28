@@ -9,6 +9,7 @@
 import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { hasFeature } from "../features";
 import { Select } from "../Select";
 import type { SelectOption } from "../Select";
@@ -278,7 +279,7 @@ function WhenToUse(props: { role: Row; label: string }): JSX.Element {
           void save();
         }}
         onKeyDown={(e) => {
-          if (e.isComposing) return;
+          if (isImeComposing(e)) return;
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             void save();

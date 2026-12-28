@@ -14,6 +14,7 @@
 
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
 import { Btn, Chip, Spin, Toggle, toast } from "../../kit";
 import { Ic, str } from "../../ui";
 import { LSection } from "../DetailParts";
@@ -354,6 +355,7 @@ function Method(props: { p: WalletProfile; m: PaymentMethod; onSaved: (m: Paymen
             aria-invalid={why() ? "true" : undefined}
             onInput={(e) => setDraft(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") {
                 e.preventDefault();
                 void write("name");

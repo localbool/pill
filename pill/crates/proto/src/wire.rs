@@ -726,6 +726,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
 /// with the rest), and
+/// [`crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`] where it can
+/// hold a browser for such a call, and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]
 /// where it can open a terminal for an owner's sign-in, and
@@ -760,6 +762,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
+    crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE,
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,
     crate::vault::VAULT_LOGIN_FILL_FEATURE,
@@ -6556,14 +6559,16 @@ pub fn write_path_refused(path: &str) -> Option<&'static str> {
     write_path_refused_as(path, false)
 }
 
-/// As [`write_path_refused`], for a folder files land in (a pull's
-/// destination): a thread's own folder in Pill's state
-/// (`~/.pill/node/threads/<thread>`) may be that folder itself, as files
-/// land inside it. Nothing else is let through: `~/.pill`, `threads`, a
-/// name no thread goes by, and all [`write_path_refused`] refuses are
-/// refused as it refuses them. The crate's own: a single file saved is
-/// held to [`write_path_refused`] alone.
-pub(crate) fn write_folder_refused(path: &str) -> Option<&'static str> {
+/// As [`write_path_refused`], for a folder that what is changed lies or
+/// lands in, never changed itself: a sandbox pull's destination, and on a
+/// node the folder an agent makes, moves or deletes something in. A
+/// thread's own folder in Pill's state (`~/.pill/node/threads/<thread>`)
+/// may be that folder. Nothing else is let through: `~/.pill`, `threads`,
+/// a name no thread goes by, and all [`write_path_refused`] refuses are
+/// refused as it refuses them. Whose thread's folder it is, is for the
+/// caller to hold. What is itself saved, made, moved or deleted is held to
+/// [`write_path_refused`] alone.
+pub fn write_folder_refused(path: &str) -> Option<&'static str> {
     write_path_refused_as(path, true)
 }
 
@@ -11574,6 +11579,8 @@ mod tests {
             format!("/home/ardud/.pill/node/threads/{t}/a/b"),
             format!("/root/.pill/node/threads/{t}"),
             format!("/Users/ana/.pill/node/threads/{t}/."),
+            format!("/Users/ana/.pill/hub/local-node/data/threads/{t}"),
+            format!("~/.pill/hub/local-node/data/threads/{t}/out"),
             "/srv/work/app".into(),
             "~/projects/app".into(),
         ] {
@@ -11586,6 +11593,9 @@ mod tests {
             "/Users/ana/.pill/node/threads/".into(),
             "~/.pill/node/threads/not-a-thread".into(),
             "~/.pill/node/threads/thr_short".into(),
+            "~/.pill/hub/local-node/data".into(),
+            "~/.pill/hub/local-node/data/threads".into(),
+            format!("~/.pill/node/threads/{t}/.pill-overlays"),
             format!("~/.pill/node/threads/{t}/../thr_01JD0000000000000000000002"),
             format!("~/.pill/node/threads/{t}/.."),
             format!("~/.pill/node/threads/{t}/.ssh"),

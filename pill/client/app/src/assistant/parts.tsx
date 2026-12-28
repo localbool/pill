@@ -5,6 +5,7 @@
 // Changes list with Undo, the one toast, and the words they say (`words:start`).
 
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
@@ -686,6 +687,7 @@ export function NameInPlace(props: { shown: string; value: string; save: (text: 
           spellcheck="false"
           aria-busy={busy() ? "true" : undefined}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === "Enter") (e.preventDefault(), void commit());
             else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), close());
           }}

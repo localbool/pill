@@ -49,6 +49,9 @@ pub const VAULT_SYNC_TICK_EVERY: std::time::Duration = std::time::Duration::from
 
 /// How many times a write-back is tried before it is marked failed.
 pub const WRITEBACK_TRIES_MOST: u32 = 5;
+/// What was kept here could not be read or written: `keys.db`'s error, no
+/// manager's.
+const STORE_FAILED: &str = "store_failed";
 
 /// The feature Dashlane waits for: where the hub does not say it, none is
 /// found, added or synced (its CLI never run for a sync); one kept from
@@ -1170,7 +1173,7 @@ impl WayIn {
                 }
                 let files = self.files.get().ok_or(NotRun::new("machine_away"))?;
                 let mut pool = Vec::new();
-                for node in self.pool_online(source).await.map_err(|_| NotRun::new("store_failed"))? {
+                for node in self.pool_online(source).await.map_err(|_| NotRun::new(STORE_FAILED))? {
                     if self.owner_machine_says(&node, v::VAULT_SYNC_JIT_FEATURE).await.unwrap_or(false) {
                         pool.push(node);
                     }
@@ -1812,8 +1815,8 @@ impl WayIn {
                         }
                         Err(error) => {
                             eprintln!("pill-hub: source `{}`'s pull could not be kept: {error}", source.id);
-                            report.error = Some("store_failed".into());
-                            self.note_error(source, "store_failed").await;
+                            report.error = Some(STORE_FAILED.into());
+                            self.note_error(source, STORE_FAILED).await;
                         }
                     }
                 }
@@ -1864,7 +1867,7 @@ impl WayIn {
                     return Err(NotRun::new("provider_unavailable"));
                 }
                 let files = self.files.get().ok_or(NotRun::new("machine_away"))?;
-                let pool = self.pool_online(source).await.map_err(|_| NotRun::new("store_failed"))?;
+                let pool = self.pool_online(source).await.map_err(|_| NotRun::new(STORE_FAILED))?;
                 // The first machine that answers. A pull reads alone, so one
                 // whose line went away is passed over for the next; one that
                 // took it and did not answer in time is not (it may still
@@ -1941,7 +1944,7 @@ impl WayIn {
             return Err(NotRun::new("provider_unavailable"));
         }
         let files = self.files.get().ok_or(NotRun::new("machine_away"))?;
-        let mut pool = self.pool_online(source).await.map_err(|_| NotRun::new("store_failed"))?;
+        let mut pool = self.pool_online(source).await.map_err(|_| NotRun::new(STORE_FAILED))?;
         if let Some(Ran::Node(node)) = ran {
             if let Some(at) = pool.iter().position(|n| n == node) {
                 let first = pool.remove(at);
@@ -2017,23 +2020,25 @@ impl WayIn {
 
     /// A write-back owed, made ready to send: none for one left as it is (in
     /// conflict, locked by the Vault password, failed past its tries and not
-    /// `asked` for) or with nothing to send any more.
-    fn ready_writeback(&self, source: &VaultSource, pushing: &Pushing<'_>, queued: QueuedWriteback) -> Option<(Owed, Push)> {
+    /// `asked` for) or with nothing to send any more, which alone is let go.
+    /// What it is of that could not be read is no such one: refused, and
+    /// still owed.
+    fn ready_writeback(&self, source: &VaultSource, pushing: &Pushing<'_>, queued: &QueuedWriteback) -> Result<Option<(Owed, Push)>, String> {
         let Pushing { opened, asked, key, .. } = pushing;
-        let Some(prov) = self.keys.provenance(&queued.name) else {
+        let Some(prov) = self.keys.try_provenance(&queued.name)? else {
             let _ = self.keys.writeback_done(&source.id, &queued.name);
-            return None;
+            return Ok(None);
         };
         if prov.sync_state == SyncState::Conflict {
-            return None;
+            return Ok(None);
         }
         // Failed past its tries: kept owed, tried again on the owner's
         // own sync alone.
         if queued.attempts >= WRITEBACK_TRIES_MOST && !*asked {
-            return None;
+            return Ok(None);
         }
         let op = if queued.op == "delete" { WritebackOp::Delete } else { WritebackOp::Upsert };
-        let typed = self.keys.secret_typed(&queued.name).unwrap_or_default();
+        let typed = self.keys.try_secret_typed(&queued.name)?.unwrap_or_default();
         let item = match op {
             WritebackOp::Delete => ExternalItem::new(prov.external_id.clone(), typed.label.clone().unwrap_or_default()).with(|i| i.kind = typed.kind),
             WritebackOp::Upsert => {
@@ -2042,14 +2047,14 @@ impl WayIn {
                     // Locked by the Vault password: still owed, no try
                     // counted, sent when the owner syncs it from Settings
                     // unlocked.
-                    Err(why) if is_vault_locked_err(&why) => return None,
-                    Err(_) => None,
+                    Err(why) if is_vault_locked_err(&why) => return Ok(None),
+                    Err(why) => return Err(why),
                 };
                 match local.as_deref().and_then(|text| item_of(text, &prov.external_id, &typed)) {
                     Some(item) => item,
                     None => {
                         let _ = self.keys.writeback_done(&source.id, &queued.name);
-                        return None;
+                        return Ok(None);
                     }
                 }
             }
@@ -2068,7 +2073,25 @@ impl WayIn {
             item: if create { item.with(|i| i.external_id.clear()) } else { item },
             base: if create { None } else { prov.external_hash.clone() },
         };
-        Some((Owed { queued, prov, op, local_hash, local_fields }, push))
+        Ok(Some((Owed { queued: queued.clone(), prov, op, local_hash, local_fields }, push)))
+    }
+
+    /// Counts a try of a write-back that could not be read to be sent.
+    /// Whether that was its last: it is then failed, still owed, and tried
+    /// again on the owner's own sync alone.
+    fn writeback_unsent(&self, source: &VaultSource, queued: &QueuedWriteback, code: &str) -> bool {
+        // Tried again on the owner's own sync: its tries begin again.
+        if queued.attempts >= WRITEBACK_TRIES_MOST {
+            let _ = self.keys.writeback_retry(&source.id, &queued.name);
+        }
+        if !self.keys.writeback_failed(&source.id, &queued.name, code).is_ok_and(|tries| tries >= WRITEBACK_TRIES_MOST) {
+            return false;
+        }
+        if let Ok(Some(mut kept)) = self.keys.try_provenance(&queued.name) {
+            kept.sync_state = SyncState::Failed;
+            let _ = self.keys.set_provenance(&queued.name, &kept);
+        }
+        true
     }
 
     /// Sends a source the write-backs it is owed, [`batch_most`] at a time:
@@ -2099,9 +2122,22 @@ impl WayIn {
             let mut pushes = Vec::new();
             while pushes.len() < batch_most(source.locality) {
                 let Some(queued) = queue.next() else { break };
-                if let Some((one, push)) = self.ready_writeback(source, pushing, queued) {
-                    owed.push(one);
-                    pushes.push(push);
+                match self.ready_writeback(source, pushing, &queued) {
+                    Ok(Some((one, push))) => {
+                        owed.push(one);
+                        pushes.push(push);
+                    }
+                    Ok(None) => {}
+                    // Not read here, never "nothing to send": kept owed, its
+                    // try counted and backed off from as a refusal's is.
+                    Err(why) => {
+                        eprintln!("pill-hub: the write-back of `{}` owed to source `{}` could not be read, and is still owed: {why}", queued.name, source.id);
+                        refused_code = Some(STORE_FAILED.into());
+                        if self.writeback_unsent(source, &queued, STORE_FAILED) {
+                            report.failed += 1;
+                            failed_code = Some(STORE_FAILED.into());
+                        }
+                    }
                 }
             }
             if pushes.is_empty() {

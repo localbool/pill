@@ -9,6 +9,7 @@ import "../design/new-start.css";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { isImeComposing } from "../kit/ime";
 import { go, phone } from "../route";
 import { useModel } from "../model";
 import { Ic, ProjectIcon, str } from "../ui";
@@ -116,6 +117,7 @@ export function NewTargetPicker(props: { project: string | null }): JSX.Element 
     requestAnimationFrame(() => reveal(at()));
   };
   const onKey = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown") (e.preventDefault(), step(1));
     else if (e.key === "ArrowUp") (e.preventDefault(), step(-1));
     else if (e.key === "Enter") (e.preventDefault(), pick(options()[at()]));

@@ -25,6 +25,7 @@ use pill_proto::command::*;
 use pill_proto::skills_mcp::{AccessPolicy, AudienceScope};
 use pill_proto::*;
 
+use super::integrations::FindRow;
 use crate::ctx::{Ctx, R};
 
 /// How a thread is kept off the bare machine, the least strictly first (and
@@ -72,13 +73,30 @@ pub(crate) fn target_kept(ctx: &Ctx, target: &ExecTarget) -> R<Option<Kept>> {
     }
 }
 
-/// How `row` is kept off the bare machine now, if it is: the most strictly
-/// of where its next turn runs ([`placed`]), where the turn running now was
-/// placed, and where it still lives, when what named those changed since.
+/// [`kept`], and in an Isolated VM where it helps a thread in one, or may
+/// ([`helps_in_vm`]), though its own row says nothing of it: one given its task
+/// before that was marked on its row ([`left_in_vm`]), or whose line is not
+/// known. For what the thread itself does or is told, never for where it is
+/// moved to ([`placed`]).
+pub(crate) fn kept_for_caller(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
+    match kept(ctx, row)? {
+        Some(Kept::Vm) => Ok(Some(Kept::Vm)),
+        own => Ok(own.max((helps_in_vm_by(ctx, row)? != HelpsInVm::No).then_some(Kept::Vm))),
+    }
+}
+
+/// How `row` is kept off the bare machine now, if it is, by its own row alone
+/// ([`kept_for_caller`] reads whom it helps too): the most strictly of where
+/// its next turn runs ([`placed`]), where the turn running now was placed, and
+/// where it still lives, when what named those changed since.
 /// Any one of what a row says of a sandbox is enough: a row written before
-/// `Thread::sandbox_provider` was kept says only that its turn is in one.
+/// `Thread::sandbox_provider` was kept says only that its turn is in one. One
+/// last placed in an Isolated VM is kept in it until its next turn is placed
+/// ([`left_in_vm`]): what may be left of it there acts on no word of the
+/// member's as from the machine. Where that next turn runs alone is [`placed`],
+/// so a move out of the VM is weighed by where it leads.
 pub(crate) fn kept(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
-    let in_vm = row.turn_in_vm.then_some(Kept::Vm);
+    let in_vm = (row.turn_in_vm || left_in_vm(row)).then_some(Kept::Vm);
     let lives_in = match &row.node {
         Some(node) => node_kept(ctx, node)?,
         None => None,
@@ -116,8 +134,62 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// each is placed and let go of the same way besides. Past that turn, with no
 /// work said of, `Thread::turn_in_vm` is gone, and a target set to a machine
 /// since says nothing of the VM either.
-pub(crate) fn left_in_vm(row: &Thread) -> bool {
+///
+/// Or whether its parent, held to one, started it, or last gave it a task
+/// (`run::helper_wanted`, `run::helper_again`): that parent's harness runs it
+/// there, and goes on though the parent's next turn is placed elsewhere
+/// meanwhile. Marked with the parent's turn then, and kept as its own harness
+/// begins another by itself (`run::run_begun`).
+pub fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
+}
+
+/// Whose Isolated VM a helper runs in though its own row names none
+/// ([`helps_in_vm`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HelpsInVm {
+    /// Nobody's: it helps no one, or no one in a VM, or runs on its own.
+    No,
+    /// One on this machine.
+    On(NodeId),
+    /// One may hold it, and which is not known: a thread it helps is not
+    /// there, there are more of them than [`ROOT_DEPTH`] (a cycle), or the VM
+    /// of one is on no machine known. Held as in one.
+    Unknown,
+}
+
+/// Whether `row`, by whom it helps, runs in an Isolated VM: its parent's
+/// harness runs a task it is given (`run::helper_again`) where that harness
+/// is, whatever machine `row` names from a turn before. Its own row is not
+/// looked at. The threads it helps are walked as [`kept_with_helped`] walks
+/// them, up to one the hub placed itself, on its node
+/// ([`placed_on_its_node`]) or, unlike there, in a cloud sandbox of its own
+/// ([`runs_off_machines`]); each is in a VM by its running turn, by its last
+/// ([`left_in_vm`]) or by where it is set to run. As far up as threads may
+/// nest ([`ROOT_DEPTH`]): this holds what a thread may start at all, so a line
+/// that is only long is looked through, never taken for one in a VM.
+///
+/// An Isolated VM alone, never an Agent-Managed server, which
+/// [`kept_with_helped`] holds as strictly: what runs on one still runs
+/// commands there.
+pub fn helps_in_vm(store: &crate::SqliteStore, row: &Thread) -> Result<HelpsInVm, crate::StoreError> {
+    helps_in_vm_by(store, row)
+}
+
+/// [`helps_in_vm`], over any [`FindRow`].
+pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<HelpsInVm, L::Error> {
+    if helped(row).is_none() {
+        return Ok(HelpsInVm::No);
+    }
+    let (line, whole) = helped_line(look, row, ROOT_DEPTH, |at| placed_on_its_node(at) || runs_off_machines(at))?;
+    for up in &line[1..] {
+        let set = super::integrations::vm_host(look, up)?;
+        if up.turn_in_vm || left_in_vm(up) || set.is_some() {
+            let on = if up.turn_in_vm || left_in_vm(up) { up.node.clone().or(set) } else { set };
+            return Ok(on.map_or(HelpsInVm::Unknown, HelpsInVm::On));
+        }
+    }
+    Ok(if whole { HelpsInVm::No } else { HelpsInVm::Unknown })
 }
 
 /// Whether the caller is a thread [`left_in_vm`]. One the record does not
@@ -160,7 +232,7 @@ pub(crate) fn placed_on_its_node(row: &Thread) -> bool {
 /// cycle), the last looked at placed on its own node or not: whether it runs
 /// in the VM of the one it helps was not looked at.
 pub(crate) fn kept_with_helped(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
-    most_with_helped(ctx, row, |row| Ok(kept(ctx, row)?.max(left_off_machines(row).then_some(Kept::Sandbox)).max(left_in_vm(row).then_some(Kept::Vm))))
+    most_with_helped(ctx, row, |row| Ok(kept(ctx, row)?.max(left_off_machines(row).then_some(Kept::Sandbox))))
 }
 
 /// Whether what `row`'s harness starts beside it now starts off the bare
@@ -188,30 +260,56 @@ pub(crate) fn starts_off_machines(ctx: &Ctx, row: &Thread) -> R<bool> {
 /// The strictest `held` says of `row` and of the threads it helps, walked as
 /// [`kept_with_helped`] says.
 fn most_with_helped(ctx: &Ctx, row: &Thread, held: impl Fn(&Thread) -> R<Option<Kept>>) -> R<Option<Kept>> {
-    let mut most = held(row)?;
+    let (line, whole) = helped_line(ctx, row, HELPER_WALK_LIMIT, placed_on_its_node)?;
+    let mut most = None;
+    for at in &line {
+        most = most.max(held(at)?);
+    }
+    Ok(if whole { most } else { Some(Kept::Vm) })
+}
+
+/// `row`, then the threads it helps, nearest first, up to one `placed` says
+/// the hub placed itself, unless that one runs in the VM of the next
+/// ([`runs_in_vm_of`]). And whether they are all of them: not where one that
+/// may run `row` is not there, or there are more than `limit`. One the hub
+/// placed, asked for in a turn (`helper_of_turn`) of a thread not there, may
+/// be in that turn's VM: whether it was cannot be read.
+fn helped_line<L: FindRow>(look: &L, row: &Thread, limit: usize, placed: impl Fn(&Thread) -> bool) -> Result<(Vec<Thread>, bool), L::Error> {
+    let mut line = Vec::new();
     let mut at = row.clone();
-    for _ in 0..HELPER_WALK_LIMIT {
-        let placed = placed_on_its_node(&at);
-        let Some(up) = helped(&at) else { return Ok(most) };
-        let up = match ctx.get::<Thread>(up.as_str())? {
-            Some(up) => up,
-            None if placed => return Ok(most),
-            None => return Ok(Some(Kept::Vm)),
+    for _ in 0..limit {
+        let on_its_own = placed(&at);
+        let up = match helped(&at) {
+            Some(up) => look.find_row::<Thread>(up.as_str())?,
+            None => {
+                line.push(at);
+                return Ok((line, true));
+            }
         };
-        if placed && !runs_in_vm_of(&at, &up) {
-            return Ok(most);
+        let Some(up) = up else {
+            let whole = on_its_own && at.helper_of_turn.is_none();
+            line.push(at);
+            return Ok((line, whole));
+        };
+        let stops = on_its_own && !runs_in_vm_of(&at, &up);
+        line.push(at);
+        if stops {
+            return Ok((line, true));
         }
-        most = most.max(held(&up)?);
         at = up;
     }
-    Ok(if helped(&at).is_some() { Some(Kept::Vm) } else { most })
+    let whole = helped(&at).is_none();
+    line.push(at);
+    Ok((line, whole))
 }
 
 /// Whether the very turn of `up` that helper `at` was asked for in
-/// (`helper_of_turn`, which alone says which) is at work in an Isolated VM:
-/// `at` runs in it, though the hub said it placed it on that VM's host.
+/// (`helper_of_turn`, which alone says which) is at work in an Isolated VM, or
+/// was the last placed in one ([`left_in_vm`]): `at` runs in it, though the
+/// hub said it placed it on that VM's host. A helper names that turn only
+/// until its own ends, which may be after it.
 pub(crate) fn runs_in_vm_of(at: &Thread, up: &Thread) -> bool {
-    up.turn_in_vm && at.helper_of_turn.as_ref().is_some_and(|turn| at_work(up, turn))
+    at.helper_of_turn.as_ref().is_some_and(|turn| (up.turn_in_vm && at_work(up, turn)) || up.turn_placed_in_vm.as_ref() == Some(turn))
 }
 
 /// How `row` is kept by where its next turn runs alone
@@ -226,7 +324,7 @@ pub(crate) fn placed(ctx: &Ctx, row: &Thread) -> R<Option<Kept>> {
 /// Whether `row`'s `command` may be applied on the member's word as far as
 /// where the thread is kept goes: always from a bare machine.
 pub(crate) fn allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
-    match kept(ctx, row)? {
+    match kept_for_caller(ctx, row)? {
         None => Ok(true),
         Some(Kept::Vm) => vm_allows(ctx, row, command),
         // A page of another project's wiki, or a contact's, pinned or
@@ -268,7 +366,7 @@ pub(crate) fn hive_acts_for(ctx: &Ctx, project: &ProjectId, role: &RoleId, threa
 pub(crate) fn caller_in_vm(ctx: &Ctx) -> R<bool> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
     match ctx.get::<Thread>(thread.as_str())? {
-        Some(row) => Ok(kept(ctx, &row)? == Some(Kept::Vm)),
+        Some(row) => Ok(kept_for_caller(ctx, &row)? == Some(Kept::Vm)),
         None => Ok(false),
     }
 }

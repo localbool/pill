@@ -888,6 +888,37 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   request body from its standard input would otherwise act on words no Read-only subcommand list
   ever saw. Only a CLI whose manifest says its Read-only subcommands read their input as data
   (`runtime.allow_read_only_stdin`: Betterleaks scans or scrubs it) takes it at Read-only.
+- **A browser (Web Browser alone; Redpill builds for now).** A thread on another machine or in a sandbox may open a browser
+  on the machine that keeps Web Browser, on macOS, or on Linux 6.12 or later with unprivileged user
+  namespaces; any other machine is never sent such a call. It is held apart from every other call, and none of the
+  above changes for those. It is kept between calls, and ends when it is closed, 30 minutes after the
+  last call, with its profile or with Pill. It reaches the public web alone, through a proxy of its
+  own: ports 80 and 443, by name, each name looked up once on the machine and refused where any
+  address it gives is private, loopback, link-local (cloud metadata), a tailnet's or on one of the
+  machine's own networks. It reads and writes its own two folders, reads the browser it runs and, on
+  Linux, the system's libraries and fonts in a file system that holds nothing else of the machine's;
+  it opens Unix sockets in those two folders alone, never `hub.sock`, Docker's or an SSH agent's. On
+  macOS its sandbox starts from nothing and names what it may do: it reads the system's libraries
+  and fonts and none of your files, wherever they are, looks up three of the system's services (never
+  the window server, so no window, screen or pointer; nor the clipboard, the Keychain, your settings,
+  what grants permissions or what fetches certificates), and opens no device. It connects to nothing
+  on the Mac but two ports Pill itself listens on. On either system it can neither signal, limit nor
+  look into any process but its own. When it ends, what it started is ended with it. On Linux the
+  kernel does that, all at once, also when Pill itself was killed. macOS has nothing of the kind: Pill
+  goes over the list of your processes again and again, tells the browser's by a mark its sandbox
+  gives them, and is done only once three lists in a row hold none of them and nothing it could not
+  tell. macOS lets it stop a process by its number alone, which another process could have been given
+  since: so Pill pauses each one first, then ends it only if its mark and the time it started are
+  still the same, and else lets it go on. Between that look and the signal macOS promises nothing.
+  Until all of that is done, no other browser is opened for that profile, and the next one never has
+  the same folders.
+  No option a caller gives names another browser, proxy, program or file, and any other call of Web
+  Browser from elsewhere (a cloud browser's, or one of a hub that offers none of this) reads and
+  writes nothing in the folder your own runs keep their browser in. Chrome's own sandbox cannot be made inside this one and is off
+  there: a page that breaks out of Chrome has what that browser has, which is none of the above. On
+  Linux it can list the numbers of the machine's running processes (Chrome does not start without
+  opening `/proc`), and read nothing of any. It
+  holds none of your sign-ins, and is told none of the profile's secrets.
 - **Files given to it.** A call may put files of its own thread's in the folder its program starts
   in (`input_files`) only where the integration's manifest says so (`runtime.allow_input_files`:
   Cloudflare alone among the built-ins), above Read-only, and never beside a secret lease or a call

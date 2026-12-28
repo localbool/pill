@@ -823,7 +823,7 @@ pub(crate) fn down_unmade(ctx: &Ctx, parent: &Thread, helper: &Thread) -> R<Opti
 /// child by where its next turn runs, which takes the word: not the sandbox
 /// it still lives in once it is set to run elsewhere.
 fn as_kept(ctx: &Ctx, parent: &Thread, child: &Thread) -> R<bool> {
-    let parent = super::containment::kept(ctx, parent)?;
+    let parent = super::containment::kept_for_caller(ctx, parent)?;
     Ok(parent.is_none() || super::containment::placed(ctx, child)? >= parent)
 }
 
@@ -838,7 +838,7 @@ pub(crate) struct Held {
 /// How `row` holds the member's word now, before it is moved or set to run
 /// elsewhere ([`moved`]).
 pub(crate) fn held(ctx: &Ctx, row: &Thread) -> R<Held> {
-    Ok(Held { asks_first: asks_first(ctx, row)?, kept: super::containment::kept(ctx, row)? })
+    Ok(Held { asks_first: asks_first(ctx, row)?, kept: super::containment::kept_for_caller(ctx, row)? })
 }
 
 /// `row` as it is where it was moved to, or set to run (its target, its pin,
@@ -1186,7 +1186,7 @@ pub(crate) fn joined<'a>(mut each: impl Iterator<Item = Option<&'a DirectAuth>>)
 pub(crate) fn of_caller(ctx: &Ctx, project: Option<&ProjectId>) -> R<Option<DirectAuth>> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(None) };
     let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(None) };
-    match super::containment::kept(ctx, &row)? {
+    match super::containment::kept_for_caller(ctx, &row)? {
         Some(super::containment::Kept::Vm) => Ok(None),
         Some(super::containment::Kept::Sandbox) if project.is_none() || row.project.as_ref() != project => Ok(None),
         _ => effective_direct_auth(ctx, &row),
@@ -1203,7 +1203,7 @@ pub(crate) fn of_caller_in(ctx: &Ctx, project: Option<&ProjectId>) -> R<Option<D
     let Some(auth) = effective_direct_auth(ctx, &row)? else { return Ok(None) };
     let mine = super::reach::reaching(ctx, &row)?;
     let sealed = mine.sealed() || super::setting::straddles(&mine);
-    let in_vm = super::containment::kept(ctx, &row)? == Some(super::containment::Kept::Vm);
+    let in_vm = super::containment::kept_for_caller(ctx, &row)? == Some(super::containment::Kept::Vm);
     let ok = match project {
         _ if in_vm && (project.is_none() || row.project.as_ref() != project) => false,
         Some(project) if sealed => row.project.as_ref() == Some(project) && !super::setting::straddles(&mine),

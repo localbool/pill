@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { appSheets } from "./app-sheets.mjs";
+import { loadMany } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -315,48 +316,62 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
   assert.match(tsx.Dictation, /const setup = \(\) => setupSays\(props\.m, view\(\)\);/, "a runner on its way is said on the held row (setup-wait.test.mjs)");
 });
 
-/** `deviceState.ts`'s own words of when devices were last active, run as they are. */
+/** `since` and the `ago` it hands over to from a minute on, as the app has them. */
+const [{ since }, { ago }] = await loadMany(["settings/since", "kit/say"]);
+
+/** `deviceState.ts`'s own words of when devices were last active, run as they are over the app's own `ago`. */
 const deviceSays = () => {
   const state = read("settings/deviceState.ts");
-  const body = `${read("settings/since.ts")}\n${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
-  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { since, runsOf, deviceActivityOf, deviceLineOf, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function(js)();
+  const body = `${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, deviceActivityOf, deviceLineOf, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("ago", js)(ago);
 };
 
-test("how long ago: rounded to the nearest of a unit, and in the next one up where that makes a whole one of it", () => {
-  const { since } = deviceSays();
+test("how long ago in Settings: the seconds of the first minute, then the words every other screen says", () => {
   const [S, MIN, H, D] = [1000, 60_000, 3_600_000, 86_400_000];
-  const now = 1_798_378_415_356;
-  for (const [ago, text] of [
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  for (const [gone, text] of [
     [-5 * S, "0 s ago"],
     [0, "0 s ago"],
+    [999, "0 s ago"],
     [2 * S, "2 s ago"],
-    [59.4 * S, "59 s ago"],
-    [59.5 * S, "1 min ago"],
+    [59.5 * S, "59 s ago"],
+    [MIN - 1, "59 s ago"],
     [MIN, "1 min ago"],
-    [89 * S, "1 min ago"],
-    [90 * S, "2 min ago"],
-    [59 * MIN + 29 * S, "59 min ago"],
-    [59 * MIN + 30 * S, "1 h ago"],
-    [H - 1, "1 h ago"],
+    [2 * MIN - 1, "1 min ago"],
+    [14.9 * MIN, "14 min ago"],
+    [H - 1, "59 min ago"],
     [H, "1 h ago"],
-    [90 * MIN, "2 h ago"],
-    [23 * H + 29 * MIN, "23 h ago"],
-    [23 * H + 30 * MIN, "1 d ago"],
-    [D - 1, "1 d ago"],
+    [90 * MIN, "1 h ago"],
+    [D - 1, "23 h ago"],
     [D, "1 d ago"],
-    [36 * H, "2 d ago"],
-    [400 * D, "400 d ago"],
-  ]) assert.equal(since(now - ago, now), text, `${ago / S} s`);
-  // Every second of two days: no unit is ever said as many as make the next, and it never goes back.
-  const order = { s: 1, min: 60, h: 3600, d: 86_400 };
-  let last = 0;
-  for (let s = 0; s <= 2 * 86_400; s += 1) {
-    const [, n, unit] = since(now - s * S, now).match(/^(\d+) (s|min|h|d) ago$/);
-    assert.ok(Number(n) < { s: 60, min: 60, h: 24, d: Infinity }[unit], `${s} s: ${n} ${unit}`);
-    assert.ok(Number(n) * order[unit] >= last, `${s} s: ${n} ${unit} after ${last} s`);
-    last = Number(n) * order[unit];
+    [36 * H, "1 d ago"],
+    [7 * D - 1, "6 d ago"],
+    [7 * D, "20 Dec"],
+    [14 * D, "13 Dec"],
+    [361 * D, "31 Dec 2025"],
+  ]) assert.equal(since(now - gone, now), text, `${gone / S} s`);
+  // Every second of eight days: the seconds count up one by one, and from a minute on it is `ago`'s own word.
+  for (let s = 0; s <= 8 * 86_400; s += 1) assert.equal(since(now - s * S, now), s < 60 ? `${s} s ago` : ago(now - s * S, now), `${s} s`);
+  // A time that is not known, or is no moment.
+  for (const at of [undefined, null, 0, -1, Number.NaN, Infinity, "soon", String(now)]) assert.equal(since(at, now), "", String(at));
+});
+
+test("a device's More is called by its name and what it runs, so two of one name are told apart", () => {
+  const { runsOf } = deviceSays();
+  const js = ts.transpileModule(tsx.Devices.match(/export function deviceMoreLabel[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const label = new Function("runsOf", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf);
+  const name = "MacBook Air";
+  assert.equal(label({ name, os: "macOS 26", client: "Safari" }), "More for MacBook Air (macOS 26, Safari)");
+  assert.equal(label({ name, os: "macOS 15", client: "Chrome" }), "More for MacBook Air (macOS 15, Chrome)");
+  assert.equal(label({ name, os: "macOS 26" }), "More for MacBook Air (macOS 26)");
+  assert.equal(label({ name, client: "Safari" }), "More for MacBook Air (Safari)");
+  for (const none of [{}, { os: "", client: "" }, { os: null, client: null }]) assert.equal(label({ name, ...none }), "More for MacBook Air");
+  for (const blank of ["", "  ", null, undefined]) {
+    assert.equal(label({ name: blank, os: "iOS 26", client: "pill.dev app" }), "More for device (iOS 26, pill.dev app)");
+    assert.equal(label({ name: blank }), "More for device");
   }
+  assert.match(tsx.Devices, /\? \{ label: deviceMoreLabel\(x\), items: \[\{ value: "out", label: "Sign out", danger: true \}\]/);
 });
 
 test("signing out another device: the confirm says what it runs and when it was last active, so two of one name are told apart", () => {
@@ -367,6 +382,7 @@ test("signing out another device: the confirm says what it runs and when it was 
   const air = { id: "a", name: "MacBook Air", os: "macOS 26", client: "Safari", last_seen: now - 14 * 60_000 };
   assert.equal(which(air, now, true), "macOS 26, Safari, last active 14 min ago");
   assert.equal(which({ ...air, id: "b", os: "macOS 15", client: "Chrome", last_seen: now - 3 * 86_400_000 }, now, true), "macOS 15, Chrome, last active 3 d ago");
+  assert.equal(which({ ...air, os: "macOS 15", client: "Chrome", last_seen: now - 14 * 86_400_000 }, now, true), "macOS 15, Chrome, last active 13 Dec", "from a week on, the date");
   assert.equal(which({ ...air, connected: true }, now, true), "macOS 26, Safari, active now");
   assert.equal(which({ ...air, last_seen: undefined }, now, true), "macOS 26, Safari", "never seen: nothing is said of it");
   assert.equal(which({ id: "c", name: "Phone", last_seen: now - 14 * 60_000 }, now, true), "Last active 14 min ago");
@@ -393,6 +409,8 @@ test("when a device was last active: this one and any connected now, else how lo
   assert.deepEqual(deviceActivityOf({ id: "a", connected: true, last_seen: now - 60 * MIN }, false, now, true), active);
   assert.deepEqual(deviceActivityOf({ id: "a", last_seen: now - 14 * MIN }, false, now, true), { active: false, text: "14 min ago", title: "27 Dec 2026, 11:20" });
   assert.equal(deviceActivityOf({ id: "a", connected: false, last_seen: now - 3 * 24 * 60 * MIN }, false, now, true).text, "3 d ago");
+  assert.deepEqual(deviceActivityOf({ id: "a", last_seen: now - 14 * 24 * 60 * MIN }, false, now, true), { active: false, text: "13 Dec", title: "13 Dec 2026, 11:34" });
+  assert.equal(deviceActivityOf({ id: "a", last_seen: now - 361 * 24 * 60 * MIN }, false, now, true).text, "31 Dec 2025");
   // Within a minute it does not count the seconds; a hub's clock may be a little ahead.
   for (const [ago, text] of [[-5_000, "Just now"], [0, "Just now"], [59_999, "Just now"], [MIN, "1 min ago"]]) assert.equal(deviceActivityOf({ id: "a", last_seen: now - ago }, false, now, true).text, text, String(ago));
   assert.equal(deviceActivityOf({ id: "a", last_seen: now }, false, now, true).title, "27 Dec 2026, 11:34");
@@ -429,11 +447,13 @@ test("Notifications' devices: in Devices' order, each told by what it runs and w
   assert.equal(line({ os: "iOS 26", client: "pill.dev app", connected: true }), "iOS 26, pill.dev app, active now");
   assert.equal(line({ os: "macOS 26", client: "Safari", last_seen: now - 14 * 60_000 }), "macOS 26, Safari, last active 14 min ago");
   assert.equal(line({ os: "macOS 26", client: "Safari", last_seen: now - 5_000 }), "macOS 26, Safari, last active just now");
+  assert.equal(line({ os: "macOS 15", client: "Chrome", last_seen: now - 14 * 86_400_000 }), "macOS 15, Chrome, last active 13 Dec");
   assert.equal(line({ os: "macOS 14", client: "Firefox" }), "macOS 14, Firefox", "never seen: no dash");
   // With nothing said of what it runs, its first word is a sentence's.
   assert.equal(line({}, true), "This device");
   assert.equal(line({ connected: true }), "Active now");
   assert.equal(line({ last_seen: now - 14 * 60_000 }), "Last active 14 min ago");
+  assert.equal(line({ last_seen: now - 14 * 86_400_000 }), "Last active 13 Dec");
   assert.equal(line({}), "");
 
   const N = read("settings/Notifications.tsx");

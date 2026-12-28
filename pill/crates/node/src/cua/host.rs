@@ -65,6 +65,11 @@ impl super::CuaHost for NodeHost {
         node.shared.desktop_refusal(thread).map(str::to_owned)
     }
 
+    fn remote_desktop_refused(&self, thread: &ThreadId) -> Option<String> {
+        let Some(node) = self.node.upgrade() else { return Some("the node is stopping".into()) };
+        node.shared.thread_desktop_refusal(thread).map(str::to_owned)
+    }
+
     fn send_frame(&self, frame: NodeFrame) -> bool {
         match self.node.upgrade() {
             Some(node) => {
@@ -91,7 +96,34 @@ pub(crate) fn post_update_cua_resolved(status: &ComputerUseStatus) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cua::CuaHost;
     use pill_proto::cua::{CuaPermission, CuaPermissionState, CuaPermissions};
+
+    /// In a cloud sandbox a thread is refused the sandbox's own desktop and
+    /// not another machine's; one in an Isolated VM, under one, or that only
+    /// reads is refused both, and every thread is once the node is gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cloud_sandboxs_thread_may_drive_another_machine_and_a_confined_one_none() {
+        let place = crate::node::test_node::Place::new("cua-host");
+        let node = place.node().await;
+        let plain = place.thread(node.store(), "plain", None);
+        let inside = place.thread(node.store(), "inside", None);
+        let under = place.thread(node.store(), "under", Some(&inside));
+        let reader = place.thread(node.store(), "reader", None);
+        node.shared.vm.keep_in(inside.thread.as_str()).unwrap();
+        node.store().set_reads_only(&reader.thread, true).unwrap();
+        let host = NodeHost::new(&node);
+        node.shared.set_gateway_override(Some("http://127.0.0.1:9".into()));
+        assert_eq!(host.desktop_refused(&plain.thread).as_deref(), Some(crate::node::IN_SANDBOX));
+        assert_eq!(host.remote_desktop_refused(&plain.thread), None);
+        for (row, why) in [(&inside, "Isolated VM"), (&under, "Isolated VM"), (&reader, "only reads")] {
+            let refused = host.remote_desktop_refused(&row.thread).expect(&row.title);
+            assert!(refused.contains(why), "{}: {refused}", row.title);
+        }
+        node.engine.shutdown().await;
+        let gone = NodeHost { node: Weak::new() };
+        assert!(gone.remote_desktop_refused(&plain.thread).is_some(), "a node that is gone refuses");
+    }
 
     /// The check after an update's computer-use alert is resolved once every
     /// required permission is granted again, and only then.

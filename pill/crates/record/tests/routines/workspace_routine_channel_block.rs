@@ -417,6 +417,32 @@ fn a_workspace_routines_run_writes_nothing_straight_into_the_owners_assistant() 
     assert_eq!(row_of(&s.w, &mine).queued.len(), before + 2, "each handoff landed");
 }
 
+/// A run of the owner's own routine, and a helper of it, see his assistant
+/// thread, yet the index offers neither to ask it, as `thread.ask_peer`
+/// refuses both; an ordinary helper of his assistant is offered it.
+#[test]
+fn the_index_offers_no_routine_run_the_owners_assistant_to_ask() {
+    let mut s = setup();
+    let mine = s.mine.clone();
+    let his = assistant_routine(&mut s, "Bill reminder", None, None);
+    let run = routine_run(&mut s, &his, "Bill reminder", None);
+    let helper = under(&mut s, &run, ParentAs::Helper, "Look it up");
+    let other = under(&mut s, &mine, ParentAs::Helper, "Read the notes");
+    s.w.ok(s.w.member(), serde_json::from_value(serde_json::json!({ "name": "thread.register", "args": { "thread": mine, "title": "At work", "short_desc": "Doing its part." } })).unwrap());
+    let args = pill_proto::reads::ThreadsIndexArgs { all_projects: true, limit: 200, ..Default::default() };
+    for (by, offered) in [(&run, false), (&helper, false), (&other, true)] {
+        let index = s.w.store.threads_index(&World::agent(by), &args, s.w.now).unwrap();
+        let entry = index.threads.iter().find(|e| e.thread == mine).unwrap_or_else(|| panic!("the premise: {by}'s index lists the assistant"));
+        assert_eq!(entry.can_ask_peer, offered, "{by} on the owner's assistant");
+        let asked = s.w.send(World::agent(by), Command::ThreadAskPeer(ThreadAskPeer { thread: mine.clone(), text: "Is the bill paid?".into(), blocking: false, wait: None }));
+        match (offered, asked) {
+            (true, Ok(_)) => {}
+            (false, Err(refused)) => assert!(matches!(refused, Rejected::NotAllowed { .. }) && refused.to_string().contains("assistant_a2a_send"), "{by}: {refused}"),
+            (_, other) => panic!("{by}: {other:?}"),
+        }
+    }
+}
+
 /// `a2a_only`, the owner's own: a run of his assistant routine (tagged
 /// his, so the assistant holds nothing from it) and a helper of it see his
 /// assistant thread, yet write nothing straight into it either. `thread.send`,

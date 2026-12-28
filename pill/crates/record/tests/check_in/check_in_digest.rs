@@ -11,7 +11,7 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL};
+use pill_record::{RecordStore, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS, CHECK_IN, CHECK_IN_LINE, DIGEST_HEAD, DIGEST_MOST_BYTES, EVENT_COALESCE_MS, TOLD, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL};
 
 /// Every message waiting in the project's threads taken, as a turn would.
 fn drain(w: &mut World, project: &ProjectId) {
@@ -1271,6 +1271,219 @@ fn an_escalated_ask_counts_and_the_line_is_capped_in_id_order() {
     assert_eq!(named, filed[..10], "the first ten by id");
     let line = text.lines().find_map(|l| l.strip_prefix(&format!("  {UNASKED_ON_MEMBER_LABEL}: "))).expect("the line");
     assert!(line.ends_with("; +2 more"), "{line}");
+}
+
+// ------------------------------------- outside or parked, nothing to wake it
+
+/// The items the digest names as left outside, or parked, with nothing to
+/// wake them.
+fn unscheduled(w: &World, project: &ProjectId) -> Vec<ItemId> {
+    let (digest, text) = digest_now(w, project);
+    let named: Vec<ItemId> = digest.unscheduled_outside.iter().map(|u| u.item.clone()).collect();
+    assert!(digest.unscheduled_outside_count >= named.len() && (named.is_empty() == (digest.unscheduled_outside_count == 0)), "{text}");
+    match text.lines().find_map(|l| l.strip_prefix(&format!("  {UNSCHEDULED_OUTSIDE_LABEL}: "))) {
+        Some(line) => assert!(!named.is_empty() && named.iter().all(|item| line.contains(item.as_str())), "{text}"),
+        // Never said while there is none: not a byte of it, in the words or
+        // in the state.
+        None => {
+            assert!(named.is_empty() && !text.contains("nothing to wake it"), "{text}");
+            assert!(!serde_json::to_string(&digest).unwrap().contains("unscheduled_outside"), "{text}");
+        }
+    }
+    named
+}
+
+/// An item held by someone outside, filed by the project's Hive.
+fn outside(w: &mut World, hive: &ThreadId, outcome: &OutcomeId, title: &str) -> ItemId {
+    let mut file = item_under(outcome, title);
+    file.holder = Some(Holder::Outside { who: "The print shop".into() });
+    w.file(World::agent(hive), file).0
+}
+
+fn park(w: &mut World, hive: &ThreadId, item: &ItemId, until: Option<Millis>, event: Option<String>) {
+    w.ok(World::agent(hive), Command::ItemPark(ItemPark { item: item.clone(), until, event, epoch: None }));
+    assert_eq!(w.item(item).state, ItemState::Later);
+}
+
+/// Every wake pending on an item, cancelled one by one, as `wake.cancel`
+/// does: a parked item then stays parked with nothing to bring it back.
+fn cancel_wakes(w: &mut World, hive: &ThreadId, item: &ItemId) {
+    let pending: Vec<WakeId> =
+        w.store.all::<Wake>().unwrap().into_iter().filter(|wake| wake.state == WakeState::Pending && matches!(&wake.target, WakeTarget::Item { item: of } if of == item)).map(|wake| wake.id).collect();
+    assert!(!pending.is_empty(), "the premise: it had a wake");
+    for wake in pending {
+        w.ok(World::agent(hive), Command::WakeCancel(OnWake { wake }));
+    }
+}
+
+/// An open item held outside is named until something will wake it: a wake
+/// at a time, a wake on an event alone (due at no time), a park, or an open
+/// wait. Once that is gone it is named again.
+#[test]
+fn an_item_held_outside_is_named_until_something_will_wake_it() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (job, _) = w.file(World::agent(&hive), held_for(&outcome, "Lay out the kit", &workhorse));
+    assert!(unscheduled(&w, &project).is_empty(), "held for an agent, it is no wait on anyone outside");
+    let proofs = outside(&mut w, &hive, &outcome, "Proofs from the print shop");
+    assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs));
+    let (_, text) = digest_now(&w, &project);
+    assert!(text.contains(&format!("  {UNSCHEDULED_OUTSIDE_LABEL}: Proofs from the print shop `{proofs}`")), "{text}");
+    let (_, told) = scheduled(&mut w, &project);
+    assert!(section(&told, UNSCHEDULED_OUTSIDE_LABEL).contains(proofs.as_str()), "a scheduled check-in is told: {told}");
+
+    // A wake at a time, then one on an event alone: neither is named.
+    let target = || WakeTarget::Item { item: proofs.clone() };
+    let due = w.now + DAY;
+    w.ok(World::agent(&hive), Command::WakeSet(WakeSet { id: None, target: target(), due_at: Some(due), event: None }));
+    assert_eq!(w.item(&proofs).wake_due, Some(due));
+    assert!(unscheduled(&w, &project).is_empty());
+    cancel_wakes(&mut w, &hive, &proofs);
+    assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "its wake cancelled");
+    w.ok(World::agent(&hive), Command::WakeSet(WakeSet { id: None, target: target(), due_at: None, event: Some(format!("item.closed:{job}")) }));
+    assert_eq!(w.item(&proofs).wake_due, None, "the premise: due at no time");
+    assert!(unscheduled(&w, &project).is_empty(), "an event will wake it");
+    cancel_wakes(&mut w, &hive, &proofs);
+
+    // Parked until a date: not named, until that date brings it back open
+    // with the reply still to come.
+    let until = w.now + DAY;
+    park(&mut w, &hive, &proofs, Some(until), None);
+    assert!(unscheduled(&w, &project).is_empty());
+    w.pass(DAY + MINUTE);
+    w.tick();
+    let back = w.item(&proofs);
+    assert!(back.state == ItemState::Open && matches!(back.holder, Holder::Outside { .. }) && back.wake_due.is_none(), "{back:?}");
+    assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs), "parked again if it still waits");
+
+    // An open wait: not named; cleared, named.
+    let mut waiting = item_under(&outcome, "The shop's invoice");
+    waiting.holder = Some(Holder::Outside { who: "The print shop".into() });
+    waiting.waits_on = vec![NewWait { on: WaitOn::Item { item: job.clone() }, stuck_after: None, when: None, on_skip: Default::default() }];
+    let (waiting, _) = w.file(World::agent(&hive), waiting);
+    assert!(w.item(&waiting).open_waits().next().is_some(), "the premise: it waits");
+    assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs));
+    w.close(&job, "laid out");
+    let mut both = vec![proofs.clone(), waiting];
+    both.sort();
+    assert_eq!(unscheduled(&w, &project), both);
+
+    // Done: no longer owed, so not named.
+    for item in &both {
+        w.close(item, "arrived");
+    }
+    assert!(unscheduled(&w, &project).is_empty());
+}
+
+/// An open ask about an item held outside, the owner's or Hive's, is heard
+/// when it is answered: not named while it is open.
+#[test]
+fn an_open_ask_about_an_item_held_outside_quiets_the_line() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let worker = w.thread_in(&project, &workhorse, "Kit proofs");
+    let proofs = outside(&mut w, &hive, &outcome, "Proofs from the print shop");
+    for by in [&hive, &worker] {
+        assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&proofs));
+        let ask = raise_on(&mut w, by, &proofs, "Chase the print shop?");
+        assert_eq!(w.ask(&ask).for_hive.is_some(), by == &worker);
+        assert!(unscheduled(&w, &project).is_empty());
+        w.ok(World::agent(by), Command::AskWithdraw(AskWithdraw { note_files: Vec::new(), note_stored: Vec::new(), note_refs: Vec::new(), kept_files: Vec::new(), retention_sources: Default::default(), ask, note: String::new() }));
+    }
+    assert_eq!(unscheduled(&w, &project), [proofs]);
+}
+
+/// An ask the project's work does not see, raised behind a sealed wall
+/// about its item, never quiets the line, nor is it named.
+#[test]
+fn a_sealed_walls_ask_never_quiets_the_outside_line() {
+    let mut w = World::new();
+    let (project, hive, outcome, _) = launch(&mut w);
+    let proofs = outside(&mut w, &hive, &outcome, "Proofs from the print shop");
+    let vault = sealed_project(&mut w, "Client A");
+    let sealed = w.thread(Some(&vault), "Client A plans");
+    let me = w.member();
+    let mut part = PartKind::Approve.example();
+    part["id"] = "p1".into();
+    let ask = raise_as(&mut w, me, Some(&sealed), Some(&proofs), "Chase the print shop?", part);
+    assert!(w.ask(&ask).state == AskState::Open && w.ask(&ask).project.as_ref() == Some(&project), "the premise: open, under the project");
+    assert_eq!(unscheduled(&w, &project), [proofs]);
+    assert!(!digest_now(&w, &project).1.contains(ask.as_str()));
+}
+
+/// A parked item is named only once nothing will bring it back: parked
+/// until a time or on an event alone it is not, its park's wake cancelled
+/// it is, unless an open wait still will.
+#[test]
+fn a_parked_item_is_named_only_once_nothing_will_bring_it_back() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (job, _) = w.file(World::agent(&hive), held_for(&outcome, "Lay out the kit", &workhorse));
+    let (kit, _) = w.file(World::agent(&hive), held_for(&outcome, "Print the kit", &workhorse));
+
+    let until = w.now + DAY;
+    park(&mut w, &hive, &kit, Some(until), None);
+    assert!(w.item(&kit).wake_due.is_some() && unscheduled(&w, &project).is_empty());
+    // On an event alone it is due at no time, and still comes back.
+    park(&mut w, &hive, &kit, None, Some(format!("item.closed:{job}")));
+    assert_eq!(w.item(&kit).wake_due, None, "the premise: due at no time");
+    assert!(unscheduled(&w, &project).is_empty());
+    // Likewise on an ask's answer: no due time and no wait, only its wake.
+    let ask = raise(&mut w, &hive, "May we print?");
+    park(&mut w, &hive, &kit, None, Some(format!("ask.answered:{ask}")));
+    let parked = w.item(&kit);
+    assert!(parked.wake_due.is_none() && parked.waits_on.is_empty(), "the premise: {parked:?}");
+    assert!(unscheduled(&w, &project).is_empty(), "the answer will wake it");
+    // Its wake cancelled, it stays parked for good.
+    cancel_wakes(&mut w, &hive, &kit);
+    assert_eq!(w.item(&kit).state, ItemState::Later);
+    assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&kit));
+    // An open wait on it: whatever clears it is heard.
+    w.ok(World::agent(&hive), Command::ItemWait(ItemWait { item: kit.clone(), on: vec![NewWait { on: WaitOn::Item { item: job.clone() }, stuck_after: None, when: None, on_skip: Default::default() }], replace: false }));
+    assert!(w.item(&kit).state == ItemState::Later && w.item(&kit).open_waits().next().is_some(), "the premise: parked and waiting");
+    assert!(unscheduled(&w, &project).is_empty());
+}
+
+/// A hold in Hive's ledger keeps an open item off the line while it lasts;
+/// expired, it is named again. A parked item cannot be held (the ledger
+/// skips it), so it stays named until it has a wake. The line names at most
+/// ten, by item id, and counts the rest.
+#[test]
+fn a_ledger_hold_quiets_the_outside_line_until_it_expires_and_the_line_is_capped() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let proofs = outside(&mut w, &hive, &outcome, "Proofs from the print shop");
+    let (kit, _) = w.file(World::agent(&hive), held_for(&outcome, "Print the kit", &workhorse));
+    let until = w.now + DAY;
+    park(&mut w, &hive, &kit, Some(until), None);
+    cancel_wakes(&mut w, &hive, &kit);
+    // Work of its own keeps the project's schedule going: with none, only
+    // the daily Horizon check would open a check-in.
+    w.file(World::agent(&hive), held_for(&outcome, "Book the venue", &workhorse));
+    let mut both = vec![proofs.clone(), kit.clone()];
+    both.sort();
+    assert_eq!(unscheduled(&w, &project), both);
+    for item in &both {
+        w.ok(World::agent(&hive), Command::ProjectSetCheckInLedger(hold(item, "the shop replies on Friday", "its reply is in")));
+    }
+    assert_eq!(unscheduled(&w, &project), std::slice::from_ref(&kit), "only an open item is held");
+    // Told at two check-ins, then expired.
+    for _ in 0..2 {
+        scheduled(&mut w, &project);
+    }
+    assert_eq!(unscheduled(&w, &project), both, "expired: named again");
+
+    let mut all = both;
+    for n in 0..10 {
+        all.push(outside(&mut w, &hive, &outcome, &format!("Reply {n} from the venue")));
+    }
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 12, "the premise: twelve items");
+    assert_eq!(digest_now(&w, &project).0.unscheduled_outside_count, 12);
+    assert_eq!(unscheduled(&w, &project), all[..10], "the first ten by id");
+    let (_, text) = digest_now(&w, &project);
+    assert!(section(&text, UNSCHEDULED_OUTSIDE_LABEL).ends_with("; +2 more"), "{text}");
 }
 
 // -------------------------------------- ready blind spot (actionable first)

@@ -12,6 +12,7 @@ import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-j
 import type { JSX } from "@solidjs/web";
 import { BRAND_NAMES, cardBrand, cardLeast, cardMost, cardNumberProblem, cvvProblem, digitsOf, expiryProblem, formatCardNumber, formatExpiry, luhnOk, parseOtpauth, totpProblem } from "@pill/sync/vault";
 import type { CardBrand, SecretFieldInput, SecretFieldSpec, SecretKind } from "@pill/sync/vault";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "./bits";
 
 /** What the caller does with the fields. */
@@ -261,7 +262,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
                 onInput={(e) => onInput(f, e.currentTarget, e as InputEvent)}
                 onBlur={(e) => say(f.key, problemOf(f, e.currentTarget.value, e.currentTarget.value !== ""))}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.isComposing) {
+                  if (e.key === "Enter" && !isImeComposing(e)) {
                     e.preventDefault();
                     props.onEnter?.();
                   }

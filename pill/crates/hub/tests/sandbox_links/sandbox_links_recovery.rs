@@ -10,6 +10,8 @@
 //!   again, under a new link) for the turn it cut mid-flight, and for a
 //!   message whose turn it never began; a hub restart arms that again, and
 //!   past its time to live it is let go with one note.
+//! - A sandbox that outlives a rollback of the hub's databases sends again
+//!   what the hub lost of its threads, and goes on from there.
 //! - A terminal's shell open in a sandbox with no turn has it reached again
 //!   after a hub restart too, its server never restarted for it.
 //!
@@ -33,7 +35,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
-use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome, THREAD_BASES_FEATURE, WIRE_VERSION};
+use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome, HUB_RESTORE_RECENT_MS, THREAD_BASES_FEATURE, WIRE_VERSION};
 use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -338,6 +340,8 @@ struct Setup {
     member: Client,
     conns: mpsc::UnboundedReceiver<Conn>,
     provider: SandboxProvider,
+    /// The links of hubs since stopped, kept open ([`Setup::restart_keeping`]).
+    kept: Vec<Conn>,
 }
 
 async fn setup(name: &str, tweak: impl FnOnce(&mut Config)) -> Setup {
@@ -370,7 +374,7 @@ async fn setup(name: &str, tweak: impl FnOnce(&mut Config)) -> Setup {
     member.harness("a-harness");
     member.done("sandbox_provider.add", json!({ "kind": "custom", "plugin": program.display().to_string(), "name": "Mock Cloud" }));
     let provider = hub.record.read(|s| s.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == "Mock Cloud").expect("the provider");
-    Setup { _scratch: scratch, config, owner, here, hub, clock, member, conns, provider }
+    Setup { _scratch: scratch, config, owner, here, hub, clock, member, conns, provider, kept: Vec::new() }
 }
 
 /// Quick to say a sandbox is away, and to wake it again: a turn cut so is
@@ -387,12 +391,29 @@ fn quick(config: &mut Config) {
 impl Setup {
     /// The hub stopped and started again on what it kept.
     async fn restart(self) -> Setup {
-        let Setup { _scratch, config, owner, here, hub, clock, member, conns, provider } = self;
+        self.restart_over(|_| {}).await
+    }
+
+    /// [`Setup::restart`], with `conn`, the link the hub had, kept open to
+    /// the test's end. A stopped hub's process is gone, but here its tasks
+    /// live on: told the link dropped, it would dial again a second later
+    /// while a turn runs or a terminal is open, and the test could take that
+    /// link for the new hub's and wait on it for nothing.
+    async fn restart_keeping(mut self, conn: Conn) -> Setup {
+        self.kept.push(conn);
+        self.restart().await
+    }
+
+    /// [`Setup::restart`], with `between` done to the hub's folder while it
+    /// is stopped.
+    async fn restart_over(self, between: impl FnOnce(&Path)) -> Setup {
+        let Setup { _scratch, config, owner, here, hub, clock, member, conns, provider, kept } = self;
         drop(member);
         hub.stop().await;
+        between(&config.data);
         let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
         let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
-        Setup { _scratch, config, owner, here, hub, clock, member, conns, provider }
+        Setup { _scratch, config, owner, here, hub, clock, member, conns, provider, kept }
     }
 
     fn thread(&mut self, title: &str) -> ThreadId {
@@ -1272,6 +1293,15 @@ async fn a_message_its_sandbox_never_began_is_refused_with_one_note_past_its_tim
 /// Grants `helper` leave to run over `conn`'s link, as a sub-agent of
 /// `thread`, and begins its turn.
 async fn link_helper(s: &Setup, conn: &mut Conn, thread: &ThreadId) -> ThreadId {
+    let helper = grant_helper(conn, thread).await;
+    conn.send(&NodeFrame::Entry(mark_piece(&helper, 1, started()))).await;
+    wait_for("the helper's turn to be open", || s.hub.transcripts.view(&helper).is_some_and(|v| v.turn_open)).await;
+    helper
+}
+
+/// Grants a helper of `thread` leave to run over `conn`'s link, nothing of
+/// it begun.
+async fn grant_helper(conn: &mut Conn, thread: &ThreadId) -> ThreadId {
     let helper: ThreadId = IdGen::new().id(now_ms());
     let asked = pill_proto::wire::HelperFrame { thread: helper.clone(), parent: thread.clone(), title: "Look it up".into(), harness: "a-harness".into(), model: None, at: now_ms(), role: None };
     conn.send(&NodeFrame::Helper(asked)).await;
@@ -1283,8 +1313,6 @@ async fn link_helper(s: &Setup, conn: &mut Conn, thread: &ThreadId) -> ThreadId 
         })
         .await;
     assert!(granted.is_ok(), "refused: {granted:?}");
-    conn.send(&NodeFrame::Entry(mark_piece(&helper, 1, started()))).await;
-    wait_for("the helper's turn to be open", || s.hub.transcripts.view(&helper).is_some_and(|v| v.turn_open)).await;
     helper
 }
 
@@ -1477,8 +1505,7 @@ async fn a_handed_message_a_start_finds_no_sandbox_for_stays_queued_and_runs_onc
     s.down(true);
     // Stopped with the link up, so nothing of the stopping hub races the
     // start the next one makes.
-    let mut s = s.restart().await;
-    drop(conn);
+    let mut s = s.restart_keeping(conn).await;
     wait_for("the message parked for its sandbox", || s.hub.transcripts.view(&thread).and_then(|v| v.pending_recovery).is_some_and(|p| p.parked && p.unstarted)).await;
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     let queued = s.queued(&thread);
@@ -3102,8 +3129,7 @@ async fn an_open_terminals_sandbox_is_reached_again_as_it_is_after_a_hub_restart
 
     std::fs::write(s.here.join("version"), "0.0.1").unwrap();
     s.clock.advance(20 * 60_000);
-    let mut s = s.restart().await;
-    drop(conn);
+    let mut s = s.restart_keeping(conn).await;
     let mut conn = s.dialled().await;
     assert_eq!(conn.sandbox, sandbox, "the one a terminal is open in");
     let links = s.hub.sandbox_links.clone();
@@ -3204,8 +3230,7 @@ async fn a_restart_never_starts_a_slow_server_anew_under_a_terminal_and_held_wor
     // Its server refuses every link for now.
     let at = s.here.join("boxes").join(&sandbox);
     std::fs::rename(at.join("secret"), at.join("kept")).unwrap();
-    let mut s = s.restart().await;
-    drop(conn);
+    let mut s = s.restart_keeping(conn).await;
     assert_eq!(s.member.thread(thread.as_str()).0["holds_work"], true);
     wait_for("the first reach and two tries more", || s.reaches() >= reaches + 3).await;
     assert_eq!(s.bootstraps(), bootstraps, "never started anew");
@@ -3214,4 +3239,255 @@ async fn a_restart_never_starts_a_slow_server_anew_under_a_terminal_and_held_wor
     assert_eq!(conn.sandbox, sandbox);
     let _conn = dropped_and_dialled(&mut s, &thread, conn, DROP_REDIALS).await;
     assert_eq!((s.bootstraps(), s.creates()), (bootstraps, 1), "the same server all along");
+}
+
+/// The databases in the hub's folder `data`, their logs with them.
+fn databases(data: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(data).unwrap().map(|file| file.unwrap().path());
+    files.filter(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(".db") || name.ends_with(".db-wal") || name.ends_with(".db-shm"))).collect()
+}
+
+/// Copies the databases of the folder `from` into `to`, in place of its own.
+fn put_databases(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for old in databases(to) {
+        std::fs::remove_file(old).unwrap();
+    }
+    for file in databases(from) {
+        std::fs::copy(&file, to.join(file.file_name().unwrap())).unwrap();
+    }
+}
+
+impl Setup {
+    /// Where the copy a watchdog makes before an update is kept.
+    fn copy_dir(&self) -> PathBuf {
+        self._scratch.dir.join("copy")
+    }
+
+    /// The hub updated: its databases copied while it is stopped.
+    ///
+    /// `conn` is kept open, as [`Setup::restart_keeping`] keeps it.
+    async fn updated(mut self, conn: Conn) -> Setup {
+        self.kept.push(conn);
+        let copy = self.copy_dir();
+        self.restart_over(|data| put_databases(data, &copy)).await
+    }
+
+    /// The update failed: the databases put back to that copy, and said so
+    /// beside them, as `pill-watchdog` does. `conn` is kept open, as
+    /// [`Setup::restart_keeping`] keeps it.
+    async fn rolled_back(self, conn: Conn) -> Setup {
+        self.rolled_back_ago(conn, 0).await
+    }
+
+    /// [`Setup::rolled_back`], said to be `ago` ms back.
+    async fn rolled_back_ago(mut self, conn: Conn, ago: i64) -> Setup {
+        self.kept.push(conn);
+        let copy = self.copy_dir();
+        let at = now_ms() - ago;
+        self.restart_over(|data| {
+            put_databases(&copy, data);
+            let said = pill_watchdog::restored_path(data);
+            std::fs::create_dir_all(said.parent().unwrap()).unwrap();
+            std::fs::write(said, json!({ "rollback_id": "r1", "from": "0.1.0", "to": "0.2.0", "at": at, "copy_at": at - 60_000 }).to_string()).unwrap();
+        })
+        .await
+    }
+
+    /// The hub holds `thread` up to piece `last`, with no gap.
+    async fn holds(&self, thread: &ThreadId, last: u64) {
+        wait_for("the hub to hold every piece", || self.hub.transcripts.view(thread).is_some_and(|v| v.last_seq == last)).await;
+        assert_eq!(self.hub.transcripts.view(thread).unwrap().gap_at, 0, "no gap");
+    }
+}
+
+/// What a sandbox's `pill-node` keeps of a thread: every piece it wrote,
+/// and how far the hub acknowledged them. It goes by a welcome as the
+/// node's `Store::welcome` does: only a thread the welcome names is put
+/// back, and it numbers on from its own last piece whatever the hub holds.
+struct Spool {
+    thread: ThreadId,
+    pieces: Vec<EntryFrame>,
+    acked: u64,
+}
+
+impl Spool {
+    fn of(thread: &ThreadId) -> Spool {
+        Spool { thread: thread.clone(), pieces: Vec::new(), acked: 0 }
+    }
+
+    /// Welcomed on `conn`: sends what waits, how many pieces.
+    async fn welcomed(&mut self, conn: &mut Conn) -> usize {
+        if let Some(have) = conn.have.iter().find(|have| have.thread == self.thread) {
+            self.acked = self.acked.min(have.seq);
+        }
+        let waits: Vec<EntryFrame> = self.pieces.iter().filter(|piece| piece.seq > self.acked).cloned().collect();
+        for piece in &waits {
+            conn.send(&NodeFrame::Entry(piece.clone())).await;
+        }
+        waits.len()
+    }
+
+    /// A whole turn written and sent, and held by the hub. Its last piece.
+    async fn turn(&mut self, s: &Setup, conn: &mut Conn) -> u64 {
+        let seq = self.pieces.len() as u64 + 1;
+        let turn = [mark_piece(&self.thread, seq, started()), text_piece(&self.thread, seq + 1, seq, false, "Done."), mark_piece(&self.thread, seq + 2, ended(TurnOutcome::Completed))];
+        for piece in turn {
+            conn.send(&NodeFrame::Entry(piece.clone())).await;
+            self.pieces.push(piece);
+        }
+        s.holds(&self.thread, seq + 2).await;
+        self.acked = seq + 2;
+        seq + 2
+    }
+}
+
+async fn applied(conn: &mut Conn, turn: &StartTurn) {
+    conn.send(&NodeFrame::Applied(Applied { id: turn.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+}
+
+/// The next turn handed but `done`, which the sandbox ran before: handed
+/// again, it is answered as done and not run.
+async fn handed_but(conn: &mut Conn, thread: &ThreadId, done: &StartTurn) -> StartTurn {
+    loop {
+        let turn = conn.handed(thread).await;
+        if turn.id != done.id {
+            return turn;
+        }
+        applied(conn, &turn).await;
+    }
+}
+
+/// A sandbox ran a turn the hub then lost: its watchdog put the databases
+/// back to a copy made as that turn was handed and not begun. Its link's
+/// welcome names the thread at 0, so it sends the turn again from the
+/// first piece: the turn, handed again and answered as done, ends as it
+/// did, never as one that never started, and the next one is numbered on
+/// from it with no gap. `answers_first`: the turn handed again is answered
+/// before what it wrote is sent, or after. `ago`: how long before the hub's
+/// start the rollback was, in ms.
+async fn a_turn_lost_to_a_rollback_comes_back(name: &str, answers_first: bool, ago: i64) {
+    let mut s = setup(name, |_| {}).await;
+    let thread = s.thread("Rolled back");
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Go" }));
+    let mut conn = s.dialled().await;
+    let first = conn.handed(&thread).await;
+    let (sandbox, link) = (conn.sandbox.clone(), s.link(&thread));
+    let mut s = s.updated(conn).await;
+
+    // On the update: the turn runs, and all of it is acknowledged.
+    let mut conn = s.dialled().await;
+    let mut spool = Spool::of(&thread);
+    assert_eq!(spool.welcomed(&mut conn).await, 0);
+    let turn = conn.handed(&thread).await;
+    assert_eq!(turn.id, first.id, "the same turn handed again");
+    applied(&mut conn, &turn).await;
+    let last = spool.turn(&s, &mut conn).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+
+    let mut s = s.rolled_back_ago(conn, ago).await;
+    assert!(s.hub.transcripts.last_restore().is_some(), "the rollback read");
+    assert_eq!(s.hub.transcripts.recent_restore().is_some(), ago < HUB_RESTORE_RECENT_MS, "recent only within its window");
+    assert_eq!(s.hub.transcripts.view(&thread).map(|v| v.last_seq), Some(0), "lost with the rollback");
+    let mut conn = s.dialled().await;
+    assert_eq!((conn.sandbox.clone(), s.link(&thread)), (sandbox, link), "the same sandbox, over the same link");
+    assert_eq!(conn.have.iter().find(|a| a.thread == thread).map(|a| a.seq), Some(0), "named at 0: {:?}", conn.have);
+    if answers_first {
+        let again = conn.handed(&thread).await;
+        assert_eq!(again.id, first.id, "the same frame, which the sandbox has done");
+        applied(&mut conn, &again).await;
+    }
+    assert_eq!(spool.welcomed(&mut conn).await, 3, "sent again from the first piece");
+    s.holds(&thread, last).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(s.how_ended(&thread), "completed");
+
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Again" }));
+    let next = handed_but(&mut conn, &thread, &first).await;
+    assert_eq!(next.message.text, "Again");
+    applied(&mut conn, &next).await;
+    let last = spool.turn(&s, &mut conn).await;
+    assert_eq!(last, 6, "numbered on from what it had written");
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(s.how_ended(&thread), "completed");
+    assert!(!s.notices().contains("never ran"), "{}", s.notices());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_lost_to_a_rollback_comes_back_once_answered_as_done() {
+    a_turn_lost_to_a_rollback_comes_back("sbx-rollback-answered", true, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_lost_to_a_rollback_comes_back_before_it_is_answered() {
+    a_turn_lost_to_a_rollback_comes_back("sbx-rollback-replayed", false, 0).await;
+}
+
+/// The sandbox is reached again only once the rollback is no longer recent
+/// (it slept through it): its own thread is still named at 0, as its
+/// sandbox was not made fresh for one that had said something.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_lost_to_a_rollback_no_longer_recent_comes_back() {
+    a_turn_lost_to_a_rollback_comes_back("sbx-rollback-old", true, HUB_RESTORE_RECENT_MS + 60 * 60 * 1_000).await;
+}
+
+/// The copy put back is from before the lost turn's message: the record
+/// knows nothing of it. The next message is handed as the sandbox is
+/// reached for it, ahead of what it sends again: every piece is taken in
+/// order all the same, the message is handed once, and the thread rests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_handed_ahead_of_a_turn_the_rollback_lost_whole_runs_once() {
+    let mut s = setup("sbx-rollback-unknown", |_| {}).await;
+    let thread = s.thread("Rolled back whole");
+    let (links, id, provider) = (s.hub.sandbox_links.clone(), thread.clone(), s.provider.clone());
+    let made = tokio::spawn(async move { links.ensure_ready(&id, std::slice::from_ref(&provider), EnsureOpts::default()).await });
+    let conn = s.dialled().await;
+    made.await.unwrap().expect("its sandbox linked");
+    let mut s = s.updated(conn).await;
+
+    s.member.done("thread.send", json!({ "thread": thread, "text": "First" }));
+    let mut conn = s.dialled().await;
+    let mut spool = Spool::of(&thread);
+    spool.welcomed(&mut conn).await;
+    let lost = conn.handed(&thread).await;
+    applied(&mut conn, &lost).await;
+    let last = spool.turn(&s, &mut conn).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+
+    let mut s = s.rolled_back(conn).await;
+    s.member.done("thread.send", json!({ "thread": thread, "text": "Second" }));
+    let mut conn = s.dialled().await;
+    let second = conn.handed(&thread).await;
+    assert_eq!(second.message.text, "Second");
+    applied(&mut conn, &second).await;
+    assert_eq!(spool.welcomed(&mut conn).await, 3, "sent again from the first piece: {:?}", conn.have);
+    s.holds(&thread, last).await;
+    let last = spool.turn(&s, &mut conn).await;
+    s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    assert_eq!(s.how_ended(&thread), "completed");
+    conn.hands_no_turn_of(&thread, Duration::from_millis(1_500)).await;
+    assert!(!s.notices().contains("never ran"), "{}", s.notices());
+}
+
+/// A helper over the link the copy knows, whose every piece came after it,
+/// is named at 0 beside its parent, and what it sends again is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_helpers_pieces_lost_to_a_rollback_are_sent_again() {
+    let mut s = setup("sbx-rollback-helper", |_| {}).await;
+    let thread = s.thread("With a helper");
+    let (mut conn, seq) = s.turn_open(&thread, "Start").await;
+    let helper = grant_helper(&mut conn, &thread).await;
+    let mut s = s.updated(conn).await;
+
+    let mut conn = s.dialled().await;
+    let mut spool = Spool::of(&helper);
+    spool.welcomed(&mut conn).await;
+    let last = spool.turn(&s, &mut conn).await;
+
+    let mut s = s.rolled_back(conn).await;
+    let mut conn = s.dialled().await;
+    let named = |thread: &ThreadId| conn.have.iter().find(|a| &a.thread == thread).map(|a| a.seq);
+    assert_eq!((named(&thread), named(&helper)), (Some(seq), Some(0)), "{:?}", conn.have);
+    assert_eq!(spool.welcomed(&mut conn).await, 3);
+    s.holds(&helper, last).await;
 }

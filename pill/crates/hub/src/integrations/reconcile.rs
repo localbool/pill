@@ -96,6 +96,8 @@ pub struct Want {
     /// sharing one folder, each): one edited or toggled moves it, and what
     /// failed under an older one is forgotten.
     pub connection_rev: Revision,
+    /// The built-ins that want it (built-ins sharing one folder, each).
+    pub integrations: BTreeSet<String>,
 }
 
 /// What the record says, as one read.
@@ -212,8 +214,11 @@ pub fn plan(catalog: &Catalog, snapshot: &Snapshot, conn: impl Fn(&NodeId) -> Op
             let key = ReconcileKey { node, plugin_id: order.plugin_id.clone(), version: order.version.clone().unwrap_or_default() };
             wants
                 .entry(key.clone())
-                .and_modify(|want| want.connection_rev = want.connection_rev.max(connection.rev))
-                .or_insert_with(|| Want { key, conn, order: order.clone(), connection_rev: connection.rev });
+                .and_modify(|want| {
+                    want.connection_rev = want.connection_rev.max(connection.rev);
+                    want.integrations.insert(connection.integration_id.clone());
+                })
+                .or_insert_with(|| Want { key, conn, order: order.clone(), connection_rev: connection.rev, integrations: BTreeSet::from([connection.integration_id.clone()]) });
         }
     }
     wants.into_values().collect()
@@ -272,7 +277,8 @@ impl Retry {
 
 /// How an install ended.
 enum Ended {
-    Installed,
+    /// Installed, at the version its machine said (when it said one).
+    Installed(Option<String>),
     /// The machine answered: it failed there, or refused.
     Answered(String),
     /// It never reached the machine, or no answer came.
@@ -281,8 +287,8 @@ enum Ended {
 
 #[derive(Default)]
 struct State {
-    /// The connection each key was installed on.
-    reconciled: HashMap<ReconcileKey, u64>,
+    /// What each key's machine last installed, and on which connection.
+    reconciled: HashMap<ReconcileKey, Reconciled>,
     in_flight: HashSet<ReconcileKey>,
     retry: HashMap<ReconcileKey, Retry>,
     /// What the last pass wanted: none while the hub is paused or off. An
@@ -290,6 +296,62 @@ struct State {
     wanted: HashSet<ReconcileKey>,
     /// The record's revision last planned from.
     planned: Option<Revision>,
+    /// What the last pass wanted, as [`IntegrationReconciler::status`]
+    /// says it: the built-ins that want each key, and whether its machine
+    /// was connected for an install then.
+    shown: BTreeMap<ReconcileKey, (BTreeSet<String>, bool)>,
+}
+
+/// An install a machine said it made: kept while its key is wanted, and
+/// across the hub paused and resumed, its version with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Reconciled {
+    /// The connection it was made on.
+    conn: u64,
+    /// The version the machine said, else the one pinned.
+    version: String,
+}
+
+/// Where a key stands ([`IntegrationReconciler::status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinState {
+    /// Its machine installed the pinned version (on this connection or one
+    /// before it).
+    Current,
+    /// An install is under way, or waiting for room.
+    Installing,
+    /// An install failed, and is tried again after its wait.
+    Retrying,
+    /// Its machine answered it failed [`MAX_ANSWERED_FAILURES`] times: let
+    /// be until its pin moves, its connection changes, or the hub starts
+    /// again. Settings' own install is the way on.
+    Held,
+    /// Its machine is away, or not one an install runs on now.
+    Away,
+    /// Wanted, not yet started.
+    Pending,
+}
+
+/// One machine's pinned install of a connected built-in: what this hub
+/// pins, what the machine said it installed, and where it stands. Never a
+/// machine's reason (it is said in the hub's log alone).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct PinStatus {
+    pub node: NodeId,
+    /// The built-ins that want it, sorted.
+    pub integration_ids: Vec<String>,
+    pub plugin_id: String,
+    pub pinned_version: String,
+    /// What the machine said it last installed at this pin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub installed_version: Option<String>,
+    pub state: PinState,
+    /// Failures counted since it was last installed (answered and not).
+    pub failures: u32,
+    /// Seconds until it is tried again, while it is [`PinState::Retrying`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_in_secs: Option<u64>,
 }
 
 /// A key under way, let go however its task ends.
@@ -402,7 +464,9 @@ impl IntegrationReconciler {
     pub fn reconcile(&self, snapshot: &Snapshot) {
         // Paused or off, nothing starts, and nothing waiting for room runs.
         if !snapshot.running {
-            lock(&self.state).wanted.clear();
+            let mut state = lock(&self.state);
+            state.wanted.clear();
+            state.shown.clear();
             return;
         }
         // With nothing connected there is nothing to want, and the built-ins'
@@ -412,6 +476,7 @@ impl IntegrationReconciler {
         let start: Vec<(Want, u64)> = {
             let mut state = lock(&self.state);
             state.wanted = wants.iter().map(|want| want.key.clone()).collect();
+            state.shown = wants.iter().map(|want| (want.key.clone(), (want.integrations.clone(), want.conn.is_some()))).collect();
             let State { reconciled, retry, wanted, in_flight, .. } = &mut *state;
             // No longer wanted: forgotten, so wanted again (a pin moved, a
             // connection paused and resumed) it is tried afresh.
@@ -436,7 +501,7 @@ impl IntegrationReconciler {
                     }
                 }
                 let Some(conn) = want.conn else { continue };
-                if reconciled.get(&want.key) == Some(&conn) || in_flight.contains(&want.key) {
+                if reconciled.get(&want.key).is_some_and(|made| made.conn == conn) || in_flight.contains(&want.key) {
                     continue;
                 }
                 if retry.get(&want.key).is_some_and(|retry| !retry.due(conn, now)) {
@@ -468,7 +533,7 @@ impl IntegrationReconciler {
             }
             let integration = order.integration_id.clone();
             let ended = match world.install(&key.node, order).await {
-                Ok(IntegrationResult::Installed { installed: true, .. }) => Ended::Installed,
+                Ok(IntegrationResult::Installed { installed: true, version, .. }) => Ended::Installed(version),
                 Ok(IntegrationResult::Installed { reason, .. }) => Ended::Answered(reason.unwrap_or_else(|| "it was not installed".into())),
                 Ok(IntegrationResult::Refused { reason }) => Ended::Answered(reason),
                 Ok(other) => Ended::Answered(format!("the machine answered something else: {}", super::kind(&other))),
@@ -482,11 +547,12 @@ impl IntegrationReconciler {
                 // kept is the one it ran under.
                 let next_rev_reset_at = before.and_then(|retry| retry.next_rev_reset_at);
                 match ended {
-                    Ended::Installed => {
+                    Ended::Installed(version) => {
                         held.retry.remove(&key);
+                        let made = Reconciled { conn, version: version.unwrap_or_else(|| key.version.clone()) };
                         // Said once while it is wanted, not on every
                         // connection again.
-                        held.reconciled.insert(key.clone(), conn).is_none().then(|| format!("pill-hub: {what} is at its {at}"))
+                        held.reconciled.insert(key.clone(), made).is_none().then(|| format!("pill-hub: {what} is at its {at}"))
                     }
                     Ended::Answered(why) => {
                         let answered = before.map_or(0, |retry| retry.answered) + 1;
@@ -512,6 +578,53 @@ impl IntegrationReconciler {
             // A pass now sees it ended (and when to try it again).
             woken.notify_one();
         });
+    }
+
+    /// Where each install the last pass wanted stands, by machine and
+    /// folder: `integration.catalog`'s `pinned_installs`. None while the
+    /// hub is paused or off, or before its first pass.
+    ///
+    /// An install under way is said first, then one made: a key installed
+    /// before stays [`PinState::Current`] while a check of it on a new
+    /// connection fails and is tried again (what was installed is still
+    /// there), its `failures` alone saying so.
+    pub fn status(&self) -> Vec<PinStatus> {
+        let state = lock(&self.state);
+        let now = Instant::now();
+        state
+            .shown
+            .iter()
+            .map(|(key, (integrations, connected))| {
+                let retry = state.retry.get(key);
+                let (pin_state, retry_in_secs) = if state.in_flight.contains(key) {
+                    (PinState::Installing, None)
+                } else if state.reconciled.contains_key(key) {
+                    (PinState::Current, None)
+                } else if let Some(retry) = retry {
+                    if retry.parked() {
+                        (PinState::Held, None)
+                    } else if !connected {
+                        (PinState::Away, None)
+                    } else {
+                        (PinState::Retrying, Some(retry.next_at.saturating_duration_since(now).as_secs()))
+                    }
+                } else if !connected {
+                    (PinState::Away, None)
+                } else {
+                    (PinState::Pending, None)
+                };
+                PinStatus {
+                    node: key.node.clone(),
+                    integration_ids: integrations.iter().cloned().collect(),
+                    plugin_id: key.plugin_id.clone(),
+                    pinned_version: key.version.clone(),
+                    installed_version: state.reconciled.get(key).map(|made| made.version.clone()),
+                    state: pin_state,
+                    failures: retry.map_or(0, |retry| retry.answered + retry.undelivered),
+                    retry_in_secs,
+                }
+            })
+            .collect()
     }
 
     /// Installs under way now.
@@ -647,6 +760,11 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         panic!("installs still under way");
+    }
+
+    /// The connections what was installed was installed on.
+    fn reconciled_on(reconciler: &IntegrationReconciler) -> Vec<u64> {
+        lock(&reconciler.state).reconciled.values().map(|made| made.conn).collect()
     }
 
     /// A key's (answered, undelivered, conn) failures.
@@ -853,7 +971,7 @@ mod tests {
         hub.pass(true).await;
         settled(&hub).await;
         assert_eq!(stand.take_asked(), [(mac.clone(), "actionlint".into(), "v2.0.0".into())]);
-        assert_eq!(lock(&hub.state).reconciled.values().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(reconciled_on(&hub), [2]);
 
         // Away: nothing asked, and what was installed is kept while it is
         // still wanted.
@@ -942,7 +1060,7 @@ mod tests {
         settled(&hub).await;
         assert_eq!(stand.take_asked().len(), 1);
         assert_eq!(retry_of(&hub, &folder), None);
-        assert_eq!(lock(&hub.state).reconciled.values().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(reconciled_on(&hub), [2]);
         hub.pass(true).await;
         settled(&hub).await;
         assert!(stand.take_asked().is_empty());
@@ -1014,7 +1132,7 @@ mod tests {
         hub.pass(false).await;
         settled(&hub).await;
         assert_eq!(stand.take_asked().len(), 1);
-        assert_eq!(lock(&hub.state).reconciled.values().copied().collect::<Vec<_>>(), [4]);
+        assert_eq!(reconciled_on(&hub), [4]);
 
         // Let be at one pin, a hub with another tries its own at once.
         stand.answer("actionlint", Ok(IntegrationResult::Refused { reason: "refused".into() }));
@@ -1148,7 +1266,7 @@ mod tests {
         assert!(again.iter().all(|(node, ..)| node == &nodes[1]), "{again:?}");
         let reconciled = lock(&hub.state).reconciled.clone();
         assert_eq!(reconciled.len(), 10);
-        assert!(reconciled.iter().all(|(key, conn)| *conn == if key.node == nodes[1] { 5 } else { 1 }), "{reconciled:?}");
+        assert!(reconciled.iter().all(|(key, made)| made.conn == if key.node == nodes[1] { 5 } else { 1 }), "{reconciled:?}");
 
         // Paused while installs wait for room: those waiting never run.
         let waiting = Arc::new(Semaphore::new(0));
@@ -1260,7 +1378,7 @@ mod tests {
         settled(&hub).await;
         assert_eq!(stand.take_asked().len(), 1);
         assert_eq!(retry_of(&hub, &folder), None);
-        assert_eq!(lock(&hub.state).reconciled.values().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(reconciled_on(&hub), [1]);
     }
 
     /// R2-N1 (P2-1): a key waiting after an answered failure is tried at
@@ -1322,7 +1440,7 @@ mod tests {
             settled(&hub).await;
         }
         assert!(stand.take_asked().is_empty(), "installed on this connection: nothing asked again");
-        assert_eq!(lock(&hub.state).reconciled.values().copied().collect::<Vec<_>>(), [1]);
+        assert_eq!(reconciled_on(&hub), [1]);
     }
 
     /// R2-N1: built-ins sharing one folder want it under the newest `rev`
@@ -1398,6 +1516,188 @@ mod tests {
         hub.pass(false).await;
         settled(&hub).await;
         assert_eq!(stand.take_asked().len(), 1);
-        assert_eq!(lock(&hub.state).reconciled.values().copied().collect::<Vec<_>>(), [2]);
+        assert_eq!(reconciled_on(&hub), [2]);
+    }
+
+    fn status_of(hub: &IntegrationReconciler, node: &NodeId) -> PinStatus {
+        hub.status().into_iter().find(|row| &row.node == node).unwrap_or_else(|| panic!("{node} is wanted: {:?}", hub.status()))
+    }
+
+    /// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`: where a connected built-in's pinned
+    /// install stands on each machine, as `integration.catalog` says it. A
+    /// machine connected at v1, the hub's pin bumped to v2: pending, then
+    /// installing while its machine works, then current at v2 with the
+    /// version its machine said. A machine away is away; one whose machine
+    /// answered it failed is retrying (its failures counted, its wait said),
+    /// then held once let be; a machine's reason is never said. Paused,
+    /// nothing is said of it.
+    #[tokio::test]
+    async fn each_machines_pinned_install_is_said_as_it_stands() {
+        let (mac, studio, away) = (node(1), node(2), node(3));
+        let v1 = leak(Catalog::of([pinned(built_in("actionlint"), "v1.0.0")]));
+        let v2 = leak(Catalog::of([pinned(built_in("actionlint"), "v2.0.0")]));
+        let stand = Arc::new(Stand::default());
+        stand.connect(&mac, 1);
+        stand.set(snapshot(vec![connection("actionlint", Some(&mac), true)], vec![], &[&mac]));
+        let hub = IntegrationReconciler::with(stand.clone(), v1);
+        assert!(hub.status().is_empty(), "nothing is said before the first pass");
+        hub.pass(false).await;
+        settled(&hub).await;
+        let at_v1 = status_of(&hub, &mac);
+        assert_eq!((at_v1.state, at_v1.pinned_version.as_str(), at_v1.installed_version.as_deref()), (PinState::Current, "v1.0.0", Some("v1.0.0")));
+        assert_eq!(at_v1.integration_ids, ["actionlint"]);
+        assert_eq!(stand.take_asked(), [(mac.clone(), "actionlint".into(), "v1.0.0".into())]);
+
+        // The hub updated, its pin v2: installing while the machine works,
+        // then current at what it said.
+        let gate = Arc::new(Semaphore::new(0));
+        *stand.gate.lock().unwrap() = Some(gate.clone());
+        stand.answer("actionlint", Ok(IntegrationResult::Installed { installed: true, version: Some("v2.0.0 (built 2026-12-20)".into()), reason: None }));
+        let hub = IntegrationReconciler::with(stand.clone(), v2);
+        hub.pass(false).await;
+        for _ in 0..100 {
+            if status_of(&hub, &mac).state == PinState::Installing {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let installing = status_of(&hub, &mac);
+        assert_eq!((installing.state, installing.pinned_version.as_str(), installing.installed_version.as_deref()), (PinState::Installing, "v2.0.0", None), "v1 is never said to be v2's");
+        gate.add_permits(16);
+        settled(&hub).await;
+        let at_v2 = status_of(&hub, &mac);
+        assert_eq!((at_v2.state, at_v2.installed_version.as_deref(), at_v2.failures, at_v2.retry_in_secs), (PinState::Current, Some("v2.0.0 (built 2026-12-20)"), 0, None));
+        assert_eq!(stand.take_asked(), [(mac.clone(), "actionlint".into(), "v2.0.0".into())], "the pin alone was asked for");
+
+        // Another machine whose install fails there, and one away.
+        *stand.gate.lock().unwrap() = None;
+        stand.connect(&studio, 5);
+        stand.set(snapshot(
+            vec![connection("actionlint", Some(&mac), true)],
+            vec![profile("actionlint", "work", Some(&studio)), profile("actionlint", "old", Some(&away))],
+            &[&mac, &studio, &away],
+        ));
+        stand.answer("actionlint", Ok(IntegrationResult::Installed { installed: false, version: None, reason: Some("token ghp_synthetic0123 rejected".into()) }));
+        hub.pass(false).await;
+        settled(&hub).await;
+        let failing = status_of(&hub, &studio);
+        assert_eq!((failing.state, failing.failures, failing.installed_version.as_deref()), (PinState::Retrying, 1, None));
+        assert!(failing.retry_in_secs.is_some_and(|secs| secs <= RETRY_BASE.as_secs()), "{failing:?}");
+        let said = serde_json::to_string(&hub.status()).unwrap();
+        assert!(!said.contains("ghp_synthetic0123") && !said.contains("rejected"), "a machine's reason is never said: {said}");
+        let gone = status_of(&hub, &away);
+        assert_eq!((gone.state, gone.failures), (PinState::Away, 0));
+        assert_eq!(status_of(&hub, &mac).state, PinState::Current, "the first machine is still at its pin");
+
+        // Let be after five answered failures: held, not retrying.
+        lock(&hub.state).retry.values_mut().for_each(|retry| {
+            retry.answered = MAX_ANSWERED_FAILURES;
+        });
+        let held = status_of(&hub, &studio);
+        assert_eq!((held.state, held.failures, held.retry_in_secs), (PinState::Held, MAX_ANSWERED_FAILURES, None));
+
+        // Serialized as the wire says it.
+        let row = serde_json::to_value(status_of(&hub, &mac)).unwrap();
+        assert_eq!(row, json!({ "node": mac.to_string(), "integration_ids": ["actionlint"], "plugin_id": at_v2.plugin_id, "pinned_version": "v2.0.0", "installed_version": "v2.0.0 (built 2026-12-20)", "state": "current", "failures": 0 }));
+        let row = serde_json::to_value(status_of(&hub, &away)).unwrap();
+        assert_eq!(row["state"], "away");
+        assert!(row.get("installed_version").is_none() && row.get("retry_in_secs").is_none(), "{row}");
+
+        // Paused: nothing said. Resumed on the same connection, nothing is
+        // installed again, and the version its machine said is still there.
+        let now = stand.snapshot.lock().unwrap().clone();
+        stand.set(Snapshot { running: false, ..now.clone() });
+        hub.pass(false).await;
+        assert!(hub.status().is_empty());
+        stand.take_asked();
+        stand.set(now);
+        hub.pass(false).await;
+        settled(&hub).await;
+        assert!(stand.take_asked().iter().all(|(node, ..)| node != &mac), "installed on this connection: not sent again");
+        assert_eq!(status_of(&hub, &mac), at_v2, "as it stood before the pause");
+    }
+
+    /// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`, Review 1 P2-2: the hub paused while
+    /// an install runs, and resumed once it ended. What the machine said it
+    /// installed is said with `current`, never a row at its pin with no
+    /// version; and while paused, nothing is said of it.
+    #[tokio::test]
+    async fn an_install_that_ended_while_the_hub_was_paused_keeps_its_version_when_resumed() {
+        let mac = node(1);
+        let catalog = leak(Catalog::of([pinned(built_in("actionlint"), "v2.0.0")]));
+        let stand = Arc::new(Stand::default());
+        let gate = Arc::new(Semaphore::new(0));
+        *stand.gate.lock().unwrap() = Some(gate.clone());
+        stand.answer("actionlint", Ok(IntegrationResult::Installed { installed: true, version: Some("v2.0.0 (built 2026-12-20)".into()), reason: None }));
+        stand.connect(&mac, 1);
+        let running = snapshot(vec![connection("actionlint", Some(&mac), true)], vec![], &[&mac]);
+        stand.set(running.clone());
+        let hub = IntegrationReconciler::with(stand.clone(), catalog);
+        hub.pass(false).await;
+        for _ in 0..100 {
+            if !stand.asked().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(stand.take_asked().len(), 1, "its machine is at work");
+
+        stand.set(Snapshot { running: false, ..running.clone() });
+        hub.pass(false).await;
+        gate.add_permits(16);
+        settled(&hub).await;
+        assert!(hub.status().is_empty(), "paused: nothing said");
+
+        stand.set(running);
+        hub.pass(false).await;
+        settled(&hub).await;
+        assert!(stand.take_asked().is_empty(), "installed on this connection: not sent again");
+        let row = status_of(&hub, &mac);
+        assert_eq!((row.state, row.installed_version.as_deref()), (PinState::Current, Some("v2.0.0 (built 2026-12-20)")));
+    }
+
+    /// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`: the reconciler converges only onto
+    /// the exact audited pin a built-in's manifest carries in this Pill
+    /// build, never an unreviewed upstream update. Dia (`no_auto_update`,
+    /// a pinned release) is kept, its order the manifest's own URLs and
+    /// SHA-256s at its version; a built-in whose pin is `latest`, a range or
+    /// a wildcard, that would update itself (`no_auto_update: false`), whose
+    /// release has no SHA-256 or a bad one, or that names no version is
+    /// never installed by it.
+    #[test]
+    fn only_the_exact_audited_pin_is_ever_installed_never_an_unpinned_update() {
+        let catalog = super::super::catalog();
+        let dia = built_in("dia");
+        let spec = dia.manifest.install.clone().expect("Dia's install");
+        assert!(spec.no_auto_update && spec.strategy == InstallStrategy::GithubRelease, "{spec:?}");
+        let order = managed_order(&dia, catalog).expect("Dia is kept at its pin");
+        assert_eq!(order.version.as_deref(), spec.version.as_deref(), "the manifest's pin, as it is");
+        let InstallStep::Download { assets, .. } = &order.step else { panic!("a release: {:?}", order.step) };
+        assert!(!assets.is_empty());
+        for (target, asset) in assets {
+            let target: pill_plugin::installer::PlatformTarget = serde_json::from_value(json!(target)).unwrap();
+            assert_eq!(Some(&asset.url), spec.download_urls.get(&target), "{target:?}: the pinned URL alone");
+            assert_eq!(Some(&asset.sha256), spec.sha256.get(&target), "{target:?}: the pinned SHA-256 alone");
+        }
+
+        let with = |edit: &dyn Fn(&mut pill_plugin::installer::InstallSpec)| {
+            let mut entry = dia.clone();
+            edit(entry.manifest.install.as_mut().unwrap());
+            managed_order(&entry, catalog)
+        };
+        for version in ["latest", "*", "^0.1.8", ">=0.1.8", "0.1.x", ""] {
+            assert_eq!(with(&|spec| spec.version = Some(version.into())), None, "never installed at {version:?}");
+        }
+        assert_eq!(with(&|spec| spec.version = None), None, "a release that names no version");
+        assert_eq!(with(&|spec| spec.no_auto_update = false), None, "a tool let update itself");
+        assert_eq!(with(&|spec| spec.sha256.clear()), None, "a release with no SHA-256");
+        assert_eq!(with(&|spec| spec.sha256.values_mut().for_each(|sha| *sha = "not-a-sha".into())), None, "a bad SHA-256");
+        // npm and uv, the same: a range is never a pin.
+        for id in ["bruno", "beancount"] {
+            let mut entry = built_in(id);
+            assert!(managed_order(&entry, catalog).is_some(), "{id} is kept at its pin");
+            entry.manifest.install.as_mut().unwrap().version = Some("latest".into());
+            assert_eq!(managed_order(&entry, catalog), None, "{id} is never installed at latest");
+        }
     }
 }

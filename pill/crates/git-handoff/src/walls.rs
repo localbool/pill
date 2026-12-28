@@ -259,4 +259,35 @@ mod tests {
         assert!(found.iter().any(|path| path.ends_with("git-core") && path.is_dir()), "{found:?}");
         assert!(!SYSTEM.contains(&"/etc") && !SYSTEM.contains(&"/opt") && !SYSTEM.contains(&"/usr"));
     }
+
+    /// The git asked where its own programs are is given a loader's absolute
+    /// entries alone. (`GCONV_PATH`, as every system here cleans it and no
+    /// shell started with it needs it. This test is run again for each value,
+    /// in a process of its own: no other test meets it.)
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_git_asked_for_its_programs_is_given_no_relative_loader_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        const LEFT: &str = "PILL_TEST_PROGRAMS_LOADER_LEFT";
+        if let Some(left) = std::env::var_os(LEFT) {
+            let dir = std::env::temp_dir().join(format!("pill-programs-loader-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            let (git, given) = (dir.join("git"), dir.join("given"));
+            std::fs::write(&git, format!("#!/bin/sh\nprintf '%s %s' \"$1\" \"${{GCONV_PATH-none}}\" > '{}'\necho '{}'\n", given.display(), dir.display())).unwrap();
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let found = programs(&git);
+            let said = std::fs::read_to_string(&given);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(found.contains(&dir), "its answer is read: {found:?}");
+            assert_eq!(said.unwrap(), format!("--exec-path {}", left.to_str().unwrap()));
+            return;
+        }
+        let name = format!("{}::a_git_asked_for_its_programs_is_given_no_relative_loader_entry", module_path!().split_once("::").unwrap().1);
+        for (value, left) in [("/none:", "/none"), (".:/none", "/none"), ("/none", "/none"), (".", "none"), ("", "none")] {
+            let out = Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture"]).env(LEFT, left).env("GCONV_PATH", value).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success() && said.contains("1 passed"), "GCONV_PATH {value:?}: {said}");
+        }
+    }
 }

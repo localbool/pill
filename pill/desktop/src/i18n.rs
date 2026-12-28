@@ -1,23 +1,32 @@
 //! The words the shell itself draws (the Menu Bar's menu and tooltip, the
-//! Mac's menus, a notification's buttons, the page saying Pill could not
-//! start, the page a sign-in leaves the browser on), in English, Simplified
-//! Chinese and Traditional Chinese. Each language is written on its own, by
+//! Mac's menus, a notification's buttons, who has a shortcut, the page saying
+//! Pill could not start, the page a sign-in leaves the browser on), in
+//! English, Simplified Chinese and Traditional Chinese. Each language is written on its own, by
 //! the wiki's locked glossary (`architecture/i18n-chinese-localization/glossary`).
-//! What is logged, and what a command refuses with, stays in English.
+//! What is logged, and what a command refuses with, stays in English: the
+//! page reads a refusal's words (`nativeSaid`) and says its own.
 //!
-//! The page says which language it is in (`set_app_locale`), and what the
-//! shell has up is drawn again at once. Until a page has ever said so, the
-//! shell is in English whatever the system is in: the app offers Chinese
-//! only where its hub does (`feat:i18n_chinese`), and the shell is never
-//! ahead of it. What was said is kept (`tray::Prefs::locale`), so the next
-//! launch opens in it.
+//! The page's `<html lang>` says which language it is in: the script in the
+//! main window watches it (`script::LANG`) and tells the shell
+//! (`set_app_locale`), and what the shell has up is drawn again at once.
+//! Until a page has been in Chinese, the shell is in English whatever the
+//! system is in: the app offers Chinese only where its hub does
+//! (`feat:i18n_chinese`), and the shell is never ahead of it. What was said
+//! is kept (`tray::Prefs::locale`), so the next launch opens in it.
+//! `PILL_I18N_CHINESE=1`, as the phones' builds take it, opens a shell with
+//! nothing kept in the system's language instead, until the page says its own.
 
+use std::ffi::OsStr;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Mutex;
 
+use serde::{Serialize, Serializer};
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
 
 use crate::notify::MAIN;
+
+/// Set to `1`, the shell may open in the system's language before any page has said one.
+const CHINESE_ENV: &str = "PILL_I18N_CHINESE";
 
 /// The command the hub's page may call, as `build.rs` names it.
 pub const COMMANDS: &[&str] = &["set_app_locale"];
@@ -132,6 +141,19 @@ pub fn os_locale() -> DesktopLocale {
     system_tag().map_or(DesktopLocale::En, |tag| DesktopLocale::from_system(&tag))
 }
 
+/// The language to open in while none is kept: English, or the system's where `PILL_I18N_CHINESE` is `1`.
+pub fn unsaid() -> DesktopLocale {
+    unsaid_with(std::env::var_os(CHINESE_ENV).as_deref(), os_locale)
+}
+
+fn unsaid_with(set: Option<&OsStr>, system: impl FnOnce() -> DesktopLocale) -> DesktopLocale {
+    if set.is_some_and(|set| set == "1") {
+        system()
+    } else {
+        DesktopLocale::En
+    }
+}
+
 /// The first of the Mac's preferred languages (`zh-Hant-TW`).
 #[cfg(target_os = "macos")]
 fn system_tag() -> Option<String> {
@@ -237,8 +259,20 @@ words! {
     InboxAsk: "Inbox Ask", "收件箱请求", "收件匣請求";
     Thread: "Thread", "会话", "對話串";
     // The page saying Pill could not start (`ui/index.html`).
-    CouldNotStart: "Pill could not start", "Pill 无法启动", "Pill 無法啟動";
+    CouldNotStart: "Pill could not start", "Pill 未能启动", "Pill 未能啟動";
     TryAgain: "Try again", "重试", "再試一次";
+    // Who has a shortcut the system keeps (`hotkey`), said in Settings: by the system's own names. Those the Mac's
+    // menus have too are theirs, above.
+    Spotlight: "Spotlight", "聚焦", "Spotlight";
+    InputSources: "Input Sources", "输入法", "輸入方式";
+    EmojiSymbols: "Emoji & Symbols", "表情与符号", "表情符號和其他符號";
+    AppSwitcher: "App Switcher", "切换应用", "切換應用程式";
+    WindowSwitcher: "Window Switcher", "切换窗口", "切換視窗";
+    Quit: "Quit", "退出", "結束";
+    Hide: "Hide", "隐藏", "隱藏";
+    LockScreen: "Lock Screen", "锁定屏幕", "鎖定螢幕";
+    Screenshot: "Screenshot", "截屏", "截圖";
+    System: "System", "系统", "系統";
     // The page a sign-in leaves the browser on: its English is the phones' and the hub's too, held alike by their tests.
     SignInReceived: crate::oauth_capture::RECEIVED.0, "已收到登录信息", "已收到登入資訊";
     SignInCancelled: crate::oauth_capture::CANCELLED.0, "已取消登录", "已取消登入";
@@ -252,6 +286,13 @@ words! {
 /// `key` in the language the shell is in now.
 pub fn t(key: T) -> &'static str {
     key.of(current())
+}
+
+/// To the page a word is said in the language the shell is in as it is sent, whenever it was come to.
+impl Serialize for T {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(t(*self))
+    }
 }
 
 /// `key` with its `{n}` as a number. The Chinese is written with no space
@@ -270,8 +311,9 @@ fn is_hanzi(c: char) -> bool {
 
 /// The page is in `locale` now (`en`, `zh-CN`, `zh-TW`; `auto` or none, the
 /// system's): what the shell has up is drawn again in it, and the next launch
-/// opens in it. Answers the language taken. For the hub's page in the main
-/// window alone.
+/// opens in it. English, with nothing kept and the shell in it already, says
+/// nothing new and changes nothing. Answers the language the shell is in. For the hub's
+/// page in the main window alone.
 #[tauri::command]
 pub async fn set_app_locale(window: WebviewWindow, app: AppHandle, locale: Option<String>) -> Result<&'static str, String> {
     let port = app.state::<crate::Shell>().workspace.port()?;
@@ -281,8 +323,10 @@ pub async fn set_app_locale(window: WebviewWindow, app: AppHandle, locale: Optio
     }
     let choice = Choice::parse(locale.as_deref()).ok_or_else(|| "not a language Pill is in".to_owned())?;
     let taken = choice.locale();
-    if crate::tray::take_locale(&app, choice, taken) != taken {
-        crate::tray::on_main(&app, redraw).await?;
+    match crate::tray::take_locale(&app, choice, taken) {
+        None => return Ok(current().tag()),
+        Some(was) if was != taken => crate::tray::on_main(&app, redraw).await?,
+        Some(_) => {}
     }
     Ok(taken.tag())
 }
@@ -404,6 +448,22 @@ mod tests {
     }
 
     #[test]
+    fn with_nothing_kept_it_opens_in_english_or_where_asked_in_the_systems() {
+        for system in DesktopLocale::ALL {
+            for off in [None, Some(""), Some("0"), Some("true"), Some("zh-TW"), Some(" 1"), Some("11")] {
+                let read = std::cell::Cell::new(false);
+                let opens = unsaid_with(off.map(OsStr::new), || {
+                    read.set(true);
+                    system
+                });
+                assert_eq!((opens, read.get()), (En, false), "{off:?}: the system is not even asked");
+            }
+            assert_eq!(unsaid_with(Some(OsStr::new("1")), || system), system);
+        }
+        assert_eq!(CHINESE_ENV, "PILL_I18N_CHINESE", "as the phones' builds have it");
+    }
+
+    #[test]
     fn a_count_has_its_space_beside_chinese_alone() {
         assert_eq!(count(T::Running, En, 1), "1 running");
         assert_eq!(count(T::Running, ZhCn, 12), "12 个工作中");
@@ -412,7 +472,7 @@ mod tests {
     }
 
     /// What is not Chinese in a word: it is there to stay as it is.
-    const KEPT: &[&str] = &["Pill", "AI", "{n}"];
+    const KEPT: &[&str] = &["Pill", "AI", "{n}", "Spotlight"];
 
     #[test]
     fn every_word_is_there_in_every_language() {
@@ -427,7 +487,7 @@ mod tests {
             for locale in [ZhCn, ZhTw] {
                 let said = KEPT.iter().fold(key.of(locale).to_owned(), |said, kept| said.replace(kept, ""));
                 assert!(!said.chars().any(|c| c.is_ascii_alphabetic()), "{key:?} {locale:?}: English left in");
-                assert!(said.chars().any(is_hanzi) || matches!(key, T::TooltipLead | T::TooltipJoin), "{key:?} {locale:?}: no Chinese");
+                assert!(said.chars().any(is_hanzi) || matches!(key, T::TooltipLead | T::TooltipJoin) || (key, locale) == (&T::Spotlight, ZhTw), "{key:?} {locale:?}: no Chinese");
             }
         }
     }
@@ -455,10 +515,10 @@ mod tests {
     }
 
     /// The glossary's section 8: a word of the other region's, and what to say.
-    const NOT_IN_TW: &str = "軟件 網絡 信息 默認 保存 搜索 登錄 運行 代碼 命令 鏈接 設備 緩存 刷新 創建 集成 歸檔 屏幕 鼠標 菜單 窗口 用戶 賬號 服務器 數據 實時 優化 兼容 配置 支持 視頻 音頻 粘貼 剪貼板 加載 激活 全屏 後台 內存 硬盤 調試 模板 二維碼 高級 自定義 撤銷 批量 導入 導出 圖標 拖拽 字體 界面 智能 發送 項目 文件";
+    const NOT_IN_TW: &str = "軟件 網絡 信息 默認 保存 搜索 登錄 運行 代碼 命令 鏈接 設備 緩存 刷新 創建 集成 歸檔 屏幕 鼠標 菜單 窗口 用戶 賬號 服務器 數據 實時 優化 兼容 配置 支持 視頻 音頻 粘貼 剪貼板 加載 激活 全屏 後台 內存 硬盤 調試 模板 二維碼 高級 自定義 撤銷 批量 導入 導出 圖標 拖拽 字體 界面 智能 發送 項目 文件 复制 複制 回复 回復 后台 云端 制作 并行";
     const NOT_IN_CN: &str = "软体 网路 资讯 讯息 预设 储存 搜寻 登入 程式 连结 装置 快取 档案 资料夹 专案 设定 萤幕 滑鼠 选单 视窗 帐号 伺服器 资料库 相容 支援 影片 贴上 载入 记忆体 范本 进阶 自订 复原 汇入 汇出 图示 拖曳 字型 介面 封存 收件匣 核准";
     /// Characters of one script alone, in pairs: Simplified, then Traditional.
-    const PAIRS: &str = "开開 设設 录錄 记記 启啟 动動 个個 关關 闭閉 于於 务務 隐隱 编編 辑輯 销銷 贴貼 选選 显顯 换換 缩縮 帮幫 复複 发發 传傳 请請 话話 对對 儿兒 为為 这這 说說 读讀 写寫 语語 认認 识識 证證 试試 误誤 调調 询詢 该該 详詳 计計 许許 论論 评評 译譯 词詞 课課 谁誰 谢謝 变變 让讓 议議 订訂 讯訊 训訓 讨討 则則 贝貝 负負 责責 败敗 货貨 质質 购購 费費 资資 赛賽 车車 转轉 软軟 轮輪 载載 输輸 达達 过過 运運 还還 进進 远遠 连連 迟遲 适適 递遞 逻邏 遗遺 门門 问問 间間 闻聞 阅閱 队隊 阶階 际際 陆陸 陈陳 险險 页頁 顶頂 项項 顺順 须須 预預 领領 频頻 题題 颜顏 额額 风風 飞飛 饭飯 馆館 马馬 驱驅 验驗 鱼魚 鸟鳥 麦麥 黄黃 龙龍 东東 丝絲 两兩 严嚴 丰豐 临臨 丽麗 举舉 义義 乐樂 习習 书書 买買 产產 亲親 亿億 仅僅 从從 仓倉 仪儀 价價 众眾 优優 会會 伟偉 体體 佣傭 侧側 侦偵 储儲 关關 兴興 养養 兽獸 内內 军軍 农農 冲衝 决決 况況 净淨 准準 凭憑 击擊 划劃 刘劉 创創 删刪 别別 剂劑 办辦 劳勞 势勢 区區 医醫 华華 协協 单單 卖賣 卫衛 厂廠 历歷 压壓 参參 双雙 号號 叶葉 听聽 员員 响響 哑啞 团團 园園 围圍 国國 图圖 圆圓 场場 块塊 坏壞 坚堅 声聲 处處 备備 够夠 头頭 夹夾 夺奪 奖獎 学學 宁寧 宝寶 实實 审審 宽寬 对對 导導 寻尋 将將 层層 属屬 岁歲 岛島 币幣 师師 带帶 广廣 库庫 应應 废廢 异異 弃棄 张張 弹彈 归歸 当當 态態 总總 恢恢 恶惡 惊驚 惯慣 户戶 执執 扩擴 扫掃 护護 报報 担擔 择擇 据據 损損 摄攝 数數 断斷 无無 旧舊 时時 显顯 术術 机機 权權 条條 来來 极極 构構 标標 样樣 树樹 档檔 检檢 欢歡 气氣 汇匯 没沒 测測 浏瀏 灵靈 点點 热熱 爱愛 状狀 独獨 环環 现現 电電 画畫 监監 盘盤 码碼 确確 离離 种種 积積 称稱 稳穩 签簽 简簡 类類 粮糧 紧緊 纪紀 级級 纯純 纸紙 线線 组組 细細 终終 经經 结結 给給 络絡 统統 继繼 续續 维維 综綜 绿綠 网網 罗羅 职職 联聯 脉脈 脚腳 节節 范範 荐薦 获獲 虑慮 虽雖 补補 装裝 见見 观觀 规規 视視 览覽 觉覺 触觸 订訂 踪蹤 释釋 里裡 钟鐘 钥鑰 链鏈 锁鎖 错錯 键鍵 镜鏡 长長 静靜 韩韓 筛篩 荐薦 贴貼 签簽 标標 辅輔 助助 视視 剪剪 听聽 导導 产產 会會 件件 听聽 托託";
+    const PAIRS: &str = "开開 设設 录錄 记記 启啟 动動 个個 关關 闭閉 于於 务務 隐隱 编編 辑輯 销銷 贴貼 选選 显顯 换換 缩縮 帮幫 复複 发發 传傳 请請 话話 对對 儿兒 为為 这這 说說 读讀 写寫 语語 认認 识識 证證 试試 误誤 调調 询詢 该該 详詳 计計 许許 论論 评評 译譯 词詞 课課 谁誰 谢謝 变變 让讓 议議 订訂 讯訊 训訓 讨討 则則 贝貝 负負 责責 败敗 货貨 质質 购購 费費 资資 赛賽 车車 转轉 软軟 轮輪 载載 输輸 达達 过過 运運 还還 进進 远遠 连連 迟遲 适適 递遞 逻邏 遗遺 门門 问問 间間 闻聞 阅閱 队隊 阶階 际際 陆陸 陈陳 险險 页頁 顶頂 项項 顺順 须須 预預 领領 频頻 题題 颜顏 额額 风風 飞飛 饭飯 馆館 马馬 驱驅 验驗 鱼魚 鸟鳥 麦麥 黄黃 龙龍 东東 丝絲 两兩 严嚴 丰豐 临臨 丽麗 举舉 义義 乐樂 习習 书書 买買 产產 亲親 亿億 仅僅 从從 仓倉 仪儀 价價 众眾 优優 会會 伟偉 体體 佣傭 侧側 侦偵 储儲 关關 兴興 养養 兽獸 内內 军軍 农農 冲衝 决決 况況 净淨 凭憑 击擊 划劃 刘劉 创創 删刪 别別 剂劑 办辦 劳勞 势勢 区區 医醫 华華 协協 单單 卖賣 卫衛 厂廠 历歷 压壓 参參 双雙 号號 叶葉 听聽 员員 响響 哑啞 团團 园園 围圍 国國 图圖 圆圓 场場 块塊 坏壞 坚堅 声聲 处處 备備 够夠 头頭 夹夾 夺奪 奖獎 学學 宁寧 宝寶 实實 审審 宽寬 对對 导導 寻尋 将將 层層 属屬 岁歲 岛島 币幣 师師 带帶 广廣 库庫 应應 废廢 异異 弃棄 张張 弹彈 归歸 当當 态態 总總 恢恢 恶惡 惊驚 惯慣 户戶 执執 扩擴 扫掃 护護 报報 担擔 择擇 据據 损損 摄攝 数數 断斷 无無 旧舊 时時 显顯 术術 机機 权權 条條 来來 极極 构構 标標 样樣 树樹 档檔 检檢 欢歡 气氣 汇匯 没沒 测測 浏瀏 灵靈 点點 热熱 爱愛 状狀 独獨 环環 现現 电電 画畫 监監 盘盤 码碼 确確 离離 种種 积積 称稱 稳穩 签簽 简簡 类類 粮糧 紧緊 纪紀 级級 纯純 纸紙 线線 组組 细細 终終 经經 结結 给給 络絡 统統 继繼 续續 维維 综綜 绿綠 网網 罗羅 职職 联聯 脉脈 脚腳 节節 范範 荐薦 获獲 虑慮 虽雖 补補 装裝 见見 观觀 规規 视視 览覽 觉覺 触觸 订訂 踪蹤 释釋 钟鐘 钥鑰 链鏈 锁鎖 错錯 键鍵 镜鏡 长長 静靜 韩韓 筛篩 荐薦 贴貼 签簽 标標 辅輔 助助 视視 剪剪 听聽 导導 产產 会會 件件 听聽 托託 云雲 与與 输輸 换換 应應 锁鎖 专專 务務 态態 纸紙 图圖 恼惱 吗嗎 么麼 刚剛 剩剩 启啟";
 
     #[test]
     fn no_word_or_character_is_the_other_regions() {
@@ -490,6 +550,7 @@ mod tests {
             (T::Copy, "复制", "複製"),
             (T::Undo, "撤销", "復原"),
             (T::File, "文件", "檔案"),
+            (T::CouldNotStart, "Pill 未能启动", "Pill 未能啟動"),
         ] {
             assert_eq!((key.of(ZhCn), key.of(ZhTw)), (cn, tw), "{key:?}");
         }

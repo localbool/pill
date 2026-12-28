@@ -19,6 +19,7 @@
 // G44: read when the hub sends them, and left out cleanly when it does not.
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import type { Row, SentOnChannel } from "@pill/sync";
 import { goBack, openThread, phone, previousPlace } from "../route";
@@ -478,6 +479,7 @@ function Renamer(props: { label: string; value: string; hold?: string; why: stri
         autocorrect="off"
         spellcheck="false"
         onKeyDown={(e) => {
+          if (isImeComposing(e)) return;
           if (e.key === "Enter") (e.preventDefault(), props.onSave(e.currentTarget.value));
           else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), props.onCancel());
         }}

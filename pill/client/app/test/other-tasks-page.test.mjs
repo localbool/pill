@@ -121,18 +121,14 @@ test("workersForOther: the check-ins on the project's tasks in no outcome, never
   assert.deepEqual(workersForOther(rows, new Set()), []);
 });
 
-test("wiring: the project's row is Other and opens it; Other asks the hub for no outcome named `other`; every caller opens a loose task on Other", () => {
+// What each page asks the hub for and counts, newer hub and older, is drawn in `other-tasks-render.test.mjs`.
+test("wiring: the project's row is Other and opens it; every caller opens a loose task on Other", () => {
   const project = source("project/Project.tsx");
   assert.doesNotMatch(project, /Not in an outcome/);
   assert.match(project, /<OutcomeRow name="Other" t=\{other\(\)\} onOpen=\{\(\) => open\(OTHER_OUTCOME\)\} \/>/);
   assert.doesNotMatch(project, /kind: "board"/, "the row no longer opens the board");
-  assert.match(project, /usePage\("items", \(\) => \(itemsPageNoOutcome\(\) && hubOtherCount\(\) !== 0 \? \{ project: props\.id, noOutcome: true \} : null\), \{ pages: 4 \}\)/, "Other's own pages, unless the hub counts none (null, not said, still reads them)");
 
   const outcome = source("outcome/Outcome.tsx");
-  assert.match(outcome, /if \(isOther\(\)\) return itemsPageNoOutcome\(\) \? \{ project: p, noOutcome: true \} : \{ project: p \};\s*return real\(\) \? \{ project: p, outcome: props\.id \} : null;/, "Other pages its own tasks, or (an older hub) the project's; never `outcome: \"other\"` (nor an id the hub cannot parse)");
-  assert.match(outcome, /untrack\(isOther\) \? \{ pages: 4, held: otherOwed \} : \{ held: own \}/);
-  assert.match(outcome, /const real = \(\) => !isOther\(\) && isOutcomeId\(props\.id\);/);
-  assert.match(outcome, /useRow\("outcome", \(\) => \(real\(\) \? props\.id : null\)\)/, "no outcome row is asked for Other");
   assert.match(outcome, /: \{ project: project\(\), screen: \{ kind: "none" \} \}\);/, "with nothing behind it, the phone's Back goes up to the project");
   assert.match(outcome, /const toUp = \(\) => void goBack\(upPlace\(\)\);/, "origin first, then up, through goBack");
   assert.doesNotMatch(outcome, /setDrawer/, "no Back to a drawer");

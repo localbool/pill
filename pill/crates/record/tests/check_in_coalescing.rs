@@ -1674,6 +1674,39 @@ fn only_what_is_ready_is_left_to_the_asker() {
     }
 }
 
+/// What an answer woke that someone outside holds is never left to its
+/// asker: that thread's turn leaving it as it is would be the last anyone
+/// heard of it. Hive is told at once, once: in the asker itself where it owns
+/// the item, else in a worker beside it.
+#[test]
+fn an_outside_held_item_an_answer_woke_is_never_left_to_the_asker() {
+    for waits in [Waits::Waked, Waits::Parked] {
+        for owns in [false, true] {
+            let case = format!("{waits:?}, the asker owns it: {owns}");
+            let mut l = Launch::new();
+            let asker = l.coordinator();
+            let mut file = item_under(&l.outcome, "Post the kit");
+            file.holder = Some(Holder::Outside { who: "The printer".into() });
+            let by = if owns { World::agent(&asker) } else { l.w.member() };
+            let item = l.w.file(by, file).0;
+            let ask = asks(&mut l.w, &asker, json!({}));
+            l.waits_on(&item, &ask, waits);
+            l.rest(&asker);
+            let answered = answers(&mut l.w, &ask);
+            let heard = events_of(&answered.events, EventKind::HiveTold);
+            assert_eq!(heard.len(), 1, "{case}: {:?}", answered.events);
+            assert_eq!((heard[0].row.id.as_str(), &heard[0].detail["why"]), (item.as_str(), &json!("Woken: Post the kit")), "{case}");
+            assert_eq!(heard[0].detail["thread"] == asker.as_str(), owns, "{case}: {}", heard[0].detail);
+
+            // Its turn over, nobody has the item, and nobody is told again.
+            let told: ThreadId = heard[0].detail["thread"].as_str().unwrap().parse().unwrap();
+            let ended = turn(&mut l.w, &told);
+            assert_eq!(l.w.item(&item).placing, None, "{case}");
+            assert!(events_of(&ended.events, EventKind::HiveTold).is_empty(), "{case}: {:?}", ended.events);
+        }
+    }
+}
+
 /// How a thread comes to rest on a message no turn is coming for.
 type Rests = fn(&mut Launch, &ThreadId);
 

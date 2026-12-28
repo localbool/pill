@@ -310,7 +310,7 @@ test("NI-W4: the credential lives in the part's memory alone and goes in the unl
   // The field: a password, never offered for saving, Enter unlocks, Show and Unlock inside the one container.
   assert.match(c, /type=\{reveal\(\) \? "text" : "password"\}/);
   assert.match(c, /autocomplete="off"/);
-  assert.match(c, /if \(e\.key !== "Enter" \|\| e\.isComposing\) return;/);
+  assert.match(c, /if \(e\.key !== "Enter" \|\| isImeComposing\(e\)\) return;/);
   assert.match(c, /disabled=\{[^}]*!credentialReady\(cred\(\)\)\}/, "Unlock waits while the field is empty");
   // The api: the credential beside the ask and part, in the one command, which is never kept in the outbox.
   const api = source("settings/integrations/api.ts");

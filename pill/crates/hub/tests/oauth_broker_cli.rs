@@ -822,23 +822,25 @@ async fn studio_answers<T>(studio: &mut StandIn, set: IntegrationResult, done: i
     }
 }
 
-/// Called off, or its level lowered, while its machine is being given it,
-/// which then says it did not keep it: let go here, taken back there and
+/// Called off, its level lowered, or both, while its machine is being given
+/// it, which then says it did not keep it: let go here, taken back there and
 /// revoked, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_sign_in_called_off_as_its_machine_refuses_it_is_let_go_and_revoked() {
-    for lowered in [false, true] {
-        let mut w = World::open(&format!("oauth-broker-refused-{lowered}")).await;
+    for (stopped, lowered) in [(true, false), (false, true), (true, true)] {
+        let mut w = World::open(&format!("oauth-broker-refused-{stopped}-{lowered}")).await;
         let books = w.profile_add("books", "standard");
         let (flow, done) = w.finishing(&books, REALM);
         let order = tokio::time::timeout(QUICK, w.studio.until("the token handed over", order_of)).await.unwrap();
         assert!(matches!(&order.op, IntegrationOp::ProfileSecretSet { .. }), "{:?}", order.op);
+        if stopped {
+            w.member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": flow }));
+        }
         let lowering = if lowered {
             let lowering = w.later("integration.profile_update", json!({ "profile": books, "capability_tier": "read_only" }));
             w.let_go(&books).await;
             Some(lowering)
         } else {
-            w.member.done("integration.remote_mcp_oauth_cancel", json!({ "flow_id": flow }));
             None
         };
         let refuses = IntegrationResult::Refused { reason: "its disk is full".into() };
@@ -850,7 +852,7 @@ async fn a_sign_in_called_off_as_its_machine_refuses_it_is_let_go_and_revoked() 
             done.await.unwrap().unwrap_err().to_string()
         })
         .await;
-        assert!(refused.contains(if lowered { "level was lowered" } else { "was stopped" }), "{refused}");
+        assert!(refused.contains(if stopped { "was stopped" } else { "level was lowered" }), "{refused}");
         assert!(w.kept(&books).is_none(), "never left kept, to be handed over later");
         assert_eq!(w.revoked_exactly(1).await, [rt(1)]);
         w.nothing_noted().await;
@@ -884,6 +886,47 @@ async fn a_sign_in_let_go_by_another_that_lowers_the_level_is_revoked_by_it() {
         .await;
         assert!(refused.contains("level was lowered"), "{refused}");
         assert_eq!(w.kept(&books).unwrap().refresh_token, Some(rt(2)), "the one that lowered it stands");
+        assert_eq!(w.revoked_exactly(revoked.len()).await, revoked, "{company}");
+    }
+}
+
+/// A sign-in being renewed as another of the same profile lowers its level:
+/// the renewed one, found let go, is left to the one that lowers it, which
+/// revokes it with the one before where they were to another company, and
+/// neither where they were to the one just signed in to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_renewed_as_another_lowers_the_level_is_revoked_by_it() {
+    for (company, revoked) in [("222", vec![rt(1), rt(2)]), (REALM, vec![])] {
+        let mut w = World::open(&format!("oauth-broker-renewed-{company}")).await;
+        let books = w.profile_add("books", "standard");
+        w.sign_in(&books, REALM).await;
+        w.clock.advance(HOUR);
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        *w.intuit.during_refresh.lock().unwrap() = Some(Box::pin(async move { wait.await.unwrap() }));
+        let renewing = w.later("integration.profile_test", json!({ "integration_id": "quickbooks", "profile_id": books }));
+        for _ in 0..400 {
+            if w.intuit.during_refresh.lock().unwrap().is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(w.intuit.during_refresh.lock().unwrap().is_none(), "being renewed");
+
+        // Its level lowered, the finish waits for the renewal's turn.
+        let started = w.member.done("integration.remote_mcp_oauth_start", json!({ "integration_id": "quickbooks", "profile_id": books, "tier": "read_only", "callback_origin": "https://hub.example.com" }))["output"].clone();
+        let state = param(started["authorize_url"].as_str().unwrap(), "state").unwrap();
+        let lower = w.later("integration.remote_mcp_oauth_finish", json!({ "flow_id": started["flow_id"], "returned_url": format!("{PASTE}?code=c&state={state}&realmId={company}") }));
+        w.let_go(&books).await;
+        go.send(()).unwrap();
+
+        let saved = IntegrationResult::SecretsSaved { saved: vec![TOKEN_ENV.into(), REALM_ENV.into()] };
+        let said = studio_answers(&mut w.studio, saved, async {
+            assert_eq!(lower.await.unwrap().unwrap()["output"]["state"], "done");
+            renewing.await.unwrap().unwrap()["output"].clone()
+        })
+        .await;
+        assert!(said["ok"] == false && said["error"].as_str().unwrap().contains("signed out meanwhile"), "{said}");
+        assert_eq!(w.kept(&books).unwrap().refresh_token, Some(rt(3)), "the one that lowered it stands");
         assert_eq!(w.revoked_exactly(revoked.len()).await, revoked, "{company}");
     }
 }

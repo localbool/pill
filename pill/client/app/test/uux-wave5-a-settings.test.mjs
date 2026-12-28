@@ -7,8 +7,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 
@@ -76,7 +76,7 @@ test("Settings 3: the search box passes each area's finds and a find opens its p
   const list = fn(settings, "SettingsAreaList");
   assert.match(list, /const finds = createMemo\(\(\) => \(q\(\)\.trim\(\) \? settingsFinds\(q\(\)\.trim\(\), defs\(\), live\(\)\.map\(\(p\) => \(\{ id: str\(p\.id\), name: str\(p\.name\) \}\)\), inView\(\)\) : \[\]\)\);/);
   assert.match(list, /onEnter=\{\(\) => finds\(\)\[0\] && openFind\(finds\(\)\[0\]!\.area, finds\(\)\[0\]!\.finds\[0\]!\)\}/, "Enter opens the first find");
-  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| f\.name === AREA_NAME\.get\(area\)\) return;\s*reveal\(f\.name, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/, "the part a row is in opened, and the row brought into view and marked, as the move is made: never for one held back");
+  assert.match(list, /open\(area, f\.path, \(\) => \{\s*openAdvanced\(f\.adv \?\? null\);\s*f\.run\?\.\(\);\s*(?:\/\/[^\n]*\s*)?const key = f\.key \?\? f\.name;\s*if \(f\.run \|\| \(area === "projects" && !f\.adv\) \|\| key === AREA_NAME\.get\(area\)\) return;\s*reveal\(key, area === "projects" \? "\.pjp" : "\.us-page", \{ or: f\.or, focus: !!f\.adv \}\);\s*\}\);/, "the part a row is in opened, and the row brought into view and marked, as the move is made: never for one held back");
   assert.match(list, /Nothing found/);
 });
 
@@ -266,7 +266,7 @@ test("Settings 4: Auto-settle: Off, the presets, a saved amount in its place by 
 
 test("Settings 4: Snooze intervals are a list and a page each; Reset and Remove ask first; the last one stays", () => {
   const list = fn(settings, "SnoozeList");
-  assert.match(list, /<LSection name="Intervals" action=\{\{ label: "Add interval", onPress: add \}\}>/);
+  assert.match(list, /<LSection name="Intervals" action=\{\{ label: "Add interval", add: true, onPress: add \}\}>/);
   assert.match(list, /label: "3 hours", kind: "relative", amount: 3, unit: "hours"/);
   assert.match(list, /disabled=\{isDefault\(snoozePresets\(\)\)\}/, "Reset dimmed while the list is the defaults");
   assert.match(list, /title="Reset to defaults\?"/);
@@ -607,12 +607,15 @@ test("Minors: LRow's help and its page, the refusal words, the stops' words, the
   assert.ok(!/from "\.\/Form"/.test(overlay), "Overlay no longer imports Form: no Form -> kit/Sheet -> Overlay -> Form cycle");
 });
 
-test("M4: a section's phone row leads with a plus only when its action adds (Add …, New …), unless it says otherwise", () => {
+test("M4: a section's phone row leads with a plus only when its action says it adds, never by the words on it", () => {
   assert.match(parts, /\n  add\?: boolean;\n/);
-  const said = parts.match(/const showPlus = \(a: LAction\) => a\.add \?\? (\/\^\(Add\|New\)\\b\/i)\.test\(a\.label\);/);
-  assert.ok(said, "showPlus");
+  assert.match(parts, /const showPlus = \(a: LAction\) => a\.add === true;/);
   assert.match(fn(parts, "LSection"), /<button type="button" class="us-row us-add"[^\n]*onClick=\{\(\) => press\(a\(\)\)\}>\s*<Show when=\{showPlus\(a\(\)\)\}>\s*<Ic i="i-plus" class="ic s" \/>\s*<\/Show>/);
-  const adds = new Function(`return ${said[1]}`)();
-  for (const l of ["Add account", "Add server", "Add skill", "Add interval", "New project", "add a key"]) assert.ok(adds.test(l), l);
-  for (const l of ["Look again", "Upload sessions", "Edit", "Who uses it", "Update", "Replace files", "Choose another", "Test", "Collapse all", "Expand all", "Address", "Newsletter"]) assert.ok(!adds.test(l), l);
+  // So every section's own "Add …" and "New …" says it.
+  const missed = [];
+  for (const f of readdirSync(SRC, { recursive: true }).filter((n) => n.endsWith(".tsx"))) {
+    const text = readFileSync(join(SRC, f), "utf8");
+    for (const m of text.matchAll(/<LSection\b[^\n]*?action=\{[^\n]*?label: "((?:Add|New)\b[^"]*)"([^\n]*)/g)) if (!/\badd: true/.test(m[2])) missed.push(`${f}: ${m[1]}`);
+  }
+  assert.deepEqual(missed, []);
 });

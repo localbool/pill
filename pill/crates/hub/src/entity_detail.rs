@@ -365,8 +365,10 @@ pub(crate) fn ask(row: &Ask) -> Map<String, Value> {
 
 /// A notice's few facts, and the project it is filed in, as the Inbox files
 /// it (the app's `noticeProject.ts`): its own, else that of the thread that
-/// posted it, else (the hub's, a member's) of the one it is about. `rest`: its words after its title. That
-/// thread is named only when the caller sees it, its role never else.
+/// posted it, else (the hub's, a member's) of the one it is about; a hidden
+/// check-in's the hub has swept too, never named itself. `rest`: its words
+/// after its title. That thread is named only when the caller sees it, its
+/// role never else.
 pub(crate) fn notice(store: &SqliteStore, sight: &Sight, row: &Notice, rest: &str) -> Result<(Option<ProjectId>, Map<String, Value>), StoreError> {
     let seen = |id: Option<&ThreadId>| -> Result<Option<Thread>, StoreError> {
         match id {
@@ -380,7 +382,11 @@ pub(crate) fn notice(store: &SqliteStore, sight: &Sight, row: &Notice, rest: &st
         None => poster.clone(),
     };
     let filed_by = if row.from.thread().is_some() { &poster } else { &about };
-    let project = row.project.clone().or_else(|| filed_by.as_ref()?.project.clone()).filter(|p| sight.sees_project(p));
+    let project = match row.project.clone().or_else(|| filed_by.as_ref()?.project.clone()) {
+        Some(project) => Some(project),
+        None => sight.swept_project_of(store, row.from.thread().or(row.thread.as_ref()))?,
+    }
+    .filter(|p| sight.sees_project(p));
     let author = match &row.from {
         Actor::Thread { .. } => match &poster {
             Some(thread) => {

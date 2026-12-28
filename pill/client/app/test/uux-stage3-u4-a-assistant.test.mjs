@@ -179,9 +179,9 @@ test("R3 Where it runs: a native select in three groups, Manage in Places after 
   assert.match(where, /PLACES_WORDS\.none/);
   assert.match(where, /openSystem\("Places"\)/, "Manage in Places opens Places, as shipped");
   assert.doesNotMatch(where, /role="radiogroup"/);
-  assert.equal(L.targetGroups([{ id: "e2b", name: "E2B" }], [{ id: "n1", name: "Mac", microvm: { available: true } }]).map((g) => g.name).join(", "), "Sandbox providers, Isolated VMs on machines, Machines (direct)");
+  assert.equal(L.targetGroups([{ id: "e2b", name: "E2B", kind: "integrated", plugin: "e2b.dev" }], [{ id: "n1", name: "Mac", microvm: { available: true } }]).map((g) => g.name).join(", "), "Sandbox providers, Isolated VMs on machines, Machines (direct)");
   // The locked glossary reaches the select's groups and each place's line too.
-  for (const g of L.targetGroups([{ id: "e2b", name: "E2B" }], [{ id: "n1", name: "Mac", microvm: { available: true } }])) for (const w of [g.name, ...g.items.map((t) => t.sub)]) assert.doesNotMatch(w, /\bnodes?\b/i, w);
+  for (const g of L.targetGroups([{ id: "e2b", name: "E2B", kind: "integrated", plugin: "e2b.dev" }], [{ id: "n1", name: "Mac", microvm: { available: true } }])) for (const w of [g.name, ...g.items.map((t) => t.sub)]) assert.doesNotMatch(w, /\bnodes?\b/i, w);
 });
 
 test("R3 a request: every shipped control, in order, with one filled button", () => {

@@ -641,12 +641,27 @@ export function nodeHasVm(n: Bag): boolean {
   return Array.isArray(iso) && iso.includes("vm");
 }
 
+/** The integrated providers whose sandboxes run a contact's thread (crates/proto/src/places.rs `integrated_capabilities`,
+ * those with `endpoint` and `isolated`). */
+const INTEGRATED_ISOLATED: ReadonlySet<string> = new Set(["boat.dev", "instabox.sh", "daytona.io", "e2b.dev"]);
+
 /**
- * Every target Places offers, in its three classes: sandbox providers, isolated VMs on machines that report one, and
+ * Whether a sandbox provider runs a contact's thread, as the hub decides it (`targets_in`, reduce/assistant.rs): in a
+ * sandbox of its own with none of the account's environment (`supports_isolated_threads`), or at a place of its own from
+ * before. Never one that only runs jobs.
+ */
+function providerTakesContacts(p: Bag, places: readonly Bag[]): boolean {
+  const caps = p.capabilities as Bag | null | undefined;
+  if (s(p.kind) === "integrated" ? INTEGRATED_ISOLATED.has(s(p.plugin)) : caps?.endpoint === true && caps.isolated === true) return true;
+  return places.some((x) => s(x.provider) === s(p.id) && s(x.kind) !== "hub" && s(x.state) === "on");
+}
+
+/**
+ * Every target Places offers, in its three classes: sandbox providers that run threads, isolated VMs on machines that report one, and
  * machines direct ("Machines (direct)", as the hub's `TargetKind::group_name`). A class with nothing in it is left out.
  * The hub's own machine (`localNode`) named by its container reads "Pill hub", as Places says it (`machineLabel`).
  */
-export function targetGroups(providers: readonly Bag[], nodes: readonly Bag[], localNode?: string | null): TargetGroup[] {
+export function targetGroups(providers: readonly Bag[], nodes: readonly Bag[], localNode?: string | null, places: readonly Bag[] = []): TargetGroup[] {
   // Machines only, as `isMachine` (@pill/sync) reads them: not revoked, not a provider's sandbox, not an Agent-Managed
   // server (those are a project's own, never a place to pick).
   const live = nodes.filter((n) => !n.revoked && !s(n.sandbox) && !n.agent_managed && s(n.id));
@@ -656,7 +671,7 @@ export function targetGroups(providers: readonly Bag[], nodes: readonly Bag[], l
       cls: "sandbox",
       name: "Sandbox providers",
       items: providers
-        .filter((p) => s(p.id))
+        .filter((p) => s(p.id) && providerTakesContacts(p, places))
         .map((p) => ({ value: `sandbox:${s(p.id)}`, cls: "sandbox" as const, name: s(p.name) || "Sandbox", sub: s(p.kind) === "custom" ? "Custom plugin" : "Sandbox provider", icon: s(p.kind) === "custom" ? "i-plug" : "i-layers", full: s(p.name) || "Sandbox" })),
     },
     {

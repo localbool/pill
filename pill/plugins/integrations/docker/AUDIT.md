@@ -110,7 +110,7 @@ auth and `cli-plugins` folder (cli/config/config.go#L18-L23, #L76-L80; documente
 docs/reference/commandline/docker.md#L123 and #L218-L234).
 
 Runtime: `execution_locality: local_host_only`, `requires_socket_gate: true`,
-`os_support: ["macos", "linux"]` (no Windows archive offered). Like every connected integration it is
+`os_support: ["macos", "linux", "windows"]`. Like every connected integration it is
 reachable from other machines and sandboxes by default, each project still needing its own grant to the
 daemon socket; calls run on the machine that keeps the daemon, and the owner can turn calls from elsewhere
 off with the "Other machines and sandboxes" switch in Settings.
@@ -208,3 +208,13 @@ Blocked at Read-only, on commands that are listed:
 - `-v` and `--verbose` on `system df`: with `--format json`, whole command lines again, and each build step's.
 
 Still open: `ps --format json` prints a container's labels, and `logs` prints what the program logged. A password put in either is read.
+
+## Windows (added 2026-12-27)
+
+`windows_x86_64` is [docker-29.10.2.zip](https://download.docker.com/win/static/stable/x86_64/docker-29.10.2.zip), SHA-256 `3438bfa948dbdc580c02d2f8679589a3ff18876192ee5ec999275b27a67b54bf`, computed over the download and equal to the one its publisher gives. The program is `docker/docker.exe`. It imports no Visual C++ runtime (`objdump -p`), which a clean Windows lacks. Pill installs it in its version's folder and runs it from there; `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` are the profile's own folders, as `HOME` is on Linux. There is no build for Windows on Arm here.
+
+The archive also holds the engine (`dockerd.exe`, `containerd-shim-runhcs-v1.exe`), never run. With no `credsStore` set the CLI picks `wincred` where `docker-credential-wincred` is on `PATH` (`cli/config/credentials/default_store_windows.go`); `docker login` and `docker logout` stay blocked, as on macOS.
+
+Compose and Buildx come with Docker Desktop, not this archive: the CLI finds them in `%ProgramFiles%\Docker\cli-plugins` (`cli-plugins/manager/manager_windows.go`), which is why a run inherits `PROGRAMFILES`.
+
+Run on Windows 11 on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it and it started. The profile's check ran the CLI (29.10.2), which said no engine answered on its named pipe: Docker Desktop was not there, so a running engine, `docker compose` and Buildx are still untried.

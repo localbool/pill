@@ -2327,6 +2327,15 @@ impl EngineRpc {
                     self.doc_host.purge_chat(child);
                     self.sessions.discard_journal(child);
                 }
+                // Their pictures too, off the async runtime; and again once
+                // a run of theirs has ended (`follow_chat_deletions`).
+                let gone: Vec<String> =
+                    std::iter::once(&chat_id).chain(&children).cloned().collect();
+                let uploads = self.uploads.clone();
+                tokio::task::spawn_blocking(move || {
+                    let gone: Vec<&str> = gone.iter().map(String::as_str).collect();
+                    uploads.purge_chats_images(&gone);
+                });
                 if on_cloud {
                     self.delete_cloud_machines(std::iter::once(chat_id).chain(cloud_children).collect());
                 }
@@ -5974,7 +5983,9 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::BadParams(format!("image data is not base64: {e}")))?;
                 let id = format!("img:{}", crate::new_id());
                 let uploads = self.uploads.clone();
-                let (stored_id, name) = (id.clone(), p.name);
+                // Its file is named by its chat, to go with it.
+                let stored_id = crate::uploads::shown_image_id(&p.chat_id, &id);
+                let name = p.name;
                 let image = tokio::task::spawn_blocking(move || {
                     uploads.store_shown_image(&stored_id, &name, &bytes)
                 })

@@ -82,10 +82,24 @@ pub struct AgentBrowserCall<'a> {
 
 impl<'a> AgentBrowserCall<'a> {
     pub fn read(argv: &'a [String]) -> AgentBrowserCall<'a> {
+        AgentBrowserCall::parted(argv).0
+    }
+
+    /// The words of `argv` that are its command's own: after it, and neither a
+    /// global flag nor what one takes. Those of `batch` are command lines.
+    /// Whatever is after a lone `--` is among them, and so is a word that
+    /// starts as a flag does and has a space in it.
+    pub fn said(argv: &'a [String]) -> Vec<&'a str> {
+        AgentBrowserCall::parted(argv).1
+    }
+
+    fn parted(argv: &'a [String]) -> (AgentBrowserCall<'a>, Vec<&'a str>) {
+        let mut said = Vec::new();
         let mut call = AgentBrowserCall::default();
         let mut words = argv.iter().map(String::as_str).peekable();
         while let Some(word) = words.next() {
             if word == "--" {
+                said.extend(words);
                 break;
             }
             // `wait --state visible` is the command's own.
@@ -121,13 +135,15 @@ impl<'a> AgentBrowserCall<'a> {
                 "--debug" => call.debug = Some(words.next_if(|next| matches!(*next, "true" | "false")) != Some("false")),
                 "--help" | "-h" | "--version" | "-V" => call.info = true,
                 _ if word.starts_with("--namespace=") || word.starts_with("--config=") || word.starts_with("--debug=") => call.unsure = true,
-                _ if word.starts_with('-') => {}
+                _ if word.starts_with('-') && !word.contains(char::is_whitespace) => {}
                 // The value of a switch (`--headed false`), never a command.
                 "true" | "false" if call.command.is_none() => {}
-                _ => call.command = call.command.or(Some(word)),
+                _ if call.command.is_some() => said.push(word),
+                _ if word.starts_with('-') => {}
+                _ => call.command = Some(word),
             }
         }
-        call
+        (call, said)
     }
 
     /// The words that ask the same session's daemon for its browser's own
@@ -188,6 +204,22 @@ mod tests {
         for unsure in ["--config a.json open x", "open x --session=two", "--namespace=a open x", "--provider=browser-use open x", "--debug=true open x"] {
             assert_eq!(flags(unsure), (false, false, true), "{unsure}");
         }
+    }
+
+    /// A command's own words are told from the global flags among them, and
+    /// from what those take.
+    #[test]
+    fn a_commands_own_words_are_no_flags_nor_what_one_takes() {
+        let said = |argv: &[&str]| {
+            let argv: Vec<String> = argv.iter().map(|word| (*word).to_owned()).collect();
+            AgentBrowserCall::said(&argv).join("|")
+        };
+        assert_eq!(said(&["--session", "batch", "batch", "open x", "--session", "two", "get url"]), "open x|get url");
+        assert_eq!(said(&["batch", "--session", "two"]), "");
+        assert_eq!(said(&["batch", "--bail", "--headers", "open x", "--json"]), "", "a value, whatever it looks like");
+        assert_eq!(said(&["batch", "--bail open x", "-i"]), "--bail open x");
+        assert_eq!(said(&["batch", "a", "--", "--session", "b"]), "a|--session|b");
+        assert_eq!((said(&["open"]), said(&[]), said(&["--json"])), (String::new(), String::new(), String::new()));
     }
 
     #[test]

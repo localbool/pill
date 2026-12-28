@@ -105,10 +105,10 @@ fn machine_ok(ctx: &Ctx, had: &[ProjectMachineFolderAccess], node: &NodeId, aske
 
 /// What a thread's folder access change, or its asking for more folders
 /// (`thread.allow_paths`), must be, before the member is asked and again on
-/// his yes: never one in an Isolated VM, nor a change of a contact's
-/// conversation's, and naming only a machine its work reaches (checked
-/// before anything is asked, in the words of one not there). Any other
-/// command: nothing to check.
+/// his yes: never one held to an Isolated VM (`targets::caller_in_vm`), nor a
+/// change of a contact's conversation's, and naming only a machine its work
+/// reaches (checked before anything is asked, in the words of one not there).
+/// Any other command: nothing to check.
 pub(crate) fn seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     let grant = matches!(command, Command::ThreadAllowPaths(_));
     if !grant && !matches!(command, Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_)) {
@@ -117,7 +117,7 @@ pub(crate) fn seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
     if !grant && row.contact_conversation() {
         return not_allowed("A contact's conversation does not ask for folder access");
     }
-    if super::targets::in_isolated_vm(ctx, row)? {
+    if super::targets::caller_in_vm(ctx, row)? {
         return not_allowed("This thread runs in an Isolated VM: it asks for nothing on the machine outside it");
     }
     let not_there = |node: &NodeId, checked: R<()>| match checked {

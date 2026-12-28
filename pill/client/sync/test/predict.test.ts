@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { PREDICT, isUnsafe } from "../src/predict.js";
-import { applyMemberUiPrefsPatch, CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_ACCENT, DEFAULT_THEME, heldMemberUiPrefs, READING_FONTS, resolveMemberUiPrefs, UI_FONTS } from "../src/uiPrefs.js";
+import { applyMemberUiPrefsPatch, AUTO_LOCALE, CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, CUSTOM_THEME_PREFIX, DEFAULT_ACCENT, DEFAULT_THEME, heldMemberUiPrefs, mergeMemberUiPrefs, READING_FONTS, resolveMemberUiPrefs, UI_FONTS, UI_LOCALES } from "../src/uiPrefs.js";
 import type { Json, Row } from "../src/frames.js";
 
 const MEMBER = "mem_me";
@@ -1080,6 +1080,32 @@ test("an appearance is kept, cleared and refused as the hub's own cases say, and
     const again = applyMemberUiPrefsPatch(got.prefs, patch);
     assert.equal(JSON.stringify(again), JSON.stringify(got), `${name}: again`);
   }
+});
+
+// The app's language, its cases the hub's own too (`ui_locale_cases.json`).
+const LOCALES = JSON.parse(readFileSync(resolve(PILL_DIR, "crates/proto/src/ui_locale_cases.json"), "utf8")) as LooksCase[];
+
+test("a language is kept, cleared and refused as the hub's own cases say, and drawn so on the member row", () => {
+  assert.ok(LOCALES.length > 20, String(LOCALES.length));
+  const set = PREDICT["member.set_ui_prefs"]!;
+  for (const { name, held, patch, kept } of LOCALES) {
+    const got = applyMemberUiPrefsPatch(held, patch);
+    assert.equal(JSON.stringify(got.refused ? "refused" : got.prefs), JSON.stringify(kept), name);
+    const edits = set(patch, { id: "cmd_g", member: UI_ME, now: 0, all: () => [], get: () => memberRow(held ?? undefined) });
+    if (kept === "refused" || JSON.stringify(kept) === JSON.stringify(heldMemberUiPrefs(held))) assert.deepEqual(edits, [], `${name}: nothing drawn`);
+    else assert.equal(JSON.stringify(edits[0]!.row!.ui_prefs), JSON.stringify(kept ?? undefined), `${name}: drawn`);
+    // Read whole, and merged as a screen does it, both come to the same language.
+    const locale = got.refused ? resolveMemberUiPrefs(held as never).locale : (got.prefs?.locale ?? null);
+    assert.equal(mergeMemberUiPrefs(resolveMemberUiPrefs(held as never), patch as never).locale, locale, `${name}: merged`);
+  }
+});
+
+test("the languages are the hub's own", () => {
+  const rust = readFileSync(resolve(PILL_DIR, "crates/proto/src/ui_prefs.rs"), "utf8");
+  const named = /pub enum UiLocale \{([^}]*)\}/.exec(rust)![1]!;
+  assert.deepEqual([...named.matchAll(/rename = "([^"]+)"/g)].map((m) => m[1]), [...UI_LOCALES]);
+  assert.ok(rust.includes(`rename = "${AUTO_LOCALE}"`));
+  assert.equal(resolveMemberUiPrefs(null).locale, null, "none chosen is System");
 });
 
 test("an appearance is written in the hub's field order, whatever order it was given in", () => {

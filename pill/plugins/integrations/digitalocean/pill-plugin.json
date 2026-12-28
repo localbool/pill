@@ -26,15 +26,18 @@
       "darwin_arm64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-darwin-arm64.tar.gz",
       "darwin_x86_64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-darwin-amd64.tar.gz",
       "linux_x86_64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-amd64.tar.gz",
-      "linux_arm64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-arm64.tar.gz"
+      "linux_arm64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-linux-arm64.tar.gz",
+      "windows_x86_64": "https://github.com/digitalocean/doctl/releases/download/v2.17.0/doctl-2.17.0-windows-amd64.zip"
     },
     "sha256": {
       "darwin_arm64": "be8edb079c037f67b08efe247dc2adf58047f34b144b821cc57941137c30db73",
       "darwin_x86_64": "c43c0146c2637a3d55ed592a43a406deeff0e2070e7decc4c33a23ad1d99e651",
       "linux_x86_64": "55deff8ada0f2bce3895768f369f26648cbb956d0d0f65750a99d16fdaa5f4de",
-      "linux_arm64": "d1605b496bcf0ee3a34e3188f931f6b3e616621a872f8000d7d20b94f8939b90"
+      "linux_arm64": "d1605b496bcf0ee3a34e3188f931f6b3e616621a872f8000d7d20b94f8939b90",
+      "windows_x86_64": "577bab4226b0970a0161d0be0f976ae46ce49d8b6973ded1a8e4cc09a0e9130a"
     },
     "asset_pattern": "doctl",
+    "asset_patterns": { "windows_x86_64": "doctl.exe" },
     "no_auto_update": true
   },
   "runtime": {
@@ -112,7 +115,7 @@
       { "flag": "--access-token" },
       { "flag": "-t" }
     ],
-    "os_support": ["macos", "linux"],
+    "os_support": ["macos", "linux", "windows"],
     "execution_locality": "any_node",
     "capability_tiers": ["read_only", "standard", "admin"]
   },

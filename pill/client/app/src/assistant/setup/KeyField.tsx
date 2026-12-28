@@ -8,6 +8,7 @@
 
 import { Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
 import { fieldId } from "../../kit/Field";
 import { toast } from "../../kit/Toast";
 import { Select } from "../../Select";
@@ -109,7 +110,7 @@ export function KeyField(props: KeyFieldProps): JSX.Element {
                 onBlur={() => setFocused(false)}
                 onInput={(e) => typed(e.currentTarget.value)}
                 onKeyDown={(e) => {
-                  if (e.key !== "Enter") return;
+                  if (e.key !== "Enter" || isImeComposing(e)) return;
                   e.preventDefault();
                   props.onEnter?.(e.currentTarget);
                 }}

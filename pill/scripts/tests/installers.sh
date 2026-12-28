@@ -6,7 +6,8 @@
 # render-homebrew-cask.sh's cask (by checksum, and verified, against stand-in
 # pill-release and gh), and check-linux-packages.sh run the way the
 # release workflow runs it (a bundle path relative to the repo) on stand-in
-# packages and stand-in dpkg-deb, rpm, rpm2cpio and file; install.sh's
+# packages and stand-in dpkg-deb, rpm, rpm2cpio and file, and the patchelf the
+# AppImage is made with (appimage-patchelf.sh); install.sh's
 # placing of a macOS tarball's PillNode.app in share/pill, and of the
 # programs (the Isolated VM's helpers and libkrun in lib/ among them) in the
 # install folder; install.sh --hub and --uninstall-hub end to end (a release
@@ -58,7 +59,7 @@ exits() { # <name> <code> <command...>: passes when the command exits with code
 }
 
 # ---------------------------------------------------------------- syntax
-for f in "$dmg" "$cask" "$here/check-linux-packages.sh" "$pill/desktop/linux/postinst.sh" "$pill/desktop/linux/postrm.sh" "$here/build-release.sh"; do
+for f in "$dmg" "$cask" "$here/check-linux-packages.sh" "$here/appimage-patchelf.sh" "$pill/desktop/scripts/appimage-live.sh" "$pill/desktop/linux/postinst.sh" "$pill/desktop/linux/postrm.sh" "$here/build-release.sh"; do
   check "bash -n $(basename "$f")" "$bash_bin" -n "$f"
 done
 check "sh -n postinst.sh" sh -n "$pill/desktop/linux/postinst.sh"
@@ -444,6 +445,8 @@ case "\$1" in
   -I) printf ' Package: pill\n Depends: libwebkit2gtk-4.1-0\n' ;;
   -c) while IFS= read -r f; do if [ -x "$root/tree\$f" ]; then m=-rwxr-xr-x; else m=-rw-r--r--; fi; echo "\$m 0/0 1 2026-12-07 00:00 .\$f"; done <"$root/files" ;;
   -e) mkdir -p "\$3"; printf '#!/bin/sh\napparmor_parser -r x || true\n' >"\$3/postinst"; printf '#!/bin/sh\nexit 0\n' >"\$3/postrm"; chmod +x "\$3/postinst" "\$3/postrm" ;;
+  # The AppImage's tree, unless a test gives the .deb one of its own.
+  -x) mkdir -p "\$3"; t="$root/deb-tree"; [ -d "\$t" ] || t="$root/tree"; cp -R "\$t/." "\$3/" ;;
   *) exit 9 ;;
 esac
 STUB
@@ -465,6 +468,11 @@ STUB
 cat >"$root/stubs/file" <<'STUB'
 #!/bin/sh
 echo "$1: ELF 64-bit LSB pie executable"
+STUB
+# Finds the libkrun beside pill-vm-krun, until there is a `no-run-path`.
+cat >"$root/stubs/ldd" <<STUB
+#!/bin/sh
+case "\$1" in */pill-vm-krun) [ -e "$root/no-run-path" ] || echo "	libkrun.so.1 => \${1%/*}/../lib/libkrun.so.1 (0x0)" ;; esac
 STUB
 chmod +x "$root/stubs/"*
 if command -v cpio >/dev/null 2>&1; then
@@ -494,6 +502,108 @@ if command -v cpio >/dev/null 2>&1; then
   (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-cua.out" 2>&1
   grep -q "^FAIL .deb puts cua-driver in /usr/bin" "$tmp/linux-cua.out" && ok "linux packages: a cua-driver in /usr/bin fails" || bad "linux packages: a cua-driver in /usr/bin passed"
   sed -i.bak '\#^/usr/bin/cua-driver$#d' "$root/files"; rm -f "$root/tree/usr/bin/cua-driver"
+  # So is a VM helper that finds no libkrun of the AppImage's by itself.
+  : >"$root/no-run-path"
+  (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-krun.out" 2>&1
+  grep -q "^FAIL .AppImage's pill-vm-krun does not find its own libkrun" "$tmp/linux-krun.out" && ok "linux packages: a pill-vm-krun that finds no libkrun fails" || bad "linux packages: a pill-vm-krun that finds no libkrun passed"
+  rm "$root/no-run-path"
+  # The static sidecars, on Linux: real ELF programs of this machine's arch,
+  # written here byte by byte.
+  case "$(uname -s)-$(uname -m)" in Linux-x86_64 | Linux-aarch64) elves=1 ;; *) elves=0 ;; esac
+  if [ "$elves" = 1 ] && command -v readelf >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    cat >"$root/elf.py" <<'PY'
+# elf.py <out> <what it does: an exit code, or crash> [interp] [needed] [runpath]
+# A program with a dynamic section and no interpreter, as a static-pie one is,
+# unless told otherwise.
+import os, struct, sys
+out, does, extra = sys.argv[1], sys.argv[2], sys.argv[3:]
+x86 = os.uname().machine == "x86_64"
+if does == "crash":  # a jump to 0
+    code = bytes.fromhex("31c0ffe0") if x86 else struct.pack("<2I", 0xD2800000, 0xD61F0000)
+elif x86:  # exit(does)
+    code = b"\xb8\x3c\0\0\0\xbf" + struct.pack("<I", int(does)) + b"\x0f\x05"
+else:
+    code = struct.pack("<3I", 0xD2800BA8, 0xD2800000 | int(does) << 5, 0xD4000001)
+names = b"\0libc.so.6\0$ORIGIN/../lib\0"
+interp = b"/nowhere/ld.so\0"
+at = 64 + 56 * 3
+code_at, at = at, at + len(code) + -len(code) % 8
+names_at, at = at, at + len(names) + -len(names) % 8
+interp_at, at = at, at + len(interp) + -len(interp) % 8
+tags = [(5, names_at), (10, len(names))]
+if "needed" in extra: tags.append((1, 1))
+if "runpath" in extra: tags.append((29, 11))
+dyn = b"".join(struct.pack("<2Q", *t) for t in tags + [(0, 0)])
+end = at + len(dyn)
+seg = lambda kind, off, size: struct.pack("<2I6Q", kind, 5 if kind == 1 else 4, off, off, off, size, size, 0x10000 if kind == 1 else 8)
+segs = seg(1, 0, end) + seg(2, at, len(dyn)) + (seg(3, interp_at, len(interp)) if "interp" in extra else seg(0, 0, 0))
+head = b"\x7fELF\2\1\1" + bytes(9) + struct.pack("<2HI3QI6H", 3, 62 if x86 else 183, 1, code_at, 64, 0, 0, 64, 56, 3, 64, 0, 0)
+body = bytearray(end)
+for where, what in ((0, head + segs), (code_at, code), (names_at, names), (interp_at, interp), (at, dyn)):
+    body[where:where + len(what)] = what
+with open(out, "wb") as f: f.write(body)
+os.chmod(out, 0o755)
+PY
+    elf() { python3 "$root/elf.py" "$@"; }
+    lp_run() { (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-static.out" 2>&1; }
+    # <name> <a failure's words, or nothing>: the checker's only failures are the
+    # lines with those words, or it passes.
+    lp_says() {
+      local name="$1" want="$2" got=0 fails
+      lp_run || got=$?
+      fails="$(grep '^FAIL' "$tmp/linux-static.out" || true)"
+      if [ -z "$want" ]; then
+        [ "$got" = 0 ] && [ -z "$fails" ] && ok "$name" || bad "$name: exit $got: $fails"
+      elif [ "$got" = 1 ] && [ "$fails" = "FAIL $want" ]; then ok "$name"; else bad "$name: exit $got, not the one failure ($want): $fails"; fi
+    }
+    statics="pill-node pill-shim pill-printenv pill-zoho-cliq pill-quickbooks pill-dropbox-sign"
+    for b in $statics; do elf "$root/tree/usr/bin/$b" 0; done
+    elf "$root/tree/usr/bin/pill-hub" crash interp needed
+    cp -R "$root/tree" "$root/deb-tree"
+    # What a bundler does to a program that is not static, and has to.
+    elf "$root/tree/usr/bin/pill-hub" crash interp needed runpath
+    lp_says "linux packages: static sidecars that are the .deb's and run pass, and a dynamic one may differ" ""
+    n=0; for b in $statics; do grep -qxF "ok   .AppImage's static $b is the .deb's, byte for byte" "$tmp/linux-static.out" && grep -q "^ok   .AppImage's static $b runs (" "$tmp/linux-static.out" && n=$((n + 1)); done
+    [ "$n" = 6 ] && ! grep -q "static pill-hub" "$tmp/linux-static.out" && ok "  ... each compared and run, the dynamic one not" || bad "  ... $n of 6 compared and run"
+    printf x >>"$root/tree/usr/bin/pill-shim"
+    lp_says "linux packages: a static sidecar the AppImage changed fails" ".AppImage's static pill-shim is not the .deb's"
+    elf "$root/tree/usr/bin/pill-shim" 0 runpath; cp "$root/tree/usr/bin/pill-shim" "$root/deb-tree/usr/bin/"
+    got=0; lp_run || got=$?
+    [ "$got" = 1 ] && grep -q "^FAIL .AppImage's static pill-shim has an rpath: .*RUNPATH" "$tmp/linux-static.out" && ok "linux packages: a static sidecar with a RUNPATH fails" || bad "linux packages: a static sidecar with a RUNPATH: exit $got: $(grep '^FAIL' "$tmp/linux-static.out")"
+    elf "$root/tree/usr/bin/pill-shim" 0; cp "$root/tree/usr/bin/pill-shim" "$root/deb-tree/usr/bin/"
+    elf "$root/tree/usr/bin/pill-node" crash; cp "$root/tree/usr/bin/pill-node" "$root/deb-tree/usr/bin/"
+    lp_says "linux packages: a static sidecar that dies of a signal fails" ".AppImage's static pill-node --version was killed by signal 11"
+    elf "$root/tree/usr/bin/pill-node" 3; cp "$root/tree/usr/bin/pill-node" "$root/deb-tree/usr/bin/"
+    lp_says "linux packages: a static sidecar that exits 3 fails" ".AppImage's static pill-node --version exited 3: "
+    rm -rf "$root/deb-tree"
+    for b in $statics pill-hub; do printf x >"$root/tree/usr/bin/$b"; done
+
+    # appimage-patchelf.sh, with a patchelf that says how it was called.
+    pe="$tmp/patchelf"; mkdir -p "$pe/bin" "$pe/deploy"
+    printf '#!/bin/sh\necho "path $*"\n' >"$pe/bin/patchelf"; printf '#!/bin/sh\necho "own $*"\n' >"$pe/deploy/patchelf"
+    chmod +x "$pe/bin/patchelf" "$pe/deploy/patchelf"
+    elf "$pe/static-pie" 0; elf "$pe/library" 0 needed; elf "$pe/program" 0 interp; cp "$pe/static-pie" "$pe/before"
+    pe_run() { PATH="$pe/bin:$PATH" "$here/appimage-patchelf.sh" "$@" 2>"$pe/err"; }
+    got="$(pe_run --set-rpath '$ORIGIN/../lib' "$pe/static-pie")"; rc=$?
+    [ "$rc" = 0 ] && [ -z "$got" ] && cmp -s "$pe/static-pie" "$pe/before" && ok "appimage-patchelf: no rpath on a static program" || bad "appimage-patchelf: a static program: exit $rc: $got $(cat "$pe/err")"
+    for f in library program; do
+      got="$(pe_run --set-rpath '$ORIGIN/../lib' "$pe/$f")"
+      [ "$got" = "path --set-rpath \$ORIGIN/../lib $pe/$f" ] && ok "appimage-patchelf: a $f gets its rpath" || bad "appimage-patchelf: a $f: $got $(cat "$pe/err")"
+    done
+    got="$(pe_run --print-rpath "$pe/static-pie")"
+    [ "$got" = "path --print-rpath $pe/static-pie" ] && ok "appimage-patchelf: all else is patchelf's" || bad "appimage-patchelf: --print-rpath: $got"
+    got="$(pe_run --set-rpath x "$pe/none")"; rc=$?
+    [ "$rc" = 1 ] && [ -z "$got" ] && ok "appimage-patchelf: a file it cannot read fails" || bad "appimage-patchelf: a file it cannot read: exit $rc: $got"
+    # Started by linuxdeploy, whose own patchelf is beside it.
+    if cp "$(readlink -f "$bash_bin")" "$pe/deploy/linuxdeploy" 2>/dev/null; then
+      got="$(PATH="$pe/bin:$PATH" "$pe/deploy/linuxdeploy" -c '"$1" --set-rpath x "$2"; exit $?' - "$here/appimage-patchelf.sh" "$pe/program" 2>&1)"
+      [ "$got" = "own --set-rpath x $pe/program" ] && ok "appimage-patchelf: linuxdeploy's own patchelf comes first" || bad "appimage-patchelf: under linuxdeploy: $got"
+    fi
+  else
+    echo "skip linux packages, static sidecars: Linux on x86_64 or aarch64, readelf and python3"
+  fi
+  # And the release makes its AppImage with it (linuxdeploy runs $PATCHELF as a program).
+  [ -x "$here/appimage-patchelf.sh" ] && grep -qF 'export PATCHELF="$GITHUB_WORKSPACE/pill/scripts/appimage-patchelf.sh"' "$pill/../.github/workflows/release.yml" && ok "release.yml: the AppImage is made with appimage-patchelf.sh" || bad "release.yml: the AppImage is not made with appimage-patchelf.sh"
   # A bundle with no .rpm is refused, not passed.
   rm "$root/repo/bundle/rpm/"*.rpm
   exits "linux packages: a bundle with no .rpm" 1 env PATH="$root/stubs:$PATH" "$bash_bin" -c "cd '$root/repo' && '$bash_bin' '$here/check-linux-packages.sh' bundle"

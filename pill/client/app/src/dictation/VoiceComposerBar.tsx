@@ -9,6 +9,7 @@
 
 import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { SAMPLE_MS, Wave, barsFor, drawWave, filledWave, stillBars } from "./meter";
 import { cancel, liveLevel, since, standingIn, stop } from "./record";
@@ -49,7 +50,7 @@ const liveBar = (): Live | null => {
  *   the next ask) goes from under a recording.
  */
 function heard(e: KeyboardEvent): void {
-  if (e.isComposing) return;
+  if (isImeComposing(e)) return;
   const live = liveBar();
   if (!live) return;
   const at = e.target instanceof Element ? e.target : null;
@@ -344,13 +345,13 @@ export function VoiceComposerBar(props: {
       aria-label="Dictation"
       onKeyDown={(e: KeyboardEvent) => {
         // Escape inside the bar cancels, and goes no further (`heard` takes it first; this is the same where it did not).
-        if (e.key === "Escape" && !e.isComposing) {
+        if (e.key === "Escape" && !isImeComposing(e)) {
           e.preventDefault();
           e.stopPropagation();
           drop();
           return;
         }
-        if (e.key !== "Enter" || e.isComposing || (e.target as Element | null)?.closest?.(".vcb-cancel")) return;
+        if (e.key !== "Enter" || isImeComposing(e) || (e.target as Element | null)?.closest?.(".vcb-cancel")) return;
         // Enter held down: its repeats are nothing (Done, then a repeat sending the words still being written down).
         if (e.repeat) {
           e.preventDefault();

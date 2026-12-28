@@ -35,7 +35,7 @@ use pill_proto::integrations_exec::{ephemeral_env_reserved, host_matches_allowli
 use pill_proto::*;
 use serde_json::Value;
 
-use super::{catalog, plan_owner_step_for, Entry, OwnerStep, ANSWER_GRACE};
+use super::{catalog, plan_owner_step_for, Entry, OwnerStep, Planned, ANSWER_GRACE};
 use crate::secret_leases::{self, LeaseBinding, LeaseRefusal, Sealed, VaultScope};
 use crate::way_in::WayIn;
 
@@ -75,6 +75,8 @@ struct VaultHost {
     entry: Entry,
     profile: Option<IntegrationProfileRow>,
     node: NodeId,
+    /// What its orders are planned for.
+    planned: Planned,
 }
 
 impl VaultHost {
@@ -82,11 +84,6 @@ impl VaultHost {
     /// names it: what its turn goes by.
     fn scope(&self) -> VaultScope {
         VaultScope::of(self.kind.integration_id(), self.profile.as_ref().map(|p| &p.id))
-    }
-
-    /// The profile its orders are planned for, if any.
-    fn planned(&self) -> Option<&pill_proto::IntegrationProfileId> {
-        self.profile.as_ref().map(|row| &row.id)
     }
 
     fn lock_op(&self) -> Result<IntegrationOp, String> {
@@ -102,7 +99,7 @@ async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String
     let entry = catalog().get(kind.integration_id()).cloned().ok_or_else(|| format!("{} is not in the catalog", kind.integration_id()))?;
     let integration = kind.integration_id().to_owned();
     let named = vault.profile.clone();
-    let (profile, connection_node, revoked) = way
+    let (profile, connection, revoked) = way
         .record
         .read(move |store| {
             let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
@@ -122,23 +119,24 @@ async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String
                     _ => return Err(format!("{} has more than one profile: the lease names none", entry.name())),
                 },
             };
-            Ok((profile, connection.default_node_id, revoked))
+            Ok((profile, connection, revoked))
         })?;
-    let node = profile.as_ref().and_then(|p| p.node_id.clone()).or(connection_node).ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
+    let node = profile.as_ref().and_then(|p| p.node_id.clone()).or_else(|| connection.default_node_id.clone()).ok_or_else(|| format!("no machine keeps {}: the owner picks one in Settings, Integrations", entry.name()))?;
     // Never a machine unpaired since: it is sent no credential.
     if revoked.contains(&node) {
         return Err(format!("the machine that keeps {} is no longer paired: the owner picks another in Settings, Integrations", entry.name()));
     }
-    Ok(VaultHost { kind, entry, profile, node })
+    let planned = Planned::of(profile.as_ref(), Some(&connection));
+    Ok(VaultHost { kind, entry, profile, node, planned })
 }
 
 /// The vault as it is kept now that its turn is held, `host` being how it
 /// was as that turn was waited for: a profile removed, moved to another
-/// machine or replaced meanwhile is refused, so it is never sent a credential
-/// or read.
+/// machine or replaced meanwhile, or with none its connection, is refused, so
+/// it is never sent a credential or read.
 async fn host_still(way: &WayIn, vault: &VaultScope, host: &VaultHost) -> Result<VaultHost, String> {
     let now = vault_host(way, vault).await?;
-    if now.scope() != host.scope() || now.node != host.node {
+    if now.scope() != host.scope() || now.node != host.node || now.planned != host.planned {
         return Err(format!("{}'s profile was removed or moved while its vault waited its turn: try again", host.entry.name()));
     }
     Ok(now)
@@ -196,20 +194,20 @@ pub async fn bitwarden_server_first(way: &WayIn, actor: &Actor, entry: &Entry, r
     if VaultKind::of_integration(&entry.id) != Some(VaultKind::Bitwarden) {
         return Ok(());
     }
-    let Some(server) = server_of(row) else { return Ok(()) };
+    let (Some(planned), Some(server)) = (row.map(|row| Planned::Profile(row.id.clone())), server_of(row)) else { return Ok(()) };
     bitwarden_server_ok(&server)?;
     let step = |argv: Vec<String>| -> Result<IntegrationRunSpec, String> {
         let mut run = plan_owner_step_for(entry, row, OwnerStep::Login)?;
         run.argv = argv;
         Ok(run)
     };
-    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, row.map(|row| &row.id), step(vec!["status".into()])?, OwnerStep::Login, None).await {
+    if let Ok(IntegrationResult::Ran(out)) = super::owner_step(way, actor, node, &planned, step(vec!["status".into()])?, OwnerStep::Login, None).await {
         let set = serde_json::from_str::<Value>(out.stdout.trim()).ok().and_then(|said| said.get("serverUrl").and_then(Value::as_str).map(str::to_owned));
         if out.exit_code == Some(0) && set.is_some_and(|set| same_vault_server(&set, &server)) {
             return Ok(());
         }
     }
-    match super::owner_step(way, actor, node, row.map(|row| &row.id), step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
+    match super::owner_step(way, actor, node, &planned, step(vec!["config".into(), "server".into(), server])?, OwnerStep::Login, None).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(()),
         IntegrationResult::Ran(_) => Err("Bitwarden did not take that server address: sign this profile out, then sign in again".into()),
         IntegrationResult::Refused { reason } => Err(reason),
@@ -224,11 +222,11 @@ pub async fn bitwarden_server_first(way: &WayIn, actor: &Actor, entry: &Entry, r
 /// the profile while it is checked, so it waits for its turn, and a lease's
 /// unlock open on it is forgotten and shown locked first, never left shown
 /// open with nothing behind it.
-pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>, node: &NodeId, token: SecretString) -> Result<(), String> {
+pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, token: SecretString) -> Result<(), String> {
     if VaultKind::of_integration(&entry.id) != Some(VaultKind::OpenBao) {
         return Err(format!("{} takes no token to check its sign-in with", entry.name()));
     }
-    let mut host = VaultHost { kind: VaultKind::OpenBao, entry: entry.clone(), profile: row.cloned(), node: node.clone() };
+    let mut host = VaultHost { kind: VaultKind::OpenBao, entry: entry.clone(), profile: row.cloned(), node: node.clone(), planned: planned.clone() };
     let files = files_for(way, &host)?;
     let vault = host.scope();
     let turn = turn_to_open(way, &vault, &vault).await;
@@ -240,7 +238,7 @@ pub async fn verify_token(way: &WayIn, entry: &Entry, row: Option<&IntegrationPr
     let run = vault_run(&host)?;
     way.secret_leases.begin_unlock(&vault);
     let op = IntegrationOp::VaultUnlock { run, vault_kind: VaultKind::OpenBao, credential: token, ttl_secs: 1, server: None };
-    match files.integration_for_profile(node, host.planned(), op, VAULT_WAIT + ANSWER_GRACE).await? {
+    match files.integration_planned(node, &host.planned, op, VAULT_WAIT + ANSWER_GRACE).await? {
         IntegrationResult::VaultUnlocked { .. } => Ok(()),
         IntegrationResult::Refused { reason } => Err(reason),
         _ => Err("the vault's machine answered something else".into()),
@@ -299,14 +297,14 @@ struct LockAgain {
     files: Arc<crate::files::Files>,
     node: NodeId,
     integration: String,
-    profile: Option<pill_proto::IntegrationProfileId>,
+    planned: Planned,
     op: Option<IntegrationOp>,
     turn: Option<Turn>,
 }
 
 impl LockAgain {
     fn of(files: &Arc<crate::files::Files>, host: &VaultHost, turn: Turn) -> Result<LockAgain, String> {
-        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), profile: host.planned().cloned(), op: Some(host.lock_op()?), turn: Some(turn) })
+        Ok(LockAgain { files: files.clone(), node: host.node.clone(), integration: host.kind.integration_id().to_owned(), planned: host.planned.clone(), op: Some(host.lock_op()?), turn: Some(turn) })
     }
 
     /// Nothing to lock: open as it should be, or locked there already.
@@ -319,9 +317,9 @@ impl Drop for LockAgain {
     fn drop(&mut self) {
         let (Some(op), turn) = (self.op.take(), self.turn.take()) else { return };
         let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        let (files, node, profile, integration) = (self.files.clone(), self.node.clone(), self.profile.take(), std::mem::take(&mut self.integration));
+        let (files, node, planned, integration) = (self.files.clone(), self.node.clone(), self.planned.clone(), std::mem::take(&mut self.integration));
         handle.spawn(async move {
-            said_locked(&integration, files.integration_for_profile(&node, profile.as_ref(), op, LOCK_WAIT).await);
+            said_locked(&integration, files.integration_planned(&node, &planned, op, LOCK_WAIT).await);
             drop(turn);
         });
     }
@@ -364,7 +362,7 @@ pub async fn unlock(way: &WayIn, ask: &AskId, part: &str, vault: &VaultScope, cr
     };
     let generation = way.secret_leases.begin_unlock(vault);
     let op = IntegrationOp::VaultUnlock { run, vault_kind: host.kind, credential, ttl_secs, server };
-    let secs = match files.integration_for_profile(&host.node, host.planned(), op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
+    let secs = match files.integration_planned(&host.node, &host.planned, op, VAULT_WAIT + ANSWER_GRACE).await.map_err(Rejected::invalid)? {
         IntegrationResult::VaultUnlocked { expires_in_secs } => expires_in_secs.clamp(1, ttl_secs),
         IntegrationResult::Refused { reason } => return Err(Rejected::invalid(reason)),
         _ => return Err(Rejected::invalid("the vault's machine answered something else")),
@@ -416,7 +414,7 @@ pub async fn lock_best_effort(way: &WayIn, vault: &VaultScope) {
         let host = vault_host(way, vault).await?;
         let files = files_for(way, &host)?;
         let _turn = way.secret_leases.turn(&host.scope()).try_lock_owned().ok();
-        files.integration_for_profile(&host.node, host.planned(), host.lock_op()?, LOCK_WAIT).await
+        files.integration_planned(&host.node, &host.planned, host.lock_op()?, LOCK_WAIT).await
     };
     said_locked(&vault.integration, ordered.await);
 }
@@ -531,7 +529,7 @@ async fn relock(way: &WayIn, vault: &VaultScope, generation: u64) {
         if way.secret_leases.generation(vault) != generation || way.secret_leases.vault_fetch(vault).is_some() {
             return Ok(IntegrationResult::VaultLocked);
         }
-        files.integration_for_profile(&host.node, host.planned(), host.lock_op()?, LOCK_WAIT).await
+        files.integration_planned(&host.node, &host.planned, host.lock_op()?, LOCK_WAIT).await
     };
     said_locked(&vault.integration, ordered.await);
 }
@@ -572,7 +570,7 @@ async fn fetch(way: &WayIn, binding: &LeaseBinding) -> Result<SecretString, Stri
         }
     };
     let op = IntegrationOp::VaultFetchItem { run: vault_run(&host)?, vault_kind: host.kind, item_name: binding.item_name.clone(), item_ref: binding.item_ref.clone() };
-    let answered = files.integration_for_profile(&host.node, host.planned(), op, FETCH_WAIT).await;
+    let answered = files.integration_planned(&host.node, &host.planned, op, FETCH_WAIT).await;
     way.secret_leases.forget_unlock(&binding.vault, generation);
     match answered? {
         IntegrationResult::VaultItem { value } => {
@@ -1818,7 +1816,7 @@ mod tests {
         assert_eq!((w.shown("p1").await.1, w.shown("p2").await.0), (Some(SecretLeaseStatus::Active), Some(VaultLockState::Unlocked)));
         unheard();
         let entry = catalog().get("openbao").unwrap().clone();
-        verify_token(&w.way, &entry, None, &w.node, SecretString::new("s.other-token")).await.unwrap();
+        verify_token(&w.way, &entry, None, &Planned::Unconnected, &w.node, SecretString::new("s.other-token")).await.unwrap();
         assert!(w.way.secret_leases.is_sealed(&w.lease_of("p1").await), "nor by a token checked in Settings");
         assert_eq!(w.shown("p1").await.1, Some(SecretLeaseStatus::Active));
         w.end();
@@ -1925,7 +1923,7 @@ mod tests {
     async fn a_token_checked_in_settings_never_leaves_an_unlock_shown_open() {
         let w = Opened::new("vault-verify", "unused").await;
         let entry = catalog().get("openbao").unwrap().clone();
-        verify_token(&w.way, &entry, None, &w.node, SecretString::new("s.other-token")).await.unwrap();
+        verify_token(&w.way, &entry, None, &Planned::Unconnected, &w.node, SecretString::new("s.other-token")).await.unwrap();
         assert!(!w.unlocked());
         assert_eq!(w.shown("p1").await.0, Some(VaultLockState::Locked));
         w.until_locked_there().await;

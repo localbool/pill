@@ -1355,10 +1355,13 @@ impl AppImageService {
     /// Has the desktop read its menu again, where it has the program for it:
     /// most see the new entry by themselves.
     fn refresh_menu(&self) {
-        let mut command = Command::new("update-desktop-database");
-        command.arg(self.places.applications()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        update::leave_mount(&mut command, &self.places.canonical, std::env::vars_os());
-        let _ = command.status();
+        self.refresh_menu_as(std::env::vars_os());
+    }
+
+    /// [`Self::refresh_menu`], by the program the `PATH` of `vars` has.
+    fn refresh_menu_as(&self, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+        let Some(mut command) = crate::files_native::desktop_program("update-desktop-database", vars) else { return };
+        let _ = command.arg(self.places.applications()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 
     // ------------------------------------------------------------ restart

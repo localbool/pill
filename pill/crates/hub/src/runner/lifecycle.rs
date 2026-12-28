@@ -3076,6 +3076,7 @@ impl Runner {
             sandbox_parked: self.sandbox_parked.get(&row.id).map(String::as_str),
             fenced_refused: self.fenced_refused.get(&row.id).map(String::as_str),
             sandbox_start_refused: self.sandbox_start_refused.get(&row.id).map(String::as_str),
+            runs_refused: self.runs_refused.get(&row.id).map(|runs| runs.head.as_str()),
             cut_recovery: self.awaits_cut_recovery(&row),
             limit_parked: self.limit_watch.is_watching(&row.id) || self.limit_watch.is_outage_parked(&row.id),
             swept: self.swept_idle.get(&row.id).map(String::as_str),
@@ -6061,6 +6062,10 @@ pub(super) struct IdleHolds<'a> {
     /// The message refused as its cloud sandbox could not be started
     /// (`sandbox_start_refused`): never lifted for a wedged check-in either.
     pub sandbox_start_refused: Option<&'a str>,
+    /// The message refused for what its thread runs on (`runs_refused`):
+    /// never lifted for a wedged check-in either, as the next would fail the
+    /// same.
+    pub runs_refused: Option<&'a str>,
     /// Its cut turn is still to be taken up
     /// ([`Runner::awaits_cut_recovery`]), ahead of the message refused for
     /// it: never lifted for a wedged check-in either.
@@ -6101,7 +6106,7 @@ pub(super) fn classify_idle_queued(row: &Thread, seen_rev: pill_proto::Revision,
     let Some(first) = holds.again.or(row.queued.first()) else {
         return IdleSweep::Skip;
     };
-    let lasting = [holds.placement_refused, holds.sandbox_parked, holds.fenced_refused, holds.sandbox_start_refused].contains(&Some(first.id.as_str())) || holds.cut_recovery;
+    let lasting = [holds.placement_refused, holds.sandbox_parked, holds.fenced_refused, holds.sandbox_start_refused, holds.runs_refused].contains(&Some(first.id.as_str())) || holds.cut_recovery;
     if holds.refused == Some(first.id.as_str()) && !wedged_lift(row, holds.limit_parked, lasting) {
         return IdleSweep::Skip;
     }

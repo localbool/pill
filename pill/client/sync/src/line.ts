@@ -43,7 +43,8 @@ export interface LineOptions {
    * How long a ping sent to check a line said open (the page shown again, the device back online, the timers found
    * frozen) waits for any answer before the line is taken as dead and dialled again. 4 s by default; 6 s when a dial
    * is given longer than 10 s: through a relay, and with several ways raced (the engine lengthens `dialMost` then).
-   * A phone's radio, asleep a moment ago, may take a few seconds to carry the first answer.
+   * A phone's radio, asleep a moment ago, may take a few seconds to carry the first answer. Left out, it grows with the
+   * round trip measured, to `PROBE_WAIT_MOST`.
    */
   probeMost?: number;
   /** The longest wait between dials while the hub swaps its binary (a `bye` with why `updating`), until it welcomes again. */
@@ -52,7 +53,21 @@ export interface LineOptions {
   signedOut?(reason: string): void;
   /** Whether the device says it has a network (`navigator.onLine`, taken as yes where it does not say). */
   onLine?(): boolean;
+  /** A round trip to the hub was measured (`Line.srttMs`, `Line.rttVarMs` count it already): `sample`, in milliseconds. */
+  rtt?(sample: number): void;
 }
+
+/** Silence after which a line is dead, unless told otherwise. */
+export const DEAD_AFTER = 45_000;
+/** The longest a line whose round trips are slow is given: silent before it is dead, and to answer a check. */
+export const DEAD_AFTER_MOST = 90_000;
+export const PROBE_WAIT_MOST = 15_000;
+/** The round trip from which `deadAfter` grows. */
+const DEAD_GROWS_FROM = 500;
+/** How many pings not answered yet are remembered. */
+const PINGS_OUT_MOST = 16;
+
+const clamp = (least: number, most: number, v: number) => Math.min(most, Math.max(least, v));
 
 /**
  * Why a line is nudged (`Line.nudge`). A `wake` (the page shown, its timers found frozen) leaves a dial begun a moment
@@ -105,6 +120,20 @@ export class Line {
    */
   takesBytes = false;
   private pings = 0;
+  /** When each of this line's own pings not answered yet went, by its number; and when its hello did, until its welcome. */
+  private pingsOut = new Map<number, number>();
+  private helloAt: number | null = null;
+  /** The smoothed round trip and how far it varies (RFC 6298), and when the last was measured. */
+  private srtt: number | null = null;
+  private rttVar = 0;
+  private measuredAt = 0;
+  /** A round trip was measured on the connection open now: until then the figures are the last connection's. */
+  private measured = false;
+  /**
+   * Measure at least this often while the line is open, however much is heard on it (0: only as the keepalive's pings
+   * and the hello are answered, which a busy line hardly ever sends).
+   */
+  measureEvery = 0;
   /** Messages waiting to be read behind the one being read (`deliver`), and whether one is. */
   private inbox: Array<() => void> = [];
   private reading = false;
@@ -120,12 +149,12 @@ export class Line {
   private saidProtocol = false;
   /** This side is closing the line on purpose (`restart`, `stop`), while it says so. */
   private purposeful = false;
-  readonly opts: Required<Omit<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine">> &
-    Pick<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine">;
+  readonly opts: Required<Omit<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine" | "rtt">> &
+    Pick<LineOptions, "state" | "socket" | "signedOut" | "probeMost" | "onLine" | "rtt">;
 
   constructor(opts: LineOptions) {
     const set = Object.fromEntries(Object.entries(opts).filter(([, v]) => v !== undefined)) as LineOptions;
-    this.opts = { waitFirst: 250, waitMost: 30_000, waitUpdating: 500, pingAfter: 25_000, deadAfter: 45_000, dialMost: 10_000, ...set };
+    this.opts = { waitFirst: 250, waitMost: 30_000, waitUpdating: 500, pingAfter: 25_000, deadAfter: DEAD_AFTER, dialMost: 10_000, ...set };
     this.wait = this.opts.waitFirst;
   }
 
@@ -135,10 +164,80 @@ export class Line {
 
   /**
    * How long a check waits for an answer: as told, else 4 s, or 6 s when a dial is given longer than 10 s (a relay, or
-   * ways raced under `MultiLine`: the engine lengthens `dialMost` once it races them, so this is read late).
+   * ways raced under `MultiLine`: the engine lengthens `dialMost` once it races them, so this is read late), and as much
+   * longer as the round trips measured are slow.
    */
-  private get probeWait(): number {
-    return this.opts.probeMost ?? (this.opts.dialMost > 10_000 ? 6_000 : 4_000);
+  get probeWait(): number {
+    if (this.opts.probeMost !== undefined) return this.opts.probeMost;
+    const base = this.opts.dialMost > 10_000 ? 6_000 : 4_000;
+    return this.srtt === null ? base : clamp(base, PROBE_WAIT_MOST, Math.round(this.srtt * 4 + this.rttVar * 2));
+  }
+
+  /** Silence after which the line is dead: as told, else `DEAD_AFTER`, and longer where round trips are slow. */
+  get deadAfter(): number {
+    const told = this.opts.deadAfter;
+    if (told !== DEAD_AFTER || this.srtt === null) return told;
+    return clamp(told, DEAD_AFTER_MOST, Math.round(told + (this.srtt - DEAD_GROWS_FROM) * 60));
+  }
+
+  /** The smoothed round trip to the hub, in milliseconds; null before one was measured. After a drop, the last line's until the next is welcomed. */
+  get srttMs(): number | null {
+    return this.srtt;
+  }
+
+  /** How far round trips vary (RFC 6298 `RTTVAR`), in milliseconds; null before one was measured. */
+  get rttVarMs(): number | null {
+    return this.srtt === null ? null : this.rttVar;
+  }
+
+  /** The smoothed round trip of the line open now, in milliseconds; null while none is, or before one was measured on it. */
+  get rttMs(): number | null {
+    return this.open && this.measured ? this.srtt : null;
+  }
+
+  /**
+   * A ping sent at `sentAt` (or the hello) was answered at `at`. The first on a connection starts the figures afresh: it
+   * may go another way than the last one did. One the page slept through says nothing of the line, and is left out.
+   */
+  private sample(sentAt: number, at: number) {
+    const ms = at - sentAt;
+    if (ms < 0 || ms > DEAD_AFTER_MOST || at - this.lastTick > this.tickEvery * 2 + 1_000) return;
+    if (this.srtt === null || !this.measured) {
+      this.srtt = ms;
+      this.rttVar = ms / 2;
+    } else {
+      this.rttVar = 0.75 * this.rttVar + 0.25 * Math.abs(this.srtt - ms);
+      this.srtt = 0.875 * this.srtt + 0.125 * ms;
+    }
+    this.measured = true;
+    this.measuredAt = at;
+    this.opts.rtt?.(ms);
+  }
+
+  /** A frame came at `at`: whether it answers this line's hello or one of its own pings (any other `pong` is not its to time). */
+  private timed(frame: HubFrame, at: number) {
+    if (frame.t === "welcome") {
+      const sentAt = this.helloAt;
+      this.helloAt = null;
+      if (sentAt !== null) this.sample(sentAt, at);
+      return;
+    }
+    if (frame.t !== "pong") return;
+    const sentAt = this.pingsOut.get(frame.n);
+    if (sentAt === undefined) return;
+    // The hub answers in order: one sent before it is never answered now.
+    for (const n of [...this.pingsOut.keys()]) if (n <= frame.n) this.pingsOut.delete(n);
+    this.sample(sentAt, at);
+  }
+
+  /** Sends a ping of this line's own, to be timed. */
+  private ping(ws: WebSocket): boolean {
+    const n = ++this.pings;
+    const at = Date.now();
+    if (!this.sendOn(ws, { t: "ping", n })) return false;
+    this.pingsOut.set(n, at);
+    if (this.pingsOut.size > PINGS_OUT_MOST) this.pingsOut.delete(this.pingsOut.keys().next().value!);
+    return true;
   }
 
   private set(state: LineState, why?: string) {
@@ -183,9 +282,17 @@ export class Line {
 
   /** The line is open on `ws` (dialled, or `moved` onto it): the hello goes first, then the pings. */
   private opened(ws: WebSocket, moved = false) {
-    this.heard = this.sent = Date.now();
+    this.heard = this.sent = this.measuredAt = this.lastTick = Date.now();
+    this.pingsOut.clear();
+    this.measured = false;
+    // Another way: nothing the last one took says anything of it.
+    if (moved) this.srtt = null;
     this.set("open");
-    for (const frame of this.opts.greet(moved)) this.sendOn(ws, frame);
+    this.helloAt = null;
+    for (const frame of this.opts.greet(moved)) {
+      if (!(frame instanceof Uint8Array) && frame.t === "hello") this.helloAt = Date.now();
+      this.sendOn(ws, frame);
+    }
     this.keepAlive();
   }
 
@@ -205,6 +312,9 @@ export class Line {
     old.onerror = null;
     if ("onactivity" in old) (old as Activity).onactivity = null;
     this.stopProbe();
+    // The new one was not welcomed yet.
+    this.settle();
+    this.welcomedAt = 0;
     this.ws = ws;
     ws.binaryType = "arraybuffer";
     this.wire(ws);
@@ -245,7 +355,7 @@ export class Line {
     }
     ws.onmessage = (event: MessageEvent) => {
       if (this.ws !== ws) return;
-      this.heard = Date.now();
+      const at = (this.heard = Date.now());
       this.stopProbe();
       const heard = clock();
       const data = event.data;
@@ -266,6 +376,7 @@ export class Line {
           }
           throw e;
         }
+        this.timed(read.frame, at);
         this.opts.frame(read.frame, { wire: read.wire, json: read.json, heard, readMs: clock() - t0 });
       });
     };
@@ -409,17 +520,17 @@ export class Line {
       return;
     }
     const silent = Date.now() - this.heard;
-    if (!gentle && silent >= this.opts.deadAfter && buffered(ws) === 0) {
+    if (!gentle && silent >= this.deadAfter && buffered(ws) === 0) {
       this.redialNow(ws, "nothing heard while away");
       return;
     }
     if (silent <= 1_500 || this.probeTimer) return;
     const left = buffered(ws);
-    if (!this.sendOn(ws, { t: "ping", n: ++this.pings })) {
+    if (!this.ping(ws)) {
       this.redialNow(ws, "the line could not send");
       return;
     }
-    this.probe(ws, Math.min(this.probeWait, this.opts.deadAfter), "the hub did not answer the wake check", left);
+    this.probe(ws, Math.min(this.probeWait, this.deadAfter), "the hub did not answer the wake check", left);
     this.gentleProbe = gentle;
   }
 
@@ -542,11 +653,11 @@ export class Line {
    * Every `min(2.5 s, pingAfter / 2)`: silent past `pingAfter` (and nothing sent), a ping; nothing heard and no bytes
    * gone out past `deadAfter` (and no check out), the line is dropped. A tick that comes long after the last (more than two intervals
    * and a second) means the page was frozen, as iOS does to a page put away with no word: the line is checked then
-   * as on a wake (`check`).
+   * as on a wake (`check`). Nothing measured for `measureEvery`, a ping goes however much is heard.
    */
   private keepAlive() {
     this.stopKeep();
-    const every = Math.min(2_500, this.opts.pingAfter / 2);
+    const every = this.tickEvery;
     this.lastTick = Date.now();
     this.lastBuffered = 0;
     this.movedAt = 0;
@@ -556,6 +667,11 @@ export class Line {
       const now = Date.now();
       const frozen = now - this.lastTick > every * 2 + 1_000;
       this.lastTick = now;
+      // An answer from before the sleep may be read only now: it would be timed with the sleep in it.
+      if (frozen) {
+        this.pingsOut.clear();
+        this.helloAt = null;
+      }
       const waiting = buffered(ws);
       if (waiting < this.lastBuffered) this.movedAt = now;
       this.lastBuffered = waiting;
@@ -564,14 +680,20 @@ export class Line {
         return;
       }
       // A check out (`check`) decides for itself, waiting while bytes still leave.
-      if (!this.probeTimer && now - Math.max(this.heard, this.movedAt) > this.opts.deadAfter) {
+      if (!this.probeTimer && now - Math.max(this.heard, this.movedAt) > this.deadAfter) {
         this.close(ws, "nothing heard from the hub");
         return;
       }
-      if (now - Math.max(this.heard, this.sent) > this.opts.pingAfter && !this.sendOn(ws, { t: "ping", n: ++this.pings })) {
+      const measure = this.measureEvery > 0 && this.welcomedAt !== 0 && this.pingsOut.size === 0 && now - this.measuredAt >= this.measureEvery;
+      if ((measure || now - Math.max(this.heard, this.sent) > this.opts.pingAfter) && !this.ping(ws)) {
         this.close(ws, "the line could not send");
       }
     }, every);
+  }
+
+  /** How often the keepalive looks. */
+  private get tickEvery(): number {
+    return Math.min(2_500, this.opts.pingAfter / 2);
   }
 
   private stopProbe() {

@@ -65,8 +65,9 @@ pub const LEGACY_IDENTITY_FILE: &str = "relay-identity.key";
 /// How long a screen has, once its stream is taken, to finish the
 /// end-to-end handshake and send its first frame, a `pair` or a `hello`:
 /// one deadline for both, so the first frame has only what the handshake
-/// left. Past it the stream is closed.
-pub const UNAUTH_TUNNEL_TIMEOUT: Duration = Duration::from_secs(15);
+/// left. Past it the stream is closed. Room for a satellite link's round
+/// trips (a second or more each), some of them lost.
+pub const UNAUTH_TUNNEL_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many screens may be proving themselves at once (their end-to-end
 /// handshake, then their first frame, until the feed welcomes them): more
@@ -991,7 +992,7 @@ mod tests {
         assert_eq!(json["relay"], "https://pill.link");
         relay.set(RelayState::Off, None, None);
         assert_eq!(relay.status().connected_since, None);
-        assert_eq!(UNAUTH_TUNNEL_TIMEOUT, Duration::from_secs(15));
+        assert_eq!(UNAUTH_TUNNEL_TIMEOUT, Duration::from_secs(30));
         assert_eq!(unauth_limit(None), UNAUTH_TUNNEL_LIMIT);
         assert_eq!((unauth_limit(Some(0)), unauth_limit(Some(64)), unauth_limit(Some(u64::MAX))), (1, 64, UNAUTH_TUNNEL_LIMIT_MOST));
     }

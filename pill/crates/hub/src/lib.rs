@@ -153,6 +153,7 @@ pub mod reach;
 pub mod readers;
 pub mod reads;
 pub mod rewinds;
+pub(crate) mod rollback;
 pub mod secret_intake;
 pub mod vault;
 pub mod vault_store;
@@ -590,23 +591,6 @@ impl Hub {
             Err(err) => eprintln!("pill-hub: the removed hidden threads could not be read: {err}"),
         }
         stages.part("hidden_workers");
-        // The hub's tools, every schema made and compacted: pure, and the
-        // costliest part of a start's own work (HC-1E: 240-380 ms), and
-        // megabytes kept. Made from here on, off the runtime, beside the rest
-        // of the start, only where a turn runs as soon as the hub is up (one
-        // cut or let wait by a stop, or a message queued): the runner would
-        // hold every thread while its first turn made them. Else made once a
-        // thread or a call first asks.
-        let build_tools = {
-            let only = config.tools.clone();
-            let withheld = config.withheld_tools();
-            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
-        };
-        let turn_waits = !shadow
-            && (!transcripts.pending_recoveries().is_empty()
-                || !transcripts.open_turns().is_empty()
-                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
-        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         // A move's export a stop cut short on this machine (TEAR-W8-FU1 F2):
         // finished by whether this copy was demoted, before anything reads
         // the folder it goes to. Never on a shadow, whose files are never
@@ -657,6 +641,30 @@ impl Hub {
         }
 
         stages.part("move_token");
+        // What a restore of the databases undid of the record: the boards
+        // moved past every seq given before it, and the threads that wrote
+        // since the copy told. Before anything is served or given a turn, and
+        // only once nothing refuses the start: a copy a move left is not
+        // written. Its notices wait in queues, so before those are looked at.
+        rollback::reconcile(&record, transcripts.last_restore(), &config.data, &config.record_path(), shadow).await;
+        stages.part("rollback");
+        // The hub's tools, every schema made and compacted: pure, and the
+        // costliest part of a start's own work (HC-1E: 240-380 ms), and
+        // megabytes kept. Made from here on, off the runtime, beside the rest
+        // of the start, only where a turn runs as soon as the hub is up (one
+        // cut or let wait by a stop, or a message queued): the runner would
+        // hold every thread while its first turn made them. Else made once a
+        // thread or a call first asks.
+        let build_tools = {
+            let only = config.tools.clone();
+            let withheld = config.withheld_tools();
+            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
+        };
+        let turn_waits = !shadow
+            && (!transcripts.pending_recoveries().is_empty()
+                || !transcripts.open_turns().is_empty()
+                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
+        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         if let Some(defaults) = &config.harnesses {
             seed_harnesses(&record, defaults).await;
         }
@@ -867,6 +875,7 @@ impl Hub {
             view_offers: Arc::new(view_offers::ViewOffers::open(&config.data)),
             sessions: std::sync::OnceLock::new(),
             envelopes: std::sync::OnceLock::new(),
+            integration_reconciler: std::sync::OnceLock::new(),
         });
         let _ = way.me.set(Arc::downgrade(&way));
         // The record told how the Vault password stands, as `keys.db` has
@@ -941,6 +950,7 @@ impl Hub {
             let vault_leases = way.offers_feature(integrations::vault_lease::FEATURE);
             let snippets = way.offers_feature(pill_proto::composer::SYNCED_SNIPPETS_FEATURE);
             let appearance = way.offers_feature(pill_proto::ui_prefs::APPEARANCE_FEATURE);
+            let locale = way.offers_feature(pill_proto::ui_prefs::I18N_CHINESE_FEATURE);
             let subscriptions = way.offers_feature(integrations::subscriptions::FEATURE);
             let view_badges = way.offers_feature(sidebar_pages::VIEW_BADGES_FEATURE);
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
@@ -957,6 +967,8 @@ impl Hub {
                 let catalog = if snippets { catalog } else { catalog.without_synced_snippets() };
                 // Nor of how the app looks, where no screen sets or draws it.
                 let catalog = if appearance { catalog } else { catalog.without_appearance() };
+                // Nor of the app's language, where it speaks English alone.
+                let catalog = if locale { catalog } else { catalog.without_locale() };
                 // Nor of Views' badges and icons of their own, which no screen draws.
                 let catalog = if view_badges { catalog } else { catalog.without_view_badges() };
                 // Nor a Mac's Spotlight exclusions, where their page is not.
@@ -1326,6 +1338,7 @@ impl Hub {
             sandbox_parked: HashMap::new(),
             fenced_refused: HashMap::new(),
             sandbox_start_refused: HashMap::new(),
+            runs_refused: HashMap::new(),
             again: HashMap::new(),
             kept,
             orders,
@@ -2029,6 +2042,7 @@ impl Hub {
         if runs_here {
             if let Some(reconcile) = &reconcile {
                 nodes.set_integration_reconciler(reconcile);
+                let _ = way.integration_reconciler.set(Arc::downgrade(reconcile));
             }
         }
         // What the hub does by itself as the record changes: Git accounts,

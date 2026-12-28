@@ -157,12 +157,13 @@ test("a pane out of sight keeps its classes, is inert and hidden, and is never d
 async function sharedOn() {
   const watches = [];
   const engine = { is: {} };
-  globalThis.__shared = { watches, engine, made: solid };
+  globalThis.__shared = { watches, engine, made: solid, status: { caughtUp: true } };
   const [S, H] = await loadMany(["thread/sharedRows", "shell/hubSwitch"], {
     "solid-js": `import { createRoot, onCleanup, runWithOwner } from ${J(SOLID)};`,
     "../sync": `import { onCleanup as gone } from ${J(SOLID)};
       const engine = () => globalThis.__shared.engine.is;
-      const useRowsLoaded = (kind, spec) => {
+      const status = () => globalThis.__shared.status;
+      const useRowsIn = (kind, spec) => {
         const w = { kind, spec: spec(), live: true };
         globalThis.__shared.watches.push(w);
         gone(() => (w.live = false));
@@ -223,9 +224,22 @@ test("another hub lets go of the watches nobody reads; another engine is never h
   }
 });
 
+test("rows from a copy kept from before are whole at once, and loaded only when the hub has caught up", async () => {
+  const { S } = await sharedOn();
+  let gone;
+  const read = createRoot((d) => ((gone = d), S.useSharedRows("account")));
+  globalThis.__shared.status = { caughtUp: false };
+  assert.deepEqual([read.whole(), read.loaded()], [true, false], "no network: a model picker shows them, a composer still waits");
+  globalThis.__shared.status = null;
+  assert.equal(read.loaded(), false);
+  globalThis.__shared.status = { caughtUp: true };
+  assert.deepEqual([read.whole(), read.loaded()], [true, true]);
+  gone();
+});
+
 test("no pane, composer or picker watches one of those lists on its own", () => {
   for (const file of ["thread/Thread.tsx", "thread/Composer.tsx", "thread/pickerData.ts"])
-    assert.doesNotMatch(source(file), /useRows(?:Loaded)?\("(?:role|harness|account|compartment|node)"/, file);
+    assert.doesNotMatch(source(file), /useRows(?:Loaded|In)?\("(?:role|harness|account|compartment|node)"/, file);
 });
 
 // ── Kept by thread ──────────────────────────────────────────────────────────────────────────────────────────────────

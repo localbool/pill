@@ -42,7 +42,7 @@ export function detectPlatform(g: PlatformGlobals = globalThis as unknown as Pla
 /** The bridge for a platform, over the given globals. */
 export function createPlatform(g: PlatformGlobals = globalThis as unknown as PlatformGlobals): PlatformBridge {
   const kind = detectPlatform(g);
-  if (kind === "ios" || kind === "android") return createNativeBridge(kind, pillNativeOf(g.Capacitor));
+  if (kind === "ios" || kind === "android") return createNativeBridge(kind, pillNativeOf(g.Capacitor), g);
   const web = createWebBridge(g);
   return kind === "desktop" ? createDesktopBridge(g.__PILL_DESKTOP__, web) : web;
 }

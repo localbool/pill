@@ -107,7 +107,7 @@ async fn a_threads_socket_calls_are_held_to_its_tools() {
     for id in [&tracker, &ledger] {
         let refused = worker.ask(json!({ "do": "command", "name": "connection.test", "args": { "connection": id } }));
         assert_eq!(refused["ok"], false, "{refused}");
-        assert!(refused["error"].as_str().unwrap().contains("`connection_test` is not one of this thread's tools"), "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("`connection_test` is a Hive-only tool: finish your task"), "{refused}");
         assert!(!refused.to_string().contains("Private ledger"), "{refused}");
     }
     assert_eq!(connection(&mut member, &tracker), before, "a worker put the tracker in test");
@@ -115,10 +115,10 @@ async fn a_threads_socket_calls_are_held_to_its_tools() {
     // offered.
     let refused = worker.ask(json!({ "do": "command", "name": "project.rename", "args": { "project": launch, "name": "Renamed" } }));
     assert_eq!(refused["ok"], false, "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("is not one of this thread's tools"), "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("`project_rename` is a Hive-only tool: finish your task"), "{refused}");
     let refused = worker.ask(json!({ "do": "read", "name": "hub.status", "args": {} }));
     assert_eq!(refused["ok"], false, "{refused}");
-    assert!(refused["error"].as_str().unwrap().contains("`hub_status` is not one of this thread's tools"), "{refused}");
+    assert!(refused["error"].as_str().unwrap().contains("`hub_status` is a Hive-only tool: finish your task"), "{refused}");
     // A read's name sent as a command, or a command's as a read, is not a tool.
     assert_eq!(worker.ask(json!({ "do": "command", "name": "record.rows", "args": { "collection": "projects" } }))["ok"], false);
     assert_eq!(worker.ask(json!({ "do": "read", "name": "board.post", "args": {} }))["ok"], false);

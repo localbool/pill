@@ -727,6 +727,12 @@ fn the_stale_sweep_takes_only_a_stranded_thread_whose_last_change_it_has_heard_o
     assert_eq!(classify(&check_in, &unstartable), IdleSweep::Skip, "a check-in whose sandbox could not be started is never lifted as wedging");
     let stale_start = IdleHolds { refused: Some("ci-1"), sandbox_start_refused: Some("ci-0"), ..IdleHolds::default() };
     assert_eq!(classify(&check_in, &stale_start), rescue("ci-1", now - 60_000), "only the start of the head it refused counts");
+    // Nor one refused for what it runs on (no harness named, say): the next
+    // runs on the same.
+    let runs = IdleHolds { refused: Some("ci-1"), runs_refused: Some("ci-1"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &runs), IdleSweep::Skip, "a check-in with no harness to run in is never lifted as wedging");
+    let stale_runs = IdleHolds { refused: Some("ci-1"), runs_refused: Some("ci-0"), ..IdleHolds::default() };
+    assert_eq!(classify(&check_in, &stale_runs), rescue("ci-1", now - 60_000), "only the mark of the head it refused counts");
     // Nor one behind a cut turn still to be taken up, in a sandbox or on a
     // machine: its carry-on goes first. Nothing refused, it holds nothing.
     let behind_a_cut = IdleHolds { refused: Some("ci-1"), cut_recovery: true, ..IdleHolds::default() };

@@ -1302,6 +1302,29 @@ fn says_state(text: &str) -> bool {
     rest.trim_start().starts_with("\"state\"")
 }
 
+/// The tags of the frames of a sandbox's gateway tunnel, node to hub.
+const GATEWAY_TUNNEL_TAGS: [&str; 4] = ["gateway_http_req", "gateway_http_req_chunk", "gateway_http_req_end", "gateway_http_cancel"];
+
+/// Whether a sandbox's frame, as read off its link, is its gateway tunnel's.
+/// Looks at its tag alone ([`frame_tag`]), so any other frame costs nothing
+/// more to read.
+fn says_gateway_tunnel(text: &str) -> bool {
+    frame_tag(text).is_some_and(|tag| GATEWAY_TUNNEL_TAGS.contains(&tag))
+}
+
+/// What was made of a frame the moment it was read off its line, before the
+/// frames read before it are taken ([`take_reading`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadAhead {
+    /// Nothing: it is taken in its turn.
+    Pass,
+    /// What it says of a thread was taken into its seat
+    /// ([`AheadFrame::state_noted`]); the rest is taken in its turn.
+    StateNoted,
+    /// All of it was taken: it is never kept, nor taken again.
+    Taken,
+}
+
 /// How long a connection's reader has been behind, for the hub's own pings
 /// to its node ([`STALLED_PING`]): the clock starts when it first falls
 /// behind and runs on across every frame taken until it has caught up, so
@@ -1538,7 +1561,8 @@ enum Drained {
 /// before any frame read after it is taken: what a node says of a thread
 /// is taken into its seat there, in the order the node said it, never
 /// behind frames being taken before it ([`AheadFrame::state_noted`], handed
-/// to `take` with its frame). Told to stop (`stopping`: the line cut, or its writer
+/// to `take` with its frame); one `read` took whole ([`ReadAhead::Taken`])
+/// is never handed to `take`. Told to stop (`stopping`: the line cut, or its writer
 /// ended) while one is being taken, it reads nothing more, takes that
 /// frame to its end, and goes no further: [`Drained::Stopped`]. Its end
 /// is `take`'s: one waiting for room in a wedged stores lane is let go
@@ -1551,7 +1575,7 @@ enum Drained {
 #[allow(clippy::too_many_arguments)]
 async fn drain_reading<S, E, T, F, St>(
     first: String,
-    read: impl Fn(&str) -> bool,
+    read: impl Fn(&str) -> ReadAhead,
     mut take: T,
     source: &mut S,
     ahead: &mut Ahead,
@@ -1569,8 +1593,10 @@ where
     St: std::future::Future<Output = Stop>,
 {
     let mut stopped = None;
-    let state_noted = read(&first);
-    let mut next = Some(AheadFrame { text: first, state_noted });
+    let mut next = match read(&first) {
+        ReadAhead::Taken => None,
+        said => Some(AheadFrame { text: first, state_noted: said == ReadAhead::StateNoted }),
+    };
     let drained = loop {
         let Some(AheadFrame { text, state_noted }) = next.take().or_else(|| ahead.next()) else { break Drained::Taken };
         let why = take_reading(take(text, state_noted), source, ahead, stall, stopping.as_mut(), &mut stopped, &read, &heard, &pong, &ping).await;
@@ -1594,7 +1620,8 @@ where
 /// or [`READ_AHEAD_BYTES`]. Each is shown to `read` the moment it is read,
 /// in the order they came: what it says of a thread's seat at the gateway
 /// is never kept waiting behind the frame being taken, nor behind those
-/// read before it ([`AheadFrame::state_noted`]).
+/// read before it ([`AheadFrame::state_noted`]), nor is a frame `read` takes
+/// whole ([`ReadAhead::Taken`]), which is not kept and takes no room.
 /// Past that nothing more is read, so a hub held up holds little of each
 /// node's: what the node says behind that waits unread in the line, its
 /// word of a thread too, until this frame is taken; and while it is behind the hub pings the node itself (`ping`)
@@ -1613,7 +1640,7 @@ async fn take_reading<S, E, St>(
     stall: &mut Stall,
     mut stopping: std::pin::Pin<&mut St>,
     stopped: &mut Option<Stop>,
-    read: &impl Fn(&str) -> bool,
+    read: &impl Fn(&str) -> ReadAhead,
     heard: &impl Fn(),
     pong: &impl Fn(),
     ping: &impl Fn(),
@@ -1643,10 +1670,10 @@ where
                     heard();
                 }
                 match message {
-                    Some(Ok(Message::Text(text))) => {
-                        let state_noted = read(&text);
-                        ahead.push(AheadFrame { text, state_noted });
-                    }
+                    Some(Ok(Message::Text(text))) => match read(&text) {
+                        ReadAhead::Taken => {}
+                        said => ahead.push(AheadFrame { text, state_noted: said == ReadAhead::StateNoted }),
+                    },
                     Some(Ok(Message::Ping(_))) => pong(),
                     Some(Err(err)) => {
                         ahead.error = Some(format!("{err:?}"));
@@ -4003,9 +4030,14 @@ impl Inner {
         // It takes lists of tools by hash.
         let catalogs = features.iter().any(|f| f == TOOL_CATALOG_FEATURE);
         // What the hub holds of its thread (and of any other the link runs),
-        // so it sends only what the hub lacks.
+        // so it sends only what the hub lacks. Its thread is named at 0 too
+        // where the sandbox may have run it (never `fresh`, or the hub was
+        // put back lately): one that acknowledged pieces the hub lost sends
+        // them again from the first, else it would number on past them and
+        // every later piece be a gap. For one that never ran it, 0 says
+        // nothing. A dropped thread has no view, so is never named.
         let mut have: Vec<Ack> = self.transcripts.have(&link);
-        if let Some(view) = self.transcripts.view(&thread).filter(|v| v.last_seq > 0) {
+        if let Some(view) = self.transcripts.view(&thread).filter(|v| v.last_seq > 0 || !fresh || self.transcripts.reclaims()) {
             if !have.iter().any(|a| a.thread == thread) {
                 have.push(Ack { thread: thread.clone(), seq: view.last_seq });
             }
@@ -4245,7 +4277,7 @@ impl Inner {
                                 let tunnel = forwarder.as_deref().map(|forwarder| (forwarder, &answers));
                                 drain_reading(
                                     text,
-                                    |text: &str| inner.note_state_read(link, Some(conn), text),
+                                    |text: &str| inner.read_from_link(link, conn, tunnel, text),
                                     |mut text: String, state_noted: bool| async move {
                                         let taken = inner.take_from_link(link, sent, conn, lanes, tunnel, &text, state_noted, stop).await;
                                         wipe_vault_text(&mut text);
@@ -4734,17 +4766,37 @@ impl Inner {
     /// to be taken: what it says of a thread ([`NodeFrame::State`]) is taken
     /// into the thread's seat at the gateway now ([`Inner::note_node_state`]),
     /// in the order the node said it, so a turn its node runs is served at
-    /// once and never behind a transcript's write or a full lane. True when
-    /// it was: taking the frame later only tells the runner
-    /// ([`AheadFrame::state_noted`]). Any other frame is looked at no
-    /// further than its first bytes ([`says_state`]).
-    fn note_state_read(&self, node: &NodeId, conn: Option<u64>, text: &str) -> bool {
+    /// once and never behind a transcript's write or a full lane.
+    /// [`ReadAhead::StateNoted`] when it was: taking the frame later only
+    /// tells the runner ([`AheadFrame::state_noted`]). Any other frame is
+    /// looked at no further than its first bytes ([`says_state`]).
+    fn note_state_read(&self, node: &NodeId, conn: Option<u64>, text: &str) -> ReadAhead {
         if !says_state(text) {
-            return false;
+            return ReadAhead::Pass;
         }
-        let Ok(NodeFrame::State(frame)) = serde_json::from_str::<NodeFrame>(text) else { return false };
+        let Ok(NodeFrame::State(frame)) = serde_json::from_str::<NodeFrame>(text) else { return ReadAhead::Pass };
         self.note_node_state(node, conn, &frame);
-        true
+        ReadAhead::StateNoted
+    }
+
+    /// As [`Inner::note_state_read`], of a sandbox's link: a frame of its
+    /// gateway tunnel is handed to `tunnel` whole as it is read, so a model
+    /// request's body never waits behind a transcript's write or a full lane
+    /// while the gateway waits for it. Both happen in the order the sandbox
+    /// said them: a thread's seat is noted before the request that needs it.
+    /// One that cannot be read is left to be taken in its turn, and counted
+    /// then ([`Inner::parsed`]).
+    fn read_from_link(&self, link: &NodeId, conn: u64, tunnel: Option<(&crate::gateway_tunnel::GatewayTunnelForwarder, &mpsc::Sender<HubFrame>)>, text: &str) -> ReadAhead {
+        let noted = self.note_state_read(link, Some(conn), text);
+        let Some((forwarder, answers)) = tunnel else { return noted };
+        if noted != ReadAhead::Pass || !says_gateway_tunnel(text) {
+            return noted;
+        }
+        let Ok(frame) = serde_json::from_str::<NodeFrame>(text) else { return ReadAhead::Pass };
+        match forwarder.handle_inline(frame, answers) {
+            None => ReadAhead::Taken,
+            Some(_) => ReadAhead::Pass,
+        }
     }
 
     /// A piece of a file the hub keeps, for a node to copy onto its
@@ -5140,7 +5192,9 @@ impl Inner {
 
     /// As [`Inner::take`], of a sandbox's link: the gateway tunnel's frames
     /// go to `tunnel`, if any (what carries them, and where its answers go),
-    /// at once and never behind a lane.
+    /// at once and never behind a lane. Only one whose tag does not lead its
+    /// text comes here: the rest went there as they were read
+    /// ([`Inner::read_from_link`]).
     #[allow(clippy::too_many_arguments)]
     async fn take_from_link(
         &self,
@@ -6696,8 +6750,8 @@ mod reading_ahead {
     }
 
     /// A frame read is never taken into a seat: for tests of the reading.
-    fn unread(_: &str) -> bool {
-        false
+    fn unread(_: &str) -> ReadAhead {
+        ReadAhead::Pass
     }
 
     /// The texts of the frames read ahead, in their order.
@@ -7110,8 +7164,9 @@ mod reading_ahead {
             let said = says_state(text);
             if said {
                 noted.lock().unwrap().push(text.to_owned());
+                return ReadAhead::StateNoted;
             }
-            said
+            ReadAhead::Pass
         };
         let (mut ahead, mut stall) = (Ahead::default(), Stall::default());
         let mut stopping = never();
@@ -7179,6 +7234,88 @@ mod reading_ahead {
         assert_eq!(*taken.lock().unwrap(), [(asleep.to_owned(), true)]);
         assert_eq!(noted.lock().unwrap().last().map(String::as_str), Some(asleep));
         assert_eq!(noted.lock().unwrap().len(), 3);
+    }
+
+    /// The gateway tunnel's frames are told by their tag, as a sandbox
+    /// writes it, and no other frame is, whatever it carries.
+    #[test]
+    fn a_gateway_tunnels_frame_is_told_by_its_tag() {
+        use pill_proto::sandbox_tunnel::{GatewayHttpCancel, GatewayHttpReq, GatewayHttpReqChunk, GatewayHttpReqEnd};
+        let req = GatewayHttpReq { req_id: "r".into(), method: "POST".into(), path_and_query: "/v1/messages".into(), headers: Vec::new(), body_b64: String::new(), body_chunked: true };
+        for frame in [
+            NodeFrame::GatewayHttpReq(req),
+            NodeFrame::GatewayHttpReqChunk(GatewayHttpReqChunk { req_id: "r".into(), data_b64: "AA==".into() }),
+            NodeFrame::GatewayHttpReqEnd(GatewayHttpReqEnd { req_id: "r".into() }),
+            NodeFrame::GatewayHttpCancel(GatewayHttpCancel { req_id: "r".into() }),
+        ] {
+            let written = serde_json::to_string(&frame).unwrap();
+            assert!(says_gateway_tunnel(&written), "{written}");
+        }
+        for other in [
+            r#"{"frame":"gateway_http_later"}"#,
+            r#"{"frame":"entry","text":"{\"frame\":\"gateway_http_req\"}"}"#,
+            r#"{"req_id":"r","frame":"gateway_http_req"}"#,
+            r#"{"frame":"state"}"#,
+            "",
+        ] {
+            assert!(!says_gateway_tunnel(other), "{other}");
+        }
+    }
+
+    /// A frame `read` takes whole is never kept nor taken again: more of
+    /// them than are ever read ahead go by while the frame in hand is held,
+    /// each in the order it came among the states noted, and take no room
+    /// from the frames that wait. The same when it is the first frame read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_frame_taken_as_it_is_read_is_never_kept_and_takes_no_room() {
+        let (node, mut source) = line();
+        let state = r#"{"frame":"state","state":"running"}"#;
+        let mut said = vec![state.to_owned()];
+        said.extend((0..READ_AHEAD * 2).map(|n| format!(r#"{{"frame":"gateway_http_req_chunk","n":{n}}}"#)));
+        said.push(r#"{"frame":"gateway_http_req_end"}"#.to_owned());
+        for text in &said {
+            node.send(Ok(Message::Text(text.clone()))).unwrap();
+        }
+        node.send(Ok(Message::Text("behind them".into()))).unwrap();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let taken: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let read = |text: &str| {
+            seen.lock().unwrap().push(text.to_owned());
+            if text == "behind them" {
+                release.notify_one();
+            }
+            match () {
+                () if says_state(text) => ReadAhead::StateNoted,
+                () if says_gateway_tunnel(text) => ReadAhead::Taken,
+                () => ReadAhead::Pass,
+            }
+        };
+        let take = |text: String, state_noted: bool| {
+            let (taken, release) = (taken.clone(), release.clone());
+            async move {
+                if text == "in hand" {
+                    release.notified().await;
+                }
+                taken.lock().unwrap().push((text, state_noted));
+                None
+            }
+        };
+        let (mut ahead, mut stall) = (Ahead::default(), Stall::default());
+        let drained = tokio::time::timeout(Duration::from_secs(5), drain_reading("in hand".to_owned(), read, take, &mut source, &mut ahead, &mut stall, never().as_mut(), || {}, || {}, || {}))
+            .await
+            .expect("all of them are read while the frame in hand is held");
+        assert_eq!(drained, Drained::Taken);
+        assert_eq!(seen.lock().unwrap()[1..=said.len()], said, "read in the order they came");
+        let wanted = [("in hand", false), (state, true), ("behind them", false)].map(|(text, noted)| (text.to_owned(), noted));
+        assert_eq!(*taken.lock().unwrap(), wanted);
+        assert_eq!((ahead.frames.len(), ahead.bytes), (0, 0));
+
+        // The first frame read, taken as it was read: nothing is left.
+        let drained = drain_reading(said[1].clone(), read, take, &mut source, &mut ahead, &mut stall, never().as_mut(), || {}, || {}, || {}).await;
+        assert_eq!(drained, Drained::Taken);
+        assert_eq!(taken.lock().unwrap().len(), wanted.len(), "never taken again");
+        assert!(stall.ticks.is_none());
     }
 }
 
@@ -11414,7 +11551,7 @@ mod silent_cut_tests {
                 if text == last {
                     read_last.notify_one();
                 }
-                false
+                ReadAhead::Pass
             },
             |text: String, state_noted: bool| async move { inner.take(node, sent, Some(1), lanes, &text, state_noted, Some(stopped)).await },
             &mut source,
@@ -11858,6 +11995,102 @@ mod silent_cut_tests {
         until_job_done(&world, &job).await;
         // Taken out of order, its start would find it ended, and stop it.
         assert_eq!(stops, 0, "the job its sandbox started and ended is never stopped there");
+
+        drop(sandbox);
+        over(serving).await;
+        world.end().await;
+    }
+
+    /// `bugs/triage` 80773: a model request whose body comes in pieces is
+    /// carried to the gateway and answered while the link's reader is held up
+    /// on a frame before it (a transcript's write, a full lane). Before, its
+    /// pieces waited behind that frame, and the gateway gave the request up.
+    /// Its thread's word that it works, said just before it, is in the
+    /// thread's seat by the time the gateway hears of the request. A tunnel's
+    /// frame that cannot be read is counted once, in its turn.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serve_sandbox_carries_a_body_in_pieces_while_its_reader_is_held_up() {
+        use pill_proto::sandbox_tunnel::{b64_encode, GatewayHttpReq, GatewayHttpReqChunk, GatewayHttpReqEnd, REQ_CHUNK};
+        use pill_proto::wire::{LiveState, StateFrame};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let world = World::start("link-tunnel-ahead").await;
+        let tokens = world.hub.tokens.clone();
+        world.nodes.set_gateway_seats(tokens.clone(), None);
+        let slow = Duration::from_millis(3_000);
+        world.nodes.set_slow_reader(Duration::from_millis(150), slow);
+        let (link, thread) = link_with_thread(&world).await;
+
+        // A stand-in gateway: how much body it was sent, and whether the
+        // thread's seat was open as it was dialled.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let gateway = {
+            let (tokens, thread) = (tokens.clone(), thread.clone());
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let open = tokens.holds_work(&thread);
+                let (mut read, mut part) = (Vec::new(), vec![0u8; 64 * 1024]);
+                let (at, length) = loop {
+                    let n = stream.read(&mut part).await.unwrap();
+                    assert!(n > 0, "the request's head");
+                    read.extend_from_slice(&part[..n]);
+                    let Some(at) = read.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                    let head = String::from_utf8_lossy(&read[..at]).to_ascii_lowercase();
+                    let length = head.lines().find_map(|line| line.strip_prefix("content-length: ")?.parse::<usize>().ok());
+                    break (at + 4, length.expect("its length is said"));
+                };
+                while read.len() < at + length {
+                    let n = stream.read(&mut part).await.unwrap();
+                    assert!(n > 0, "the request's body");
+                    read.extend_from_slice(&part[..n]);
+                }
+                stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok").await.unwrap();
+                (open, read.split_off(at))
+            })
+        };
+        let forwarder = crate::gateway_tunnel::GatewayTunnelForwarder::new(&base).unwrap();
+        let (mut sandbox, serving) = sandbox_tunnelled(&world, &link, &thread, forwarder).await;
+        assert!(!tokens.holds_work(&thread));
+
+        let body: Vec<u8> = (0..REQ_CHUNK + 4_321).map(|i| (i % 251) as u8).collect();
+        let unread = world.nodes.inner.unread.load(Ordering::SeqCst);
+        sandbox.send(Message::Text(r#"{"frame":"not_a_frame_the_hub_knows"}"#.into())).await.unwrap();
+        let began = Instant::now();
+        sandbox.send(Message::Text(r#"{"frame":"gateway_http_req","req_id":7}"#.into())).await.unwrap();
+        say(&mut sandbox, &NodeFrame::State(StateFrame { thread: thread.clone(), state: LiveState::Running, at: 1, last_seq: 0, holds_work: true, holds_background: false })).await;
+        let request = GatewayHttpReq { req_id: "g1".into(), method: "POST".into(), path_and_query: "/v1/responses".into(), headers: Vec::new(), body_b64: String::new(), body_chunked: true };
+        say(&mut sandbox, &NodeFrame::GatewayHttpReq(request)).await;
+        for piece in body.chunks(REQ_CHUNK) {
+            say(&mut sandbox, &NodeFrame::GatewayHttpReqChunk(GatewayHttpReqChunk { req_id: "g1".into(), data_b64: b64_encode(piece) })).await;
+        }
+        say(&mut sandbox, &NodeFrame::GatewayHttpReqEnd(GatewayHttpReqEnd { req_id: "g1".into() })).await;
+
+        let mut status = None;
+        hear_until(&mut sandbox, "the gateway's answer, the reader held up", Duration::from_secs(2), |frame| match frame {
+            HubFrame::GatewayHttpHead(head) if head.req_id == "g1" => {
+                status = Some(head.status);
+                false
+            }
+            HubFrame::GatewayHttpEnd(end) if end.req_id == "g1" => {
+                assert_eq!(end.error, None);
+                true
+            }
+            _ => false,
+        })
+        .await;
+        assert_eq!(status, Some(200));
+        assert!(began.elapsed() < slow, "answered before the frame ahead of it was taken: {:?}", began.elapsed());
+        let (open, sent) = gateway.await.unwrap();
+        assert!(open, "the thread's seat was open before the gateway heard of its request");
+        assert!(sent == body, "the body, whole and in order");
+        assert_eq!(world.nodes.inner.unread.load(Ordering::SeqCst), unread, "the one that cannot be read waits its turn");
+        // Caught up, that one is counted, once.
+        let until = Instant::now() + slow * 4;
+        while world.nodes.inner.unread.load(Ordering::SeqCst) == unread {
+            assert!(Instant::now() < until, "counted once it is taken");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(world.nodes.inner.unread.load(Ordering::SeqCst), unread + 1);
 
         drop(sandbox);
         over(serving).await;

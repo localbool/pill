@@ -23,6 +23,7 @@
 // typed in the meantime is built on the draft from before. Settled, the part draws what the hub holds, never an edit.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { send, useRow } from "../sync";
@@ -284,6 +285,7 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
                 } else props.onTyped(v);
               }}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   // Typed: added, and the field ready for the next. Nothing typed: done.

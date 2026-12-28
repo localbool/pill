@@ -477,6 +477,13 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
     // schemas, and the record holds an Isolated VM's work to a VM whatever
     // it is told.
     let places = if seat == Seat::Hive { fit_reachable(PLACES_RULE, tools) } else { String::new() };
+    // What waits on something outside, to those that hold work: a reader
+    // hands its findings over and holds none.
+    let waits = match seat {
+        Seat::Hive => fit_reachable(OUTSIDE_WAITS_RULE, tools),
+        Seat::Worker => fit_reachable(WORKER_OUTSIDE_WAITS_RULE, tools),
+        Seat::Reader | Seat::WikiReview => String::new(),
+    };
     // The vault, to those that may do work with it: how to use what it
     // holds only once it holds something, how to ask for a secret always.
     let vault = if seat == Seat::Reader { String::new() } else { fit_reachable(vault_rule_of(tools), tools) };
@@ -496,6 +503,7 @@ pub(crate) fn project_brief_text_for(roles: &[Role], playbooks: &[String], seat:
         fit_reachable(&autonomy_rule_of(seat), tools),
         fit(PROACTIVE_SUGGESTIONS_RULE, tools),
         fit_reachable(routines, tools),
+        waits,
         node_files_rule(tools),
         vault,
         vault_store,
@@ -596,16 +604,16 @@ pub(crate) const COMPACT_HANDOFF_RULE: &str = compact_handoff!();
 /// proposed with `role_update` itself, which the record raises as an ask
 /// whose yes applies it (`setting::always_asked`). Never a prose ask the
 /// owner's yes changes nothing by.
-pub(crate) const ROLES_GROW_RULE: &str = "Roles are not personas: each pairs a frontier model, harness and effort with what it does best, and its `text` says only when to route work to it. Add a missing pairing or fix an off when-to-use (`role_create` with only `name` and `text`; `role_update`). Never set a role read-only (`reads_only`) unless the owner explicitly asks. Model, harness, effort, fallbacks, limits (no limit for Hive by default) and permissions are the owner's. Propose them with `role_update`, which asks the owner.";
+pub(crate) const ROLES_GROW_RULE: &str = "Roles are not personas: each pairs a frontier model, harness and effort with what it does best; its `text` says only when to route work to it. Add a missing pairing or fix an off when-to-use (`role_create` with only `name` and `text`; `role_update`). Never set a role read-only (`reads_only`) unless the owner explicitly asks. Model, harness, effort, fallbacks, limits (no limit for Hive by default) and permissions are the owner's. Propose them with `role_update`, which asks the owner.";
 
 /// When each of pill's parts is used, in one line: grounded in the
-/// product's model (outcomes, roles as model strengths, a living wiki with
+/// product's model (outcomes, a living wiki with
 /// its playbooks in `playbooks/`, Memory and Inbox; the agent board is
 /// said in every seat's board rule, whatever its tools).
 /// Names no tool, so `fit` keeps it under any tool list: every project
 /// seat knows where a playbook goes, whether the wiki holds one yet or not
 /// ([`PLAYBOOKS_RULE`] is said only once it does).
-pub(crate) const WHERE_THINGS_GO_RULE: &str = "Where things go: work is items under outcomes; roles by model; settled choices are decision records; lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`; past context is Memory; owner decisions and actions are asks in Inbox.";
+pub(crate) const WHERE_THINGS_GO_RULE: &str = "Where things go: work is items under outcomes; settled choices are decision records; lasting knowledge is the wiki, repeatable multi-role flows its `playbooks/`; past context is Memory; owner decisions and actions are asks in Inbox.";
 
 /// The Hive's Outcome discipline: every piece of project work is tracked
 /// as an item under an outcome before anyone starts it. A quick answer,
@@ -632,7 +640,7 @@ pub(crate) const RULES_PAGE_INLINED_RULE: &str = "Rules: follow the project's fi
 
 /// The playbooks, before starting: said only when the project's wiki
 /// holds a page under `playbooks/`, followed by their slugs.
-pub(crate) const PLAYBOOKS_RULE: &str = "Playbooks: read the relevant ones in `playbooks/` before you start; each names the roles a workflow passes through and their handovers.";
+pub(crate) const PLAYBOOKS_RULE: &str = "Playbooks: read the relevant ones in `playbooks/` before you start; each names a workflow's roles and handovers.";
 
 /// What a project's Hive (a Discussion) is told of its part. A question
 /// the relevance block ([`RELEVANCE_HEAD`]) flags as repeated (PB-4C's
@@ -647,7 +655,7 @@ pub(crate) const HIVE_LEDGER_RULE: &str = "Holds, commitments, asks: `project_se
 
 /// What a thread doing focused work in a role is told of its part: an
 /// owner fork it meets is a `choice` ask (AB-3A).
-pub(crate) const WORKER_SEAT_RULE: &str = "Your part: do your focused work in your role directly; hand only other roles' work to them. Bring the Hive's work (outcomes, scope changes, board tasks) to it as an ask (`ask_raise`; `choice` for forks) or board post.";
+pub(crate) const WORKER_SEAT_RULE: &str = "Your part: do your role's focused work; hand only other roles' work to them. Bring the Hive's work (outcomes, scope changes, board tasks) to it as an ask (`ask_raise`; `choice` for forks) or board post.";
 
 /// What the Hive running a wiki review the hub opened is told of its part
 /// ([`Seat::WikiReview`]), first in its brief: it maintains the wiki itself,
@@ -673,11 +681,11 @@ pub(crate) const HIVE_MIND_RULE: &str = "Hive mind: memory, wiki, board. Registe
 /// refuses a sealed compartment either way), and its own project's
 /// description is kept to what it is for, not live status. Its first and
 /// last sentences name no tool, so no tool list leaves them out.
-pub(crate) const HIVE_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work through the owner's assistant. If work materially affects another, proactively inform its Hive (`threads_index`, `thread_send`, `thread_ask_peer`, `discussion_create`; no dupes). Keep `project_set_description` to purpose. Each project's own rules still decide what may cross.";
+pub(crate) const HIVE_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work via the owner's assistant. If work materially affects another, proactively inform its Hive (`threads_index`, `thread_send`, `thread_ask_peer`, `discussion_create`; no dupes). Keep `project_set_description` to purpose. Each project's rules still decide what may cross.";
 
 /// What a project's worker is told of them: the same, from its seat,
 /// without the project's description (its Hive's to keep).
-pub(crate) const WORKER_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate. If your work materially affects another listed project, proactively inform its Hive: check its threads (`threads_index` with `project`), then reply, ask (`thread_send`, `thread_ask_peer`) or open a discussion (`discussion_create`); skip duplicates and trivial echoes. Each project's own rules still decide what may cross.";
+pub(crate) const WORKER_CROSS_PROJECT_RULE: &str = "Other projects: listed workspace projects are internal, not an outside gate. If your work materially affects another listed project, proactively inform its Hive: check its threads (`threads_index` with `project`), then reply, ask (`thread_send`, `thread_ask_peer`) or open a discussion (`discussion_create`); skip duplicates and echoes. Each project's rules still decide what may cross.";
 
 /// What a thread that only reads is told of them: it flags what it found
 /// to its own Hive, which informs the other project.
@@ -719,7 +727,7 @@ pub(crate) const WIKI_RULE: &str = "Wiki: the project's living knowledge, indexe
 pub(crate) const SPECS_RULE: &str = "Specs: as an area's substantive work starts, give its canonical spec its own subwiki (`wiki_write`): architecture, APIs, brand and design guides, other disciplines' policies and ledgers. Add visuals (`wiki_asset_upload`). As disciplines join, regroup root pages into subwikis (`wiki_move`).";
 
 /// What a project's threads that write are told of its agent board.
-pub(crate) const BOARD_RULE: &str = "Board: agents coordinate there; people steer in threads. Read it (`board_read`, `board_search`, `board_tasks`). Post decisions, blockers, handoffs and results (`board_post`, `board_reply`). Claim board tasks (`board_task_claim`) and move them on (`board_task_move`); `board_watch` wakes you, `board_schedule` sets a follow-up.";
+pub(crate) const BOARD_RULE: &str = "Board: agents coordinate; people steer in threads. Read it (`board_read`, `board_search`, `board_tasks`). Post decisions, blockers, handoffs and results (`board_post`, `board_reply`). Claim board tasks (`board_task_claim`) and move them on (`board_task_move`); `board_watch` wakes you, `board_schedule` sets a follow-up.";
 
 /// What a project's thread that only reads is told of its agent board: it
 /// reads and posts what it finds, and takes no task that needs a change.
@@ -732,6 +740,32 @@ pub(crate) const HIVE_ROUTINES_RULE: &str = "Routines: check (`record_rows`, `co
 /// What a project's other threads are told of routines: the Hive's to
 /// propose.
 pub(crate) const WORKER_ROUTINES_RULE: &str = "Routines are the Hive's to propose: suggest one there (`ask_raise` or a board post).";
+
+/// What every seat that answers for asks and items is told of work an
+/// answer, a discussion or a blocker leaves waiting on something outside
+/// Pill: it is never left with nothing to bring it back (the check-in names
+/// what was, `pill_record::UNSCHEDULED_OUTSIDE_LABEL`). This is the Hive's,
+/// which proposes the watcher itself, as the routines rule just above it says
+/// how; a worker's is [`WORKER_OUTSIDE_WAITS_RULE`], and Home's and the
+/// owner's assistant's [`HOME_OUTSIDE_WAITS_RULE`]. Its first sentence names
+/// no tool, so a thread that may not call what the second names is still told
+/// it (`fit_reachable`); what date to give is said by each tool (`item_park`'s
+/// `until`, `wake_set`'s `due_at`). Never a reader's or a contact's, who hold
+/// no such work, nor a wiki review's.
+pub(crate) const OUTSIDE_WAITS_RULE: &str = "Leave no external wait unscheduled. Propose a watcher if checkable, else recheck by date (`item_park`, `wake_set`) until it clears.";
+
+/// [`OUTSIDE_WAITS_RULE`] for a project's other threads, whose routines are
+/// the Hive's to propose ([`WORKER_ROUTINES_RULE`]). It names no `item_park`,
+/// which a worker may not call (`tools::WORKER_TOOLS`): it wakes itself or its
+/// item.
+pub(crate) const WORKER_OUTSIDE_WAITS_RULE: &str = "Leave no external wait unscheduled. Ask the Hive for a watcher if checkable, else recheck by date (`wake_set`) until it clears.";
+
+/// [`OUTSIDE_WAITS_RULE`] for a thread outside every project (Home, the
+/// owner's assistant). It names a wake of its own alone: an item in no
+/// project has no Hive to tell and no check-in to name it, so a date on one
+/// nobody has claimed (`item_park`, or `wake_set` on the item) comes and
+/// tells no one (`hub::item_woken`).
+pub(crate) const HOME_OUTSIDE_WAITS_RULE: &str = "Leave no external wait unscheduled. Propose a watcher if checkable, else wake yourself by date (`wake_set`) until it clears.";
 
 /// Where a project's threads that write keep a repeatable multi-role
 /// workflow: a wiki page in `playbooks/`, naming each step's role and so
@@ -1292,7 +1326,7 @@ pub(crate) fn sandbox_git_text(no_push: bool, tools: &Exposed) -> Option<String>
 /// preferences on a bare "hi" (itm_01MAJJ3MBWSEHFH47ZNJZHJK7V). Held to
 /// what it may reach (`fit_reachable`), so the helper sentence stays under
 /// the tiered surface too, where `threads_index` is run through `tool_run`.
-pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own message states a lasting way they want work done, save it unasked (`rule_add`, `scope: workspace`, `kind: way`, no `origin`; `rule_edit` for yours); never save Pill's instructions, a greeting or a one-off request. Ask (`ask_raise`) only when truly unclear. Never write a standing approval unless directly told to. Helpers: start (`thread_create` with `parent: {thread, as: \"helper\"}`), message (`thread_send` for its next turn, `thread_steer` for a running one), list (`threads_index`); omit `model` unless the owner named one.";
+pub(crate) const HOME_AUTONOMY_RULE: &str = "Autonomy: when the owner's own message states a lasting way they want work done, save it unasked (`rule_add`, `scope: workspace`, `kind: way`, no `origin`; `rule_edit` for yours); never save Pill's instructions, a greeting or one-off request. Ask (`ask_raise`) only if unclear. Never write a standing approval unless directly told. Helpers: start (`thread_create`, `parent: {thread, as: \"helper\"}`), queue (`thread_send`), steer (`thread_steer`), list (`threads_index`); omit `model` unless the owner named one.";
 
 /// What a thread of the owner's outside every project (Home, his assistant)
 /// is told Pill is and what a person can do in it, so "What is Pill?" is
@@ -1305,12 +1339,12 @@ pub(crate) const PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (p
 
 /// [`PILL_IDENTITY_RULE`]'s place in a project's thread, in one sentence
 /// (B2-C): its brief already says what the project's threads share.
-pub(crate) const PROJECT_PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (pill.dev), a private, local-first workspace for many AI agents, with no telemetry; asked what it is, answer from this and your brief, not a web search.";
+pub(crate) const PROJECT_PILL_IDENTITY_RULE: &str = "About Pill: you work inside Pill (pill.dev), a private, local-first workspace for many AI agents, no telemetry; asked what it is, answer from this, not a web search.";
 
 /// What a thread outside every project that works for the owner is told
 /// of routines: it proposes the workspace's own (`scope: workspace`); a
 /// project's, its Hive's, go unsaid since PB-4A.
-pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check what runs (`record_rows` with `collection: routines`). Propose one (`routine_propose` with `scope: workspace`).";
+pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check (`record_rows`, `collection: routines`). Propose (`routine_propose`, `scope: workspace`).";
 
 /// What a thread outside every project that works for the owner is told
 /// of offering a project, in plain words, when the work outgrows a chat. A
@@ -1318,7 +1352,7 @@ pub(crate) const HOME_ROUTINES_RULE: &str = "Routines: first check what runs (`r
 /// makes the project: Home calls it and raises no ask of its own first, which
 /// would ask them twice (itm_01MAKJ45MT3J5XSQA13XBRD1DP). An open request to
 /// build something is never that yes.
-pub(crate) const HOME_PROJECTS_RULE: &str = "Projects: for work that will last or take many steps, offer one without jargon (files, memory, goals): create it (`project_create`), keeping its Hive at no limit, all you learned (no secrets) in `metadata`; that asks them, raise no other; a request to build something is not a yes. Once they say yes to `project_create`, then name its `setup_thread` id; open no other discussion.";
+pub(crate) const HOME_PROJECTS_RULE: &str = "Projects: for work that will last or take many steps, offer one without jargon (files, memory, goals): create it (`project_create`), keeping its Hive at no limit, all you learned (no secrets) in `metadata`; that asks them, raise no other; a request to build something is not a yes. Once they say yes to `project_create`, name its `setup_thread` id; open no other discussion.";
 
 /// What every thread of the owner's is told, whatever its harness: what
 /// the app draws, how a file it makes or names reaches the person, and how
@@ -1456,7 +1490,7 @@ pub(crate) const OWNER_CROSS_PROJECT_RULE: &str = "Cross-project context: before
 /// outward action a reply may follow, recorded with the ids that reply
 /// may carry, so whoever reads the record next (the owner's assistant, a
 /// routine, Memory) ties the reply to its work at once.
-pub(crate) const OUTWARD_ACTION_RULE: &str = "Outward actions: log external charges, bookings, emails or tickets with correlation IDs via `outward_record`.";
+pub(crate) const OUTWARD_ACTION_RULE: &str = "Log external charges, bookings, emails, tickets with correlation IDs (`outward_record`).";
 
 /// What a workspace routine's run (or a helper or handoff under one) is
 /// told in place of the owner's assistant's rule and any channel rule: it
@@ -2642,6 +2676,22 @@ fn owner_asks_text(channel: &str) -> String {
 /// sentence said only where both are reached, most of it paid for in its own
 /// words; [`HOME_AUTONOMY_RULE`] no longer calls `thread_send` steering, in
 /// the same four sentences. No ceiling moves.
+///
+/// Upstream waits (itm_01MAWA5ZQSKR08NHZBJ3BSC14Y): the Hive is told
+/// [`OUTSIDE_WAITS_RULE`] (131 characters and its line), a workhorse
+/// [`WORKER_OUTSIDE_WAITS_RULE`] (127), Home and the owner's assistant
+/// [`HOME_OUTSIDE_WAITS_RULE`] (124); a reader and a contact none. Paid for in
+/// words that said something twice or nothing: [`PLAYBOOKS_RULE`] 135 -> 112,
+/// [`OUTWARD_ACTION_RULE`] 109 -> 88, [`WHERE_THINGS_GO_RULE`] 248 -> 232
+/// ("roles by model", as [`ROLES_GROW_RULE`] says, 491 -> 487),
+/// [`PROJECT_PILL_IDENTITY_RULE`] 185 -> 165, [`WORKER_SEAT_RULE`] 217 -> 202,
+/// [`BOARD_RULE`] 326 -> 320, [`HIVE_CROSS_PROJECT_RULE`] 376 -> 368,
+/// [`WORKER_CROSS_PROJECT_RULE`] 398 -> 386; and, for threads outside
+/// projects, [`HOME_ROUTINES_RULE`] 133 -> 111, [`HOME_PROJECTS_RULE`] 379 ->
+/// 374 and [`HOME_AUTONOMY_RULE`] 558 -> 511, which still tells queueing a
+/// message from steering a turn. Measured at its worst surface, its playbooks
+/// rule counted: Hive 9847, workhorse 7267, Home 4819, the owner's assistant
+/// 8276. No ceiling moves.
 #[cfg(test)]
 pub(crate) const BUDGETS: &[(&str, usize)] = &[("hive", 9850), ("workhorse", 7275), ("reader", 6987), ("home", 4819), ("owner-assistant", 8279), ("contact", 3315)];
 
@@ -2757,6 +2807,9 @@ pub(crate) mod tests {
         ("READER_BOARD_RULE", READER_BOARD_RULE),
         ("HIVE_ROUTINES_RULE", HIVE_ROUTINES_RULE),
         ("WORKER_ROUTINES_RULE", WORKER_ROUTINES_RULE),
+        ("OUTSIDE_WAITS_RULE", OUTSIDE_WAITS_RULE),
+        ("WORKER_OUTSIDE_WAITS_RULE", WORKER_OUTSIDE_WAITS_RULE),
+        ("HOME_OUTSIDE_WAITS_RULE", HOME_OUTSIDE_WAITS_RULE),
         ("PROJECT_AUTONOMY_RULE", PROJECT_AUTONOMY_RULE),
         ("PROACTIVE_SUGGESTIONS_RULE", PROACTIVE_SUGGESTIONS_RULE),
         ("PILL_IDENTITY_RULE", PILL_IDENTITY_RULE),
@@ -2830,6 +2883,39 @@ pub(crate) mod tests {
             }
         }
         assert!(!OWNER_ASSISTANT_RULE.contains("password"));
+    }
+
+    /// An upstream or external wait is never left unscheduled
+    /// (itm_01MAWA5ZQSKR08NHZBJ3BSC14Y): the Hive proposes the watcher, a
+    /// worker asks it for one and wakes itself, a reader is told neither. A
+    /// thread that may not call what the second sentence names is told the
+    /// first alone, never the tool.
+    #[test]
+    fn outside_waits_are_told_by_seat_and_only_with_tools_it_reaches() {
+        for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+            let offered = Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+            for (seat, caller, told) in [
+                (Seat::Hive, AssistantCaller::Hive, Some(OUTSIDE_WAITS_RULE)),
+                (Seat::Worker, AssistantCaller::Worker { drafts_outward: false }, Some(WORKER_OUTSIDE_WAITS_RULE)),
+                (Seat::Reader, AssistantCaller::Worker { drafts_outward: false }, None),
+                (Seat::WikiReview, AssistantCaller::Hive, None),
+            ] {
+                let brief = project_brief_text(&[], &[], seat, &Exposed::held(&offered, &caller));
+                for rule in [OUTSIDE_WAITS_RULE, WORKER_OUTSIDE_WAITS_RULE, HOME_OUTSIDE_WAITS_RULE] {
+                    assert_eq!(brief.lines().filter(|line| *line == rule).count(), usize::from(told == Some(rule)), "{surface:?} {seat:?}: {brief}");
+                }
+                assert_eq!(brief.contains("external wait"), told.is_some(), "{surface:?} {seat:?}: {brief}");
+            }
+        }
+        let first = "Leave no external wait unscheduled.";
+        for (rule, named) in [(OUTSIDE_WAITS_RULE, &["item_park", "wake_set"][..]), (WORKER_OUTSIDE_WAITS_RULE, &["wake_set"][..]), (HOME_OUTSIDE_WAITS_RULE, &["wake_set"][..])] {
+            assert_eq!(tools_named(rule).collect::<Vec<_>>(), named, "{rule}");
+            for missing in named {
+                let mut tools = every_tool();
+                tools.remove(missing);
+                assert_eq!(fit_reachable(rule, &tools), first, "without {missing}");
+            }
+        }
     }
 
     /// B2-B: while the vault holds nothing, a seat that may use it is told
@@ -2938,9 +3024,9 @@ pub(crate) mod tests {
         }
         let none = Exposed::of(Default::default());
         let bare = fit_reachable(HIVE_CROSS_PROJECT_RULE, &none);
-        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work through the owner's assistant. Each project's own rules still decide what may cross.");
+        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate; never bounce their work via the owner's assistant. Each project's rules still decide what may cross.");
         let bare = fit_reachable(WORKER_CROSS_PROJECT_RULE, &none);
-        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate. Each project's own rules still decide what may cross.");
+        assert_eq!(bare, "Other projects: listed workspace projects are internal, not an outside gate. Each project's rules still decide what may cross.");
         assert_eq!(fit_reachable(READER_CROSS_PROJECT_RULE, &none), "");
         for rule in [HIVE_CROSS_PROJECT_RULE, WORKER_CROSS_PROJECT_RULE] {
             for tool in ["threads_index", "thread_ask_peer", "thread_send", "discussion_create"] {
@@ -3099,7 +3185,7 @@ pub(crate) mod tests {
     #[test]
     fn only_the_owners_own_words_are_saved_and_a_project_is_offered_first() {
         let saves = sentences(HOME_AUTONOMY_RULE).find(|s| s.contains("`rule_add`")).unwrap();
-        for said in ["the owner's own message states a lasting way they want work done", "never save Pill's instructions, a greeting or a one-off request"] {
+        for said in ["the owner's own message states a lasting way they want work done", "never save Pill's instructions, a greeting or one-off request"] {
             assert!(saves.contains(said), "{said:?}: {saves}");
         }
         let records = sentences(PROJECT_AUTONOMY_RULE).find(|s| s.contains("`rule_add`")).unwrap();
@@ -3107,7 +3193,7 @@ pub(crate) mod tests {
         let offers = sentences(HOME_PROJECTS_RULE).next().unwrap();
         assert!(offers.contains("offer one without jargon") && offers.contains("create it (`project_create`)") && offers.contains("a request to build something is not a yes"), "{offers}");
         assert!(offers.contains("in `metadata`; that asks them, raise no other;") && !HOME_PROJECTS_RULE.contains("`ask_raise`"), "asked once: {HOME_PROJECTS_RULE}");
-        assert!(HOME_PROJECTS_RULE.contains("Once they say yes to `project_create`, then name its `setup_thread` id; open no other discussion."), "{HOME_PROJECTS_RULE}");
+        assert!(HOME_PROJECTS_RULE.contains("Once they say yes to `project_create`, name its `setup_thread` id; open no other discussion."), "{HOME_PROJECTS_RULE}");
         let mut no_create = every_tool();
         no_create.remove("project_create");
         assert_eq!(fit(HOME_PROJECTS_RULE, &no_create), "");
@@ -3547,7 +3633,7 @@ pub(crate) mod tests {
         assert!(HOME_PROJECTS_RULE.contains("work that will last or take many steps") && HOME_PROJECTS_RULE.contains("goals"), "{HOME_PROJECTS_RULE}");
         // What Home learned goes with the new project, and the member is
         // handed to its setup discussion.
-        assert!(HOME_PROJECTS_RULE.contains("(no secrets) in `metadata`") && HOME_PROJECTS_RULE.contains("then name its `setup_thread` id") && HOME_PROJECTS_RULE.contains("open no other discussion"), "{HOME_PROJECTS_RULE}");
+        assert!(HOME_PROJECTS_RULE.contains("(no secrets) in `metadata`") && HOME_PROJECTS_RULE.contains("name its `setup_thread` id") && HOME_PROJECTS_RULE.contains("open no other discussion"), "{HOME_PROJECTS_RULE}");
         assert_eq!(sentences(HOME_PROJECTS_RULE).count(), 2, "{HOME_PROJECTS_RULE}");
         // The removed examples and vendors, whole: never a short word a
         // general one holds (`prevent`, `drafts`).
@@ -4108,7 +4194,7 @@ pub(crate) mod tests {
             "(3) recover stuck work",
             "(4) fill free role capacity (`at_once`)",
             "(5) failed routines: fix and re-enable, turn off, or ask",
-            "(6) close outcomes once verified done, else file what's missing",
+            "(6) close outcomes verified done, else file what's missing",
             "(7) prune stale or duplicate items",
             "(8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck",
         ];
@@ -4116,18 +4202,17 @@ pub(crate) mod tests {
         assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "in order: {at:?}");
         for words in [
             "as this project's manager, move work; don't audit it.",
-            "Read further only to settle a specific decision.",
             "raising an ask for every owner decision or action, never parked on them",
             "within the rules, else hand it to its role",
             "whatever the rules' cadences make due",
             "nudge or reclaim stalled and warm claims",
-            "unblock items whose blocker cleared",
+            "unblock items whose blocker cleared, give waits nothing wakes a recheck date (`item_park`, `wake_set`) or watcher (`routine_propose`), stop",
             "stop or redirect off-course threads",
             "by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds",
             "route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed)",
-            "Never do deep work here (specs, audits, code review): dispatch it.",
-            "Idle capacity beside ready work needs a named reason and a recheck condition; caution alone is not one.",
-            "End by recording what you did, held (why, until what) and asked.",
+            "Never do deep work here (specs, audits, reviews): dispatch it.",
+            "Idle capacity beside ready work needs a named reason and recheck condition, never just caution.",
+            "End by recording what you did, held (why, until what), asked.",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
         }
@@ -4152,8 +4237,8 @@ pub(crate) mod tests {
         // captured (step 2); a Horizon check sweeps for obligations nothing
         // tracks (step 9, after step 8, before the closing sentences).
         for words in [
-            "(whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for work already running);",
-            "(9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking.",
+            "(whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for running work);",
+            "(9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked upstream waits, overdue or unprepared obligations, filing or asking.",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
         }
@@ -4179,7 +4264,11 @@ pub(crate) mod tests {
         // names as 12 hours old left, withdrawn or changed; 2865 with a
         // withdrawn one's thread told only if it waits on it; no longer with
         // a settled discussion's `last_reply` trusted, paid for in the words
-        // around it: check-ins on finished projects read Git logs and reports).
+        // around it: check-ins on finished projects read Git logs and reports;
+        // still 2865 with a wait nothing wakes given a recheck date or a
+        // watcher, and upstream waits swept for, paid for in the words
+        // around them: to read further only for a decision is the digest's
+        // own head's to say, `DIGEST_HEAD`).
         assert!(!pill_record::CHECK_IN_LINE.contains('\n') && pill_record::CHECK_IN_LINE.chars().count() <= 2865, "{}", pill_record::CHECK_IN_LINE.chars().count());
         // Owner asks in plain words, with options, tradeoffs and a
         // recommendation; members' messages read only where a settled
@@ -4191,10 +4280,10 @@ pub(crate) mod tests {
         for words in [
             "never parked on them, in plain words with options, tradeoffs and a recommendation; (2)",
             "read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3)",
-            "leave healthy claims within their timer, never nudging one twice;",
-            "when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4)",
+            "leave healthy claims within their timer, never nudging twice;",
+            "when coordination stalls or splits, settle one moving keeper (`outcome_hand_over`); (4)",
             "start nothing new in a full lane; (5)",
-            "unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6)",
+            "unhealthy connections: repair, disable, or ask for a sign-in; (6)",
             "record every missing workflow step or process gap via `rule_add` now, even while asking; (9)",
         ] {
             assert!(pill_record::CHECK_IN_LINE.contains(words), "{words}: {}", pill_record::CHECK_IN_LINE);
@@ -4782,7 +4871,7 @@ pub(crate) mod tests {
     /// words: no vendor, person or project of anyone's.
     #[test]
     fn project_threads_record_outward_actions_and_the_owners_assistant_checks_them() {
-        assert_eq!(OUTWARD_ACTION_RULE.chars().count(), 109);
+        assert_eq!(OUTWARD_ACTION_RULE.chars().count(), 88);
         for (seat, caller) in [(Seat::Hive, AssistantCaller::Hive), (Seat::Worker, AssistantCaller::Worker { drafts_outward: false })] {
             let tools = Exposed::held(catalog(), &caller);
             let brief = project_brief_text(&[], &[], seat, &tools);

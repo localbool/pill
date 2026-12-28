@@ -233,7 +233,8 @@ pub(crate) async fn machines_told(record: &Record, actor: &Actor) -> Result<Opti
 }
 
 /// [`machines_reached`] by reach alone, wherever `row` runs: for a View's
-/// own scope, which runs nowhere.
+/// own scope, which runs nowhere, and a turn not placed yet
+/// ([`crate::file_write::opens_in_vm`]).
 pub fn machines_covered(store: &SqliteStore, row: &Thread) -> Result<std::collections::HashSet<NodeId>, StoreError> {
     let reaching = crate::reach::reaching(store, row)?;
     let places = store.all::<Place>()?;

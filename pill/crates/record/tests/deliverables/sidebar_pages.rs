@@ -2883,7 +2883,7 @@ fn a_pin_is_seen_only_by_who_sees_its_deliverable_and_never_crosses_a_sealed_wal
     w.ok(member.clone(), Command::SidebarPageDelete(SidebarPageOn { page: probe }));
     // The owner's own pin's slug never comes from its name.
     let taxes_slug = page(&w, &taxes_pin).slug;
-    assert!(taxes_slug.starts_with("del-") && !taxes_slug.contains("tax"), "{taxes_slug}");
+    assert_eq!(taxes_slug, format!("del-{}", taxes.as_str().trim_start_matches("del_").to_ascii_lowercase()));
     let by_slug = w.store.sidebar_page_read(&home, &SidebarPageReadArgs { slug: Some(taxes_slug.clone()), home: true, ..Default::default() }, w.now);
     assert!(matches!(by_slug, Err(pill_record::StoreError::Refused(ref r)) if says(r, "no page has the slug")), "{by_slug:?}");
     assert!(not_found(&w.refused(home.clone(), Command::SidebarPageArchive(SidebarPageOn { page: taxes_pin.clone() })), RowKind::SidebarPage));
@@ -2900,7 +2900,7 @@ fn a_pin_is_seen_only_by_who_sees_its_deliverable_and_never_crosses_a_sealed_wal
     let forecast = deliverable(&mut w, Some(&open), "Forecast.xlsx", SHEET);
     let (forecast_pin, ..) = page_of(&w.ok(member.clone(), Command::SidebarPageUpsert(pin(None, &forecast))));
     let forecast_slug = page(&w, &forecast_pin).slug;
-    assert!(forecast_slug.starts_with("del-"), "another project's on Home: {forecast_slug}");
+    assert_eq!(forecast_slug, format!("del-{}", forecast.as_str().trim_start_matches("del_").to_ascii_lowercase()), "another project's on Home: {forecast_slug}");
     assert_eq!(listed(&w, &here, SidebarPageListArgs { home: true, ..Default::default() }), vec![forecast_slug.clone()]);
     assert!(listed(&w, &there, SidebarPageListArgs { home: true, ..Default::default() }).is_empty());
     assert!(unseen(read_of(&w, &there, &forecast_pin)));

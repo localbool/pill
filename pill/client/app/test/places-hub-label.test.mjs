@@ -164,7 +164,7 @@ test("a contact's Where it runs names the local hub's machine, its Isolated VM a
   assert.equal(kept("plc_1", null), RAW, "no local node");
   assert.equal(kept("plc_gone"), "No longer available");
   // The screen hands the hub's own machine to the choices and to every select that keeps a saved one.
-  assert.match(source("assistant/Assistant.tsx"), /targetGroups\([^\n]*, d\.nodes\(\), localNode\(\)\)/);
+  assert.match(source("assistant/Assistant.tsx"), /targetGroups\([^\n]*, d\.nodes\(\), localNode\(\), d\.places\(\)\)/);
   for (const f of ["assistant/Approved.tsx", "assistant/Requests.tsx"]) assert.match(source(f), /<WhereItRuns [^>]*nodes=\{ctx\.d\.nodes\(\)\} localNode=\{ctx\.localNode\(\)\}[^>]* live /, f);
 });
 

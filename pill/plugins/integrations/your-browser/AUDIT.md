@@ -39,6 +39,7 @@ Upstream's Windows program imports `VCRUNTIME140.dll` and the `api-ms-win-crt-*`
 - **No C runtime import:** the workflow fails if `bsk.exe` imports `vcruntime*`, `msvcp*`, `ucrtbase*`, `api-ms-win-crt-*` or `concrt*`. Read again from the published archive with `objdump -p`, its imports are `advapi32.dll`, `api-ms-win-core-synch-l1-2-0.dll`, `bcrypt.dll`, `bcryptprimitives.dll`, `crypt32.dll`, `kernel32.dll`, `ntdll.dll`, `ole32.dll`, `shell32.dll` and `ws2_32.dll`: all part of Windows.
 - **Provenance:** the archive has a GitHub build attestation (SLSA provenance v1) naming that workflow and tag, and its SHA-256 matches the release's `SHA256SUMS.txt` and the digest GitHub reports.
 - **Not Authenticode-signed:** upstream's `bsk.exe` is signed by Tencent Technology (Shenzhen) Company Limited; a rebuild cannot carry that signature, and Pill's has none. The pinned SHA-256 and the attestation are what vouch for it.
+- **Run on Windows 11** on 2026-12-27, as a standard user on a PC without the Visual C++ runtime: Pill installed it, found Chrome and Edge, started its service and put the pairing link on that PC's clipboard. No extension was paired, so a call into a browser is still untried there. `bsk` will not start its service from inside a Windows job that forbids breakaway, which a Task Scheduler task runs in: Pill started that way cannot pair a browser.
 - **Updating:** a new version needs a new build in the mirror first. Upstream's own Windows archive goes back in only once it imports no C runtime.
 
 ## Runtime

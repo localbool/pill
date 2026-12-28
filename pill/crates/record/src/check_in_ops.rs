@@ -752,15 +752,15 @@ impl Pass {
             }
         }
         // Held for a role from inside an Isolated VM: that role's worker
-        // runs in one.
-        if let Some(role) = role {
-            for resolved in hub::place_targets(ctx, &item, Some(&role.id), item.target.as_ref())? {
-                crate::reduce::targets::work_held_to_vm(ctx, item.project.as_ref(), Some(&role.id), resolved.as_ref())?;
-            }
+        // runs in one. So does the worker of whoever holds it already, once
+        // it is handed on to be started.
+        if role.is_some() || (auto && matches!(item.holder, Holder::Agent { .. })) {
+            worker_held_to_vm(ctx, &item, role.map(|role| &role.id))?;
         }
         // Handed on to be started where it says: this caller's word now.
         if auto {
-            crate::reduce::targets::task_places_ok(ctx, &item, item.target.as_ref())?;
+            let role = role.map(|role| &role.id).or_else(|| crate::reduce::targets::role_of_holder(&item.holder));
+            crate::reduce::targets::task_places_ok(ctx, &item, role, item.target.as_ref())?;
         }
         if item.state != ItemState::Open {
             return Ok(refused(&id, "not_open", format!("the item is {}", item.state.as_str())));
@@ -868,6 +868,18 @@ impl Pass {
     }
 }
 
+/// Refused to a thread inside an Isolated VM where the worker started on
+/// `item`, in `role` or else the role it is held for, would run outside one,
+/// at a machine's place it must run at too (`targets::work_held_to_vm`), as
+/// `item.hold` and a dispatch hold it.
+fn worker_held_to_vm(ctx: &Ctx, item: &Item, role: Option<&RoleId>) -> R<()> {
+    let role = role.or_else(|| crate::reduce::targets::role_of_holder(&item.holder));
+    for resolved in hub::place_targets(ctx, item, role, item.target.as_ref())? {
+        crate::reduce::targets::work_held_to_vm(ctx, item.project.as_ref(), role, resolved.as_ref())?;
+    }
+    Ok(())
+}
+
 /// Takes one item's claim back from a thread that runs no turn now.
 ///
 /// For any caller but the member, a claim the project's check-in does not
@@ -905,6 +917,14 @@ fn reclaim_one(ctx: &mut Ctx, project: &Project, caller: Option<&Thread>, item: 
             }
             None => {}
         }
+    }
+    // Handed on to be started where it says: this caller's word now, held to
+    // where it may put work before the claim is taken, as a hold's is.
+    if auto {
+        if matches!(item.holder, Holder::Agent { .. }) {
+            worker_held_to_vm(ctx, &item, None)?;
+        }
+        crate::reduce::targets::task_places_ok(ctx, &item, crate::reduce::targets::role_of_holder(&item.holder), item.target.as_ref())?;
     }
     let why = note.map_or_else(|| "reclaimed by `item.batch`".to_owned(), |n| format!("reclaimed by `item.batch`: {}", cut(n, 160)));
     // Taken back for the hub to start again: handed on by whoever took it,

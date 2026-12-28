@@ -109,12 +109,12 @@ pub(crate) fn item_placed_by_caller(ctx: &Ctx, item: &mut Item) {
     }
 }
 
-/// A wait on a place a task needs, held to what a thread may name for one
-/// (`remote::check_task_place`), as its worker is started there. Whether it
-/// is such a wait.
-pub(crate) fn needed_place_ok(ctx: &Ctx, on: &WaitOn, target: Option<&pill_proto::targets::ExecTarget>) -> R<bool> {
+/// A wait on a place `item`, filed already, needs, held to what a thread may
+/// name for one (`remote::check_task_place`), as its worker is started there.
+/// Whether it is such a wait.
+pub(crate) fn needed_place_ok(ctx: &Ctx, item: &Item, on: &WaitOn) -> R<bool> {
     let WaitOn::Needs { of: Needs::Place { place } } = on else { return Ok(false) };
-    super::remote::check_task_place(ctx, place, target)?;
+    super::remote::check_task_place(ctx, item, super::targets::role_of_holder(&item.holder), place, item.target.as_ref())?;
     Ok(true)
 }
 
@@ -576,11 +576,13 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     // Where the task must run and the files it needs, as Hive says.
     if let Some(place) = &a.place {
         ctx.need::<Place>(place.as_str())?;
-        super::remote::check_task_place(ctx, place, a.target.as_ref())?;
+        super::remote::check_filed_place(ctx, place, a.target.as_ref())?;
     }
     // A place it needs is one its worker is started at (`hub::item_place`).
     for wait in &a.waits_on {
-        needed_place_ok(ctx, &wait.on, a.target.as_ref())?;
+        if let WaitOn::Needs { of: Needs::Place { place } } = &wait.on {
+            super::remote::check_filed_place(ctx, place, a.target.as_ref())?;
+        }
     }
     // Where the thread that takes it runs, for this task alone: one that
     // reaches the project's work, and only an Isolated VM from a thread
@@ -597,7 +599,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
         let path = pill_proto::normal_path(path).unwrap_or_else(|| path.trim().to_owned());
         return invalid(format!("an item never names a thread's own folder: `{path}`; leave `paths` out and share the files another way (a page, a board post, the repo), or name a path outside `~/.pill` you already hold; to hand a worker your own folder, start it with `thread_create` `paths` and `claim_item`"));
     }
-    let paths = pill_proto::task_paths_ok(&a.paths).or_else(invalid)?;
+    let paths = pill_proto::task_paths_ok(&a.paths).or_else(|why| invalid(format!("paths: {why}")))?;
     paths_the_caller_holds(ctx, &paths)?;
     // The wall the new item is on: its owing thread's and its project's
     // work, taken together, as `item_wall` reads it once it is filed.
@@ -1782,7 +1784,10 @@ pub(crate) fn placing_blocker_named(ctx: &Ctx, item: &Item) -> R<Option<String>>
 /// Whether a refusal may name `thread` to the caller: one it sees
 /// ([`Sight::sees_thread_row`]), as its reads of an item's row name one.
 /// The member and the hub are told every one; a thread or a routine, none
-/// across a sealed wall, held by the assistant from it, or gone.
+/// across a sealed wall, held by the assistant from it, or gone. The one
+/// exception: a helper claiming or renewing as itself, by name or with
+/// `thread` left out, is told its parent's id, seen or not
+/// ([`covered_by_parent`], [`renew`]), as it renews the claim by naming it.
 fn caller_sees_thread(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     let sight = Sight::of(ctx, &ctx.actor)?;
     match ctx.get::<Thread>(thread.as_str())? {
@@ -1798,8 +1803,9 @@ fn claim_holder_named(ctx: &Ctx, claim: &Claim) -> R<String> {
     Ok(if caller_sees_thread(ctx, &claim.thread)? { claim.thread.to_string() } else { ANOTHER_THREAD.to_owned() })
 }
 
-/// What a refusal calls a claim's holder the caller does not see.
-const ANOTHER_THREAD: &str = "another thread";
+/// What a refusal, or an item's focus (`hub::item_focus`), calls a claim's
+/// holder its reader does not see.
+pub(crate) const ANOTHER_THREAD: &str = "another thread";
 
 /// The Hive thread placing an item mid-turn ([`hub::placing_active`]) that
 /// holds the acting thread back, if one does: never the acting thread
@@ -2108,13 +2114,14 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
         return conflict(unclaimed_for(&item, &renewed));
     };
     if claim.thread != renewed {
-        // A helper that left `thread` out renews its own claim, which it
-        // has not: it names its parent, the claim's holder.
-        let who = claim_holder_named(ctx, claim)?;
-        if a.thread.is_none() && helps(ctx, &renewed, &claim.thread)? {
-            return conflict(format!("{who} holds the claim; a helper renews it by naming it in `thread`"));
+        // A helper that left `thread` out, or named itself, renews its own
+        // claim, which it has not: it names its parent, the claim's holder.
+        // Told its id whether it sees it or not, as [`covered_by_parent`]
+        // tells it: it cannot name it otherwise.
+        if ctx.actor.thread() == Some(&renewed) && helps(ctx, &renewed, &claim.thread)? {
+            return conflict(format!("{} holds the claim; a helper renews it by naming it in `thread`", claim.thread));
         }
-        return conflict(format!("{who} holds the claim"));
+        return conflict(format!("{} holds the claim", claim_holder_named(ctx, claim)?));
     }
     if claim.lease_until <= ctx.now {
         return conflict(format!(
@@ -2307,7 +2314,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         // to it as one it names.
         // One only handed back is not held up; the start is weighed again.
         if a.auto_dispatch == Some(true) {
-            super::targets::task_places_ok(ctx, &item, then)?;
+            super::targets::task_places_ok(ctx, &item, role, then)?;
         }
     } else if a.clear_target && item.target.is_some() && super::targets::actor_in_isolated_vm(ctx)? {
         return not_allowed(super::targets::VM_CONFINED);
@@ -2521,7 +2528,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
         {
             continue;
         }
-        if needed_place_ok(ctx, &wait.on, item.target.as_ref())? {
+        if needed_place_ok(ctx, &item, &wait.on)? {
             item_placed_by_caller(ctx, &mut item);
         }
         let checked = new_wait(ctx, Some(&item.id), item.project.as_ref(), wait)?;
@@ -4782,8 +4789,9 @@ mod tests {
 
     /// A claim's holder is named in a refusal by what its caller sees: a
     /// thread, one it sees, itself too, and never one across a sealed wall
-    /// or gone; the member and the hub, every one. The words of a close by
-    /// hand, which `fence` answers before today, go by it too.
+    /// or gone; a routine's run, by its scope's work; the member and the hub,
+    /// every one. The words of a close by hand, which `fence` answers before
+    /// today, go by it too.
     #[test]
     fn a_claims_holder_is_named_by_what_its_caller_sees() {
         use crate::RecordStore;
@@ -4806,10 +4814,21 @@ mod tests {
         let mut thread = |project: &str, title: &str| -> ThreadId { send("thread.create", serde_json::json!({ "project": project, "title": title })).parse().unwrap() };
         let (me, peer, unseen) = (thread(&open, "Writer"), thread(&open, "Proofs"), thread(&vault, "Term sheet"));
         let item: ItemId = send("item.file", serde_json::json!({ "project": open, "title": "Merge the kit", "holder": { "kind": "system", "name": "ci" } })).parse().unwrap();
+        let routine: RoutineId = send(
+            "routine.create",
+            serde_json::json!({ "scope": { "kind": "project", "project": open }, "name": "Sweep", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up" } }),
+        )
+        .parse()
+        .unwrap();
         let gone: ThreadId = "thr_01JD0000000000000000000099".parse().unwrap();
 
         for (holder, seen) in [(&me, true), (&peer, true), (&unseen, false), (&gone, false)] {
-            for (actor, named) in [(Actor::Thread { thread: me.clone() }, seen), (member.clone(), true), (Actor::Hub, true)] {
+            for (actor, named) in [
+                (Actor::Thread { thread: me.clone() }, seen),
+                (Actor::Routine { routine: routine.clone() }, seen),
+                (member.clone(), true),
+                (Actor::Hub, true),
+            ] {
                 store
                     .in_test_ctx(actor.clone(), |ctx| {
                         let claim = Claim::new(holder.clone(), 9_000, 7, 1_000);

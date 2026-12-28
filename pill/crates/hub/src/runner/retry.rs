@@ -8,14 +8,24 @@ use super::*;
 /// and a hub that ticks wakes it sooner still.
 pub(super) const GATEWAY_LINK_WAIT_MOST: Duration = Duration::from_secs(10);
 
+/// The longest a turn held for its API provider to answer waits before the
+/// provider is asked again ([`Runner::hold_provider_answer`]), whatever the
+/// hub's most is. The least is as long as no answer is kept
+/// ([`crate::codex_security::PROBE_UNVERIFIED_KEPT`]): sooner would only
+/// read it again.
+pub(super) const PROVIDER_ANSWER_WAIT_MOST: Duration = Duration::from_secs(60);
+
 /// What a turn that could not start waits for ([`Runner::hold_start`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HoldFor {
+pub enum HoldFor {
     /// The record to say how it starts: watched by its harness's limit
     /// watch too.
     Record,
     /// Pill's gateway to connect to the hub.
     GatewayLink,
+    /// Its API provider to answer whether it is a pill-router, asked before
+    /// a turn of Codex Security starts there.
+    ProviderAnswer,
 }
 
 /// How long a turn held for a record that did not answer waits before its
@@ -23,6 +33,34 @@ pub(super) enum HoldFor {
 pub(super) fn signin_wait(attempt: u32, least: Duration, most: Duration) -> Duration {
     let least = least.min(most);
     least.saturating_mul(1u32 << attempt.saturating_sub(1).min(16)).min(most)
+}
+
+/// `message`'s turn held until `until` while its API provider is asked
+/// whether it is a pill-router: no try of its own, so what was held of it
+/// `before` (its tries, since when, whether its wait was told of) goes on.
+pub(super) fn held_while_asked(before: Option<LeaseHold>, message: &str, now: Millis, until: Millis) -> LeaseHold {
+    let (attempts, since, noticed) = before.map_or((0, now, false), |held| (held.attempts, held.since, held.noticed));
+    LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::ProviderAnswer, noticed }
+}
+
+/// Whether the hub's one notice of a held turn's wait is due: it waits for
+/// its provider to answer, has for `after` (in milliseconds) by `now`, and
+/// none was posted of it yet.
+pub(super) fn provider_wait_untold(held: &LeaseHold, now: Millis, after: u64) -> bool {
+    held.hold == HoldFor::ProviderAnswer && !held.noticed && u64::try_from(now.saturating_sub(held.since)).unwrap_or(0) >= after
+}
+
+/// The hub's own notice of a turn that has waited `held_for` milliseconds
+/// for its API provider to answer: the thread by its title, and `why` it
+/// waits, which names no address and no key.
+pub(super) fn provider_wait_notice(row: Option<&Thread>, held_for: Millis, why: &str) -> String {
+    let prefix = format!("{}: ", crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED);
+    let why = why.strip_prefix(&prefix).unwrap_or(why);
+    format!(
+        "{} has waited {} to start because its provider does not answer. {why} Pill keeps asking until the provider answers or the thread is stopped.",
+        thread_label(row),
+        crate::session_rotation::span(held_for)
+    )
 }
 
 /// Whether the record's refusal to admit a thread's turn (`HubTurnWanted`)
@@ -2117,11 +2155,45 @@ pub(super) const RELAY_PROXY_AWAY: &[&str] = &[
 /// A sandbox's gateway tunnel's (`pill-node`'s `gateway_tunnel`) words for a
 /// hub it cannot carry a request to now. Lowercase. Never a tunnel full
 /// for a moment ([`RELAY_TUNNEL_FULL`]): that is load, not a disconnect.
+/// The last two are the hub's end of the tunnel's, of a request whose body
+/// did not reach it whole.
 pub(super) const RELAY_TUNNEL_AWAY: &[&str] = &[
     "the sandbox is not connected to its hub",
     "the sandbox's connection to its hub dropped",
     "the gateway tunnel is stopping",
+    pill_proto::sandbox_tunnel::BODY_STALLED,
+    pill_proto::sandbox_tunnel::BODY_CUT,
 ];
+
+/// `pill-gateway`'s words, beside `pill.dev gateway`, for a request it gave
+/// up waiting for the rest of: a `400` `bad_request`, though nothing is wrong
+/// with the request ([`gateway_arrival_timeout`]). Lowercase.
+pub(super) const GATEWAY_ARRIVAL_TIMEOUT: &str = "the request did not arrive within";
+
+/// Whether an error (lowercase, any escaping taken out; `first` its first
+/// line) is `pill-gateway` giving a request up because it stopped coming on
+/// its way there: a relay that stalled, before any provider was asked. Its
+/// words count in the headline; or below one that names no cause of its own
+/// ([`BARE_REFUSAL`]), as the first message of the JSON there, beside the
+/// gateway's `"origin":"gateway"` (its answer, printed over several lines).
+/// Never where a provider's own refusal, an agent or a tool merely quotes it.
+fn gateway_arrival_timeout(flat: &str, first: &str) -> bool {
+    if first.contains("pill.dev gateway") && first.contains(GATEWAY_ARRIVAL_TIMEOUT) {
+        return true;
+    }
+    let bare = first.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).all(|word| BARE_REFUSAL.contains(&word));
+    let Some((_, below)) = flat.split_once('\n').filter(|_| bare) else { return false };
+    let is_its_message = below
+        .split_once("\"message\"")
+        .and_then(|(_, said)| said.trim_start_matches([':', ' ']).strip_prefix("\"pill.dev gateway: "))
+        .is_some_and(|said| said.starts_with(GATEWAY_ARRIVAL_TIMEOUT));
+    is_its_message && ["\"origin\":\"gateway\"", "\"origin\": \"gateway\""].iter().any(|origin| below.contains(origin))
+}
+
+/// The words of a headline that says only that a request was refused with a
+/// `400` (`API Error: 400 {`, `unexpected status 400 Bad Request:`), and
+/// nothing of why. Lowercase.
+const BARE_REFUSAL: &[&str] = &["api", "error", "http", "unexpected", "status", "code", "400", "bad", "request"];
 
 /// `pill-gateway`'s words for the hub away (`hub_away`) or itself stopping
 /// (`stopping`), read only beside `pill.dev gateway`. Lowercase, JSON with
@@ -2181,10 +2253,12 @@ pub(super) const RELAY_REFUSED_STATUSES: &[&str] = &["400", "401", "402", "403",
 
 /// Whether a failed turn's error is Pill's own relay to the hub's gateway
 /// away for a moment, not the provider: the node's loopback proxy or a
-/// sandbox's tunnel with no hub (or its connection dropped, or stopping),
-/// or `pill-gateway` with the hub away (`hub_away`) or stopping. Read by
-/// its words, whatever status it carries: `502` now, or `503` from a node
-/// or a gateway from before (a rolling upgrade).
+/// sandbox's tunnel with no hub (or its connection dropped, or stopping, or
+/// a request's body stalled or cut on its way), or `pill-gateway` with the
+/// hub away (`hub_away`), stopping, or giving up on the rest of a request
+/// ([`gateway_arrival_timeout`]). Read by its words, whatever status it
+/// carries: `502` now, or `503` from a node or a gateway from before (a
+/// rolling upgrade).
 /// Claude Code reads a run of these as "Repeated 529 Overloaded errors",
 /// and they are no limit nor overload of the provider's: such a turn runs
 /// again on a fresh process at once ([`transient_resume`]), never held as a
@@ -2193,7 +2267,8 @@ pub(super) const RELAY_REFUSED_STATUSES: &[&str] = &["400", "401", "402", "403",
 /// Never a context rejected ([`is_context_poison_or_refusal`]), the
 /// gateway's `no_room` ([`gateway_no_room`], read as it always was), a
 /// relay's refusal of the request itself (a `4xx` in the first line: a bad
-/// path or method, a body too large), a limit or an overload in the first
+/// path or method, a body too large; but for the gateway's `400` of a request
+/// that did not arrive in time), a limit or an overload in the first
 /// line (a `429` or `529`, [`LIMIT_FIRST_LINE`]) whatever relay words a
 /// tool's output below it holds, or a tunnel full for a moment
 /// ([`RELAY_TUNNEL_FULL`]: load, held and backed off). Claude Code's `check your inference
@@ -2210,7 +2285,12 @@ pub(super) fn local_gateway_relay_fault(error: &str) -> bool {
         return false;
     }
     let first = lower.lines().next().unwrap_or_default();
-    if RELAY_REFUSED_STATUSES.iter().any(|code| status_code(first, code)) {
+    // JSON a harness quoted inside a string of its own (`\"type\":…`).
+    let flat = lower.replace('\\', "");
+    let late = gateway_arrival_timeout(&flat, first);
+    // The gateway says a request that did not arrive is a `400`: that status
+    // alone is let by, and only for it.
+    if RELAY_REFUSED_STATUSES.iter().any(|code| status_code(first, code) && !(late && *code == "400")) {
         return false;
     }
     // A limit or an overload in the harness's own headline is that, whatever
@@ -2218,10 +2298,11 @@ pub(super) fn local_gateway_relay_fault(error: &str) -> bool {
     if ["429", "529"].iter().any(|code| status_code(first, code)) || LIMIT_FIRST_LINE.iter().any(|said| first.contains(said)) {
         return false;
     }
-    // JSON a harness quoted inside a string of its own (`\"type\":…`).
-    let flat = lower.replace('\\', "");
     if flat.contains(RELAY_TUNNEL_FULL) {
         return false;
+    }
+    if late {
+        return true;
     }
     let said = |words: &[&str]| words.iter().any(|w| flat.contains(w));
     if said(RELAY_PROXY_AWAY) || said(RELAY_TUNNEL_AWAY) {
@@ -3734,29 +3815,77 @@ impl Runner {
         self.hold_start(thread, message, "Pill's gateway is not connected to the hub yet", HoldFor::GatewayLink).await;
     }
 
-    /// [`Runner::hold_signin`] and [`Runner::hold_gateway_link`].
+    /// A turn of Codex Security whose API provider did not answer whether it
+    /// is a pill-router ([`crate::codex_security::TurnCheck::Defer`]) waits
+    /// as a turn held for the record does ([`Runner::hold_signin`]), its
+    /// message where it waits, and the provider is asked again after as long
+    /// as no answer is kept, doubled each try up to
+    /// [`PROVIDER_ANSWER_WAIT_MOST`]. Neither refused nor failed meanwhile,
+    /// so no node coming up tries it sooner. It is held for as long as any
+    /// held turn is, whatever its tries, and is not watched for a limit.
+    /// Past that it fails, not marked as lasting: whatever tries it again
+    /// holds it as long again, so it never fails often. Held for the hub's
+    /// `provider_notice_after_ms`, it is told of once
+    /// ([`Runner::tell_provider_wait`]).
+    pub(super) async fn hold_provider_answer(&mut self, thread: &ThreadId, message: &str, why: &str) {
+        self.hold_start(thread, message, why, HoldFor::ProviderAnswer).await;
+    }
+
+    /// [`Runner::hold_signin`], [`Runner::hold_gateway_link`] and
+    /// [`Runner::hold_provider_answer`].
     pub(super) async fn hold_start(&mut self, thread: &ThreadId, message: &str, why: &str, kind: HoldFor) {
         let now = self.clock.now();
         let before = self.signin_held.get(thread).filter(|held| held.message == message).cloned();
         let attempts = before.as_ref().map_or(0, |held| held.attempts) + 1;
         let since = before.as_ref().map_or(now, |held| held.since);
         let held_for = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
-        let for_gateway = kind == HoldFor::GatewayLink;
-        if (!for_gateway && attempts > self.config.retry_tries_most) || held_for >= self.config.retry_for_most_ms {
+        if (kind == HoldFor::Record && attempts > self.config.retry_tries_most) || held_for >= self.config.retry_for_most_ms {
             self.signin_held.remove(thread);
             let why = format!("the turn could not start: {why} (tried {} times over {}s)", attempts - 1, held_for / 1_000);
             eprintln!("pill-hub: warning: thread {thread}: {why}");
             self.fail_turn(thread, message, &why).await;
             return;
         }
-        let most = Duration::from_millis(self.config.retry_most_ms);
-        let most = if for_gateway { most.min(GATEWAY_LINK_WAIT_MOST) } else { most };
-        let wait = signin_wait(attempts, Duration::from_millis(self.config.retry_least_ms), most);
-        self.signin_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, for_gateway });
+        let (least, most) = (Duration::from_millis(self.config.retry_least_ms), Duration::from_millis(self.config.retry_most_ms));
+        let wait = match kind {
+            HoldFor::Record => signin_wait(attempts, least, most),
+            HoldFor::GatewayLink => signin_wait(attempts, least, most.min(GATEWAY_LINK_WAIT_MOST)),
+            HoldFor::ProviderAnswer => signin_wait(attempts, crate::codex_security::PROBE_UNVERIFIED_KEPT, PROVIDER_ANSWER_WAIT_MOST),
+        };
+        let held = LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind, noticed: before.is_some_and(|held| held.noticed) };
+        let untold = provider_wait_untold(&held, now, self.config.provider_notice_after_ms);
+        self.signin_held.insert(thread.clone(), held);
         eprintln!("pill-hub: warning: thread {thread}'s turn was not started: {why}; nothing was granted or taken back; reading again in {}ms (attempt {attempts})", wait.as_millis());
         self.later(wait, Msg::SigninRetry { thread: thread.clone(), message: message.to_owned() });
-        if !for_gateway {
+        if kind == HoldFor::Record {
             self.watch_held(thread).await;
+        }
+        if untold && self.tell_provider_wait(thread, message, now.saturating_sub(since), why).await {
+            if let Some(held) = self.signin_held.get_mut(thread).filter(|held| held.message == message) {
+                held.noticed = true;
+            }
+        }
+    }
+
+    /// One notice of a turn that waits for its API provider to answer
+    /// ([`Runner::hold_provider_answer`]), kept in the record under its
+    /// thread's project for Hive and diagnostics (as
+    /// [`quiet_undecided_notice`] is), keyed by the thread and the message
+    /// held, so the record posts it once however often the hub restarts. An
+    /// operational alert (`Actor::Hub`): never listed in the member's Inbox.
+    /// Whether the record has it: not, it is posted at the next try.
+    async fn tell_provider_wait(&self, thread: &ThreadId, message: &str, held_for: Millis, why: &str) -> bool {
+        let row = self.thread(thread).await;
+        let text = provider_wait_notice(row.as_ref(), held_for, why);
+        let key = format!("provider-wait:{thread}:{message}");
+        let project = row.and_then(|row| row.project);
+        let post = Command::NoticePost(NoticePost { deliverables: Vec::new(), links: Vec::new(), id: None, text, key: Some(key.clone()), project, thread: Some(thread.clone()), supersedes: Vec::new() });
+        match self.record.hub(format!("notice:{key}"), post).await {
+            Ok(_) => true,
+            Err(err) => {
+                eprintln!("pill-hub: a notice could not be posted: {err}");
+                false
+            }
         }
     }
 
@@ -3768,7 +3897,7 @@ impl Runner {
             return;
         }
         let now = self.clock.now();
-        let due: Vec<(ThreadId, String)> = self.signin_held.iter().filter(|(_, held)| held.for_gateway && held.until > now).map(|(thread, held)| (thread.clone(), held.message.clone())).collect();
+        let due: Vec<(ThreadId, String)> = self.signin_held.iter().filter(|(_, held)| held.hold == HoldFor::GatewayLink && held.until > now).map(|(thread, held)| (thread.clone(), held.message.clone())).collect();
         for (thread, message) in due {
             self.on_signin_retry(thread, message).await;
         }
@@ -3998,5 +4127,101 @@ mod reset_after_tests {
         assert_eq!(retry_after("Your limit will reset in 51 minutes, 9 seconds."), Some(Duration::from_secs(51 * 60 + 9)));
         assert_eq!(retry_after("please retry after 2m"), Some(Duration::from_secs(120)));
         assert_eq!(retry_after("resets in 2d"), Some(Duration::from_secs(2 * 86_400)));
+    }
+}
+
+#[cfg(test)]
+mod relay_arrival_tests {
+    use super::*;
+
+    /// What the gateway answered in production (`bugs/triage` 80773).
+    const INCIDENT: &str = r#"{"error":{"code":"bad_request","message":"pill.dev gateway: the request did not arrive within 30 s: nothing more of it came for that long","origin":"gateway","param":null,"type":"invalid_request_error"}}"#;
+
+    /// A request that stalled on its way to the gateway, as the gateway or
+    /// the tunnel says it, is Pill's own relay away: run again on a fresh
+    /// process, never held, watched nor blamed on the provider's account.
+    #[test]
+    fn a_request_that_stalled_on_its_way_runs_again_as_the_relays_fault() {
+        let slowly = INCIDENT.replace("nothing more of it came for that long", "it came too slowly to be waited for");
+        let printed = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(INCIDENT).unwrap()).unwrap();
+        for said in [
+            INCIDENT.to_owned(),
+            slowly.clone(),
+            format!("HTTP 400: {INCIDENT}"),
+            format!("API Error: 400 {slowly}"),
+            format!("unexpected status 400 Bad Request: {INCIDENT}, url: http://127.0.0.1:4100/v1/responses"),
+            format!("API Error: 400 {}", INCIDENT.replace('"', "\\\"")),
+            format!("API Error: 400 {printed}"),
+            format!("unexpected status 400 Bad Request:\n{printed}"),
+            printed.clone(),
+            "API Error: 400 pill.dev gateway: the request did not arrive within 30 s: nothing more of it came for that long".to_owned(),
+            "no more of the sandbox's request body came for 25 s".to_owned(),
+            "the gateway did not answer: client error (SendRequest): the sandbox's request body was cut off".to_owned(),
+            r#"{"type":"error","error":{"type":"gateway_tunnel","origin":"gateway","message":"no more of the sandbox's request body came for 25 s"}}"#.to_owned(),
+            r#"API Error: 502 {"type":"error","error":{"type":"gateway_tunnel","origin":"gateway","message":"no more of the sandbox's request body came for 25 s"}}"#.to_owned(),
+            format!("API Error: 400 prompt is too long (compacting the conversation to recover failed: API Error: 400 {INCIDENT})"),
+        ] {
+            assert!(local_gateway_relay_fault(&said), "{said}");
+            assert_eq!(transient_resume_kind(&said), Some(ResumeKind::GatewayRelay), "{said}");
+            assert_eq!(failure_class(&said), FailureClass::Terminal, "{said}");
+            assert!(!retryable(&said), "{said}");
+            assert!(!limit_stop(&said) && !outage_stop(&said) && !limit_of_account(&said) && !signin_refused(&said), "{said}");
+        }
+    }
+
+    /// Every other refusal is what it was: a `400` of the request itself,
+    /// the gateway's own too; and a headline with a cause of its own,
+    /// whatever is quoted below it.
+    #[test]
+    fn a_refusal_that_is_no_late_request_is_read_as_before() {
+        let bad = r#"{"error":{"code":"bad_request","message":"pill.dev gateway: the request's body could not be read","origin":"gateway","param":null,"type":"invalid_request_error"}}"#;
+        for refused in [
+            r#"API Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"messages: at least one message is required"}}"#.to_owned(),
+            bad.to_owned(),
+            format!("API Error: 400 {bad}"),
+            // The words with nothing of the gateway's beside them.
+            "API Error: 400 the request did not arrive within 30 s".to_owned(),
+            "API Error: 400 Bad Request\ngrep: pill.dev gateway: the request did not arrive within 30 s".to_owned(),
+            // The tunnel's words below a refusal.
+            "API Error: 400 Bad Request\nno more of the sandbox's request body came for 25 s".to_owned(),
+        ] {
+            assert!(!local_gateway_relay_fault(&refused), "{refused}");
+            assert_eq!(transient_resume_kind(&refused), None, "{refused}");
+        }
+        for headline in ["401 Unauthorized", "402 Payment Required", "403 Forbidden", "404 Not Found", "405 Method Not Allowed", "413 Payload Too Large", "422 Unprocessable Entity", "429 Too Many Requests", "529 Overloaded", "Claude AI usage limit reached"] {
+            // Read as with any other `400` of the gateway's quoted there.
+            let (other, over) = (format!("API Error: {headline}\n{bad}"), format!("API Error: {headline}\n{INCIDENT}"));
+            assert!(!local_gateway_relay_fault(&over), "{over}");
+            assert_eq!(transient_resume_kind(&over), None, "{over}");
+            assert_eq!(failure_class(&over), failure_class(&other), "{over}");
+            assert_eq!(limit_stop(&over), limit_stop(&other), "{over}");
+        }
+        // A `400` that says its own cause, on its first line or printed over
+        // several, is read by that cause, whatever it quotes below.
+        let overflow = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#;
+        let history = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.3: `tool_use` ids were found without `tool_result` blocks immediately after: toolu_01"}}"#;
+        assert_eq!(transient_resume_kind(&format!("API Error: 400 {history}")), Some(ResumeKind::PoisonedHistory));
+        for own in [overflow, history] {
+            let printed = serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(own).unwrap()).unwrap();
+            for headline in [format!("API Error: 400 {own}"), format!("API Error: 400 {printed}")] {
+                let (other, over) = (format!("{headline}\n$ cat triage.md\n{bad}"), format!("{headline}\n$ cat triage.md\n{INCIDENT}"));
+                assert!(!local_gateway_relay_fault(&over), "{over}");
+                assert_ne!(transient_resume_kind(&over), Some(ResumeKind::GatewayRelay), "{over}");
+                assert_eq!(transient_resume_kind(&over), transient_resume_kind(&other), "{over}");
+                assert_eq!(failure_class(&over), failure_class(&other), "{over}");
+            }
+        }
+        // An overflow is one still, and is not run again as it is.
+        let over = format!("API Error: 400 {overflow}\n{INCIDENT}");
+        assert!(context_overflow(&over), "{over}");
+        assert_eq!(transient_resume_kind(&over), None, "{over}");
+        // Nor a context refused, or no account with room, said beside it.
+        for vetoed in [
+            format!("upstream returned an empty completion on 2 targets; not trying further targets\n{INCIDENT}"),
+            format!("{INCIDENT}\npill.dev gateway: every account that serves `m` is at a limit"),
+            format!("{INCIDENT}\nmore than 64 gateway requests in flight"),
+        ] {
+            assert!(!local_gateway_relay_fault(&vetoed), "{vetoed}");
+        }
     }
 }

@@ -848,10 +848,38 @@ pub struct LeaseHold {
     pub attempts: u32,
     pub since: Millis,
     pub until: Millis,
-    /// A turn held while Pill's gateway is not connected to the hub
-    /// ([`Runner::hold_gateway_link`]), not for the record: its waits are
-    /// short, and it goes as soon as the gateway is back.
-    pub for_gateway: bool,
+    /// What a turn that could not start waits for (`signin_held`): one held
+    /// while Pill's gateway is not connected to the hub
+    /// ([`Runner::hold_gateway_link`]) goes as soon as the gateway is back.
+    /// Of no meaning for a lease (`lease_held`).
+    pub hold: HoldFor,
+    /// The hub's one notice of this wait is posted
+    /// ([`Runner::tell_provider_wait`]): kept as the message is held again,
+    /// so no later try posts it again. Of no meaning for a lease.
+    pub noticed: bool,
+}
+
+/// A message refused for what its thread runs on
+/// ([`Runner::runs_refused`]), and which kind of refusal it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunsRefused {
+    pub head: String,
+    pub kind: RunsRefusalKind,
+}
+
+/// What a message was refused for, of what its thread runs on: what may
+/// repair it differs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunsRefusalKind {
+    /// No harness is named for it: pill-router answering again, or serving
+    /// a model again, names it none. One of its models served to other
+    /// harnesses may.
+    NoHarness,
+    /// A model Antigravity cannot run where it is signed in (B129), or one
+    /// Codex Security may not: where that is judged by what pill-router
+    /// says it serves, pill-router answering again, or any model turned on
+    /// there (by whatever name the thread has it), may lift it.
+    PolicyOrRouter,
 }
 
 /// What a broker said as it refused a lease worth asking again for: the
@@ -2179,7 +2207,7 @@ impl Runner {
         .min(most)
         .max(least);
         let until = now + wait.as_millis() as Millis;
-        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, for_gateway: false });
+        self.lease_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until, hold: HoldFor::Record, noticed: false });
         eprintln!("pill-hub: thread {thread} waits for an Antigravity lease ({why}); asking again in {}s (attempt {attempts})", wait.as_secs());
         self.later(wait, Msg::LeaseRetry { thread: thread.clone(), message: message.to_owned() });
         let shown = pill_proto::LeaseWait {
@@ -3184,7 +3212,7 @@ impl Runner {
     async fn dispatch_prepared(&mut self, thread: &ThreadId, due: Due, ready: Ready, told: Option<ContextRead>, access: u64, gives_back: bool) -> Option<GivenBack> {
         let Due { row, mut view, message, handed } = due;
         // Its row is the one read last, never the one it was prepared from.
-        let Ready { row: _, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
+        let Ready { row: _, runs, role_harness, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools: exposed, on_assistant, queued_helpers, context: policy, no_ai_attribution } = ready;
         // Noted on an Agent-Managed server its row no longer names and that
         // refuses its work (it moved before the hub let go of one here, or
         // as it stopped): it lives on no machine, so it is placed afresh,
@@ -3523,7 +3551,7 @@ impl Runner {
                 self.lease_held.remove(thread);
                 self.lease_wait_said.remove(thread);
                 self.signin_held.remove(thread);
-                self.fail_turn(thread, &message.id, &why).await;
+                self.refuse_runs(thread, &message.id, &why, RunsRefusalKind::PolicyOrRouter).await;
                 return None;
             }
         }
@@ -3615,15 +3643,20 @@ impl Runner {
                 crate::codex_security::TurnCheck::Allow => {}
                 crate::codex_security::TurnCheck::Refuse(why) => {
                     self.signin_held.remove(thread);
-                    self.fail_turn(thread, &message.id, &why).await;
+                    self.refuse_runs(thread, &message.id, &why, RunsRefusalKind::PolicyOrRouter).await;
+                    return None;
+                }
+                // Its provider gave no answer, which may pass: neither
+                // refused nor failed, but asked again in a while.
+                crate::codex_security::TurnCheck::Defer(why) => {
+                    self.hold_provider_answer(thread, &message.id, &why).await;
                     return None;
                 }
                 crate::codex_security::TurnCheck::Probe { address, key } => {
                     let now = self.clock.now();
                     let wait = crate::codex_security::PROBE_WITHIN.as_millis() as Millis + 1_000;
                     let before = self.signin_held.get(thread).filter(|held| held.message == message.id).cloned();
-                    let (attempts, since) = before.map_or((0, now), |held| (held.attempts, held.since));
-                    self.signin_held.insert(thread.clone(), LeaseHold { message: message.id.clone(), attempts, since, until: now + wait, for_gateway: false });
+                    self.signin_held.insert(thread.clone(), held_while_asked(before, &message.id, now, now + wait));
                     let (tx, waiting, about) = (self.tx.clone(), thread.clone(), message.id.clone());
                     crate::codex_security::probe_in_background(address, key, move || {
                         let _ = tx.send(Msg::SigninRetry { thread: waiting, message: about });
@@ -3661,13 +3694,13 @@ impl Runner {
             return None;
         }
         self.signin_held.remove(thread);
-        self.busy.insert(thread.clone(), node.clone());
-        let harness = runs.harness.clone().or_else(|| self.config.harness.clone());
-        let Some(harness) = harness else {
-            let why = "no harness is named for this thread: its role names none and its model does not decide it";
-            self.fail_turn(thread, &message.id, why).await;
+        // Refused before the thread is held busy, as the refusals above.
+        let Some(harness) = runs.harness.clone().or_else(|| self.config.harness.clone()) else {
+            let why = no_harness_why(&row, role_harness.as_deref(), runs.model.as_deref());
+            self.refuse_runs(thread, &message.id, &why, RunsRefusalKind::NoHarness).await;
             return None;
         };
+        self.busy.insert(thread.clone(), node.clone());
         let token = match self.tokens.for_thread(thread, self.clock.now()) {
             Ok(token) => token,
             Err(err) => {
@@ -5366,10 +5399,11 @@ impl Runner {
     /// Whether `head`, refused for `thread`, is held through a line of the
     /// hub's own queued behind it: refused for where its target says it runs
     /// (`placement_refused`), parked for its cloud sandbox
-    /// (`sandbox_parked`), or its sandbox could not be started
-    /// (`sandbox_start_refused`).
+    /// (`sandbox_parked`), its sandbox could not be started
+    /// (`sandbox_start_refused`), or refused for what it runs on
+    /// (`runs_refused`).
     pub(super) fn refusal_lasts(&self, thread: &ThreadId, head: &str) -> bool {
-        [&self.placement_refused, &self.sandbox_parked, &self.sandbox_start_refused].iter().any(|marked| marked.get(thread).is_some_and(|marked| marked == head))
+        [&self.placement_refused, &self.sandbox_parked, &self.sandbox_start_refused].iter().any(|marked| marked.get(thread).is_some_and(|marked| marked == head)) || self.runs_refused.get(thread).is_some_and(|runs| runs.head == head)
     }
 
     /// Lets go of what `thread` was refused, and with it any mark that the
@@ -5381,7 +5415,28 @@ impl Runner {
         self.sandbox_parked.remove(thread);
         self.fenced_refused.remove(thread);
         self.sandbox_start_refused.remove(thread);
+        self.runs_refused.remove(thread);
         self.refused.remove(thread)
+    }
+
+    /// Whether `thread`'s refused message is one refused for what the thread
+    /// runs on (`runs_refused`).
+    pub(super) fn runs_refusal_holds(&self, thread: &ThreadId) -> bool {
+        self.refused.get(thread).is_some_and(|head| self.runs_refused.get(thread).is_some_and(|runs| runs.head == *head))
+    }
+
+    /// [`Runner::fail_turn`] for what the thread runs on: no harness named
+    /// for it, or a model its harness may not run. Marked as lasting
+    /// (`runs_refused`), as `kind`: only a change of that lets it run, never
+    /// a node coming back.
+    async fn refuse_runs(&mut self, thread: &ThreadId, message: &str, why: &str, kind: RunsRefusalKind) {
+        let before = self.refused.get(thread).cloned();
+        self.fail_turn(thread, message, why).await;
+        // A held turn's run again is put back in the queue under another id,
+        // and refused by that one ([`Runner::keep_unanswered`]).
+        if let Some(head) = self.refused.get(thread).filter(|head| *head == message || before.as_ref() != Some(*head)).cloned() {
+            self.runs_refused.insert(thread.clone(), RunsRefused { head, kind });
+        }
     }
 
     /// `thread` lives on no machine now: its next turn is placed as a new
@@ -7707,6 +7762,25 @@ pub(super) fn remaining_gather_wait(queued: &[QueuedMessage], now: Millis, gathe
     }
     let age_ms = u64::try_from(now.saturating_sub(first.at)).unwrap_or(0);
     Duration::from_millis(gather_ms.saturating_sub(age_ms))
+}
+
+/// Why a turn has no harness to start in, in words that say what its thread
+/// does name: its role's harness (`role_harness`) is passed over by a thread
+/// put on a model of its own (`chosen`), so a role that names one is never
+/// said to name none. `model`: what the turn would run on.
+pub(super) fn no_harness_why(row: &Thread, role_harness: Option<&str>, model: Option<&str>) -> String {
+    let why = match (row.chosen, row.role.is_some(), model, role_harness) {
+        (true, _, Some(m), Some(h)) => format!("it chose model `{m}` without a harness (overriding its role's harness `{h}`), and `{m}` does not uniquely decide a harness"),
+        (true, _, Some(m), None) => format!("it chose model `{m}` without a harness, and `{m}` does not uniquely decide a harness"),
+        (true, _, None, _) => "its chosen configuration names neither a harness nor a model that decides one".to_owned(),
+        (false, true, Some(m), Some(h)) => format!("its role's harness `{h}` was not applied to model `{m}` and `{m}` does not uniquely decide another harness"),
+        (false, true, None, Some(h)) => format!("its role's harness `{h}` could not be paired and no model decides another harness"),
+        (false, true, Some(m), None) => format!("its role names none and model `{m}` does not uniquely decide one"),
+        (false, true, None, None) => "its role names none and it has no model to decide one".to_owned(),
+        (false, false, Some(m), _) => format!("it has no role and model `{m}` does not uniquely decide a harness"),
+        (false, false, None, _) => "it has no role and no model to decide a harness".to_owned(),
+    };
+    format!("no harness is named for this thread: {why}")
 }
 
 /// Whether a hand-over noted for the turn `handed` holds the turn the

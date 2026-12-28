@@ -1034,7 +1034,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn staging_looks_for_the_pill_node_put_in_first_and_says_why_it_needs_one() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::sandbox_git::tests::exec_ready_script;
         let dir = std::env::temp_dir().join(format!("pill-staging-{}-{}", std::process::id(), crate::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat"]);
@@ -1042,8 +1042,7 @@ mod tests {
         std::fs::create_dir_all(&image).unwrap();
         let node = |path: std::path::PathBuf, version: &str| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, format!("#!{}\necho \"pill-node {version}\"\n", dir.join("tools/sh").display())).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            exec_ready_script(&path, &format!("#!{}\necho \"pill-node {version}\"\n", dir.join("tools/sh").display()));
         };
         let (code, said) = staging_here(&dir, &home, &image, "0.1.1-redpill.8");
         assert_eq!(code, Some(127), "{said}");
@@ -1282,16 +1281,16 @@ esac
     #[cfg(unix)]
     #[test]
     fn stagings_steps_install_where_the_whole_script_does() {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::sandbox_git::tests::exec_ready_script;
         let dir = std::env::temp_dir().join(format!("pill-staging-steps-{}-{}", std::process::id(), crate::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         crate::sandbox_links::tests::tools_only(&dir, &["sh", "mkdir", "id", "cat", "rm"]);
         let node = dir.join("home/bin/pill-node");
         std::fs::create_dir_all(node.parent().unwrap()).unwrap();
         // Installs `--dir`'s `<harness>`, leaving a mess and failing for `pi`.
-        std::fs::write(
+        exec_ready_script(
             &node,
-            format!(
+            &format!(
                 r##"#!{}
 case "$1" in --version) echo 'pill-node 0.1.0'; exit 0 ;; esac
 mkdir -p "$4/$2/1.0.0"
@@ -1300,9 +1299,7 @@ if [ "$2" = pi ]; then mkdir -p "$4/.tmp-pi" "$4/pi/.link-1" "$4/bin/.verify-pi"
 "##,
                 dir.join("tools/sh").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let run = |script: &str, harness: &str| {
             let out = std::process::Command::new(dir.join("tools/sh"))
                 .args(["-c", script, "pill", "41932", "0.1.0", harness, "90"])

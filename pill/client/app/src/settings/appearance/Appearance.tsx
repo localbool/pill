@@ -9,6 +9,7 @@ import { Show, createEffect, createMemo, createSignal, onSettled } from "solid-j
 import type { JSX } from "@solidjs/web";
 import { CODE_STEPS, READING_STEPS, TEXT_STEPS } from "../../appearance/device";
 import { CODE_FACES, READING_FACES, SPECIMEN, UI_FACES } from "../../appearance/faces";
+import { activeLocale } from "../../i18n/store";
 import { PALETTES, paletteFor, paletteOfCustom } from "../../appearance/palettes";
 import type { ThemeDraft } from "../../appearance/importExport";
 import { THEMES_MOST } from "../../appearance/prefs";
@@ -109,9 +110,9 @@ function AppearancePage(props: { go: GoTo }): JSX.Element {
       </LSection>
       <LSection name="Fonts" note="Synced">
         <LRows>
-          <FacePicker name="Interface" value={p().ui_font ?? "instrument_sans"} faces={UI_FACES} specimen={SPECIMEN.ui} disabled={!syncedLive()} onPick={(v) => void choose({ ui_font: v })} />
-          <FacePicker name="Reading" value={p().reading_font ?? "same"} faces={READING_FACES} specimen={SPECIMEN.read} disabled={!syncedLive()} onPick={(v) => void choose({ reading_font: v })} />
-          <FacePicker name="Code" value={p().code_font ?? "jetbrains_mono"} faces={CODE_FACES} specimen={SPECIMEN.code} disabled={!syncedLive()} onPick={(v) => void choose({ code_font: v })} />
+          <FacePicker name="Interface" value={p().ui_font ?? "instrument_sans"} faces={UI_FACES} specimen={SPECIMEN[activeLocale()].ui} disabled={!syncedLive()} onPick={(v) => void choose({ ui_font: v })} />
+          <FacePicker name="Reading" value={p().reading_font ?? "same"} faces={READING_FACES} specimen={SPECIMEN[activeLocale()].read} disabled={!syncedLive()} onPick={(v) => void choose({ reading_font: v })} />
+          <FacePicker name="Code" value={p().code_font ?? "jetbrains_mono"} faces={CODE_FACES} specimen={SPECIMEN[activeLocale()].code} disabled={!syncedLive()} onPick={(v) => void choose({ code_font: v })} />
         </LRows>
       </LSection>
       <LSection name="Size and layout" note="This device">

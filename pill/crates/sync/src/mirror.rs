@@ -993,6 +993,7 @@ impl Mirror {
     pub(crate) fn apply(&mut self, changes: Vec<Change>, to: Revision) -> Batch {
         let from = self.rev;
         let mut common = Vec::new();
+        let mut keys = Vec::new();
         let mut own: HashMap<String, Own> = HashMap::new();
         self.other_was.clear();
         for change in changes {
@@ -1001,9 +1002,17 @@ impl Mirror {
                 Change::Put { row } => self.put(row),
                 Change::Gone { row, rev } => self.remove(&row, rev),
             };
+            let Some(taken) = taken else { continue };
             match kept_for(&key) {
-                Some(member) => own.entry(member.to_owned()).or_default().changes.extend(taken),
-                None => common.extend(taken),
+                Some(member) => {
+                    let own = own.entry(member.to_owned()).or_default();
+                    own.changes.push(taken);
+                    own.keys.push(key);
+                }
+                None => {
+                    common.push(taken);
+                    keys.push(key);
+                }
             }
         }
         self.rev = self.rev.max(to);
@@ -1014,7 +1023,7 @@ impl Mirror {
             was != *count
         });
         let other_items = (!other_items.is_empty()).then_some(other_items);
-        Batch { from, to: self.rev, common, own, other_items, packing: self.packing, shared: OnceLock::new(), shared_counts: OnceLock::new() }
+        Batch { from, to: self.rev, common, keys, own, other_items, packing: self.packing, shared: OnceLock::new(), shared_counts: OnceLock::new() }
     }
 
     /// How each collection of a client that has `have` is brought up to
@@ -1786,6 +1795,9 @@ pub(crate) struct SnapKey {
     pub n: usize,
     pub slim: bool,
     pub chunk: usize,
+    /// How hard its frames are deflated ([`Packing::level`]): a line on a
+    /// slow link is sent frames of its own.
+    pub level: u32,
     pub cut: Cut,
     /// Whose rows it holds besides every member's ([`given_to`]). None: no
     /// one's, so every client whose member has none ([`Mirror::keeps_for`])
@@ -1921,6 +1933,8 @@ pub(crate) struct Batch {
     pub to: Revision,
     /// What every member's screens are given.
     common: Vec<Arc<str>>,
+    /// The row each of `common` is of, in the same order.
+    keys: Vec<RowRef>,
     /// What one member's alone are besides ([`kept_for`]), by member.
     own: HashMap<String, Own>,
     /// The projects whose count of open items in no outcome it changed, and
@@ -1940,6 +1954,8 @@ pub(crate) struct Batch {
 #[derive(Default)]
 struct Own {
     changes: Vec<Arc<str>>,
+    /// The row each of `changes` is of, in the same order.
+    keys: Vec<RowRef>,
     packed: OnceLock<Bytes>,
     /// The same with [`Batch::other_items`].
     packed_counts: OnceLock<Bytes>,
@@ -1949,7 +1965,7 @@ impl Batch {
     /// A batch with no changes from `from` to `to`: for tests.
     #[cfg(test)]
     pub(crate) fn empty(from: Revision, to: Revision) -> Batch {
-        Batch { from, to, common: Vec::new(), own: HashMap::new(), other_items: None, packing: Packing::default(), shared: OnceLock::new(), shared_counts: OnceLock::new() }
+        Batch { from, to, common: Vec::new(), keys: Vec::new(), own: HashMap::new(), other_items: None, packing: Packing::default(), shared: OnceLock::new(), shared_counts: OnceLock::new() }
     }
 
     /// The batch as one message for `member`'s screens: the same bytes for
@@ -1964,11 +1980,7 @@ impl Batch {
         let packed = |parts: &[&[Arc<str>]]| {
             let mut json = rows_json(Some(self.from), Some(self.to), &[], parts, false);
             if let Some(counts) = counts {
-                // Before the frame's closing brace: its last field.
-                json.pop();
-                json.extend_from_slice(br#","other_items":"#);
-                json.extend_from_slice(&serde_json::to_vec(counts).unwrap_or_else(|_| b"{}".to_vec()));
-                json.push(b'}');
+                add_other_items(&mut json, counts);
             }
             pack(&json, self.packing)
         };
@@ -1983,6 +1995,56 @@ impl Batch {
             }
         }
     }
+
+    /// The changes for `member`'s screens, each with the row it is of.
+    fn changes_for<'a>(&'a self, member: &MemberId) -> impl DoubleEndedIterator<Item = (&'a RowRef, &'a Arc<str>)> {
+        let own = self.own.get(member.as_str()).map(|own| own.keys.iter().zip(&own.changes));
+        self.keys.iter().zip(&self.common).chain(own.into_iter().flatten())
+    }
+
+    /// The bytes of the changes for `member`'s screens, in JSON.
+    pub(crate) fn size_for(&self, member: &MemberId) -> usize {
+        self.changes_for(member).map(|(_, json)| json.len() + 1).sum()
+    }
+
+    /// Batches that follow on from one another, as one message for
+    /// `member`'s screens, from where the first starts to where the last
+    /// ends: each row that changed once, as the last of them left it (a
+    /// thread at work changes its row in most batches). Packed as `packing`
+    /// says; with none, or past `hard_most` bytes of JSON, as the batches
+    /// are; and past `deflate_most`, plain. None of no batch.
+    /// `with_counts`, as [`Batch::frame`]: each project's count that any of
+    /// them changed, as the last of those left it.
+    pub(crate) fn merged(batches: &[Arc<Batch>], member: &MemberId, with_counts: bool, packing: Option<Packing>, hard_most: usize, deflate_most: usize) -> Option<Bytes> {
+        let (first, last) = (batches.first()?, batches.last()?);
+        let mut seen: HashSet<&RowRef> = HashSet::new();
+        let mut changes: Vec<Arc<str>> = Vec::new();
+        for batch in batches.iter().rev() {
+            changes.extend(batch.changes_for(member).rev().filter(|(key, _)| seen.insert(*key)).map(|(_, json)| json.clone()));
+        }
+        changes.reverse();
+        let mut json = rows_json(Some(first.from), Some(last.to), &[], &[&changes[..]], false);
+        if with_counts {
+            let counts: BTreeMap<&ProjectId, u32> = batches.iter().filter_map(|batch| batch.other_items.as_ref()).flatten().map(|(project, count)| (project, *count)).collect();
+            if !counts.is_empty() {
+                add_other_items(&mut json, &counts);
+            }
+        }
+        let packing = match json.len() {
+            size if size > deflate_most => Packing { deflate_over: usize::MAX, ..last.packing },
+            size => packing.filter(|_| size <= hard_most).unwrap_or(last.packing),
+        };
+        Some(pack(&json, packing))
+    }
+}
+
+/// Adds the counts of items in no outcome to a `rows` frame in JSON, as its
+/// last field: before its closing brace.
+fn add_other_items(json: &mut Vec<u8>, counts: &impl serde::Serialize) {
+    json.pop();
+    json.extend_from_slice(br#","other_items":"#);
+    json.extend_from_slice(&serde_json::to_vec(counts).unwrap_or_else(|_| b"{}".to_vec()));
+    json.push(b'}');
 }
 
 /// A `rows` frame in JSON, from changes already in JSON.
@@ -2177,7 +2239,8 @@ mod tests {
     /// of the copy's items gives, whatever came and went, and a batch says
     /// the projects it changed alone: folded into what was said before, it
     /// gives the same. A client that takes no counts is sent the same bytes
-    /// whether a batch changed any or not.
+    /// whether a batch changed any or not. Batches sent as one frame, as a
+    /// slow line's are, say the same counts.
     #[test]
     fn the_counts_of_items_in_no_outcome_follow_the_items() {
         let project = |n: u64| ProjectId::from_ulid(ulid_of(n));
@@ -2203,6 +2266,7 @@ mod tests {
         mirror.load(vec![row(1, Some(1), false, 1), row(2, Some(1), true, 1), row(3, None, false, 1), row(4, Some(2), false, 1)], Revision(1));
         assert_eq!(mirror.other_item_counts(), BTreeMap::from([(project(1), 1), (project(2), 1)]), "never Home's");
         let mut told = mirror.other_item_counts();
+        let (mut told_merged, mut gathered) = (told.clone(), Vec::new());
 
         // A run of changes from a fixed seed: put in some project or none, in an outcome or not, or gone.
         let mut seed = 7u64;
@@ -2247,6 +2311,20 @@ mod tests {
                 }
             }
             assert_eq!(told, now, "at {rev}");
+
+            // Up to seven at a time, as one frame.
+            gathered.push(Arc::new(batch));
+            if gathered.len() as u64 > next(7) {
+                let merged = |with_counts| rows_of(&Batch::merged(&gathered, &anyone(), with_counts, None, usize::MAX, usize::MAX).unwrap());
+                let (with, without) = (merged(true), merged(false));
+                assert_eq!(without.other_items, None);
+                assert_eq!(with.other_items.is_some(), gathered.iter().any(|batch| batch.other_items.is_some()), "said only when one of them did");
+                assert_eq!(with, Rows { other_items: with.other_items.clone(), ..without }, "nothing else differs");
+                told_merged.extend(with.other_items.unwrap_or_default());
+                told_merged.retain(|_, count| *count > 0);
+                assert_eq!(told_merged, now, "merged, at {rev}");
+                gathered.clear();
+            }
         }
         assert!(said > 50 && quiet > 50, "{said} {quiet}");
         mirror.load(vec![row(1, Some(3), false, 700)], Revision(700));
@@ -3018,7 +3096,7 @@ mod tests {
         };
         let mut mirror = Mirror::new(Packing::default(), 100);
         mirror.load(vec![connection(2), busy_thread(1, 3, "Loaded."), ask(4, None, 4)], Revision(4));
-        let key = |n: usize, cut: Cut| SnapKey { n, slim: n != 0, chunk: 1 << 10, cut, member: None };
+        let key = |n: usize, cut: Cut| SnapKey { n, slim: n != 0, chunk: 1 << 10, level: 1, cut, member: None };
         let keys = [key(0, Cut::All), key(1, Cut::First(None)), key(1, Cut::Rest(None)), key(2, Cut::All), key(2, Cut::Rest(None))];
         let mut snapshots = Snapshots::new(1 << 20);
         let made = |mirror: &Mirror, key: &SnapKey| Snapshot::new(mirror.stamp_of(key), mirror.whole(key.n, &anyone()), vec![Bytes::from_static(b"frame")], mirror.whole(key.n, &anyone()).len());
@@ -3050,7 +3128,7 @@ mod tests {
 
     #[test]
     fn snapshots_are_kept_within_their_bytes_the_least_lately_used_first() {
-        let key = |n: usize| SnapKey { n, slim: false, chunk: 1, cut: Cut::All, member: None };
+        let key = |n: usize| SnapKey { n, slim: false, chunk: 1, level: 1, cut: Cut::All, member: None };
         let sized = |bytes: usize| Snapshot::new(1, Vec::new(), vec![Bytes::from(vec![0u8; bytes])], 1);
         let mut snapshots = Snapshots::new(1_000);
         snapshots.put(key(0), sized(400));
@@ -3075,7 +3153,7 @@ mod tests {
     /// replaces one a quicker client made of a later state.
     #[test]
     fn a_snapshot_made_late_never_replaces_a_later_one() {
-        let key = SnapKey { n: 2, slim: true, chunk: 1, cut: Cut::Rest(None), member: None };
+        let key = SnapKey { n: 2, slim: true, chunk: 1, level: 1, cut: Cut::Rest(None), member: None };
         let of = |stamp: u64, count: usize| Snapshot::new(stamp, Vec::new(), vec![Bytes::from_static(b"frame")], count);
         let mut snapshots = Snapshots::new(1 << 20);
         let kept = snapshots.put(key.clone(), of(9, 1));

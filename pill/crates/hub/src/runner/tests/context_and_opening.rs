@@ -1898,6 +1898,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
         PROJECT_AUTONOMY_RULE, PROACTIVE_SUGGESTIONS_RULE, HOME_AUTONOMY_RULE, HOME_ROUTINES_RULE, HOME_PROJECTS_RULE, REPLY_FORMATS_RULE, DISCUSSION_OUTCOME_RULE, RECALL_INSTRUCTION,
         OWNER_ASSISTANT_RULE, HANDOVER_RULE, WHERE_THINGS_GO_RULE, HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE, RULES_PAGE_RULE, prompt::RULES_PAGE_INLINED_RULE, prompt::INTEGRATIONS_NONE_RULE, PLAYBOOKS_RULE, NODE_FILES_RULE,
         prompt::ASK_CONTEXT_RULE, OWNER_CROSS_PROJECT_RULE, prompt::OUTWARD_ACTION_RULE, prompt::CHECKS_RULE, prompt::ANTIGRAVITY_SCHEDULE_RULE,
+        prompt::OUTSIDE_WAITS_RULE, prompt::WORKER_OUTSIDE_WAITS_RULE, prompt::HOME_OUTSIDE_WAITS_RULE,
     ];
     // What the hub refuses every thread is never named (listing plugins
     // to attach), nor is moving a thread into a project: the record
@@ -2536,6 +2537,41 @@ fn every_owner_seat_is_told_to_offer_a_sidebar_view_under_either_surface() {
             assert!(!prompt.contains("evidence is a page"), "{surface:?} {kind}: {prompt}");
             if *kind != "contact" {
                 assert!(prompt.contains("Ask evidence is a document (`page_create`)."), "{surface:?} {kind}: {prompt}");
+            }
+        }
+    }
+}
+
+/// The owner's directive on upstream waits (itm_01MAWA5ZQSKR08NHZBJ3BSC14Y):
+/// every kind of thread that answers for asks and items (the Hive, a
+/// workhorse, Home and the owner's assistant) is told, once and whole under
+/// either surface, never to leave work waiting on something outside with
+/// nothing to bring it back; a worker asks its Hive for the watcher, and one
+/// outside projects wakes itself. A reader
+/// and a contact's conversation are told nothing of it.
+#[test]
+fn work_waiting_on_something_outside_is_never_left_unscheduled_by_who_holds_it() {
+    use crate::config::{ToolSurface, ToolSurfaces};
+    let mut w = HiveWorld::new();
+    let kinds = every_kind(&mut w);
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+        for (kind, row) in &kinds {
+            let prompt = prompt_of(&w, row, &offered);
+            let told = match *kind {
+                "hive" => Some(prompt::OUTSIDE_WAITS_RULE),
+                "workhorse" => Some(prompt::WORKER_OUTSIDE_WAITS_RULE),
+                "home" | "owner-assistant" => Some(prompt::HOME_OUTSIDE_WAITS_RULE),
+                _ => None,
+            };
+            for rule in [prompt::OUTSIDE_WAITS_RULE, prompt::WORKER_OUTSIDE_WAITS_RULE, prompt::HOME_OUTSIDE_WAITS_RULE] {
+                assert_eq!(prompt.matches(rule).count(), usize::from(told == Some(rule)), "{surface:?} {kind}: {prompt}");
+            }
+            assert_eq!(prompt.matches("external wait").count(), usize::from(told.is_some()), "{surface:?} {kind}: {prompt}");
+            // Outside projects a parked item's date tells no one
+            // (`threads::thread_wakes` in pill-record): never offered there.
+            if matches!(*kind, "home" | "owner-assistant") {
+                assert!(!prompt.contains("`item_park`"), "{surface:?} {kind}: {prompt}");
             }
         }
     }
@@ -7500,4 +7536,92 @@ fn a_threads_handoff_is_told_once_in_its_opening_and_never_twice_nor_to_a_contac
     assert!(told(&w, &w.row(&hubs)).is_empty(), "the hub's worker is told in its first message alone");
     let hives: ThreadId = w.made(agent(&w.talk), claim(&by_hive)).parse().unwrap();
     assert_eq!(told(&w, &w.row(&hives)).len(), 1);
+}
+
+/// A thread moved from its machine's Isolated VM onto the machine is opened,
+/// for its first turn there, as any on that machine: told of the tools, the
+/// other machines' files and the integrations it has there, though the record
+/// lets go of the VM only as it is told that turn is placed, after the opening
+/// is made. Work its last turn left in the VM changes nothing of that. What it
+/// calls until then is held to the VM all the same.
+#[test]
+fn a_thread_moved_out_of_its_vm_is_opened_as_on_the_machine_and_held_until_it_is_placed() {
+    use pill_proto::command::*;
+    use pill_proto::EffectiveRuntime;
+    let (mut w, studio, laptop) = sandbox_world();
+    let report = pill_proto::vm::VmReport { available: true, ..Default::default() };
+    w.send(Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })).unwrap();
+    let (project, task) = (w.project.clone(), w.task.clone());
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    give_cli(&mut w, Some(&project), "github", Some("standard"), &[], Some(serde_json::json!({ "kind": "scoped", "nodes": { "kind": "specific", "nodes": [studio] }, "sandboxes": false, "vms": false })));
+    let set = |w: &mut HiveWorld, kind: &str| {
+        w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": task, "target": format!("{kind}:{studio}") }))).unwrap();
+    };
+    let wanted = |w: &mut HiveWorld| {
+        w.send(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: task.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        let row = w.row(&task);
+        assert!(row.state == ThreadState::Running && row.turn_unsaid, "the premise: let in, not placed yet: {row:?}");
+    };
+    let started = |w: &mut HiveWorld, in_vm: bool| {
+        let turn = w.row(&task).turn.unwrap();
+        w.send(Actor::Hub, Command::HubTurnStarted(TurnStart { thread: task.clone(), turn, node: Some(studio.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
+    };
+    let ends = |w: &mut HiveWorld| {
+        w.send(Actor::Hub, Command::HubTurnEnded(OnThread { thread: task.clone() })).unwrap();
+    };
+    let works = |w: &mut HiveWorld, holds_work: bool| {
+        w.send(Actor::Hub, Command::HubThreadHoldsWork(ThreadHoldsWork { thread: task.clone(), holds_work, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    };
+    // The opening its turn is given, and which of what is held from a VM it is
+    // offered.
+    let opened = |w: &HiveWorld| {
+        let Ready { opening, tools, .. } = ready(&w.store, &task, None, w.now, catalog(), Some("a-harness"), crate::integrations::catalog()).unwrap().unwrap();
+        let held: Vec<&str> = crate::tools::VM_HELD.iter().copied().filter(|tool| tools.reaches(tool)).collect();
+        (opening.role, opening.rules, held)
+    };
+
+    set(&mut w, "node");
+    wanted(&mut w);
+    let on_the_machine = opened(&w);
+    let said = on_the_machine.1.join("\n");
+    assert!(on_the_machine.2.contains(&"files_grep") && said.contains(prompt::NODE_FILES_RULE) && said.contains("Connected CLI integrations"), "the premise: {on_the_machine:?}");
+    started(&mut w, false);
+    ends(&mut w);
+
+    for work_left in [false, true] {
+        set(&mut w, "vm");
+        wanted(&mut w);
+        let in_the_vm = opened(&w);
+        assert!(in_the_vm.2.is_empty() && !in_the_vm.1.join("\n").contains(prompt::NODE_FILES_RULE), "the premise, work left {work_left}: {in_the_vm:?}");
+        started(&mut w, true);
+        assert_eq!(opened(&w), in_the_vm, "placed there, work left {work_left}");
+        if work_left {
+            works(&mut w, true);
+        }
+        ends(&mut w);
+        set(&mut w, "node");
+        for next in [false, true] {
+            if next {
+                wanted(&mut w);
+            }
+            let what = format!("work left {work_left}, its next turn wanted {next}");
+            let row = w.row(&task);
+            assert!(row.turn_placed_in_vm.is_some() && row.turn_in_vm == work_left, "{what}, the premise: {row:?}");
+            assert_eq!(opened(&w), on_the_machine, "{what}");
+            assert!(crate::file_write::runs_in_vm(&w.store, &row).unwrap(), "{what}: what it calls is held");
+            assert!(crate::targets::machines_reached(&w.store, &row).unwrap().is_empty(), "{what}");
+            let in_vm = Some(EffectiveRuntime::Vm { host_node: studio.clone() });
+            assert_eq!(crate::access_policy::runtime_of(&w.store, &row).unwrap(), in_vm, "{what}");
+            assert_eq!(crate::mcp_proxy::caller_runtime(&w.store, &row, &studio, None).unwrap(), in_vm, "{what}");
+            assert_eq!(crate::integrations::effective_runtime_for_opening(&w.store, &row).unwrap(), Some(EffectiveRuntime::Node { node: studio.clone() }), "{what}");
+        }
+        started(&mut w, false);
+        let row = w.row(&task);
+        assert!(!crate::file_write::runs_in_vm(&w.store, &row).unwrap(), "placed on the machine, work left {work_left}");
+        assert!(crate::targets::machines_reached(&w.store, &row).unwrap().contains(&laptop));
+        assert_eq!(opened(&w), on_the_machine, "placed there, work left {work_left}");
+        works(&mut w, false);
+        ends(&mut w);
+    }
 }

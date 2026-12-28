@@ -1689,7 +1689,7 @@ function SandboxesPage(props: { go: GoTo }): JSX.Element {
   };
   return (
     <LPage label="Cloud sandboxes">
-        <LSection name="Providers" action={{ label: "Add cloud sandboxes", onPress: () => toSandboxes(props.go, "add") }}>
+        <LSection name="Providers" action={{ label: "Add cloud sandboxes", add: true, onPress: () => toSandboxes(props.go, "add") }}>
           <Show when={list().length || hasManaged()} fallback={<LEmpty text="None yet" />}>
             <LRows label="Providers" class={order.list()}>
               <For each={list()} keyed={(p) => str(p.id)}>

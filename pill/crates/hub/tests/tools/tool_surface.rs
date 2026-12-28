@@ -244,7 +244,13 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
         let direct = call(&mut w, &format!("no-direct-{n}"), &tid, name, json!({})).await.unwrap_err();
         let through = call(&mut w, &format!("no-run-{n}"), &tid, TOOL_RUN, json!({ "name": name })).await.unwrap_err();
         assert_eq!(direct, through, "{name}");
-        assert!(direct.starts_with(&format!("`{name}` is not one of this thread's tools")), "{direct}");
+        // Its Hive's, so it is told (Hill-Climb 24C); the owner's, never
+        // more than that it is none of its tools.
+        if allowed(name, &AssistantCaller::Hive) {
+            assert_eq!(direct, format!("`{name}` is a Hive-only tool: finish your task and say in your report if the Hive should run it"));
+        } else {
+            assert!(direct.starts_with(&format!("`{name}` is not one of this thread's tools")) && !direct.contains("Hive-only"), "{direct}");
+        }
         for near in nearest_in(&direct) {
             assert!(allowed(&near, &WORKER), "{name}: {near} is offered as nearest");
         }
@@ -1058,7 +1064,7 @@ async fn a_worker_is_listed_its_record_aligned_tools_and_a_reader_is_held_from_t
     let leases = call(&mut w, "pb4d-leases", &tid, "board_leases", json!({})).await.expect("a worker reads the board's leases");
     assert!(leases["leases"].is_array(), "{leases}");
     let refused = call(&mut w, "pb4d-answer", &tid, "deliverable_answer_review", json!({})).await.unwrap_err();
-    assert!(refused.starts_with("`deliverable_answer_review` is not one of this thread's tools"), "{refused}");
+    assert!(refused.starts_with("`deliverable_answer_review` is a Hive-only tool: "), "{refused}");
 
     // The Hive: its resources whole, and a review's answer.
     let project = w.project.clone();
@@ -1091,6 +1097,45 @@ async fn a_worker_is_listed_its_record_aligned_tools_and_a_reader_is_held_from_t
     }
     let leases = call(&mut w, "pb4d-reader-leases", &rid, "board_leases", json!({})).await.expect("a reader reads the board's leases");
     assert!(leases["leases"].is_array(), "{leases}");
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
+/// Hill-Climb Wave 24C: a Hive that has a routine asked of the member is
+/// not read its own prompt back: the answer is under 2 KB, with the ask's
+/// id, its state and that it waits, while the ask the member reads keeps
+/// every word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routine_asked_of_the_member_is_answered_short_and_kept_whole() {
+    let mut w = start("tool-surface-raised", ToolSurfaces::all(ToolSurface::Tiered)).await;
+    let project = w.project.clone();
+    // Idle, so none of it is done on the member's direct word: each is asked.
+    let hive = w.member.created("thread.create", json!({ "title": "Coordinates", "project": project }));
+    let mut client = as_thread(&w.hub, &thread_id(&hive));
+    let prompt: String = "Read the \"news\" of today,\nthen sum it up for the team: 日本語.\n".chars().cycle().take(24 * 1024).collect::<String>().trim().to_owned();
+    let does = json!({ "kind": "turn", "text": prompt });
+    let gate = json!({ "script": { "kind": "argv", "program": "/usr/local/bin/has-news" } });
+    let routine = json!({ "scope": { "kind": "project", "project": project }, "name": "Morning news", "when": { "kind": "manual" }, "does": does });
+    let mut gated = routine.clone();
+    gated["name"] = json!("Gated news");
+    gated["gate"] = gate.clone();
+    let mut plain = routine.clone();
+    plain["name"] = json!("Evening news");
+    let made = w.member.created("routine.create", plain);
+    for (tool, args) in [("routine.propose", routine), ("routine.create", gated), ("routine.update", json!({ "routine": made, "does": does, "gate": gate }))] {
+        let answer = client.done(tool, args);
+        assert_eq!(answer["output"]["kind"], "raised", "{tool}: {answer}");
+        let said = answer.to_string();
+        assert!(said.len() < 2_048, "{tool}: {} B: {said}", said.len());
+        assert_eq!((&answer["compacted"], &answer["output"]["ask"]["state"]), (&json!(true), &json!("open")), "{said}");
+        assert!(answer["original_bytes"].as_u64().is_some_and(|bytes| bytes > 24 * 1024), "{said}");
+        let id = answer["output"]["ask"]["id"].as_str().expect("the ask's id").to_owned();
+        let kept = w.hub.record.read(move |store| store.find::<pill_proto::Ask>(&id)).await.unwrap().expect("the ask");
+        assert_eq!(answer["output"]["ask"]["title"], json!(kept.title), "{said}");
+        let kept = serde_json::to_string(&kept).unwrap();
+        assert!(kept.contains(serde_json::to_string(&prompt).unwrap().trim_matches('"')), "{tool}: the member reads it whole");
+        eprintln!("{tool}: {} B kept, {} B told", kept.len(), said.len());
+    }
     w.node.close().await;
     w.hub.stop().await;
 }

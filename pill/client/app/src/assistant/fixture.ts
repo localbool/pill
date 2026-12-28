@@ -35,6 +35,10 @@ export interface FixtureOptions {
    * this sender wrote from, as one held while where it runs is gone. `username`: the same on Telegram, by the username it
    * vouched for beside the account's ID. `second`: by name only, another pre-approval than `true`'s. */
   claim?: boolean | "name" | "handle" | "moved" | "exact" | "username" | "second";
+  /** With `claim: true`: as Yes or Not them is said, the hub has found another match already, `second`'s. */
+  claimMoves?: boolean;
+  /** How long the hub takes to answer a command, in ms: at once, left out. */
+  slow?: number;
   /** Where Sara's pre-approval runs is gone from Places (its sandbox provider removed since), and Sam's assistant's too.
    * `named`: hers is a place still known by name, on a machine removed since. */
   lostPlace?: boolean | "named";
@@ -111,6 +115,7 @@ function build(asked: FixtureOptions): Fixture {
   const PRIYA = id("ctc", 10);
   const APV_SARA = id("apv", opts.claim === "second" ? 3 : 1);
   const APV_HADDAD = id("apv", 2);
+  const APV_SECOND = id("apv", 3);
   const SAFE = opts.noProviders ? (opts.noVm ? null : `vm:${NOD_MAC}`) : `sandbox:${SBX_BOAT}`;
 
   const workspace: Row = {
@@ -124,7 +129,9 @@ function build(asked: FixtureOptions): Fixture {
       ? []
       : [
           { id: SBX_BOAT, name: "boat.dev", kind: "integrated", plugin: "boat.dev", fields: {}, added_at: ago(30, 9, 0) },
-          { id: SBX_HOME, name: "Home Offbox", kind: "custom", plugin: "pill-sandbox-home", fields: {}, added_at: ago(20, 9, 0) },
+          { id: SBX_HOME, name: "Home Offbox", kind: "custom", plugin: "pill-sandbox-home", capabilities: { endpoint: true, resume: true, isolated: true }, fields: {}, added_at: ago(20, 9, 0) },
+          // It runs jobs alone, so no one's assistant is ever offered it.
+          { id: id("sbx", 3), name: "Job pool", kind: "custom", plugin: "pill-sandbox-jobs", capabilities: { endpoint: false, isolated: true }, fields: {}, added_at: ago(10, 9, 0) },
         ],
   };
   const nodes: Row[] = opts.noPlaces ? [] : [
@@ -500,6 +507,7 @@ function build(asked: FixtureOptions): Fixture {
     ? []
     : [
         { id: APV_SARA, line: opts.claim === "username" || (opts.claim === "handle" && !opts.sms) ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.claim === "username" ? { handle: { kind: "username", address: "@sara_k" } } : opts.claim === "exact" || (opts.sms && opts.claim !== "name") ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: opts.claim === "second" ? "Sara B" : "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace === "named" ? `place:${id("plc", 9)}` : opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        ...(opts.claimMoves ? [{ id: APV_SECOND, line: "iMessage", name_hint: "Sara B", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 17, 0) }] : []),
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
@@ -540,7 +548,7 @@ function build(asked: FixtureOptions): Fixture {
   const undos = new Map<string, () => void>();
   const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   const find = (kind: string, key: string, field = "id") => rows[kind]!.find((r) => String(r[field]) === key);
-  const groups = () => targetGroups((rows.workspace![0]!.sandbox_providers as Row[]) ?? [], rows.node!);
+  const groups = () => targetGroups((rows.workspace![0]!.sandbox_providers as Row[]) ?? [], rows.node!, null, rows.place);
   const log = (summary: string, subject: Row, undo: (() => void) | null): string => {
     const e: Row = { id: id("aud"), at: Date.now(), by: { kind: "member", member: id("mem", 1) }, summary, subject, ...(undo ? { undo: { rows: [] } } : {}) };
     if (undo) undos.set(String(e.id), undo);
@@ -578,13 +586,14 @@ function build(asked: FixtureOptions): Fixture {
         const r = find("assistant_request", String(a.request));
         if (!r || r.state !== "waiting") return no("That request is no longer waiting.");
         if (r.maybe && !a.confirm_preapproval && !a.access) return no("Confirm the handle first.");
+        if (opts.claimMoves && a.confirm_preapproval && r.maybe === APV_SARA) r.maybe = APV_SECOND;
         // As the hub: a pre-approval confirmed gives its own access and place, whatever the page had chosen.
         const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
         if (a.confirm_preapproval && !p) return no("No pre-approval matches this sender.");
         if (p && a.preapproval && a.preapproval !== p.id) return no("who this may be has changed: look again");
         // Another place chosen beside the one shown is where they run; the pre-approval keeps its own.
         const instead = p && a.preapproval && a.runs_at ? String(a.runs_at) : null;
-        if (p && targetGone(instead ?? String(p.runs_at), targetGroups((rows.workspace![0]!.sandbox_providers ?? []) as Row[], rows.node ?? []), rows.place, rows.node)) return no("where they were to run is no longer available: choose another place for that pre-approval first");
+        if (p && targetGone(instead ?? String(p.runs_at), groups(), rows.place, rows.node)) return no("where they were to run is no longer available: choose another place for that pre-approval first");
         const acc = accessOf(p ?? a.access);
         // As the hub (`reduce/assistant.rs` approve): a place is needed only by one who gets access here, someone new
         // or a holder with none yet; You, and a holder who keeps their access, run where they run.
@@ -785,6 +794,9 @@ function build(asked: FixtureOptions): Fixture {
       case "assistant.request.dismiss_match": {
         const r = find("assistant_request", String(a.request));
         if (!r || r.state !== "waiting") return no("that request is not waiting");
+        // Another took its place since the page read it.
+        if (opts.claimMoves && r.maybe === APV_SARA) r.maybe = APV_SECOND;
+        if (a.preapproval && a.preapproval !== r.maybe) return no("who this may be has changed: look again");
         r.match_dismissed = true;
         return yes;
       }
@@ -906,5 +918,5 @@ function build(asked: FixtureOptions): Fixture {
     return { media_type: "image/png", bytes_b64: PNG };
   };
 
-  return { rows: rows as unknown as Fixture["rows"], ...(opts.placesUnread ? { placesUnread: true } : {}), threads, apply, attachment };
+  return { rows: rows as unknown as Fixture["rows"], ...(opts.placesUnread ? { placesUnread: true } : {}), ...(opts.slow ? { slow: opts.slow } : {}), threads, apply, attachment };
 }

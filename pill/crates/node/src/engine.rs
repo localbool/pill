@@ -637,6 +637,21 @@ impl Engine {
         self.runtime.core().doc_host.purge_chat(chat);
     }
 
+    /// Remove the pictures the engine stored for each of `chats` (its tools'
+    /// results', those its agent showed or generated), and what went by
+    /// chat: their files alone, never a member's upload
+    /// ([`zeron_engine::Uploads::purge_chats_images`]).
+    pub fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, zeron_engine::uploads::PurgedImages> {
+        self.runtime.core().uploads.purge_chats_images(chats)
+    }
+
+    /// The pictures of a deleted chat that `kept` names are the node's to
+    /// remove ([`Self::purge_chats_images`]), never the engine's as it sees
+    /// the chat deleted.
+    pub fn keep_pictures(&self, kept: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        self.runtime.core().sessions.set_pictures_kept(kept);
+    }
+
     /// Drop a chat's doc (with `include_subagents`, its sub-agents' docs,
     /// `{chat}--sub--*`, too) from the engine's memory and its docs store,
     /// only while nothing works on it: never the engine's own docs, a doc

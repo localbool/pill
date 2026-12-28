@@ -862,3 +862,38 @@ fn answers_only_is_the_members_own_and_clears_back_to_none() {
     assert_eq!(kept.answers_only, None);
     assert!(kept.hide_snoozed_threads);
 }
+
+/// The app's language: the member's own, told by no feature of the hub's,
+/// the same again skipped, `null` and `auto` both back to System; strict
+/// when sent, tolerant when kept.
+#[test]
+fn a_locale_is_the_members_own_and_clears_back_to_system() {
+    let speak = |args: serde_json::Value| serde_json::from_value::<Command>(serde_json::json!({ "name": "member.set_ui_prefs", "args": args }));
+    let path = temp_db("locale");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let bea: MemberId = IdGen::new().id(1_900_000_000_860);
+    another_member(&path, &bea, false);
+
+    w.ok(w.member(), hide(None, Some(true), None));
+    let set = w.ok(w.member(), speak(serde_json::json!({ "locale": "zh-TW" })).unwrap());
+    assert_eq!(events_of(&set.events, EventKind::MemberUiPrefsSet).len(), 1);
+    assert_eq!(serde_json::to_value(me(&w)).unwrap()["ui_prefs"], serde_json::json!({ "hide_settled_threads": true, "locale": "zh-TW" }));
+    assert_eq!(w.store.find::<Member>(bea.as_str()).unwrap().unwrap().ui_prefs, None, "another member reads in theirs");
+
+    let rev = me(&w).rev;
+    assert!(matches!(w.ok(w.member(), speak(serde_json::json!({ "locale": "zh-TW" })).unwrap()).output, Output::Skipped { .. }));
+    assert_eq!(me(&w).rev, rev);
+    w.ok(w.member(), hide(None, Some(false), None));
+    assert_eq!(prefs(&w).unwrap().locale, Some(UiLocale::ZhTw), "left out, kept");
+
+    for system in [serde_json::json!(null), serde_json::json!("auto")] {
+        w.ok(w.member(), speak(serde_json::json!({ "locale": "en" })).unwrap());
+        assert_eq!(prefs(&w).unwrap().locale, Some(UiLocale::En), "English chosen is kept: it is not System");
+        w.ok(w.member(), speak(serde_json::json!({ "locale": system })).unwrap());
+        assert_eq!(prefs(&w), None, "System, with nothing else kept: no prefs");
+        assert!(matches!(w.ok(w.member(), speak(serde_json::json!({ "locale": system })).unwrap()).output, Output::Skipped { .. }));
+    }
+    for bad in ["fr", "zh", "zh-Hans", "System", ""] {
+        assert!(speak(serde_json::json!({ "locale": bad })).is_err(), "{bad}");
+    }
+}

@@ -14,6 +14,7 @@
 // in the app's frame.
 
 import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import { Sheet } from "../kit/Sheet";
 import { toast } from "../kit/Toast";
@@ -333,6 +334,7 @@ function Move(props: { m: Moving; close: () => void }): JSX.Element {
                       setAddTried(false);
                     }}
                     onKeyDown={(e) => {
+                      if (isImeComposing(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
                         add();

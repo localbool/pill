@@ -41,7 +41,11 @@ pub(crate) fn blob_ok(blob: &str) -> R<()> {
 /// no project's work, writes into none, its own included), and another
 /// thread it names must be there, across no sealed wall, and not a
 /// conversation the owner's assistant holds from it. A page of its own in
-/// no project is always its own to write.
+/// no project is always its own to write. A page of a hidden check-in the
+/// hub has swept is written as it was while that worker was there: noted,
+/// its notes addressed and given a version by its own project's threads
+/// (`swept::sees_swept_hidden_worker`); none is ever made in one
+/// ([`create`] needs its thread there).
 fn may_write(ctx: &Ctx, project: Option<&ProjectId>, thread: Option<&ThreadId>) -> R<()> {
     const OWN_ONLY: &str = "a thread writes pages in its own thread or its own project";
     let Actor::Thread { thread: own } = &ctx.actor else {
@@ -65,7 +69,7 @@ fn may_write(ctx: &Ctx, project: Option<&ProjectId>, thread: Option<&ThreadId>) 
                 sees_thread(&mine, &super::reach::reaching(ctx, &other)?)
                     && !super::assistant::holds_from(ctx.conn, own, &other)?
             }
-            None => false,
+            None => super::swept::sees_swept_hidden_worker(ctx.conn, Some(own), &mine, target)?.is_some(),
         };
         if !seen {
             return not_allowed(OWN_ONLY);
@@ -230,9 +234,10 @@ const OPEN_NOTES_OF_PAGE: &str = "json_extract(body, '$.page') = ? AND json_extr
 
 /// Whether the caller sees the page, as `page.read` decides: the member
 /// sees every page; a thread one of a thread it sees (that thread still
-/// there, across no sealed wall, and not a conversation the owner's
-/// assistant holds from it; its own always) and of a project it sees (that
-/// project still there), never across a sealed compartment
+/// there, or a hidden check-in the hub swept since, across no sealed wall,
+/// and not a conversation the owner's assistant holds from it; its own
+/// always) and of a project it sees (that project still there), never
+/// across a sealed compartment
 /// ([`sees_page_as`]).
 pub(crate) fn sees_page(ctx: &Ctx, page: &Page) -> R<bool> {
     let Actor::Thread { thread: own } = &ctx.actor else {
@@ -242,7 +247,8 @@ pub(crate) fn sees_page(ctx: &Ctx, page: &Page) -> R<bool> {
 }
 
 /// Whether a thread sees a page, as `page.read` decides for it: a page of a
-/// thread it sees (still there, across no sealed wall, and not a
+/// thread it sees (still there, or a hidden check-in the hub swept since
+/// (`swept::sees_swept_hidden_worker`), across no sealed wall, and not a
 /// conversation the owner's assistant holds from it; its own always), then
 /// of a project it sees (still there); a page of neither is the
 /// workspace's, which no thread on a side of a sealed compartment sees. A
@@ -261,13 +267,13 @@ pub(crate) fn sees_page_on(conn: &rusqlite::Connection, viewer: &ThreadId, page:
     let mine = reaching_of(&me, &look)?;
     if let Some(of) = &page.thread {
         if of != viewer {
-            // A removed thread's page is read by the member alone.
-            let Some(other) = ctx::get::<Thread>(conn, of.as_str())? else {
-                return Ok(false);
+            let seen = match ctx::get::<Thread>(conn, of.as_str())? {
+                Some(other) => sees_thread(&mine, &reaching_of(&other, &look)?) && !super::assistant::holds_from(conn, viewer, &other)?,
+                // A removed thread's page is read by the member alone, but
+                // for a hidden check-in the hub swept.
+                None => super::swept::sees_swept_hidden_worker(conn, Some(viewer), &mine, of)?.is_some(),
             };
-            if !sees_thread(&mine, &reaching_of(&other, &look)?)
-                || super::assistant::holds_from(conn, viewer, &other)?
-            {
+            if !seen {
                 return Ok(false);
             }
         }

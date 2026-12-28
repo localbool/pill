@@ -22,7 +22,7 @@ use pill_proto::{
     reach_ctx_of, reaching_of, sees_thread, Actor, Compartment, CompartmentId, Member, MemberId, MemberRole, Project, ProjectId, Reach, ReachCtx, ReachLookup, Reaching, Revision,
     Thread, ThreadId, ThreadState, Workspace, WORKSPACE_KEY,
 };
-use pill_record::{RecordStore, SqliteStore, Stored, StoreError};
+use pill_record::{RecordStore, SqliteStore, Stored, StoreError, SweptWorkers};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
@@ -194,6 +194,27 @@ impl Sight {
     /// Whether the caller sees the thread of this id.
     pub fn sees_thread_id(&self, thread: &ThreadId) -> bool {
         self.thread.is_none() || self.threads.contains(thread)
+    }
+
+    /// The project of `thread`, a hidden check-in the hub has swept, where
+    /// the caller may read the asks, pages, notices and decisions it left
+    /// (`SqliteStore::swept_hidden_worker_project`; the member any). None
+    /// for every other thread, a live one too: it is never one of `threads`.
+    fn swept_project(&self, store: &SqliteStore, thread: &ThreadId) -> Result<Option<ProjectId>, StoreError> {
+        let project = match (&self.thread, &self.reaching) {
+            (Some(caller), Some(mine)) => store.swept_hidden_worker_project(caller, mine, thread)?,
+            (Some(_), None) => None,
+            (None, _) => store.swept_workers_for_member().project_of(thread)?,
+        };
+        Ok(project.filter(|project| self.sees_project(project)))
+    }
+
+    /// [`Sight::swept_project`] of the thread a row names, if any.
+    pub(crate) fn swept_project_of(&self, store: &SqliteStore, thread: Option<&ThreadId>) -> Result<Option<ProjectId>, StoreError> {
+        match thread {
+            Some(thread) => self.swept_project(store, thread),
+            None => Ok(None),
+        }
     }
 
     /// Whether the caller sees what no project or thread holds.
@@ -1384,11 +1405,12 @@ fn page_seen_in<S: std::borrow::Borrow<Sight>>(
     let looking = looking(&row)?;
     let looking = looking.borrow();
     // Its thread decides first (a sealed helper's page is the
-    // compartment's), then its project; one of neither is the
-    // workspace's, which no sealed thread sees.
+    // compartment's; one that is gone hides it, but for a hidden check-in
+    // the hub swept), then its project; one of neither is the workspace's,
+    // which no sealed thread sees.
     let seen = match (&row.thread, &owner, &row.project) {
         (Some(_), Some(thread), project) => looking.sees_thread(thread) && project.as_ref().is_none_or(|p| looking.sees_project(p)),
-        (Some(_), None, _) => looking.thread.is_none(),
+        (Some(thread), None, project) => looking.thread.is_none() || (looking.swept_project(store, thread)?.is_some() && project.as_ref().is_none_or(|p| looking.sees_project(p))),
         (None, _, Some(project)) => looking.sees_project(project),
         (None, _, None) => looking.sees_unowned(),
     };
@@ -2542,7 +2564,9 @@ async fn answer_project_check_in_state(record: &Record, with: &ReadWith<'_>, sig
     let (of, now, seer, reader) = (project.clone(), with.now, sight.clone(), actor.clone());
     let (digest, text) = record
         .read_bulk("project_check_in_state", move |store| {
-            let sees = |thread: &ThreadId| seer.sees_thread_id(thread);
+            // A hidden check-in the hub swept too, for the asks it left: the
+            // digest takes no thread that is gone for one at work.
+            let sees = |thread: &ThreadId| seer.sees_thread_id(thread) || matches!(seer.swept_project(store, thread), Ok(Some(_)));
             // Its connections, as a read of connections: only those
             // whose reach reaches the caller (`Sight::reached`).
             let reaches = |reach: &Reach| seer.reached(reach);
@@ -3654,6 +3678,7 @@ pub(crate) fn seen_rows(store: &SqliteStore, sight: &Sight, collection: RowColle
     if collection == RowCollection::Items {
         about.load_item_sources(store, &rows)?;
     }
+    about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
     Ok(rows.into_iter().filter_map(|row| seer.see(collection, row)).collect())
 }
@@ -3706,6 +3731,7 @@ pub(crate) fn seen_among(store: &SqliteStore, sight: &Sight, collection: RowColl
     if collection == RowCollection::Asks {
         about.load_sealed_asks(store, sight.thread.as_ref(), &rows)?;
     }
+    about.load_swept(swept_by(store, sight), collection, &rows)?;
     let seer = Seer::new(sight, &about);
     let uncounted = sight.thread.is_some() && matches!(collection, RowCollection::Asks | RowCollection::Items);
     Ok(rows
@@ -3792,6 +3818,23 @@ fn project_of_row(row: &Value, threads: &HashMap<String, Option<String>>, items:
         .or_else(|| text(&row["item"]).and_then(|i| items.get(&i).and_then(|about| about.project.clone())))
 }
 
+/// Whether a row of `collection` that a hidden check-in left is its
+/// project's still once the hub has swept that check-in (an ask, a page, a
+/// notice, a decision). Every other row naming a thread that is gone (a
+/// wake, a role, an outcome's keeper) is as any gone thread's.
+fn outlives_its_thread(collection: RowCollection) -> bool {
+    matches!(collection, RowCollection::Asks | RowCollection::Pages | RowCollection::Notices | RowCollection::Decisions)
+}
+
+/// A row's `state`, or its `status` where it names it so (a decision); a
+/// notice's, from whether it is past.
+fn state_of_row(collection: RowCollection, row: &Value) -> Option<String> {
+    if collection == RowCollection::Notices {
+        return row["past"].as_bool().map(|past| if past { "past" } else { "open" }.to_owned());
+    }
+    row["state"].as_str().or_else(|| row["status"].as_str()).map(str::to_ascii_lowercase)
+}
+
 /// What an item is about: its project, else the thread that owes it; and
 /// whether it is still owed (open or later), so waits on others count.
 struct ItemAbout {
@@ -3841,6 +3884,11 @@ struct About {
     items: HashMap<String, ItemAbout>,
     /// Each thread's project.
     threads: HashMap<String, Option<String>>,
+    /// The hidden check-ins the hub has swept that the rows read name, by
+    /// id, each with its project: only those whose asks, pages, notices and
+    /// decisions the reader may still read ([`About::load_swept`]). Never
+    /// among `threads`: none of them is a live thread to anyone.
+    swept_hidden_threads: HashMap<String, String>,
     /// Each job's thread.
     jobs: HashMap<String, String>,
     /// The items waiting or that waited on each hold (open and resolved
@@ -3895,7 +3943,7 @@ struct About {
     /// (fails closed).
     runs: HashMap<String, String>,
     /// Each note an item row's `sources` names, by its id: its page's row,
-    /// decided as a page row is ([`Seer::about_seen`]). Read beside those
+    /// decided as a page row is ([`Seer::about_seen_durable`]). Read beside those
     /// rows only ([`About::load_item_sources`]); a note or a page not
     /// there is held (fails closed).
     notes: HashMap<String, Value>,
@@ -4121,6 +4169,7 @@ impl About {
         let mut about = About {
             items: HashMap::new(),
             threads: HashMap::new(),
+            swept_hidden_threads: HashMap::new(),
             jobs: HashMap::new(),
             held: HashMap::new(),
             waits_on_item: HashMap::new(),
@@ -4244,6 +4293,64 @@ impl About {
             about.things = store.all::<pill_proto::Thing>()?.into_iter().map(|thing| (thing.id.to_string(), thing.wall.map(|wall| wall.to_string()))).collect();
         }
         Ok(about)
+    }
+
+    /// Reads the hidden check-ins the hub has swept that these rows of
+    /// `collection` name as whose they are (an ask's threads, a page's or a
+    /// decision's, a notice's and its poster's; of projects and items, the
+    /// asks and note pages read beside them, [`About::load_project_asks`]
+    /// and [`About::load_item_sources`], which come first), where the
+    /// reader may read what they left (`swept`, asked for it). Only threads named and not live (`threads`,
+    /// read before) are looked up, each once by its key: never every
+    /// removed thread of the record. Nothing with no `swept` (the member
+    /// sees every row, and is asked for only to tell a project's rows), nor
+    /// for any other collection.
+    fn load_swept<'r>(&mut self, swept: Option<SweptWorkers<'_>>, collection: RowCollection, rows: impl IntoIterator<Item = &'r Value>) -> Result<(), StoreError> {
+        let Some(mut swept) = swept else { return Ok(()) };
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        match collection {
+            RowCollection::Asks | RowCollection::Pages | RowCollection::Notices | RowCollection::Decisions => {
+                for row in rows {
+                    named.extend(row["thread"].as_str());
+                    match collection {
+                        RowCollection::Asks => named.extend(row["merged"].as_array().into_iter().flatten().filter_map(|draft| draft["thread"].as_str())),
+                        RowCollection::Notices => named.extend(row["from"]["thread"].as_str()),
+                        _ => {}
+                    }
+                }
+            }
+            RowCollection::Projects => named.extend(self.asks.values().flat_map(|ask| &ask.threads).map(String::as_str)),
+            RowCollection::Items => named.extend(self.notes.values().filter_map(|page| page["thread"].as_str())),
+            _ => return Ok(()),
+        }
+        let mut found = Vec::new();
+        for id in named {
+            if self.threads.contains_key(id) || self.swept_hidden_threads.contains_key(id) {
+                continue;
+            }
+            let Ok(thread) = ThreadId::parse(id) else { continue };
+            if let Some(project) = swept.project_of(&thread)? {
+                found.push((id.to_owned(), project.to_string()));
+            }
+        }
+        self.swept_hidden_threads.extend(found);
+        Ok(())
+    }
+
+    /// The project a row is about, as [`project_of_row`] tells it: its own,
+    /// else its thread's, a row that outlives its thread
+    /// ([`outlives_its_thread`]) its swept hidden check-in's still.
+    fn project_of(&self, collection: RowCollection, row: &Value) -> Option<String> {
+        let names_one = row["project"].as_str().is_some_and(|project| !project.is_empty());
+        let swept = if outlives_its_thread(collection) && !names_one { self.swept_project_of(row) } else { None };
+        swept.or_else(|| project_of_row(row, &self.threads, &self.items))
+    }
+
+    /// The project of the swept hidden check-in a row is of: a notice's
+    /// poster first, as the Inbox files one that names no project
+    /// (`inbox_history`), else the thread the row names.
+    fn swept_project_of(&self, row: &Value) -> Option<String> {
+        [&row["from"]["thread"], &row["thread"]].into_iter().filter_map(Value::as_str).find_map(|thread| self.swept_hidden_threads.get(thread)).cloned()
     }
 
     /// Reads one thread's project, by its key, as [`AboutNeeds::threads`]
@@ -4501,6 +4608,7 @@ impl About {
         let mut about = About {
             items,
             threads,
+            swept_hidden_threads: HashMap::new(),
             jobs: HashMap::new(),
             pr_links_seen: HashSet::new(),
             held: HashMap::new(),
@@ -4977,6 +5085,14 @@ impl<'a> Seer<'a> {
         self.member() || self.threads.contains(thread)
     }
 
+    /// Whether a thread is a hidden check-in the hub has swept whose asks,
+    /// pages, notices and decisions the caller may still read
+    /// ([`About::load_swept`]). Asked for those rows alone: everywhere else
+    /// it is a thread that is gone ([`Seer::thread`]).
+    fn swept_hidden_thread(&self, thread: &str) -> bool {
+        self.about.swept_hidden_threads.get(thread).is_some_and(|project| self.project(project))
+    }
+
     /// Whether the caller is a contact's conversation.
     fn contact(&self) -> bool {
         self.sight.thread.as_ref().is_some_and(|thread| thread.contact_conversation())
@@ -5441,7 +5557,9 @@ impl<'a> Seer<'a> {
             C::Routines => serde_json::from_value::<pill_proto::Routine>(row.clone()).is_ok_and(|r| self.sees_routine(&r)),
             // A notice is seen by what it is about, as any row is, and
             // never past the thread that posted it ([`Seer::poster_held`]).
-            C::Notices => self.about_seen(&row) && !self.poster_held(&row),
+            C::Notices => self.about_seen_durable(&row) && !self.poster_held(&row),
+            // A page as `page.read` decides it ([`page_seen_in`]).
+            C::Pages => self.about_seen_durable(&row),
             // An ask by every draft in it, as `Viewer::sees_ask` decides
             // it ([`Seer::ask_seen`]).
             //
@@ -5478,7 +5596,7 @@ impl<'a> Seer<'a> {
             // its thread and project are, and only while its project
             // remembers, one decided since its memory came on (the
             // caller's own thread's always).
-            C::Decisions => self.about_seen(&row) && self.decision_remembered(&row),
+            C::Decisions => self.about_seen_durable(&row) && self.decision_remembered(&row),
             // The composer's prompt snippets (C12), by their place.
             C::Snippets => self.snippet_seen(&row),
             // Integrations (`architecture/mcp-tool-parity` Wave 1), never a
@@ -5851,7 +5969,8 @@ impl<'a> Seer<'a> {
     /// its own thread, or in a project that remembers, since it came on.
     fn decision_remembered(&self, row: &Value) -> bool {
         let own = self.sight.thread.as_ref().is_some_and(|me| row["thread"].as_str() == Some(me.id.as_str()));
-        let since = row["project"].as_str().and_then(|p| self.about.remembered.get(p).copied().flatten());
+        let swept = if row["project"].is_null() { self.about.swept_project_of(row) } else { None };
+        let since = row["project"].as_str().or(swept.as_deref()).and_then(|p| self.about.remembered.get(p).copied().flatten());
         own || since.is_some_and(|since| row["at"].as_i64().is_some_and(|at| at >= since))
     }
 
@@ -6014,9 +6133,23 @@ impl<'a> Seer<'a> {
     /// first, else its project or its scope's, else its item's; a row about
     /// none is the workspace's.
     fn about_seen(&self, row: &Value) -> bool {
+        self.about_seen_by(row, |thread| self.thread(thread))
+    }
+
+    /// [`Seer::about_seen`] for a row that outlives its thread (a page, a
+    /// notice, a decision; an ask is [`Seer::ask_seen`]'s): one about a
+    /// hidden check-in the hub has swept is seen as it was while that
+    /// worker was there ([`Seer::swept_hidden_thread`]).
+    fn about_seen_durable(&self, row: &Value) -> bool {
+        self.about_seen_by(row, |thread| self.thread(thread) || self.swept_hidden_thread(thread))
+    }
+
+    /// [`Seer::about_seen`], the thread a row names seen as `thread_seen`
+    /// says.
+    fn about_seen_by(&self, row: &Value, thread_seen: impl Fn(&str) -> bool) -> bool {
         let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let seen = match (text(&row["thread"]), project_of_row(row, &self.about.threads, &self.about.items)) {
-            (Some(thread), project) => self.thread(&thread) && project.is_none_or(|p| self.project(&p)),
+            (Some(thread), project) => thread_seen(&thread) && project.is_none_or(|p| self.project(&p)),
             (None, Some(project)) => self.project(&project),
             (None, None) => match text(&row["item"]) {
                 Some(item) => self.item(&item),
@@ -6273,7 +6406,7 @@ impl<'a> Seer<'a> {
     /// ([`Seer::thread`], [`Seer::item`]); a run by its routine
     /// ([`Seer::routine_seen`]; never on a partial sight, which decides no
     /// routine); a note by its page, as a page row is decided
-    /// ([`Seer::about_seen`]); a message by its line ([`Seer::channel`]).
+    /// ([`Seer::about_seen_durable`]); a message by its line ([`Seer::channel`]).
     /// One not read, not there, or of any other shape is not (fails
     /// closed).
     fn source_seen(&self, from: &Value) -> bool {
@@ -6286,7 +6419,7 @@ impl<'a> Seer<'a> {
             Some("thread") => id("thread").is_some_and(|thread| self.thread(thread)),
             Some("item") => id("item").is_some_and(|item| self.item(item)),
             Some("run") => !self.sight.partial && id("run").and_then(|run| self.about.runs.get(run)).is_some_and(|routine| self.routine_seen(routine)),
-            Some("note") => id("note").and_then(|note| self.about.notes.get(note)).is_some_and(|page| self.about_seen(page)),
+            Some("note") => id("note").and_then(|note| self.about.notes.get(note)).is_some_and(|page| self.about_seen_durable(page)),
             Some("message") => id("channel").is_some_and(|channel| self.channel(channel)),
             _ => false,
         }
@@ -6312,9 +6445,10 @@ impl<'a> Seer<'a> {
     /// Whether a thread an ask names (its own, or a merged draft's) lets
     /// the caller see it: the thread is seen (never across a sealed wall,
     /// nor one of the assistant's conversations held from the caller), and
-    /// so is its project. One that is gone fails closed.
+    /// so is its project. One that is gone fails closed, but for a hidden
+    /// check-in the hub has swept ([`Seer::swept_hidden_thread`]).
     fn ask_thread(&self, thread: &str) -> bool {
-        self.member() || self.about.threads.get(thread).is_some_and(|project| self.threads.contains(thread) && project.as_ref().is_none_or(|p| self.projects.contains(p)))
+        self.member() || self.swept_hidden_thread(thread) || self.about.threads.get(thread).is_some_and(|project| self.threads.contains(thread) && project.as_ref().is_none_or(|p| self.projects.contains(p)))
     }
 
     /// Whether an item an ask names (its own, or a merged draft's) lets the
@@ -6341,7 +6475,9 @@ impl<'a> Seer<'a> {
     ///   or project;
     /// - one that is gone, or that its row no longer names: what it was
     ///   cannot be told, so its notices are the member's alone, as a gone
-    ///   thread's items and pages are;
+    ///   thread's items and pages are; but for a hidden check-in the hub has
+    ///   swept, told by its kept row ([`Seer::swept_hidden_thread`]: across
+    ///   no sealed wall, and not held from the caller);
     /// - for a notice about nothing, one of the assistant's conversations
     ///   held from the caller (`Sight::held`): what the owner's own
     ///   threads post about nothing is theirs, while what they post naming
@@ -6355,7 +6491,7 @@ impl<'a> Seer<'a> {
         }
         let Some(poster) = by["thread"].as_str().and_then(|t| ThreadId::parse(t).ok()) else { return true };
         if !self.about.threads.contains_key(poster.as_str()) {
-            return true;
+            return !self.swept_hidden_thread(poster.as_str());
         }
         self.sight.sealed_from.contains(&poster) || (self.sight.held.contains(&poster) && self.about_nothing(row))
     }
@@ -6473,7 +6609,7 @@ fn entity(kind: pill_proto::attach::RefKind, id: &str, title: String, project: O
 /// connection or account) holds it as the record's guard does
 /// (`ask_sealed_for`, read through `SqliteStore::asks_sealed_by_parts`).
 pub(crate) fn ask_seen(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
-    Ok(ask_seen_but_parts(store, sight, ask)? && asks_sealed_by_parts(store, sight.thread.as_ref(), std::slice::from_ref(ask))?.is_empty())
+    Ok(ask_seen_but_parts(store, sight, &mut swept_by(store, sight), ask)? && asks_sealed_by_parts(store, sight.thread.as_ref(), std::slice::from_ref(ask))?.is_empty())
 }
 
 /// Of `asks`, those `sight` sees ([`ask_seen`]), in their order: each by its
@@ -6481,8 +6617,9 @@ pub(crate) fn ask_seen(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask
 /// those left name, weighed in one read for them all.
 pub(crate) fn asks_seen(store: &SqliteStore, sight: &Sight, asks: Vec<pill_proto::Ask>) -> Result<Vec<pill_proto::Ask>, StoreError> {
     let mut left = Vec::with_capacity(asks.len());
+    let mut swept = swept_by(store, sight);
     for ask in asks {
-        if ask_seen_but_parts(store, sight, &ask)? {
+        if ask_seen_but_parts(store, sight, &mut swept, &ask)? {
             left.push(ask);
         }
     }
@@ -6491,8 +6628,16 @@ pub(crate) fn asks_seen(store: &SqliteStore, sight: &Sight, asks: Vec<pill_proto
     Ok(left)
 }
 
-/// [`ask_seen`] but for what its setting and sign-in parts name.
-fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
+/// The hidden check-ins the hub has swept, asked of for `sight`'s thread,
+/// each looked up once: none for the member, who sees every row.
+fn swept_by<'a>(store: &'a SqliteStore, sight: &Sight) -> Option<SweptWorkers<'a>> {
+    sight.thread.as_ref().zip(sight.reaching.as_ref()).map(|(caller, mine)| store.swept_workers(caller, mine))
+}
+
+/// [`ask_seen`] but for what its setting and sign-in parts name. A thread
+/// that is gone fails closed, but for a hidden check-in the hub has swept
+/// (`swept`, [`swept_by`]).
+fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, swept: &mut Option<SweptWorkers<'_>>, ask: &pill_proto::Ask) -> Result<bool, StoreError> {
     if sight.thread.is_none() {
         return Ok(true);
     }
@@ -6502,7 +6647,10 @@ fn ask_seen_but_parts(store: &SqliteStore, sight: &Sight, ask: &pill_proto::Ask)
     for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
         let seen = match store.find::<Thread>(thread.as_str())? {
             Some(row) => sight.sees_thread(&row) && row.project.as_ref().is_none_or(|p| sight.sees_project(p)),
-            None => false,
+            None => match swept {
+                Some(swept) => swept.project_of(thread)?.is_some_and(|p| sight.sees_project(&p)),
+                None => false,
+            },
         };
         if !seen {
             return Ok(false);
@@ -6533,8 +6681,9 @@ fn asks_sealed_by_parts(store: &SqliteStore, reader: Option<&Thread>, asks: &[pi
 }
 
 /// Whether `sight` sees a notice, as `record.rows` decides it
-/// (`Seer::about_seen` and `Seer::poster_held`): the thread it is about
-/// (one that is gone fails closed) and its project, that thread's when it
+/// (`Seer::about_seen_durable` and `Seer::poster_held`): the thread it is
+/// about (one that is gone fails closed, but for a hidden check-in the hub
+/// has swept, as for its poster, [`Sight::swept_project`]) and its project, that thread's when it
 /// names none; about neither, as the workspace's. And never past the thread
 /// that posted it: one across a sealed wall or gone holds it whatever it is
 /// about, and one of the assistant's conversations held from the caller
@@ -6548,24 +6697,28 @@ fn notice_seen(store: &SqliteStore, sight: &Sight, notice: &pill_proto::Notice) 
     if sight.partial {
         return Ok(false);
     }
-    let about = match &notice.thread {
+    let of_thread = match &notice.thread {
         Some(thread) => match store.find::<Thread>(thread.as_str())? {
-            Some(row) if sight.sees_thread(&row) => Some(row),
-            _ => return Ok(false),
+            Some(row) if sight.sees_thread(&row) => row.project,
+            Some(_) => return Ok(false),
+            None => match sight.swept_project(store, thread)? {
+                Some(project) => Some(project),
+                None => return Ok(false),
+            },
         },
         None => None,
     };
-    let project = notice.project.as_ref().or(about.as_ref().and_then(|row| row.project.as_ref()));
+    let project = notice.project.as_ref().or(of_thread.as_ref());
     if project.is_some_and(|p| !sight.sees_project(p)) {
         return Ok(false);
     }
-    let about_nothing = about.is_none() && project.is_none();
+    let about_nothing = notice.thread.is_none() && project.is_none();
     if about_nothing && !sight.sees_unowned() {
         return Ok(false);
     }
     let Actor::Thread { thread: poster } = &notice.from else { return Ok(true) };
     if store.find::<Thread>(poster.as_str())?.is_none() {
-        return Ok(false);
+        return Ok(sight.swept_project(store, poster)?.is_some());
     }
     Ok(!sight.sealed_from.contains(poster) && !(about_nothing && sight.held.contains(poster)))
 }
@@ -6770,9 +6923,13 @@ fn resolve_one(
             let Ok(key) = AskId::parse(id) else { return Ok(None) };
             match store.find::<Ask>(key.as_str())? {
                 // Seen by every draft in it ([`ask_seen`]); shown in its
-                // thread's project, else its item's, else its own.
+                // thread's project (a swept hidden check-in's too), else
+                // its item's, else its own.
                 Some(row) if ask_seen(store, sight, &row)? => {
-                    let (_, project) = owned_seen(row.thread.as_ref(), row.item.as_ref())?;
+                    let project = match sight.swept_project_of(store, row.thread.as_ref())? {
+                        Some(swept) => Some(swept),
+                        None => owned_seen(row.thread.as_ref(), row.item.as_ref())?.1,
+                    };
                     Some((row.title.clone(), project.or_else(|| row.project.clone()), state_of(&row), detail::ask(&row)))
                 }
                 _ => None,
@@ -6786,7 +6943,10 @@ fn resolve_one(
                     // project; one of neither is the workspace's.
                     let (seen, project) = match (&row.thread, &row.project) {
                         (Some(thread), project) => {
-                            let (seen, of_thread) = owned_seen(Some(thread), None)?;
+                            let (seen, of_thread) = match sight.swept_project(store, thread)? {
+                                Some(swept) => (true, Some(swept)),
+                                None => owned_seen(Some(thread), None)?,
+                            };
                             (seen && project.as_ref().is_none_or(|p| sight.sees_project(p)), project.clone().or(of_thread))
                         }
                         (None, Some(project)) => (sight.sees_project(project), Some(project.clone())),
@@ -7244,13 +7404,14 @@ enum RowFound {
 /// item a routine's run reported is left to its whole sight (a partial one
 /// decides no routine).
 fn item_for_thread(store: &SqliteStore, caller: &Thread, id: &str) -> Result<RowFound, StoreError> {
-    let Some(read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
+    let Some(mut read) = point_rows(store, false, RowCollection::Items, id)? else { return Ok(RowFound::NotByKey) };
     if !read.about.runs.is_empty() {
         return Ok(RowFound::BySight);
     }
     let sources = read.rows.iter().filter_map(|row| row["sources"].as_array()).flatten().filter_map(|source| source["from"]["thread"].as_str());
     let named: HashSet<ThreadId> = read.about.threads.keys().map(String::as_str).chain(sources).chain(read.rows.iter().flat_map(item_thread_ids)).filter_map(|id| ThreadId::parse(id).ok()).collect();
     let sight = sight_among_bounded(store, caller, named)?;
+    read.about.load_swept(swept_by(store, &sight), RowCollection::Items, &read.rows)?;
     Ok(RowFound::Told(Box::new(sight), Box::new(read)))
 }
 
@@ -7312,7 +7473,6 @@ fn current_thread(transcripts: Option<&crate::transcripts::Transcripts>, thread:
 /// ([`point_rows`]).
 async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, state_filter: Option<&str>, now: pill_proto::Millis, transcripts: Option<&crate::transcripts::Transcripts>, read: Option<RowsRead>) -> Result<(pill_proto::Revision, Vec<Value>), String> {
     let (agent, collection) = (sight.thread.is_some(), asked.collection);
-    let notices = collection == RowCollection::Notices;
     // A thread reading threads is told the others' last lines only as
     // Memory would tell them ([`last_line_told`]): each project's memory,
     // read with the rows. The assistant's conversations Memory holds from
@@ -7320,9 +7480,12 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     let reader = sight.thread.is_some() && collection == RowCollection::Threads;
     // Only what this collection's rows are seen by is read beside them.
     let needs_member = sight.thread.is_none();
-    let needs = AboutNeeds::of(collection, needs_member, asked.project.is_some());
+    let by_project = asked.project.is_some();
+    let needs = AboutNeeds::of(collection, needs_member, by_project);
     // Asks, by what their setting and sign-in parts name too.
     let asker = sight.thread.clone().filter(|_| matches!(collection, RowCollection::Projects | RowCollection::Asks));
+    // Who the hidden check-ins the hub has swept are weighed for.
+    let swept_for = sight.thread.clone().zip(sight.reaching.clone());
     // Pull request ties, as the record decides them for a thread.
     let pr_reader = sight.thread.clone().filter(|_| collection == RowCollection::PrLinks);
     // Threads as they stand now: read as rows, made current from the
@@ -7366,6 +7529,15 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
                 if !needs_member && collection == RowCollection::Items {
                     about.load_item_sources(store, &rows)?;
                 }
+                // Of only the rows the read could tell, as asks are weighed.
+                let could_tell = |row: &&Value| only_id.as_deref().is_none_or(|id| row["id"] == id) && only_state.as_deref().is_none_or(|state| state_of_row(collection, row).as_deref() == Some(state));
+                let swept = match &swept_for {
+                    Some((caller, mine)) => Some(store.swept_workers(caller, mine)),
+                    // The member sees every row: only which project each is
+                    // of is asked, and only where one is named.
+                    None => (needs_member && by_project).then(|| store.swept_workers_for_member()),
+                };
+                about.load_swept(swept, collection, rows.iter().filter(could_tell))?;
                 Ok(RowsRead { rev: store.revision(), rows, about, memory, threads, jobs_readable: None })
             })
             .await
@@ -7380,14 +7552,6 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
     };
     let seer = Seer::new(sight, &about);
     let id_of = |row: &Value| -> Option<String> { row_key(collection, row) };
-    // A row's `state`, or its `status` where it names it so (a decision);
-    // a notice's, from whether it is past.
-    let state_of_row = |row: &Value| -> Option<String> {
-        if notices {
-            return row["past"].as_bool().map(|past| if past { "past" } else { "open" }.to_owned());
-        }
-        row["state"].as_str().or_else(|| row["status"].as_str()).map(str::to_ascii_lowercase)
-    };
     let mut out = Vec::new();
     // Whether the caller may read the jobs of each thread ([`may_read_job`]):
     // the one the read of the row itself found it may, not asked again.
@@ -7398,7 +7562,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
             hide_last_line(me, &mut row, said_at, memory);
         }
         if let Some(project) = &asked.project {
-            if project_of_row(&row, &about.threads, &about.items).as_deref() != Some(project.as_str()) && !(collection == RowCollection::Projects && row["id"] == json!(project)) {
+            if about.project_of(collection, &row).as_deref() != Some(project.as_str()) && !(collection == RowCollection::Projects && row["id"] == json!(project)) {
                 continue;
             }
         }
@@ -7408,7 +7572,7 @@ async fn rows_whole(record: &Record, sight: &Sight, asked: &RecordRowsArgs, stat
             }
         }
         if let Some(state) = state_filter {
-            if state_of_row(&row).as_deref() != Some(state) {
+            if state_of_row(collection, &row).as_deref() != Some(state) {
                 continue;
             }
         }
@@ -7604,7 +7768,7 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         RowCollection::Items => rows = json(&whole::<pill_proto::Item>(store, on_page)?),
         _ => rows = json(&whole::<pill_proto::Job>(store, on_page)?),
     }
-    let about = match (agent, asked.collection) {
+    let mut about = match (agent, asked.collection) {
         (false, _) => About::read_for(store, AboutNeeds::default())?,
         (true, RowCollection::Threads) => About::beside(store, &json(&threads))?,
         (true, RowCollection::Items) => {
@@ -7622,6 +7786,7 @@ fn listed(store: &SqliteStore, sight: &Sight, asked: &RecordRowsArgs, state: Opt
         }
         (true, _) => About::beside(store, &rows)?,
     };
+    about.load_swept(swept_by(store, sight), asked.collection, &rows)?;
     // Threads alone: when each project's memory came on ([`last_line_told`]).
     let memory = if agent && asked.collection == RowCollection::Threads { Some(store.remembered_by_project()?) } else { None };
     Ok(Listed { rev: store.revision(), total, start, threads, rows, about, memory })
@@ -7715,7 +7880,17 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     let keyed = match (keyed, &asked.id) {
         (Keyed::Untried, Some(id)) if by_key && point_read(&sight, &asked) => {
             let id = id.clone();
-            let read = record.read_fast(move |store| point_rows(store, !agent, collection, &id)).await.map_err(store_err)?;
+            let swept_for = sight.thread.clone().zip(sight.reaching.clone());
+            let read = record
+                .read_fast(move |store| {
+                    let mut read = point_rows(store, !agent, collection, &id)?;
+                    if let Some(read) = &mut read {
+                        read.about.load_swept(swept_for.as_ref().map(|(caller, mine)| store.swept_workers(caller, mine)), collection, &read.rows)?;
+                    }
+                    Ok(read)
+                })
+                .await
+                .map_err(store_err)?;
             read.map_or(Keyed::Left, |read| Keyed::Read(Box::new(read)))
         }
         (keyed, _) => keyed,
@@ -8368,6 +8543,7 @@ fn sources_told(store: &SqliteStore, sight: &Sight, items: &mut [pill_proto::Ite
     let rows: Vec<Value> = items.iter().map(|item| json!({ "sources": item.sources })).collect();
     let mut about = About::read_for(store, AboutNeeds::default())?;
     about.load_item_sources(store, &rows)?;
+    about.load_swept(swept_by(store, sight), RowCollection::Items, &rows)?;
     let seer = Seer::new(sight, &about);
     for item in items {
         item.sources.retain(|source| serde_json::to_value(&source.from).is_ok_and(|from| seer.source_seen(&from)));
@@ -10509,8 +10685,9 @@ mod tests {
             hide_snoozed_threads: _,
             answers_only: _,
             appearance: _,
+            locale: _,
         } = Default::default();
-        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "answers_only", "appearance"];
+        const TOLD: &[&str] = &["search_order", "search_collapsed", "sidebar_order", "sidebar_collapsed", "favorite_models", "hide_settled_outcomes", "hide_settled_threads", "hide_settled_discussions", "show_waiting_section", "hide_working_section", "hide_snoozed_threads", "answers_only", "appearance", "locale"];
         let (keys, open) = pill_proto::reads::schema_keys::<pill_proto::ui_prefs::MemberUiPrefs>();
         assert!(!open, "UI preferences hold no key beyond their type's");
         let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
@@ -11442,6 +11619,7 @@ mod thread_refs {
         About {
             items: HashMap::new(),
             threads: HashMap::new(),
+            swept_hidden_threads: HashMap::new(),
             jobs: HashMap::new(),
             pr_links_seen: HashSet::new(),
             held: HashMap::new(),
@@ -12207,6 +12385,404 @@ mod sight_among_parity {
             }
         }
         routines
+    }
+
+    /// Whether each way of reading what a check-in left tells it to `row`,
+    /// by what was read and how: every way a thread reads it.
+    fn told_of(r: &Rec, row: &Thread, left: &Left) -> Vec<(&'static str, bool)> {
+        use RowCollection as C;
+        let store = &r.store;
+        let actor = Actor::Thread { thread: row.id.clone() };
+        let whole = sight_of(store, row.clone()).unwrap();
+        let every = |collection| rows_of(store, collection).unwrap();
+        let one = |collection, id: &str| every(collection).into_iter().filter(|one| one["id"] == id).collect::<Vec<_>>();
+        let has = |rows: Vec<Value>, id: &str| rows.iter().any(|one| one["id"] == id);
+        let resolved = |id: &str| resolve_one(store, &whole, &actor, None, &HashMap::new(), &mut None, id).unwrap().is_some();
+        let ask_row = store.find::<pill_proto::Ask>(&left.ask).unwrap().unwrap();
+        // Of a sight told of only the threads the rows name, as the hub's
+        // advisories read asks.
+        let rows = one(C::Asks, &left.ask);
+        let point = sight_among(store, row, threads_named(store, &rows.iter().collect::<Vec<_>>()).unwrap()).unwrap();
+        let page = |bounded: bool| {
+            let read = if bounded {
+                page_seen_in(store, &left.page, |page| sight_among_bounded(store, row, page.thread.clone()))
+            } else {
+                page_seen_in(store, &left.page, |_| Ok(&whole))
+            };
+            read.unwrap().1.is_some()
+        };
+        let mut item = store.find::<pill_proto::Item>(&left.item).unwrap().unwrap();
+        assert!(!item.sources.is_empty(), "the premise: the item says the note that reported it");
+        sources_told(store, &whole, std::slice::from_mut(&mut item)).unwrap();
+        let sourced = |rows: Vec<Value>| rows.iter().any(|one| one["id"] == left.item.as_str() && one["sources"].as_array().is_some_and(|sources| !sources.is_empty()));
+        let by_key = match item_for_thread(store, row, &left.item).unwrap() {
+            RowFound::Told(sight, read) => sourced(read.rows.iter().cloned().filter_map(|one| Seer::new(&sight, &read.about).see(C::Items, one)).collect()),
+            _ => panic!("an item told by its key"),
+        };
+        vec![
+            ("the ask, in every ask", has(seen_rows(store, &whole, C::Asks).unwrap(), &left.ask)),
+            ("the ask, by its row alone", has(seen_among(store, &whole, C::Asks, rows.clone()).unwrap(), &left.ask)),
+            ("the ask, by its row and a point sight", has(seen_among(store, &point, C::Asks, rows).unwrap(), &left.ask)),
+            ("the ask, as an ask", ask_seen(store, &whole, &ask_row).unwrap()),
+            ("the ask, of several", !asks_seen(store, &whole, vec![ask_row.clone(), ask_row]).unwrap().is_empty()),
+            ("the ask, resolved", resolved(&left.ask)),
+            ("the page, in every page", has(seen_rows(store, &whole, C::Pages).unwrap(), &left.page)),
+            ("the page, by its row", has(seen_among(store, &whole, C::Pages, one(C::Pages, &left.page)).unwrap(), &left.page)),
+            ("the page, read whole", page(false)),
+            ("the page, read bounded", page(true)),
+            ("the page, resolved", resolved(&left.page)),
+            ("a notice, in every notice", has(seen_rows(store, &whole, C::Notices).unwrap(), &left.notice)),
+            ("a notice, as a notice", notice_seen(store, &whole, &store.find::<pill_proto::Notice>(&left.notice).unwrap().unwrap()).unwrap()),
+            ("a notice, resolved", resolved(&left.notice)),
+            ("a notice about it, in every notice", has(seen_rows(store, &whole, C::Notices).unwrap(), &left.about)),
+            ("a notice about it, resolved", resolved(&left.about)),
+            ("the decision", has(seen_rows(store, &whole, C::Decisions).unwrap(), &left.decision)),
+            ("the note on its page, in every item", sourced(seen_rows(store, &whole, C::Items).unwrap())),
+            ("the note on its page, by its item", sourced(seen_among(store, &whole, C::Items, one(C::Items, &left.item)).unwrap())),
+            ("the note on its page, by its item's key", by_key),
+            ("a source that is a note on its page, whatever item says it", !item.sources.is_empty()),
+        ]
+    }
+
+    /// What a thread left, by id: an answered ask, a page, a notice, one
+    /// about the thread itself that names no project, a decision, and an
+    /// item in the open project a note on the page reported.
+    struct Left {
+        ask: String,
+        page: String,
+        notice: String,
+        about: String,
+        decision: String,
+        item: String,
+    }
+
+    /// `thread` leaves one of each.
+    fn leaves(r: &mut Rec, thread: &str, items_in: &str) -> Left {
+        let by = Actor::Thread { thread: ThreadId::parse(thread).unwrap() };
+        let ask = r.raise(thread, "Book the bigger venue?").unwrap();
+        let page = made_of(r.apply(by.clone(), "page.create", json!({ "title": "What it found", "kind": "markdown", "blob": format!("sha256:{}", "a".repeat(64)) })).output);
+        let note = made_of(r.apply(by.clone(), "note.add", json!({ "page": page, "kind": "text", "body": "Check the count." })).output);
+        let notice = made_of(r.apply(by.clone(), "notice.post", json!({ "text": "The venue is booked" })).output);
+        let about = made_of(r.apply(by.clone(), "notice.post", json!({ "text": "Look at this one", "thread": thread })).output);
+        // From before a notice took its poster's project.
+        r.change::<pill_proto::Notice>(&about, |row| row.project = None);
+        let Output::Decision { id, .. } = r.apply(by, "decision.record", json!({ "title": "The venue", "statement": "The launch is at the bigger venue" })).output else { panic!("no decision") };
+        // The member files it: a sealed page's note is his to name anywhere.
+        let item = r.member("item.file", json!({ "project": items_in, "title": format!("Count the chairs of {thread}"), "auto_dispatch": false, "source": { "kind": "note", "note": note } }));
+        let value = pill_proto::AnswerValue::Text { text: "Yes".into() };
+        let part = r.store.find::<pill_proto::Ask>(&ask).unwrap().unwrap().parts[0].id.clone();
+        r.member("ask.answer", json!({ "ask": ask, "part": part, "value": value, "through": "the app", "note": "" }));
+        Left { ask, page, notice, about, decision: id.to_string(), item }
+    }
+
+    /// A hidden hub worker of `project`, as the hub makes a check-in.
+    fn check_in(r: &mut Rec, project: &str) -> String {
+        let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Check-in", "project": project })).unwrap();
+        create.origin = Some(pill_proto::ThreadOrigin::Hub { why: pill_proto::HIVE_CHECK_IN.into(), hidden: true, scope: None });
+        made_of(r.send(Actor::Hub, Command::ThreadCreate(create)).unwrap().output)
+    }
+
+    /// What a hidden check-in left is told, once the hub's own sweep has
+    /// removed it, exactly to the threads it was told while it was there,
+    /// and alike by every read of it: whole, by its row, by its key, bounded
+    /// and resolved. An open project's to open work; a sealed one's to its
+    /// own compartment alone; neither to a contact's conversation. It is a
+    /// live thread to nobody. What any other removed thread left, and what a
+    /// check-in of a project that is gone did, is told no thread at all.
+    #[test]
+    fn what_a_swept_check_in_left_is_told_alike_by_every_read() {
+        let dir = std::env::temp_dir().join(format!("pill-swept-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let keep = pill_record::CheckInRetention { kept_for: Some(0), ..Default::default() };
+        let mut store = SqliteStore::open(&path).unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep);
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path: path.clone() };
+        let (mine, talk) = assistant(&mut r);
+        let launch = r.member("project.create", json!({ "name": "Spring launch" }));
+        let closing = r.member("project.create", json!({ "name": "Closing" }));
+        let sealed = |r: &mut Rec, name: &str| {
+            let project = r.member("project.create", json!({ "name": name }));
+            let wall = r.member("compartment.create", json!({ "name": name, "sealed": true }));
+            r.member("project.set_compartment", json!({ "project": project, "compartment": wall }));
+            project
+        };
+        let (vault, cellar) = (sealed(&mut r, "Vault"), sealed(&mut r, "Cellar"));
+        let peer = r.member("thread.create", json!({ "project": launch, "title": "Planning" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        let inside = r.member("thread.create", json!({ "project": vault, "title": "Audit" }));
+        let other = r.member("thread.create", json!({ "project": cellar, "title": "Wine list" }));
+        let plain = r.member("thread.create", json!({ "project": launch, "title": "Old notes" }));
+        let (open_worker, sealed_worker, closing_worker) = (check_in(&mut r, &launch), check_in(&mut r, &vault), check_in(&mut r, &closing));
+        let open = leaves(&mut r, &open_worker, &launch);
+        let behind = leaves(&mut r, &sealed_worker, &launch);
+        let closed = leaves(&mut r, &closing_worker, &launch);
+        let removed = leaves(&mut r, &plain, &launch);
+
+        // A contact's conversation is told nothing a check-in left once it is
+        // swept (below); while one is there, a notice it posts to its project
+        // is told to it as any poster's is.
+        let viewers = [("its project's thread", &peer), ("a Home thread", &home), ("the owner's assistant", &mine), ("a sealed thread", &inside), ("another compartment's thread", &other)];
+        let expect = |r: &Rec, left: &Left, when: &str, seen_by: &[&str]| {
+            for (who, id) in viewers {
+                for (what, told) in told_of(r, &r.thread(id), left) {
+                    // The items are the launch's: from inside a compartment
+                    // none of them is seen, whatever reported it.
+                    let seen = seen_by.contains(&id.as_str()) && !(what.starts_with("the note") && [&inside, &other].contains(&id));
+                    assert_eq!(told, seen, "{when}: {who}, {what}");
+                }
+            }
+        };
+        let open_work = [peer.as_str(), home.as_str(), mine.as_str()];
+        expect(&r, &open, "while it is there", &open_work);
+        expect(&r, &behind, "sealed, while it is there", &[&inside]);
+        expect(&r, &closed, "its project there, while it is", &open_work);
+        expect(&r, &removed, "a member's thread, while it is there", &open_work);
+
+        // Archived, then swept away as the hub does.
+        for worker in [&open_worker, &sealed_worker, &closing_worker] {
+            r.member("thread.archive", json!({ "thread": worker }));
+        }
+        r.member("thread.remove", json!({ "thread": plain }));
+        r.store.tick(NOW + 60 * 60 * 1000).unwrap();
+        for gone in [&open_worker, &sealed_worker, &closing_worker, &plain] {
+            assert!(r.store.find::<Thread>(gone).unwrap().is_none(), "the premise: {gone} is gone");
+            assert_eq!(r.store.find_any_thread(gone).unwrap().expect("its row is kept").origin.is_hidden_hub(), gone != &plain);
+        }
+        expect(&r, &open, "once swept", &open_work);
+        expect(&r, &behind, "sealed, once swept", &[&inside]);
+        expect(&r, &closed, "its project there, once swept", &open_work);
+        expect(&r, &removed, "a member's thread, once removed", &[]);
+        for left in [&open, &behind, &closed, &removed] {
+            for (what, told) in told_of(&r, &r.thread(&talk), left) {
+                assert!(!told, "once swept: a contact's conversation, {what}");
+            }
+        }
+
+        // Told as its project's, where a read asks for one project's rows: a
+        // notice that names no project too.
+        let sight = sight_of(&r.store, r.thread(&peer)).unwrap();
+        let rows = rows_of(&r.store, RowCollection::Notices).unwrap();
+        let mut about = About::read_for(&r.store, AboutNeeds::of(RowCollection::Notices, false, true)).unwrap();
+        about.load_swept(swept_by(&r.store, &sight), RowCollection::Notices, &rows).unwrap();
+        let project_of = |id: &str| about.project_of(RowCollection::Notices, rows.iter().find(|row| row["id"] == id).unwrap());
+        assert_eq!(project_of(&open.about).as_deref(), Some(launch.as_str()));
+        assert_eq!((project_of(&removed.about), project_of(&behind.about)), (None, None), "no project is told of one it may not read");
+        // Only what the rows name, and only what the reader may read.
+        assert_eq!(about.swept_hidden_threads.keys().collect::<BTreeSet<_>>(), BTreeSet::from([&open_worker, &closing_worker]));
+
+        // It is a live thread to no one: no sight, no list, nor any row of
+        // another kind takes it for one.
+        for (who, id) in viewers {
+            let row = r.thread(id);
+            let sight = sight_of(&r.store, row).unwrap();
+            for worker in [&open_worker, &sealed_worker, &closing_worker] {
+                let id = ThreadId::parse(worker).unwrap();
+                assert!(!sight.sees_thread_id(&id) && !sight.unseen_threads.contains(&id), "{who}");
+                assert!(!about.threads.contains_key(worker));
+                let seer = Seer::new(&sight, &about);
+                assert!(!seer.thread(worker) && !seer.about_seen(&json!({ "thread": worker })), "{who}");
+                assert_eq!(seer.see(RowCollection::Wakes, json!({ "id": "wak_01JD0000000000000000000001", "target": { "kind": "thread", "thread": worker } })), None, "{who}");
+                assert!(!seer.source_seen(&json!({ "kind": "thread", "thread": worker })), "{who}");
+                assert!(resolve_one(&r.store, &sight, &Actor::Thread { thread: sight.thread.as_ref().unwrap().id.clone() }, None, &HashMap::new(), &mut None, worker).unwrap().is_none(), "{who}");
+            }
+        }
+
+        // A project that is gone takes what its check-in left with it.
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_project SET gone = 1 WHERE id = ?", [closing.as_str()]).unwrap(), 1);
+        drop(raw);
+        expect(&r, &closed, "its project gone", &[]);
+        expect(&r, &open, "another project gone", &open_work);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An ask a swept check-in raised that a project's ledger still tracks is
+    /// told to a thread that sees it, alike whole and by the project's row,
+    /// and to no other.
+    #[test]
+    fn a_tracked_ask_of_a_swept_check_in_is_told_where_it_is_seen() {
+        let keep = pill_record::CheckInRetention { kept_for: Some(0), ..Default::default() };
+        let dir = std::env::temp_dir().join(format!("pill-swept-ledger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep);
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner }, sent: 0, path };
+        let (_, talk) = assistant(&mut r);
+        let launch = r.member("project.create", json!({ "name": "Spring launch" }));
+        let hive = r.member("thread.create", json!({ "project": launch, "title": "Hive" }));
+        let (worker, plain) = (check_in(&mut r, &launch), r.member("thread.create", json!({ "project": launch, "title": "Old notes" })));
+        let (left, removed) = (leaves(&mut r, &worker, &launch), leaves(&mut r, &plain, &launch));
+        r.member("thread.archive", json!({ "thread": worker }));
+        r.member("thread.remove", json!({ "thread": plain }));
+        r.store.tick(NOW + 60 * 60 * 1000).unwrap();
+        assert!(r.store.find::<Thread>(&worker).unwrap().is_none(), "the premise: swept");
+        // Tracked after: a check-in the tick opens lets go of answered ones.
+        r.member("project.set_check_in_ledger", json!({ "project": launch, "pending_asks": [{ "ask": left.ask, "note": "the venue" }, { "ask": removed.ask, "note": "the notes" }] }));
+        let projects = rows_of(&r.store, RowCollection::Projects).unwrap();
+        let tracked = |rows: Vec<Value>| -> Vec<String> {
+            let row = rows.into_iter().find(|row| row["id"] == launch.as_str()).expect("an open project");
+            row["check_in_ledger"]["pending_asks"].as_array().into_iter().flatten().filter_map(|entry| entry["ask"].as_str().map(str::to_owned)).collect()
+        };
+        assert_eq!(tracked(projects.clone()), [left.ask.clone(), removed.ask.clone()], "the premise: both tracked");
+        let sight = sight_of(&r.store, r.thread(&hive)).unwrap();
+        assert_eq!(tracked(seen_rows(&r.store, &sight, RowCollection::Projects).unwrap()), std::slice::from_ref(&left.ask));
+        assert_eq!(tracked(seen_among(&r.store, &sight, RowCollection::Projects, projects.clone()).unwrap()), std::slice::from_ref(&left.ask));
+        let sight = sight_of(&r.store, r.thread(&talk)).unwrap();
+        assert!(tracked(seen_rows(&r.store, &sight, RowCollection::Projects).unwrap()).is_empty(), "a contact's conversation");
+
+        // An open ask of a thread still there, a draft of the swept check-in
+        // merged into it, is told by every read, and named by the project's
+        // digest; one with a draft of the member's removed thread by none.
+        let project = ProjectId::parse(&launch).unwrap();
+        for (from, seen) in [(&worker, true), (&plain, false)] {
+            let ask = r.raise(&hive, &format!("Send the invitation {from}?")).unwrap();
+            let draft = |thread: &str| pill_proto::MergedDraft { part: "p1".into(), thread: Some(ThreadId::parse(thread).unwrap()), item: None, at: NOW, context: String::new(), by_thread: true };
+            r.change::<pill_proto::Ask>(&ask, |row| row.merged = vec![draft(&hive), draft(from)]);
+            let row = r.store.find::<pill_proto::Ask>(&ask).unwrap().unwrap();
+            let sight = sight_of(&r.store, r.thread(&hive)).unwrap();
+            let rows: Vec<Value> = rows_of(&r.store, RowCollection::Asks).unwrap().into_iter().filter(|row| row["id"] == ask.as_str()).collect();
+            let digest = r.store.check_in_digest(&project, NOW + 2 * 60 * 60 * 1000, None, Some(&pill_record::ReadGate::open())).unwrap().1;
+            assert_eq!(seen_rows(&r.store, &sight, RowCollection::Asks).unwrap().iter().any(|row| row["id"] == ask.as_str()), seen, "{from}: every ask");
+            assert_eq!(seen_among(&r.store, &sight, RowCollection::Asks, rows).unwrap().len(), usize::from(seen), "{from}: by its row");
+            assert_eq!(ask_seen(&r.store, &sight, &row).unwrap(), seen, "{from}: as an ask");
+            assert_eq!(digest.contains(&ask), seen, "{from}: {digest}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a swept check-in left that names no project (one from before
+    /// notices took their poster's) is filed in the check-in's, by every read
+    /// that files it: the Inbox's past, a chip and `record.rows` of one
+    /// project; for the member too, never at Home, and never naming the
+    /// check-in to a thread as one still there. A notice's pinned file is
+    /// told with it, and the owner's assistant puts it away. Across a sealed
+    /// wall none of it is told.
+    #[test]
+    fn what_a_swept_check_in_left_in_no_project_is_filed_in_its_own() {
+        let dir = std::env::temp_dir().join(format!("pill-swept-filed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let keep = pill_record::CheckInRetention { kept_for: Some(0), ..Default::default() };
+        let mut store = SqliteStore::open(&path).unwrap().with_check_in_sweep_ms(0).with_check_in_retention(keep);
+        let owner = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut r = Rec { store, owner: Actor::Member { member: owner.clone() }, sent: 0, path };
+        let (mine, _) = assistant(&mut r);
+        let launch = r.member("project.create", json!({ "name": "Spring launch" }));
+        let vault = r.member("project.create", json!({ "name": "Vault" }));
+        let wall = r.member("compartment.create", json!({ "name": "Vault", "sealed": true }));
+        r.member("project.set_compartment", json!({ "project": vault, "compartment": wall }));
+        let peer = r.member("thread.create", json!({ "project": launch, "title": "Planning" }));
+        let home = r.member("thread.create", json!({ "title": "Errands" }));
+        let inside = r.member("thread.create", json!({ "project": vault, "title": "Audit" }));
+        let plain = r.member("thread.create", json!({ "project": launch, "title": "Old notes" }));
+        let (worker, walled) = (check_in(&mut r, &launch), check_in(&mut r, &vault));
+        let (left, behind, removed) = (leaves(&mut r, &worker, &launch), leaves(&mut r, &walled, &launch), leaves(&mut r, &plain, &launch));
+        // A notice that delivers a file.
+        let by = Actor::Thread { thread: ThreadId::parse(&worker).unwrap() };
+        let register = pill_proto::DeliverableRegister {
+            name: Some("Seating plan.pdf".into()),
+            media_type: Some("application/pdf".into()),
+            source: Some(pill_proto::DeliverableSource::Artifact { attachment: "att_01JD0000000000000000000001".parse().unwrap() }),
+            ..Default::default()
+        };
+        let Output::Deliverable { deliverable: pill_proto::DeliverableOut::Registered { deliverable, .. } } = r.send(by.clone(), Command::DeliverableRegister(register)).unwrap().output else { panic!("no deliverable") };
+        let pinned = made_of(r.apply(by, "notice.post", json!({ "text": "The seating plan", "deliverables": [{ "deliverable": deliverable }] })).output);
+        // Neither the ask nor these notices name a project: one is about the
+        // check-in, the other about nothing.
+        for one in [&left, &behind] {
+            r.change::<pill_proto::Ask>(&one.ask, |row| row.project = None);
+            r.change::<pill_proto::Notice>(&one.notice, |row| row.project = None);
+        }
+        let reader = |r: &Rec, thread: Option<&String>| match thread {
+            Some(thread) => (sight_of(&r.store, r.thread(thread)).unwrap(), Actor::Thread { thread: ThreadId::parse(thread).unwrap() }),
+            None => (Sight::of_member(owner.clone()), Actor::Member { member: owner.clone() }),
+        };
+        let history = |r: &Rec, (sight, actor): &(Sight, Actor), args: Value| crate::inbox_history::told(&r.store, sight, actor, &serde_json::from_value(args).unwrap(), None).unwrap().entries;
+        // The name of the file the notice delivers, as each reader is told it:
+        // a file of a project's, to its own threads and the member.
+        let delivers = |r: &Rec, thread: Option<&String>| {
+            let entries = history(r, &reader(r, thread), json!({ "project": launch, "limit": 100 }));
+            entries.into_iter().find(|entry| entry.id == pinned).expect("the notice that delivers").deliverable_name
+        };
+        let readers = [("its project's thread", Some(&peer)), ("a Home thread", Some(&home)), ("the owner's assistant", Some(&mine)), ("the member", None)];
+        let delivered = readers.map(|(_, thread)| delivers(&r, thread));
+        assert_eq!((delivered[0].as_deref(), delivered[3].as_deref()), (Some("Seating plan.pdf"), Some("Seating plan.pdf")), "the premise");
+
+        for worker in [&worker, &walled] {
+            r.member("thread.archive", json!({ "thread": worker }));
+        }
+        r.member("thread.remove", json!({ "thread": plain }));
+        r.store.tick(NOW + 60 * 60 * 1000).unwrap();
+        assert!([&worker, &walled].iter().all(|gone| r.store.find::<Thread>(gone).unwrap().is_none()), "the premise: swept");
+
+        let in_launch = [&left.ask, &left.notice, &left.about];
+        assert_eq!(readers.map(|(_, thread)| delivers(&r, thread)), delivered, "told the file as while the check-in was there");
+        for (who, thread) in readers {
+            let by = reader(&r, thread);
+            let filed = history(&r, &by, json!({ "project": launch, "limit": 100 }));
+            let at_home = history(&r, &by, json!({ "home_only": true, "limit": 100 }));
+            for id in in_launch {
+                let entry = filed.iter().find(|entry| &entry.id == id).unwrap_or_else(|| panic!("{who}: {id} is filed in the launch"));
+                assert_eq!(entry.project_name.as_deref(), Some("Spring launch"), "{who}");
+                if thread.is_some() {
+                    assert_eq!((&entry.thread, &entry.thread_title), (&None, &None), "{who} is told a thread that is gone");
+                }
+                assert!(!at_home.iter().any(|entry| &entry.id == id), "{who}: {id} is filed at Home");
+                let chip = resolve_one(&r.store, &by.0, &by.1, None, &HashMap::new(), &mut None, id).unwrap().unwrap_or_else(|| panic!("{who}: {id} resolves"));
+                assert_eq!(chip["project"], launch.as_str(), "{who}: {chip}");
+            }
+            // The rows of one project, as `record.rows` narrows them.
+            let rows = rows_of(&r.store, RowCollection::Notices).unwrap();
+            let mut about = About::read_for(&r.store, AboutNeeds::of(RowCollection::Notices, thread.is_none(), true)).unwrap();
+            about.load_swept(swept_by(&r.store, &by.0).or_else(|| Some(r.store.swept_workers_for_member())), RowCollection::Notices, &rows).unwrap();
+            for id in [&left.notice, &left.about] {
+                let row = rows.iter().find(|row| &row["id"] == id).unwrap();
+                assert_eq!(about.project_of(RowCollection::Notices, row).as_deref(), Some(launch.as_str()), "{who}");
+            }
+            // Nothing of the sealed project's to a thread outside it.
+            if thread.is_some() {
+                let all = history(&r, &by, json!({ "limit": 100 }));
+                for id in [&behind.ask, &behind.notice, &behind.about, &removed.ask, &removed.notice, &removed.about] {
+                    assert!(!all.iter().any(|entry| &entry.id == id), "{who} is told {id}");
+                    assert!(resolve_one(&r.store, &by.0, &by.1, None, &HashMap::new(), &mut None, id).unwrap().is_none(), "{who} is told {id}");
+                }
+            }
+        }
+        let by = reader(&r, Some(&inside));
+        let filed = history(&r, &by, json!({ "project": vault, "limit": 100 }));
+        assert!([&behind.ask, &behind.about].iter().all(|id| filed.iter().any(|entry| &&entry.id == id)), "its own compartment's");
+        let all = history(&r, &by, json!({ "limit": 100 }));
+        for id in in_launch.into_iter().chain([&pinned]) {
+            assert!(!all.iter().any(|entry| &entry.id == id), "a sealed thread is told {id}");
+            assert!(resolve_one(&r.store, &by.0, &by.1, None, &HashMap::new(), &mut None, id).unwrap().is_none(), "a sealed thread is told {id}");
+        }
+
+        // The pins themselves, as `deliverables.pins` reads them.
+        let pins = |r: &Rec, actor: &Actor| {
+            let args = pill_proto::DeliverablePinsArgs { notices: vec![pinned.parse().unwrap()], ..Default::default() };
+            r.store.deliverable_pins(actor, &args).unwrap()["pins"][0]["deliverables"].as_array().map_or(0, Vec::len)
+        };
+        assert_eq!((pins(&r, &reader(&r, Some(&peer)).1), pins(&r, &reader(&r, Some(&inside)).1)), (1, 0));
+
+        // Put away by the owner's assistant; what a member's removed thread
+        // posted is no notice to it still.
+        let his = Actor::Thread { thread: ThreadId::parse(&mine).unwrap() };
+        let dismiss = |id: &str| serde_json::from_value::<Command>(json!({ "name": "notice.dismiss", "args": { "notice": id } })).unwrap();
+        for id in [&left.about, &left.notice, &pinned] {
+            r.send(his.clone(), dismiss(id)).unwrap_or_else(|why| panic!("{id}: {why}"));
+            assert!(r.store.find::<pill_proto::Notice>(id).unwrap().unwrap().past, "{id}");
+        }
+        for id in [&removed.notice, &behind.about] {
+            let refused = r.send(his.clone(), dismiss(id)).unwrap_err();
+            assert_eq!(refused, pill_proto::Rejected::not_found(pill_proto::RowRef::new(pill_proto::RowKind::Notice, id.clone())), "{id}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An item's sources are told a thread only where it sees what each

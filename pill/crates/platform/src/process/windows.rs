@@ -9,6 +9,7 @@
 //!   instruction. std has no stable way to name a Job at create
 //!   (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), so the child starts suspended, joins
 //!   its Job, and only then runs: nothing it starts is ever outside.
+//!   [`spawn_std_in_job`] is the same for a std `Command`.
 //! - [`system_folder`]: a folder to start one in that no user can plant a
 //!   program in.
 
@@ -146,7 +147,9 @@ pub fn spawn_in_job(command: &mut tokio::process::Command, flags: u32) -> io::Re
     let job = Job::new()?;
     command.creation_flags(flags | CREATE_SUSPENDED);
     let mut child = super::with_spawn_lock(|| command.spawn())?;
-    match join_and_run(&job, &child) {
+    let gone = || io::Error::new(io::ErrorKind::NotFound, "the child is gone already");
+    let joined = child.raw_handle().ok_or_else(gone).and_then(|process| join_and_run(&job, process, child.id().ok_or_else(gone)?));
+    match joined {
         Ok(()) => Ok((child, job)),
         Err(err) => {
             let _ = child.start_kill();
@@ -155,24 +158,38 @@ pub fn spawn_in_job(command: &mut tokio::process::Command, flags: u32) -> io::Re
     }
 }
 
-/// Puts the suspended `child` in `job`, then lets it run.
-#[cfg(feature = "async")]
-fn join_and_run(job: &Job, child: &tokio::process::Child) -> io::Result<()> {
+/// [`spawn_in_job`] for a std `Command`: for a caller with no runtime.
+pub fn spawn_std_in_job(command: &mut std::process::Command, flags: u32) -> io::Result<(std::process::Child, Job)> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+    let job = Job::new()?;
+    command.creation_flags(flags | CREATE_SUSPENDED);
+    let mut child = super::spawn_std(command)?;
+    match join_and_run(&job, child.as_raw_handle(), child.id()) {
+        Ok(()) => Ok((child, job)),
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(err)
+        }
+    }
+}
+
+/// Puts the suspended child `pid` in `job`, then lets it run. `process` is
+/// the handle its `Child` holds.
+fn join_and_run(job: &Job, process: RawHandle, pid: u32) -> io::Result<()> {
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-    let gone = || io::Error::new(io::ErrorKind::NotFound, "the child is gone already");
-    let process = child.raw_handle().ok_or_else(gone)?;
     // SAFETY: both handles are open for the call: `job`'s own, and the
-    // child's, which `child` holds.
+    // child's, which its `Child` holds.
     if unsafe { AssignProcessToJobObject(job.raw(), process as HANDLE) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    // `child` holds the process open, so its id is no other's.
-    resume(child.id().ok_or_else(gone)?)
+    // The `Child` holds the process open, so its id is no other's.
+    resume(pid)
 }
 
 /// Resumes the threads of the process `pid`, started suspended. std keeps
 /// no handle to a child's first thread, so it is found by a system snapshot.
-#[cfg(feature = "async")]
 fn resume(pid: u32) -> io::Result<()> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32};

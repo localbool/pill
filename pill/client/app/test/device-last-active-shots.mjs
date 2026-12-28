@@ -2,13 +2,14 @@
 // its states and Notifications' Devices, on the desktop (1440x900, a mouse), a tablet (834x1194) and a phone (390x844,
 // a finger), Dark and Light. What each page says is checked as it is taken, and that a device which leaves, and one
 // which comes back, is told on the open page. The confirm that signs a device out, from its page and (on the phone) from
-// its row, says which of two of one name it is on a line of its own; its scrim covers the window and it stands in the middle.
+// its row's More, whose own name says it too, says which of two of one name it is on a line of its own; its scrim covers
+// the window and it stands in the middle.
 //   node test/device-last-active-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
 // SHOTS=desktop,tablet,phone picks the frames.
 //
 // The devices are paired with the hub as any is, and the one active beside this page holds a line of its own open.
 // Only what days of use would leave is written straight to the demo's record, before the hub is started again on it:
-// what each said of itself as it paired by a link (`os`, `client`), and when two of them left.
+// what each said of itself as it paired by a link (`os`, `client`), and when three of them left.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -26,6 +27,17 @@ const only = (process.env.SHOTS ?? "desktop,tablet,phone").split(",");
 const FRAMES = { desktop: [1440, 900, false], tablet: [834, 1194, true], phone: [390, 844, true] };
 const FINGER = [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]].map(([name, value]) => ({ name, value }));
 const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+/** The date `at` is on, as a time a week old or more is said: `13 Dec`, and `13 Dec 2025` in another year. */
+const dateOf = (at) => {
+  const d = new Date(at);
+  return `${d.getDate()} ${d.toLocaleString("en-US", { month: "short" })}${d.getFullYear() === new Date().getFullYear() ? "" : ` ${d.getFullYear()}`}`;
+};
+/** The whole minutes since `at`, never rounded up; the count of a few seconds back too, for the page says it first. */
+const minsOf = (at) => {
+  const now = Date.now();
+  return `(?:${[...new Set([now - 5_000, now].map((t) => Math.floor((t - at) / MIN)))].join("|")}) min ago`;
+};
 const UNDO = "It has to be paired again to sign in.";
 
 /** A line of a device's own to the hub, open until `close`: a hello with its token, as any screen says it. */
@@ -50,8 +62,9 @@ for (const frame of only) {
     const self = JSON.parse(readFileSync(join(app.hub, "../device.json"), "utf8")).device;
     const others = {
       iphone: { name: "iPhone", os: "iOS 26", client: "pill.dev app" },
-      mins: { name: "MacBook Air", os: "macOS 26", client: "Safari", ago: 13.6 * MIN },
-      days: { name: "MacBook Air", os: "macOS 15", client: "Chrome", ago: 3 * 24 * 60 * MIN },
+      mins: { name: "MacBook Air", os: "macOS 26", client: "Safari", at: Date.now() - 14.1 * MIN },
+      days: { name: "Mac mini", os: "macOS 26", client: "Chrome", at: Date.now() - 3 * DAY },
+      weeks: { name: "MacBook Air", os: "macOS 15", client: "Chrome", at: Date.now() - 14 * DAY },
       never: { name: "Studio iMac", os: "macOS 14", client: "Firefox" },
     };
     for (const [key, d] of Object.entries(others)) {
@@ -66,7 +79,7 @@ for (const frame of only) {
     const put = db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`);
     for (const d of [{ id: self, os: "macOS 26", client: "Chrome" }, ...Object.values(others)]) {
       const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(d.id).body);
-      put.run(J({ ...row, os: d.os, client: d.client, ...(d.ago ? { last_seen: Date.now() - d.ago } : {}) }), d.id);
+      put.run(J({ ...row, os: d.os, client: d.client, ...(d.at ? { last_seen: d.at } : {}) }), d.id);
     }
     db.close();
     await app.restartHub();
@@ -86,17 +99,22 @@ for (const frame of only) {
     /** Each device's row: its id, and what its end says. */
     const listed = () => app.run(`[...document.querySelectorAll('[data-device]')].map((li) => [li.dataset.device, li.querySelector('.u-set-v')?.textContent ?? ''])`);
     const value = `[...document.querySelectorAll('.u-set-dev .u-row')].find((r) => r.querySelector('.u-row-n')?.textContent === 'Last active')`;
-    const wanted = [[self, /^Active now$/], [others.iphone.id, /^Active now$/], [others.mins.id, /^1[45] min ago$/], [others.days.id, /^3 d ago$/], [others.never.id, /^—Not recorded$/]];
+    /** When each of those gone was last active, as it is said now: a regular expression's words. */
+    const gone = { mins: () => minsOf(others.mins.at), days: () => "3 d ago", weeks: () => dateOf(others.weeks.at) };
+    const exactly = (key) => () => new RegExp(`^${gone[key]()}$`);
+    const [NOW, NEVER] = [() => /^Active now$/, () => /^—Not recorded$/];
+    const wanted = [[self, NOW], [others.iphone.id, NOW], [others.mins.id, exactly("mins")], [others.days.id, exactly("days")], [others.weeks.id, exactly("weeks")], [others.never.id, NEVER]];
     const LIST = `document.querySelectorAll('[data-device]').length === ${wanted.length} && [...document.querySelectorAll('[data-device]')].filter((li) => li.textContent.includes('Active now')).length === 2`;
 
     const LIST_ANY = `document.querySelectorAll('[data-device]').length >= ${wanted.length}`;
 
+    const FULL = /^\d{1,2} \w{3} \d{4}, \d\d:\d\d$/;
     for (const theme of ["dark", "light"]) {
       await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
       await go("devices", LIST);
       const said = await listed();
       assert.deepEqual(said.map(([id]) => id), wanted.map(([id]) => id), `${frame} ${theme}: the order: ${J(said)}`);
-      said.forEach(([, text], i) => assert.match(text, wanted[i][1], `${frame} ${theme}: ${J(said)}`));
+      said.forEach(([, text], i) => assert.match(text, wanted[i][1](), `${frame} ${theme}: ${J(said)}`));
       const wide = await app.run("document.documentElement.scrollWidth - document.documentElement.clientWidth");
       assert.ok(wide <= 0, `${frame}: the page scrolls sideways by ${wide}`);
       await app.shot(`${out}/${frame}-${theme}-1-devices.png`);
@@ -104,10 +122,10 @@ for (const frame of only) {
       const ends = await app.run(`[...document.querySelectorAll('[data-device]')].map((li) => { const e = li.querySelector('.u-set-v'); const v = document.createRange(); v.selectNodeContents(e.querySelector('[aria-hidden]') ?? e); return Math.round(v.getBoundingClientRect().right * 10) / 10; })`);
       assert.ok(Math.max(...ends) - Math.min(...ends) <= 0.5, `${frame} ${theme}: the values end at ${J(ends)}`);
 
-      for (const [n, key, text, second] of [[2, "mins", /^1[45] min ago$/, /^\d{1,2} \w{3} \d{4}, \d\d:\d\d$/], [3, "iphone", /^Active now$/, null], [4, "never", /^—Not recorded$/, null], [5, "self", /^Active now$/, null]]) {
+      for (const [n, key, text, second] of [[2, "mins", exactly("mins"), FULL], [3, "iphone", NOW, null], [4, "never", NEVER, null], [5, "self", NOW, null], [11, "weeks", exactly("weeks"), FULL]]) {
         await go(`devices/${key === "self" ? self : others[key].id}`, `!!${value}`);
         const row = await app.run(`(() => { const r = ${value}; return { text: r.querySelector('.u-set-v').textContent, second: r.querySelector('.u-row-s')?.textContent ?? null, title: r.querySelector('.u-set-v').title }; })()`);
-        assert.match(row.text, text, `${frame} ${theme} ${key}: ${J(row)}`);
+        assert.match(row.text, text(), `${frame} ${theme} ${key}: ${J(row)}`);
         second ? (assert.match(row.second, second), assert.equal(row.title, row.second)) : assert.equal(row.second, null, J(row));
         await app.shot(`${out}/${frame}-${theme}-${n}-device-${key}.png`);
       }
@@ -119,7 +137,7 @@ for (const frame of only) {
         const asked = await app.run(`(() => { const c = document.querySelector('.u-confirm'); const box = (e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }; const [left, top, right, bottom] = box(c); return { title: c.querySelector('h2').textContent, lines: [...c.querySelectorAll('.u-sheet-d')].map((p) => p.textContent), by: (c.getAttribute('aria-describedby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent), scrims: [...document.querySelectorAll('.u-scrim')].map(box), window: [0, 0, innerWidth, innerHeight], off: [(left + right - innerWidth) / 2, (top + bottom - innerHeight) / 2], in: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight, over: c.scrollWidth - c.clientWidth }; })()`);
         assert.equal(asked.title, "Sign out MacBook Air?", J(asked));
         assert.equal(asked.lines.length, 2, J(asked));
-        assert.match(asked.lines[0], which, `${frame} ${theme}: ${J(asked)}`);
+        assert.match(asked.lines[0], which(), `${frame} ${theme}: ${J(asked)}`);
         assert.equal(asked.lines[1], UNDO, J(asked));
         assert.deepEqual(asked.by, asked.lines, "a screen reader hears both");
         assert.deepEqual(asked.scrims, [asked.window], `${frame} ${theme}: the scrim covers the window: ${J(asked)}`);
@@ -129,26 +147,33 @@ for (const frame of only) {
         await app.run("([...document.querySelectorAll('.u-confirm button')].find((b) => b.textContent.trim() === 'Cancel').click(), true)");
         await app.until("!document.querySelector('.u-confirm')", 10_000);
       };
-      const MINS = /^macOS 26, Safari, last active 1[45] min ago$/;
-      const DAYS = /^macOS 15, Chrome, last active 3 d ago$/;
-      for (const [key, which] of [["mins", MINS], ["days", DAYS]]) {
+      const MINS = () => new RegExp(`^macOS 26, Safari, last active ${gone.mins()}$`);
+      const WEEKS = () => new RegExp(`^macOS 15, Chrome, last active ${gone.weeks()}$`);
+      for (const [key, which] of [["mins", MINS], ["weeks", WEEKS]]) {
         await go(`devices/${others[key].id}`, `!!${value}`);
         await app.run("([...document.querySelectorAll('.u-set-danger button')].find((b) => b.textContent.trim() === 'Sign out MacBook Air').click(), true)");
         await confirm(which, `9-sign-out-page-${key}`);
       }
       if (frame === "phone") {
         await go("devices", LIST);
-        await app.run(`(document.querySelector('[data-device="${others.days.id}"] [aria-label="More for MacBook Air"]').click(), true)`);
+        // Each of this member's other devices has a More of its own name, the two MacBook Airs' too.
+        const mores = await app.run(`Object.fromEntries([...document.querySelectorAll('[data-device]')].map((li) => [li.dataset.device, li.querySelector('[aria-label^="More for"]')?.getAttribute('aria-label') ?? null]))`);
+        assert.equal(mores[self], null, J(mores));
+        assert.equal(mores[others.mins.id], "More for MacBook Air (macOS 26, Safari)", J(mores));
+        assert.equal(mores[others.weeks.id], "More for MacBook Air (macOS 15, Chrome)", J(mores));
+        assert.equal(new Set(Object.values(mores)).size, wanted.length, `no two alike: ${J(mores)}`);
+        await app.run(`(document.querySelector('[aria-label="More for MacBook Air (macOS 15, Chrome)"]').click(), true)`);
         await app.until("[...document.querySelectorAll('[role=menuitem]')].some((i) => i.textContent.trim() === 'Sign out')", 10_000);
         await wait(300);
+        await app.shot(`${out}/${frame}-${theme}-12-more-weeks.png`);
         await app.run("([...document.querySelectorAll('[role=menuitem]')].find((i) => i.textContent.trim() === 'Sign out').click(), true)");
-        await confirm(DAYS, "10-sign-out-row-days");
+        await confirm(WEEKS, "10-sign-out-row-weeks");
       }
 
       const NOTIFY = `[...document.querySelectorAll('.us-row')].filter((r) => r.dataset.detailKey?.startsWith('notify-device:'))`;
       await go("notifications", `${NOTIFY}.length === ${wanted.length}`);
       const lines = await app.run(`${NOTIFY}.map((r) => r.textContent)`);
-      const expected = [/^MacBook PromacOS 26, Chrome, this device/, /^iPhoneiOS 26, pill\.dev app, active now/, /^MacBook AirmacOS 26, Safari, last active 1[45] min ago/, /^MacBook AirmacOS 15, Chrome, last active 3 d ago/, /^Studio iMacmacOS 14, Firefox(?!, )/];
+      const expected = [/^MacBook PromacOS 26, Chrome, this device/, /^iPhoneiOS 26, pill\.dev app, active now/, new RegExp(`^MacBook AirmacOS 26, Safari, last active ${gone.mins()}`), /^Mac minimacOS 26, Chrome, last active 3 d ago/, new RegExp(`^MacBook AirmacOS 15, Chrome, last active ${gone.weeks()}`), /^Studio iMacmacOS 14, Firefox(?!, )/];
       assert.equal(lines.length, expected.length);
       expected.forEach((line, i) => assert.match(lines[i], line, `${frame} ${theme}: ${J(lines)}`));
       await app.run(`(${NOTIFY}[0].closest('section, .us-sec')?.scrollIntoView({ block: 'center' }), true)`);
@@ -175,16 +200,16 @@ for (const frame of only) {
       const member = "mem_01KDEM0SEC0ND0MEMBER000000";
       const db = new DatabaseSync(join(app.hub, "record.db"));
       db.exec("PRAGMA busy_timeout = 5000");
-      const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(others.days.id).body);
+      const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(others.weeks.id).body);
       const mine = db.prepare("SELECT * FROM r_member WHERE id = ?").get(row.member);
       const theirs = { ...mine, id: member, body: J({ ...JSON.parse(mine.body), id: member, name: "Robin Example", role: "member" }) };
       const columns = Object.keys(theirs);
       db.prepare(`INSERT INTO r_member (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...Object.values(theirs));
-      db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...row, member }), others.days.id);
+      db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...row, member }), others.weeks.id);
       db.close();
       await app.restartHub();
       cmd(app.hub, "member.rename", { member, name: "Robin Example Smith" });
-      cmd(app.hub, "device.rename", { device: others.days.id, name: "MacBook Air" });
+      cmd(app.hub, "device.rename", { device: others.weeks.id, name: "MacBook Air" });
       for (const theme of ["dark", "light"]) {
         await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
         await go("devices", `${LIST_ANY} && document.body.textContent.includes('paired by') && document.body.textContent.includes('by the window')`);

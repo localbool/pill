@@ -13,6 +13,17 @@
 //   j-gitlab-token         GitLab, Access token
 //   k-page-aws             AWS's page, not connected: no Setup section
 //   l-page-m365            Microsoft 365's page, not connected: no Setup section
+//   m-heroku-browser       Heroku, Browser sign-in
+//   n-heroku-token         Heroku, API token
+//   o-netlify-browser      Netlify, Browser sign-in
+//   p-netlify-token        Netlify, API token
+//   q-railway-browser      Railway, Browser sign-in
+//   r-railway-token        Railway, API token
+//   s-sanity-token         Sanity, its one way: where the token is made is said once
+//   t-page-heroku          Heroku's page, not connected: no Setup section
+//   u-page-netlify         Netlify's page, not connected: no Setup section
+//   v-page-railway         Railway's page, not connected: no Setup section
+//   w-page-sanity          Sanity's page, not connected: no Setup section
 //
 // Not here, as the app draws no sheet for either: Calendar & Contacts (vdirsyncer), held back (`STAGED_BUILT_INS`), and
 // a plugin of the member's own, which the sheet's catalog does not list. integrations-wave-4a.test.mjs holds both.
@@ -22,7 +33,8 @@
 // page says fails the run. Nothing reaches a vendor.
 //
 //   CHROME=… node test/integrations-setup-guide-polish-shots.mjs [folder]   (default $SHOTS_DIR or /tmp/setup-guide-polish-shots)
-//   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper  SHOTS_DIST=<built app>
+//   SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper  SHOTS_NAMES=m,n,s (by letter)  SHOTS_DIST=<built app>
+//   A run that takes no picture fails.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -31,6 +43,7 @@ import { openApp } from "./browser.mjs";
 const out = resolve(process.argv[2] ?? process.env.SHOTS_DIR ?? "/tmp/setup-guide-polish-shots");
 mkdirSync(out, { recursive: true });
 const J = JSON.stringify;
+const wanted = (name) => !process.env.SHOTS_NAMES || process.env.SHOTS_NAMES.split(",").includes(name.split("-")[0]);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const taken = [];
 const missed = [];
@@ -99,6 +112,7 @@ async function walk(app, tag, mode) {
   };
   /** A sheet over its integration's own page, on the way named, ready once it says `ready`. */
   const sheet = async (name, [title, id], provider, ready, more) => {
+    if (!wanted(name)) return;
     await page(title, id);
     await app.run(`(__pill.integrations.openSetup(${J({ integration: id, provider })}), true)`);
     await shot(app, name, tag, { ready: `${on(title)} && (document.querySelector(".u-sheet")?.innerText ?? "").includes(${J(ready)})`, ...more });
@@ -115,7 +129,20 @@ async function walk(app, tag, mode) {
   await sheet("h-cloudflare-token", CLOUDFLARE, "api_token", "User and account API tokens", { never: ["Sign in with your Cloudflare account"] });
   await sheet("i-gitlab-browser", GITLAB, "browser", "Server", { never: ["or paste a personal access token"] });
   await sheet("j-gitlab-token", GITLAB, "token", "Personal access token", { never: ["Sign in through your browser"] });
-  for (const [name, [title, id]] of [["k-page-aws", AWS], ["l-page-m365", M365]]) {
+  const HEROKU = ["Heroku", "heroku"];
+  const NETLIFY = ["Netlify", "netlify"];
+  const RAILWAY = ["Railway", "railway"];
+  const SANITY = ["Sanity", "sanity"];
+  const both = { never: ["both act as your"] };
+  await sheet("m-heroku-browser", HEROKU, "browser", "Get sign-in link", both);
+  await sheet("n-heroku-token", HEROKU, "api_token", "Authorization token", both);
+  await sheet("o-netlify-browser", NETLIFY, "browser", "Get sign-in link", both);
+  await sheet("p-netlify-token", NETLIFY, "api_token", "Acts as your Netlify user", both);
+  await sheet("q-railway-browser", RAILWAY, "browser", "Get a code", both);
+  await sheet("r-railway-token", RAILWAY, "api_token", "Acts as your Railway account", both);
+  await sheet("s-sanity-token", SANITY, undefined, "choose Add API token", { never: ["Project, API, Tokens, Add API token", "Viewer for reading"] });
+  for (const [name, [title, id]] of [["k-page-aws", AWS], ["l-page-m365", M365], ["t-page-heroku", HEROKU], ["u-page-netlify", NETLIFY], ["v-page-railway", RAILWAY], ["w-page-sanity", SANITY]]) {
+    if (!wanted(name)) continue;
     await page(title, id);
     await shot(app, name, tag, { sheet: false, ready: `${on(title)} && !!document.getElementById("int-runs")` });
   }
@@ -147,6 +174,7 @@ for (const [view, width, height, finger] of VIEWS) {
   }
 }
 
+if (!taken.length) missed.push(`no picture taken: SHOTS_NAMES=${process.env.SHOTS_NAMES ?? ""} SHOTS_VIEWS=${process.env.SHOTS_VIEWS ?? ""} SHOTS_MODES=${process.env.SHOTS_MODES ?? ""}`);
 writeFileSync(join(out, "notes.txt"), `${notes.join("\n")}\n${missed.length ? `\nnot as asked:\n  ${missed.join("\n  ")}\n` : "\nevery picture as asked\n"}`);
 console.log(notes.join("\n"));
 console.log(`shots: ${taken.length} taken in ${out}`);

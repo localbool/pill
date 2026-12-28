@@ -559,6 +559,11 @@ pub fn custom_entry_as(text: &str, built_ins: &Catalog, leniency: Leniency) -> R
     if manifest.install.as_ref().is_some_and(|install| install.allow_scripts) {
         return Err("install.allow_scripts is only for audited packages pill ships: a plugin of your own installs with scripts off".into());
     }
+    // Held again here, whatever the checks above come to say: a plugin of the
+    // owner's own is never given the whole web and a service of its own.
+    if manifest.runtime.remote_browser {
+        return Err(pill_plugin::integration::REMOTE_BROWSER_BUILT_IN_ONLY.into());
+    }
     if built_ins.get(&id).is_some() || built_ins.iter().any(|entry| entry.manifest.id == id) {
         return Err(format!("{id} is a built-in integration's id: give your plugin an id of its own"));
     }
@@ -1199,6 +1204,18 @@ mod tests {
         let mut scripts = good.clone();
         scripts["install"] = json!({ "strategy": "npm", "package_spec": "weatherdesk", "version": "1.0.0", "allow_scripts": true, "no_auto_update": true });
         assert!(refused(&scripts).contains("allow_scripts"), "{}", refused(&scripts));
+        // Nor is one given a browser's sandbox, the whole public web in it,
+        // kept or new, whoever it says it is.
+        for (tier, built_in) in [("custom", false), ("open_source_cli", false), ("open_source_cli", true)] {
+            let mut browser = good.clone();
+            browser["runtime"]["remote_browser"] = json!(true);
+            browser["tier"] = json!(tier);
+            browser["built_in"] = json!(built_in);
+            for leniency in [Leniency::New, Leniency::Kept] {
+                let why = custom_entry_as(&browser.to_string(), &built_ins, leniency).unwrap_err();
+                assert!(why.contains("runtime.remote_browser is only for audited built-in packages Pill ships"), "{tier} {built_in}: {why}");
+            }
+        }
         // A release's own caps are an audited built-in's alone: a plugin of
         // the owner's keeps a machine's defaults, however modest its ask.
         for (field, bytes) in [("max_download_bytes", 768u64 * 1024 * 1024), ("max_unpacked_bytes", 2048 * 1024 * 1024)] {

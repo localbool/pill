@@ -5,6 +5,7 @@
 import { For, Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { isImeComposing } from "../../kit/ime";
 import { loadFaces } from "../../appearance/faces";
 import type { Face } from "../../appearance/faces";
 import { ACCENTS, accentOn } from "../../appearance/palettes";
@@ -167,7 +168,7 @@ export function HexField(props: { label: string; value: Hex; onPick: (c: Hex) =>
       onFocus={(e) => e.currentTarget.select()}
       onChange={(e) => take(e.currentTarget)}
       onKeyDown={(e) => {
-        if (e.key === "Enter" && !e.isComposing) (e.preventDefault(), take(e.currentTarget));
+        if (e.key === "Enter" && !isImeComposing(e)) (e.preventDefault(), take(e.currentTarget));
         else if (e.key === "Escape" && e.currentTarget.value !== props.value) (e.preventDefault(), e.stopPropagation(), (e.currentTarget.value = props.value));
       }}
     />

@@ -689,6 +689,14 @@ fn find_in(env: &Env, program: &str) -> Option<PathBuf> {
     find_on_path(program, env.get(std::ffi::OsStr::new("PATH")).map(|path| path.as_os_str()))
 }
 
+/// One of the desktop's own programs, to be found and run as [`host_env_of`] `vars` (this process's variables) says; none
+/// where there is none.
+#[cfg(target_os = "linux")]
+pub(crate) fn desktop_program(program: &str, vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Option<std::process::Command> {
+    let env = host_env_of(vars);
+    Some(host_command(&find_in(&env, program)?, &env))
+}
+
 /// The first runnable file named `program` in a folder of `path`. An entry that is not absolute (an empty one is the
 /// current folder) is passed over: what it names depends on where this process happens to stand.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]

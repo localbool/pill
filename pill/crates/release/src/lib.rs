@@ -40,7 +40,7 @@ pub use root::{Root, RootKey, ROOT_NAMESPACE};
 pub use trust::{verify_bytes, verify_file, Check, TrustState};
 pub use version::Version;
 pub use webauthn::{WebAuthnKey, WebAuthnSig};
-pub use whats_new::{WhatsNewFeed, WhatsNewItem, WhatsNewRelease, WhatsNewSection, WHATS_NEW_NAMESPACE, WHATS_NEW_SCHEMA};
+pub use whats_new::{check_feed_size, WhatsNewFeed, WhatsNewItem, WhatsNewRelease, WhatsNewSection, WHATS_NEW_MOST, WHATS_NEW_NAMESPACE, WHATS_NEW_SCHEMA, WHATS_NEW_WARN};
 
 /// The armored signatures in a `.sig` file, of either kind, each exactly as
 /// its bytes are there, its last line's ending with it: a WebAuthn signature

@@ -8030,10 +8030,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     fn program(path: &Path, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::sandbox_git::tests::exec_ready_script(path, text);
     }
 
     /// The bootstrap, run here with `path` its whole `PATH`: its exit code
@@ -9209,9 +9207,7 @@ esac
                 let here = dir.join("plugin");
                 std::fs::create_dir_all(&here).unwrap();
                 let program = here.join("pill-sandbox-mock");
-                std::fs::write(&program, PLUGIN).unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::sandbox_git::tests::exec_ready_script(&program, PLUGIN);
                 let welcomed = sandboxd(&here).await;
                 let data = dir.join("hub");
                 std::fs::create_dir_all(&data).unwrap();
@@ -9504,9 +9500,7 @@ esac
                 std::fs::write(at.join("base"), PLUGIN).unwrap();
                 std::fs::copy(self.here.join("port"), at.join("port")).unwrap();
                 let program = at.join("pill-sandbox-listing");
-                std::fs::write(&program, LISTING_PLUGIN).unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::sandbox_git::tests::exec_ready_script(&program, LISTING_PLUGIN);
                 let provider = self.listing_at(name, &program).await;
                 Listing { provider, at }
             }
@@ -9685,7 +9679,7 @@ esac
             crate::sandboxes::Ledger::new(w.hub.config.data.join("sandbox-jobs.json")).add(crate::sandboxes::Leased { provider: first.provider.id.to_string(), sandbox: "sb-job".into(), job: job.into(), doomed: false, kept: false });
 
             let jobs = w.hub.places.jobs.get().unwrap().clone();
-            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
             let asking = jobs.creating_for_tests().note(asked);
             w.past_settling();
             w.links().reconcile_creates().await;
@@ -9800,7 +9794,7 @@ esac
 
             first.unset("list-fails");
             let jobs = w.hub.places.jobs.get().unwrap().clone();
-            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
             let asking = jobs.creating_for_tests().note(asked);
             w.links().reconcile_creates().await;
             assert_eq!((first.destroyed().len(), w.left_creating().len()), (0, 1), "it may be a job's: never given up on the first look since");
@@ -10239,6 +10233,8 @@ esac
             let held = w.rollout(&at[0]).await;
             let thread = w.thread("Build").await;
             let link = w.ready(&thread, &at).await.expect("served as it is");
+            // Counted as the server reads it, just after the link is up.
+            until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
             assert_eq!(w.serves(&thread), "0.0.1", "what it is, so it is upgraded later");
             assert!(w.links().older_live(&thread).is_some());
             assert_eq!(w.links().use_live(&thread, &at, &EnsureOpts::default()).as_ref(), Some(&link), "handed to the turn that waits, not asked for again");
@@ -10371,6 +10367,8 @@ esac
                 let mut w = World::start(&format!("must-replace-{name}")).await;
                 let at = [w.provider.clone()];
                 let (thread, link) = w.made("Ran before").await;
+                // Counted as the server reads it, just after the link is up.
+                until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
                 // Its sandbox lost once it ran: the next goes on with it.
                 let turns = [
                     TurnMark::Started { harness: None, model: None, member: false, grant: None },
@@ -11071,6 +11069,8 @@ esac
         async fn a_transfer_never_makes_a_sandbox_gone_at_its_provider_again() {
             let mut w = World::start("gone").await;
             let (thread, _) = w.made("Build").await;
+            // Counted as the server reads it, just after the link is up.
+            until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
             assert_eq!(w.reaped().await, 1);
             std::fs::write(w.here.join("expire"), "").unwrap();
             let why = w.links().ensure_connected_for_thread(&thread, None).await.unwrap_err();

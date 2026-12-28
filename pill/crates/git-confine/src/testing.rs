@@ -165,6 +165,12 @@ pub fn good(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// Writes a program (`/bin/sh` running `body`) at `at`, and the folder it is in.
+pub fn write_program(at: &Path, body: &str) {
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    script(at, body);
+}
+
 /// Written by a process of its own: one this process writes may be held open
 /// by another test's child as git runs it ("text file busy").
 fn script(at: &Path, body: &str) {

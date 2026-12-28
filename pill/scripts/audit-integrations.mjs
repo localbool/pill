@@ -271,7 +271,7 @@ const DANGEROUS_ENV = new Set([
   // Never a `SHOPIFY_` prefix: a profile's store is `SHOPIFY_FLAG_STORE`.
   'SHOPIFY_HTTP_PROXY', 'SHOPIFY_HTTPS_PROXY', 'SHOPIFY_NO_PROXY',
 ]);
-const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
+const DANGEROUS_ENV_PREFIXES = ['LD_', 'DYLD_', 'XDG_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_', 'NPM_CONFIG_', 'LUA_INIT_', 'LUA_PATH_', 'LUA_CPATH_', 'BASH_FUNC_', 'BUN_INSPECT_', 'TELEGRAM_PROXY_'];
 const DANGEROUS_ENV_WORDS = ['SKIP_VERIFY', 'NO_VERIFY', 'TLS_REJECT_UNAUTHORIZED', 'DISABLE_SSL', 'INSECURE', 'SKIP_TLS_VERIFY', 'SSL_VERIFY', 'TLS_VERIFY', 'VERIFY_SSL', 'STRICT_SSL', 'CHECK_CERTIFICATE', 'SSLKEYLOG'];
 
 function dangerousEnv(name) {
@@ -289,7 +289,7 @@ function dangerousEnv(name) {
 // still an override's to say its tool's own way (`DISABLE_TELEMETRY:
 // "true"`), and a profile's config folder may be one the node isolates
 // itself (Blender's `BAKU_RUNTIME_DIR`).
-const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME']);
+const ENV_RESERVED_EXTRA = new Set(['GEM_HOME', 'GEM_PATH', 'CLASSPATH', 'EDITOR', 'VISUAL', 'PAGER', 'USER', 'LOGNAME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'TEMP', 'TMP', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'PROGRAMDATA', 'PROGRAMFILES']);
 // What the node sets itself on every run (`HOST_SET_ENV`): the thread a run
 // belongs to, which a manifest must never forge.
 const HOST_SET_ENV = new Set(['PILL_THREAD_ID']);

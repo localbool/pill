@@ -42,6 +42,12 @@ export interface PickerData {
   placing: () => void;
   /** Every model under every harness that runs it, in the kit picker's shape: worked out once for every picker. */
   baseRows: Accessor<readonly KitRow[]>;
+  /**
+   * Whether everything `baseRows` is worked out from is in: the accounts, the harnesses, the models and the workspace,
+   * each read on its own. Before that the rows may be some and not all (pill-router's, with no account's yet), so a
+   * picker opened then takes none of them (`openRows`).
+   */
+  ready: Accessor<boolean>;
   /** The lookups over `baseRows`, made with them. */
   index: Accessor<RowIndex>;
   /** How many times `baseRows` has been worked out: for the tests and the bench. */
@@ -59,8 +65,8 @@ interface Kept {
 const shared = new WeakMap<Model, Kept>();
 
 function make(m: Model): PickerData {
-  const accounts = useSharedRows("account").rows;
-  const harnesses = useSharedRows("harness").rows;
+  const { rows: accounts, whole: accountsLoaded } = useSharedRows("account");
+  const { rows: harnesses, whole: harnessesLoaded } = useSharedRows("harness");
   const added = createMemo(() => harnesses().filter((h) => h.state !== "available").map((h) => str(h.name)));
   const icons = createMemo(() => new Map(harnesses().map((h) => [str(h.name), str(h.icon) || null] as const)));
   // By what the catalogue reads of it (on or off, where it answers, and the models it routes): the workspace row changes for many
@@ -79,6 +85,8 @@ function make(m: Model): PickerData {
   const routing = createMemo(() => routingRead(m.workspace()?.routing) as unknown, { equals: (a, b) => a === b || harnessModelsOf(a) === harnessModelsOf(b) });
   // The catalogue, once for every picker (`pickRows.ts`).
   const cat = makeCatalogue({ models: m.models, added, accounts, authOf, pillRouter, routing });
+  // A model given by a test may not say (`Model.modelsLoaded`): its rows are all there.
+  const ready = createMemo(() => accountsLoaded() && harnessesLoaded() && (m.modelsLoaded?.() ?? true) && (m.workspaceLoaded?.() ?? true));
   return {
     accounts,
     added,
@@ -88,6 +96,7 @@ function make(m: Model): PickerData {
     running,
     placing: () => setPlaced(true),
     baseRows: cat.rows,
+    ready,
     index: cat.index,
     builds: cat.builds,
     favs: useMemberFavs(),

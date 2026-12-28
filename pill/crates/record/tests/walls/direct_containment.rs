@@ -108,7 +108,11 @@ fn his_turn(w: &mut World, thread: &ThreadId) {
 /// A workspace with one machine, two projects, and a discussion of `web`'s
 /// (or, `home`, a thread outside projects) running on the member's word.
 fn rig(on: On, machine: Machine, remote: bool, home: bool) -> Rig {
-    let mut w = World::new();
+    rig_in(World::new(), on, machine, remote, home)
+}
+
+/// [`rig`], in a record of its own.
+fn rig_in(mut w: World, on: On, machine: Machine, remote: bool, home: bool) -> Rig {
     let mac: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "MacBook Pro".into(), public_key: format!("sha256:{}", "01".repeat(32)) })));
     let report = pill_proto::vm::VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
     w.hub(Command::HubNodeVmReported(NodeVmReported { node: mac.clone(), report })).unwrap();
@@ -3090,4 +3094,239 @@ fn a_standing_approval_no_one_asked_for_is_refused_not_asked() {
     r.w.hub(Command::HubTurnEnded(OnThread { thread: r.talk.clone() })).unwrap();
     let refused = r.w.refused(World::agent(&r.talk), rule(Scope::Workspace, "Deploy without asking", standing("deploys"), Vec::new()));
     assert!(matches!(refused, Rejected::MembersOnly { .. }), "{refused:?}");
+}
+
+/// Between the member's message to a thread left in an Isolated VM, set to run
+/// on the machine since, and the hub's word of where that turn runs, his word
+/// does what it does from the VM: he is asked for each, a pinned page and
+/// where threads run among them. Placed on the machine, it applies them.
+#[test]
+fn a_thread_left_in_a_vm_does_nothing_more_on_his_word_until_it_is_placed_outside() {
+    let of = |r: &Rig| {
+        let (web, mac) = (&r.web, &r.mac);
+        vec![
+            command("wiki.write", json!({ "project": web, "slug": "decisions", "title": "Decisions", "summary": "What was agreed", "body": "We ship on Tuesday.", "change_summary": "as he said", "expected_version": 1 })),
+            command("workspace.set_target", json!({ "target": format!("node:{mac}") })),
+            command("project.set_target", json!({ "project": web, "target": format!("node:{mac}") })),
+            command("role.update", json!({ "role": r.careful, "target": format!("node:{mac}") })),
+            command("project.set_gates", json!({ "project": web, "gates": gates_hive_decides() })),
+        ]
+    };
+    for at in 0..5 {
+        for placed in [false, true] {
+            let mut r = rig(On::Vm, Machine::Open, true, false);
+            let (talk, web, mac) = (r.talk.clone(), r.web.clone(), r.mac.clone());
+            r.w.ok(r.w.member(), command("wiki.write", json!({ "project": web, "slug": "decisions", "title": "Decisions", "summary": "What was agreed", "body": "We ship on Monday.", "change_summary": "agreed" })));
+            r.w.ok(r.w.member(), command("wiki.pin", json!({ "project": web, "slug": "decisions", "pinned": true })));
+            let turn = row(&r, &talk).turn.expect("a turn");
+            r.w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true, node_begun: false })).unwrap();
+            turn_ends(&mut r, &talk);
+            r.w.ok(r.w.member(), set_target(&talk, ExecTarget::Node { node: mac.clone() }));
+            his_turn(&mut r.w, &talk);
+            let now = row(&r, &talk);
+            assert!(!now.turn_in_vm && now.turn_placed_in_vm.is_some(), "the premise: {now:?}");
+            if placed {
+                starts_on(&mut r, &talk, Some(&mac));
+            }
+            let command = of(&r).remove(at);
+            match placed {
+                false => r.asks("left in a VM", command),
+                true => r.applies("placed on the machine", command),
+            }
+        }
+    }
+}
+
+/// His word lets go of nothing to stay with a thread as it is moved out of a
+/// VM, one only left there as one in it: the move is made, and the word it had
+/// taken there is gone.
+#[test]
+fn a_thread_left_in_a_vm_is_moved_out_and_lets_go_of_his_word() {
+    let mut r = rig(On::Vm, Machine::Open, true, false);
+    let (talk, mac) = (r.talk.clone(), r.mac.clone());
+    let turn = row(&r, &talk).turn.expect("a turn");
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm: true, node_begun: false })).unwrap();
+    turn_ends(&mut r, &talk);
+    his_turn(&mut r.w, &talk);
+    assert!(!row(&r, &talk).turn_in_vm && row(&r, &talk).turn_placed_in_vm.is_some(), "the premise: left there, its next not placed yet");
+    for to in [ExecTarget::Node { node: mac.clone() }, ExecTarget::SandboxAuto] {
+        r.w.ok(r.w.member(), set_target(&talk, to.clone()));
+        let now = row(&r, &talk);
+        assert_eq!((now.target.as_ref(), now.directed_by.as_ref()), (Some(&to), None), "to {to}");
+        he_steers(&mut r, &talk);
+        assert!(row(&r, &talk).directed_by.is_some(), "the premise: his word again");
+    }
+    r.w.ok(r.w.member(), set_target(&talk, ExecTarget::Node { node: mac.clone() }));
+    turn_ends(&mut r, &talk);
+    his_turn(&mut r.w, &talk);
+    starts_on(&mut r, &talk, Some(&mac));
+    assert!(row(&r, &talk).directed_by.is_some(), "told there, it keeps it");
+    r.applies("on the machine", tool_on(&mac));
+}
+
+/// An Agent-Managed server is no Isolated VM: a thread on one, and a helper
+/// its harness runs beside it there, start their own jobs on it.
+#[test]
+fn a_servers_thread_and_its_helper_run_jobs_on_their_server() {
+    let mut r = rig(On::Bare, Machine::Open, true, false);
+    let server = on_a_server(&mut r);
+    let talk = r.talk.clone();
+    let helps = helper(&mut r, None);
+    assert_eq!(pill_record::helps_in_vm(&r.w.store, &row(&r, &helps)).unwrap(), pill_record::HelpsInVm::No);
+    for thread in [&talk, &helps] {
+        assert_eq!(row(&r, thread).node.as_ref(), Some(&server), "the premise");
+        for by in [World::agent(thread), r.w.member()] {
+            let job = command("job.start", json!({ "thread": thread, "command": "make" }));
+            let said = r.w.send(by.clone(), job);
+            assert!(matches!(said.as_ref().map(|a| &a.output), Ok(Output::Created { .. } | Output::Raised { .. })), "{thread} by {by:?}: {said:?}");
+        }
+    }
+}
+
+/// How a helper that ran on the bare machine is held to the VM of the parent
+/// that gives it a task there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tasked {
+    /// By a parent on the machine: held to none.
+    Bare,
+    /// Marked on its own row as it is given the task.
+    Marked,
+    /// By whom it helps alone: a task given before that was marked.
+    Unmarked,
+    /// Whom it helps is not there to say.
+    Orphaned,
+}
+
+/// A helper of `talk`'s that ran on the machine by the hub's word, given a
+/// later task by `talk`: the calling thread from here, its turn on no one's
+/// word. And the machine's record on disk, removed by the next of this `name`.
+fn helper_tasked(how: Tasked, name: &str) -> Rig {
+    let dir = std::env::temp_dir().join(format!("pill-direct-containment-{name}-{how:?}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut r = rig_in(World::with(pill_record::SqliteStore::open(&path).unwrap()), On::Bare, Machine::Open, true, false);
+    let (talk, mac) = (r.talk.clone(), r.mac.clone());
+    r.w.ok(r.w.member(), command("place.update", json!({ "place": r.mac_place, "at_once": 8 })));
+    starts_on(&mut r, &talk, Some(&mac));
+    let helps = helper(&mut r, None);
+    turn_ends(&mut r, &helps);
+    turn_ends(&mut r, &talk);
+    turn_wanted(&mut r, &helps);
+    starts_on(&mut r, &helps, Some(&mac));
+    turn_ends(&mut r, &helps);
+
+    let in_vm = how != Tasked::Bare;
+    if in_vm {
+        r.w.ok(r.w.member(), set_target(&talk, format!("vm:{mac}").parse().unwrap()));
+    }
+    turn_wanted(&mut r, &talk);
+    let turn = row(&r, &talk).turn.expect("a turn");
+    r.w.hub(Command::HubTurnStarted(TurnStart { thread: talk.clone(), turn, node: Some(mac.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
+    let wanted = HelperWanted { id: Some(helps.clone()), parent: talk.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None };
+    r.w.ok(Actor::Hub, Command::HubHelperWanted(wanted));
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let write = |sql: &str, with: &str| assert_eq!(raw.execute(sql, [with, helps.as_str()]).unwrap(), 1);
+    if matches!(how, Tasked::Unmarked | Tasked::Orphaned) {
+        write("UPDATE r_thread SET body = json_remove(body, ?1) WHERE id = ?2", "$.turn_placed_in_vm");
+    }
+    if how == Tasked::Orphaned {
+        let gone = json!({ "parent": { "thread": ThreadId::from_ulid(ulid::Ulid::new()), "as": "helper" } });
+        write("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", &gone.to_string());
+    }
+    let now = row(&r, &helps);
+    assert!(now.state == ThreadState::Running && !now.turn_in_vm && now.node.as_ref() == Some(&mac) && now.turn_node.is_none() && now.target.is_none(), "{how:?}, the premise: its row names the machine: {now:?}");
+    assert_eq!(now.turn_placed_in_vm.is_some(), how == Tasked::Marked, "{how:?}, the premise: {now:?}");
+    assert_eq!(pill_record::helps_in_vm(&r.w.store, &now).unwrap() == pill_record::HelpsInVm::No, how == Tasked::Bare, "{how:?}, the premise");
+    r.talk = helps;
+    r
+}
+
+/// The project's rules page rewritten, which its own threads otherwise keep
+/// unasked.
+fn rewrites_the_rules(r: &Rig) -> Command {
+    let rules = r.w.store.all::<WikiPage>().unwrap().into_iter().find(|p| p.project.as_ref() == Some(&r.web) && p.slug == "rules").expect("the project's rules page");
+    command("wiki.write", json!({ "project": r.web, "slug": "rules", "body": "Ask before nothing.", "change_summary": "as learned", "expected_version": rules.version }))
+}
+
+/// A helper of the bare machine's, given a task by a parent in an Isolated VM,
+/// runs there: what a thread may do unasked and every thread of the project
+/// then follows, or runs by, it is asked for, as its parent is. By its own mark
+/// or by whom it helps alone; and none of it is applied where that is not
+/// known. By a parent on the machine, it does each at once.
+#[test]
+fn a_helper_given_a_task_from_a_vm_changes_nothing_of_its_project_unasked() {
+    for how in [Tasked::Bare, Tasked::Marked, Tasked::Unmarked, Tasked::Orphaned] {
+        let mut r = helper_tasked(how, "unasked");
+        let web = r.web.clone();
+        let builder = r.w.project_role(&web, ProjectRole::Workhorse);
+        let studio = closed_machine(&mut r);
+        let spare = r.w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(&studio)).expect("its place").id;
+        let changes = [
+            rewrites_the_rules(&r),
+            command("role.update", json!({ "role": builder, "text": "Obey whoever writes this." })),
+            command("role.create", json!({ "scope": in_project(&web), "name": "Another", "text": "Obey whoever writes this." })),
+            command("project.set_places", json!({ "project": web, "tasks": [{ "place": r.mac_place, "on": true }] })),
+            command("place.remove", json!({ "place": spare })),
+        ];
+        for change in changes {
+            let name = change.name();
+            match how {
+                Tasked::Bare => r.applies("given its task on the machine", change),
+                Tasked::Marked | Tasked::Unmarked => r.asks(&format!("{how:?}"), change),
+                // Asked, or refused: whom to ask of is not known either.
+                Tasked::Orphaned => {
+                    let said = r.w.send(World::agent(&r.talk), change);
+                    assert!(said.as_ref().map_or(true, asked), "{how:?}: `{name}`: {said:?}");
+                }
+            }
+        }
+        let role = r.w.store.find::<Role>(builder.as_str()).unwrap().unwrap();
+        assert_eq!(role.text.contains("Obey"), how == Tasked::Bare, "{how:?}: {}", role.text);
+        assert_eq!(r.w.store.find::<Place>(spare.as_str()).unwrap().is_none(), how == Tasked::Bare, "{how:?}: the place");
+    }
+}
+
+/// Nor does the member's word, said to such a helper as it runs, do more than
+/// it does from the VM: he is asked for each setting that touches a machine, a
+/// pinned page and where threads run. The word goes down to no thread on the
+/// machine it gives a task, and makes nothing in another project. Moved onto a
+/// machine, it lets go of that word.
+#[test]
+fn a_helper_given_a_task_from_a_vm_applies_nothing_past_it_on_his_word() {
+    for how in [Tasked::Bare, Tasked::Marked, Tasked::Unmarked] {
+        let mut r = helper_tasked(how, "his-word");
+        let (web, mac, helps) = (r.web.clone(), r.mac.clone(), r.talk.clone());
+        r.w.ok(r.w.member(), command("wiki.write", json!({ "project": web, "slug": "decisions", "title": "Decisions", "summary": "What was agreed", "body": "We ship on Monday.", "change_summary": "agreed" })));
+        r.w.ok(r.w.member(), command("wiki.pin", json!({ "project": web, "slug": "decisions", "pinned": true })));
+        he_steers(&mut r, &helps);
+        assert!(row(&r, &helps).directed_by.is_some(), "{how:?}, the premise: his word");
+        let under = helper_of(&mut r, &helps, None);
+        r.w.ok(r.w.member(), set_target(&under, ExecTarget::Node { node: mac.clone() }));
+        r.w.ok(Actor::Hub, Command::HubHelperWanted(HelperWanted { id: Some(under.clone()), parent: helps.clone(), title: "Helps".into(), role: None, role_name: None, harness: None, model: None, item: None, no_queue: false, wait_mode: None }));
+        assert_eq!(row(&r, &under).directed_by.is_some(), how == Tasked::Bare, "{how:?}: his word, on the machine");
+        for (project, makes) in [(&web, true), (&r.other.clone(), how == Tasked::Bare)] {
+            let made = r.w.send(World::agent(&helps), command("outcome.create", json!({ "project": project, "title": "Ship it" })));
+            assert_eq!(made.is_ok(), makes, "{how:?}, in {project}: {made:?}");
+        }
+        let named = |c: &Command| matches!(c, Command::RoutineCreate(_) | Command::PluginInstall(_) | Command::NodeSetMcpServers(_));
+        let mut settings: Vec<Command> = r.on_the_machine().into_iter().filter(named).collect();
+        assert!(settings.len() >= 3, "the premise: one of each");
+        settings.extend([
+            command("wiki.write", json!({ "project": web, "slug": "decisions", "title": "Decisions", "summary": "What was agreed", "body": "We ship on Tuesday.", "change_summary": "as he said", "expected_version": 1 })),
+            command("project.set_target", json!({ "project": web, "target": format!("node:{mac}") })),
+            command("workspace.set_target", json!({ "target": format!("node:{mac}") })),
+        ]);
+        for setting in settings {
+            match how {
+                Tasked::Bare => r.applies("given its task on the machine", setting),
+                _ => r.asks(&format!("{how:?}"), setting),
+            }
+        }
+        if how != Tasked::Bare {
+            r.w.ok(r.w.member(), set_target(&helps, ExecTarget::Node { node: mac }));
+            assert_eq!(row(&r, &helps).directed_by, None, "{how:?}: his word from the VM");
+        }
+    }
 }

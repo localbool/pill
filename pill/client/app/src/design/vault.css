@@ -1075,15 +1075,6 @@ html:not([data-u-at="phone"]) .vt-col .us-rows:not(.us-checks) .us-row > .us-row
   stroke-width: var(--ic-w, 2);
   margin-inline: 0;
 }
-/* What belongs to the row over it (a grant's limit) stands on the same two edges, its name the quieter ink, and nearer to
-   that row than to the next: whose it is, is seen before it is read. */
-.vt-set-r[data-sub] .vt-set-n {
-  color: var(--u-text-2);
-}
-.vt-set > li[data-limit] > .vt-set-r {
-  min-height: 40px;
-  padding-top: 0;
-}
 /* Who may use it: a name on the start edge, its control filling one track to the end one, and nothing under a name but
    what a card is. */
 .vt-grants .vt-set-l {
@@ -1152,32 +1143,140 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
 .vt-seg-w.u-seg {
   width: 100%;
 }
-/* A limit is as wide as the choice over it: the amount, then its currency, two pills of one height and one fill. */
-.vt-cap-in {
+/* A grant's limit: one pill under the choice, on its two edges, 8 below it. What it is, the amount, its currency: read as
+   one line, and pressed anywhere before the currency to type. It belongs to that choice, so no name of its own stands in
+   the rows' column. */
+.vt-set > li[data-limit] {
+  display: flex;
+  justify-content: flex-end;
+  padding-bottom: 8px;
+}
+.vt-cap {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 88px;
-  gap: 4px 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   width: var(--vt-ctl, 288px);
   max-width: 100%;
 }
-.vt-amt.u-input {
-  width: 100%;
+/* `--_c`: the clear edge over and under the fill, where 36 is painted in the 44 a finger meets. */
+.vt-cap-in {
+  --_c: 0px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) 76px;
+  box-sizing: border-box;
+  height: var(--u-tap);
+  border: 0 solid transparent;
+  border-block-width: var(--_c);
+  border-radius: var(--u-r-pill);
+  background: var(--u-step);
+  background-clip: padding-box;
+}
+.vt-cap-in > * {
+  box-sizing: border-box;
+  height: var(--u-tap);
+  margin-block: calc(-1 * var(--_c));
+}
+/* An amount is never cut short: a long one in a narrow column takes the name's room, and it says "Limit" alone, its last
+   words on a second line that is not shown. */
+.vt-cap-n {
+  overflow: hidden;
+  padding-inline: 14px 4px;
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  line-height: var(--u-tap);
+  cursor: text;
+}
+.vt-cap-n > span {
+  white-space: nowrap;
+}
+/* As wide as what is typed, its end against the currency. Where a box cannot size to its content (iOS 17-26.1, Firefox
+   before 152) it is as wide as its characters (`--n`). */
+.vt-cap-in > .vt-amt {
+  width: calc(var(--n, 6) * 1ch + 4px);
+  min-width: 48px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--u-text);
+  font: var(--u-t-name);
+  font-variant-numeric: tabular-nums;
   text-align: end;
 }
-.vt-cap-in.vt-cap-in > .vt-cur.sel {
+@supports (field-sizing: content) {
+  .vt-cap-in > .vt-amt {
+    width: auto;
+    field-sizing: content;
+  }
+}
+.vt-cap-in > .vt-amt::placeholder {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
+  opacity: 1;
+}
+.vt-cap-in > .vt-amt[aria-invalid="true"] {
+  color: var(--u-fault);
+}
+.vt-cap-in > .vt-cur.sel.pd-sel {
+  isolation: isolate;
   width: 100%;
 }
-.vt-cap-in.vt-cap-in.vt-cap-in > .vt-cur.sel > select {
-  box-sizing: border-box;
+.vt-cap-in > .vt-cur.sel.pd-sel > select {
   width: 100%;
   height: var(--u-tap);
+  background-color: transparent;
+}
+/* No amount yet: its currency is as quiet as "No limit". */
+.vt-amt:placeholder-shown + .vt-cur.vt-cur {
+  --u-text: var(--u-text-2);
+  --text: var(--u-text-2);
+}
+/* The currency's own press, shown under a mouse and by the keyboard: 2 inside the pill, as the choice taken is in its track. */
+.vt-cap-in > .vt-cur::before {
+  content: "";
+  position: absolute;
+  inset-block: calc(var(--_c) + 2px);
+  inset-inline: 4px 2px;
+  z-index: -1;
   border-radius: var(--u-r-pill);
-  background-color: var(--u-step);
+}
+@media (hover: hover) {
+  .vt-cap-in > .vt-cur:hover::before {
+    background: color-mix(in srgb, var(--u-text) 8%, transparent);
+  }
+}
+.vt-cap-in > .vt-cur:has(> select:focus-visible)::before {
+  background: color-mix(in srgb, var(--u-text) 8%, transparent);
 }
 .vt-cap-h {
-  grid-column: 1 / -1;
+  padding-inline: 14px;
   color: var(--u-fault);
   font: var(--u-t-small);
+}
+@media (pointer: coarse) {
+  .vt-set > li[data-limit] {
+    margin-top: -8px;
+  }
+  .vt-cap {
+    gap: 0;
+  }
+  .vt-cap-in {
+    --_c: 4px;
+    border-radius: 18px/22px;
+  }
+}
+html[data-u-at="phone"] .vt-set > li[data-limit] {
+  margin-top: -10px;
+  padding-bottom: 10px;
+}
+html[data-u-at="phone"] .vt-cap {
+  gap: 0;
+  width: 100%;
+}
+html[data-u-at="phone"] .vt-cap-in {
+  --_c: 4px;
+  border-radius: 18px/22px;
 }
 .vt-scope.sel {
   width: var(--vt-ctl, 288px);
@@ -1199,9 +1298,6 @@ html[data-u-at="phone"] .vt-set-r > .vt-set-e:has(> .vt-seg) {
 }
 html[data-u-at="phone"] .vt-set-e > .vt-seg.u-seg {
   width: 100%;
-}
-html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
-  width: 208px;
 }
 
 /* ── a list of names in one field ────────────────────────────────────────────────────────────────────────────── */
@@ -1244,20 +1340,6 @@ html[data-u-at="phone"] .vt-set-e > .vt-cap-in {
     border: 0;
     border-radius: var(--u-r-pill);
     background-clip: border-box;
-  }
-  /* A limit's two pills, and the choice over them, are all painted 36 in the 44 a finger meets. */
-  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > :is(input.vt-amt.u-input, .vt-cur.sel) {
-    height: 44px;
-    min-height: 44px;
-  }
-  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > input.vt-amt.u-input,
-  html .vt-cap-in.vt-cap-in.vt-cap-in.vt-cap-in > .vt-cur.sel > select {
-    height: 44px;
-    min-height: 44px;
-    border: 0 solid transparent;
-    border-block-width: 4px;
-    border-radius: 18px/22px;
-    background-clip: padding-box;
   }
 }
 /* As round as its chips and the 4 round them: a pill while it is one line. */

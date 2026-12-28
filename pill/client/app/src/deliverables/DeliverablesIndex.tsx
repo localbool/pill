@@ -18,7 +18,7 @@ import { Empty, Skeleton } from "../kit/States";
 import { useModel } from "../model";
 import { back, go } from "../route";
 import { listBack } from "../shell/wideBack";
-import { getPlatform } from "../platform";
+import { isForeground, onForegroundEvent } from "../platform/foreground";
 import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
 import { captureOrigin } from "../shell/spatialTransition";
 import { shortAgo } from "../shell/threadOrder";
@@ -400,6 +400,8 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
     keepLibraryView(v);
   };
   let gone = false;
+  /** Whether nobody looks: nothing is read then. */
+  const away = () => !isForeground();
   const sent = inOrder();
   /** What the hub is asked. Words past the longest it reads (`DELIVERABLES_QUERY_MAX`, as many as threads') narrow here alone. */
   const asks = (n: Narrow) => ({ ...(project ? { project } : {}), include_pages: true, limit: PAGE, ...(n.q ? { query: cutQuery(n.q) } : {}), ...(n.kind === "all" ? {} : { kind: n.kind }) });
@@ -430,12 +432,12 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
   /** Reads the list a moment from now, once for all said until then. Hidden, nothing is: it is read as it is seen again. */
   const lookSoon = () => {
     owed = false;
-    if (gone || soon !== undefined || document.hidden) return;
+    if (gone || soon !== undefined || away()) return;
     soon = setTimeout(
       () => {
         soon = undefined;
         // Put away meanwhile: read as it is seen again.
-        if (gone || document.hidden) return;
+        if (gone || away()) return;
         // One on its way may have been read before the change: another follows it.
         if (looking) owed = true;
         else void look();
@@ -513,22 +515,13 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
     () => {
       const unwatch = watchDeliverables(project, (e) => heard(e.deliverables.length || e.pages ? e.deliverables : "any"));
       const unhear = onAnyDeliverableChanged((id) => heard([id]));
-      // An app put away and taken out again (a phone's, most of all) has missed what its line, asleep, was not told.
-      const seen = () => void (document.hidden || lookAfresh());
-      document.addEventListener("visibilitychange", seen);
-      // On the iOS and Android apps the page may say that late, or not at all: the app's own return is heard too.
-      let offResume: (() => void) | undefined;
-      try {
-        const p = getPlatform();
-        if (p.kind === "ios" || p.kind === "android") offResume = p.onResume(lookAfresh);
-      } catch {
-        // No bridge here: the page's own signal alone.
-      }
+      // An app put away and taken out again (a phone's, most of all) has missed what its line, asleep, was not told. Not
+      // one back from under what lay over it a moment (Notification Center, the shade): never put away, it missed nothing.
+      const unsee = onForegroundEvent((e) => e.kind === "return" && lookAfresh());
       return () => {
         unwatch();
         unhear();
-        offResume?.();
-        document.removeEventListener("visibilitychange", seen);
+        unsee();
       };
     },
   );
@@ -556,7 +549,7 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
   createEffect(
     () => true,
     () => {
-      const t = setInterval(() => !document.hidden && void look(), AGAIN_MS);
+      const t = setInterval(() => !away() && void look(), AGAIN_MS);
       const unmet = setTimeout(() => !untrack(greeted) && setFailed(true), GREET_MS);
       return () => (clearInterval(t), clearTimeout(unmet));
     },

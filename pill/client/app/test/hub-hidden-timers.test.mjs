@@ -27,7 +27,8 @@ async function world(t, visibilityState = "visible", kind = "web") {
   Object.defineProperty(globalThis, "document", { value: page, configurable: true, writable: true });
   const [status, setStatus] = createSignal(UP, { ownedWrite: true });
   const resumes = new Set();
-  globalThis.__hubSync = { status, platform: { kind, onResume: (fn) => (resumes.add(fn), () => resumes.delete(fn)) } };
+  const backgrounds = new Set();
+  globalThis.__hubSync = { status, platform: { kind, onResume: (fn) => (resumes.add(fn), () => resumes.delete(fn)), onBackground: (fn) => (backgrounds.add(fn), () => backgrounds.delete(fn)) } };
   const H = await load("shell/hub", {
     "solid-js": `import { createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from ${JSON.stringify(SOLID)};`,
     "../platform": "const getPlatform = () => globalThis.__hubSync.platform;",
@@ -52,6 +53,8 @@ async function world(t, visibilityState = "visible", kind = "web") {
     page,
     win,
     resumes,
+    backgrounds,
+    background: () => ([...backgrounds].forEach((fn) => fn()), flush()),
     resume: (info) => ([...resumes].forEach((fn) => fn(info)), flush()),
     fire: (type) => (win.dispatchEvent(new Event(type)), flush()),
     say: (s) => (setStatus(() => s), flush()),
@@ -168,6 +171,27 @@ test("a return said only by `focus`, by `pageshow`, or by the app itself is a re
       assert.deepEqual([w.now().word, w.now().down], ["Offline", true]);
       w.H.resetSync();
       assert.equal(w.resumes.size, 0, "let go with the store");
+      assert.equal(w.backgrounds.size, 0);
+    });
+  }
+});
+
+test("the app put away with its page still hidden from before: nothing is timed there, as with the page's own word", async (t) => {
+  for (const kind of ["ios", "android"]) {
+    await t.test(kind, async (t) => {
+      const w = await world(t, "visible", kind);
+      w.hide();
+      w.resume({ fromBackground: true });
+      // In front, its page never saying so; then put away again, which only the app says.
+      w.background();
+      w.say(DOWN);
+      w.tick(10 * 60_000);
+      assert.deepEqual([w.now().lingering, w.now().down], [false, false], "ten minutes away count for nothing");
+      w.resume({ fromBackground: true });
+      w.tick(800);
+      assert.deepEqual([w.now().word, w.now().lingering, w.now().down], ["Reconnecting", true, false]);
+      w.tick(19_200);
+      assert.equal(w.now().down, true, "timed from the return");
     });
   }
 });

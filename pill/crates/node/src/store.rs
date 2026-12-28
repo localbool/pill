@@ -23,6 +23,19 @@ use pill_proto::ThreadId;
 use pill_proto::wire::{AskBefore, TOOL_CATALOG_MISSING, ToolSpec, tool_catalog_hash};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+/// What memory alone says of a thread's parent
+/// ([`Store::thread_parent_cached`]). Three answers, so that nothing being
+/// known of a thread is never taken for its having no parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedParent {
+    /// Nothing is noted of the thread: only its row can tell.
+    Unknown,
+    /// The thread's row names no parent.
+    None,
+    /// The parent the thread's row names.
+    Some(ThreadId),
+}
+
 pub struct Store {
     /// A second connection to the same file, read-only, for the reads that
     /// walk every thread's row (or every session's): a reader of a file in
@@ -48,6 +61,19 @@ pub struct Store {
     /// forgotten. Taken only while `db` is held or alone, never `db` while
     /// this is held.
     folders: std::sync::RwLock<HashMap<ThreadId, String>>,
+    /// The parent each thread's row names (`None`: the row names none), so
+    /// whether a thread is under an Isolated VM can be told without waiting
+    /// for `db`. A thread not in here is one nothing is known of, never one
+    /// with no parent ([`CachedParent::Unknown`]).
+    ///
+    /// Kept as `folders` is: written only while `db` is held, from a row just
+    /// made or read there (never from `scan`, whose read may be older than
+    /// the last write), and emptied of a thread forgotten, not here, or whose
+    /// parent does not read. A row's parent is written once, as the row is
+    /// made: no statement changes it after. One that ever does must change or
+    /// remove the thread's entry here too, before it lets go of `db`, or a
+    /// job could run on the machine under a thread kept in a VM.
+    parents: std::sync::RwLock<HashMap<ThreadId, Option<ThreadId>>>,
     /// Counts the writes of pieces to the spool: a writer that read it
     /// before its last read of the spool and sees it unchanged knows no
     /// piece was kept since, and need not read again. Starts at 1, so a
@@ -278,6 +304,48 @@ pub(crate) const THREAD_ID_OF_CHAT_SQL: &str = "SELECT thread FROM threads WHERE
 /// A thread's parent, by the primary key's index; `parent` is stored before
 /// `tools`, so the row's list of tools is never read.
 pub(crate) const THREAD_PARENT_SQL: &str = "SELECT parent FROM threads WHERE thread = ?1";
+
+/// A folder a removed thread's checkpoints were left in
+/// ([`Store::defer_sweeps`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeferredSweep {
+    pub folder: String,
+    /// The threads whose removal left some there, each once: all are to be gone
+    /// from here as it is swept, or what one still here left stays. One alone
+    /// may be kept as `thread`.
+    #[serde(alias = "thread", deserialize_with = "one_or_more")]
+    pub threads: Vec<ThreadId>,
+}
+
+/// A list of threads, or one by itself.
+fn one_or_more<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<ThreadId>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        One(ThreadId),
+        More(Vec<ThreadId>),
+    }
+    Ok(match <Said as serde::Deserialize>::deserialize(from)? {
+        Said::One(thread) => vec![thread],
+        Said::More(threads) => threads,
+    })
+}
+
+/// Every thread's folder and parent, for [`Store::thread_folders_and_parents`].
+/// Each column read is stored before `tools`.
+pub(crate) const THREAD_LINES_SQL: &str = "SELECT thread, folder, parent FROM threads";
+
+/// Where a thread works and which is above it
+/// ([`Store::thread_folders_and_parents`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadLine {
+    pub thread: ThreadId,
+    pub folder: String,
+    /// The thread above it, if any. An error, in words, where what is stored
+    /// is no thread's id, as [`Store::thread_parent`]'s: of this thread alone,
+    /// so one such row leaves the others told.
+    pub parent: Result<Option<ThreadId>, String>,
+}
 
 /// What the retention sweep goes by for a thread's own folder: where it
 /// works, when it was archived (none: open), whether it is followed, and
@@ -557,6 +625,20 @@ CREATE TABLE IF NOT EXISTS thread_harness_sessions (
     updated_at INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (thread_id, slot_id)
 );
+-- Every engine chat a thread has run in, its slots' too, those it has left
+-- since as well (a slot's row names only its chat now): what the pictures
+-- the engine stored are found by as the thread is purged or removed.
+-- `images_owed`: a purge could not take the chat's pictures (it was at
+-- work, or a step failed), and they are to go yet; such a row outlives its
+-- thread's removal. Only added to: a binary from before never reads it.
+CREATE TABLE IF NOT EXISTS thread_chats (
+    thread_id TEXT NOT NULL,
+    chat_id TEXT NOT NULL,
+    images_owed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (thread_id, chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_thread_chats_chat ON thread_chats (chat_id);
+CREATE INDEX IF NOT EXISTS idx_thread_chats_owed ON thread_chats (thread_id, chat_id) WHERE images_owed != 0;
 ";
 
 /// A chat's thread, as the docs' retention pass reads it
@@ -937,6 +1019,16 @@ impl Store {
                 db.execute_batch(&format!("ALTER TABLE thread_harness_sessions ADD COLUMN {column} {kind}"))?;
             }
         }
+        // The chats threads run in now, for a file from before the table (or
+        // written since by a binary from before it). Not needed to run: a
+        // purge looks at these rows too; tried again at the next start.
+        if let Err(err) = db.execute_batch(
+            "INSERT OR IGNORE INTO thread_chats (thread_id, chat_id)
+             SELECT thread, chat FROM threads WHERE chat != ''
+             UNION SELECT thread_id, chat_id FROM thread_harness_sessions WHERE chat_id != '';",
+        ) {
+            eprintln!("pill-node: could not note the chats threads run in; tried again at the next start: {err}");
+        }
         let messages_has = |column: &str| -> rusqlite::Result<bool> {
             let mut statement = db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name = ?1")?;
             statement.exists([column])
@@ -1080,6 +1172,7 @@ impl Store {
             db: Mutex::new(db),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
+            parents: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
             held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
@@ -1110,6 +1203,7 @@ impl Store {
             db: Mutex::new(db),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
+            parents: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
             held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
@@ -1772,6 +1866,32 @@ impl Store {
         self.folders_mut().entry(thread.clone()).or_insert_with(|| folder.to_owned());
     }
 
+    fn parents(&self) -> std::sync::RwLockReadGuard<'_, HashMap<ThreadId, Option<ThreadId>>> {
+        self.parents.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Only while `db` is held.
+    fn parents_mut(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<ThreadId, Option<ThreadId>>> {
+        self.parents.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Notes the parent a thread's row names, over whatever was noted: only
+    /// while `db` is held, so a thread forgotten meanwhile is never noted.
+    fn note_parent(&self, thread: &ThreadId, parent: Option<&ThreadId>) {
+        if self.parents().get(thread).is_some_and(|noted| noted.as_ref() == parent) {
+            return;
+        }
+        self.parents_mut().insert(thread.clone(), parent.cloned());
+    }
+
+    /// Takes `thread`'s parent out of memory, as it is after a restart: for a
+    /// test that starts cold, or that wrote the row's parent past the store.
+    #[cfg(test)]
+    pub(crate) fn uncache_parent_for_test(&self, thread: &ThreadId) {
+        let _db = self.db();
+        self.parents_mut().remove(thread);
+    }
+
     /// `db` itself, held by a test for as long as it likes: what a busy
     /// file does to everyone else waiting for it.
     #[cfg(test)]
@@ -1818,6 +1938,82 @@ impl Store {
             .db()
             .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0))
             .optional()?)
+    }
+
+    /// The folders kept by [`Store::defer_sweeps`], oldest first.
+    pub fn deferred_sweeps(&self) -> anyhow::Result<Vec<DeferredSweep>> {
+        Ok(self.meta(DEFERRED_SWEEPS_KEY)?.map(|kept| serde_json::from_str(&kept)).transpose()?.unwrap_or_default())
+    }
+
+    /// Keeps `folders`, where the checkpoints of `thread`, being removed, could
+    /// not be let go ([`crate::checkpoints::forget_for_removal`]), for a later
+    /// sweep: each once, as the newest, [`DEFERRED_SWEEPS_MOST`] in all. One
+    /// kept already for other threads is kept for those too, but for those gone
+    /// from here since: whichever sweep `thread` waits for takes theirs with it.
+    pub fn defer_sweeps(&self, thread: &ThreadId, folders: &[String]) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|tx, kept| {
+            let mut is_here = tx.prepare(THREAD_EXISTS_SQL)?;
+            for folder in folders {
+                let before = match kept.iter().position(|other| other.folder == *folder) {
+                    Some(at) => kept.remove(at).threads,
+                    None => Vec::new(),
+                };
+                let mut waits = Vec::with_capacity(before.len() + 1);
+                for other in before {
+                    if other != *thread && is_here.exists([other.as_str()])? {
+                        waits.push(other);
+                    }
+                }
+                waits.push(thread.clone());
+                kept.push(DeferredSweep { folder: folder.clone(), threads: waits });
+            }
+            let over = kept.len().saturating_sub(DEFERRED_SWEEPS_MOST);
+            if over > 0 {
+                tracing::warn!(folders = ?&kept[..over], "too many folders wait to be swept of removed threads' checkpoints: the oldest are left as they are");
+                kept.drain(..over);
+            }
+            Ok(())
+        })
+    }
+
+    /// `folder` was swept of what the threads `gone` left there: it waits for no
+    /// sweep any more, but for the other threads it is kept for.
+    pub fn settle_deferred_sweep(&self, folder: &str, gone: &[ThreadId]) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|_, kept| {
+            if let Some(at) = kept.iter().position(|other| other.folder == folder) {
+                kept[at].threads.retain(|thread| !gone.contains(thread));
+                if kept[at].threads.is_empty() {
+                    kept.remove(at);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Reads, changes and writes them back in one step. What does not read is
+    /// taken as none, warned of, and written over.
+    fn change_deferred_sweeps(&self, change: impl FnOnce(&Connection, &mut Vec<DeferredSweep>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let said: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY], |row| row.get(0)).optional()?;
+        let mut kept: Vec<DeferredSweep> = match said.as_deref().map(serde_json::from_str).transpose() {
+            Ok(kept) => kept.unwrap_or_default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the folders waiting to be swept of removed threads' checkpoints do not read: they are forgotten, and what was left there may stay");
+                Vec::new()
+            }
+        };
+        change(&tx, &mut kept)?;
+        if kept.is_empty() {
+            tx.execute("DELETE FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY])?;
+        } else {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+                [DEFERRED_SWEEPS_KEY, &serde_json::to_string(&kept)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
@@ -1893,8 +2089,9 @@ impl Store {
     /// so is its first block, so nothing it says is taken for what came
     /// before.
     pub fn add_thread(&self, row: &ThreadRow) -> anyhow::Result<()> {
-        let db = self.db();
-        let base: u64 = db
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let base: u64 = tx
             .query_row("SELECT seq FROM thread_bases WHERE thread = ?1", [row.thread.as_str()], |r| r.get::<_, i64>(0))
             .optional()?
             .map(|seq| seq.max(0) as u64)
@@ -1903,7 +2100,7 @@ impl Store {
             0 => (0, row.merge.clone()),
             base => (base as i64, serde_json::to_string(&crate::entries::MergeState { seq: base, block: base, ..Default::default() })?),
         };
-        let made = db.execute(
+        let made = tx.execute(
             "INSERT OR IGNORE INTO threads (thread, chat, title, harness, model, folder, parent, token, quiet_after_ms, created_at, ask_before, effort, acked, merge, run_auth)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
@@ -1924,11 +2121,26 @@ impl Store {
                 row.run_auth.map(crate::grants::RunAuth::as_str)
             ],
         )?;
-        // Only a row made now: one already here keeps the folder it has.
+        if made > 0 {
+            Self::note_chat(&tx, &row.thread, &row.chat)?;
+        }
+        tx.commit()?;
+        // Only a row made now: one already here keeps the folder and the
+        // parent it has.
         if made > 0 {
             self.folders_mut().insert(row.thread.clone(), row.folder.clone());
+            self.parents_mut().insert(row.thread.clone(), row.parent.clone());
         }
         drop(db);
+        Ok(())
+    }
+
+    /// `thread` runs in `chat` from now ([`Store::chats_of_thread`]), in the
+    /// same step as the row that says so. What is owed of it stays owed.
+    fn note_chat(db: &Connection, thread: &ThreadId, chat: &str) -> rusqlite::Result<()> {
+        if !chat.is_empty() {
+            db.prepare_cached("INSERT OR IGNORE INTO thread_chats (thread_id, chat_id) VALUES (?1, ?2)")?.execute([thread.as_str(), chat])?;
+        }
         Ok(())
     }
 
@@ -1959,14 +2171,15 @@ impl Store {
         })
     }
 
-    /// A thread's whole row by `column`, its folder noted while `db` is
-    /// still held.
+    /// A thread's whole row by `column`, its folder and parent noted while
+    /// `db` is still held.
     fn thread_where(&self, column: &str, value: &str) -> anyhow::Result<Option<ThreadRow>> {
         let sql = format!("SELECT {} FROM threads WHERE {column} = ?1", Self::THREAD_COLUMNS);
         let db = self.db();
         let row = db.query_row(&sql, [value], Self::read_thread).optional()?;
         if let Some(row) = &row {
             self.note_folder(&row.thread, &row.folder);
+            self.note_parent(&row.thread, row.parent.as_ref());
         }
         drop(db);
         Ok(row)
@@ -2046,17 +2259,38 @@ impl Store {
     /// The parent of `thread`, as [`Store::thread`] reads it, without reading
     /// the rest of its row (nor its list of tools): `None` for a thread not
     /// here and for one with no parent. A parent stored that is no thread id
-    /// is an error, as it is to [`Store::thread`]. On `db`, as
-    /// [`Store::thread_id_of_chat`]; its folder is not noted.
+    /// is an error, as it is to [`Store::thread`]. Always the row itself, on
+    /// `db`, as [`Store::thread_id_of_chat`], never what is noted; its folder
+    /// is not noted. What the row says is noted for
+    /// [`Store::thread_parent_cached`] while `db` is still held, and what was
+    /// noted is dropped where there is no row or it does not read.
     pub fn thread_parent(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadId>> {
-        let parent = self
-            .db()
+        let db = self.db();
+        let read = db
             .query_row(THREAD_PARENT_SQL, [thread.as_str()], |row| match row.get::<_, Option<String>>(0)? {
                 Some(_) => Self::read_thread_id(row, 0).map(Some),
                 None => Ok(None),
             })
-            .optional()?;
-        Ok(parent.flatten())
+            .optional();
+        match &read {
+            Ok(Some(parent)) => self.note_parent(thread, parent.as_ref()),
+            Ok(None) | Err(_) => {
+                self.parents_mut().remove(thread);
+            }
+        }
+        drop(db);
+        Ok(read?.flatten())
+    }
+
+    /// The parent of `thread`, from memory alone, never a wait on `db`. One
+    /// not noted (yet) is [`CachedParent::Unknown`], which says nothing of
+    /// whether it has a parent: [`Store::thread_parent`] does.
+    pub fn thread_parent_cached(&self, thread: &ThreadId) -> CachedParent {
+        match self.parents().get(thread) {
+            None => CachedParent::Unknown,
+            Some(None) => CachedParent::None,
+            Some(Some(parent)) => CachedParent::Some(parent.clone()),
+        }
     }
 
     /// Every thread's whole row. Reads `effort`, stored after each row's
@@ -2117,6 +2351,35 @@ impl Store {
     /// [`Store::thread_chats`], without reading the lists of tools.
     pub fn thread_folders(&self) -> anyhow::Result<Vec<(ThreadId, String)>> {
         self.thread_pairs("SELECT thread, folder FROM threads")
+    }
+
+    /// Every thread here with the folder it works in and the thread above it,
+    /// in no order, in one read: as [`Store::thread_folders`], without
+    /// reading the lists of tools.
+    pub fn thread_folders_and_parents(&self) -> anyhow::Result<Vec<ThreadLine>> {
+        let db = self.scan();
+        let mut statement = db.prepare(THREAD_LINES_SQL)?;
+        let rows = statement
+            .query_map([], |row| {
+                let parent = match row.get::<_, Option<String>>(2) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(_)) => Self::read_thread_id(row, 2).map(Some),
+                    Err(err) => Err(err),
+                };
+                Ok(ThreadLine { thread: Self::read_thread_id(row, 0)?, folder: row.get(1)?, parent: parent.map_err(|err| err.to_string()) })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A number that is another once anything was written to the file since it
+    /// was last read: while it is the same, a walk over the threads finds
+    /// what it did. None where the walks have no connection of their own
+    /// ([`Store::scan`]): SQLite does not count a connection's own writes.
+    pub fn walks_version(&self) -> anyhow::Result<Option<i64>> {
+        let Some(scan) = &self.scan_db else { return Ok(None) };
+        let scan = scan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Some(scan.query_row("PRAGMA data_version", [], |row| row.get(0))?))
     }
 
     fn thread_pairs(&self, sql: &str) -> anyhow::Result<Vec<(ThreadId, String)>> {
@@ -2345,6 +2608,73 @@ impl Store {
         )?)
     }
 
+    /// Whether a thread here other than `thread` runs in `chat`
+    /// ([`Store::has_thread_or_slot_chat`]) or ran in it: what is kept by
+    /// the chat is then not `thread`'s alone to take. One that ran in it and
+    /// only owes its pictures' removal has no claim to them.
+    pub fn other_thread_uses_chat(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.db().query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE chat = ?1 AND thread != ?2)
+                 OR EXISTS(SELECT 1 FROM thread_harness_sessions WHERE chat_id = ?1 AND thread_id != ?2)
+                 OR EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1 AND thread_id != ?2 AND images_owed = 0)",
+            params![chat, thread.as_str()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether `chat` is or was a thread's here, one whose pictures are
+    /// still to go included.
+    pub fn names_chat(&self, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.has_thread_or_slot_chat(chat)? || self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1)", [chat], |row| row.get(0))?)
+    }
+
+    /// Every engine chat `thread` has run in, those it has left included.
+    pub fn chats_of_thread(&self, thread: &ThreadId) -> anyhow::Result<Vec<String>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT chat_id FROM thread_chats WHERE thread_id = ?1 ORDER BY chat_id")?;
+        let chats = statement.query_map([thread.as_str()], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(chats)
+    }
+
+    /// The pictures of `thread`'s chat `chat` are still to go
+    /// (`crate::retention::retry_owed_images`).
+    pub fn owe_images(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.db().execute(
+            "INSERT INTO thread_chats (thread_id, chat_id, images_owed) VALUES (?1, ?2, 1) ON CONFLICT (thread_id, chat_id) DO UPDATE SET images_owed = 1",
+            [thread.as_str(), chat],
+        )?;
+        Ok(())
+    }
+
+    /// [`Store::owe_images`] of every chat `thread` has run in.
+    pub fn owe_thread_images(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.db().execute("UPDATE thread_chats SET images_owed = 1 WHERE thread_id = ?1", [thread.as_str()])?;
+        Ok(())
+    }
+
+    /// The pictures of `thread`'s chat `chat` are gone: owed no longer, and
+    /// with the thread gone too, nothing more is kept of the chat.
+    pub fn images_purged(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute("UPDATE thread_chats SET images_owed = 0 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed != 0", [thread.as_str(), chat])?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
+            [thread.as_str(), chat],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The chats whose pictures are still to go, with the thread each was
+    /// purged for: `thread`'s, or every thread's, one removed since included.
+    pub fn images_owed(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String)>> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT thread_id, chat_id FROM thread_chats WHERE images_owed != 0 AND (?1 IS NULL OR thread_id = ?1) ORDER BY thread_id, chat_id")?;
+        let owed = statement.query_map([thread.map(ThreadId::as_str)], |row| Ok((Self::read_thread_id(row, 0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(owed)
+    }
+
     /// The threads archived before `before_ms` and not followed (`live`).
     /// `archived_at` is stored after a row's list of tools: as
     /// [`Store::lifecycle_dirs`], read on the walks' own connection.
@@ -2485,13 +2815,17 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table} WHERE thread = ?1"), [thread.as_str()])?;
         }
         tx.execute("DELETE FROM thread_harness_sessions WHERE thread_id = ?1", [thread.as_str()])?;
+        // But for a chat whose pictures are still to go ([`Store::images_owed`]).
+        tx.execute("DELETE FROM thread_chats WHERE thread_id = ?1 AND images_owed = 0", [thread.as_str()])?;
         // What is kept of the thread under its id beside the rows: its API
         // models ([`crate::node::Shared::api_models`]).
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
         tx.commit()?;
-        // Still under `db`: no look at the row can put the folder back.
+        // Still under `db`: no look at the row can put the folder or the
+        // parent back.
         self.folders_mut().remove(thread);
+        self.parents_mut().remove(thread);
         self.held_keys.forget(thread);
         drop(db);
         // Nor is it said again, should a thread of the same id come.
@@ -2881,13 +3215,19 @@ impl Store {
     /// old chat still runs ([`Store::append_following`] keeps this) or had
     /// already ended. False when the thread is not here or already there.
     pub fn set_thread_chat_at(&self, thread: &ThreadId, chat: &str, at: u64) -> anyhow::Result<bool> {
-        let changed = self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "UPDATE threads SET chat = ?2, merge = CASE WHEN json_valid(merge) \
                  THEN json_remove(json_set(merge, '$.journal', ?3, '$.journal_era', COALESCE(json_extract(merge, '$.journal_era'), 0) + 1), '$.journal_restarting') \
                  ELSE json_object('journal', ?3, 'journal_era', 1) END \
              WHERE thread = ?1 AND chat <> ?2",
             params![thread.as_str(), chat, at as i64],
         )?;
+        if changed == 1 {
+            Self::note_chat(&tx, thread, chat)?;
+        }
+        tx.commit()?;
         Ok(changed == 1)
     }
 
@@ -2896,13 +3236,17 @@ impl Store {
     /// where it runs as they are now, at no older generation than it was.
     #[allow(clippy::too_many_arguments)]
     pub fn note_slot_turn(&self, thread: &ThreadId, slot_id: &str, harness: &str, chat: &str, cwd: &str, fingerprint: &str, incarnation: &str, at: i64) -> anyhow::Result<()> {
-        self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
             "INSERT INTO thread_harness_sessions (thread_id, slot_id, harness, chat_id, cwd, state, updated_at, execution_fingerprint, workspace_incarnation) \
              VALUES (?1, ?2, ?3, ?4, ?5, 'foreground', ?6, ?7, ?8) \
              ON CONFLICT (thread_id, slot_id) DO UPDATE SET harness = excluded.harness, chat_id = excluded.chat_id, cwd = excluded.cwd, state = 'foreground', \
              updated_at = excluded.updated_at, execution_fingerprint = excluded.execution_fingerprint, workspace_incarnation = excluded.workspace_incarnation",
             params![thread.as_str(), slot_id, harness, chat, cwd, at, fingerprint, incarnation],
         )?;
+        Self::note_chat(&tx, thread, chat)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -2923,7 +3267,9 @@ impl Store {
     /// says so with false.
     pub fn set_harness_session(&self, thread: &ThreadId, slot: &HarnessSlot) -> anyhow::Result<bool> {
         let point = &slot.checkpoint;
-        let changed = self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let changed = tx.execute(
             "INSERT INTO thread_harness_sessions (thread_id, slot_id, harness, chat_id, session_id, cwd, last_seen_seq, used_tokens, generation, state, updated_at, \
              thread_version, covered_through_seq, execution_fingerprint, workspace_incarnation, clean_turn_boundary, left_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) \
@@ -2954,6 +3300,10 @@ impl Store {
                 point.left_at
             ],
         )?;
+        if changed > 0 {
+            Self::note_chat(&tx, thread, &slot.chat_id)?;
+        }
+        tx.commit()?;
         Ok(changed > 0)
     }
 
@@ -4430,6 +4780,13 @@ fn checkpoint_now(db: &Connection) {
 /// ([`crate::node::Shared::api_models`]): let go with the thread.
 pub const API_MODELS_META: &str = "api_models:";
 
+/// The `meta` key the folders still to be swept of removed threads'
+/// checkpoints are kept under ([`Store::defer_sweeps`]).
+const DEFERRED_SWEEPS_KEY: &str = "deferred_checkpoint_sweeps";
+
+/// The most folders [`Store::defer_sweeps`] keeps: past it the oldest go.
+pub const DEFERRED_SWEEPS_MOST: usize = 128;
+
 /// Where the store keeps, by thread, what its next turn is owed of ended
 /// background work ([`Store::note_ended_work`]).
 const ENDED_WORK_META: &str = "ended_work:";
@@ -4963,6 +5320,73 @@ mod tests {
         assert!(store.set_thread_chat_at(&thread, "chat-fresh", 0).unwrap());
         let fresh = state(&store);
         assert_eq!((fresh.journal, fresh.journal_era), (0, 4));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every chat a thread runs in is kept as one of its own, by each write
+    /// that names one, and stays so once its slot has moved to another; a
+    /// thread removed keeps only those whose pictures are still to go.
+    #[test]
+    fn a_thread_keeps_every_chat_it_has_run_in() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        // Here already: the chat of the row not written is not its.
+        store.add_thread(&ThreadRow { chat: "never".into(), ..made.clone() }).unwrap();
+        let thread = &made.thread;
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-1", "/w", "f", "i", 1).unwrap();
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        assert!(!store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-2", "/w", "f", "i", 2).unwrap();
+        let slot = store.harness_session(thread, "fg:claude-code").unwrap().unwrap();
+        assert!(store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:codex".into(), chat_id: "c-3".into(), generation: 5, ..slot.clone() }).unwrap());
+        assert!(!store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:codex".into(), chat_id: "stale".into(), generation: 4, ..slot.clone() }).unwrap());
+        assert!(store.set_harness_session(thread, &HarnessSlot { slot_id: "fg:pi".into(), chat_id: String::new(), ..slot }).unwrap());
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1", "c-2", "c-3"]);
+        assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        // One it has left is still its own, until all it owes is its end.
+        assert!(store.names_chat("c-1").unwrap() && !store.names_chat("never").unwrap());
+        assert!(!store.has_thread_or_slot_chat("c-1").unwrap());
+        assert!(store.other_thread_uses_chat(&other.thread, "c-1").unwrap() && !store.other_thread_uses_chat(thread, "c-1").unwrap());
+        store.owe_images(thread, "c-1").unwrap();
+        assert!(!store.other_thread_uses_chat(&other.thread, "c-1").unwrap());
+        store.note_slot_turn(thread, "fg:claude-code", "claude-code", "c-1", "/w", "f", "i", 3).unwrap();
+        assert_eq!(store.images_owed(None).unwrap(), [(thread.clone(), "c-1".to_owned())], "run in again, it is owed still");
+        store.images_purged(thread, "c-1").unwrap();
+        assert!(store.images_owed(Some(thread)).unwrap().is_empty());
+        assert_eq!(store.chats_of_thread(thread).unwrap().len(), 3, "purged, it is the thread's still");
+        store.owe_images(thread, "c-3").unwrap();
+        store.forget_thread(thread).unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3"], "only what is owed outlives it");
+        assert!(store.images_owed(Some(&other.thread)).unwrap().is_empty());
+        store.images_purged(thread, "c-3").unwrap();
+        assert!(store.chats_of_thread(thread).unwrap().is_empty() && !store.names_chat("c-3").unwrap());
+        assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file from before the table gains the chats its threads and slots
+    /// name, once each, at its next open; what is owed is kept by each.
+    #[test]
+    fn a_file_from_before_gains_the_chats_its_threads_run_in() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut IdGen::new()) };
+        store.add_thread(&made).unwrap();
+        for (slot, chat) in [("a", "c-1"), ("b", "c-2")] {
+            store.note_slot_turn(&made.thread, slot, "claude-code", chat, "/w", "f", "i", 1).unwrap();
+        }
+        store.db().execute_batch("DROP TABLE thread_chats").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.chats_of_thread(&made.thread).unwrap(), ["c-1", "c-2"]);
+        store.owe_images(&made.thread, "c-2").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.images_owed(None).unwrap(), [(made.thread.clone(), "c-2".to_owned())]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6675,6 +7099,135 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every thread is read with its folder and the thread above it; one whose
+    /// parent is no thread's id says so for itself alone.
+    #[test]
+    fn every_threads_folder_and_parent_are_read_at_once() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let top = ThreadRow { folder: "/work/top".into(), ..row(&mut ids) };
+        let helper = ThreadRow { folder: "/work/helper".into(), parent: Some(top.thread.clone()), ..row(&mut ids) };
+        let bad = ThreadRow { folder: "/work/bad".into(), ..row(&mut ids) };
+        for row in [&top, &helper, &bad] {
+            store.add_thread(row).unwrap();
+        }
+        store.db().execute("UPDATE threads SET parent = 'not-a-thread' WHERE thread = ?1", [bad.thread.as_str()]).unwrap();
+        let lines = store.thread_folders_and_parents().unwrap();
+        assert_eq!(lines.len(), 3);
+        let of = |row: &ThreadRow| lines.iter().find(|line| line.thread == row.thread).unwrap();
+        assert_eq!(*of(&top), ThreadLine { thread: top.thread.clone(), folder: "/work/top".into(), parent: Ok(None) });
+        assert_eq!(*of(&helper), ThreadLine { thread: helper.thread.clone(), folder: "/work/helper".into(), parent: Ok(Some(top.thread.clone())) });
+        assert_eq!(of(&bad).folder, "/work/bad");
+        assert!(of(&bad).parent.as_ref().unwrap_err().contains("not a thread id: not-a-thread"), "{:?}", of(&bad));
+        store.db().execute("UPDATE threads SET thread = 'nor-this' WHERE thread = ?1", [bad.thread.as_str()]).unwrap();
+        assert!(store.thread_folders_and_parents().is_err(), "a row whose thread cannot be told");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The walks' version stays while nothing is written, and is another once
+    /// something was; with no connection of their own there is none to go by.
+    #[test]
+    fn the_walks_version_changes_with_every_write() {
+        let (mut store, dir) = store();
+        let mut ids = IdGen::new();
+        let at = |store: &Store| store.walks_version().unwrap().expect("the walks have a connection");
+        let first = at(&store);
+        store.thread_folders().unwrap();
+        assert_eq!(at(&store), first);
+        let a = row(&mut ids);
+        store.add_thread(&a).unwrap();
+        let added = at(&store);
+        assert_ne!(added, first);
+        assert_eq!(at(&store), added);
+        store.forget_thread(&a.thread).unwrap();
+        assert_ne!(at(&store), added);
+        store.scan_db = None;
+        assert_eq!(store.walks_version().unwrap(), None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The folders a later sweep is owed: each once, as the newest, the oldest
+    /// let go past the most kept, and there after the node starts again.
+    #[test]
+    fn the_folders_owed_a_sweep_are_kept_once_and_bounded() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let mut ids = IdGen::new();
+        let [first, second]: [ThreadId; 2] = [ids.id(1), ids.id(2)];
+        let named = |range: std::ops::Range<usize>| range.map(|n| format!("/work/{n}")).collect::<Vec<_>>();
+        let of = |thread: &ThreadId, folder: &str| DeferredSweep { folder: folder.into(), threads: vec![thread.clone()] };
+        let settle = |thread: &ThreadId, folder: &str| store.settle_deferred_sweep(folder, std::slice::from_ref(thread)).unwrap();
+        assert!(store.deferred_sweeps().unwrap().is_empty());
+        store.defer_sweeps(&first, &named(0..3)).unwrap();
+        store.defer_sweeps(&second, &named(0..1)).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&first, "/work/2"), of(&second, "/work/0")]);
+        settle(&first, "/work/2");
+        settle(&first, "/work/not-kept");
+        // Read before the second's removal left some there too.
+        settle(&first, "/work/0");
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&second, "/work/0")]);
+
+        store.defer_sweeps(&first, &named(10..10 + DEFERRED_SWEEPS_MOST - 1)).unwrap();
+        let kept = store.deferred_sweeps().unwrap();
+        assert_eq!(kept.len(), DEFERRED_SWEEPS_MOST);
+        assert_eq!(kept[..2], [of(&second, "/work/0"), of(&first, "/work/10")], "the oldest went");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), kept);
+
+        // What does not read is said, and written over by the next.
+        store.set_meta(DEFERRED_SWEEPS_KEY, "not a list").unwrap();
+        assert!(store.deferred_sweeps().is_err());
+        store.defer_sweeps(&first, &named(5..6)).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/5")]);
+        store.settle_deferred_sweep("/work/5", &[first]).unwrap();
+        assert_eq!(store.meta(DEFERRED_SWEEPS_KEY).unwrap(), None, "nothing is left of none");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder is kept for each thread whose removal left some there, while it
+    /// is here: settled for one, it waits for the others. One gone from here is
+    /// dropped as the next comes, so the list grows with no thread long gone.
+    /// One kept for a thread by itself reads.
+    #[test]
+    fn a_folder_owed_a_sweep_waits_for_each_thread_that_left_some() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let [first, second, third] = [(); 3].map(|()| {
+            let row = row(&mut ids);
+            store.add_thread(&row).unwrap();
+            row.thread
+        });
+        let work = ["/work".to_owned()];
+        let waits_for = || store.deferred_sweeps().unwrap().into_iter().map(|left| (left.folder, left.threads)).collect::<Vec<_>>();
+        let kept = |folder: &str, threads: &[&ThreadId]| (folder.to_owned(), threads.iter().map(|thread| (*thread).clone()).collect::<Vec<_>>());
+        store.defer_sweeps(&first, &work).unwrap();
+        store.defer_sweeps(&first, &["/other".to_owned()]).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&first, &second])], "each once, and the folder the newest");
+        store.settle_deferred_sweep("/work", std::slice::from_ref(&second)).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&first])]);
+        store.settle_deferred_sweep("/work", &[second.clone(), first.clone()]).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first])]);
+
+        store.defer_sweeps(&first, &work).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        store.forget_thread(&first).unwrap();
+        store.defer_sweeps(&third, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&second, &third])]);
+
+        store.set_meta(DEFERRED_SWEEPS_KEY, &format!(r#"[{{"folder":"/work","thread":"{second}"}}]"#)).unwrap();
+        assert_eq!(waits_for(), [kept("/work", &[&second])]);
+        store.defer_sweeps(&third, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/work", &[&second, &third])]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Whatever is written through the node's own connection is read at
     /// once by the walks on the other: added, changed and forgotten.
     #[test]
@@ -7181,7 +7734,7 @@ mod tests {
     fn the_startup_walks_read_no_column_at_or_past_the_list_of_tools() {
         let check = |db: &Connection| {
             let tools = tools_at(db);
-            for sql in [STARTUP_THREADS_SQL, LIVE_THREAD_IDS_SQL] {
+            for sql in [STARTUP_THREADS_SQL, LIVE_THREAD_IDS_SQL, THREAD_LINES_SQL] {
                 let columns = threads_columns_read(db, sql);
                 assert!(columns.iter().all(|&at| at < tools), "{sql} reads columns {columns:?}, the list of tools is at {tools}");
             }
@@ -7382,6 +7935,104 @@ mod tests {
         let err = store.thread_parent(&bad.thread).expect_err("a parent that is not a thread id");
         assert!(format!("{err:#}").contains("not a thread id: not-a-thread"), "{err:#}");
         assert!(store.thread(&bad.thread).is_err(), "as the whole row's look refuses it");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thread's parent is in memory from the moment its row is made or read
+    /// on `db`, as the row says it, and is unknown (never none) for a thread
+    /// never here, forgotten, not looked at since the store was opened, or
+    /// whose parent does not read. A row already here keeps its own, a walk on
+    /// the other connection notes nothing, and the look never waits on `db`.
+    #[test]
+    fn a_threads_parent_in_memory_is_its_rows_or_unknown() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let unknown = row(&mut ids);
+        assert_eq!(store.thread_parent_cached(&unknown.thread), CachedParent::Unknown, "never here");
+        assert_eq!(store.thread_parent(&unknown.thread).unwrap(), None);
+        assert!(store.thread(&unknown.thread).unwrap().is_none());
+        assert_eq!(store.thread_parent_cached(&unknown.thread), CachedParent::Unknown, "a look that finds no row notes none");
+
+        let top = row(&mut ids);
+        store.add_thread(&top).unwrap();
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None);
+        let helper = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&helper).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+
+        // Added again under another parent, or none: the row stays, and so
+        // does what is noted; nor is anything noted where nothing was.
+        for parent in [None, Some(unknown.thread.clone())] {
+            store.add_thread(&ThreadRow { parent, ..helper.clone() }).unwrap();
+            assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        }
+        store.uncache_parent_for_test(&helper.thread);
+        store.add_thread(&ThreadRow { parent: None, ..helper.clone() }).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "what was asked for is not what the row says");
+
+        // Each look on `db` notes what the row says; none on the other
+        // connection, nor one that reads no parent, does.
+        assert!(store.thread_for_follow(&helper.thread).unwrap().is_some());
+        assert!(store.threads().unwrap().iter().any(|row| row.thread == helper.thread));
+        store.startup_threads().unwrap();
+        store.thread_folder(&helper.thread).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), Some(top.thread.clone()));
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        for by_chat in [false, true] {
+            for row in [&helper, &top] {
+                store.uncache_parent_for_test(&row.thread);
+                let read = if by_chat { store.thread_of_chat(&row.chat) } else { store.thread(&row.thread) };
+                assert_eq!(read.unwrap().expect("its row").parent, row.parent);
+            }
+            assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+            assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None);
+        }
+
+        // A row changed past the store: the next look on `db` puts right what
+        // was noted, and drops it where the parent does not read.
+        let set_parent = |parent: Option<&str>| {
+            assert_eq!(store.db().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", params![helper.thread.as_str(), parent]).unwrap(), 1);
+        };
+        set_parent(None);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::None);
+        set_parent(Some(top.thread.as_str()));
+        assert!(store.thread(&helper.thread).unwrap().is_some());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        set_parent(Some("not-a-thread"));
+        assert!(store.thread_parent(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a parent that does not read");
+        set_parent(Some(top.thread.as_str()));
+        store.thread_parent(&helper.thread).unwrap();
+
+        // From memory while `db` is held by someone else.
+        let store_ref = &store;
+        let (thread, parent) = (helper.thread.clone(), top.thread.clone());
+        assert!(done_while_held(store.db(), move || {
+            assert_eq!(store_ref.thread_parent_cached(&thread), CachedParent::Some(parent));
+        }));
+
+        // Forgotten: unknown, and so it stays however it is looked for; made
+        // again, it has the parent it is made with.
+        store.forget_thread(&helper.thread).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None, "only the forgotten thread goes");
+        store.add_thread(&ThreadRow { parent: None, ..helper.clone() }).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::None);
+
+        // A row gone past the store.
+        assert_eq!(store.db().execute("DELETE FROM threads WHERE thread = ?1", [helper.thread.as_str()]).unwrap(), 1);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a row not here");
+
+        // Opened again: nothing is known until it is looked at.
+        drop(store);
+        let store = Store::open(&dir.join("node.sqlite3")).unwrap();
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::Unknown);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

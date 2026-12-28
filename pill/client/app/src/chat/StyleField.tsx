@@ -17,6 +17,7 @@ import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Listbox, ListboxItem } from "@ui-sdk/solid/listbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { isImeComposing } from "../kit/ime";
 import { phone } from "../route";
 import { Ic } from "../ui";
 import { DEFAULT_PRESET, PRESETS, presetName } from "./chat";
@@ -156,7 +157,7 @@ export function StyleField(props: {
                 const v = e.currentTarget.value.trim();
                 if (v !== props.voice!.value) props.voice!.onChange(v || null);
               }}
-              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && e.currentTarget.blur()}
             />
           </label>
         </div>

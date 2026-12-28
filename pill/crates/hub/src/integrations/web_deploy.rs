@@ -47,7 +47,7 @@ use pill_proto::{
 };
 use serde_json::{json, Map, Value};
 
-use super::{kind, oauth_pkce, owner_only, pair_node, plan_profile, plan_run_for_tier, Entry, ANSWER_GRACE};
+use super::{kind, oauth_pkce, owner_only, pair_node, plan_profile, plan_run_for_tier, Entry, Planned, ANSWER_GRACE};
 use crate::way_in::WayIn;
 
 /// The product feature web deploys wait for (`pill_proto::features`).
@@ -1562,7 +1562,7 @@ async fn run_for_owner(way: &WayIn, integration: &str, profile: Option<&str>, ar
     if !files.node_online(&node) {
         return Err(RunError::NotRun(format!("{} is away", files.name_of(&node))));
     }
-    match files.integration_checked_for_profile(&node, row.as_ref().map(|row| &row.id), op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await {
+    match files.integration_checked_planned(&node, &Planned::of(row.as_ref(), Some(&connection)), op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await {
         Ok(IntegrationResult::Ran(out)) if out.exit_code.is_none() => Err(RunError::Unconfirmed("it was stopped before it ended".into())),
         Ok(IntegrationResult::Ran(out)) => Ok(out),
         Ok(IntegrationResult::Refused { reason }) => Err(RunError::NotRun(reason)),

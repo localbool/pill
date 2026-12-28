@@ -6,6 +6,7 @@
 import { For, Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { Words as MdWords } from "../md/Words";
 import { send } from "../sync";
 import { withOnce } from "./ShownOnce";
@@ -220,7 +221,7 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
                     aria-label={several() ? `Message ${i + 1} of ${list().length}` : props.label}
                     onDblClick={() => startEdit(i)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+                      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
                         e.preventDefault();
                         void sendDraft(props.ask, props.part);
                       }
@@ -260,7 +261,7 @@ export function DraftEditor(props: { ask: string; part: Row; class: string; labe
                         change(ms);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+                        if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
                           e.preventDefault();
                           void sendDraft(props.ask, props.part);
                         }

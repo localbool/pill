@@ -12,6 +12,7 @@
 
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "./bits";
 import { confirmProblem, keyGroups, newPasswordProblem } from "./vaultWords";
 
@@ -82,7 +83,7 @@ export function CoveredLine(props: {
         onInput={read}
         onBlur={() => props.onLeave?.()}
         onKeyDown={(e) => {
-          if (e.key !== "Enter" || e.isComposing) return;
+          if (e.key !== "Enter" || isImeComposing(e)) return;
           e.preventDefault();
           props.onEnter?.();
         }}

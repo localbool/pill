@@ -801,6 +801,14 @@ fn tail(board: &Board, line: &Line) -> Result<ExitCode, String> {
     }
 }
 
+/// What opens `url` in the person's browser: the system's own opener, never
+/// one in the folder this is run in, which may be anyone's repository.
+fn browser(url: &str, search: &std::ffi::OsStr) -> std::process::Command {
+    let mut command = pill_git_confine::system_program(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }, search);
+    command.arg(url);
+    command
+}
+
 /// A live view: leases, open tasks and the newest messages, redrawn each
 /// second. `--web` opens the app's board in its Inspect layout instead.
 fn inspect(board: &Board, line: &Line) -> Result<ExitCode, String> {
@@ -808,7 +816,7 @@ fn inspect(board: &Board, line: &Line) -> Result<ExitCode, String> {
         let app = std::env::var("PILL_APP_URL").unwrap_or_else(|_| "http://127.0.0.1:5173".into());
         let url = format!("{}/board?layout=inspect{}", app.trim_end_matches('/'), board.project.as_ref().map(|p| format!("&project={p}")).unwrap_or_default());
         println!("{url}");
-        let _ = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(&url).status();
+        let _ = browser(&url, &std::env::var_os("PATH").unwrap_or_default()).status();
         return Ok(ExitCode::SUCCESS);
     }
     loop {
@@ -879,6 +887,26 @@ mod tests {
         // A demo seat names its thread itself; no PILL_THREAD: the member.
         assert_eq!(thread_token(None, None, Some("thr_x"), true).unwrap(), None);
         assert_eq!(thread_token(None, None, None, false).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_browser_is_opened_by_no_program_planted_in_the_current_folder() {
+        use pill_git_confine::testing::write_program;
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        // A folder of this process's own current one, so a relative entry names it.
+        let name = format!("target/pill-browser-planted-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let host = planted.join("host");
+        write_program(&planted.join(opener), "echo planted");
+        write_program(&host.join(opener), "pwd -P; echo \"$PATH\"; printf '%s\\n' \"$@\"");
+        let (h, url) = (host.display(), "http://127.0.0.1:5173/board?layout=inspect&project=$(id)");
+        for search in [format!("{name}:{h}"), format!("./{name}::{h}:.")] {
+            let out = browser(url, std::ffi::OsStr::new(&search)).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("/\n{h}\n{url}\n"), "{search}");
+        }
+        assert_eq!(browser(url, std::ffi::OsStr::new(&name)).get_program(), std::path::Path::new("/usr/bin").join(opener).as_os_str());
+        std::fs::remove_dir_all(&planted).unwrap();
     }
 
     #[test]

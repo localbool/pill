@@ -45,6 +45,14 @@ struct Fake {
     on_doc_look: Option<DeleteHook>,
     /// Run as usage is read, before a harness's sessions go.
     on_flush: Option<DeleteHook>,
+    /// The pictures the engine stored for each chat.
+    images: Mutex<BTreeMap<String, PurgedImages>>,
+    /// Every purge of a chat's pictures, in order.
+    image_calls: Mutex<Vec<String>>,
+    /// Looks through the engine's folder of pictures.
+    image_looks: AtomicUsize,
+    /// Chats whose pictures cannot be removed.
+    images_stuck: Mutex<HashSet<String>>,
 }
 
 /// What [`Fake::on_delete`] runs.
@@ -77,6 +85,10 @@ impl Fake {
             engine_idle: true,
             on_doc_look: None,
             on_flush: None,
+            images: Mutex::new(BTreeMap::new()),
+            image_calls: Mutex::new(Vec::new()),
+            image_looks: AtomicUsize::new(0),
+            images_stuck: Mutex::new(HashSet::new()),
         }
     }
 
@@ -86,6 +98,22 @@ impl Fake {
 
     fn doc_calls(&self) -> Vec<String> {
         self.doc_calls.lock().unwrap().clone()
+    }
+
+    /// `files` pictures stored for `chat`, `bytes` in all.
+    fn pictures(&self, chat: &str, files: usize, bytes: u64) {
+        self.images.lock().unwrap().insert(chat.to_owned(), PurgedImages { files, bytes, errors: 0 });
+    }
+
+    fn has_pictures(&self, chat: &str) -> bool {
+        self.images.lock().unwrap().contains_key(chat)
+    }
+
+    /// The chats whose pictures were purged since last asked, sorted.
+    fn image_calls(&self) -> Vec<String> {
+        let mut calls = std::mem::take(&mut *self.image_calls.lock().unwrap());
+        calls.sort();
+        calls
     }
 
     /// A doc in the engine's store, `bytes` large, saved `ago` before now.
@@ -170,6 +198,20 @@ impl Host for Fake {
     }
     fn purge_chat_doc(&self, chat: &str) {
         self.calls.lock().unwrap().push(format!("purge doc {chat}"));
+    }
+    fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, PurgedImages> {
+        assert!(super::GATE.try_lock().is_err(), "chats' pictures are purged under the gate");
+        self.image_looks.fetch_add(1, Ordering::Relaxed);
+        let purge = |chat: &&str| {
+            self.image_calls.lock().unwrap().push((*chat).to_owned());
+            let purged = if self.images_stuck.lock().unwrap().contains(*chat) {
+                PurgedImages { errors: 1, ..PurgedImages::default() }
+            } else {
+                self.images.lock().unwrap().remove(*chat).unwrap_or_default()
+            };
+            ((*chat).to_owned(), purged)
+        };
+        chats.iter().map(purge).collect()
     }
     fn delete_chat(&self, chat: &str) {
         if let Some(hook) = &self.on_delete {
@@ -1788,6 +1830,398 @@ fn a_turn_started_before_the_purge_takes_anything_leaves_it_busy() {
     assert!(file.exists() && journal.exists() && fake.calls().is_empty(), "nothing is taken from under its follower");
     fake.followed.clear();
     assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done, "its follower gone, it goes");
+}
+
+fn sorted(mut chats: Vec<String>) -> Vec<String> {
+    chats.sort();
+    chats
+}
+
+/// What a purge takes of a thread, under the gate its callers hold.
+fn taken(fake: &Fake, row: &ThreadRow) -> Swept {
+    let _gate = gate();
+    take_sessions(fake, &row.thread, row).0
+}
+
+/// A purge takes the pictures stored for the thread's chat and for each of
+/// its slots' chats, once each and in one look, counted with their bytes;
+/// not another thread's. Those of a slot still at work are owed, and holding
+/// the purge back is not its to do: they go by themselves once it is idle.
+#[test]
+fn a_purge_takes_the_pictures_of_the_threads_chats_but_a_busy_slots() {
+    let mut fake = Fake::new("purge-pictures");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let other = fake.thread(&mut ids, "claude-code");
+    let (idle, draining) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    slot(&fake, &row.thread, "claude-code", &row.chat, "foreground");
+    slot(&fake, &row.thread, "codex", &idle, "idle");
+    slot(&fake, &row.thread, "codex-2", &idle, "idle");
+    slot(&fake, &row.thread, "unnamed", "", "idle");
+    slot(&fake, &row.thread, "drain-1", &draining, "draining");
+    for (chat, files, bytes) in [(&row.chat, 2, 20), (&idle, 1, 5), (&draining, 3, 300), (&other.chat, 4, 4000)] {
+        fake.pictures(chat, files, bytes);
+    }
+    fake.busy.insert(draining.clone());
+    let swept = taken(&fake, &row);
+    assert_eq!((swept.images, swept.bytes, swept.errors, swept.images_owed), (3, 25, 0, 1));
+    assert!(swept.took_anything());
+    assert_eq!(fake.image_looks.load(Ordering::Relaxed), 1);
+    assert_eq!(fake.image_calls(), sorted(vec![row.chat.clone(), idle.clone()]), "each once, never an unnamed chat's");
+    assert!(fake.has_pictures(&draining), "a slot at work keeps its pictures");
+
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done, "the thread itself is idle");
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, Some(&row.thread), &mut swept);
+    assert_eq!((swept.images, swept.errors, swept.images_owed), (0, 0, 1), "at work still");
+    assert!(fake.has_pictures(&draining));
+    fake.busy.clear();
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, Some(&other.thread), &mut swept);
+    assert_eq!(swept, Swept::default(), "another thread owes nothing");
+    retry_owed_images(&fake, Some(&row.thread), &mut swept);
+    assert_eq!((swept.images, swept.bytes, swept.images_owed), (3, 300, 0));
+    assert!(!fake.has_pictures(&draining), "idle, they go");
+    assert!(fake.store.images_owed(None).unwrap().is_empty());
+    assert!(fake.has_pictures(&other.chat), "another thread's stay");
+}
+
+/// A chat another thread here runs in, as its own or as a slot's, keeps its
+/// pictures through a purge and a removal.
+#[test]
+fn a_chat_another_thread_runs_in_keeps_its_pictures() {
+    let fake = Fake::new("shared-pictures");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let other = fake.thread(&mut ids, "claude-code");
+    let (slotted, own) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    // The other's own chat, and one of its slots', are slots' of this one too.
+    slot(&fake, &row.thread, "a", &other.chat, "idle");
+    slot(&fake, &row.thread, "b", &slotted, "idle");
+    slot(&fake, &row.thread, "c", &own, "idle");
+    slot(&fake, &other.thread, "b", &slotted, "idle");
+    let all = [&row.chat, &other.chat, &slotted, &own];
+    for chat in all {
+        fake.pictures(chat, 1, 1);
+    }
+    assert!(fake.store.other_thread_uses_chat(&row.thread, &other.chat).unwrap() && fake.store.other_thread_uses_chat(&row.thread, &slotted).unwrap());
+    assert!(!fake.store.other_thread_uses_chat(&row.thread, &own).unwrap() && !fake.store.other_thread_uses_chat(&row.thread, &row.chat).unwrap());
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
+    assert_eq!(fake.image_calls(), sorted(vec![row.chat.clone(), own.clone()]));
+    for chat in all {
+        fake.pictures(chat, 1, 1);
+    }
+    let swept = remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!((swept.images, swept.errors), (2, 0));
+    assert_eq!(fake.image_calls(), sorted(vec![row.chat.clone(), own.clone()]));
+    assert!(fake.has_pictures(&other.chat) && fake.has_pictures(&slotted));
+    // The other gone too, nothing holds them.
+    assert_eq!(remove_thread(&fake, &other.thread, Some(&other), true).images, 2);
+    assert!(!fake.has_pictures(&other.chat) && !fake.has_pictures(&slotted));
+}
+
+/// A chat another thread is at work in is that thread's: one purged beside it
+/// owes nothing of it, and one that owed it before (it was its alone then)
+/// owes it no longer once tried again. They go as the last of them does.
+#[test]
+fn a_chat_another_thread_is_at_work_in_is_not_owed() {
+    let mut fake = Fake::new("shared-at-work");
+    let mut ids = IdGen::new();
+    let (row, other) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    let chat = uuid::Uuid::new_v4().to_string();
+    slot(&fake, &row.thread, "a", &chat, "draining");
+    fake.pictures(&chat, 1, 1);
+    fake.busy.insert(chat.clone());
+    assert_eq!(taken(&fake, &row).images_owed, 1, "its alone, and at work");
+    assert_eq!(fake.store.images_owed(None).unwrap(), [(row.thread.clone(), chat.clone())]);
+
+    slot(&fake, &other.thread, "a", &chat, "foreground");
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!(swept, Swept::default());
+    assert!(fake.store.images_owed(None).unwrap().is_empty(), "the other thread's now");
+    let swept = taken(&fake, &row);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (0, 0, 0), "purged again with the other at work in it");
+    assert!(fake.store.images_owed(None).unwrap().is_empty() && fake.has_pictures(&chat));
+
+    let swept = remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!((swept.images, swept.images_owed), (0, 0));
+    assert!(fake.store.images_owed(None).unwrap().is_empty() && fake.has_pictures(&chat));
+    fake.busy.clear();
+    assert_eq!(remove_thread(&fake, &other.thread, Some(&other), true).images, 1);
+    assert!(!fake.has_pictures(&chat));
+}
+
+/// Two threads owe a chat one of them still runs in: the other's debt, let go
+/// in the same look, does not keep the pictures from going.
+#[test]
+fn a_debt_let_go_does_not_hold_anothers_back() {
+    let fake = Fake::new("owed-by-both");
+    let mut ids = IdGen::new();
+    let (a, b) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    fake.pictures(&b.chat, 1, 1);
+    for thread in [&a.thread, &b.thread] {
+        fake.store.owe_images(thread, &b.chat).unwrap();
+    }
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (1, 0, 0));
+    assert!(fake.store.images_owed(None).unwrap().is_empty());
+}
+
+/// Whether another thread runs in a chat cannot be read: its pictures stay,
+/// and the purge says it failed at them.
+#[test]
+fn pictures_stay_when_whose_chat_it_is_cannot_be_read() {
+    let fake = Fake::new("unread-pictures");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    fake.pictures(&row.chat, 1, 1);
+    let db = rusqlite::Connection::open(fake.data.join("node.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute_batch("ALTER TABLE thread_harness_sessions RENAME TO away").unwrap();
+    let mut swept = Swept::default();
+    {
+        let _gate = gate();
+        purge_thread_images(&fake, &row.thread, Some(&row), BusyChat::Leave, &mut swept);
+    }
+    assert_eq!((swept.images, swept.errors, swept.images_owed), (0, 2, 1), "neither its slots nor its chat's other threads");
+    assert!(fake.image_calls().is_empty() && fake.has_pictures(&row.chat));
+    // Owed, so gone by the next sweep once it can be read.
+    db.execute_batch("ALTER TABLE away RENAME TO thread_harness_sessions").unwrap();
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.images_owed), (1, 0));
+    assert!(!fake.has_pictures(&row.chat));
+}
+
+/// Which chats it has run in cannot be read: all of them are owed.
+#[test]
+fn pictures_are_owed_when_the_threads_chats_cannot_be_read() {
+    let fake = Fake::new("unread-chats");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    fake.store.owe_thread_images(&row.thread).unwrap();
+    assert_eq!(fake.store.images_owed(None).unwrap(), [(row.thread.clone(), row.chat.clone())]);
+    let db = rusqlite::Connection::open(fake.data.join("node.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute_batch("ALTER TABLE thread_chats RENAME TO away").unwrap();
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.errors, swept.images), (1, 0), "said, and nothing taken");
+    db.execute_batch("ALTER TABLE away RENAME TO thread_chats").unwrap();
+    fake.pictures(&row.chat, 1, 1);
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!(swept.images, 1);
+}
+
+/// NH-3: the thread leaves chat C1 draining for C2, C1's drain ends, and the
+/// thread goes back to the first harness in C2, whose slot names C1 no
+/// longer. `row` as it is then, and C1.
+fn drained_and_switched_back(fake: &Fake, ids: &mut IdGen) -> (ThreadRow, String) {
+    let row = fake.thread(ids, "claude-code");
+    let c1 = row.chat.clone();
+    let c2 = uuid::Uuid::new_v4().to_string();
+    let store = &fake.store;
+    let turn = |harness: &str, chat: &str, at| store.note_slot_turn(&row.thread, &format!("fg:{harness}"), harness, chat, &row.folder, "f", "i", at).unwrap();
+    turn("claude-code", &c1, 1);
+    let left = store.harness_session(&row.thread, "fg:claude-code").unwrap().unwrap();
+    store.set_harness_session(&row.thread, &crate::store::HarnessSlot { state: crate::store::HarnessSlotState::Draining, ..left }).unwrap();
+    assert!(store.set_thread_chat_at(&row.thread, &c2, 0).unwrap());
+    turn("codex", &c2, 2);
+    assert!(store.finish_drain(&row.thread, "fg:claude-code", None, 3).unwrap());
+    turn("claude-code", &c2, 4);
+    assert!(!store.has_thread_or_slot_chat(&c1).unwrap(), "no row of the thread or its slots names it");
+    (store.thread(&row.thread).unwrap().unwrap(), c1)
+}
+
+/// The pictures of a chat the thread has left go with its purge, and with
+/// its removal.
+#[test]
+fn a_chat_the_thread_has_left_loses_its_pictures_too() {
+    let fake = Fake::new("left-pictures");
+    let mut ids = IdGen::new();
+    let (purged, first) = drained_and_switched_back(&fake, &mut ids);
+    let (removed, second) = drained_and_switched_back(&fake, &mut ids);
+    for chat in [&first, &purged.chat, &second, &removed.chat] {
+        fake.pictures(chat, 1, 1);
+    }
+    assert_eq!(purge_sessions(&fake, &purged.thread, &purged), Purge::Done);
+    assert!(!fake.has_pictures(&first) && !fake.has_pictures(&purged.chat));
+    assert!(fake.has_pictures(&second) && fake.has_pictures(&removed.chat));
+    let swept = remove_thread(&fake, &removed.thread, Some(&removed), true);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (2, 0, 0));
+    assert!(!fake.has_pictures(&second) && !fake.has_pictures(&removed.chat));
+    assert!(fake.store.chats_of_thread(&removed.thread).unwrap().is_empty());
+}
+
+/// Pictures that could not be removed are owed past the thread's own
+/// removal, tried by every sweep (never a dry run), and kept no record of
+/// once gone; the chats beside them go at once.
+#[test]
+fn pictures_that_could_not_be_removed_are_owed_until_they_go() {
+    let fake = Fake::new("stuck-pictures");
+    let mut ids = IdGen::new();
+    let (row, left) = drained_and_switched_back(&fake, &mut ids);
+    fake.pictures(&row.chat, 1, 1);
+    fake.pictures(&left, 2, 2);
+    fake.images_stuck.lock().unwrap().insert(left.clone());
+    let owed = || fake.store.images_owed(None).unwrap();
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
+    assert_eq!(owed(), [(row.thread.clone(), left.clone())]);
+    assert!(!fake.has_pictures(&row.chat));
+    let swept = remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!((swept.images, swept.errors, swept.images_owed), (0, 1, 1));
+    assert!(fake.store.thread(&row.thread).unwrap().is_none());
+    assert_eq!(owed(), [(row.thread.clone(), left.clone())], "it outlives the thread");
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.images_owed), (0, 1));
+    fake.images_stuck.lock().unwrap().clear();
+    fake.image_calls();
+    sweep_with_mode(&fake, &config(), SystemTime::now(), SweepMode::DryRun);
+    assert!(fake.image_calls().is_empty() && fake.has_pictures(&left), "a dry run takes none");
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.bytes, swept.images_owed), (2, 2, 0));
+    assert!(owed().is_empty() && fake.store.chats_of_thread(&row.thread).unwrap().is_empty());
+}
+
+/// Two threads that ran in one chat, each purged with it at work: neither
+/// holds the other's back, and its pictures are counted once.
+#[test]
+fn a_chat_two_threads_owe_is_taken_once() {
+    let fake = Fake::new("both-owe");
+    let mut ids = IdGen::new();
+    let (a, b) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    let chat = uuid::Uuid::new_v4().to_string();
+    fake.pictures(&chat, 2, 20);
+    for thread in [&a.thread, &b.thread] {
+        fake.store.owe_images(thread, &chat).unwrap();
+    }
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images, swept.bytes, swept.images_owed), (2, 20, 0));
+    assert!(fake.store.images_owed(None).unwrap().is_empty());
+}
+
+/// Nothing is taken of a thread that is busy or followed; a rotation takes
+/// the pictures though a follower still reads the journal.
+#[test]
+fn a_held_purge_leaves_pictures_and_a_rotation_takes_them() {
+    let mut fake = Fake::new("held-pictures");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let idle = uuid::Uuid::new_v4().to_string();
+    slot(&fake, &row.thread, "codex", &idle, "idle");
+    fake.pictures(&row.chat, 1, 1);
+    fake.pictures(&idle, 1, 1);
+    fake.busy.insert(row.chat.clone());
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Busy);
+    defer_entry(&row.thread).expect("deferred");
+    assert_eq!(purge_before_rotation(&fake, &row.thread, &row), Some(RotationPurge::Busy));
+    fake.busy.clear();
+    fake.followed.insert(row.thread.clone());
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Busy);
+    assert!(fake.image_calls().is_empty());
+    assert_eq!(purge_before_rotation(&fake, &row.thread, &row), Some(RotationPurge::Done { journal_owed: true }));
+    assert_eq!(fake.image_calls(), sorted(vec![row.chat.clone(), idle.clone()]));
+    assert!(!fake.has_pictures(&row.chat) && !fake.has_pictures(&idle));
+}
+
+/// A removed thread's pictures go with it, its slots' with no row too. A
+/// slot's process still at work (its stop failed) holds none back, and what
+/// it stores yet is owed past the removal until it is done.
+#[test]
+fn a_removed_threads_pictures_go_with_it() {
+    let mut fake = Fake::new("remove-pictures");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let drained = uuid::Uuid::new_v4().to_string();
+    slot(&fake, &row.thread, "drain-1", &drained, "draining");
+    fake.busy.insert(drained.clone());
+    fake.pictures(&row.chat, 2, 7);
+    fake.pictures(&drained, 1, 3);
+    let swept = remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!((swept.images, swept.bytes, swept.errors, swept.images_owed), (3, 10, 0, 1));
+    assert_eq!(fake.store.images_owed(None).unwrap(), [(row.thread.clone(), drained.clone())], "at work still, its own chat done");
+    fake.pictures(&drained, 1, 5);
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.images_owed), (0, 1));
+    fake.busy.clear();
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.bytes, swept.images_owed), (1, 5, 0), "stored since the removal, gone with its end");
+    assert!(fake.store.images_owed(None).unwrap().is_empty() && fake.store.chats_of_thread(&row.thread).unwrap().is_empty());
+    assert_eq!(remove_thread(&fake, &row.thread, Some(&row), true), Swept::default(), "again: nothing left");
+
+    let rowless: ThreadId = ids.id(1);
+    slot(&fake, &rowless, "drain-1", &drained, "idle");
+    fake.pictures(&drained, 1, 3);
+    assert_eq!(remove_thread(&fake, &rowless, None, true).images, 1);
+}
+
+/// A node of its own at `data`, with no hub to dial.
+async fn node_at(data: &Path) -> Arc<Node> {
+    let config = crate::node::Config {
+        data: data.to_path_buf(),
+        hub: "ws://127.0.0.1:9".into(),
+        key: "a-key".into(),
+        node: None,
+        engine_port: Some(0),
+        engine_feed: "http://127.0.0.1:9".into(),
+        heartbeat_ms: 15_000,
+        key_file: None,
+        stop_grace: Duration::from_secs(1),
+        run_taken: Duration::from_secs(5),
+        join: None,
+    };
+    let store = Store::open(&data.join("node.sqlite3")).unwrap();
+    let shared = Arc::new(crate::node::Shared::open(config, store, pill_proto::wire::Settings::default()).unwrap());
+    let options = crate::engine::Options { data_dir: data.join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+    let engine = crate::engine::Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
+    Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(data).unwrap()))
+}
+
+/// Pictures a session's rotation, or a thread's removal, could not take are
+/// tried again by a watcher it starts; none is started when all went.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rotation_and_a_removal_that_leave_pictures_start_a_watcher() {
+    use pill_proto::wire::{ArchiveThread, HubFrame};
+    let fake = Fake::new("watched-pictures");
+    let data = fake.data.join("node");
+    std::fs::create_dir_all(&data).unwrap();
+    let node = node_at(&data).await;
+    let mut ids = IdGen::new();
+    let mut thread = || {
+        let row = fake.thread(&mut ids, "mock");
+        node.store().add_thread(&row).unwrap();
+        row
+    };
+    let (rotated, removed, rotated_whole, removed_whole) = (thread(), thread(), thread(), thread());
+    let watched = |row: &ThreadRow| images_deferred().contains_key(&row.thread);
+    let rotate = |row: &ThreadRow| {
+        defer_entry(&row.thread).expect("a purge is deferred");
+        assert_eq!(purge_before_rotation_on(&node, row), Some(RotationPurge::Done { journal_owed: false }));
+    };
+    let remove = async |row: &ThreadRow| {
+        let frame = HubFrame::ArchiveThread(ArchiveThread { id: format!("remove-{}", row.thread), thread: row.thread.clone(), remove: true });
+        let raw = serde_json::to_string(&frame).unwrap();
+        crate::drive::apply(&node, frame, raw).await;
+        assert!(node.store().thread(&row.thread).unwrap().is_none(), "removed");
+    };
+
+    rotate(&rotated_whole);
+    remove(&removed_whole).await;
+    assert!(!watched(&rotated_whole) && !watched(&removed_whole), "nothing owed: nothing to watch");
+
+    // The engine's folder of pictures is no folder: none can be looked for.
+    let uploads = node.engine.journals_dir().parent().unwrap().join("uploads");
+    let _ = std::fs::remove_dir_all(&uploads);
+    std::fs::write(&uploads, "no folder").unwrap();
+    rotate(&rotated);
+    remove(&removed).await;
+    let owed = node.store().images_owed(None).unwrap();
+    for row in [&rotated, &removed] {
+        assert!(owed.contains(&(row.thread.clone(), row.chat.clone())), "{owed:?}");
+        assert!(watched(row));
+    }
 }
 
 /// A deferred purge's tries that failed wait longer each time, up to five

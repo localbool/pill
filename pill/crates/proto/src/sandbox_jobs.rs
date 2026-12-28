@@ -501,6 +501,9 @@ impl JobSandbox {
     /// (`~/.pill/node/threads/<own_thread>`,
     /// [`crate::node_files::own_thread_workspace_path`]), as [`pack_line`]
     /// lets it; never another thread's, nor anything else of Pill's state.
+    /// A path refused is told by the argument that named it
+    /// (`sandbox.folder`, `sandbox.pull.to`), as it was given: never made
+    /// absolute from a base nobody named.
     pub fn check_for(&self, own_thread: Option<&str>) -> Result<(), String> {
         // First: a `folder` with `upload: false` is never sent, so no rule
         // for a folder sent applies; the caller hears the real conflict.
@@ -511,11 +514,11 @@ impl JobSandbox {
             sandbox_id_ok(id)?;
         }
         if let Some(folder) = &self.folder {
-            crate::node_files::task_paths_ok_for(std::slice::from_ref(folder), own_thread).map_err(|why| format!("the folder sent to a sandbox: {why}"))?;
+            crate::node_files::task_paths_ok_for(std::slice::from_ref(folder), own_thread).map_err(|why| format!("the folder sent to a sandbox: in `sandbox.folder`, {why}"))?;
             // Its pack refuses one by its real path, whoever gave it: never
             // asked, never run.
             if crate::node_files::whole_volume(folder) {
-                return Err(format!("the folder sent to a sandbox: `{}` {VOLUME_SAID}", crate::node_files::normal_path(folder).unwrap_or_default()));
+                return Err(format!("the folder sent to a sandbox: `{}` (`sandbox.folder`) {VOLUME_SAID}", crate::node_files::normal_path(folder).unwrap_or_default()));
             }
         }
         if let Some(image) = &self.image {
@@ -630,9 +633,9 @@ impl JobPull {
             pull_path_ok(path)?;
         }
         if let Some(to) = &self.to {
-            crate::node_files::task_paths_ok_for(std::slice::from_ref(to), own_thread).map_err(|why| format!("the folder a pull lands in: {why}"))?;
+            crate::node_files::task_paths_ok_for(std::slice::from_ref(to), own_thread).map_err(|why| format!("the folder a pull lands in: in `sandbox.pull.to`, {why}"))?;
             if crate::node_files::whole_volume(to) {
-                return Err(format!("the folder a pull lands in: `{}` {VOLUME_SAID}", crate::node_files::normal_path(to).unwrap_or_default()));
+                return Err(format!("the folder a pull lands in: `{}` (`sandbox.pull.to`) {VOLUME_SAID}", crate::node_files::normal_path(to).unwrap_or_default()));
             }
         }
         Ok(())
@@ -2422,6 +2425,31 @@ mod tests {
         for inside in ["/Volumes/External/pill", "/System/Volumes/Data/srv/app", "~/.codex"] {
             assert_eq!(JobSandbox { folder: Some(inside.into()), ..JobSandbox::default() }.check(), Ok(()), "{inside}");
         }
+    }
+
+    /// Hill-Climb Wave 24C: a relative path is refused by the name of the
+    /// argument that gave it, with the path as given, and never made
+    /// absolute; so is any other path the rules refuse, a whole volume too.
+    #[test]
+    fn a_refused_path_names_the_argument_that_gave_it() {
+        let folder = |path: &str| JobSandbox { folder: Some(path.into()), ..JobSandbox::default() };
+        let to = |path: &str| JobSandbox { pull: Some(JobPull { paths: vec!["out".into()], to: Some(path.into()) }), ..JobSandbox::default() };
+        for given in ["repo", "./repo", "work/app", "../app", "."] {
+            let why = folder(given).check_for(Some(SELF)).unwrap_err();
+            assert_eq!(why, format!("the folder sent to a sandbox: in `sandbox.folder`, a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+            assert!(!why.contains("pull"), "{why}");
+            let why = to(given).check_for(Some(SELF)).unwrap_err();
+            assert_eq!(why, format!("the folder a pull lands in: in `sandbox.pull.to`, a task's path is absolute (`/srv/data`) or under the home folder (`~/notes`): `{given}` is not"));
+            assert!(!why.contains("sandbox.folder"), "{why}");
+        }
+        for given in ["~/.ssh", "/", "/srv/../etc", "/Volumes/External"] {
+            assert!(folder(given).check_for(Some(SELF)).unwrap_err().contains("`sandbox.folder`"), "{given}");
+            assert!(to(given).check_for(Some(SELF)).unwrap_err().contains("`sandbox.pull.to`"), "{given}");
+        }
+        // Both given, the one that is wrong is named.
+        let both = JobSandbox { folder: Some("/srv/app".into()), ..to("out") };
+        let why = both.check_for(Some(SELF)).unwrap_err();
+        assert!(why.contains("`sandbox.pull.to`") && !why.contains("`sandbox.folder`"), "{why}");
     }
 
     /// What a model reads of `keep`, `ttl_s` and `pull` (the first paragraph

@@ -3,9 +3,9 @@
 # commit: pill-v<version>-<os>-<arch>.tar.gz holding one folder of the same
 # name, with the binaries, the web app the hub serves (app/), the built-in
 # plugins (plugins/: each one's manifest and icon, not its tests), LICENSE and
-# README.md; on Linux and macOS also the Isolated VM's helpers
-# (pill-vm-krun with lib/libkrun, and pill-vm-darwin on macOS) and libkrun's
-# licence and notice. Cua Driver (cua-driver, from trycua/cua:
+# README.md; also the Isolated VM's helpers
+# (pill-vm-krun with lib/libkrun, on Windows with krun.dll and libkrunfw.dll
+# beside it, and pill-vm-darwin on macOS) and libkrun's licence and notice. Cua Driver (cua-driver, from trycua/cua:
 # pill/packaging/cua-driver.json, taken from <bin-dir>/cua/) is in a folder of Pill's own, cua/, with its MIT licence (LICENSE-cua-driver)
 # and its own third-party notices (THIRD_PARTY_NOTICES-cua-driver.md):
 # install.sh puts it in share/pill/cua/, never on PATH, where a person's own
@@ -88,6 +88,8 @@ case "$os-$arch" in
   linux-*) vm=(pill-vm-krun lib/libkrun.so.1 lib/LICENSE-libkrun lib/NOTICE-libkrun pill-vm-net LICENSES-pill-vm-net.txt) ;;
   macos-aarch64 | macos-universal) vm=(pill-vm-krun lib/libkrun.1.dylib lib/LICENSE-libkrun lib/NOTICE-libkrun pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
   macos-x86_64) vm=(pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt) ;;
+  # Windows looks for a program's DLLs beside it.
+  windows-x86_64) vm=(pill-vm-krun.exe krun.dll libkrunfw.dll lib/LICENSE-libkrun lib/NOTICE-libkrun pill-vm-net.exe LICENSES-pill-vm-net.txt) ;;
 esac
 for f in "${vm[@]}"; do
   if [ -f "$bin_dir/$f" ]; then
@@ -139,6 +141,11 @@ for f in NOTICE THIRD_PARTY_NOTICES.md; do
   [ -f "$repo/$f" ] || { echo "package.sh: $f is missing" >&2; exit 1; }
   cp "$repo/$f" "$stage/$top/$f"
 done
+# Windows' also carries the offer of source for what is under the GPL and the
+# LGPL, with this release named, as its installer does.
+if [ "$os" = windows ]; then
+  sed "s/<RELEASE_VERSION>/$version/g" "$pill/packaging/WRITTEN_OFFER.txt" >"$stage/$top/WRITTEN_OFFER.txt"
+fi
 cp "$pill/README.md" "$stage/$top/README.md"
 # Cua Driver's MIT licence and notices, which its copies must carry: beside
 # it in cua/, so they are installed with it.
@@ -154,6 +161,9 @@ find "$stage/$top" -type d -exec chmod 0755 {} +
 find "$stage/$top" -type f -exec chmod 0644 {} +
 for bin in pill pill-hub pill-node pill-gateway pill-watchdog pill-shim pill-sendblue pill-linq pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv pill-photon pill-whatsapp pill-telegram pill-sandbox-boat pill-sandbox-instabox pill-sandbox-daytona pill-sandbox-e2b pill-sandbox-boxd pill-sandbox-sprites pill-sandbox-modal pill-sandbox-blaxel pill-sandbox-morph cua/cua-driver pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.so.1 lib/libkrun.1.dylib; do
   [ ! -f "$stage/$top/$bin$exe" ] || chmod 0755 "$stage/$top/$bin$exe"
+done
+for dll in krun.dll libkrunfw.dll; do
+  [ ! -f "$stage/$top/$dll" ] || chmod 0755 "$stage/$top/$dll"
 done
 # PillNode.app: every file in Contents/MacOS and Contents/Helpers is a
 # program (check-macos-app.sh refuses anything else in MacOS), and the dylibs

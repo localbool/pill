@@ -408,6 +408,76 @@ fn read_for_a_caller_an_item_is_named_only_where_the_caller_sees_its_owner() {
     assert_eq!((digest.stuck_count, digest.needs_recovery_count, digest.unasked_on_member_count, digest.stalled_count), (0, 0, 0, 0), "{text}");
 }
 
+/// Items held outside, or parked, with nothing to wake them are held to the
+/// same sight: one owed by the owner's assistant's helper or behind a sealed
+/// wall is neither named nor counted for the work, nor is one whose owner the
+/// caller does not see, in the row, its words or a scheduled check-in.
+#[test]
+fn an_unscheduled_outside_item_the_work_does_not_see_is_named_nowhere() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The press kit");
+    w.hive(&launch);
+    let assistant = imessage(&mut w);
+    let vault = sealed_project(&mut w, "Client A");
+    ready_work(&mut w, &launch, &outcome, "Keep the lights on", None);
+    let ours = w.discussion(&launch, "Print run");
+    let helper = owners_helper_in(&mut w, &assistant, &launch, "Dinner notes");
+    let brief = w.discussion(&launch, "Client brief");
+
+    // Each owes one held outside and one parked, its park's wake cancelled.
+    let mut left = |owner: &ThreadId, who: &str| -> Vec<ItemId> {
+        let outside = owed_by(&mut w, owner, &format!("{who} outside task"), None);
+        w.ok(
+            w.member(),
+            Command::ItemHold(ItemHold { retention_sources: Default::default(), clear_target: false, target: None, item: outside.clone(), holder: Holder::Outside { who: "The print shop".into() }, note: None, epoch: None, auto_dispatch: None, handoff: None, handoff_post: None }),
+        );
+        let parked = owed_by(&mut w, owner, &format!("{who} parked task"), None);
+        let until = w.now + 90 * DAY;
+        w.ok(w.member(), Command::ItemPark(ItemPark { item: parked.clone(), until: Some(until), event: None, epoch: None }));
+        let wakes: Vec<WakeId> = w.store.all::<Wake>().unwrap().into_iter().filter(|wake| matches!(&wake.target, WakeTarget::Item { item } if *item == parked)).map(|wake| wake.id).collect();
+        for wake in wakes {
+            w.ok(w.member(), Command::WakeCancel(OnWake { wake }));
+        }
+        assert_eq!(w.item(&parked).state, ItemState::Later, "the premise: still parked");
+        let mut both = vec![outside, parked];
+        both.sort();
+        both
+    };
+    let seen = left(&ours, "Ours");
+    let his = left(&helper, "His");
+    let walled = left(&brief, "Walled");
+    let named = |digest: &CheckInDigest| digest.unscheduled_outside.iter().map(|u| u.item.clone()).collect::<Vec<_>>();
+
+    let mut all = [seen.clone(), his.clone(), walled.clone()].concat();
+    all.sort();
+    let (digest, text, _) = read(&w, &launch, None);
+    assert_eq!((named(&digest), digest.unscheduled_outside_count), (all, 6), "before the moves the work sees every one: {text}");
+
+    move_to(&mut w, &helper, None);
+    move_to(&mut w, &brief, Some(&vault));
+    let everyone = |_: &ThreadId| true;
+    for caller in [None, Some(&everyone as &dyn Fn(&ThreadId) -> bool)] {
+        let (digest, text, json) = read(&w, &launch, caller);
+        assert_eq!((named(&digest), digest.unscheduled_outside_count), (seen.clone(), 2), "{text}");
+        for item in his.iter().chain(&walled) {
+            assert!(!text.contains(item.as_str()) && !json.contains(item.as_str()), "{item} is told: {text}");
+        }
+        for title in ["His outside", "His parked", "Walled outside", "Walled parked"] {
+            assert!(!text.contains(title) && !json.contains(title), "{title} is told: {text}");
+        }
+    }
+    let told = scheduled(&mut w, &launch);
+    assert!(seen.iter().all(|item| told.contains(item.as_str())), "the work's own are told: {told}");
+    assert!(his.iter().chain(&walled).all(|item| !told.contains(item.as_str())), "{told}");
+
+    // A caller that does not see their owner is told of none, not a byte.
+    let not_ours = |thread: &ThreadId| thread != &ours;
+    let (digest, text, json) = read(&w, &launch, Some(&not_ours));
+    assert_eq!((named(&digest), digest.unscheduled_outside_count), (Vec::new(), 0), "{text}");
+    assert!(!text.contains(pill_record::UNSCHEDULED_OUTSIDE_LABEL) && !json.contains("unscheduled_outside"), "{text}");
+}
+
 /// Each role's ready count is of ready items the digest sees: a ready
 /// item held for the workhorse and owed behind a sealed wall is not
 /// counted in its room, nor named among the ready items.

@@ -3732,11 +3732,11 @@ mod tests {
 
     /// A machine that holds a call from elsewhere, the hosts it names too.
     fn whole(net: crate::integration_egress::Net) -> Option<crate::integration_egress::Holds> {
-        Some(crate::integration_egress::Holds { net, hosts: true })
+        Some(crate::integration_egress::Holds { net, hosts: true, browser: false })
     }
 
     /// Windows without its administrator setup: an offline call alone.
-    const OFFLINE_ALONE: Option<crate::integration_egress::Holds> = Some(crate::integration_egress::Holds { net: crate::integration_egress::Net::AppContainer, hosts: false });
+    const OFFLINE_ALONE: Option<crate::integration_egress::Holds> = Some(crate::integration_egress::Holds { net: crate::integration_egress::Net::AppContainer, hosts: false, browser: false });
 
     /// `files_reveal` is said only by a machine with a desktop, never by a
     /// cloud sandbox; every other feature always.
@@ -3931,6 +3931,24 @@ mod tests {
             assert_eq!(said(whole(net)), [SANDBOX, EGRESS, CIDRS, PORTS, HELPERS, net.feature()], "the same of each");
             assert_eq!(read(whole(net)), CallsHeld { sandbox: true, egress: true, container: false });
         }
+    }
+
+    /// `integration_remote_browser` is said only where a browser can be held:
+    /// macOS, and Linux in namespaces of its own. Never by Windows, by Linux
+    /// held by ports alone, by a machine that holds no call or by every one.
+    #[test]
+    fn a_held_browser_is_said_only_where_it_can_be_held() {
+        use crate::integration_egress::{Holds, Net};
+        let browser = pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE;
+        assert!(!WIRE_FEATURES.contains(&browser) && pill_proto::wire::known_features().contains(&browser));
+        let says = |confines| hello_features(false, true, confines, false).iter().any(|feature| feature == browser);
+        for net in [Net::Seatbelt, Net::UserNetns, Net::LandlockTcp, Net::AppContainer] {
+            for hosts in [false, true] {
+                assert!(!says(Some(Holds { net, hosts, browser: false })), "{net:?}");
+                assert_eq!(says(Some(Holds { net, hosts, browser: true })), hosts && matches!(net, Net::Seatbelt | Net::UserNetns), "{net:?} {hosts}");
+            }
+        }
+        assert!(!says(None));
     }
 
     fn thread(n: u8) -> ThreadId {

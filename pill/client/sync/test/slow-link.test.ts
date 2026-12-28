@@ -1,0 +1,563 @@
+// A slow link (an aeroplane's or a boat's satellite WiFi: a second for a
+// round trip, stalls, drops) is measured, given time, and told to the hub.
+// `Line` times its own pings and its hello, and waits longer for a slow line
+// before it takes it for dead; `MultiLine` gives a slow relay a longer start
+// and tries better ways less often; `Engine` says so (`Status.slowLink`) with
+// no flapping, and tells only a hub that knows what to do with it.
+//
+// The clock is node's mock, as in `resume-instant-sync.test.ts`.
+
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+
+import { DEAD_AFTER, DEAD_AFTER_MOST, Line, PROBE_WAIT_MOST } from "../src/line.js";
+import type { LineOptions } from "../src/line.js";
+import { NoDisk } from "../src/disk.js";
+import { Engine } from "../src/engine.js";
+import type { EngineOptions } from "../src/engine.js";
+import { FEATURES, SLOW_LINK_TUNING, VERSION } from "../src/frames.js";
+import { MultiLine } from "../src/multiline.js";
+import type { MultiLineOptions } from "../src/multiline.js";
+import type { LowBandwidth, Status, ToPage } from "../src/protocol.js";
+import { RECEIPT_FROM } from "../src/pace.js";
+import { RELAY_DIAL_MOST } from "../src/relay.js";
+import { directRoute, relayRoute } from "../src/routes.js";
+import type { LastRoute } from "../src/routes.js";
+
+type Said = { t: string; n?: number; low_bandwidth?: boolean; features?: string[] };
+
+interface Fake {
+  url: string;
+  readyState: number;
+  sent: Said[];
+  onclose: ((e: unknown) => void) | null;
+  open(): void;
+  hear(frame: object): void;
+}
+
+/** Made-up WebSockets that open and hear only when told: every one made is kept. */
+function sockets() {
+  const made: Fake[] = [];
+  class Made implements Fake {
+    static readonly OPEN = 1;
+    readyState = 0;
+    bufferedAmount = 0;
+    binaryType = "arraybuffer";
+    sent: Said[] = [];
+    onopen: ((e: unknown) => void) | null = null;
+    onmessage: ((e: unknown) => void) | null = null;
+    onclose: ((e: unknown) => void) | null = null;
+    onerror: ((e: unknown) => void) | null = null;
+    constructor(readonly url: string) {
+      made.push(this);
+    }
+    send(data: Uint8Array) {
+      this.sent.push(JSON.parse(new TextDecoder().decode(data.subarray(2))) as Said);
+    }
+    close() {
+      this.readyState = 3;
+    }
+    open() {
+      this.readyState = 1;
+      this.onopen?.({ type: "open" });
+    }
+    hear(frame: object) {
+      const body = new TextEncoder().encode(JSON.stringify(frame));
+      const bytes = new Uint8Array(body.length + 2);
+      bytes[0] = VERSION;
+      bytes.set(body, 2);
+      this.onmessage?.({ data: bytes.buffer });
+    }
+  }
+  return { made, Socket: Made as unknown as typeof WebSocket };
+}
+
+const mock = (t: TestContext) => t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1_000_000 });
+/** Moves the clock `ms` on, a second at a time at most, as a page that runs does: the keepalive never takes it for frozen. */
+function pass(t: TestContext, ms: number) {
+  for (let left = ms; left > 0; left -= 1_000) t.mock.timers.tick(Math.min(1_000, left));
+}
+
+const welcome = (features: string[] = []) => ({ t: "welcome", member: "mem_01JD0000000000000000000011", rev: 1, batch_ms: 100, screenful: 400, warm_most: 64, version: 1, features });
+
+/** A line open on a made-up socket, its hello said and not answered yet. */
+function openLine(t: TestContext, extra: Partial<LineOptions> = {}) {
+  mock(t);
+  const { made, Socket } = sockets();
+  const samples: number[] = [];
+  const line: Line = new Line({
+    url: "ws://hub/",
+    socket: Socket,
+    greet: () => [{ t: "hello", token: "t" }],
+    frame: (frame) => {
+      if (frame.t === "welcome") line.welcomed();
+    },
+    rtt: (ms) => samples.push(ms),
+    dialMost: RELAY_DIAL_MOST,
+    ...extra,
+  });
+  line.dial();
+  made[0]!.open();
+  t.after(() => line.stop("done"));
+  /** The next ping is asked for, and answered `ms` after it went. */
+  const roundTrip = (ms: number) => {
+    line.measureEvery = 1;
+    const ws = made.at(-1)!;
+    const before = ws.sent.length;
+    while (ws.sent.length === before) t.mock.timers.tick(500);
+    line.measureEvery = 0;
+    pass(t, ms);
+    ws.hear({ t: "pong", n: ws.sent.at(-1)!.n });
+  };
+  return { line, made, samples, roundTrip };
+}
+
+test("round trips are smoothed as RFC 6298 has it: the hello's first, then each ping's own pong", (t) => {
+  const { line, made, samples, roundTrip } = openLine(t);
+  assert.deepEqual([line.srttMs, line.rttVarMs, line.rttMs], [null, null, null], "nothing measured yet");
+  pass(t, 800);
+  made[0]!.hear(welcome());
+  assert.deepEqual([line.srttMs, line.rttVarMs, line.rttMs], [800, 400, 800]);
+  roundTrip(1_600);
+  assert.equal(line.rttVarMs, 0.75 * 400 + 0.25 * 800);
+  assert.equal(line.srttMs, 0.875 * 800 + 0.125 * 1_600);
+  assert.deepEqual(samples, [800, 1_600]);
+  // One that answers nothing this line asked, an old one again, and a read receipt's (`pace.ts`): none is its to time.
+  const last = made[0]!.sent.at(-1)!.n!;
+  line.send({ t: "ping", n: RECEIPT_FROM });
+  pass(t, 3_000);
+  for (const n of [last, last + 7, RECEIPT_FROM]) made[0]!.hear({ t: "pong", n });
+  made[0]!.hear(welcome());
+  assert.deepEqual(samples, [800, 1_600]);
+});
+
+test("a ping the page slept through says nothing of the line; a new line's first round trip starts the figures afresh", (t) => {
+  const { line, made, samples } = openLine(t);
+  pass(t, 100);
+  made[0]!.hear(welcome());
+  line.measureEvery = 1;
+  pass(t, 3_000);
+  const n = made[0]!.sent.at(-1)!.n;
+  assert.equal(made[0]!.sent.at(-1)!.t, "ping");
+  t.mock.timers.setTime(Date.now() + 60_000);
+  made[0]!.hear({ t: "pong", n });
+  assert.deepEqual(samples, [100]);
+  // It drops, and is dialled again: the figures stand until the next is welcomed, and are not the open line's.
+  line.restart("a drop");
+  pass(t, 2_000);
+  made[1]!.open();
+  assert.deepEqual([line.srttMs, line.rttMs], [100, null]);
+  pass(t, 900);
+  made[1]!.hear(welcome());
+  assert.deepEqual([line.srttMs, line.rttVarMs, line.rttMs], [900, 450, 900]);
+});
+
+for (const asked of ["a ping", "the hello"] as const) {
+  test(`${asked} answered before a sleep, its answer read only once the page's clock ran again, is not timed`, (t) => {
+    const { line, made, samples } = openLine(t);
+    const ws = made[0]!;
+    pass(t, 100);
+    if (asked === "a ping") {
+      ws.hear(welcome());
+      line.measureEvery = 1;
+      pass(t, 3_000);
+      line.measureEvery = 0;
+    }
+    const timed = asked === "a ping" ? [100] : [];
+    const late = asked === "a ping" ? { t: "pong", n: ws.sent.at(-1)!.n } : welcome();
+    // Put away for 20 s: the keepalive runs first, and checks the line; then what had come is read.
+    t.mock.timers.setTime(Date.now() + 20_000);
+    t.mock.timers.tick(2_500);
+    const check = ws.sent.at(-1)!;
+    assert.equal(check.t, "ping");
+    assert.notEqual(check.n, (late as Said).n);
+    ws.hear(late);
+    assert.deepEqual(samples, timed);
+    // The check's own answer is timed as any.
+    pass(t, 80);
+    ws.hear({ t: "pong", n: check.n });
+    assert.deepEqual(samples, [...timed, 80]);
+  });
+}
+
+test("the dead time grows from where round trips are slow, with no step", (t) => {
+  const { line, made } = openLine(t);
+  pass(t, 500);
+  made[0]!.hear(welcome());
+  assert.deepEqual([line.srttMs, line.deadAfter], [500, DEAD_AFTER]);
+});
+
+test("a check's wait and the dead time grow with the round trip, within bounds; told outright, they stand", (t) => {
+  const { line, made, roundTrip } = openLine(t);
+  assert.deepEqual([line.probeWait, line.deadAfter], [6_000, DEAD_AFTER]);
+  pass(t, 100);
+  made[0]!.hear(welcome());
+  assert.deepEqual([line.probeWait, line.deadAfter], [6_000, DEAD_AFTER], "a quick line waits as it did");
+  while (line.srttMs! < 1_000) roundTrip(2_000);
+  assert.equal(line.probeWait, Math.min(PROBE_WAIT_MOST, Math.round(line.srttMs! * 4 + line.rttVarMs! * 2)));
+  assert.ok(line.probeWait > 6_000);
+  assert.equal(line.deadAfter, Math.round(DEAD_AFTER + (line.srttMs! - 500) * 60));
+  for (let i = 0; i < 40; i++) roundTrip(5_000);
+  assert.deepEqual([line.probeWait, line.deadAfter], [PROBE_WAIT_MOST, DEAD_AFTER_MOST]);
+  for (const [told, probe, dead] of [[{ probeMost: 300 }, 300, DEAD_AFTER_MOST], [{ deadAfter: 60_000 }, PROBE_WAIT_MOST, 60_000]] as const) {
+    Object.assign(line.opts, { probeMost: undefined, deadAfter: DEAD_AFTER }, told);
+    assert.deepEqual([line.probeWait, line.deadAfter], [probe, dead]);
+  }
+});
+
+test("a slow line silent past the usual dead time is kept, and one silent past its own is dropped", (t) => {
+  const { line, made } = openLine(t, { pingAfter: 25_000 });
+  pass(t, 1_000);
+  made[0]!.hear(welcome());
+  assert.equal(line.deadAfter, 75_000);
+  pass(t, 60_000);
+  assert.equal(line.state, "open", "45 s of silence is not the end of it");
+  pass(t, 20_000);
+  assert.notEqual(line.state, "open");
+});
+
+test("a line busy all along is measured as often as asked, one ping out at a time", (t) => {
+  const { line, made } = openLine(t);
+  pass(t, 50);
+  made[0]!.hear(welcome());
+  line.measureEvery = 15_000;
+  const pings = () => made[0]!.sent.filter((f) => f.t === "ping");
+  const busy = (s: number) => {
+    for (let i = 0; i < s; i++) {
+      pass(t, 1_000);
+      made[0]!.hear({ t: "pong", n: 999 });
+    }
+  };
+  busy(40);
+  assert.equal(pings().length, 1, "none more until it is answered");
+  made[0]!.hear({ t: "pong", n: pings()[0]!.n });
+  busy(20);
+  assert.equal(pings().length, 2);
+});
+
+// ---------------------------------------------------------------- the ways
+
+const HUB_KEY = "hpk_0123456789abcdef0123";
+const E2E = "A".repeat(43);
+const TAIL = "wss://mbp.tail1234.ts.net/";
+const RELAY = { relayUrl: "https://pill.link", hubKey: E2E };
+
+/** A device paired through a relay that may also go over the tailnet; `at` says when each was dialled. */
+function ways(t: TestContext, extra: Partial<MultiLineOptions> = {}) {
+  mock(t);
+  const relay = sockets();
+  const direct = sockets();
+  const won: LastRoute[] = [];
+  const m = new MultiLine({
+    primary: { url: "https://pill.link/pair/hub", relay: RELAY },
+    routes: [directRoute("tailscale", TAIL)],
+    pageSecure: false,
+    hubKey: HUB_KEY,
+    e2eKey: E2E,
+    socket: direct.Socket,
+    relaySocket: () => relay.Socket,
+    fetchJson: async () => ({ hub_key: HUB_KEY }),
+    upgradeSoon: 10 * 60_000,
+    won: (r) => won.push(r),
+    ...extra,
+  });
+  const line = new Line({ url: "https://pill.link/pair/hub", socket: m.socketClass(), greet: () => [], frame: () => {}, state: (s) => m.lineState(s), waitFirst: 100, waitMost: 100, dialMost: 120_000 });
+  m.attach(line);
+  t.after(() => {
+    line.stop("done");
+    m.stop();
+  });
+  return { m, line, relay: relay.made, direct: direct.made, won };
+}
+
+/** Lets promises made run, the clock standing. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+async function step(t: TestContext, ms: number) {
+  for (let left = ms; left > 0; left -= 50) {
+    t.mock.timers.tick(Math.min(50, left));
+    await settle();
+  }
+}
+
+const relayId = relayRoute(RELAY.relayUrl, RELAY.hubKey).id;
+const lastRelay = (rttMs?: number): LastRoute => ({ id: relayId, kind: "relay", url: relayRoute(RELAY.relayUrl, RELAY.hubKey).url, hubKey: HUB_KEY, at: 1, ...(rttMs !== undefined ? { rttMs } : {}) });
+
+for (const [what, rttMs, alone] of [["never measured slow", undefined, 400], ["quick", 200, 400], ["slow", 1_000, 1_500], ["as slow as can be", 9_000, 3_000]] as const) {
+  test(`a relay that answered last, ${what}, is given ${alone} ms alone`, async (t) => {
+    const { line, relay, direct } = ways(t, { lastRoute: lastRelay(rttMs) });
+    line.dial();
+    await step(t, alone - 50);
+    assert.deepEqual([relay.length, direct.length], [1, 0], "the relay alone");
+    await step(t, 100);
+    assert.equal(direct.length, 1, "then the others beside it");
+  });
+}
+
+test("a start told outright stands, however slow the relay", async (t) => {
+  const { line, direct } = ways(t, { lastRoute: lastRelay(1_000), fastWait: 100 });
+  line.dial();
+  await step(t, 150);
+  assert.equal(direct.length, 1);
+});
+
+test("a slow relay goes first again after a drop, but not once it drops again and again; its slowness is kept with it", async (t) => {
+  const { m, line, relay, direct, won } = ways(t, { lastRoute: lastRelay() });
+  line.dial();
+  await settle();
+  relay[0]!.open();
+  await settle();
+  assert.equal(line.state, "open");
+  won.length = 0;
+  m.sawRtt(250);
+  assert.equal(won.length, 0, "a quick one is nothing to keep");
+  m.sawRtt(900);
+  m.sawRtt(1_000);
+  assert.deepEqual(won.map((r) => r.rttMs), [900], "kept once it is slow, not each time it is measured");
+  const drop = (ws: Fake) => {
+    ws.readyState = 3;
+    ws.onclose?.({ type: "close", code: 1006, reason: "gone" });
+  };
+  // Dropped once: first again, alone for one and a half round trips.
+  drop(relay[0]!);
+  await step(t, 1_300);
+  assert.deepEqual([relay.length, direct.length], [2, 0]);
+  relay[1]!.open();
+  await settle();
+  // Dropped again soon after: last, as any way that comes and goes.
+  drop(relay[1]!);
+  await step(t, 200);
+  assert.deepEqual([relay.length, direct.length], [2, 1], "the other way goes first now");
+});
+
+test("better ways are tried a quarter as often while the line is on a slow relay", async (t) => {
+  const { m, line, relay, direct } = ways(t, { lastRoute: lastRelay(), upgradeEvery: 10_000, upgradeWins: 99 });
+  line.dial();
+  await settle();
+  relay[0]!.open();
+  await settle();
+  const tries = async (ms: number) => {
+    const before = direct.length;
+    for (let at = 0; at < ms; at += 1_000) {
+      await step(t, 1_000);
+      for (const ws of direct) if (ws.readyState === 0) ws.open();
+      // The hub is there: the line is never silent long enough to be dropped.
+      relay[0]!.hear({ t: "pong", n: 0 });
+      await settle();
+    }
+    return direct.length - before;
+  };
+  assert.equal(await tries(40_500), 4);
+  m.setSlow(true);
+  assert.equal(await tries(80_500), 2);
+  m.setSlow(false);
+  assert.equal(await tries(40_500), 4);
+});
+
+test("a link that is slow no more has better ways tried soon, not only at the next try", async (t) => {
+  const { m, line, relay, direct } = ways(t, { lastRoute: lastRelay(), upgradeEvery: 10 * 60_000, upgradeSoon: 1_000, upgradeWins: 1 });
+  line.dial();
+  await settle();
+  relay[0]!.open();
+  await settle();
+  m.setSlow(true);
+  await step(t, 5_000);
+  // The try made as the line opened is over: one still under way would be the only one.
+  for (const ws of direct) if (ws.readyState === 0) ws.open();
+  await settle();
+  const before = direct.length;
+  m.setSlow(false);
+  await step(t, 1_500);
+  assert.equal(direct.length, before + 1);
+});
+
+// -------------------------------------------------------------- the engine
+
+/** An engine through a relay (or straight), welcomed `rtt` ms after its hello by a hub that has `features`. */
+async function engineOn(t: TestContext, rtt: number, opts: Partial<EngineOptions> = {}, features = [SLOW_LINK_TUNING]) {
+  mock(t);
+  const { made, Socket } = sockets();
+  const told: Status[] = [];
+  const engine = new Engine({
+    url: "https://pill.link/pair/hub",
+    token: "t",
+    disk: new NoDisk(),
+    locks: null,
+    socket: Socket,
+    relay: RELAY,
+    waitFirst: 100,
+    waitMost: 100,
+    post: (m: ToPage) => {
+      if (m.op === "status") told.push(m.status);
+    },
+    ...opts,
+  });
+  t.after(() => engine.stop());
+  await engine.start();
+  await settle();
+  const greeted = async (ms: number, says = features) => {
+    const ws = made.at(-1)!;
+    ws.open();
+    pass(t, ms);
+    ws.hear(welcome(says));
+    ws.hear({ t: "caught_up", rev: 1 });
+    await settle();
+    return ws;
+  };
+  await greeted(rtt);
+  /** The next measuring ping, answered `ms` after it went. */
+  const roundTrip = async (ms: number) => {
+    const ws = made.at(-1)!;
+    const pings = () => ws.sent.filter((f) => f.t === "ping");
+    const before = pings().length;
+    for (let i = 0; pings().length === before; i++) {
+      assert.ok(i < 60, "a ping within a minute");
+      pass(t, 1_000);
+    }
+    pass(t, ms);
+    ws.hear({ t: "pong", n: pings().at(-1)!.n });
+    await settle();
+  };
+  const paces = (ws = made.at(-1)!) => ws.sent.filter((f) => f.t === "pace").map((f) => f.low_bandwidth);
+  const hello = (ws = made.at(-1)!) => ws.sent.find((f) => f.t === "hello")!;
+  const redial = async (ms: number, says = features) => {
+    const n = made.length;
+    made.at(-1)!.readyState = 3;
+    made.at(-1)!.onclose?.({ type: "close", code: 1006, reason: "gone" });
+    for (let i = 0; made.length === n && i < 50; i++) pass(t, 50);
+    return greeted(ms, says);
+  };
+  return { engine, made, told, roundTrip, paces, hello, redial, last: () => told.at(-1)! };
+}
+
+test("a line through a relay is on a slow link from the first slow round trip, and no more after two quick ones", async (t) => {
+  const { engine, last, roundTrip, paces } = await engineOn(t, 1_000);
+  assert.deepEqual([last().slowLink, last().rttMs, last().lowBandwidth], [true, 1_000, "auto"]);
+  assert.deepEqual(paces(), [true]);
+  // Between the two bounds it stays as it was, and one quick (smoothed) round trip does not end it.
+  while (engine.line.srttMs! > 300) {
+    await roundTrip(50);
+    assert.equal(engine.slowLink, true, `smoothed ${engine.line.srttMs}`);
+  }
+  await roundTrip(50);
+  assert.equal(engine.slowLink, false, "two in a row");
+  assert.equal(last().slowLink, false);
+  assert.deepEqual(paces(), [true, false]);
+});
+
+test("two slow round trips in a row say so before the smoothed one does; one alone does not", async (t) => {
+  const { engine, roundTrip, paces } = await engineOn(t, 100);
+  assert.equal(engine.slowLink, false);
+  for (const ms of [460, 100, 460, 100]) {
+    await roundTrip(ms);
+    assert.equal(engine.slowLink, false, `after ${ms}`);
+  }
+  await roundTrip(460);
+  await roundTrip(460);
+  assert.ok(engine.line.srttMs! < 500);
+  assert.equal(engine.slowLink, true);
+  assert.deepEqual(paces(), [true]);
+});
+
+test("round trips that wander between the bounds never flap", async (t) => {
+  const { engine, roundTrip, paces } = await engineOn(t, 600);
+  for (let i = 0; i < 12; i++) await roundTrip(i % 2 ? 320 : 480);
+  assert.equal(engine.slowLink, true);
+  assert.deepEqual(paces(), [true]);
+});
+
+test("a hub that did not say `slow_link_tuning` is told nothing, on this line or the next", async (t) => {
+  assert.ok(FEATURES.includes(SLOW_LINK_TUNING));
+  const { engine, paces, hello, redial, last } = await engineOn(t, 1_000, {}, ["app_version"]);
+  engine.setLowBandwidth("on");
+  engine.setLowBandwidth("off");
+  engine.setLowBandwidth("on");
+  assert.equal(last().slowLink, true, "the page is told all the same");
+  assert.deepEqual(paces(), []);
+  await redial(1_000, ["app_version"]);
+  assert.equal(hello().low_bandwidth, undefined);
+  assert.deepEqual(paces(), []);
+});
+
+test("a hub that said it is told in the next hello, so its catch-up is paced; one gone back to an older version is told nothing after", async (t) => {
+  const { made, paces, hello, redial } = await engineOn(t, 1_000);
+  assert.equal(hello(made[0]).low_bandwidth, undefined, "not known yet: said after the welcome");
+  await redial(1_000);
+  assert.equal(hello().low_bandwidth, true);
+  assert.deepEqual(paces(), [], "said already");
+  await redial(1_000, []);
+  assert.deepEqual(paces(), []);
+  await redial(1_000, []);
+  assert.equal(hello().low_bandwidth, undefined);
+});
+
+test("said slow in the hello, a link found quick at the welcome is taken back", async (t) => {
+  const { engine, paces, hello, redial } = await engineOn(t, 1_000);
+  engine.setLowBandwidth("on");
+  await redial(50);
+  assert.equal(hello().low_bandwidth, true);
+  engine.setLowBandwidth("off");
+  assert.deepEqual(paces(), [false]);
+});
+
+test("`on` and `off` stand whatever is measured, and `auto` goes back to it", async (t) => {
+  for (const [mode, rtt, slow] of [["on", 50, true], ["off", 2_000, false]] as Array<[LowBandwidth, number, boolean]>) {
+    await t.test(mode, async (t) => {
+      const { engine, last, paces } = await engineOn(t, rtt, { lowBandwidth: mode });
+      assert.deepEqual([last().slowLink, last().lowBandwidth, last().rttMs], [slow, mode, rtt]);
+      assert.deepEqual(paces(), slow ? [true] : []);
+      engine.handle({ op: "low_bandwidth", mode: "auto" });
+      assert.deepEqual([last().slowLink, last().lowBandwidth], [!slow, "auto"]);
+      assert.deepEqual(paces(), slow ? [true, false] : [true]);
+      engine.handle({ op: "low_bandwidth", mode: "sideways" as LowBandwidth });
+      assert.equal(last().lowBandwidth, "auto", "a word it does not know is none");
+    });
+  }
+});
+
+test("a line straight to the hub is never slow by itself, and is not pinged for it", async (t) => {
+  const { engine, made, last } = await engineOn(t, 2_000, { relay: undefined, url: "wss://hub.example.com/" });
+  assert.deepEqual([last().slowLink, last().rttMs], [false, 2_000]);
+  assert.equal(engine.line.measureEvery, 0);
+  pass(t, 20_000);
+  assert.deepEqual(made[0]!.sent.filter((f) => f.t === "ping"), []);
+  engine.setLowBandwidth("on");
+  assert.equal(last().slowLink, true, "but as the person says");
+});
+
+test("a hidden page is not measured, and the round trip is none while no line is open", async (t) => {
+  const { engine, made, last } = await engineOn(t, 1_000);
+  assert.ok(engine.line.measureEvery > 0);
+  engine.handle({ op: "shown", visible: false });
+  assert.equal(engine.line.measureEvery, 0);
+  engine.handle({ op: "shown", visible: true });
+  assert.ok(engine.line.measureEvery > 0);
+  made[0]!.readyState = 3;
+  made[0]!.onclose?.({ type: "close", code: 1006, reason: "gone" });
+  assert.deepEqual([last().line, last().rttMs, last().slowLink], ["offline", null, true], "the link is as it was until measured again");
+});
+
+test("ways that come to a line open already on a slow relay go by what was measured of it", async (t) => {
+  for (const [rtt, slow] of [[1_000, true], [50, false]] as const) {
+    await t.test(`${rtt} ms`, async (t) => {
+      const { engine, roundTrip } = await engineOn(t, rtt);
+      engine.handle({ op: "routes", routes: [directRoute("tailscale", TAIL)] });
+      const multi = (engine as unknown as { multi: { slow: boolean; last: LastRoute | null } }).multi;
+      const kept = () => (engine as unknown as { lastRoute: LastRoute | null }).lastRoute;
+      assert.equal(multi.slow, slow, "better ways are tried less often from the start");
+      assert.deepEqual([multi.last?.kind, multi.last?.rttMs], ["relay", slow ? rtt : undefined]);
+      assert.equal(kept()?.rttMs, slow ? rtt : undefined, "kept for the next start");
+      if (slow) return;
+      // Found slow only later: kept then.
+      while (!engine.slowLink) await roundTrip(2_000);
+      assert.equal(multi.slow, true);
+      assert.ok(kept()!.rttMs! > 300);
+    });
+  }
+});
+
+test("a dial through a relay is given both its answers' time", () => {
+  assert.equal(RELAY_DIAL_MOST, 65_000);
+});

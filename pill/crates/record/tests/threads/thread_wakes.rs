@@ -87,6 +87,42 @@ fn a_due_wake_fires_and_queues_a_message_that_wakes_the_thread() {
     assert_eq!(woken(&w, &me).len(), 1);
 }
 
+/// What Home and the owner's assistant are told of an external wait
+/// (`HOME_OUTSIDE_WAITS_RULE`): wake yourself. An item owed by a thread
+/// outside every project, held outside, has no Hive and no check-in: its own
+/// date, a park's or a wake's, comes and tells no thread. A wake on the
+/// thread itself reaches it, and starts its turn.
+#[test]
+fn outside_projects_only_a_wake_on_the_thread_itself_tells_of_an_external_wait() {
+    let mut w = World::new();
+    w.project("Launch");
+    let home = w.thread(None, "Home");
+    for way in ["park", "item wake", "thread wake"] {
+        let mut file = item_under(&"out_01JD0000000000000000000000".parse().unwrap(), &format!("Proofs, by {way}"));
+        (file.outcome, file.thread, file.holder) = (None, Some(home.clone()), Some(Holder::Outside { who: "The print shop".into() }));
+        let (item, _) = w.file(World::agent(&home), file);
+        assert!(w.item(&item).project.is_none(), "the premise: in no project");
+        let due = w.now + HOUR;
+        let set = match way {
+            "park" => Command::ItemPark(ItemPark { item: item.clone(), until: Some(due), event: None, epoch: None }),
+            "item wake" => item_wake(&item, Some(due), None),
+            _ => wake_at(&home, due),
+        };
+        w.ok(World::agent(&home), set);
+        w.pass(HOUR + MINUTE);
+        let ticked = w.tick();
+        assert_eq!(events_of(&ticked, EventKind::WakeFired).len(), 1, "{way}: {ticked:?}");
+        let told: Vec<Thread> = w.store.all::<Thread>().unwrap().into_iter().filter(|thread| !thread.queued.is_empty()).collect();
+        if way == "thread wake" {
+            assert!(told.len() == 1 && told[0].id == home && woken(&w, &home).len() == 1, "{way}: {told:?}");
+        } else {
+            assert!(told.is_empty(), "{way}: {told:?}");
+        }
+    }
+    let started = w.hub(wanted(&home)).unwrap();
+    assert_eq!(turn_aside(started.output), Output::Started);
+}
+
 #[test]
 fn an_event_wake_fires_when_its_event_arrives_and_says_which() {
     let mut w = World::new();

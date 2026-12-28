@@ -104,12 +104,19 @@ const MEASURE = `(() => {
       line("the panel's presses, start", vis(".vt-fact-e > .u-btn", d));
       line("the panel's end edge", [...vis(".vt-head-a > .u-ib:last-child > .u-ic", d), ...vis(".vt-fact-e > .u-btn", d), ...vis(".vt-set-e > :last-child", d)], "right", 1.5);
       line("a grant's controls", [...vis(".vt-seg", d), ...vis(".vt-cap-in", d)]);
-      line("what is under a grant", vis(".vt-set-r[data-sub] .vt-set-n", d));
+      line("what is under a grant", vis(".vt-cap-n", d));
       const hs = vis(".vt-cap-in > *, .vt-seg", d).map((e) => e.getBoundingClientRect().height);
       if (hs.length && Math.max(...hs) - Math.min(...hs) > 1) out.push("a limit's pills differ in height: " + hs.map(Math.round).join(", "));
       const mids = vis(".vt-head > *", d).map((e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; });
       if (Math.max(...mids) - Math.min(...mids) > 1) out.push("the panel's head is not on one middle");
     }
+  }
+  // A card's grants, beside the table or on a page of their own: each limit on its choice's two edges, its amount whole.
+  for (const cap of vis("[data-vault=access] .vt-cap-in")) {
+    line("a limit and its choice, start", [cap, cap.closest("li").previousElementSibling.querySelector(".vt-seg")]);
+    line("a limit and its choice, end", [cap, cap.closest("li").previousElementSibling.querySelector(".vt-seg")], "right");
+    const amt = cap.querySelector(".vt-amt");
+    if (amt.scrollWidth > amt.clientWidth) out.push("an amount is cut short: " + amt.value);
   }
   for (const f of document.querySelectorAll(".vfd")) {
     if (!seen(f)) continue;
@@ -278,6 +285,8 @@ for (const finger of [false, true]) {
       });
       if (!f.finger) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
       await take("item", async () => (await vault(), await vault("SOFTWARE_CARD"), await sleep(400)));
+      // A card's grants, each with its limit: the Assistant's, then the projects'.
+      await take("access", async () => (await vault(), await vault("SOFTWARE_CARD"), await app.until("document.querySelectorAll('[data-vault=access] .vt-cap-in').length >= 2", 10_000), await app.run(`(document.querySelector('[data-vault=access]').scrollIntoView({ block: "center" }), true)`), await sleep(400)));
       await take("login", async () => (await vault(), await vault(item), await sleep(400)));
       await take("key", async () => (await vault(), await vault("STRIPE_LIVE_KEY"), await sleep(400)));
       await take("search", async () => (await vault(), await type(FIELD, "stripe")));

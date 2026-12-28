@@ -18,7 +18,7 @@ import type { VaultEntry, VaultTab } from "@pill/sync";
 import { Ic } from "../ui";
 import { watchStripBoxes } from "../kit/stripBoxes";
 import { phone } from "../route";
-import { composing } from "../shell/inlineRename";
+import { isImeComposing } from "../kit/ime";
 import { VaultItem } from "../settings/vaultItem";
 import { nearest, suggest, vaultIndex } from "../settings/vaultFind";
 import type { Wanted } from "../settings/vaultFind";
@@ -108,7 +108,7 @@ export function VaultFinder(props: VaultFinderProps): JSX.Element {
     setRest(false);
   };
   const keys = (e: KeyboardEvent) => {
-    if (composing(e)) return;
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setLit((i) => Math.max(0, Math.min(rows().length - 1, i + (e.key === "ArrowDown" ? 1 : -1))));

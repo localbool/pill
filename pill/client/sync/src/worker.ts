@@ -7,7 +7,7 @@ import type { Disk } from "./disk.js";
 import { Engine } from "./engine.js";
 import { carryPlain } from "./plainWay.js";
 import type { Asks, PlainWay } from "./plainWay.js";
-import type { ToPage, ToWorker } from "./protocol.js";
+import type { LowBandwidth, ToPage, ToWorker } from "./protocol.js";
 import type { Route } from "./routes.js";
 
 interface Init {
@@ -32,6 +32,8 @@ interface Init {
   workingSet?: boolean;
   /** Whether the page is a secure context, as the page reads it (`EngineOptions.pageSecure`). */
   pageSecure?: boolean;
+  /** Whether the line is taken as on a slow link (`EngineOptions.lowBandwidth`). */
+  lowBandwidth?: LowBandwidth;
   /** The Android app's bridge to a hub over plain `http` and `ws` (`plainWay.ts`): this worker's own requests take it. */
   plainWay?: PlainWay;
 }
@@ -123,6 +125,7 @@ function init(message: Init) {
     ...(message.e2eKey ? { e2eKey: message.e2eKey } : {}),
     ...(message.workingSet ? { workingSet: true } : {}),
     ...(typeof message.pageSecure === "boolean" ? { pageSecure: message.pageSecure } : {}),
+    ...(message.lowBandwidth ? { lowBandwidth: message.lowBandwidth } : {}),
   });
   const started = engine;
   for (const m of early.splice(0)) started.handle(m);

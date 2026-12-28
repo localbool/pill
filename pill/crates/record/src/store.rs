@@ -1621,6 +1621,27 @@ impl SqliteStore {
         Ok(crate::reduce::registry::any_thread(&self.conn, id)?)
     }
 
+    /// The project of `thread`, a hidden hub worker the hub has swept, where
+    /// `caller` (its reach `mine`) may read the asks, pages, notices and
+    /// decisions it left (`reduce::swept::sees_swept_hidden_worker`). None
+    /// for every other thread: a live one, one never there, one a member
+    /// removed, and one the caller may not see, all alike.
+    pub fn swept_hidden_worker_project(&self, caller: &Thread, mine: &Reaching, thread: &ThreadId) -> Result<Option<ProjectId>, StoreError> {
+        Ok(reduce::swept::sees_swept_hidden_worker(&self.conn, Some(&caller.id), mine, thread)?)
+    }
+
+    /// [`SqliteStore::swept_hidden_worker_project`] for many threads of one
+    /// read, each looked up once.
+    pub fn swept_workers(&self, caller: &Thread, mine: &Reaching) -> reduce::swept::SweptWorkers<'_> {
+        reduce::swept::SweptWorkers::of(&self.conn, caller.id.clone(), mine.clone())
+    }
+
+    /// The hidden hub workers the hub has swept as the member, who sees
+    /// every one, is told their projects: none of a project that is gone.
+    pub fn swept_workers_for_member(&self) -> reduce::swept::SweptWorkers<'_> {
+        reduce::swept::SweptWorkers::of_member(&self.conn)
+    }
+
     /// Every row of a known type.
     pub fn all<T: Stored>(&self) -> Result<Vec<T>, StoreError> {
         Ok(ctx::list::<T>(&self.conn, "1", &[])?)
@@ -3177,6 +3198,18 @@ impl SqliteStore {
         crate::reduce::assistant::targets_in(conn).map_err(Stop::into_rejected)
     }
 
+    /// Of these requests, the waiting ones whose pre-approval runs at a place
+    /// that is gone: held until the owner chooses another.
+    pub fn assistant_places_gone(&self, requests: &[AssistantRequest], now: Millis) -> Result<Vec<RequestId>, StoreError> {
+        let mut out = Vec::new();
+        for request in requests.iter().filter(|r| r.state == RequestState::Waiting) {
+            if reduce::assistant::match_place_gone(&self.conn, request, now)? {
+                out.push(request.id.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// A thread's work history as Memory gives it to `actor`.
     pub fn work_history(
         &self,
@@ -3466,9 +3499,41 @@ impl SqliteStore {
         refusable(crate::board::read_threads(&self.conn, project, seqs, matcher, after, before, gate))
     }
 
-    /// The newest seq on a project's board.
+    /// The newest seq on a project's board, one lost to a rollback included
+    /// ([`SqliteStore::advance_board_seq_floors`]).
     pub fn board_head(&self, project: &ProjectId) -> Result<u64, StoreError> {
         refusable(crate::board::head(&self.conn, project))
+    }
+
+    /// Never gives a message of these projects' boards a seq at or below the
+    /// one named: what each board had reached before the record was put back
+    /// to an earlier copy. A floor only rises, and is at least the board's
+    /// newest message. All in one transaction, moving no revision and
+    /// telling no event.
+    pub fn advance_board_seq_floors(&self, floors: &[(ProjectId, u64)]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (project, seq) in floors {
+            let seq = crate::board::head(&tx, project).map_err(StoreError::from)?.max(*seq);
+            tx.execute(
+                "INSERT INTO board_seq_floor (project, seq) VALUES (?1, ?2) ON CONFLICT(project) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+                params![project.as_str(), cursor(seq)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether what the rollback `rollback_id` undid was put right already
+    /// ([`SqliteStore::mark_rollback_reconciled`]).
+    pub fn rollback_reconciled(&self, rollback_id: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.prepare_cached("SELECT 1 FROM rollback_reconciled WHERE rollback_id = ?1")?.exists([rollback_id])?)
+    }
+
+    /// Notes that what the rollback `rollback_id` undid was put right at
+    /// `at`: no later start does it again. The first time noted is kept.
+    pub fn mark_rollback_reconciled(&self, rollback_id: &str, at: Millis) -> Result<(), StoreError> {
+        self.conn.execute("INSERT OR IGNORE INTO rollback_reconciled (rollback_id, at) VALUES (?1, ?2)", params![rollback_id, at])?;
+        Ok(())
     }
 
     /// One message, by its seq.

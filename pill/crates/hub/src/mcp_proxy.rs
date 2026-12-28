@@ -1273,6 +1273,11 @@ struct RenewalUnderWay {
     said: RenewalSaid,
 }
 
+/// Whether two sign-ins are for the same hosted servers.
+fn for_same_server(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
+    (&a.resource, &a.bundle_resources) == (&b.resource, &b.bundle_resources)
+}
+
 /// A renewal's place among those under way, given up as it is dropped: never
 /// another's put there since.
 struct RenewalPlace<'a> {
@@ -5434,48 +5439,19 @@ impl McpHub {
     async fn renew_kept(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, seen: &RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
         let lock = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(token_key.to_owned()).or_default().clone();
         let _one = lock.lock().await;
-        let same_server = |a: &RemoteMcpTokens, b: &RemoteMcpTokens| (&a.resource, &a.bundle_resources) == (&b.resource, &b.bundle_resources);
         let load = || store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()));
-        let kept_now = || load().map(|(tokens, _)| tokens);
         let (tokens, version) = load()?;
         // Renewed, or signed in anew, meanwhile: that one is used.
-        if !same_server(&tokens, seen) || (tokens.access_token != seen.access_token && !tokens.expiring(now_ms())) {
+        if !for_same_server(&tokens, seen) || (tokens.access_token != seen.access_token && !tokens.expiring(now_ms())) {
             return Ok(tokens);
         }
         // Nothing to renew with: a token about to run out is tried as it is.
         let Some(refresh) = tokens.refresh_token.clone() else { return Ok(tokens) };
-        // `kept` over the very sign-in just renewed (`tokens`), never over a
-        // newer one: what is signed in now, `kept` or the one put in its
-        // place meanwhile.
-        let keep = |kept: RemoteMcpTokens| match store.save_if(token_key, &kept, version, now_ms()) {
-            Ok(Some(_)) => Ok(kept),
-            // Put in its place meanwhile (a new sign-in): this renewal is
-            // let go.
-            Ok(None) => kept_now(),
-            Err(err) => {
-                eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept over the one it renewed: {err}; trying once more");
-                // Once more over what is kept now, never over a newer
-                // sign-in that landed meanwhile, nor over one for another
-                // server that carries the same access token.
-                match store.load(token_key) {
-                    Some((now_kept, now_version)) if same_server(&now_kept, &tokens) && now_kept.access_token == tokens.access_token => match store.save_if(token_key, &kept, now_version, now_ms()) {
-                        Ok(Some(_)) => Ok(kept),
-                        Ok(None) => kept_now(),
-                        Err(again) => {
-                            eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept: {again}; used for this call alone, its next renewal may need the owner to sign in again");
-                            Ok(kept)
-                        }
-                    },
-                    Some((newer, _)) => Ok(newer),
-                    None => Err(Renewal::SignedOut(NOT_SIGNED_IN.into())),
-                }
-            }
-        };
         // No scope is named: the renewal is for what was granted, which may
         // be less than was asked for (`crate::remote_mcp::refresh_tokens`).
         // The token it gives is held to this server's audience there.
         let failed = match crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &[]).await {
-            Ok(renewed) => return keep(tokens.renewed(renewed, now_ms())),
+            Ok(renewed) => return self.keep_renewed(store, token_key, (&tokens, version), tokens.renewed(renewed, now_ms()), integration).await,
             Err(failed) => failed,
         };
         let renewal = Renewal::of_refresh(&failed.why);
@@ -5484,10 +5460,50 @@ impl McpHub {
             // token just used is spent, and sent again could revoke the whole
             // grant. The new one is kept with the old access token, never
             // with the one refused.
-            let now_kept = keep(RemoteMcpTokens { refresh_token: Some(rotated), ..tokens.clone() })?;
+            let rotated = RemoteMcpTokens { refresh_token: Some(rotated), ..tokens.clone() };
+            let now_kept = self.keep_renewed(store, token_key, (&tokens, version), rotated, integration).await?;
             return if now_kept.access_token == tokens.access_token { Err(renewal) } else { Ok(now_kept) };
         }
         Err(renewal)
+    }
+
+    /// `kept` over the very sign-in just renewed (`spent`, as its version
+    /// was read), never over a newer one: what is signed in now, `kept` or the
+    /// one put in its place meanwhile.
+    ///
+    /// Where that version is no longer the one kept, once more in the turn of
+    /// whatever changes its profile's level: the very one renewed, let go and
+    /// kept again by a lowering that was refused
+    /// ([`crate::remote_mcp_oauth::narrow`]), is another version of the same,
+    /// and its refresh token may be spent now. The same where the key store
+    /// failed.
+    async fn keep_renewed(&self, store: &RemoteMcpTokenStore, token_key: &str, spent: (&RemoteMcpTokens, u64), kept: RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
+        let (spent, version) = spent;
+        match store.save_if(token_key, &kept, version, now_ms()) {
+            Ok(Some(_)) => return Ok(kept),
+            Ok(None) => {}
+            Err(err) => eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept over the one it renewed: {err}; trying once more"),
+        }
+        let level_turn = self.way.get().and_then(Weak::upgrade).map(|way| way.remote_mcp_oauth.level_turn(token_key));
+        let _level = match &level_turn {
+            Some(turn) => Some(turn.lock().await),
+            None => None,
+        };
+        let now = || store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()));
+        let (now_kept, now_version) = now()?;
+        // A newer sign-in that landed meanwhile, or one for another server
+        // that carries the same tokens: this renewal is let go.
+        if !for_same_server(&now_kept, spent) || !crate::integrations::oauth_pkce::same_tokens(&now_kept, spent) {
+            return Ok(now_kept);
+        }
+        match store.save_if(token_key, &kept, now_version, now_ms()) {
+            Ok(Some(_)) => Ok(kept),
+            Ok(None) => now().map(|(newer, _)| newer),
+            Err(again) => {
+                eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept: {again}; used for this call alone, its next renewal may need the owner to sign in again");
+                Ok(kept)
+            }
+        }
     }
 
     /// A hosted server's session ended on the server (`DELETE` with its
@@ -6708,11 +6724,15 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// is that node's Isolated VM when the target is a VM (its kind applies on
 /// the machine the thread lives on), else the node itself. The turn running
 /// now comes before a target changed since: one placed in a VM
-/// (`Thread::turn_in_vm`) is in the VM of the node calling. Fails closed: a
+/// (`Thread::turn_in_vm`) is in the VM of the node calling, and so is what is
+/// left there of the last one until the next is placed
+/// ([`pill_record::left_in_vm`]), or a helper run in the VM of the thread it
+/// helps ([`pill_record::helps_in_vm`]). Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
 /// whose target is a sandbox or whose turn is in one, on no machine
-/// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]), has no
-/// runtime, and so is given nothing.
+/// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]), or for a
+/// helper whose line is not known ([`pill_record::HelpsInVm::Unknown`]), has
+/// no runtime, and so is given nothing.
 ///
 /// `sandbox_link`: none for a node's link; for a sandbox's, the provider
 /// the hub's bindings name for it, if they do.
@@ -6736,15 +6756,18 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
             _ => return Ok(None),
         };
         EffectiveRuntime::Sandbox { provider }
-    } else if row.turn_in_vm {
+    } else if row.turn_in_vm || pill_record::left_in_vm(row) {
         EffectiveRuntime::Vm { host_node: caller.clone() }
-    } else if row.turn_in_sandbox || pill_record::runs_off_machines(row) {
-        return Ok(None);
     } else {
-        match target.as_ref().map(ExecTarget::kind) {
-            Some(TargetKind::Vm) => EffectiveRuntime::Vm { host_node: caller.clone() },
-            Some(TargetKind::Sandbox) => return Ok(None),
-            _ => EffectiveRuntime::Node { node: caller.clone() },
+        match pill_record::helps_in_vm(store, row)? {
+            pill_record::HelpsInVm::On(_) => EffectiveRuntime::Vm { host_node: caller.clone() },
+            pill_record::HelpsInVm::Unknown => return Ok(None),
+            pill_record::HelpsInVm::No if row.turn_in_sandbox || pill_record::runs_off_machines(row) => return Ok(None),
+            pill_record::HelpsInVm::No => match target.as_ref().map(ExecTarget::kind) {
+                Some(TargetKind::Vm) => EffectiveRuntime::Vm { host_node: caller.clone() },
+                Some(TargetKind::Sandbox) => return Ok(None),
+                _ => EffectiveRuntime::Node { node: caller.clone() },
+            },
         }
     };
     access_policy::known_runtime(store, &said)
@@ -8541,6 +8564,11 @@ mod tests {
             for target in &targets {
                 let in_vm = Thread { turn_in_vm: true, target: target.clone(), ..running.clone() };
                 assert_eq!(caller_runtime(&w.store, &in_vm, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }), "in a VM, set to {target:?}");
+                // Its last one was, and the next is not placed yet.
+                for state in [ThreadState::Warm, ThreadState::Running] {
+                    let left = Thread { turn_placed_in_vm: Some(turn.clone()), state, turn_unsaid: true, target: target.clone(), ..running.clone() };
+                    assert_eq!(caller_runtime(&w.store, &left, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }), "left in a VM, {state:?}, set to {target:?}");
+                }
                 let off = Thread { turn_off_machines: Some(turn.clone()), target: target.clone(), ..running.clone() };
                 assert_eq!(caller_runtime(&w.store, &off, &studio, None).unwrap(), None, "in a sandbox, set to {target:?}");
                 // Said only as in one, by a row from before the turn on no
@@ -8555,6 +8583,48 @@ mod tests {
             assert_eq!(caller_runtime(&w.store, &next, &studio, None).unwrap(), Some(EffectiveRuntime::Node { node: studio.clone() }));
             let at = calling(&studio, false, None);
             assert_eq!(regiven_runtime(admit(&w.store, None, None, &thread.id, &nodes_only, &at, None).unwrap().0), Some(EffectiveRuntime::Node { node: studio }), "the premise: given to it on the machine");
+        }
+
+        /// A helper's turn is in the VM of the thread it helps, whatever
+        /// its own row says: after a restart, it is worked out to run in its
+        /// caller's VM. Where its line is not known it has no runtime, as the
+        /// record's own reading has it, not even a VM's, which would be given
+        /// a server that allows VMs. One the hub placed itself is there; and
+        /// one over a sandbox's link is in that sandbox.
+        #[test]
+        fn after_a_restart_a_helper_is_in_the_vm_it_helps_in_or_nowhere_where_that_is_not_known() {
+            use pill_proto::targets::ExecTarget;
+            let mut w = World::new();
+            let studio = w.node("Studio", "1a");
+            let provider = provider_added(&mut w);
+            let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+            w.store.apply(&Envelope::new("vm-said".to_owned(), Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })), NOW).unwrap();
+            let isolated = w.project("Isolated");
+            targeted(&mut w, &isolated, ExecTarget::Vm { node: studio.clone() });
+            let (in_vm, bare) = (w.thread(Some(&isolated)), w.thread(None));
+            let gone: pill_proto::ThreadId = pill_proto::IdGen::new().id(11);
+            let own = w.thread(None);
+            let helps = |parent: &pill_proto::ThreadId, target: Option<ExecTarget>| Thread {
+                parent: Some(pill_proto::ThreadParent { thread: parent.clone(), parent_as: pill_proto::ParentAs::Helper }),
+                state: ThreadState::Running,
+                node: Some(studio.clone()),
+                target,
+                ..own.clone()
+            };
+            let vm = Some(EffectiveRuntime::Vm { host_node: studio.clone() });
+            let node = Some(EffectiveRuntime::Node { node: studio.clone() });
+            let link: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F77".parse().unwrap();
+            for target in [None, Some(ExecTarget::Node { node: studio.clone() })] {
+                for (what, parent, says, runtime) in [("in a VM", &in_vm.id, pill_record::HelpsInVm::On(studio.clone()), &vm), ("on the machine", &bare.id, pill_record::HelpsInVm::No, &node), ("not there", &gone, pill_record::HelpsInVm::Unknown, &None)] {
+                    let row = helps(parent, target.clone());
+                    assert_eq!(pill_record::helps_in_vm(&w.store, &row).unwrap(), says, "the premise: it helps one {what}");
+                    assert_eq!(&caller_runtime(&w.store, &row, &studio, None).unwrap(), runtime, "it helps one {what}, set to {target:?}");
+                    assert_eq!(&access_policy::runtime_of(&w.store, &row).unwrap(), runtime, "the record's own reading: it helps one {what}, set to {target:?}");
+                    assert_eq!(caller_runtime(&w.store, &row, &link, Some(Some(&provider))).unwrap(), Some(EffectiveRuntime::Sandbox { provider: provider.clone() }), "over a sandbox's link, it helps one {what}");
+                    let placed = Thread { turn_node: Some(studio.clone()), ..row };
+                    assert_eq!(caller_runtime(&w.store, &placed, &studio, None).unwrap(), node, "placed there itself, it helps one {what}");
+                }
+            }
         }
 
         /// P2-C, a sandbox by an inherited target: after a restart, a thread
@@ -10603,6 +10673,57 @@ mod tests {
         let sent = bearers(&mid.script);
         assert!(!sent.is_empty() && sent.iter().all(|bearer| bearer.as_deref() == Some("Bearer at-newer")), "{sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A lowering refused while a hosted server's sign-in renews lets it go
+    /// and keeps it again, as another version of the same: the renewal waits
+    /// for that turn, then is kept over it, its rotated refresh token with it.
+    /// One that carries another refresh token is a newer sign-in, and stands;
+    /// one let go for good is never kept again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_renewal_is_kept_over_the_sign_in_a_refused_lowering_put_back() {
+        let newer = RemoteMcpTokens { refresh_token: Some("rt-newer".into()), ..running_out("at-old") };
+        for (name, put_back, stands) in [("same", Some(running_out("at-old")), Some(("at-new", "rt-2"))), ("newer", Some(newer), Some(("at-old", "rt-newer"))), ("lowered", None, None)] {
+            let (dir, hub, _) = crate::remote_mcp_oauth::tests::a_hub(&format!("mcp-renew-put-back-{name}"), None).await;
+            let servers = hub.way.mcp().expect("the hub's servers").clone();
+            let mid = Arc::new(SignInMidRenewal::default());
+            servers.set_remote_transport(mid.clone());
+            let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), servers.transport().unwrap());
+            let key = crate::remote_mcp::token_key("better-stack", None);
+            store.save(&key, &running_out("at-old"), now_ms()).unwrap();
+            mid.script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-2", "token_type": "Bearer", "expires_in": 3600 }).to_string());
+
+            // The lowering's turn: the sign-in let go as its renewal is asked.
+            let level_turn = hub.way.remote_mcp_oauth.level_turn(&key);
+            let lowering = level_turn.lock().await;
+            let (gone, let_go) = tokio::sync::oneshot::channel();
+            mid.arm({
+                let (store, key) = (store.clone(), key.clone());
+                move || {
+                    assert!(store.remove(&key).unwrap());
+                    gone.send(()).unwrap();
+                }
+            });
+            let renewing = tokio::spawn({
+                let (store, key) = (store.clone(), key.clone());
+                async move { servers.renew_kept(&store, &transport, &key, &running_out("at-old"), "better-stack").await }
+            });
+            let_go.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!renewing.is_finished(), "{name}: never answered between the two");
+            if let Some(tokens) = put_back {
+                store.save(&key, &tokens, now_ms()).unwrap();
+            }
+            drop(lowering);
+
+            let said = renewing.await.unwrap();
+            let both = |tokens: &RemoteMcpTokens| (tokens.access_token.clone(), tokens.refresh_token.clone().unwrap());
+            let stands = stands.map(|(access, refresh)| (access.to_owned(), refresh.to_owned()));
+            assert_eq!(said.as_ref().ok().map(both), stands, "{name}: {said:?}");
+            assert_eq!(store.load(&key).map(|(tokens, _)| both(&tokens)), stands, "{name}");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     /// A renewal of [`running_out`]'s `at-old` to `at-new` during which

@@ -6410,6 +6410,7 @@ name = "zeron-notify"
 version = "0.3.7"
 dependencies = [
  "objc",
+ "pill-git-confine",
  "sha2",
  "tracing",
 ]

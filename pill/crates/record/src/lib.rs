@@ -69,7 +69,7 @@ pub use reduce::job::{in_use_refusal as kept_sandbox_in_use_refusal, kept_across
 pub use reduce::routine::{HELD_ON_A_WAIT, MOVED_AWAY_NO_RUN, RUNS_KEPT_FOR, RUNS_RETAINED};
 pub use file::{Candidate, DefaultDecider, FileDecider, Verdict};
 pub use check_in::{
-    render_within, with_hub_lines, with_queue_line, BoardDepth, CheckInDigest, Delta, DigestRulesPage, LaneLoad, OpenAsk, ReadyItem, RoleRoom, StaleItem, StalledClaim, DIGEST_HEAD, DIGEST_MOST_BYTES, RULES_INLINE_MOST_BYTES, READY_LINE, UNASKED_ON_MEMBER_LABEL, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS,
+    render_within, with_hub_lines, with_queue_line, BoardDepth, CheckInDigest, Delta, DigestRulesPage, LaneLoad, OpenAsk, ReadyItem, RoleRoom, StaleItem, StalledClaim, DIGEST_HEAD, DIGEST_MOST_BYTES, RULES_INLINE_MOST_BYTES, READY_LINE, UNASKED_ON_MEMBER_LABEL, UNSCHEDULED_OUTSIDE_LABEL, ASKS_TO_REFRESH_LABEL, ASK_REFRESH_AGE_MS,
 };
 pub use check_in_ops::{CLOSE_BURST_MOST, CLOSE_BURST_WINDOW_MS, MICRO_DIGEST_HEAD, MICRO_DIGEST_MOST_BYTES, NUDGE_HEAD, OVER_LIMIT_NOTE, SANDBOX_FAILURES_MOST, SANDBOX_FAILURE_QUIET_MS, SANDBOX_FAILURE_WINDOW_MS};
 pub use hub::{CHECK_IN, CHECK_IN_LINE, DISPATCH_COOLDOWN_MS, DISPATCH_LINE, EVENT_COALESCE_MS, JOB_ENDED_MSG, MICRO_CHECK_IN_LINE, OWNER_REACT_LINE, PEER_ANSWER_MSG, REACT_LINE, ROUTINE_REACT_LINE, ROUTINE_SCOPED_OVERFLOW, SCOPED_FANOUT, TOLD};
@@ -81,10 +81,10 @@ pub use reduce::{built, NOT_YET};
 pub use reduce::assistant::{HiveSibling, HiveView};
 pub use reduce::ask::{members_own as ask_answer_members_own, VAULT_PASSWORD_NEEDED};
 pub use reduce::remote::odd_char;
-pub use reduce::containment::{runs_off_machines, Kept};
+pub use reduce::containment::{helps_in_vm, left_in_vm, runs_off_machines, HelpsInVm, Kept};
 pub use reduce::direct::{LocalKeyHold, DEVICE_ONLY, LOCAL_KEY_HOLDS, LOCAL_KEY_REFUSED};
 pub use reduce::pairing::device_holds;
-pub use reduce::integrations::{given_level_for_thread as integration_given_level_for_thread, known_runtime, resolve_access_for_place as resolve_integration_access_for_place, resolve_access_for_place_at as resolve_integration_access_for_place_at, resolve_access_for_thread as resolve_integration_access_for_thread, places_of_thread as integration_places_of_thread, runtime_of, ACCESS_REQUEST_REFUSED as INTEGRATION_ACCESS_REQUEST_REFUSED};
+pub use reduce::integrations::{given_level_for_thread as integration_given_level_for_thread, known_runtime, resolve_access_for_place as resolve_integration_access_for_place, resolve_access_for_place_at as resolve_integration_access_for_place_at, resolve_access_for_thread as resolve_integration_access_for_thread, places_of_thread as integration_places_of_thread, runtime_of, runtime_of_its_own, ACCESS_REQUEST_REFUSED as INTEGRATION_ACCESS_REQUEST_REFUSED};
 pub use reduce::setting::{names_by_parts as ask_names_by_parts, sandbox_sizing_moved, CHOSEN_ID_REFUSED, MADE_ID_COMMANDS, MADE_ID_REFUSED};
 pub use reduce::check_ins::{CheckInRetention, CHECK_INS_KEPT_FOR, CHECK_INS_KEPT_MOST, CHECK_INS_SWEPT_MOST, CHECK_IN_IDLE_GRACE};
 pub use reduce::channel::{steers_waiting_channel_messages, WORKSPACE_ROUTINE_CHANNEL_REFUSED};
@@ -92,6 +92,7 @@ pub use reduce::run::{joined_since, peer_answer_text, senders_words, stop_keeps,
 pub use reduce::item::covered_by_parent;
 pub use reduce::upkeep::{hub_move_already_done, hub_move_refused};
 pub use reduce::registry::reminder as registry_reminder;
+pub use reduce::swept::SweptWorkers;
 pub use registry::{cursor_of as index_cursor, Preamble, RegistrationSummary};
 pub use retention::{Pruned, Retention, HISTORY_KEPT, HISTORY_KEPT_FOR, HISTORY_PER_ROW};
 pub use said::{NoTranscripts, Said, Transcripts};

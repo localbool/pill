@@ -136,7 +136,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `items_page_no_outcome`: see [`ITEMS_PAGE_NO_OUTCOME_FEATURE`].
 ///
 /// `deliverables_watch`: see [`DELIVERABLES_WATCH_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE];
+///
+/// `slow_link_tuning`: see [`SLOW_LINK_TUNING_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -218,6 +220,13 @@ pub const ITEMS_PAGE_NO_OUTCOME_FEATURE: &str = "items_page_no_outcome";
 /// frame, so a client sends it only to one that did, and reads its list
 /// again on a timer elsewhere.
 pub const DELIVERABLES_WATCH_FEATURE: &str = "deliverables_watch";
+
+/// The feature that says a hub paces a line for a slow link when its client
+/// says it is on one ([`ClientFrame::Pace`], [`Hello::low_bandwidth`]):
+/// live changes gathered longer into fewer frames, smaller frames in a
+/// catch-up, and what is sent deflated harder. A client says either only to
+/// a hub whose welcome said this.
+pub const SLOW_LINK_TUNING_FEATURE: &str = "slow_link_tuning";
 
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
@@ -431,9 +440,20 @@ pub enum ClientFrame {
     /// [`FeedFrame::SecretIntakeReply`]; the line closes after a refusal and
     /// is never a device's (no rows, feed or command).
     SecretIntake(crate::vault::SecretIntake),
+    /// Whether the line is on a slow link now, to a hub that said
+    /// [`SLOW_LINK_TUNING_FEATURE`]. Never answered.
+    Pace(Pace),
     /// A frame from a newer client.
     #[serde(other)]
     Unknown,
+}
+
+/// How a line is to be paced ([`SLOW_LINK_TUNING_FEATURE`]), until the next
+/// one says otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pace {
+    #[serde(default)]
+    pub low_bandwidth: bool,
 }
 
 /// A screen pairs with a pairing link's token.
@@ -548,6 +568,11 @@ pub struct Hello {
     /// What the client can do beyond its version's frames.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<String>,
+    /// The line is on a slow link, as [`Pace::low_bandwidth`]: said here so
+    /// the catch-up that follows the hello is paced for it too. Said only
+    /// to a hub whose welcome said [`SLOW_LINK_TUNING_FEATURE`] before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub low_bandwidth: bool,
 }
 
 /// A thread row cut to the fields a list draws ([`SLIM_THREAD`]), in JSON:
@@ -2894,7 +2919,9 @@ mod tests {
                 min_version: Some(CLIENT_MIN_VERSION),
                 max_version: Some(CLIENT_VERSION),
                 features: vec!["catch_up_parts".into()],
+                low_bandwidth: true,
             }),
+            ClientFrame::Pace(Pace { low_bandwidth: true }),
             ClientFrame::View(View { project: None }),
             ClientFrame::Open(OpenThread { thread: thread(), have: 4 }),
             ClientFrame::Close(CloseThread { thread: thread() }),
@@ -3029,6 +3056,7 @@ mod tests {
             ClientFrame::Get(_) => "get",
             ClientFrame::Cmd(_) => "cmd",
             ClientFrame::Ping(_) => "ping",
+            ClientFrame::Pace(_) => "pace",
             ClientFrame::Board(_) => "board",
             ClientFrame::Deliverables(_) => "deliverables",
             ClientFrame::Pair(_) => "pair",
@@ -3040,7 +3068,7 @@ mod tests {
         }
     }
 
-    const CLIENT_TAGS: [&str; 16] = ["hello", "view", "open", "close", "page", "detail", "get", "cmd", "ping", "board", "deliverables", "pair", "focus", "register_push", "unregister_push", "secret_intake"];
+    const CLIENT_TAGS: [&str; 17] = ["hello", "view", "open", "close", "page", "detail", "get", "cmd", "ping", "pace", "board", "deliverables", "pair", "focus", "register_push", "unregister_push", "secret_intake"];
 
     /// The `t` of a hub's frame.
     fn hub_tag(frame: &FeedFrame) -> &'static str {
@@ -3373,6 +3401,9 @@ mod tests {
             ("client-cmd", json!({"t": "cmd", "id": "01JD0000000000000000000010", "name": "thread.rename",
                 "args": {"thread": THR, "title": "The launch"}, "expect": [{"row": {"kind": "thread", "id": THR}, "rev": 22100}]})),
             ("client-ping", json!({"t": "ping", "n": 5})),
+            ("client-pace", json!({"t": "pace", "low_bandwidth": true})),
+            ("client-hello-low_bandwidth", json!({"t": "hello", "token": "a-token", "have": {"core": 1, "open": 2, "threads": 3}, "project": null,
+                "parts": true, "version": 1, "min_version": 1, "max_version": 1, "features": ["slow_link_tuning"], "low_bandwidth": true})),
             ("client-board", json!({"t": "board", "project": PRJ, "scope": "dev/", "after": 48100u64, "rev": 4821u64})),
             ("client-deliverables", json!({"t": "deliverables", "watch": true, "project": PRJ})),
             ("client-deliverables-all", json!({"t": "deliverables", "watch": true})),
@@ -3757,6 +3788,27 @@ mod tests {
             assert_eq!(serde_json::to_string(&frame).unwrap(), text);
             assert_eq!(serde_json::from_str::<FeedFrame>(text).unwrap(), frame);
         }
+    }
+
+    /// How a line is paced for a slow link: said in a feature of its own, the
+    /// hello's word left out unless set, and both read by a hub from before
+    /// them as nothing said (an unknown frame, a field not read).
+    #[test]
+    fn a_slow_link_is_said_only_when_there_is_one() {
+        assert_eq!(SLOW_LINK_TUNING_FEATURE, "slow_link_tuning", "as the app's `frames.ts` says it");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == SLOW_LINK_TUNING_FEATURE).count(), 1);
+        for low_bandwidth in [true, false] {
+            let text = format!(r#"{{"t":"pace","low_bandwidth":{low_bandwidth}}}"#);
+            assert_eq!(serde_json::from_str::<ClientFrame>(&text).unwrap(), ClientFrame::Pace(Pace { low_bandwidth }));
+            assert_eq!(serde_json::to_string(&ClientFrame::Pace(Pace { low_bandwidth })).unwrap(), text);
+        }
+        let plain = serde_json::to_string(&Hello::default()).unwrap();
+        assert!(!plain.contains("low_bandwidth"), "{plain}");
+        let from_before: Hello = serde_json::from_str(r#"{"token":"t"}"#).unwrap();
+        assert!(!from_before.low_bandwidth);
+        // A hello takes a field it does not know, as a hub from before `low_bandwidth` took that one.
+        let later: Hello = serde_json::from_str(r#"{"token":"t","from_a_later_app":true}"#).unwrap();
+        assert_eq!(later, from_before);
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of

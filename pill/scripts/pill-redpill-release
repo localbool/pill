@@ -141,8 +141,28 @@
 #                         and staples PillNode.app before packing it
 #                         (pill/scripts/macos-notarize.sh); unset, it is not
 #   --macos-tarball <f>   a macOS tarball built already, added to the release
-#   --pill-release <bin>  pill-release to run (PILL_RELEASE_BIN, else the one
-#                         on PATH, else pill/target/release/pill-release)
+#   --include-windows     also build the Windows x86_64 files, on the builder
+#                         after Linux and from the same web app
+#                         (build-release.sh <v> windows): the tarball and the
+#                         desktop app's installer; or, with --dist, take them
+#                         from there with the pill-v<v>-windows-x86_64.sums
+#                         they were built with. Each is held to its SHA-256
+#                         and to needing no C runtime DLL
+#                         (pill/scripts/check-windows-crt.py), and named in
+#                         the manifest (windows, x86_64: cli and desktop).
+#                         Private pre-releases alone: it needs --dry-run, so
+#                         nothing of Windows' is ever uploaded. Without it no
+#                         Windows file is built or named, and any in --dist is
+#                         left out
+#   --feed-out <dir>      with --dry-run: keep what was signed in <dir> (new,
+#                         or empty), laid out as publish would upload it
+#                         (v<v>/, channels/): served somewhere private, it is
+#                         a feed of its own to test. Sign it for where it is
+#                         served with --releases-base
+#   --pill-release <bin>  pill-release to run (PILL_RELEASE_BIN, else this
+#                         checkout's pill/target/release/pill-release, else
+#                         the one on PATH). Whichever it is, one that reports
+#                         a version below pill/Cargo.toml's is refused
 #   --r2-keychain <svc>   on macOS, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
 #                         and R2_ENDPOINT not already set are read from the
 #                         login keychain's generic passwords of that service,
@@ -356,7 +376,9 @@
 #      <key> --whats-new <changelog> --no-attestation --min-native-version <v>
 #      (--interrupts-threads|--no-interrupts-threads) [--node-version <v>]
 #      [--node-manifest <the older build's manifest, fetched> --node-seq <n>];
-#      verify
+#      verify; then the manifest held to the files it was signed for: the web
+#      UI in it, by its SHA-256, and every other release file too (sign leaves
+#      out, with success, a file its build does not know)
 #   7. pill-release publish v<v> --dist --whats-new <changelog>: the files,
 #      the What's New and its signature, then channels/redpill.json, to R2
 #      (a copy of the changelog is signed, so the checkout gains no .sig).
@@ -475,6 +497,24 @@ core_next() { # version
   echo "${p[0]}.${p[1]}.$((10#${p[2]} + 1))"
 }
 
+pill_release_fix="build this checkout's (cd pill && cargo build --release --locked -p pill-release) or give a newer one with --pill-release <bin>"
+
+# Fails unless a pill-release says it is of pill/Cargo.toml's version or a
+# later one: an older build does not know every file a release has now.
+check_pill_release_version() { # bin
+  local want said v re='^pill-release v?([0-9]+\.[0-9]+\.[0-9]+)([-+][0-9A-Za-z.+-]+)?$'
+  want="$(cargo_version "$cargo_toml")"
+  [[ "$want" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "no [workspace.package] version in $cargo_toml"
+  want="${want%%[-+]*}"
+  said="$("$1" --version </dev/null)" \
+    || fail "$1 --version failed, so nothing says it is of $want (pill/Cargo.toml) or later: $pill_release_fix"
+  [[ "$said" =~ $re ]] \
+    || fail "$1 --version says no version (pill-release X.Y.Z) but '$said'; $want (pill/Cargo.toml) or later is needed: $pill_release_fix"
+  v="${BASH_REMATCH[1]}"
+  [ "$(core_cmp "$v" "$want")" != -1 ] \
+    || fail "$1 is pill-release $v, older than $want (pill/Cargo.toml), and may leave release files out of the manifest: $pill_release_fix"
+}
+
 # The live manifest's manifest_seq, digits alone, or a failure: a live
 # manifest that does not say its seq stops the run, given --seq or not.
 live_seq_of() { # manifest-file
@@ -496,8 +536,8 @@ keychain_has() { # service [account]
 # helpers with the licence and notice files package.sh packs beside them
 # (libkrun's helper, library, LICENSE-libkrun and NOTICE-libkrun where
 # libkrun runs: Linux, Apple silicon; Virtualization.framework's on every
-# Mac; pill-vm-net and LICENSES-pill-vm-net.txt everywhere but Windows).
-# Paths under <top>, one per line; none for another OS (Windows).
+# Mac; on Windows libkrun's two DLLs beside the helper; pill-vm-net and
+# LICENSES-pill-vm-net.txt everywhere). Paths under <top>, one per line.
 tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
   case "$1" in
     *-linux-*) printf '%s\n' cua/cua-driver pill-vm-krun pill-vm-net lib/libkrun.so.1 \
@@ -505,8 +545,76 @@ tarball_helpers() { # top (pill-v<version>-<os>-<arch>)
     *-macos-aarch64 | *-macos-universal) printf '%s\n' cua/cua-driver pill-vm-krun pill-vm-darwin pill-vm-net lib/libkrun.1.dylib \
       lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt ;;
     *-macos-x86_64) printf '%s\n' cua/cua-driver pill-vm-darwin pill-vm-net LICENSES-pill-vm-net.txt ;;
+    *-windows-*) printf '%s\n' cua/cua-driver.exe pill-vm-krun.exe pill-vm-net.exe krun.dll libkrunfw.dll \
+      lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt ;;
   esac
 }
+
+# A release's two Windows files.
+windows_files() { # version
+  printf '%s\n' "pill-v$1-windows-x86_64.tar.gz" "pill-desktop-v$1-windows-x86_64.exe"
+}
+
+# Whether a file's name is one of Windows' files, in any case: what tells them
+# from the rest must not turn on how one is written.
+is_windows_file() { # name
+  case "$(printf %s "$1" | tr '[:upper:]' '[:lower:]')" in *windows*) return 0 ;; esac
+  return 1
+}
+
+# Fails unless <dir>'s Windows files are exactly a release's two, each the
+# bytes its build summed (<sums>, build-release.sh's), and nothing in them
+# needs a C runtime DLL: in the installer too, unpacked where 7z is; where it
+# is not, that is the build's to have checked (build-windows-desktop.sh
+# unpacks it), and the sums say it is that build's. The app it installs looks
+# for its updates at the live site, unless this is a dry run (<dry> 1), which
+# may be for a test of them: that is said.
+check_windows_dist() { # dir version sums dry
+  local dir="$1" v="$2" sums="$3" dry="$4" f want base inside
+  [ -f "$sums" ] || fail "no pill-v$v-windows-x86_64.sums beside the Windows files: nothing says what was built"
+  for f in "$dir"/*; do
+    is_windows_file "$(basename "$f")" || continue
+    windows_files "$v" | grep -qxF "$(basename "$f")" || fail "$(basename "$f") is not one of v$v's Windows files"
+  done
+  while IFS= read -r f; do
+    [ -f "$dir/$f" ] || fail "no $f: a Windows release is its tarball and its installer"
+    want="$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$sums")"
+    [[ "$want" =~ ^[0-9a-f]{64}$ ]] || fail "$(basename "$sums") says no SHA-256 of $f"
+    [ "$(sha256_of "$dir/$f")" = "$want" ] || fail "$f is not the one its build summed ($(basename "$sums"))"
+  done <<<"$(windows_files "$v")"
+  python3 -I "$here/check-windows-crt.py" "$dir/pill-v$v-windows-x86_64.tar.gz" "$dir/pill-desktop-v$v-windows-x86_64.exe" >&2 \
+    || fail "a Windows program of v$v needs a C runtime DLL, or could not be read (above)"
+  if command -v 7z >/dev/null 2>&1; then
+    inside="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-inside.XXXXXX")" || fail "no folder to unpack the Windows installer in"
+    7z x -y -bd -o"$inside" "$dir/pill-desktop-v$v-windows-x86_64.exe" >/dev/null && [ -f "$inside/Pill.exe" ] \
+      && python3 -I "$here/check-windows-crt.py" "$inside" >&2 \
+      || { rm -rf "$inside"; fail "a program in v$v's Windows installer needs a C runtime DLL, or could not be read (above)"; }
+    rm -rf "$inside"
+  else
+    say "notice: no 7z here: what is in v$v's Windows installer was checked by its build alone, whose it is by its SHA-256"
+  fi
+  base="$(sed -n 's/^# updates from //p' "$sums")"
+  [ "$base" = https://releases.pill.dev ] || [ "$dry" = 1 ] || fail "this Windows app looks for its updates at ${base:-an unknown address}: for a test, never a release"
+  [ "$base" = https://releases.pill.dev ] || say "warning: this Windows app looks for its updates at ${base:-an unknown address}: for a test, never a release"
+}
+
+# Fails unless the signed manifest names each of the Windows files as it is
+# in <dir>, or, when none was asked for, names nothing for Windows.
+check_windows_manifest() { # manifest dir version include
+  local f kind got want
+  if [ "$4" != 1 ]; then
+    jq -e 'all(.artifacts[]; (.os + " " + .name | ascii_downcase | contains("windows")) | not)' "$1" >/dev/null || fail "the manifest names a Windows file, and --include-windows was not given"
+    return 0
+  fi
+  while IFS= read -r f; do
+    case "$f" in pill-desktop-*) kind=desktop ;; *) kind=cli ;; esac
+    want="$f $(sha256_of "$2/$f")"
+    got="$(jq -r --arg k "$kind" '.artifacts[] | select(.os == "windows" and .arch == "x86_64" and .kind == $k) | "\(.name) \(.sha256)"' "$1")"
+    [ "$got" = "$want" ] || fail "the manifest's windows x86_64 $kind is '${got:-none}', not '$want'"
+  done <<<"$(windows_files "$3")"
+}
+
+sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
 # Each release tarball holds pill, pill-hub and pill-node at its top (a
 # Linux one pill-shim, pill-zoho-cliq, pill-dropbox-sign, pill-quickbooks
@@ -608,6 +716,39 @@ pack_web_ui() { # dist version work-dir
     || fail "the web app in $(basename "$f") could not be packed as pill-web-ui-v$2.zip (pill/scripts/pack-web-ui.py, above)"
   rm -rf "$3/web-ui"
   basename "$f"
+}
+
+# Fails unless the manifest signed in <dist> names every release file staged
+# there, each once, the mobile apps' web UI by its own SHA-256, and the oldest
+# app given. `pill-release sign` leaves out a file its build does not know,
+# with a line on stderr and success, and a build of the same version may still
+# be of an older commit: only the manifest says what a release ships.
+check_signed_manifest() { # dist version [min-native-version]
+  local m="$1/manifest.json" ui="pill-web-ui-v$2.zip" fix f name said want
+  fix="nothing was published; pill-release may be of an older commit: $pill_release_fix"
+  jq -es 'length == 1 and (.[0] | type == "object" and (.artifacts | type) == "array" and all(.artifacts[]; type == "object" and (.name | type) == "string"))' \
+    "$m" >/dev/null 2>&1 || fail "the signed manifest ($m) is not there or lists no artifacts by name; $fix"
+  said="$(jq -r '[.artifacts[].name] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")' "$m")" || fail "the signed manifest could not be read; $fix"
+  [ -z "$said" ] || fail "the signed manifest names $said more than once; $fix"
+  for f in "$1/$ui" "$1"/pill-v"$2"-*.tar.gz "$1"/pill-vm-image-v"$2"-*.tar.gz \
+    "$1"/pill-vm-source-v"$2"-*.json "$1"/pill-vm-gpl-sources-v"$2"-*.tar; do
+    [ -f "$f" ] || continue
+    name="$(basename "$f")"
+    jq -e --arg n "$name" 'any(.artifacts[]; .name == $n)' "$m" >/dev/null \
+      || fail "the signed manifest leaves out $name, a file of this release; $fix"
+  done
+  said="$(jq -r '[.artifacts[] | select(.kind == "web-ui")] | length' "$m")" || fail "the signed manifest could not be read; $fix"
+  [ "$said" = 1 ] || fail "the signed manifest has $said web-ui artifacts, not the one $ui the mobile apps update from; $fix"
+  said="$(jq -r '.artifacts[] | select(.kind == "web-ui") | "\(.name) for \(.os)/\(.arch)"' "$m")" || fail "the signed manifest could not be read; $fix"
+  [ "$said" = "$ui for any/any" ] || fail "the signed manifest's web-ui artifact is $said, not $ui for any/any; $fix"
+  [ -f "$1/$ui" ] || fail "$ui is not among the release's files; nothing was published"
+  want="$(sha256_of "$1/$ui")" && [ -n "$want" ] || fail "$ui could not be digested; nothing was published"
+  said="$(jq -r '.artifacts[] | select(.kind == "web-ui") | .sha256' "$m")" || fail "the signed manifest could not be read; $fix"
+  [ "$said" = "$want" ] || fail "the signed manifest gives $ui the SHA-256 $said, and the file's is $want; $fix"
+  if [ -n "${3:-}" ]; then
+    said="$(jq -r '.min_native_version // "none"' "$m")" || fail "the signed manifest could not be read; $fix"
+    [ "$said" = "$3" ] || fail "the signed manifest's min_native_version is $said, not $3: its web UI would be offered to apps it does not run in; $fix"
+  fi
 }
 
 # The newest Redpill version among the lines read, or nothing.
@@ -1098,7 +1239,9 @@ telegram_app_env() {
 # read here). step: app (the web app alone, packed for this Mac), linux (the
 # release, from the web app built before), all, or vm (the guest images
 # vm_need names, after the release's build and apart from it; with vm_ship=1,
-# the job_start recipe's, each packed as this version into ship/dist too).
+# the job_start recipe's, each packed as this version into ship/dist too),
+# windows (the Windows files, from the web app built before), or windows-all
+# (the web app, then those: the job_start recipe's).
 build_script() { # step
   printf 'step=%q; ver=%q; sha=%q; app=%q; epoch=%q; allow_missing=%q; out=%q; mode=%q; vm_need=%q; vm_keys=%q; vm_rebuild=%q; vm_ship=%q; ag_optout=%q; agsecret=%q; tgid=%q; tghash=%q\n' \
     "$1" "$version" "$sha" "$app_version" "$epoch" "$allow_missing" "$box_out" "$linux_mode" "$vm_need" "$vm_keys" "$rebuild_vm" "${vm_ship:-0}" "${ag_optout:-0}" "${ag_secret:-}" "${tg_id:-}" "${tg_hash:-}"
@@ -1191,7 +1334,7 @@ if [ "$step" = vm ]; then
   done
   exit 0
 fi
-if [ "$step" != linux ]; then
+if [ "$step" != linux ] && [ "$step" != windows ]; then
   npm --prefix client/sync ci --ignore-scripts --no-audit --no-fund
   npm --prefix client/app ci --ignore-scripts --no-audit --no-fund
   # The brand icon gate, on the tree that came (its assets/ beside pill/) and
@@ -1224,7 +1367,7 @@ if [ "$step" != linux ]; then
   tar -czf "$out/app-dist.tar.gz" -C client/app/dist .
   (cd "$out" && sha256sum app-dist.tar.gz > app-dist.tar.gz.sha256)
 fi
-if [ "$step" != app ]; then
+if [ "$step" = linux ] || [ "$step" = all ]; then
   rm -rf "$out/build" "$out/ship" "$out/out.tar.gz" "$out/out.tar.gz.sha256"
   mkdir -p "$out/ship/dist"
   # A fast build reuses the libkrun it built before (kept in the builder's
@@ -1251,6 +1394,16 @@ if [ "$step" != app ]; then
   cp -R client/app/dist "$out/ship/app-dist"
   tar -czf "$out/out.tar.gz" -C "$out/ship" .
   (cd "$out" && sha256sum out.tar.gz > out.tar.gz.sha256)
+fi
+if [ "$step" = windows ] || [ "$step" = windows-all ]; then
+  rm -rf "$out/windows" "$out/windows.tar.gz" "$out/windows.tar.gz.sha256"
+  mkdir -p "$out/ship/dist"
+  # A release's app looks for its updates at the live site alone.
+  unset PILL_DESKTOP_RELEASES_BASE PILL_DESKTOP_TEST_BUILD
+  PILL_RELEASE_MODE="$mode" bash scripts/build-release.sh --app-dist client/app/dist "$ver" windows "$out/windows"
+  tar -czf "$out/windows.tar.gz" -C "$out/windows/dist" .
+  (cd "$out" && sha256sum windows.tar.gz > windows.tar.gz.sha256)
+  cp "$out/windows/dist/"* "$out/ship/dist/"
 fi
 SCRIPT
 }
@@ -1285,7 +1438,7 @@ GATE
 # when this run had none (a --dry-run --build here opts out on its own),
 # unless the operator passed PILL_ALLOW_MISSING_PROVIDER_SECRETS=1.
 job_recipe() {
-  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images="" gate=""
+  local full="${commit:-<sha>}" vars job ship recipe_optout=0 a triple images="" gate="" windows=""
   [ "${PILL_ALLOW_MISSING_PROVIDER_SECRETS:-0}" != 1 ] || recipe_optout=1
   vars="version=$version sha=$sha app_version=$app_version epoch=$epoch allow_missing=0 linux_mode=$linux_mode"
   # A job's command, from the values and the step it is given. A reproducible
@@ -1314,7 +1467,17 @@ brings back 384 MiB at most, less than the release and an image together), with 
 "
     done
   fi
+  if [ "${include_windows:-0}" = 1 ]; then
+    windows="The Windows files are a job of their own too (one pull brings back 384 MiB at most), into the same <dir>:
+
+  job_start(command: \"$(job_cmd "vm_need= vm_keys= rebuild_vm=0 ag_optout=$recipe_optout ag_secret= tg_id= tg_hash=" windows-all)\",
+    sandbox: {folder: \"$repo\", size: \"xlarge\", timeout_s: 14400, pull: {paths: [\".pill-redpill-out/ship/dist/pill-v$version-windows-x86_64.tar.gz\", \".pill-redpill-out/ship/dist/pill-desktop-v$version-windows-x86_64.exe\", \".pill-redpill-out/ship/dist/pill-v$version-windows-x86_64.sums\"], to: \"<dir>\"}},
+    secrets: {AG_CLIENT_SECRET_IN: \"PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET\", TG_API_ID_IN: \"PILL_TELEGRAM_API_ID\", TG_API_HASH_IN: \"PILL_TELEGRAM_API_HASH\"})
+
+"
+  fi
   ship="pill/scripts/pill-redpill-release --version $version --dist <dir>/.pill-redpill-out/ship/dist --commit $full"
+  [ "${include_windows:-0}" != 1 ] || ship="$ship --include-windows --dry-run --feed-out <a new folder>"
   case "${gate_scope:-skip}" in
     skip) ;;
     *)
@@ -1353,7 +1516,7 @@ and stops if it does not boot. It leaves no program out (allow_missing=0, --allo
 refuses a tarball without Cua Driver (cua/) or the Isolated VM's helpers.
 
 $images
-${gate}then, once every job is done, ship it from this machine (guest images in that folder are kept in this machine's cache for
+${windows}${gate}then, once every job is done, ship it from this machine (guest images in that folder are kept in this machine's cache for
 the next release; the rest come from the cache), plus this run's other flags (--changelog, --key or
 --keychain-key, --seq, --node-seq, --releases-base, ...):
 
@@ -1394,6 +1557,8 @@ all_arches=0
 builder="${PILL_REDPILL_BUILDER:-auto}"
 builder_given=0
 macos_tarball=""
+include_windows=0
+feed_out=""
 sign_macos=0
 app_dist=""
 pill_release="${PILL_RELEASE_BIN:-}"
@@ -1444,6 +1609,8 @@ while [ $# -gt 0 ]; do
     --builder) need_value "$1" $#; builder="$2"; builder_given=1; shift 2 ;;
     --sign-macos) sign_macos=1; shift ;;
     --macos-tarball) need_value "$1" $#; macos_tarball="$2"; shift 2 ;;
+    --include-windows) include_windows=1; shift ;;
+    --feed-out) need_value "$1" $#; feed_out="$2"; shift 2 ;;
     --app-dist) need_value "$1" $#; app_dist="$2"; shift 2 ;;
     --pill-release) need_value "$1" $#; pill_release="$2"; shift 2 ;;
     --r2-keychain) need_value "$1" $#; r2_keychain="$2"; shift 2 ;;
@@ -1498,6 +1665,14 @@ commit_given=0
 # it did not build (Linux's cua/ Cua Driver, say) would ship without it.
 [ "$allow_missing" = 0 ] || [ "$dry" = 1 ] \
   || die "--allow-missing needs --dry-run: a real release ships every program (Linux's cua/ Cua Driver too), so a build may leave none out; nothing was built"
+# Windows is a private pre-release: nothing of it goes to the live channel.
+[ "$include_windows" = 0 ] || [ "$dry" = 1 ] || [ "$print_job" = 1 ] \
+  || die "--include-windows needs --dry-run: Windows is a private pre-release, and no file of it is published (--feed-out <dir> keeps the signed files, to serve privately); nothing was built"
+if [ -n "$feed_out" ]; then
+  [ "$dry" = 1 ] || die "--feed-out needs --dry-run: a publish uploads its feed"
+  [ -n "$dist" ] || [ "$build" = 1 ] || die "--feed-out keeps what is signed: give --dist or --build"
+  [ ! -e "$feed_out" ] || { [ -d "$feed_out" ] && [ -z "$(ls -A "$feed_out")" ]; } || die "--feed-out $feed_out: a new or empty folder, never one with files in it"
+fi
 [ "$print_job" = 0 ] || [ -z "$dist" ] || die "--print-job prints the job that builds what --dist ships: one or the other"
 [ "$print_job" = 0 ] || [ "$print_next" = 0 ] || die "--print-job or --print-next, not both"
 [ -n "$dist" ] || { [ "$dry" = 1 ] && [ "$print_job" = 0 ]; } || build=1
@@ -1596,13 +1771,15 @@ if [ -n "$floor" ]; then
 fi
 [ "$next" = 1 ] || check_above_cargo "$version"
 
-# pill-release: given, on PATH, or built in this checkout.
+# pill-release: given, built in this checkout, or on PATH (an installed one
+# may be of any age).
 if [ -z "$pill_release" ]; then
-  if command -v pill-release >/dev/null 2>&1; then pill_release="$(command -v pill-release)"
-  elif [ -x "$repo/pill/target/release/pill-release" ]; then pill_release="$repo/pill/target/release/pill-release"
+  if [ -x "$repo/pill/target/release/pill-release" ]; then pill_release="$repo/pill/target/release/pill-release"
+  elif command -v pill-release >/dev/null 2>&1; then pill_release="$(command -v pill-release)"
   else die "no pill-release: build it once (cd pill && cargo build --release --locked -p pill-release) or give --pill-release <bin>"; fi
 fi
 [ -x "$pill_release" ] || die "--pill-release $pill_release is not a program"
+check_pill_release_version "$pill_release"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-release.XXXXXX")"
 id=""
@@ -2068,6 +2245,10 @@ keep_dist_image() { # arch key
 linux_leg() { # step
   "$cli" run "$id" bash -c "$(build_script "$1")" >&2 || fail "the build on $id failed"
   fetch_checked "$box_out/out.tar.gz" "$work/out.tar.gz" || fail "out.tar.gz from $id is missing or does not match its SHA-256"
+  if [ "$include_windows" = 1 ]; then
+    "$cli" run "$id" bash -c "$(build_script windows)" >&2 || fail "the Windows build on $id failed"
+    fetch_checked "$box_out/windows.tar.gz" "$work/windows.tar.gz" || fail "windows.tar.gz from $id is missing or does not match its SHA-256"
+  fi
   [ -n "$vm_need" ] || return 0
   if ! "$cli" run "$id" bash -c "$(build_script vm)" >&2; then
     local kept
@@ -2236,6 +2417,7 @@ if [ "$build" = 1 ]; then
   mkdir "$work/out"
   tar -xzf "$work/out.tar.gz" -C "$work/out"
   cp "$work/out/dist/"* "$work/dist/"
+  [ "$include_windows" = 0 ] || tar -xzf "$work/windows.tar.gz" -C "$work/dist"
   [ -n "$app_dist" ] || app_dist="$work/out/app-dist"
 else
   # Copied: the given folder is never written into. What sign writes, and
@@ -2243,6 +2425,10 @@ else
   for f in "$dist"/*; do
     [ -f "$f" ] || continue
     case "$(basename "$f")" in SHA256SUMS|manifest.json*|release-notes.md) continue ;; esac
+    # Windows' files go in when they are asked for, and only then.
+    if [ "$include_windows" = 0 ]; then
+      if is_windows_file "$(basename "$f")"; then say "notice: $(basename "$f") in --dist is left out (no --include-windows)"; continue; fi
+    fi
     # Packed again below, from a checked tarball's own web app.
     case "$(basename "$f")" in pill-web-ui-v*.zip) continue ;; esac
     # No guest image means none: --dist's are neither checked nor shipped.
@@ -2290,6 +2476,13 @@ for pair in $vm_keys; do
   done
   [ "$brought" = 0 ] || keep_dist_image "$a" "$k"
 done
+# Windows': held to what their build summed. The sums are no release file.
+if [ "$include_windows" = 1 ]; then
+  sums="pill-v$version-windows-x86_64.sums"
+  [ ! -f "$work/dist/$sums" ] || mv "$work/dist/$sums" "$work/$sums"
+  check_windows_dist "$work/dist" "$version" "$work/$sums" "$dry"
+  echo "windows:   $(windows_files "$version" | paste -sd' ' -): as their build summed them, no C runtime DLL needed"
+fi
 found=0
 for f in "$work/dist"/pill-v"$version"-*; do [ -f "$f" ] && found=1; done
 [ "$found" = 1 ] || fail "no release file of v$version (pill-v$version-<os>-<arch>.tar.gz) to ship"
@@ -2422,6 +2615,8 @@ fi
 "$pill_release" "${sign[@]}" || fail "pill-release sign failed"
 "$pill_release" verify --manifest "$work/dist/manifest.json" --channel "$channel_name" \
   || fail "the signed manifest does not verify"
+check_signed_manifest "$work/dist" "$version" "$min_native_version"
+check_windows_manifest "$work/dist/manifest.json" "$work/dist" "$version" "$include_windows"
 
 # --- 7. Publish. ---
 
@@ -2429,6 +2624,15 @@ publish=(publish "v$version" --dist "$work/dist" --whats-new "$feed")
 if [ "$dry" = 1 ]; then
   echo "dry run: signed and verified in $work (removed now); publish would run:"
   "$pill_release" "${publish[@]}" --dry-run | sed 's/^/  /' || fail "pill-release publish --dry-run failed"
+  if [ -n "$feed_out" ]; then
+    mkdir -p "$feed_out/v$version" "$feed_out/channels"
+    cp "$work/dist/"* "$feed_out/v$version/"
+    for suffix in "" .sig; do
+      cp "$work/dist/manifest.json$suffix" "$feed_out/channels/$channel_name.json$suffix"
+      cp "$feed$suffix" "$feed_out/channels/$channel_name-whats-new.json$suffix"
+    done
+    echo "feed:      kept in $feed_out, signed for $base; nothing was uploaded"
+  fi
   exit 0
 fi
 # The R2 keys, read now; AWS_* are those alone, whatever the shell had (an

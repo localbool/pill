@@ -374,6 +374,252 @@ test("a close refused because the task is gone already does not count it again",
   assert.deepEqual(seen, [4], "never 5 on the way");
 });
 
+/** Rows a catch-up brings: a task filed since the counts held (of revision 900) were said, or one changed since. */
+const since = (n: number, more: Row = {}) => put("item", item(n, { rev: 940, created_rev: 940, ...more }));
+const close = (local: Local, n: number) => local.pill.send("item.close", { item: id(n), proof: { kind: "manual", note: "done" } });
+const park = (local: Local, n: number) => local.pill.send("item.park", { item: id(n), until: 4_102_444_800_000 });
+/** The catch-up's rows in, and what the page is told of them. */
+async function brought(hub: ReturnType<typeof playedHub>, local: Local, ...changes: object[]) {
+  hub.push({ t: "rows", changes: [...changes, put("item", item(30, { outcome: OUT, rev: 940, created_rev: 940 }))] });
+  await until(() => local.engine.copy.get("item", id(30)) !== undefined, 5_000, "its rows");
+  await settled();
+  assert.equal(local.engine.caughtUp, false, "the premise: the catch-up goes on");
+}
+/** A command here has moved how the task is drawn, and whatever count it moves told. */
+async function drawn(local: Local, n: number, want: number, why: string) {
+  await until(() => local.engine.read("item", id(n)) !== local.engine.copy.get("item", id(n)), 5_000, "drawn here");
+  await settled();
+  assert.equal(local.pill.otherItemCount(A), want, why);
+}
+
+test("a task filed since and closed here as the catch-up goes takes nothing off counts it was never in", async () => {
+  // The hub's 5: task 1 closed, task 9 filed.
+  const seen = await returning("other-filed-closed", LEAVES[0]![1], 5, async (hub, local) => {
+    await brought(hub, local, gone(1, 930), since(9));
+    close(local, 9);
+    await drawn(local, 9, 4, "never 3");
+    assert.equal(local.engine.read("item", id(9)), undefined);
+    hub.push(...REST);
+    await caughtUp(local);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 4, "the hub's 5, the close taken off it");
+  });
+  assert.deepEqual(seen, [4], "4 all the way");
+});
+
+test("nor does one moved into an outcome; one still in no outcome as it is drawn is counted, once", async () => {
+  const seen = await returning("other-filed-moved", LEAVES[0]![1], 6, async (hub, local) => {
+    await brought(hub, local, gone(1, 930), since(9), since(10));
+    local.pill.send("item.move", { item: id(9), outcome: OUT });
+    await drawn(local, 9, 4, "in no count held, and in an outcome now");
+    park(local, 10);
+    await drawn(local, 10, 5, "put off for later, in no outcome: one more than the counts held say");
+    hub.push(...REST);
+    await caughtUp(local);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 5, "the hub's 6, the one moved taken off it");
+  });
+  assert.deepEqual(seen, [4, 5]);
+});
+
+test("a task filed since in an outcome counts for nothing here, moved out of it (drawn by the hub alone) or closed", async () => {
+  const seen = await returning("other-filed-in-outcome", LEAVES[0]![1], 5, async (hub, local) => {
+    await brought(hub, local, gone(1, 930), since(9, { outcome: OUT }), since(10, { outcome: OUT }));
+    local.pill.send("item.move", { item: id(9), project: A, outcome: null });
+    close(local, 10);
+    await drawn(local, 10, 4, "neither was ever in Other here");
+    hub.push(...REST);
+    await until(() => local.pill.otherItemCount(A) === 5, 5_000, "the hub's");
+    await settled();
+  });
+  assert.deepEqual(seen, [4, 5]);
+});
+
+test("a task the catch-up moves out of Other, or into it, is counted as the counts held have it once it is edited here", async () => {
+  // Task 2 went to an outcome, task 5 came out of one, task 3 was closed.
+  const hub = playedHub((n) => (n === 0 ? [welcome(900), ...whole(900, [item(1), item(2), item(3), item(5, { outcome: OUT })], { [A]: 8 })] : [welcome(950), { t: "caught_up", rev: 950, part: "core", other_items: { [A]: 6 } }]));
+  const local = await start(hub.socket, "other-edited-after", { waitFirst: 200, waitMost: 200 });
+  try {
+    await caughtUp(local);
+    const seen = told(local);
+    hub.cut();
+    await local.pill.until((s) => s.line !== "open");
+    close(local, 1);
+    await until(() => hub.heard.cmds.length === 1 && local.engine.copy.whole.has("core"), 5_000, "back, its core in");
+    await brought(hub, local, gone(1, 930), put("item", item(2, { outcome: OUT, rev: 931 })), gone(3, 932), put("item", item(5, { rev: 933 })));
+    assert.equal(local.pill.otherItemCount(A), 7, "what the catch-up alone moved waits for its end");
+    close(local, 5);
+    await drawn(local, 5, 7, "in an outcome when the counts held were said: nothing to take off");
+    close(local, 3);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 7, "gone already: nothing drawn");
+    park(local, 2);
+    await drawn(local, 2, 6, "it was in them, and is in an outcome now");
+    hub.push(...REST);
+    await caughtUp(local);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 5, "the hub's 6, the close of task 5 taken off it");
+    assert.deepEqual(seen, [7, 6, 5], "never up, nor below the hub's on the way");
+  } finally {
+    await local.close();
+  }
+});
+
+test("a task made before the counts held but not held here is in them: closed as the catch-up brings it, it is taken off", async () => {
+  // Task 20 (made at 120, before 900) is past what the working set held; it changed since.
+  const seen = await returning("other-not-held", LEAVES[0]![1], 4, async (hub, local) => {
+    await brought(hub, local, gone(1, 930), put("item", item(20, { rev: 940 })));
+    close(local, 20);
+    await drawn(local, 20, 3, "one of the 5 held");
+    hub.push(...REST);
+    await caughtUp(local);
+    await settled();
+  });
+  assert.deepEqual(seen, [4, 3], "and it stays so");
+});
+
+test("the line cut before the catch-up ends, what it brought is still in none of the counts held, through the next one too", async () => {
+  const core = (rev: number, n: number) => [welcome(rev), { t: "caught_up", rev, part: "core", other_items: { [A]: n } }];
+  const hub = playedHub((n) => (n === 0 ? [welcome(900), ...whole(900, [item(1), item(2)], { [A]: 5 })] : n === 1 ? core(950, 5) : core(960, 6)));
+  const local = await start(hub.socket, "other-filed-cut", { waitFirst: 200, waitMost: 200 });
+  try {
+    await caughtUp(local);
+    const seen = told(local);
+    hub.cut();
+    await local.pill.until((s) => s.line !== "open");
+    close(local, 1);
+    await until(() => hub.heard.cmds.length === 1 && local.engine.copy.whole.has("core"), 5_000, "back, its core in");
+    await brought(hub, local, gone(1, 930), since(9));
+    hub.cut();
+    await local.pill.until((s) => s.line !== "open");
+    // Closed with no line: the copy holds it, the counts held never did.
+    close(local, 9);
+    await drawn(local, 9, 4, "never 3 with no line");
+    await until(() => hub.heard.hellos.length === 3 && local.engine.copy.whole.has("core"), 5_000, "back again");
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 4, "nor as the next one starts");
+    // It sends task 9 again, and one filed before the first cut that the first one never came to.
+    hub.push({ t: "rows", changes: [since(9), since(11), put("item", item(31, { outcome: OUT, rev: 955, created_rev: 955 }))] });
+    await until(() => local.engine.copy.get("item", id(31)) !== undefined, 5_000, "its rows");
+    close(local, 11);
+    await drawn(local, 11, 4, "filed since the counts held, whichever catch-up brings it");
+    hub.push({ t: "caught_up", rev: 960, part: "first" }, { t: "caught_up", rev: 960, part: "threads" }, { t: "caught_up", rev: 960 });
+    await caughtUp(local);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 4, "the hub's 6, both closes taken off it");
+    assert.deepEqual(seen, [4], "4 all the way");
+  } finally {
+    await local.close();
+  }
+});
+
+/**
+ * Tasks 1, 2, 3, 5 (in an outcome) and 6 held at 900, five counted. Two lines cut: the first catch-up's counts (4, at 950)
+ * stood at once, no command waiting, its tasks not come: task 2 went to an outcome, 3 was closed, 5 came out of one. Then
+ * `offline` with no line, task 1 closed before it, and the next catch-up's core in (4 again, at 960).
+ */
+async function twiceCut(name: string, offline: (local: Local) => void, run: (hub: ReturnType<typeof playedHub>, local: Local) => Promise<void>) {
+  const core = (rev: number) => [welcome(rev), { t: "caught_up", rev, part: "core", other_items: { [A]: 4 } }];
+  const hub = playedHub((n) => (n === 0 ? [welcome(900), ...whole(900, [item(1), item(2), item(3), item(5, { outcome: OUT }), item(6)], { [A]: 5 })] : core(n === 1 ? 950 : 960)));
+  const local = await start(hub.socket, name, { waitFirst: 200, waitMost: 200 });
+  try {
+    await caughtUp(local);
+    hub.cut();
+    await until(() => hub.heard.hellos.length === 2 && local.pill.otherItemCount(A) === 4, 5_000, "the premise: the counts stand at once");
+    assert.equal(local.engine.copy.get("item", id(2))?.outcome, null, "the premise: the tasks are behind them");
+    hub.cut();
+    await local.pill.until((s) => s.line !== "open");
+    close(local, 1);
+    offline(local);
+    await until(() => hub.heard.hellos.length === 3 && hub.heard.cmds.length > 0 && local.engine.copy.whole.has("core"), 5_000, "back again, its core in");
+    await settled();
+    await run(hub, local);
+  } finally {
+    await local.close();
+  }
+}
+/** What the second of them brings of the tasks the counts of 950 were past already, and of one moved since. */
+const LATE = [put("item", item(2, { outcome: OUT, rev: 931 })), gone(3, 932), put("item", item(5, { rev: 950 })), put("item", item(6, { outcome: OUT, rev: 955 }))];
+/** The rest of it. */
+const REST_960 = [{ t: "caught_up", rev: 960, part: "first" }, { t: "caught_up", rev: 960, part: "threads" }, { t: "caught_up", rev: 960 }];
+
+test("two lines cut: a task the counts held were past already is counted as its row has it, not as the device held it", async () => {
+  await twiceCut("other-two-cut", () => {}, async (hub, local) => {
+    assert.equal(local.pill.otherItemCount(A), 3, "the 4, task 1 closed");
+    await brought(hub, local, ...LATE);
+    park(local, 2);
+    await drawn(local, 2, 3, "in an outcome before the counts: nothing to take off");
+    close(local, 5);
+    await drawn(local, 5, 2, "in Other before them, at their very revision: taken off");
+    park(local, 6);
+    await drawn(local, 6, 1, "moved since: in them, and in an outcome now");
+    hub.push(...REST_960);
+    await caughtUp(local);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 2, "the hub's 4, tasks 1 and 5 closed here");
+  });
+});
+
+test("and so is one moved here before its row came: what it was counted as is put right as the row comes", async () => {
+  await twiceCut(
+    "other-two-cut-moved",
+    (local) => {
+      for (const n of [2, 3, 5]) close(local, n);
+    },
+    async (hub, local) => {
+      // By the rows held tasks 2 and 3 are in Other and 5 is not: no better is known yet.
+      assert.equal(local.pill.otherItemCount(A), 1);
+      const seen = told(local);
+      await brought(hub, local, ...LATE);
+      assert.equal(local.pill.otherItemCount(A), 2, "the 4, tasks 1 and 5 taken off it, 2 and 3 never in it");
+      hub.push(...REST_960);
+      await caughtUp(local);
+      await settled();
+      assert.deepEqual(seen, [2], "and it stays so");
+    },
+  );
+});
+
+test("two lines cut and every open task sent again: the row that comes wins over the one held as they were let go", async () => {
+  await twiceCut("other-two-cut-whole", () => {}, async (hub, local) => {
+    // Let go in one frame, sent in the next.
+    hub.push({ t: "rows", reset: ["open"], changes: [] });
+    await brought(hub, local, ...LATE);
+    park(local, 2);
+    await drawn(local, 2, 3, "in an outcome before the counts");
+    close(local, 5);
+    await drawn(local, 5, 2, "in Other before them");
+    hub.push(...REST_960);
+    await caughtUp(local);
+  });
+});
+
+test("a catch-up that sends every open task again counts one held before it as it was", async () => {
+  const hub = playedHub((n) => (n === 0 ? [welcome(900), ...whole(900, [item(1), item(2)], { [A]: 5 })] : [welcome(950), { t: "caught_up", rev: 950, part: "core", other_items: { [A]: 5 } }]));
+  const local = await start(hub.socket, "other-sent-whole", { waitFirst: 200, waitMost: 200 });
+  try {
+    await caughtUp(local);
+    const seen = told(local);
+    hub.cut();
+    await local.pill.until((s) => s.line !== "open");
+    close(local, 1);
+    await until(() => hub.heard.cmds.length === 1 && local.engine.copy.whole.has("core"), 5_000, "back, its core in");
+    hub.push({ t: "rows", reset: ["open"], changes: [put("item", item(2, { outcome: OUT, rev: 940 })), since(9), put("item", item(30, { outcome: OUT, rev: 940, created_rev: 940 }))] });
+    await until(() => local.engine.copy.get("item", id(30)) !== undefined, 5_000, "its rows");
+    park(local, 2);
+    await drawn(local, 2, 3, "in the counts held, in an outcome now");
+    close(local, 9);
+    await drawn(local, 9, 3, "in none of them");
+    hub.push(...REST);
+    await caughtUp(local);
+    await settled();
+    assert.equal(local.pill.otherItemCount(A), 4, "the hub's 5, the close of task 9 taken off it");
+    assert.deepEqual(seen, [4, 3, 4]);
+  } finally {
+    await local.close();
+  }
+});
+
 test("a copy with no counts kept shows the hub's with the first part, a command waiting or not", async () => {
   const older = playedHub(() => [welcome(900, []), ...whole(900, [item(1)])]);
   const first = await start(older.socket, "other-upgraded");

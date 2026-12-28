@@ -4,8 +4,9 @@
 // away or brought back, another project's on the screen of all of them, and a page. Hidden, the screen reads nothing; it
 // is read as it is seen again, on a hub that says nothing of changes too, and so is where each file on it stands: a note
 // written meanwhile is on its tile at once. So it is as the line comes back, and as the iOS app says it is in front
-// again, whatever its page says. The real app on a real hub. (What is never
-// sent to such a hub is the sync client's to hold: client/sync/test/deliverables-watch.test.ts.)
+// again, whatever its page says then and after, until the app says it was put away, but not from under what lay over it
+// a moment. The real app on a real hub. (What is never sent to such a hub is the sync client's to hold:
+// client/sync/test/deliverables-watch.test.ts.)
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -81,8 +82,8 @@ const lists = () => app.run(`window.__lists`);
 /** The page hidden or seen, as a phone put away and taken out says it. */
 const SHOWN = (on) => `(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => ${!on} }); Object.defineProperty(document, "visibilityState", { configurable: true, get: () => ${J(on ? "visible" : "hidden")} }); document.dispatchEvent(new Event("visibilitychange")); return true; })()`;
 const shown = (on) => app.run(SHOWN(on));
-async function device({ width, height, scale, mobile }) {
-  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile });
+async function device({ width, height, mobile }) {
+  await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile });
   await app.send("Emulation.setTouchEmulationEnabled", mobile ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   await sleep(300);
 }
@@ -107,8 +108,8 @@ after(async () => {
 });
 
 for (const [where, size] of [
-  ["a phone", { width: 412, height: 915, scale: 2, mobile: true }],
-  ["a desktop", { width: 1440, height: 900, scale: 1, mobile: false }],
+  ["a phone", { width: 412, height: 915, mobile: true }],
+  ["a desktop", { width: 1440, height: 900, mobile: false }],
 ])
   test(`on ${where}, a PNG another thread commits is on the open grid and drawn at once`, { timeout: 120_000 }, async () => {
     await leave();
@@ -261,15 +262,28 @@ test("put away before the read a change asked for, the screen does not make it; 
   await live(`window.__lists > 0`, "seen again, read");
 });
 
-/** The iOS app as the page meets it: its plugin, a vault kept across loads, and what listens for its return (`__resume`). */
+/**
+ * The iOS app as the page meets it: its plugin, a vault kept across loads, and what listens for its return (`__resume`) and
+ * for its being put away (`__background`; `__expiring`, all that an app before 1.0.4 says of it).
+ */
 const IOS = `(() => {
   const KEY = "dlw-test-vault";
   const vault = () => JSON.parse(localStorage.getItem(KEY) ?? "{}");
   const keep = (v) => (localStorage.setItem(KEY, JSON.stringify(v)), {});
   const front = (window.__front = new Set());
-  window.__resume = () => { for (const fn of [...front]) fn({ fromBackground: true }); return front.size; };
+  window.__resume = (fromBackground = true) => { for (const fn of [...front]) fn({ fromBackground }); return front.size; };
+  const backs = new Set();
+  window.__background = () => { for (const fn of [...backs]) fn({}); return backs.size; };
+  window.__expiring = () => window.dispatchEvent(new Event("pillbackgroundexpiring"));
+  // What runs every 30 s, the list's timed read among it, for a test to run without the wait.
+  const every = window.setInterval;
+  const timed = new Map();
+  window.setInterval = (fn, ms, ...a) => { const t = every(fn, ms, ...a); if (ms === 30000) timed.set(t, fn); return t; };
+  const clear = window.clearInterval;
+  window.clearInterval = (t) => (timed.delete(t), clear(t));
+  window.__tick = () => { for (const fn of [...timed.values()]) fn(); return timed.size; };
   const own = {
-    addListener: (event, fn) => { if (event === "resume") front.add(fn); return Promise.resolve({ remove() { front.delete(fn); } }); },
+    addListener: (event, fn) => { const on = { resume: front, background: backs }[event]; on?.add(fn); return Promise.resolve({ remove() { on?.delete(fn); } }); },
     vaultGet: async ({ key }) => ({ value: vault()[key] ?? null }),
     vaultSet: async ({ key, value }) => keep({ ...vault(), [key]: value }),
     vaultDelete: async ({ key }) => { const v = vault(); delete v[key]; return keep(v); },
@@ -278,12 +292,21 @@ const IOS = `(() => {
   window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "ios", registerPlugin: () => plugin };
 })();`;
 
-test("the iOS app in front again reads the list and where each file stands, though its page says nothing; off the screen it listens no more", { timeout: 120_000 }, async () => {
-  await device({ width: 412, height: 915, scale: 2, mobile: true });
+/** `fn`, in the iOS app on a phone. */
+async function inIos(fn) {
+  await device({ width: 412, height: 915, mobile: true });
   const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: IOS });
   try {
     await app.send("Page.reload");
     await app.until(`!!window.__resume && typeof __pill !== "undefined" && !!__pill.the?.()?.status?.caughtUp`, 60_000);
+    await fn();
+  } finally {
+    await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  }
+}
+
+test("the iOS app in front again reads the list and where each file stands, though its page says nothing; off the screen it listens no more", { timeout: 120_000 }, () =>
+  inIos(async () => {
     let on;
     await untold(async () => {
       on = await app.run(`window.__front.size`);
@@ -297,8 +320,94 @@ test("the iOS app in front again reads the list and where each file stands, thou
     });
     await leave();
     await app.until(`!document.querySelector(".dlx")`, 10_000);
-    await app.until(`window.__front.size === ${on - 1}`, 5_000);
-  } finally {
-    await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
-  }
-});
+    await sleep(1_500);
+    await counting();
+    await app.run(`(window.__resume(), true)`);
+    await sleep(1_000);
+    assert.equal(await lists(), 0, "off the screen, a return reads no list");
+    assert.equal(await app.run(`window.__front.size`), on, "the app is listened to once for every screen, not once for each");
+  }));
+
+test("back from under Notification Center, never put away, the iOS app reads nothing again; back from the Home Screen it does", { timeout: 120_000 }, () =>
+  inIos(() =>
+    untold(async () => {
+      await fresh("Glanced past.png");
+      await counting();
+      await app.run(`(window.__resume(false), true)`);
+      await sleep(1_500);
+      assert.equal(await lists(), 0, "a glance reads nothing");
+      await app.run(`(window.__resume(true), true)`);
+      await live(`window.__lists > 0`, "back from the Home Screen");
+    }),
+  ));
+
+test("the iOS app in front again with its page still saying hidden goes on hearing changes and reading on time, until it is put away", { timeout: 120_000 }, () =>
+  inIos(async () => {
+    await go(launch);
+    await app.until(`document.querySelectorAll(".dlx-c").length >= 3`, 20_000);
+    await sleep(1_500);
+    // The timed read, and nothing else, asks for the list as it runs.
+    const ticked = async () => {
+      await counting();
+      assert.ok((await app.run(`window.__tick()`)) > 0, "the timed read is there to run");
+      await sleep(800);
+      return lists();
+    };
+    await shown(false);
+    assert.equal(await ticked(), 0, "put away: not on time");
+
+    // In front again, and the page never says so: read at once, even where the app calls it a glance, since it was away.
+    await counting();
+    await app.run(`(window.__resume(false), true)`);
+    await live(`window.__lists > 0`, "back from away, said as a glance");
+    assert.equal(await app.run(`document.hidden`), true);
+    await sleep(1_500);
+    await counting();
+    await app.run(`(window.__resume(false), true)`);
+    await sleep(1_000);
+    assert.equal(await lists(), 0, "in front already: a glance reads nothing");
+    const id = deliver(launch, "Page asleep.png", [20, 140, 90]);
+    await live(`!!${tile(id)}`, "told of a change, the page still hidden");
+    await sleep(1_500);
+    assert.ok((await ticked()) > 0, "and read on time");
+
+    // Put away again, the page hidden all along with nothing new to say: only the app says so, at once, or (one before
+    // 1.0.4) as its grace in the back ends.
+    let later;
+    for (const [how, name] of [["__background", "Put away again.png"], ["__expiring", "Put away by an older app.png"]]) {
+      await app.run(`(window.__resume(true), true)`);
+      await sleep(1_500);
+      assert.ok((await ticked()) > 0, `${how}: in front, read on time`);
+      await sleep(1_500);
+      await app.run(`(window.${how}(), true)`);
+      assert.equal(await app.run(`document.hidden`), true);
+      await counting();
+      later = deliver(launch, name, [140, 20, 90]);
+      await sleep(1_500);
+      assert.deepEqual([await lists(), await app.run(`!!${tile(later)}`)], [0, false], `${how}: put away, not told`);
+      assert.equal(await ticked(), 0, `${how}: nor on time`);
+    }
+
+    // The screen opened after the app came back, its page still hidden: in front from its first moment.
+    await leave();
+    await app.until(`!document.querySelector(".dlx")`, 10_000);
+    await app.run(`(window.__resume(true), true)`);
+    await go(launch);
+    await app.until(tile(later).replace(/^/, "!!"), 20_000);
+    await sleep(1_500);
+    assert.ok((await ticked()) > 0, "opened after the return: read on time");
+    await sleep(1_500);
+    const opened = deliver(launch, "Opened after.png", [20, 90, 140]);
+    await live(`!!${tile(opened)}`, "opened after the return: told of a change");
+    await app.run(`(window.__background(), true)`);
+
+    // Shown, then hidden: the page's own word holds, whatever the app said before.
+    const last = deliver(launch, "Last one.png", [90, 140, 20]);
+    await app.run(`(window.__resume(true), true)`);
+    await shown(true);
+    await live(`!!${tile(last)}`, "seen again");
+    await shown(false);
+    await sleep(1_500);
+    assert.equal(await ticked(), 0, "hidden after being seen");
+    await shown(true);
+  }));

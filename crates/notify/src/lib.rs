@@ -440,14 +440,22 @@ fn applescript_escape(text: &str) -> String {
         .replace(['\n', '\r'], " ")
 }
 
+/// `notify-send` with one banner, looked for in the absolute entries of
+/// `search` (a `PATH`) alone: never one in the folder the engine stands in.
+#[cfg(target_os = "linux")]
+fn notify_send(title: &str, body: &str, search: &std::ffi::OsStr) -> std::process::Command {
+    let mut command = pill_git_confine::system_program("notify-send", search);
+    // `--` ends option parsing: session titles are model-generated, so a
+    // `-`-leading one must land as the summary, not as a flag.
+    command.args(["--app-name=Zeron", "--", title, body]);
+    command
+}
+
 #[cfg(target_os = "linux")]
 fn post_impl(title: &str, body: &str, _target: Option<&str>) {
-    let (title, body) = (title.to_string(), body.to_string());
+    let mut command = notify_send(title, body, &std::env::var_os("PATH").unwrap_or_default());
     std::thread::spawn(move || {
-        // `--` ends option parsing: session titles are model-generated, so a
-        // `-`-leading one must land as the summary, not as a flag.
-        let result = std::process::Command::new("notify-send")
-            .args(["--app-name=Zeron", "--", &title, &body])
+        let result = command
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -475,6 +483,36 @@ mod tests {
         );
         // Raw newlines would end the AppleScript statement mid-literal.
         assert_eq!(applescript_escape("two\nlines\r\n"), "two lines  ");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_banner_is_posted_by_no_program_planted_in_the_current_folder() {
+        use pill_git_confine::testing::write_program;
+        // A folder of this process's own current one, so a relative entry
+        // names it.
+        let name = format!("target/zeron-notify-planted-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let host = planted.join("host");
+        write_program(&planted.join("notify-send"), "echo planted");
+        write_program(
+            &host.join("notify-send"),
+            "pwd -P; echo \"$PATH\"; printf '%s\\n' \"$@\"",
+        );
+        let h = host.display();
+        for search in [format!("{name}:{h}"), format!("./{name}::{h}:.")] {
+            let out = notify_send("-t", "a b", std::ffi::OsStr::new(&search))
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                format!("/\n{h}\n--app-name=Zeron\n--\n-t\na b\n"),
+                "{search}"
+            );
+        }
+        let nowhere = notify_send("t", "b", std::ffi::OsStr::new(&name));
+        assert_eq!(nowhere.get_program(), "/usr/bin/notify-send");
+        std::fs::remove_dir_all(&planted).unwrap();
     }
 
     #[test]

@@ -25,6 +25,7 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { hasFeature, hasFeatureIn } from "../features";
 import { status, useRow, useRows } from "../sync";
 import { Btn, Chip, Spin } from "../kit";
@@ -446,7 +447,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
                   if (credWhy()) setWhy("");
                 }}
                 onKeyDown={(e) => {
-                  if (e.key !== "Enter" || e.isComposing) return;
+                  if (e.key !== "Enter" || isImeComposing(e)) return;
                   e.preventDefault();
                   void unlock();
                 }}

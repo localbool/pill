@@ -755,7 +755,7 @@ mod tests {
         let at = |what: &str| exit.find(what).expect(what);
         assert!(at("downloads::quitting();") < at("stop_hub(&shell);"), "before the wait for the hub");
         assert!(at("stop_hub(&shell);") < at("downloads::finish_quitting();"), "and after it");
-        assert!(at("downloads::finish_quitting();") < at("release_instance(&shell);"), "before another Pill may save anything");
+        assert!(at("downloads::finish_quitting();") < at("hand_over(&shell);"), "before another Pill may save anything");
     }
 
     #[test]

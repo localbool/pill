@@ -144,6 +144,29 @@
   }
 }
 
+/* A card's limit (Vault, a project's Cards): one pill holds its name, its amount and its currency, so the edge a field has
+   there is the pill's, once, and neither part has its own. */
+@media (forced-colors: active) {
+  .vt-cap-in {
+    --u-step: Field;
+    --u-text: FieldText;
+    --u-text-2: FieldText;
+    --u-fault: FieldText;
+    forced-color-adjust: none;
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  .vt-cap-in > .vt-amt::placeholder {
+    color: GrayText;
+  }
+  .vt-cap-in > .vt-cur.sel.pd-sel > select {
+    --_edge: transparent;
+    background-color: transparent !important;
+  }
+  .vt-cap-in > .vt-cur.sel.pd-sel::before {
+    display: none;
+  }
+}
+
 /* The older buttons as the kit's are there (`.u-btn`, unified.css): the system's colours by the tokens each screen's fill
    reads, an inset hairline, and a finger's clear border left clear. The ones with no fill (`.ghost`, `.bad`, a role's
    Edit, a pull request card's Open, a send's Retry, Up next's) have a line only under a mouse; one pressed in is the system's selection. The fill and

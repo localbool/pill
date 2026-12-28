@@ -818,8 +818,13 @@ async fn a_view_raises_an_ask_as_itself_within_its_walls_s2c() {
     assert_eq!(made_ask.brief.context, format!("[via view \"Release board\" v1] {words}"));
     // The member answers it.
     command(&mut member, "ask.answer", json!({ "ask": made_ask.id, "part": "p2", "value": { "kind": "yes" } }));
-    // About its project's own item.
-    let about = row(ask_of(&read(&mut member, "sidebar_page.call", on(&page, ask(json!({ "item": ours, "title": "About the deploy item" })))))).await;
+    // About its project's own item. Its long words come back whole to the
+    // member viewing it: only a thread's own answer has them cut
+    // (Hill-Climb 24C).
+    let long = format!("{words} {}", "It has failed on each of the last nine nights. ".repeat(40));
+    let said = read(&mut member, "sidebar_page.call", on(&page, ask(json!({ "item": ours, "title": "About the deploy item", "context": long }))));
+    assert!(said.get("compacted").is_none() && said["output"]["ask"].to_string().contains(long.trim()), "{said}");
+    let about = row(ask_of(&said)).await;
     assert_eq!((about.project.as_ref(), about.thread.as_ref(), about.for_hive.as_ref()), (Some(&launch), None, None));
     // It names no thread, not even the one that made it: whose an ask is
     // says who is told its answer.

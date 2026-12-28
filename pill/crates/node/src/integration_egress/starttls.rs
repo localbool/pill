@@ -79,7 +79,7 @@ where
     let ready = reply(server, b"220", 1, wait).await?;
     send(client, &ready, wait).await?;
 
-    match tokio::time::timeout(wait, super::hello_for(client, host)).await {
+    match tokio::time::timeout(wait, super::hello_for(client, host, false)).await {
         Ok(hello) => hello.ok_or("the client began no TLS for the tunnel's host"),
         Err(_) => Err(TOO_LONG),
     }

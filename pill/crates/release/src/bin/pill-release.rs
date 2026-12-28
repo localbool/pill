@@ -82,6 +82,9 @@
 //! the notes as its body, below a Download & Install block linking the
 //! release's own installers (`pill_release::github_notes`; the feed itself
 //! stays What's New alone). `--no-whats-new` is the explicit way round it.
+//! A feed past what a hub fetches (`WHATS_NEW_MOST`, 8 MiB) is refused by
+//! every command that reads one, and one past half of it is warned on
+//! stderr: time to drop its oldest releases.
 //!
 //! A release's web UI is offered to apps installed long before it: `sign`
 //! names the oldest it runs in, `min_native_version`, as
@@ -138,7 +141,7 @@ use pill_release::manifest::{is_native_version, native_floor, web_ui_name, Artif
 use pill_release::root::{Root, RootKey, ROOT_NAMESPACE, ROOT_SCHEMA};
 use pill_release::sshsig::{sign_ed25519, PublicKey};
 use pill_release::trust::{self, sha256_file, Check, TrustState};
-use pill_release::{Error, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_NAMESPACE};
+use pill_release::{check_feed_size, Error, Version, WhatsNewFeed, MANIFEST_NAMESPACE, WHATS_NEW_MOST, WHATS_NEW_NAMESPACE};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -229,9 +232,22 @@ fn root_of(args: &Args, channel: &str) -> Result<Root, String> {
     }
 }
 
+/// A What's New feed from a file, checked whole and for its size
+/// ([`check_feed_size`]: refused past what a hub fetches, warned on stderr
+/// when nearing it), with its length in bytes.
+fn read_feed(path: &str) -> Result<(WhatsNewFeed, u64), String> {
+    let bytes = read(Path::new(path))?;
+    let len = bytes.len() as u64;
+    if let Some(warning) = check_feed_size(len).map_err(|e| format!("{path}: {e}"))? {
+        eprintln!("{path}: {warning}");
+    }
+    let feed = WhatsNewFeed::parse(&bytes).map_err(|e| format!("{path}: {e}"))?;
+    Ok((feed, len))
+}
+
 /// A What's New feed from a file, checked whole and of `channel`.
 fn whats_new_of(path: &str, channel: &str) -> Result<WhatsNewFeed, String> {
-    let feed = WhatsNewFeed::parse(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?;
+    let (feed, _) = read_feed(path)?;
     if feed.channel != channel {
         return Err(format!("{path} is the `{}` channel's What's New, not `{channel}`'s", feed.channel));
     }
@@ -531,10 +547,14 @@ fn classify(name: &str, version: &str) -> Option<(String, String, String)> {
     let v = format!("-v{version}-");
     let (prefix, rest) = name.split_once(&v)?;
     let (target, ext) = rest.split_once('.')?;
-    let (os, arch) = target.split_once('-')?;
+    // Written one way: what holds Windows' files back goes by the name.
+    let (os, arch) = target.split_once('-').filter(|(os, _)| !os.contains(|c: char| c.is_ascii_uppercase()))?;
     let kind = match (prefix, ext) {
         ("pill", "tar.gz") | ("pill", "zip") => "cli",
+        // Windows' is its installer, which an installed Pill updates itself
+        // with (`pill/desktop/src/win_swap.rs`) and a person installs it by.
         ("pill-desktop", "tar.gz") => "desktop",
+        ("pill-desktop", "exe") if os == "windows" => "desktop",
         // The Isolated VM's guest image (`pill-node vm image install
         // --release`), and where its kernel's and packages' sources are.
         ("pill-vm-image", "tar.gz") => "vm-image",
@@ -1432,11 +1452,11 @@ fn cmd_publish(args: &Args) -> Result<(), String> {
 fn cmd_whats_new(args: &Args) -> Result<(), String> {
     let usage = "whats-new validate <changelog.json> | whats-new render <changelog.json> --version <vX.Y.Z> | whats-new sign <changelog.json> --channel <channel> (--key <f> | --test-key <name>)";
     let path = args.words.get(2).ok_or(usage)?;
-    let feed = WhatsNewFeed::parse(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?;
+    let (feed, bytes) = read_feed(path)?;
     match args.words.get(1).map(String::as_str) {
         Some("validate") => {
             let versions: Vec<&str> = feed.releases.iter().map(|r| r.version.as_str()).collect();
-            println!("{}", json!({ "ok": true, "channel": feed.channel, "releases": versions }));
+            println!("{}", json!({ "ok": true, "channel": feed.channel, "releases": versions, "bytes": bytes, "most_bytes": WHATS_NEW_MOST }));
             Ok(())
         }
         Some("render") => {
@@ -1472,7 +1492,7 @@ fn cmd_github_notes(args: &Args) -> Result<(), String> {
     let names: Vec<String> = parse_sums(&sums)?.into_iter().map(|(_, name)| name).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let whats_new = match args.one("whats-new") {
-        Some(path) => Some(WhatsNewFeed::parse(&read(Path::new(path))?).map_err(|e| format!("{path}: {e}"))?.render_markdown(&version).map_err(|e| format!("{path}: {e}"))?),
+        Some(path) => Some(read_feed(path)?.0.render_markdown(&version).map_err(|e| format!("{path}: {e}"))?),
         None => None,
     };
     print!("{}", render_github_release_notes(repo, &version, &names, whats_new.as_deref()).map_err(|e| e.to_string())?);
@@ -1664,6 +1684,12 @@ mod tests {
             assert_eq!(kind(&shell), Some(format!("desktop linux {arch}")), "{shell}");
         }
         assert_eq!(kind("pill-desktop-v1.2.3-macos-universal.tar.gz").as_deref(), Some("desktop macos universal"));
+        // Windows' installer is what its app updates itself with; no other `.exe` is a release's.
+        assert_eq!(kind("pill-desktop-v1.2.3-windows-x86_64.exe").as_deref(), Some("desktop windows x86_64"));
+        assert_eq!(kind("pill-v1.2.3-windows-x86_64.tar.gz").as_deref(), Some("cli windows x86_64"));
+        for name in ["pill-v1.2.3-windows-x86_64.exe", "Pill-v1.2.3-windows-x86_64.exe", "pill-v1.2.3-windows-x86_64.sums", "pill-desktop-v1.2.3-linux-x86_64.exe", "pill-desktop-v1.2.3-Windows-x86_64.exe", "pill-v1.2.3-WINDOWS-x86_64.tar.gz"] {
+            assert_eq!(kind(name), None, "{name}");
+        }
         // Another version's, and a kind of file no release has, are not taken.
         assert_eq!(kind("Pill-v1.2.4-linux-x86_64.rpm"), None);
         assert_eq!(kind("Pill-v1.2.3-linux-x86_64.snap"), None);

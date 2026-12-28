@@ -4,8 +4,8 @@
 
 import type { Row } from "@pill/sync";
 import { fullTime } from "../attach/entityMeta";
+import { ago } from "../kit/say";
 import { str } from "../ui";
-import { since } from "./since";
 
 export type Via = "relay" | "tailscale" | "custom" | "local";
 
@@ -73,15 +73,15 @@ const seenAt = (d: Row): number => {
 /**
  * When a device was last active, as every list of devices says it: "Active now" for this device or one with a line to
  * the hub open, else how long ago (`title`: the moment in full; within a minute, "Just now", for it is kept no closer
- * than that), else nothing (`text` empty: not connected since the hub began to keep it). On a hub that does not keep
- * it, "Now" for this device and nothing for any other.
+ * than that; from a week on, the date), else nothing (`text` empty: not connected since the hub began to keep it). On a
+ * hub that does not keep it, "Now" for this device and nothing for any other.
  */
 export function deviceActivityOf(d: Row, here: boolean, now: number, kept: boolean): { active: boolean; text: string; title: string } {
   if (!kept) return { active: false, text: here ? "Now" : "", title: "" };
   if (here || d.connected === true) return { active: true, text: "Active now", title: "" };
   const at = seenAt(d);
   if (!at) return { active: false, text: "", title: "" };
-  return { active: false, text: now - at < 60_000 ? "Just now" : since(at, now), title: fullTime(at) };
+  return { active: false, text: ago(at, now), title: fullTime(at) };
 }
 
 /**

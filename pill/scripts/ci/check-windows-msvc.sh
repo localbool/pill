@@ -10,6 +10,8 @@
 #   bash pill/scripts/ci/check-windows-msvc.sh --with-node   the same: accepted for older callers, as
 #                                                            pill-node is in the ratchet now
 #   bash pill/scripts/ci/check-windows-msvc.sh --clippy      also lint the clippy-clean crates (below)
+#   bash pill/scripts/ci/check-windows-msvc.sh --setup-only  set up, and check nothing: build-release.sh's
+#                                                            Windows build uses the same tools and pins
 #
 # Green crates (libraries and binaries): pill-proto, pill-platform,
 # pill-release, pill-files, pill-shim, pill-plugin, pill-gateway,
@@ -79,17 +81,20 @@ NODE_CLIPPY_CRATES=(pill-vm-wire pill-vm-guest pill-node)
 APT_PACKAGES=(clang-19 lld-19 llvm-19 cmake nasm ninja-build)
 
 setup=1
+setup_only=0
 clippy=0
 for arg in "$@"; do
   case "$arg" in
     --no-setup) setup=0 ;;
     --clippy) clippy=1 ;;
+    --setup-only) setup_only=1 ;;
     --with-node) ;;
     # The comment block above, without its #s.
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
-    *) echo "check-windows-msvc.sh: unknown argument $arg (--no-setup, --clippy, --with-node)" >&2; exit 2 ;;
+    *) echo "check-windows-msvc.sh: unknown argument $arg (--no-setup, --setup-only, --clippy, --with-node)" >&2; exit 2 ;;
   esac
 done
+if [ "$setup_only" = 1 ] && [ "$setup" = 0 ]; then echo "check-windows-msvc.sh: --setup-only or --no-setup, not both" >&2; exit 2; fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pill="$(cd "$here/../.." && pwd)"
@@ -233,6 +238,11 @@ esac
 [ "$clang_major" -ge 19 ] || { echo "check-windows-msvc.sh: clang $clang_major in $llvm_bin; MSVC's STL needs 19 or newer" >&2; exit 2; }
 found="$(xwin_version || true)"
 [ "$found" = "$CARGO_XWIN_VERSION" ] || { echo "check-windows-msvc.sh: cargo-xwin ${found:-missing}, not the pinned $CARGO_XWIN_VERSION (run without --no-setup)" >&2; exit 2; }
+
+if [ "$setup_only" = 1 ]; then
+  echo "check-windows-msvc.sh: set up for $TARGET (cargo-xwin $found, clang $clang_major)" >&2
+  exit 0
+fi
 
 tracked_state() {
   if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then

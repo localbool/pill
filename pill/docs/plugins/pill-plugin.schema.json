@@ -723,7 +723,7 @@
       "pattern": "^[A-Z_][A-Z0-9_]*$"
     },
     "safe_env_name": {
-      "description": "An environment variable a manifest may name: upper-case ASCII, and never one that changes what program runs or loads, where its traffic goes, which certificates it trusts, or where a profile lives. Refused: `PATH`, `HOME`, `SHELL`, `IFS`, `LD_*`, `DYLD_*`, `XDG_*`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`, `GIT_CONFIG_*`, `BROWSER`, `LESSOPEN`, the proxy and CA-bundle variables, `NPM_CONFIG_*`, and every TLS downgrade (`NODE_TLS_REJECT_UNAUTHORIZED`, `GIT_SSL_NO_VERIFY`, `*SKIP_VERIFY*`, `*NO_VERIFY*`, `*TLS_REJECT_UNAUTHORIZED*`, `*DISABLE_SSL*`, `*INSECURE*`, `*SKIP_TLS_VERIFY*`, `*SSL_VERIFY*`, `*TLS_VERIFY*`, `*VERIFY_SSL*`, `*STRICT_SSL*`, `*CHECK_CERTIFICATE*`, ...), TLS key logging (`*SSLKEYLOG*`), `GOSUMDB` and `PYTHONSAFEPATH`, which switch off a module checksum or import-path guard (the node sets `PYTHONSAFEPATH=1` itself on every call from another machine or a sandbox), and what pill-node keeps as the person's own or loads code from (`EDITOR`, `VISUAL`, `PAGER`, `USER`, `LOGNAME`, `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, every `GIT_CONFIG*` and `BUN_INSPECT*`) or sets itself on every run (`PILL_THREAD_ID`), even when emptied: a tool's own switch (`AWS_PAGER`) is fine.",
+      "description": "An environment variable a manifest may name: upper-case ASCII, and never one that changes what program runs or loads, where its traffic goes, which certificates it trusts, or where a profile lives. Refused: `PATH`, `HOME`, `SHELL`, `IFS`, `LD_*`, `DYLD_*`, `XDG_*`, `NODE_OPTIONS`, `GIT_SSH_COMMAND`, `GIT_CONFIG_*`, `BROWSER`, `LESSOPEN`, the proxy and CA-bundle variables, `NPM_CONFIG_*`, and every TLS downgrade (`NODE_TLS_REJECT_UNAUTHORIZED`, `GIT_SSL_NO_VERIFY`, `*SKIP_VERIFY*`, `*NO_VERIFY*`, `*TLS_REJECT_UNAUTHORIZED*`, `*DISABLE_SSL*`, `*INSECURE*`, `*SKIP_TLS_VERIFY*`, `*SSL_VERIFY*`, `*TLS_VERIFY*`, `*VERIFY_SSL*`, `*STRICT_SSL*`, `*CHECK_CERTIFICATE*`, ...), TLS key logging (`*SSLKEYLOG*`), `GOSUMDB` and `PYTHONSAFEPATH`, which switch off a module checksum or import-path guard (the node sets `PYTHONSAFEPATH=1` itself on every call from another machine or a sandbox), and what pill-node keeps as the person's own or loads code from (`EDITOR`, `VISUAL`, `PAGER`, `USER`, `LOGNAME`, `GEM_HOME`, `GEM_PATH`, `CLASSPATH`, every `GIT_CONFIG*` and `BUN_INSPECT*`) or sets itself on every run (`PILL_THREAD_ID`, and on Windows `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`, `TEMP`, `TMP`, `SYSTEMROOT`, `WINDIR`, `SYSTEMDRIVE`, `PROGRAMDATA`, `PROGRAMFILES`), even when emptied: a tool's own switch (`AWS_PAGER`) is fine.",
       "type": "string",
       "allOf": [
         {
@@ -732,7 +732,7 @@
         {
           "not": {
             "type": "string",
-            "pattern": "^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
+            "pattern": "^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)"
           }
         }
       ]
@@ -1860,6 +1860,7 @@
           "tier_subcommands",
           "allow_read_only_stdin",
           "run_folder",
+          "remote_browser",
           "allow_input_files",
           "blocked_input_files",
           "tier_runtime",
@@ -2032,7 +2033,7 @@
             "$ref": "#/$defs/safe_env_name"
           },
           "patternProperties": {
-            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
+            "^$|^[0-9]|[^A-Z0-9_]|^(PATH|PATHEXT|COMSPEC|IFS|BASH_ENV|ENV|ZDOTDIR|PS4|PROMPT_COMMAND|HOME|SHELL|NODE_OPTIONS|NODE_PATH|NODE_EXTRA_CA_CERTS|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONUSERBASE|PERL5OPT|PERL5LIB|PERLLIB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|IBM_JAVA_OPTIONS|OPENJ9_JAVA_OPTIONS|JAVA_HOME|JAVA_LIBRARY_PATH|MAGICK_CONFIGURE_PATH|MAGICK_CODER_MODULE_PATH|MAGICK_CODER_FILTER_PATH|MAGICK_HOME|OPENSSL_CONF|OPENSSL_MODULES|OPENSSL_ENGINES|GIT_SSL_CAINFO|GIT_SSL_CAPATH|NODE_USE_ENV_PROXY|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH|SHOPIFY_HTTP_PROXY|SHOPIFY_HTTPS_PROXY|SHOPIFY_NO_PROXY|DOTNET_STARTUP_HOOKS|LUA_INIT|LUA_PATH|LUA_CPATH|GCONV_PATH|GIT_SSH|GIT_SSH_COMMAND|GIT_ASKPASS|SSH_ASKPASS|GIT_EXEC_PATH|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM|GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_TEMPLATE_DIR|BROWSER|GH_BROWSER|LESS|LESSOPEN|LESSCLOSE|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|REQUESTS_CA_BUNDLE|CURL_CA_BUNDLE|LOCALDOMAIN|HOSTALIASES|RES_OPTIONS|NODE_TLS_REJECT_UNAUTHORIZED|GIT_SSL_NO_VERIFY|VAULT_SKIP_VERIFY|BAO_SKIP_VERIFY|CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION|AZURE_CLI_DISABLE_CONNECTION_VERIFICATION|PYTHONHTTPSVERIFY|ELECTRON_RUN_AS_NODE|BUN_BE_BUN|BUN_OPTIONS|BUN_INSPECT|GOSUMDB|PYTHONSAFEPATH|GEM_HOME|GEM_PATH|CLASSPATH|EDITOR|VISUAL|PAGER|USER|LOGNAME|USERPROFILE|APPDATA|LOCALAPPDATA|HOMEDRIVE|HOMEPATH|TEMP|TMP|SYSTEMROOT|WINDIR|SYSTEMDRIVE|PROGRAMDATA|PROGRAMFILES|PILL_THREAD_ID)$|^(LD_|DYLD_|XDG_|GIT_CONFIG|NPM_CONFIG_|LUA_INIT_|LUA_PATH_|LUA_CPATH_|BASH_FUNC_|BUN_INSPECT|TELEGRAM_PROXY_)|(SKIP_VERIFY|NO_VERIFY|TLS_REJECT_UNAUTHORIZED|DISABLE_SSL|INSECURE|SKIP_TLS_VERIFY|SSL_VERIFY|TLS_VERIFY|VERIFY_SSL|STRICT_SSL|CHECK_CERTIFICATE|SSLKEYLOG)": true,
             "(PAGER|EDITOR|VISUAL)$": {
               "const": ""
             },
@@ -2442,6 +2443,11 @@
           ],
           "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): an agent's run starts in the calling thread's own folder on the thread's own machine, or in the one inside it the call names (`integration_exec`'s `folder`), in place of an empty folder made for the run and removed as it ends. `thread_or_profile`: a call from another machine or a sandbox starts in a folder the profile keeps from one such call to the next, for a tool whose own store is where it starts (MLflow's `mlflow.db`); under `thread` such a call starts in an empty folder as ever. A program reads what it finds where it starts (a `.env`, a config file, a plugin), so only one whose AUDIT.md shows it runs nothing and sends nothing on such a file's word names it. The node follows the folder's links and holds it inside the thread's own; never on Windows, never on an owner's setup step, never on an MCP server."
         },
+        "remote_browser": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): a call from another machine or a sandbox drives a browser held on the hosting node in a sandbox made for one. It is kept between calls, reaches the public web alone (80 and 443, by name, never a private, loopback, link-local or tailnet address, nor one of the machine's own networks) whatever `permissions.network` names, and reads and writes none of the machine's files but its own. The node holds only the integrations it knows, and says `integration_remote_browser` only on macOS and on Linux 6.12 or later with unprivileged user namespaces. Never beside triggers, `config_dir_scope` `per_machine`, `isolation` `keychain_namespace`, `os_permissions`, `run_folder`, `allow_input_files` or `network_cidrs`. Nothing on the machine's own runs."
+        },
         "allow_read_only_stdin": {
           "type": "boolean",
           "default": false,
@@ -2673,6 +2679,7 @@
                   "output_redaction": false,
                   "allow_read_only_stdin": false,
                   "run_folder": false,
+                  "remote_browser": false,
                   "allow_input_files": false,
                   "blocked_input_files": false
                 }
@@ -2767,6 +2774,7 @@
               "non_path_positionals": false,
               "allow_read_only_stdin": false,
               "run_folder": false,
+              "remote_browser": false,
               "allow_input_files": false,
               "blocked_input_files": false
             }
@@ -2811,7 +2819,10 @@
           "then": {
             "type": "object",
             "properties": {
-              "run_folder": false
+              "run_folder": false,
+              "remote_browser": {
+                "const": false
+              }
             }
           }
         },
@@ -7918,7 +7929,8 @@
               "runtime": {
                 "type": "object",
                 "properties": {
-                  "run_folder": false
+                  "run_folder": false,
+                  "remote_browser": false
                 }
               }
             }

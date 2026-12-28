@@ -476,7 +476,9 @@ test("Design polish: flat tone steps, 44px to a finger, and the code on one plat
   assert.match(rule("\n.um-int-code"), /--u-step: var\(--u-panel\);[\s\S]*border-radius: var\(--u-r-panel\);\s*background: var\(--u-control\);/);
   assert.match(CSS, /\.um-int-why > \.um-int-why-t,\s*\.um-int-code > \.u-btn \{[^}]*height: 44px;[^}]*background-clip: padding-box;/);
   assert.ok(CSS.indexOf(".um-int-why > .um-int-why-t,") > CSS.indexOf(".um-int-err-x :is(.um-int-why-t, .um-int-why-raw)"), "after the ground's background, which sets the clip back");
-  assert.match(source(`${DIR}/SetupKinds.tsx`), /<div class="um-int-code-m">/, "where it goes and how long it lasts, a fact on each edge");
+  assert.match(rule("\n.um-int-code:has(> .um-int-code-v)"), /padding: 16px;/, "even room round a code");
+  assert.match(rule("\n.um-int-code-wait"), /justify-content: space-between;/, "whom it waits on and how long it lasts, a fact on each edge");
+  assert.match(rule("\n.um-int-code-wait > .um-int-say"), /margin-inline-start: auto;/, "the clock keeps its edge while a pasted code is checked");
 });
 
 // ------------------------------------------------------------------ Uber: the companion added for a called-off sheet goes
@@ -527,7 +529,7 @@ test("a suggested integration whose profiles are all Unchecked is listed with it
 
 // ------------------------------------------------------------------ GitLab's device code and a QR's wayfinding
 
-test("GitLab's browser way signs in with a device code, and the code's wait sits at the foot as a QR's does", () => {
+test("GitLab's browser way signs in with a device code, and the code's wait is said once, beside its clock", () => {
   const gitlab = BUNDLED_MANIFESTS.find((m) => m.id === "dev.pill.gitlab");
   assert.ok(gitlab, "gitlab is bundled");
   assert.equal(gitlab.auth.providers.find((w) => w.id === "browser")?.flow, "device_code");
@@ -536,8 +538,12 @@ test("GitLab's browser way signs in with a device code, and the code's wait sits
   assert.equal(browser.oauth?.device_url, "https://{host}/oauth/authorize_device");
   const KINDS = source(`${DIR}/SetupKinds.tsx`);
   const device = KINDS.slice(KINDS.indexOf("function DeviceKind"), KINDS.indexOf("// ---", KINDS.indexOf("function DeviceKind")));
-  assert.match(device, /status: \(\) => \(working\(x\) && ready\(\) && !paste\.sent\(\) && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/, "short at the foot: one line beside two buttons");
-  assert.match(device, /<Show when=\{phone\(\) && !paste\.sent\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/, "a phone says it under the code");
+  assert.match(device, /<div class="um-int-code-wait">\s*<Show when=\{working\(x\) && !paste\.sent\(\)\}>\s*<Wait>\{`Waiting for \$\{who\}\.`\}<\/Wait>\s*<\/Show>\s*\{lasts\(\)\}\s*<\/div>/, "whom it waits on, then how long it lasts, right under the address");
+  // Never at the foot, nor under the code on a phone, as well: a link with no code keeps those.
+  assert.match(device, /status: \(\) => \(working\(x\) && ready\(\) && !found\(\)\.code && !paste\.sent\(\) && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/);
+  assert.match(device, /<Show when=\{phone\(\) && !found\(\)\.code && !paste\.sent\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/);
+  // The address is said whole for a code, which is typed on another device; a Link phrase is approved in its app.
+  assert.match(device, /const site = \(\) => \(link \? siteOf\(found\(\)\.url\) : pageOf\(found\(\)\.url\)\);/);
 });
 
 test("a QR's wayfinding is the manifest's own (`auth.scan_hint`), never one integration's words in the sheet", () => {

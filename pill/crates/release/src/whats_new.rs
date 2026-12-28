@@ -29,8 +29,42 @@ pub const WHATS_NEW_SCHEMA: u32 = 1;
 /// feed's signature is never taken for a release's, nor the other way.
 pub const WHATS_NEW_NAMESPACE: &str = "pill-whats-new";
 
+/// The most a published feed may be, in bytes: what a hub fetches of
+/// `channels/<channel>-whats-new.json` at most, and what `pill-release`
+/// refuses to validate, sign or publish past. The feed keeps every release
+/// and grows with each one, so it has its own room, well above a
+/// manifest's.
+pub const WHATS_NEW_MOST: u64 = 8 << 20;
+
+/// The size past which `pill-release` warns that a feed is nearing
+/// [`WHATS_NEW_MOST`]: time to drop its oldest releases.
+pub const WHATS_NEW_WARN: u64 = WHATS_NEW_MOST / 2;
+
 /// The longest `id` a section or an item may have.
 const MAX_ID: usize = 80;
+
+/// Whether a feed of `len` bytes may be published: refused past
+/// [`WHATS_NEW_MOST`] (no hub would fetch it, and every hub would keep the
+/// one it holds), and said with a warning past [`WHATS_NEW_WARN`].
+pub fn check_feed_size(len: u64) -> Result<Option<String>, Error> {
+    let mib = |n: u64| format!("{:.2} MiB", n as f64 / (1u64 << 20) as f64);
+    if len > WHATS_NEW_MOST {
+        return Err(bad(format!(
+            "the feed is {} ({len} bytes), past the {} a hub fetches: drop its oldest releases",
+            mib(len),
+            mib(WHATS_NEW_MOST)
+        )));
+    }
+    if len > WHATS_NEW_WARN {
+        return Ok(Some(format!(
+            "what's new: the feed is {} ({len} bytes), past {} of the {} a hub fetches: drop its oldest releases soon",
+            mib(len),
+            mib(WHATS_NEW_WARN),
+            mib(WHATS_NEW_MOST)
+        )));
+    }
+    Ok(None)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -777,5 +811,21 @@ mod tests {
         let md = f.render_markdown("1.0.0").unwrap();
         assert!(md.contains("\\> 100 MB uploads resume\n"), "not a quote: {md}");
         assert!(md.contains("<summary>Big &amp; small &gt; tiny</summary>"), "{md}");
+    }
+
+    #[test]
+    fn a_feed_past_the_most_a_hub_fetches_is_refused_and_one_nearing_it_warned() {
+        // Far above a manifest's 1 MiB: room for a year of Redpill builds.
+        const { assert!(WHATS_NEW_MOST >= 4 << 20) };
+        const { assert!(WHATS_NEW_WARN < WHATS_NEW_MOST) };
+        assert_eq!(check_feed_size(0).unwrap(), None);
+        assert_eq!(check_feed_size(450_298).unwrap(), None, "today's Redpill feed");
+        assert_eq!(check_feed_size((1 << 20) + 1).unwrap(), None, "past 1 MiB is fine");
+        assert_eq!(check_feed_size(WHATS_NEW_WARN).unwrap(), None);
+        let warned = check_feed_size(WHATS_NEW_WARN + 1).unwrap().expect("warned");
+        assert!(warned.contains("oldest releases"), "{warned}");
+        assert!(check_feed_size(WHATS_NEW_MOST).unwrap().is_some(), "at the most: warned, not refused");
+        let refused = check_feed_size(WHATS_NEW_MOST + 1).unwrap_err().to_string();
+        assert!(refused.contains("a hub fetches") && refused.contains(&(WHATS_NEW_MOST + 1).to_string()), "{refused}");
     }
 }

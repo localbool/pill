@@ -12,7 +12,9 @@ serde.workspace = true
 serde_json.workspace = true
 rusqlite = { workspace = true, features = ["hooks"] }
 thiserror.workspace = true
-chrono.workspace = true
+# `alloc`: `DateTime::format`. Declared here, since pill/tear-hosts links this
+# crate with nothing else to turn it on.
+chrono = { workspace = true, features = ["alloc"] }
 chrono-tz.workspace = true
 sha2.workspace = true
 # Claim tokens: 256 bits from the OS, never a predictable id.

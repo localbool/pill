@@ -15,9 +15,14 @@ use crate::said;
 
 // ------------------------------------------------------------------ threads
 
+/// What [`takes_turns`] says of a thread that takes none, and
+/// `registry::peer_refusal` of one asked.
+pub(crate) const THREAD_ARCHIVED: &str = "the thread is archived";
+pub(crate) const ITS_PROJECT_ARCHIVED: &str = "its project is archived";
+
 fn live(thread: &Thread) -> R<()> {
     if thread.state == ThreadState::Archived {
-        return conflict("the thread is archived");
+        return conflict(THREAD_ARCHIVED);
     }
     Ok(())
 }
@@ -32,7 +37,7 @@ fn live(thread: &Thread) -> R<()> {
 fn takes_turns(ctx: &Ctx, thread: &Thread) -> R<()> {
     live(thread)?;
     if hub::project_archived(ctx, thread)? {
-        return conflict("its project is archived");
+        return conflict(ITS_PROJECT_ARCHIVED);
     }
     Ok(())
 }
@@ -40,7 +45,7 @@ fn takes_turns(ctx: &Ctx, thread: &Thread) -> R<()> {
 /// What a workspace routine's run (the owner's own included), or a thread
 /// under one, is told when it writes straight into the owner's assistant
 /// thread: what it found goes to him by agent-to-agent alone.
-const WORKSPACE_ROUTINE_A2A_ONLY: &str =
+pub(crate) const WORKSPACE_ROUTINE_A2A_ONLY: &str =
     "a workspace routine's run hands the owner's assistant what it found with assistant_a2a_send (leave `to` out), never a message written into its thread nor any act on it";
 
 /// A workspace routine's run, or a thread under one
@@ -4787,7 +4792,8 @@ pub(crate) fn whats_new_seen(ctx: &mut Ctx, a: &MemberWhatsNewSeen) -> R<Output>
 /// `hide_settled_threads`, `hide_settled_discussions`, the sidebar section
 /// ones, `show_waiting_section`, `hide_working_section`,
 /// `hide_snoozed_threads`, and a thread's `answers_only`) is kept only when
-/// on.
+/// on. The app's language (`locale`) is kept whatever this hub offers, and
+/// System (`null` or `auto`) as none.
 /// Nothing changed, nothing is written; with nothing else kept, turning the
 /// last switch off leaves no `ui_prefs`.
 pub(crate) fn set_ui_prefs(ctx: &mut Ctx, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<Output> {
@@ -6558,12 +6564,22 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     row.lease_wait = None;
     let works_there = row.turn_in_vm && (begun.node.is_some() || begun.sandbox_provider.is_none()) && (begun.node.is_none() || begun.node == row.node.as_ref());
     row.turn_in_vm = begun.in_vm || works_there;
+    // A helper marked as in the VM of the parent that gave it its last task
+    // ([`helper_wanted`], [`helper_again`]), and placed by the hub nowhere
+    // since: the hub sent that run nowhere, so it does not know its harness,
+    // still in that VM, for what begins this one. Held there as it was, unless
+    // another machine than its row names, if it names one ([`helper_wanted`]),
+    // or a sandbox's link, began it.
+    let parents_vm = row.turn_placed_in_vm.take().filter(|_| {
+        let helps = row.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
+        helps && row.turn_node.is_none() && begun.sandbox_provider.is_none() && (begun.node.is_none() || row.node.is_none() || begun.node == row.node.as_ref())
+    });
     // Begun over a sandbox's link, which is no node the record knows, and the
     // hub names its provider: it runs there whatever machine or place the row
     // names, or is let in at (its thread was set to run on one since). One a
     // paired node began is on that node, whatever sandbox is named with it.
     row.turn_off_machines = begun.sandbox_provider.filter(|_| begun.node.is_none()).and(row.turn.clone());
-    row.turn_placed_in_vm = row.turn.clone().filter(|_| row.turn_in_vm);
+    row.turn_placed_in_vm = if row.turn_in_vm { row.turn.clone() } else { parents_vm };
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
@@ -7624,6 +7640,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         (model, _) => model.clone(),
     };
     let id = ctx.new_id(RowKind::Thread, &a.id)?;
+    let of_turn = parent_turn(&parent);
     let mut row = Thread {
         target,
         id,
@@ -7711,7 +7728,7 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         project_setup: false,
         // Asked for in its parent's running turn, it is that turn's until it ends:
         // ending within it, it tells the parent nothing ([`helper_ended`]).
-        helper_of_turn: parent_turn(&parent),
+        helper_of_turn: of_turn.clone(),
         sandbox_status: None,
         lease_wait: None,
         turn_in_sandbox: false,
@@ -7722,7 +7739,10 @@ pub(crate) fn helper_wanted(ctx: &mut Ctx, a: &HelperWanted) -> R<Output> {
         turn_sandbox_workspace: None,
         turn_in_vm: false,
         turn_off_machines: None,
-        turn_placed_in_vm: None,
+        // In its parent's VM from its first run, which the hub places nowhere:
+        // marked as one given a later task there is ([`helper_again`]), for
+        // where its target or its parent goes while it runs.
+        turn_placed_in_vm: in_vm.then(|| of_turn.unwrap_or_else(|| TurnId::from_ulid(Default::default()))),
         turn_node: None,
         turn_routine: helper_mark.clone(),
         turn_routine_run: None,
@@ -8511,7 +8531,17 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
         helper.turn_off_machines = None;
         helper.turn_placed_in_vm = None;
     }
-    if leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
+    // And one asked for by a parent held to an Isolated VM is in that VM from
+    // here: said on its own row, as nothing else tells the record where its
+    // parent's harness runs it. Its parent's row says so only until that one's
+    // next turn is placed, which may be on another machine or in a sandbox
+    // while this run goes on. Let go of as any left there is: by its own next
+    // turn the hub places, or, idle, by a task from a parent on the machine.
+    let stamps = helper.turn_placed_in_vm.is_none() && super::targets::caller_in_vm(ctx, parent)?;
+    if stamps {
+        helper.turn_placed_in_vm = Some(of_turn.clone().unwrap_or_else(|| TurnId::from_ulid(Default::default())));
+    }
+    if stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
@@ -11679,7 +11709,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     let Some(mut row) = ctx.get::<Thread>(a.thread.as_str())? else { return not_there() };
     // A conversation of the assistant's hive mind sees its circle's
     // (Assistant Hive Mind S2), to ask it only where both share it
-    // (`assistant::hive_peers`, below).
+    // (`assistant::hive_peers`, in `peer_refusal` below).
     let sees = match asker.contact_conversation() {
         true => sees_thread(&super::reach::reaching(ctx, &asker)?, &super::reach::reaching(ctx, &row)?) && !super::assistant::holds_from_reading(ctx.conn, &asker.id, &row)?,
         false => peer_sees(ctx, &asker, &row)?,
@@ -11687,49 +11717,11 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     if !sees {
         return not_there();
     }
-    // A workspace routine's run that sees the owner's assistant thread (a
-    // run of his own routine) asks it nothing: it hands over what it found.
-    routine_kept_from_assistant(ctx, &asker, &row)?;
-    takes_turns(ctx, &row)?;
-    // Any thread of the workspace, in any project. A project's threads that
-    // are not its Hive ask its Hive with an ask; a peer Hive thread of the
-    // same project, another project's thread that writes (its Hive or a
-    // worker), or the owner's thread outside projects, asks it directly
-    // (internal coordination, never through the owner's assistant or Inbox).
-    if let Some(project) = &row.project {
-        let project: Project = ctx.need(project.as_str())?;
-        if may::hive(ctx, &project, &row)? {
-            if asker.project.as_ref() == Some(&project.id) && !may::hive(ctx, &project, &asker)? {
-                return not_allowed("a question for Hive is an ask: use ask.raise");
-            }
-            if row.origin.is_hidden_hub() {
-                return not_allowed(
-                    "a check-in thread does not answer peer questions; ask a discussion thread or open one with discussion_create",
-                );
-            }
-            // Any thread of another project it sees (its Hive or a
-            // worker, HM-10), or the owner's thread outside projects; never
-            // a contact's conversation, nor a thread that only reads
-            // (wherever it is, as `discussion_create` has it), which flags
-            // what it found to its own Hive.
-            let may_ask = !asker.contact_conversation() && !super::ask::reads_only(ctx, &asker.id)?;
-            if !may_ask {
-                return not_allowed(
-                    "only another project's thread that writes, or the owner's thread outside projects, asks a project's Hive directly; ask your own Hive with ask.raise",
-                );
-            }
-        }
-    }
-    // A contact's conversation answers its contact: it asks and is asked
-    // only by a thread of the live hive mind it shares, each seeing the
-    // other (Assistant Hive Mind S2: the owner's own thread, or another
-    // contact's conversation in its circle), never by work.
-    if (row.contact_conversation() || asker.contact_conversation()) && !super::assistant::hive_peers(ctx.conn, &asker, &row)? {
-        return not_allowed(if row.contact_conversation() {
-            "a contact's conversation answers peer questions only from the threads of the hive mind it shares"
-        } else {
-            "a contact's conversation asks peer questions only of the threads of the hive mind it shares"
-        });
+    // Who asks whom, as the index's `can_ask_peer` offers it.
+    let mut cache = crate::registry::RowCache::default();
+    let by = crate::registry::PeerAsker::of(ctx.conn, &mut cache, &asker)?;
+    if let Some(refused) = crate::registry::peer_refusal(ctx.conn, &mut cache, Some(&by), &row, || super::assistant::hive_peers(ctx.conn, &asker, &row))? {
+        return no(refused);
     }
     // The blocking question this turn asked `row` in these words (spaces
     // around them aside), still open there.
