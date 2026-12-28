@@ -1070,6 +1070,19 @@ async fn an_unlock_whose_item_could_not_be_read_is_tried_again() {
     }
 
     set_kind(&"api_key");
+    // Nor is whether links may unlock, not read, taken for a no.
+    let set_workspace = |body: &str| {
+        let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let was: String = db.query_row("SELECT body FROM r_workspace", [], |row| row.get(0)).unwrap();
+        assert_eq!(db.execute("UPDATE r_workspace SET body = ?1", [body]).unwrap(), 1);
+        was
+    };
+    let workspace = set_workspace("{");
+    let unread = link_refused(&h, &link).await;
+    set_workspace(&workspace);
+    assert_eq!(unread, "the hub could not read this request: try again");
+
     assert_eq!(link_shows(&h, &link).await, was, "as good as it was");
     let wrong = h.answer(submit(&link, "a wrong password")).await.spec.expect("good for its other tries");
     assert_eq!(wrong.attempts_remaining, Some(2), "no try was counted before");

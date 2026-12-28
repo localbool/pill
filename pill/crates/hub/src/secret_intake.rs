@@ -166,10 +166,12 @@ impl Intake {
             return self.card_share(frame, &ticket, &digest, expires_at).await;
         }
         match frame {
-            // Told to unlock in the app alone since it was sent, a link says
-            // nothing of the ask it was for.
-            SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock && self.way.channels_may_unlock().await.is_err() => SecretIntakeReply::refused(IN_THE_APP_ALONE),
             SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock => {
+                // Told to unlock in the app alone since it was sent, a link
+                // says nothing of the ask it was for.
+                if let Err(rejected) = self.way.channels_may_unlock().await {
+                    return SecretIntakeReply::refused(unlock_said(rejected));
+                }
                 let Some(minter) = self.way.keys.intake_minter(&digest, at) else { return SecretIntakeReply::refused(EXPIRED) };
                 match self.unlock_shown(&mut ticket, &minter).await {
                     Ok(()) => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at).await), kept: None, error: None },
@@ -402,7 +404,7 @@ impl Intake {
         let Some(minter) = way.keys.intake_minter(digest, way.clock.now()) else { return Err(NotUnlocked::Untold(EXPIRED.into())) };
         // Told to unlock in the app alone since it was sent, a link says
         // nothing of its ask here either, as `GetSpec` does not.
-        way.channels_may_unlock().await.map_err(|rejected| NotUnlocked::Untold(said(&rejected)))?;
+        way.channels_may_unlock().await.map_err(|rejected| NotUnlocked::Untold(unlock_said(rejected)))?;
         // One answer to an ask at a time, wherever it is typed: held from
         // reading what is asked to the answer given.
         let _turn = way.keys.unlocks.turn(ask).await;
@@ -623,7 +625,7 @@ pub(crate) fn said(rejected: &pill_proto::Rejected) -> String {
 fn unlock_said(rejected: Rejected) -> String {
     match rejected {
         Rejected::Failed { error } => {
-            eprintln!("pill-hub: an unlock link's item was not read: {error}");
+            eprintln!("pill-hub: an unlock link's request was not read: {error}");
             UNREAD.to_owned()
         }
         refused => said(&refused),
