@@ -1641,6 +1641,20 @@ fn field_of<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'
     map.iter().find(|(k, v)| folded(k) == key && !v.is_null()).map(|(_, v)| v)
 }
 
+/// The first key anywhere in `value` that is one of `ways`, spelled as none of
+/// them, with a value: a server that knows the others drops it, so what it says of
+/// the amounts would be read here and nowhere else.
+fn misspelt<'a>(value: &'a Value, ways: &[&str]) -> Option<&'a str> {
+    match value {
+        Value::Object(map) => map.iter().find_map(|(key, value)| {
+            let wrong = !value.is_null() && !ways.contains(&key.as_str()) && ways.iter().any(|way| folded(way) == folded(key));
+            if wrong { Some(key.as_str()) } else { misspelt(value, ways) }
+        }),
+        Value::Array(items) => items.iter().find_map(|item| misspelt(item, ways)),
+        _ => None,
+    }
+}
+
 /// The first key of an object that is one of `keys` it gives already, spelled
 /// another way (`Amount`, `amount`).
 fn given_twice<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
@@ -1985,7 +1999,8 @@ impl LineTax {
 /// How the line amounts of every document in a Xero call stand to their tax. Only
 /// a document's own word for it counts, or what Xero takes where it has none: one
 /// anywhere else (a text that opens to it, a line) is refused, and so are documents
-/// that differ, as one would then hide what Xero adds to another.
+/// that differ, as one would then hide what Xero adds to another; and one whose key
+/// Xero would not know ([`misspelt`]).
 fn xero_line_tax(tool: &str, args: &Value) -> Result<LineTax, String> {
     const KEY: &str = "lineamounttypes";
     let records = xero_records(tool);
@@ -1997,6 +2012,9 @@ fn xero_line_tax(tool: &str, args: &Value) -> Result<LineTax, String> {
     } else {
         LineTax::Exclusive
     };
+    if let Some(key) = misspelt(args, &["LineAmountTypes", "lineAmountTypes", "line_amount_types"]) {
+        return Err(format!("the call gives `{}`, which Xero does not read: spell it `LineAmountTypes`, or leave it out", cut(key, 40)));
+    }
     let mut everywhere = Vec::new();
     values_under(args, &[KEY], &mut everywhere, 0);
     everywhere.retain(|kind| !kind.is_null());
@@ -2196,6 +2214,9 @@ fn bigcapital_data_amounts(doc: &Value, digits: u32) -> Result<BigcapitalData, S
     if under(&["tax", "taxamount"]) != said {
         return Err("its `--data` gives a tax that is neither its own nor an entry's, so it cannot be checked against the approval: give it in the entry it is of, or leave it out".into());
     }
+    if let Some(key) = misspelt(doc, &["isInclusiveTax", "is_inclusive_tax"]) {
+        return Err(format!("its `--data` gives `{}`, which Bigcapital does not read: use `isInclusiveTax` or `is_inclusive_tax`, or leave it out", cut(key, 40)));
+    }
     let inclusive = match field_of(top, "isinclusivetax") {
         None => false,
         Some(said) => said.as_bool().ok_or("its `--data` gives an `isInclusiveTax` that is not `true` or `false`, so it cannot be checked against the approval")?,
@@ -2269,15 +2290,21 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
             if let Some(tax) = found.taxes.iter().find(|tax| **tax != want_tax) {
                 return Err(format!("the call's tax comes to {} and the approval's to {}: say it in the approval's `totals` (`tax`, or a `subtotal` that the `total` adds it to), or leave it out of the call", money(&totals.currency, *tax), money(&totals.currency, want_tax)));
             }
-            if found.coded && !found.inclusive && want_tax == 0 {
-                return Err("the call gives a tax rate (`taxRateId` or `taxCode`), whose tax Bigcapital adds on top, and the approval shows none: say it in the approval's `totals` (`tax`), set `isInclusiveTax` to `true` where the prices hold it, or leave the tax rate out".into());
+            // What a tax rate comes to is Bigcapital's to work out, whatever tax the
+            // call or the approval says beside it.
+            if found.coded && !found.inclusive {
+                return Err("the call gives a tax rate (`taxRateId` or `taxCode`), whose tax Bigcapital works out itself and adds on top, so it cannot be checked against the approval: set `isInclusiveTax` to `true` with prices that hold the tax, leave the tax rate out, or make a draft (no `--open` or `--deliver`)".into());
+            }
+            // The tax that is added to what the entries come to.
+            let added = if found.inclusive { 0 } else { found.taxes.first().copied().unwrap_or(0) };
+            if let (Some(subtotal), true) = (found.subtotal, added != 0) {
+                differs("subtotal with its tax", sum_of([subtotal, added])?, approved)?;
             }
             for list in found.lists {
                 if found.inclusive {
                     differs("entries, which hold their tax,", list, approved)?;
-                } else if want_tax != 0 && (found.coded || !found.taxes.is_empty()) {
-                    // The tax is added to what they come to.
-                    differs("entries with their tax", sum_of([list, want_tax])?, approved)?;
+                } else if added != 0 {
+                    differs("entries with their tax", sum_of([list, added])?, approved)?;
                 } else if Some(list) != totals.subtotal {
                     differs("entries", list, approved)?;
                 }
@@ -2361,8 +2388,7 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                 // A tax is the one the approval says. It says nothing of what the call
                 // moves by itself.
                 let want_tax = approved_tax(totals, approved);
-                let total_tax = sum("TotalTax", false)?;
-                for (key, tax) in [("TotalTax", total_tax), ("TaxAmount", sum("TaxAmount", true)?)] {
+                for (key, tax) in [("TotalTax", sum("TotalTax", false)?), ("TaxAmount", sum("TaxAmount", true)?)] {
                     let Some(tax) = tax else { continue };
                     if tax != want_tax {
                         return Err(format!("the call's `{key}` comes to {} and the approval's tax to {}: say it in the approval's `totals` (`tax`, or a `subtotal` that the `total` adds it to), or leave it out of the call", money(&totals.currency, tax), money(&totals.currency, want_tax)));
@@ -2375,8 +2401,10 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                         }
                     }
                 }
-                if let Some(kind) = taxed_unsaid(args, false).filter(|_| line_tax == LineTax::Exclusive && total_tax.is_none() && want_tax == 0) {
-                    return Err(format!("a line item gives its `TaxType` (`{}`) and not what the tax comes to: Xero works it out and adds it on top, and the approval shows no tax: give the line its `TaxAmount`, set the document's `LineAmountTypes` to `NoTax` or `Inclusive`, or say the tax in the approval's `totals` (`tax`)", cut(kind.as_str().unwrap_or("(not text)"), 40)));
+                // Xero works out a line's tax from its type, and reads no total of it:
+                // neither that nor the approval's tax says what it will come to.
+                if let Some(kind) = taxed_unsaid(args, false).filter(|_| line_tax == LineTax::Exclusive) {
+                    return Err(format!("a line item gives its `TaxType` (`{}`) and not what the tax comes to: Xero works it out and adds it on top, so it cannot be checked against the approval: give each such line its `TaxAmount`, or set the document's `LineAmountTypes` to `Inclusive` or `NoTax`", cut(kind.as_str().unwrap_or("(not text)"), 40)));
                 }
                 measured = total.is_some() || amount.is_some() || bank.is_some() || line_amounts.is_some() || unit_lines.is_some();
             }
@@ -5069,10 +5097,10 @@ mod tests {
             (&plain, json!({ "LineItems": [priced(json!({ "TaxType": "" }))] })),
             (&plain, json!({ "LineItems": [priced(json!({ "TaxType": null }))] })),
             (&plain, json!({ "LineItems": [priced(json!({ "TaxType": "ZERORATEDOUTPUT", "TaxAmount": 0 }))] })),
-            (&plain, json!({ "LineItems": [taxed], "TotalTax": 0 })),
             (&plain, json!({ "LineItems": [taxed], "LineAmountTypes": "NoTax" })),
             (&plain, json!({ "LineItems": [taxed], "LineAmountTypes": "Inclusive" })),
-            (&split, json!({ "LineItems": [{ "UnitAmount": 40, "TaxType": "OUTPUT2" }] })),
+            (&split, json!({ "LineItems": [{ "UnitAmount": 40, "TaxType": "OUTPUT2", "TaxAmount": 9 }] })),
+            (&split, json!({ "LineItems": [{ "LineAmount": 40, "TaxType": "INPUT2", "TaxAmount": 9 }], "SubTotal": 40, "TotalTax": 9, "Total": 49 })),
         ] {
             assert_eq!(xero_fits_as(t, "create_invoice", &args), Ok(()), "{args}");
         }
@@ -5080,6 +5108,9 @@ mod tests {
         for args in [
             json!({ "LineItems": [taxed] }),
             json!({ "LineItems": [taxed], "LineAmountTypes": "Exclusive" }),
+            // Nor does a total of it, this document's or another's.
+            json!({ "LineItems": [taxed], "TotalTax": 0 }),
+            json!({ "Invoices": [{ "LineItems": [{ "LineAmount": 9 }], "TotalTax": 0 }, { "LineItems": [{ "LineAmount": 40, "TaxType": "OUTPUT2" }] }] }),
             json!({ "lines": [taxed] }),
             json!({ "Total": 49, "invoiceLines": [{ "Quantity": 1, "TaxType": "OUTPUT2" }] }),
             json!({ "LineItems": [{ "LineAmount": 49, "TaxType": 7 }] }),
@@ -5087,6 +5118,31 @@ mod tests {
             json!({ "LineItems": [{ "LineAmount": 9, "TaxType": "OUTPUT2", "TaxAmount": 0 }, { "LineAmount": 40, "TaxType": "OUTPUT2" }] }),
         ] {
             assert!(xero_fits_as(&plain, "create_invoice", &args).unwrap_err().contains("`TaxType`"), "{args}");
+        }
+        // The approval's tax is not what Xero makes it: only the line's own is held to it.
+        for kind in ["OUTPUT2", "INPUT2", "GSTONIMPORTS"] {
+            let line = |tax: Value| json!({ "LineAmount": 40, "TaxType": kind, "TaxAmount": tax });
+            for args in [
+                json!({ "LineItems": [{ "LineAmount": 40, "TaxType": kind }] }),
+                json!({ "LineItems": [line(Value::Null)] }),
+                json!({ "LineItems": [{ "UnitAmount": 40, "TaxType": kind }], "Total": 49, "SubTotal": 40, "TotalTax": 9 }),
+                json!({ "LineItems": [{ "LineAmount": 30, "TaxType": kind, "TaxAmount": 9 }, { "LineAmount": 10, "TaxType": kind }] }),
+            ] {
+                assert!(xero_fits_as(&split, "create_invoice", &args).unwrap_err().contains("`TaxType`"), "{args}");
+            }
+            assert_eq!(xero_fits_as(&split, "create_invoice", &json!({ "LineItems": [line(json!(9))] })), Ok(()), "{kind}");
+            assert!(xero_fits_as(&split, "create_invoice", &json!({ "LineItems": [line(json!(10))] })).unwrap_err().contains("`TaxAmount` comes to USD 10.00"), "{kind}");
+        }
+        // Xero reads the word under its own name alone.
+        for key in ["LineAmountTypes", "lineAmountTypes", "line_amount_types"] {
+            assert_eq!(xero_fits_as(&split, "create_invoice", &json!({ key: "Inclusive", "LineItems": over })), Ok(()), "{key}");
+        }
+        for key in ["Line Amount Types", "lineamounttypes", "LINEAMOUNTTYPES", "Line-Amount-Types"] {
+            for args in [json!({ key: "Inclusive", "LineItems": over }), json!({ "Invoices": [{ key: "Inclusive", "LineItems": over }] }), json!({ "Invoice": json!({ key: "NoTax", "LineItems": [taxed] }).to_string() })] {
+                let refused = xero_fits_as(&split, "create_invoice", &args).unwrap_err();
+                assert!(refused.contains(key) && refused.contains("spell it `LineAmountTypes`"), "{args}: {refused}");
+            }
+            assert_eq!(xero_fits_as(&split, "create_invoice", &json!({ key: null, "LineItems": under })), Ok(()), "{key}");
         }
         assert_eq!(xero_ask("Create the account", "Acme", &[], "create_account", &json!({ "Name": "Sales", "TaxType": "OUTPUT2" })), Ok(()));
     }
@@ -5225,9 +5281,11 @@ mod tests {
             (&plain, r#"{"entries":[{"rate":49,"tax":0}],"taxAmount":"0.00"}"#),
             (&plain, r#"{"isInclusiveTax":true,"entries":[{"rate":49,"taxRateId":1}]}"#),
             (&split, r#"{"isInclusiveTax":true,"entries":[{"rate":49,"tax_code":"VAT"}],"tax_amount":9}"#),
-            (&split, r#"{"entries":[{"rate":40,"taxRateId":1}]}"#),
+            (&said, r#"{"isInclusiveTax":true,"total":49,"subtotal":49,"tax":9}"#),
+            (&split, r#"{"total":49,"subtotal":40,"tax":9}"#),
             (&split, r#"{"entries":[{"rate":30,"taxAmount":7},{"rate":10,"tax":"2.00"}],"tax":9}"#),
-            (&said, r#"{"is_inclusive_tax":false,"entries":[{"rate":40,"taxCode":"VAT"}]}"#),
+            (&said, r#"{"is_inclusive_tax":true,"entries":[{"rate":49,"taxCode":"VAT"}]}"#),
+            (&said, r#"{"is_inclusive_tax":false,"entries":[{"rate":40}],"tax":9}"#),
         ] {
             assert_eq!(bill_fits(t, data, &[]), Ok(()), "{data}");
         }
@@ -5248,7 +5306,12 @@ mod tests {
             (&plain, r#"{"isInclusiveTax":"true","entries":[{"rate":49,"taxRateId":1}]}"#, "`isInclusiveTax`"),
             (&plain, r#"{"entries":[{"rate":49}],"tax":9}"#, "tax comes to USD 9.00"),
             (&split, r#"{"entries":[{"rate":40,"taxAmount":8}]}"#, "tax comes to USD 8.00"),
-            (&split, r#"{"entries":[{"rate":49,"taxRateId":1}]}"#, "with their tax USD 58.00"),
+            (&split, r#"{"entries":[{"rate":49}],"tax":9}"#, "with their tax USD 58.00"),
+            (&said, r#"{"total":49,"subtotal":49,"tax":9}"#, "subtotal with its tax USD 58.00"),
+            // The approval's tax is not what Bigcapital makes it, nor is the call's.
+            (&said, r#"{"is_inclusive_tax":false,"entries":[{"rate":40,"taxCode":"VAT"}]}"#, "adds on top"),
+            (&split, r#"{"entries":[{"rate":40,"taxRateId":1,"tax":9}]}"#, "adds on top"),
+            (&split, r#"{"entries":[{"rate":40,"tax_rate_id":1}],"total":49,"subtotal":40,"tax":9}"#, "adds on top"),
             (&said, r#"{"entries":[{"rate":49}],"tax":9}"#, "with their tax USD 58.00"),
             (&split, r#"{"isInclusiveTax":true,"entries":[{"rate":40,"taxRateId":1}]}"#, "USD 40.00 is not the approved USD 49.00"),
             (&split, r#"{"entries":[{"rate":40}],"tax":9.001}"#, "more decimals"),
@@ -5260,6 +5323,17 @@ mod tests {
             let refused = bill_fits(t, data, &[]).unwrap_err();
             assert!(refused.contains(why), "{data}: {refused}");
         }
+        for rate in [1, 2, 99] {
+            let refused = bill_fits(&split, &format!(r#"{{"entries":[{{"rate":40,"taxRateId":{rate}}}]}}"#), &[]).unwrap_err();
+            assert!(refused.contains("`taxRateId`") && refused.contains("adds on top"), "{rate}: {refused}");
+            assert_eq!(bill_fits(&split, &format!(r#"{{"isInclusiveTax":true,"entries":[{{"rate":49,"taxRateId":{rate}}}]}}"#), &[]), Ok(()), "{rate}");
+        }
+        // Bigcapital drops a key it does not know, and then adds the tax.
+        for key in ["isinclusivetax", "ISINCLUSIVETAX", "is inclusive tax", "IsInclusiveTax"] {
+            let refused = bill_fits(&plain, &format!(r#"{{"{key}":true,"entries":[{{"rate":49,"taxRateId":1}}]}}"#), &[]).unwrap_err();
+            assert!(refused.contains(key) && refused.contains("use `isInclusiveTax` or `is_inclusive_tax`"), "{key}: {refused}");
+        }
+        assert!(bill_fits(&plain, r#"{"isInclusiveTax":true,"is_inclusive_tax":true,"entries":[{"rate":49,"taxRateId":1}]}"#, &[]).unwrap_err().contains("twice"));
     }
 
     /// A Bigcapital run is in the approved currency, at a rate of 1, however it is
