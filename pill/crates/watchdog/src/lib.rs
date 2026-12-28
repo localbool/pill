@@ -133,9 +133,15 @@
 //!   or a stop, rather than exit 4 into a service manager that would start
 //!   it again on the same build. That build is written down
 //!   (`<data>/upgrade/held.json`): a watchdog started again while the same
-//!   `pill-hub` is still on disk holds too, until a reload. Only the
-//!   newest 3 `backups/pre-*` are kept. A SIGHUP the watchdog was started
-//!   ignoring (`nohup`) stays ignored.
+//!   `pill-hub` is still on disk holds too, until a reload. A SIGHUP the
+//!   watchdog was started ignoring (`nohup`) stays ignored.
+//! - Only the newest 3 `backups/pre-*` and the newest 3 `backups/failed-*`
+//!   are kept, and fewer while their disk has no room for two more copies
+//!   of the databases (what a swap and its rollback write where the disk
+//!   makes no clones): the oldest go first, down to the newest of each and
+//!   those a probation or a rollback still needs. Old ones are deleted once
+//!   a swap or a rollback is through; ahead of a copy only where it would
+//!   not fit otherwise.
 //! - It holds `<data>/watchdog.lock` while it runs, so a second one for the
 //!   same folder refuses to start, and says where it is in
 //!   `<data>/watchdog.json`.
@@ -423,8 +429,13 @@ pub const DEFAULT_STOP_GRACE_MS: u64 = 60_000;
 pub const KEEP_SNAPSHOTS: usize = 3;
 /// How many `backups/failed-*` folders are kept (what a failed run left,
 /// put aside by a rollback): the newest, and always one a rollback under
-/// way names.
+/// way names, or the last one finished.
 pub const KEEP_FAILED: usize = 3;
+/// How many more copies of the hub's databases the backups' disk is to have
+/// room for: the snapshot the next swap makes, and the one its rollback
+/// copies back. With less free, fewer than [`KEEP_SNAPSHOTS`] and
+/// [`KEEP_FAILED`] are kept ([`make_room`]).
+pub const ROOM_COPIES: u64 = 2;
 /// How long a hub is healthy before it is passed a reload's SIGHUP. pill-hub
 /// handles SIGHUP from before it starts; the settle stays for older builds,
 /// which say `healthy` and only then install their handler.
@@ -1418,7 +1429,7 @@ pub fn database_files(data: &Path) -> Vec<PathBuf> {
 /// ([`copy_file_cow_or_regular`]), else a plain copy.
 pub fn snapshot(data: &Path, version: &str) -> std::io::Result<PathBuf> {
     let made = snapshot_with(data, version, None, reflink_allowed())?;
-    prune_snapshots(data, &made.dir, SystemTime::now());
+    prune_snapshots(data, std::slice::from_ref(&made.dir), SystemTime::now(), &free_bytes);
     Ok(made.dir)
 }
 
@@ -1442,7 +1453,8 @@ pub struct SnapshotReport {
 /// still up (`warm`, from `request.json`; one that is not a warm folder of
 /// `<data>/backups` for this version is passed over, never failing the
 /// swap), and without deleting old snapshots, which
-/// [`prune_in_background`] does once `pending.json` protects this one.
+/// [`prune_in_background`] does once `pending.json` protects this one: but
+/// for those whose room the copy needs ([`room_for_copy`]).
 pub fn snapshot_for_swap(data: &Path, version: &str, warm: Option<&Path>) -> std::io::Result<SnapshotReport> {
     snapshot_with(data, version, warm, reflink_allowed())
 }
@@ -1450,12 +1462,13 @@ pub fn snapshot_for_swap(data: &Path, version: &str, warm: Option<&Path>) -> std
 /// [`snapshot_for_swap`], with copy-on-write clones tried only if
 /// `allow_reflink`.
 pub fn snapshot_with(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool) -> std::io::Result<SnapshotReport> {
-    snapshot_using(data, version, warm, allow_reflink, &copy_file_with)
+    snapshot_using(data, version, warm, allow_reflink, &copy_file_with, &free_bytes)
 }
 
 /// [`snapshot_with`], each database not taken from the warm copy copied
-/// with `copy` ([`copy_file_with`] but in tests, which make it fail).
-fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool, copy: &dyn Fn(&Path, &Path, bool) -> std::io::Result<bool>) -> std::io::Result<SnapshotReport> {
+/// with `copy` ([`copy_file_with`] but in tests, which make it fail), on a
+/// disk with `free` bytes free ([`free_bytes`] but in tests).
+fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink: bool, copy: &dyn Fn(&Path, &Path, bool) -> std::io::Result<bool>, free: &dyn Fn(&Path) -> Option<u64>) -> std::io::Result<SnapshotReport> {
     let version = version.trim_start_matches('v');
     let backups = data.join("backups");
     private::make_dir(&backups)?;
@@ -1474,6 +1487,7 @@ fn snapshot_using(data: &Path, version: &str, warm: Option<&Path>, allow_reflink
     if fs::symlink_metadata(&dir).is_ok() && fs::rename(&dir, trash_path(&backups, &format!("pre-{version}"))).is_err() {
         remove_any(&dir)?;
     }
+    room_for_copy(data, &[], bytes_to_copy(data, warm.as_ref()), allow_reflink, free);
     match build_snapshot(data, &dir, warm, allow_reflink, copy) {
         Ok(made) => Ok(made),
         Err(err) => {
@@ -1612,8 +1626,13 @@ impl Drop for Building {
 /// (gigabytes) never adds to the time the hub is down. Called once
 /// `pending.json` names `kept`. Prunes run one at a time.
 pub fn prune_in_background(data: &Path, kept: &Path) -> std::thread::JoinHandle<()> {
-    let (data, kept, started) = (data.to_path_buf(), kept.to_path_buf(), SystemTime::now());
-    std::thread::spawn(move || prune_snapshots(&data, &kept, started))
+    prune_keeping(data, vec![kept.to_path_buf()])
+}
+
+/// [`prune_in_background`], never deleting any of `kept`.
+fn prune_keeping(data: &Path, kept: Vec<PathBuf>) -> std::thread::JoinHandle<()> {
+    let (data, started) = (data.to_path_buf(), SystemTime::now());
+    std::thread::spawn(move || prune_snapshots(&data, &kept, started, &free_bytes))
 }
 
 /// Deletes a snapshot folder cut off halfway (`dir`, named `name` in
@@ -1651,90 +1670,193 @@ fn is_warm_name(name: &str) -> bool {
     name.len() > ".pre-.warm".len() && name.starts_with(".pre-") && name.ends_with(".warm")
 }
 
-/// Deletes the `backups/pre-*` snapshots beyond the newest
-/// [`KEEP_SNAPSHOTS`] (by the `at` of their `snapshot.json`; one without it
-/// was cut off before it was whole, and counts as the oldest), never `kept`
-/// (the one just made), the one `upgrade/pending.json` names, nor one being
-/// made now. Every reload into a new build makes one. Each goes aside in
-/// one rename first (`.trash-*`), so one cut short is never taken for a
-/// snapshot. The `.trash-*` left by any before go too, and the hub's warm
-/// snapshots (`.pre-*.warm`) older than `started`: a swap made since has
-/// renamed its own into place. Each is deleted as [`remove_folder_aside`]
-/// says: a mount point, or a folder holding `data`, is left as it is.
-fn prune_snapshots(data: &Path, kept: &Path, started: SystemTime) {
-    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let backups = data.join("backups");
-    let named = |path: &Path| path.file_name().map(|n| n.to_owned());
-    let pending_json: Value = fs::read(upgrade_dir(data).join("pending.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let pending: Option<PathBuf> = pending_json["snapshot"].as_str().map(PathBuf::from);
-    let protected = |dir: &Path| named(dir) == named(kept) || pending.as_deref().is_some_and(|p| named(p) == named(dir));
-    let mut all: Vec<(i64, PathBuf)> = fs::read_dir(&backups)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("pre-")))
-        .map(|dir| {
-            let at = fs::read(dir.join("snapshot.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                .and_then(|v| v["at"].as_i64())
-                .unwrap_or(0);
-            (at, dir)
-        })
-        .collect();
-    // Newest first; the protected ones count toward what is kept.
-    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let mut room = KEEP_SNAPSHOTS.saturating_sub(all.iter().filter(|(_, d)| protected(d)).count());
-    for (_, dir) in all {
-        if protected(&dir) {
-            continue;
-        }
-        if room > 0 {
-            room -= 1;
-            continue;
-        }
-        let aside = {
-            let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if building.iter().any(|b| named(b) == named(&dir)) {
-                continue;
-            }
-            let trash = trash_path(&backups, &dir.file_name().unwrap_or_default().to_string_lossy());
-            fs::rename(&dir, &trash).map(|()| trash)
-        };
-        match aside.and_then(|trash| delete_aside(&trash, &[data])) {
-            Ok(()) => eprintln!("pill-watchdog: deleted the old snapshot {}", dir.display()),
-            Err(err) => eprintln!("pill-watchdog: the old snapshot {}: {err}", dir.display()),
+/// A `pre-*` or `failed-*` folder of `backups`, as a prune found it.
+struct Backup {
+    dir: PathBuf,
+    /// When it was made; the oldest (0) where it does not say.
+    at: i64,
+    /// What a failed run left (`failed-*`), not a snapshot.
+    failed: bool,
+    /// Never deleted, whatever the count or the room.
+    protected: bool,
+}
+
+/// The `at` of a snapshot's `snapshot.json`; the oldest (0) for one without
+/// it, cut off before it was whole.
+fn snapshot_at(dir: &Path) -> i64 {
+    fs::read(dir.join("snapshot.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["at"].as_i64()).unwrap_or(0)
+}
+
+/// The snapshots and the failed runs' folders in `backups`, each newest
+/// first. Protected, each by its name: `kept`; the snapshot
+/// `upgrade/pending.json` would put back, and the folders the rollback it
+/// says is under way moves the databases to; and those the last rollback
+/// moved them to (`kept_folders` of `last.json`), which the hub reads as it
+/// starts again, at a later start where it could not at the first.
+fn backups_in(data: &Path, kept: &[PathBuf]) -> (Vec<Backup>, Vec<Backup>) {
+    let said = |name: &str| -> Value { fs::read(upgrade_dir(data).join(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+    let (pending, last) = (said("pending.json"), said("last.json"));
+    let folders = |list: &Value| -> Vec<PathBuf> { list.as_array().into_iter().flatten().filter_map(|dir| dir.as_str().map(PathBuf::from)).collect() };
+    let mut needed = kept.to_vec();
+    needed.extend(pending["snapshot"].as_str().map(PathBuf::from));
+    needed.extend(folders(&pending["kept"]));
+    if last["result"] == "rolled_back" {
+        needed.extend(folders(&last["kept_folders"]));
+        // As a watchdog before `kept_folders` said it.
+        needed.extend(last["kept"].as_str().map(PathBuf::from));
+    }
+    let (mut snapshots, mut left) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir(data.join("backups")).into_iter().flatten().flatten() {
+        let (dir, name) = (entry.path(), entry.file_name());
+        let protected = needed.iter().any(|need| need.file_name() == Some(name.as_os_str()));
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with("pre-") && dir.is_dir() {
+            snapshots.push(Backup { at: snapshot_at(&dir), dir, failed: false, protected });
+        } else if let Some(at) = failed_at(name).filter(|_| entry.file_type().is_ok_and(|kind| kind.is_dir())) {
+            left.push(Backup { dir, at, failed: true, protected });
         }
     }
-    // What failed runs left, the newest [`KEEP_FAILED`] of them, and any a
-    // rollback under way has put aside.
-    let rolling: Vec<PathBuf> = pending_json["kept"].as_array().into_iter().flatten().filter_map(|k| k.as_str().map(PathBuf::from)).collect();
-    let mut left: Vec<(i64, PathBuf)> = fs::read_dir(&backups)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
-        .filter_map(|e| Some((failed_at(e.file_name().to_str()?)?, e.path())))
-        .collect();
-    left.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    for (_, dir) in left.into_iter().skip(KEEP_FAILED).filter(|(_, dir)| !rolling.iter().any(|kept| named(kept) == named(dir))) {
-        match remove_folder_aside(&dir, &[data]) {
-            Ok(()) => eprintln!("pill-watchdog: deleted what an old failed run left, {}", dir.display()),
-            Err(err) => eprintln!("pill-watchdog: {err}"),
-        }
+    for list in [&mut snapshots, &mut left] {
+        list.sort_by_key(|backup| std::cmp::Reverse(backup.at));
     }
-    for entry in fs::read_dir(&backups).into_iter().flatten().flatten() {
+    (snapshots, left)
+}
+
+/// Deletes an old backup the one way a folder there is
+/// ([`remove_folder_aside`]): put aside in one rename first, so one cut
+/// short is never taken for a snapshot. Never a snapshot being made now, nor
+/// one made anew under that name since it was found.
+fn discard(data: &Path, old: &Backup) {
+    let aside = {
+        let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !old.failed && (building.iter().any(|b| b.file_name() == old.dir.file_name()) || snapshot_at(&old.dir) != old.at) {
+            return;
+        }
+        put_aside(&old.dir, &[data], |from, to| fs::rename(from, to))
+    };
+    let what = if old.failed { "what an old failed run left," } else { "the old snapshot" };
+    match aside.and_then(|at| at.map_or(Ok(()), |at| delete_aside(&at, &[data]))) {
+        Ok(()) => eprintln!("pill-watchdog: deleted {what} {}", old.dir.display()),
+        Err(err) => eprintln!("pill-watchdog: {what} {}: {err}", old.dir.display()),
+    }
+}
+
+/// Deletes the `.trash-*` left in `backups`, and the hub's warm snapshots
+/// (`.pre-*.warm`) older than `warm_before`, if given: a swap made since has
+/// renamed its own into place. Never through a mount, nor where one cannot
+/// be renamed aside, nor a folder holding `data` ([`remove_folder_aside`]).
+fn sweep_aside(data: &Path, warm_before: Option<SystemTime>) {
+    for entry in fs::read_dir(data.join("backups")).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let stale = name.starts_with(".trash-") || (is_warm_name(&name) && entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < started));
-        // Never deleted through a mount, nor where it cannot be renamed
-        // aside, nor a folder holding `data` ([`remove_folder_aside`]).
-        if stale {
+        let stale_warm = || is_warm_name(&name) && warm_before.is_some_and(|before| entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at < before));
+        if name.starts_with(".trash-") || stale_warm() {
             if let Err(err) = remove_folder_aside(&entry.path(), &[data]) {
                 eprintln!("pill-watchdog: {err}");
             }
         }
     }
+}
+
+/// Deletes old backups while the disk they are on has less than `want` bytes
+/// free (`free`; where that is not known, none), snapshots and failed runs'
+/// folders alike, the oldest first and no more than it takes. Always left:
+/// the newest of each, and the protected ones ([`backups_in`]). The caller
+/// holds [`PRUNING`].
+fn make_room(data: &Path, kept: &[PathBuf], want: u64, free: &dyn Fn(&Path) -> Option<u64>) {
+    let backups = data.join("backups");
+    let short = || free(&backups).filter(|free| *free < want);
+    let Some(had) = short() else { return };
+    let (snapshots, left) = backups_in(data, kept);
+    let mut old: Vec<Backup> = snapshots.into_iter().skip(1).chain(left.into_iter().skip(1)).filter(|backup| !backup.protected).collect();
+    old.sort_by_key(|backup| backup.at);
+    if !old.is_empty() {
+        eprintln!("pill-watchdog: {had} bytes free on the disk of {}, {want} wanted: deleting old backups", backups.display());
+    }
+    for backup in &old {
+        if short().is_none() {
+            return;
+        }
+        discard(data, backup);
+    }
+}
+
+/// Makes room, while no hub runs, for a copy of `bytes` bytes that would not
+/// fit (with a tenth of it to spare): what was put aside goes, then old
+/// backups ([`make_room`]), never one of `kept`. Nothing where it fits, or
+/// where the disk makes clones, so the hub is not kept down for it.
+fn room_for_copy(data: &Path, kept: &[PathBuf], bytes: u64, allow_reflink: bool, free: &dyn Fn(&Path) -> Option<u64>) {
+    let want = bytes.saturating_add(bytes / 10);
+    if free(&data.join("backups")).is_none_or(|free| free >= want) || (allow_reflink && reflink_supported(data)) {
+        return;
+    }
+    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    sweep_aside(data, None);
+    make_room(data, kept, want, free);
+}
+
+/// The bytes a snapshot of `data` writes where the disk makes no clones: all
+/// its databases hold, less what the warm copy it is made from has already.
+fn bytes_to_copy(data: &Path, warm: Option<&(PathBuf, WarmManifest)>) -> u64 {
+    let len = |path: &Path| fs::metadata(path).map_or(0, |meta| meta.len());
+    let warmed = |file: &Path| -> u64 {
+        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        warm.filter(|(_, manifest)| name.ends_with(".db") && manifest.files.contains_key(name)).map_or(0, |(dir, _)| len(&dir.join(name)))
+    };
+    database_files(data).iter().map(|file| len(file).saturating_sub(warmed(file))).fold(0, u64::saturating_add)
+}
+
+/// The bytes free to this user on the disk that holds `dir`. None where it
+/// does not say.
+#[cfg(unix)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    // `statfs` on macOS, whose `statvfs` counts blocks in 32 bits.
+    #[cfg(target_os = "macos")]
+    use libc::statfs as stat_disk;
+    #[cfg(not(target_os = "macos"))]
+    use libc::statvfs as stat_disk;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a zeroed one is a valid value to fill.
+    let mut stat: stat_disk = unsafe { std::mem::zeroed() };
+    // SAFETY: a NUL-terminated path that outlives the call, and a value to
+    // fill.
+    if unsafe { stat_disk(path.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let unit = stat.f_bsize;
+    #[cfg(not(target_os = "macos"))]
+    let unit = stat.f_frsize;
+    #[allow(clippy::unnecessary_cast)]
+    Some((stat.f_bavail as u64).saturating_mul(unit as u64))
+}
+
+#[cfg(windows)]
+fn free_bytes(dir: &Path) -> Option<u64> {
+    windows::free_bytes(dir)
+}
+
+/// Deletes the `backups/pre-*` snapshots beyond the newest
+/// [`KEEP_SNAPSHOTS`] and the `backups/failed-*` beyond the newest
+/// [`KEEP_FAILED`], never a protected one ([`backups_in`]: `kept`, and what
+/// a probation or a rollback needs) nor one being made now: every reload
+/// into a new build makes a snapshot. What was put aside before and stale
+/// warm snapshots go too ([`sweep_aside`]); then, while the disk has no room
+/// for [`ROOM_COPIES`] more copies of the databases, more of the old ones
+/// ([`make_room`]).
+fn prune_snapshots(data: &Path, kept: &[PathBuf], started: SystemTime, free: &dyn Fn(&Path) -> Option<u64>) {
+    let _one = PRUNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (snapshots, left) = backups_in(data, kept);
+    // The protected ones count toward what is kept.
+    let room = KEEP_SNAPSHOTS.saturating_sub(snapshots.iter().filter(|backup| backup.protected).count());
+    for old in snapshots.iter().filter(|backup| !backup.protected).skip(room) {
+        discard(data, old);
+    }
+    for old in left.iter().skip(KEEP_FAILED).filter(|backup| !backup.protected) {
+        discard(data, old);
+    }
+    sweep_aside(data, Some(started));
+    make_room(data, kept, bytes_to_copy(data, None).saturating_mul(ROOM_COPIES), free);
 }
 
 /// When a [`failed_folder`] named `name` was made, from its name; the oldest
@@ -1750,7 +1872,8 @@ fn failed_at(name: &str) -> Option<i64> {
 /// databases it migrated, a `-wal`, `-shm` or hot `-journal` it left) is
 /// moved first to `<data>/backups/failed-<version>-<ms>/`: it is the only
 /// copy of anything written while the new hub was up, and is kept until
-/// [`KEEP_FAILED`] rollbacks after it have each left theirs.
+/// [`KEEP_FAILED`] rollbacks after it have each left theirs, or one has and
+/// the disk is short of room ([`make_room`]).
 /// Answers that folder.
 pub fn restore(data: &Path, snapshot: &Path, failed_version: &str) -> std::io::Result<PathBuf> {
     let kept = failed_folder(data, failed_version, now_ms());
@@ -3802,6 +3925,11 @@ impl Watchdog {
         if let Err(err) = unswap(&self.options.install, &pending.swapped, &pending.added) {
             problems.push(format!("the binaries: {err}"));
         }
+        // What this rollback puts back, and what it and any run of it cut
+        // short before moved aside: never deleted for room.
+        let mut kept = marked.kept.clone();
+        kept.push(pending.snapshot.clone());
+        room_for_copy(&self.options.data, &kept, bytes_to_copy(&pending.snapshot, None), reflink_allowed(), &free_bytes);
         match restore_into(&self.options.data, &pending.snapshot, &folder) {
             // Said to the hub before it starts again, so its first welcome
             // names the restore.
@@ -3818,6 +3946,12 @@ impl Watchdog {
         // old hub has written since.
         self.last(rollback_last(&marked, why, &problems, now_ms()));
         let _ = fs::remove_file(self.pending_path());
+        // This one left a whole copy of the databases aside: the old ones go
+        // now, not at the next swap, which may never have room to be made.
+        // After one that went wrong, nothing is deleted: any may be needed.
+        if problems.is_empty() {
+            prune_keeping(&self.options.data, kept);
+        }
     }
 
     /// [`rollback_said`] of the `last.json` on disk.
@@ -5656,6 +5790,246 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The bytes of a database, and so of each copy of it, on [`disk`].
+    const DB: u64 = 1_000;
+
+    /// A disk of `size` bytes that `data` alone is on, as [`free_bytes`]
+    /// would say it: what its databases, live and in `backups`, leave free.
+    fn disk(data: &Path, size: u64) -> impl Fn(&Path) -> Option<u64> {
+        fn held(dir: &Path) -> u64 {
+            let of = |path: PathBuf| match path.is_dir() {
+                true => held(&path),
+                false if path.extension().is_some_and(|end| end == "db") => fs::metadata(&path).map_or(0, |meta| meta.len()),
+                false => 0,
+            };
+            fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| of(entry.path())).sum()
+        }
+        let data = data.to_path_buf();
+        move |_| Some(size.saturating_sub(held(&data)))
+    }
+
+    /// The name of a failed run's folder made at `n`, on one clock with
+    /// [`backups_of`]'s snapshots.
+    fn failed_of(n: i64) -> String {
+        format!("failed-0.2.0-{}", 1_790_000_000_000 + n)
+    }
+
+    /// `data` with a database and a copy of it in each of its backups:
+    /// `pre-<n>` for each of `snapshots` and [`failed_of`] each of `failed`,
+    /// each made at its `n`.
+    fn backups_of(name: &str, snapshots: &[i64], failed: &[i64]) -> PathBuf {
+        let data = scratch(name);
+        fs::write(data.join("record.db"), vec![1; DB as usize]).unwrap();
+        let copy = |name: String| {
+            let dir = data.join("backups").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("record.db"), vec![0; DB as usize]).unwrap();
+            dir
+        };
+        for n in snapshots {
+            fs::write(copy(format!("pre-{n}")).join("snapshot.json"), json!({ "files": ["record.db"], "at": 1_790_000_000_000 + n }).to_string()).unwrap();
+        }
+        for n in failed {
+            copy(failed_of(*n));
+        }
+        data
+    }
+
+    #[test]
+    fn with_room_on_the_disk_or_none_known_the_count_alone_decides() {
+        for (name, size) in [("room-ample", Some(1_000 * DB)), ("room-unknown", None)] {
+            let dir = backups_of(name, &[1, 3, 5, 7, 9], &[2, 4, 6, 8, 10]);
+            let ample = size.map(|size| disk(&dir, size));
+            prune_snapshots(&dir, &[dir.join("backups/pre-9")], SystemTime::now(), &|at| ample.as_ref().and_then(|free| free(at)));
+            assert_eq!(names_in(&dir.join("backups")), [failed_of(6).as_str(), failed_of(8).as_str(), failed_of(10).as_str(), "pre-5", "pre-7", "pre-9"], "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn short_of_room_the_oldest_backups_go_first_and_no_more_than_it_takes() {
+        // Live and six copies: 7 of the disk's. Room for two more copies
+        // is wanted.
+        for (size, gone) in [(9, 0), (8, 1), (7, 2), (6, 3), (5, 4), (4, 4), (0, 4)] {
+            let dir = backups_of(&format!("room-short-{size}"), &[2, 3, 6], &[1, 4, 5]);
+            prune_snapshots(&dir, &[dir.join("backups/pre-6")], SystemTime::now(), &disk(&dir, size * DB));
+            let mut left: Vec<String> = [failed_of(1), "pre-2".into(), "pre-3".into(), failed_of(4), failed_of(5), "pre-6".into()].into_iter().skip(gone).collect();
+            left.sort();
+            assert_eq!(names_in(&dir.join("backups")), left, "a disk of {size} copies");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn short_of_room_nothing_a_probation_or_a_rollback_needs_is_deleted() {
+        let full = |_: &Path| Some(0);
+        let prune = |dir: &Path, kept: &str| prune_snapshots(dir, &[dir.join("backups").join(kept)], SystemTime::now(), &full);
+        // On probation: the oldest snapshot would be put back, and the
+        // rollback under way began to fill the oldest folder.
+        let dir = backups_of("room-pending", &[1, 3, 5], &[2, 4, 6]);
+        let backups = dir.join("backups");
+        write_json(&upgrade_dir(&dir).join("pending.json"), &json!({ "snapshot": backups.join("pre-1"), "kept": [backups.join(failed_of(2))] })).unwrap();
+        prune(&dir, "pre-5");
+        assert_eq!(names_in(&backups), [failed_of(2).as_str(), failed_of(6).as_str(), "pre-1", "pre-5"]);
+        let _ = fs::remove_dir_all(&dir);
+
+        // One being made, with no `snapshot.json` yet, beside one kept that
+        // is not the newest.
+        let dir = backups_of("room-building", &[1, 3, 5], &[]);
+        let backups = dir.join("backups");
+        fs::create_dir_all(backups.join("pre-room-building")).unwrap();
+        let held = Building::enter(&backups.join("pre-room-building"));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), ["pre-1", "pre-5", "pre-room-building"]);
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+
+        // The last rollback, resumed, split the failed run's databases over
+        // more folders than are kept: the hub has them all to read yet.
+        let dir = backups_of("room-split", &[1], &[2, 3, 4, 5, 6, 7]);
+        let backups = dir.join("backups");
+        let said = |result: &str, key: &str, value: Value| write_json(&upgrade_dir(&dir).join("last.json"), &json!({ "result": result, key: value })).unwrap();
+        said("rolled_back", "kept_folders", json!([backups.join(failed_of(3)), backups.join(failed_of(4)), backups.join(failed_of(5)), backups.join(failed_of(6))]));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), [failed_of(3).as_str(), failed_of(4).as_str(), failed_of(5).as_str(), failed_of(6).as_str(), failed_of(7).as_str(), "pre-1"]);
+        // As an older watchdog said it.
+        said("rolled_back", "kept", json!(backups.join(failed_of(4))));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), [failed_of(4).as_str(), failed_of(7).as_str(), "pre-1"]);
+        // The next update went through: the newest alone.
+        said("done", "kept_folders", json!([backups.join(failed_of(4))]));
+        prune(&dir, "pre-1");
+        assert_eq!(names_in(&backups), [failed_of(7).as_str(), "pre-1"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_made_anew_since_a_prune_found_the_old_one_is_not_deleted() {
+        let dir = backups_of("room-anew", &[1, 2], &[]);
+        let (snapshots, _) = backups_in(&dir, &[]);
+        let old = snapshots.last().unwrap();
+        assert!(old.dir.ends_with("pre-1"), "the premise");
+        fs::write(old.dir.join("snapshot.json"), json!({ "files": ["record.db"], "at": now_ms() }).to_string()).unwrap();
+        discard(&dir, old);
+        assert_eq!(names_in(&dir.join("backups")), ["pre-1", "pre-2"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// As [`stale_warm_sweeps_never_delete_through_a_folder_holding_data`],
+    /// for old backups deleted by count and for room.
+    #[cfg(unix)]
+    #[test]
+    fn old_backups_are_never_deleted_through_a_folder_holding_data_or_a_link() {
+        for (n, holds) in ["pre-0", "failed-0"].into_iter().enumerate() {
+            let root = scratch(&format!("room-holds-data-{n}"));
+            let outer = root.join("outer");
+            let data = outer.join(holds).join("data");
+            fs::create_dir_all(&data).unwrap();
+            fs::write(data.join("record.db"), "live").unwrap();
+            std::os::unix::fs::symlink(&outer, data.join("backups")).unwrap();
+            for old in ["pre-a", "pre-b", "pre-c", "pre-d", "failed-1", "failed-2", "failed-3", "failed-4"] {
+                fs::create_dir_all(outer.join(old)).unwrap();
+                fs::write(outer.join(old).join("snapshot.json"), json!({ "files": [], "at": 1 + old.as_bytes()[old.len() - 1] as i64 }).to_string()).unwrap();
+            }
+            let elsewhere = root.join("elsewhere");
+            fs::create_dir_all(&elsewhere).unwrap();
+            fs::write(elsewhere.join("keep"), "kept").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, outer.join("pre-link")).unwrap();
+
+            prune_snapshots(&data, &[], SystemTime::now(), &|_| Some(0));
+            assert_eq!(fs::read_to_string(data.join("record.db")).unwrap(), "live", "{holds}");
+            let mut left = vec!["failed-4", "pre-d", holds];
+            left.sort();
+            assert_eq!(names_in(&outer), left, "the folder holding data is left under its own name");
+            assert_eq!(fs::read_to_string(elsewhere.join("keep")).unwrap(), "kept", "a link goes, not what it names");
+            let _ = fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Copies as [`copy_file_with`] does, failing as a full disk would, and
+    /// notes what `backups` held as the first copy began.
+    fn copy_onto<'a>(data: &'a Path, free: &'a dyn Fn(&Path) -> Option<u64>, before: &'a std::cell::RefCell<Vec<String>>) -> impl Fn(&Path, &Path, bool) -> std::io::Result<bool> + 'a {
+        move |src, dst, allow| {
+            if before.borrow().is_empty() {
+                *before.borrow_mut() = names_in(&data.join("backups"));
+            }
+            if free(data).unwrap() < fs::metadata(src)?.len() {
+                return Err(std::io::Error::other("no space left (injected)"));
+            }
+            copy_file_with(src, dst, allow)
+        }
+    }
+
+    #[test]
+    fn a_snapshot_that_would_not_fit_has_old_backups_deleted_first() {
+        // Live and six copies fill the disk but for half a copy.
+        for (name, version, gone) in [
+            ("fit-new", "0.3.0", vec![failed_of(1)]),
+            // One of the same version from before is put aside, and goes
+            // before any other.
+            ("fit-again", "6", vec!["pre-6".to_owned()]),
+        ] {
+            let dir = backups_of(name, &[2, 3, 6], &[1, 4, 5]);
+            let backups = dir.join("backups");
+            let (free, before) = (disk(&dir, 7 * DB + DB / 2), std::cell::RefCell::new(Vec::new()));
+            let had = names_in(&backups);
+            let made = snapshot_using(&dir, version, None, false, &copy_onto(&dir, &free, &before), &free).unwrap();
+            assert_eq!(fs::read(made.dir.join("record.db")).unwrap(), vec![1; DB as usize], "{name}: whole");
+            let mut left: Vec<String> = had.into_iter().filter(|n| !gone.contains(n)).chain([format!("pre-{version}")]).collect();
+            left.sort();
+            assert_eq!(before.into_inner(), left, "{name}: only what it took, before the copy");
+            let _ = fs::remove_dir_all(&dir);
+        }
+        // Where nothing old can make it fit, the newest of each are left,
+        // and the copy says what is wrong.
+        let dir = backups_of("fit-never", &[2, 3], &[1, 4]);
+        let (free, before) = (disk(&dir, 3 * DB + DB / 2), std::cell::RefCell::new(Vec::new()));
+        let err = snapshot_using(&dir, "0.3.0", None, false, &copy_onto(&dir, &free, &before), &free).unwrap_err();
+        assert_eq!(err.to_string(), "no space left (injected)");
+        assert_eq!(names_in(&dir.join("backups")), [failed_of(4).as_str(), "pre-3"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_that_fits_or_is_made_from_the_warm_copy_deletes_nothing() {
+        // Live and four copies, and either the room for one more and a tenth
+        // of it to spare, or the warm copy and no room at all.
+        for (name, warm, size) in [("fits", false, 6 * DB + DB / 10), ("fits-warm", true, 6 * DB)] {
+            let dir = backups_of(name, &[2, 3], &[1, 4]);
+            let warm = warm.then(|| warm_for(&dir, "0.3.0", &["record.db"], true));
+            let (free, before) = (disk(&dir, size), std::cell::RefCell::new(Vec::new()));
+            let made = snapshot_using(&dir, "0.3.0", warm.as_deref(), false, &copy_onto(&dir, &free, &before), &free).unwrap();
+            assert_eq!(made.method, if warm.is_some() { "warm_pinned" } else { "copy" });
+            assert_eq!(names_in(&dir.join("backups")), [failed_of(1).as_str(), failed_of(4).as_str(), "pre-0.3.0", "pre-2", "pre-3"], "{name}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn after_a_rollback_old_failed_runs_go_and_never_what_it_left() {
+        let dir = backups_of("room-rolled-back", &[1, 3], &[2, 4]);
+        let backups = dir.join("backups");
+        let snap = backups.join("pre-3");
+        let left = restore(&dir, &snap, "0.2.0").unwrap();
+        // The clock gone back since: what this rollback left is by its name
+        // the oldest, and nothing on disk says it is needed.
+        let folder = backups.join("failed-0.2.0-1");
+        fs::rename(&left, &folder).unwrap();
+        prune_snapshots(&dir, &[folder.clone(), snap.clone()], SystemTime::now(), &|_| Some(0));
+        assert_eq!(names_in(&backups), ["failed-0.2.0-1", failed_of(4).as_str(), "pre-3"]);
+        assert_eq!(fs::read(folder.join("record.db")).unwrap(), vec![1; DB as usize], "the failed run's, whole");
+        assert_eq!(fs::read(dir.join("record.db")).unwrap(), vec![0; DB as usize], "the snapshot's, put back");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_free_room_of_a_disk_is_read_and_unknown_where_there_is_none() {
+        let dir = scratch("free");
+        assert!(free_bytes(&dir).is_some_and(|free| free > 0));
+        assert_eq!(free_bytes(&dir.join("gone")), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_in_a_release_is_never_planned() {
@@ -6644,7 +7018,7 @@ mod tests {
             fs::write(dir.join("record.db"), bytes(DELTA_CHUNK + 7, 15)).unwrap();
             fs::write(dir.join("record.db-wal"), "wal").unwrap();
             let warm_path = warm.then(|| warm_for(&dir, "0.2.0", &["record.db"], true));
-            let err = snapshot_using(&dir, "0.2.0", warm_path.as_deref(), false, &failing).unwrap_err();
+            let err = snapshot_using(&dir, "0.2.0", warm_path.as_deref(), false, &failing, &|_| None).unwrap_err();
             assert_eq!(err.to_string(), "no space left (injected)", "warm={warm}: the error that cut it off, as it was");
             assert!(calls.get() >= 2, "warm={warm}: cut off in the middle, not before");
             let backups = dir.join("backups");
