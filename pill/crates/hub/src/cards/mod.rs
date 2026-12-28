@@ -1508,6 +1508,21 @@ impl Terms<'_> {
         }
         store::hex(&sha2::Sha256::digest(said.to_string().as_bytes()))
     }
+
+    /// Whether a card there is already is put out with no word of when its
+    /// link ends: the one share whose digest is that of a change to a link
+    /// that keeps its end.
+    fn puts_out_undated(&self) -> bool {
+        !self.keeps_expiry && self.expires_in_days.is_none() && !self.no_expiry && CardId::parse(self.target).is_ok()
+    }
+}
+
+/// Whether a yes puts no link out: it was to a change of a link that keeps its
+/// end. The member was shown that end as his card stood when he looked, and
+/// the card's may be any other by now. So too where what he was asked cannot
+/// be read, as it may have been that.
+fn keeps_its_end(asked: Option<&store::AskedTerms>) -> bool {
+    asked.is_none_or(|asked| asked.keeps_expiry)
 }
 
 /// The digest of what a new card shows, beside its terms: two of the same
@@ -1716,8 +1731,8 @@ fn answered_at(row: &Ask) -> Millis {
 enum Honour {
     /// Its answer decides.
     Gate(Gate),
-    /// It holds a password no answer it has now goes with: forgotten, and
-    /// the member asked again.
+    /// It holds a password no answer it has now goes with, or allowed a
+    /// change that puts no link out: over, and the member asked again.
     AskAgain,
     /// Not named, and not answered yet: waited for, unless another approval
     /// of the same share decides.
@@ -1729,9 +1744,9 @@ enum Honour {
 /// Reads an approval, held under `Cards::approving`. `named`: the call
 /// named it; else it was found for the password it holds. `at_once`: the
 /// link would open without it, which a password of the member's, or an
-/// answer already given, never lets pass over. `out`: the card's link is
-/// public now.
-async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Approval, named: bool, at_once: bool, out: bool) -> Result<Honour, String> {
+/// answer already given, never lets pass over. `terms`: of the call, whose
+/// digest the approval has.
+async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Approval, named: bool, at_once: bool, terms: &Terms<'_>) -> Result<Honour, String> {
     let ask = &kept.ask;
     let id = ask.clone();
     let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.map_err(|err| err.to_string())?.ok_or_else(|| format!("{ask} names no ask"))?;
@@ -1757,7 +1772,7 @@ async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Appro
     }
     let how = match answered(&row, ask) {
         Ok((how, _)) if named || how != Answered::InAppOnly => how,
-        Err(why) if named => return Err(if out && why == DECLINED { DECLINED_LIVE.into() } else { why }),
+        Err(why) if named => return Err(if terms.already_public && why == DECLINED { DECLINED_LIVE.into() } else { why }),
         // A no, or kept in Pill, on an approval the call did not name.
         _ => {
             forget().await?;
@@ -1765,6 +1780,17 @@ async fn honour(way: &WayIn, cards: &Cards, caller: &Caller, kept: &store::Appro
         }
     };
     let in_app = how == Answered::InAppOnly;
+    if !in_app && terms.puts_out_undated() && keeps_its_end(kept.asked.as_ref()) {
+        if named {
+            return Err(format!("{ask} allowed a change to a link that keeps its end, so it puts no link out. Nothing was changed. To put the card out, make the same call with `visibility: public_link` and no `approval`: the member is asked anew"));
+        }
+        // Spent on its card, never forgotten: its ask is in the member's
+        // Inbox still, and *Keep in-app only* said on it later takes down
+        // the link he allows anew ([`kept_in_app`]).
+        let (key, card) = (ask.clone(), CardId::parse(terms.target).map_err(|err| err.to_string())?);
+        cards.blocking(move |store| store.spend_approval(&key, &card)).await??;
+        return Ok(Honour::AskAgain);
+    }
     let password_hash = match &kept.password {
         Some(password) if !in_app => {
             // Never dropped, and never put on a link another answer allowed.
@@ -1899,7 +1925,7 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
                 return Err(format!("{ask} approved other terms (title, kind, expiry, password or preview changed): call without `approval` to ask again"));
             }
             same_card.named = Some(store::Waiting { ask: kept.ask.clone(), content: kept.content.clone() });
-            match honour(way, cards, caller, &kept, true, at_once, terms.already_public).await? {
+            match honour(way, cards, caller, &kept, true, at_once, terms).await? {
                 Honour::Gate(gate) => return Box::pin(withdraw_others(way, cards, caller, &digest, &same_card, gate)).await,
                 Honour::AskAgain => at_once = false,
                 Honour::Waits(why) => return Err(why),
@@ -1912,7 +1938,7 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
         let (thread, same) = (caller.thread.clone(), digest.clone());
         let mut waits = None;
         for kept in cards.blocking(move |store| store.guarded_approvals(&thread, &same)).await?? {
-            match honour(way, cards, caller, &kept, false, at_once, terms.already_public).await? {
+            match honour(way, cards, caller, &kept, false, at_once, terms).await? {
                 Honour::Gate(gate) => return Box::pin(withdraw_others(way, cards, caller, &digest, &same_card, gate)).await,
                 Honour::AskAgain => at_once = false,
                 Honour::Waits(why) => waits = waits.or(Some(why)),
@@ -2251,7 +2277,9 @@ async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bo
             if keeps && store.kept_since(&id, since.saturating_sub(1))? {
                 return store.spend_approval(&ask, &id).map(|()| (false, Vec::new()));
             }
-            let out = match store.get(&id)? {
+            // A damaged row says nothing of the link: an error, so his
+            // answer is not spent, and is tried again.
+            let out = match store.get_sure(&id)? {
                 Some(card) if card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none() && !store.released(&id)? => card,
                 // Off already, maybe by the agent's own change between two
                 // tries, which says nothing of the member's: what was asked
@@ -2259,7 +2287,7 @@ async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bo
                 _ => return store.say_kept(&id, said, &ask).map(|voided| (false, voided)),
             };
             // Nor here, where this try comes late: a yes to what was asked
-            // since is not used yet, and still opens the link.
+            // since is not used yet, and is the agent's to use still.
             let voided = store.unspent_by(&id, said)?;
             let read = out.version;
             let card = Card { visibility: CardVisibility::InAppOnly, password_epoch: out.password_epoch.saturating_add(1), version: read.saturating_add(1), updated_at: now, ..out };
@@ -2297,13 +2325,24 @@ async fn already_kept(way: &WayIn, cards: &Cards, caller: &Caller, card: &Card, 
 /// Refuses a change of a card the member kept in Pill that names an approval
 /// asked since, not used yet, and does not say to put the card out: asked
 /// while its link was still out ([`take_in`] came late), it would change the
-/// card in Pill and pass that approval over in silence.
+/// card in Pill and pass that approval over in silence. One that puts no
+/// link out ([`keeps_its_end`]) says to ask anew.
 async fn waits_for_public(cards: &Cards, caller: &Caller, card: &CardId, approval: Option<&AskId>) -> Result<(), String> {
     let Some(ask) = approval else { return Ok(()) };
     let (key, about, thread) = (ask.clone(), card.clone(), caller.thread.clone());
-    let waits = cards.blocking(move |store| Ok::<_, String>(store.kept_in(&about)? && store.unspent_about(&about)?.contains(&(key, thread)))).await??;
-    if waits {
-        return Err(format!("{ask} is not used yet: the member kept {card} in Pill before you asked it, so its public link is off. Nothing was changed. To put it out on the answer to {ask}, make the same call with `visibility: public_link` too"));
+    let waits = cards
+        .blocking(move |store| {
+            let waits = store.kept_in(&about)? && store.unspent_about(&about)?.contains(&(key.clone(), thread));
+            Ok::<_, String>(if waits { store.approval(&key)? } else { None })
+        })
+        .await??;
+    if let Some(kept) = waits {
+        let how = if keeps_its_end(kept.asked.as_ref()) {
+            "It allows a change to a link that keeps its end, so it puts no link out. To put the card out, make the same call with `visibility: public_link` and no `approval`: the member is asked anew".into()
+        } else {
+            format!("To put it out on the answer to {ask}, make the same call with `visibility: public_link` too")
+        };
+        return Err(format!("{ask} is not used yet: the member kept {card} in Pill before you asked it, so its public link is off. Nothing was changed. {how}"));
     }
     Ok(())
 }
@@ -2822,6 +2861,11 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
     // Its answer kept the card in Pill as it was given: the link is off
     // already, and the change goes on as it would have on that answer.
     let already = already_kept(way, cards, caller, &card, a.approval.as_ref()).await?;
+    // Before his password is refused below: a yes to change it that is not
+    // used yet is told how it is used.
+    if !public_after && a.visibility.is_none() && already.is_none() {
+        waits_for_public(cards, caller, &card.id, a.approval.as_ref()).await?;
+    }
     if replaces_yours && !public_after && already.is_none() {
         return Err("the member set this card's password: leave `password` and `clear_password` out, only the member changes it".into());
     }
@@ -2897,8 +2941,6 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         }
     } else if already.is_some() {
         note = Some(KEPT_IN_NOTE);
-    } else if !public_after && a.visibility.is_none() {
-        waits_for_public(cards, caller, &card.id, a.approval.as_ref()).await?;
     }
     if publishing && !stay_in_app {
         // A link put out again is a new link: a new token, and every

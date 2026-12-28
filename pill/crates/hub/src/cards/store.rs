@@ -255,8 +255,10 @@ fn full_words(used: u64, most: u64) -> String {
 }
 
 /// Whether a card's row (`c`) has expired by `?2`: as [`Card::status`]
-/// says, an expiry at or before now. (One revoked keeps no files.)
-const EXPIRED: &str = "json_extract(c.body, '$.expires_at') <= ?2";
+/// says, an expiry at or before now. (One revoked keeps no files.) Null for
+/// a damaged row, whose expiry is not known: its files stay, and it keeps no
+/// other card's from being written.
+const EXPIRED: &str = "CASE WHEN json_valid(c.body) THEN json_extract(c.body, '$.expires_at') <= ?2 END";
 
 /// Bytes the blobs cards name take, each blob once.
 fn named_bytes(conn: &Connection) -> rusqlite::Result<u64> {
@@ -534,11 +536,12 @@ impl Store {
 
     /// The cards with a native send on `channel` that shows an older version
     /// than the card has now: what changed, or was turned off, while the
-    /// line could not be told.
+    /// line could not be told. One whose row is damaged is left out till it
+    /// is mended.
     pub fn behind(&self, channel: &str) -> Result<Vec<CardId>, String> {
         let conn = self.conn();
         let mut stmt = conn
-            .prepare("SELECT DISTINCT s.card FROM card_send s JOIN card c ON c.id = s.card WHERE s.channel = ?1 AND s.version < json_extract(c.body, '$.version') ORDER BY s.card")
+            .prepare("SELECT DISTINCT s.card FROM card_send s JOIN card c ON c.id = s.card WHERE s.channel = ?1 AND s.version < CASE WHEN json_valid(c.body) THEN json_extract(c.body, '$.version') END ORDER BY s.card")
             .map_err(sql)?;
         let rows = stmt.query_map([channel], |row| row.get::<_, String>(0)).map_err(sql)?.collect::<Result<Vec<_>, _>>().map_err(sql)?;
         Ok(rows.iter().filter_map(|id| CardId::parse(id).ok()).collect())
@@ -663,8 +666,11 @@ impl Store {
 
     /// Every approval whose answer may still take a card's link down: one
     /// not spent that asked about a card there is already, and one spent on
-    /// a card whose link is out. A card whose row is damaged is left out, as
-    /// it serves nothing: it keeps no other's answer waiting.
+    /// a card whose link is out. Whether the link of a card whose row is
+    /// damaged is out is not known: one spent on it is left out, and listed
+    /// again once the row is mended; one not spent is listed all the same,
+    /// and an answer that takes the link down waits for that
+    /// ([`Store::get_sure`]).
     pub fn asked_about_cards(&self) -> Result<Vec<AskId>, String> {
         let conn = self.conn();
         let mut stmt = conn
@@ -850,6 +856,14 @@ impl Store {
     pub fn get(&self, id: &CardId) -> Result<Option<Card>, String> {
         let body: Option<String> = self.conn().query_row("SELECT body FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
         Ok(body.and_then(Self::card_of))
+    }
+
+    /// [`Store::get`], where a card not found must be told from one whose row
+    /// is there but damaged: an error, so what is to be done on it is tried
+    /// again, never taken as done.
+    pub fn get_sure(&self, id: &CardId) -> Result<Option<Card>, String> {
+        let body: Option<String> = self.conn().query_row("SELECT body FROM card WHERE id = ?1", [id.as_str()], |row| row.get(0)).optional().map_err(sql)?;
+        body.map(|body| serde_json::from_str(&body).map_err(|why| format!("{id}'s row is damaged: {why}"))).transpose()
     }
 
     /// The card a link's token names.
@@ -1529,6 +1543,45 @@ mod tests {
         }
         store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![whole, card(1, None, 10).id.as_str()]).unwrap();
         assert_eq!(store.asked_about_cards().unwrap(), [ask(1), ask(2), ask(3)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One damaged card's row keeps no other card's files from being kept,
+    /// no expired one's from being let go, and no line from being told what
+    /// it missed. Its own files stay: whether it expired is not known.
+    #[test]
+    fn a_damaged_card_holds_up_no_other_card() {
+        let dir = dir("damaged-files");
+        let clock = Arc::new(crate::clock::ManualClock::at(0));
+        let store = Store::open_with(&dir, clock.clone()).unwrap();
+        store.set_blobs_most(100);
+        // Both expired by 500; the damaged one unchanged the longest.
+        let (damaged, expired) = (card(1, None, 10), card(2, None, 20));
+        for (c, of) in [(&damaged, b'a'), (&expired, b'b')] {
+            with_files(&store, c.clone(), &[("index", bytes(of, 40))]).unwrap();
+            store.record_send(&CardSend { card: c.id.clone(), channel: "iMessage".into(), kind: "phone".into(), address: "+15550001".into(), provider_id: format!("p-{of}"), version: 0, at: 20 }).unwrap();
+        }
+        assert_eq!(store.behind("iMessage").unwrap(), [damaged.id.clone(), expired.id.clone()]);
+        clock.set(500);
+        let whole = serde_json::to_string(&damaged).unwrap();
+        let put = |body: &str| store.conn().execute("UPDATE card SET body = ?1 WHERE id = ?2", params![body, damaged.id.as_str()]).unwrap();
+        let new = card(3, None, 500);
+        for body in ["damaged", "", &whole[..whole.len() / 2]] {
+            put(body);
+            assert_eq!(store.behind("iMessage").unwrap(), std::slice::from_ref(&expired.id), "{body:?}");
+            // The damaged card's 40 stay, the expired one's would go.
+            assert!(store.keep_for(&new.id, "index", &bytes(b'c', 61), "text/html", &mut Pending::default()).is_err(), "{body:?}");
+            store.keep_for(&new.id, "index", &bytes(b'c', 60), "text/html", &mut Pending::default()).unwrap();
+        }
+        with_files(&store, new.clone(), &[("index", bytes(b'c', 60))]).unwrap();
+        assert!(store.released(&expired.id).unwrap() && !store.released(&damaged.id).unwrap());
+        assert_eq!((store.files(&damaged.id).unwrap().len(), store.files(&new.id).unwrap().len()), (1, 1));
+        // Told from a card that is not there; mended, it is as it was.
+        assert!(store.get_sure(&damaged.id).unwrap_err().contains("damaged"));
+        assert_eq!(store.get_sure(&card(9, None, 0).id), Ok(None));
+        put(&whole);
+        assert_eq!(store.get_sure(&damaged.id).unwrap().unwrap(), damaged);
+        assert_eq!(store.behind("iMessage").unwrap(), [damaged.id.clone(), expired.id.clone()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
