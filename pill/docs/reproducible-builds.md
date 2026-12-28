@@ -57,8 +57,8 @@ PILL_VERSION=1.2.3 PILL_SHA256=<sha256 of the tarball> bash install.sh --cli-onl
 [`install.ps1`](../scripts/install.ps1) checks both formats the same way on Windows, with .NET in place of
 `openssl`. The hub, nodes and the desktop app run the same checks in Rust (`pill_release::TrustState`)
 before they apply an update. For a `stable` one they also check its build provenance, step 3 below, themselves: against
-the Sigstore keys built into them, with no GitHub CLI and no GitHub API. For now an update whose provenance does not
-check is only noted in the log; run them with `PILL_SLSA_VERIFY=enforce` to have it refused
+the Sigstore keys built into them, with no GitHub CLI and no GitHub API. An update whose provenance does not
+check is refused; run them with `PILL_SLSA_VERIFY=warn` to have one run note it in the log and go on
 ([the Sigstore root](sigstore-root.md)).
 
 ## Checking a download by hand

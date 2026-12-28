@@ -11,8 +11,8 @@
 //! the ones the run's own jobs built, Linux x86_64's on a larger runner that
 //! is not GitHub's.
 //!
-//! What fails is only said in the log for now ([`DEFAULT_MODE`]), and refused
-//! where [`MODE_VAR`] says `enforce`.
+//! What fails is refused ([`DEFAULT_MODE`]). Until [`LOCKED`] is set,
+//! [`MODE_VAR`] saying `warn` has one run only say it in the log.
 //!
 //! - [`SigstoreRoot`]: what a bundle is checked against. The one this build
 //!   pins is `keys/sigstore-trusted-root.json`. It is never the last word:
@@ -92,9 +92,11 @@ pub enum Mode {
 
 /// Picks the mode for one run: `enforce` or `warn`.
 pub const MODE_VAR: &str = "PILL_SLSA_VERIFY";
-/// The mode with nothing said. `Warn` until every updater has been seen to
-/// take real releases with `Enforce`, a change of Sigstore's root among them.
-pub const DEFAULT_MODE: Mode = Mode::Warn;
+/// The mode with nothing said. `Enforce`, as every updater has been seen to
+/// take real releases with it, a change of Sigstore's root among them. Until
+/// [`LOCKED`] is set, [`MODE_VAR`] saying `warn` is the way past it in an
+/// emergency, for that run alone.
+pub const DEFAULT_MODE: Mode = Mode::Enforce;
 /// Once set, [`MODE_VAR`] no longer weakens anything: `Enforce`, always.
 pub const LOCKED: bool = false;
 
@@ -702,6 +704,13 @@ mod tests {
                 assert_eq!(mode_from(said, default, true), Enforce, "{said:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_update_is_refused_by_default_and_warn_still_overrides_it() {
+        assert_eq!((DEFAULT_MODE, LOCKED), (Mode::Enforce, false));
+        assert_eq!(mode_from(None, DEFAULT_MODE, LOCKED), Mode::Enforce);
+        assert_eq!(mode_from(Some("warn"), DEFAULT_MODE, LOCKED), Mode::Warn);
     }
 
     #[test]

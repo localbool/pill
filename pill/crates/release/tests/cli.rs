@@ -1045,6 +1045,13 @@ fn a_bundle_is_checked_with_no_gh_and_a_release_every_install_would_refuse_is_no
             assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")));
         }
     }
+    // Nor one with no bundle at all: an install refuses it with nothing said.
+    std::fs::remove_file(dir.join(bundle)).unwrap();
+    for more in [&[][..], &["--dry-run"]] {
+        let out = publish(more);
+        assert!(!out.ok && out.stderr.contains("every install would refuse this release: --dist has no slsa-provenance.sigstore.json"), "{more:?}: {}", out.stderr);
+        assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")), "{more:?}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 

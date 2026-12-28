@@ -4,7 +4,8 @@ A `stable` hub, node and desktop app checks two things of each update: the manif
 key, and the update's build provenance (`slsa-provenance.sigstore.json`), which says a run of this repository's
 `release.yml`, from the commit the manifest names, attested it. The provenance is checked on the machine itself,
 in Rust (`pill/crates/release/src/{sigstore,slsa}.rs`), with no `gh` and no call to GitHub's or Sigstore's API.
-For now a failure is only logged: see [below](#what-an-update-does-when-it-does-not-check).
+An update that fails it is refused, unless `PILL_SLSA_VERIFY=warn` is set for that run: see
+[below](#what-an-update-does-when-it-does-not-check).
 
 What it is checked against is the **Sigstore root**, pinned in every build:
 [`pill/crates/release/keys/sigstore-trusted-root.json`](../crates/release/keys/sigstore-trusted-root.json).
@@ -61,8 +62,9 @@ new` and `root sign` warn of it, and a test fails if this repository's `keys/roo
 
 `PILL_SLSA_VERIFY` says, for one run of the hub, node or app: `enforce` refuses the update, `warn` writes why in the
 log and goes on with the release key's signature alone. Any other word is taken as `enforce`. With nothing set it is
-`DEFAULT_MODE` in `slsa.rs`: `Warn` for now. Once `LOCKED` is set there, it is always `enforce`, whatever the variable
-says. `redpill` releases have no provenance (`release.yml` does not build them), and are never asked for any.
+`DEFAULT_MODE` in `slsa.rs`: `Enforce`, so the update is refused. `warn` is there for an emergency, and only until
+`LOCKED` is set there: then it is always `enforce`, whatever the variable says. `redpill` releases have no provenance
+(`release.yml` does not build them), and are never asked for any.
 
 A fork that builds with a release root of its own (`PILL_RELEASE_ROOT_JSON`) is held to this repository's provenance
 unless it says who builds its releases, with `PILL_SIGSTORE_ROOT_JSON`. This repository's own release build refuses
