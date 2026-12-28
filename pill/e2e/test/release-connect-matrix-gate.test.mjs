@@ -13,7 +13,7 @@ import { SKIP_MESSAGE, TRIGGER_PATHS, changedPaths, decide, main, matchTrigger, 
 import { heldBack, trackOf, unifiedUnder } from "../lib/integration-matrix/catalog.mjs";
 import { builtInHelpers } from "../lib/integration-matrix/probes.mjs";
 import { UNWAIVABLE, checkDist, distDigest, expectedBuiltIns, gateReport, installersOf, isUnwaivable, judgeTier, newBreachLines, parseWaivers, readBinManifest, receiptProblems, releaseManifest, stageBins, tier1Coverage, tierBreaches } from "../lib/integration-matrix/gate-verdict.mjs";
-import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
+import { AT_REST, CELLS, CHALLENGE_MS, CUTS, DRAWN_MS, MEASURED, OPTIONS_LOST, OPTIONS_MS, OPTIONS_RETRY_MS, OPTIONS_TRIES, REST_FRAMES, STUB, UNANSWERED, WAITS, blockedSince, challengeShown, challengeTimes, childOffers, chooseChild, coverageOf, gateBlocking, jobsOf, leftoverRecords, machineBlocked, manifests, markSent, markdown, mergeParts, offerDrawn, openConnect, openingAt, optionsIn, optionsNeverCame, pairSteps, pairsAway, optionsWait, refusalChecks, refusalSettled, secretEcho, secretsTyped, shardOf, sheetOpened, sticksOut, syntheticSecret, uiPlan } from "../integration-connect-ui-matrix.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const GATE = resolve(here, "../scripts/release-connect-matrix-gate.sh");
@@ -450,7 +450,7 @@ test("gate: every new Tier 1 breach is said with its reason, on one line; Tier 2
 });
 
 test("a check that did not run is never waived: the file is refused (exit 2) and judgeTier never subtracts it", () => {
-  assert.deepEqual([...UNWAIVABLE].sort(), ["harness", "harness_crash", "profile_row_unreadable", "rows-unreadable"]);
+  assert.deepEqual([...UNWAIVABLE].sort(), ["browser-choice-missing", "harness", "harness_crash", "profile_row_unreadable", "rows-unreadable", "what-runs-missing"]);
   for (const k of UNWAIVABLE) {
     assert.equal(isUnwaivable(k), true);
     assert.throws(() => parseWaivers(`# known\nok:install_asset_404\nx:${k}\n`), new RegExp(`line 3: "${k}" says a check did not run`));
@@ -627,6 +627,79 @@ test("Tier 2 STUB --real: a command the hub took whose machine said no (output.o
   assert.equal(um.sent[4].refused, undefined);
   assert.equal(um.sent[5].refused, undefined, "settled though the patch threw");
   assert.deepEqual(blockedSince({ gen: um.gen, sent: um.sent }, { gen: um.gen, n: 0 }), ["profile_test:probe(refused)", "install:probe(refused)", "owner_step:probe(refused)"]);
+});
+
+test("Tier 2 STUB here: while the page is at its machine the workspace's row names it the hub's own, and is the hub's again after", () => {
+  const { um, w, sent, got, raw } = stubPage();
+  const HERE = "nod_studio";
+  const row = () => ({ name: "Lab", hub_state: "running" });
+  w.postMessage({ op: "subs", subs: [{ sub: 1, what: { row: { kind: "workspace", key: "wsp" } } }, { sub: 2, what: { row: { kind: "node", key: HERE } } }], unsubs: [] });
+  assert.equal(sent.length, 1, "the worker is still asked");
+  // The row comes once, as the page loads, before any sweep says where the page is; it says no kind of its own.
+  raw({ op: "values", rev: 3, values: [{ sub: 1, value: row() }, { sub: 2, value: { id: HERE } }] });
+  assert.deepEqual(got.at(-1).values, [{ sub: 1, value: row() }, { sub: 2, value: { id: HERE } }], "a page at no machine reads it as the hub sent it");
+  assert.equal(um.here, "");
+  um.here = HERE;
+  assert.deepEqual(got.at(-1).values, [{ sub: 1, value: { ...row(), local_node: HERE } }], "told again, the workspace's row alone");
+  assert.equal("rev" in got.at(-1), false, "and no revision the hub never said");
+  const n = got.length;
+  um.here = HERE;
+  assert.equal(got.length, n, "said once");
+  // One the hub sends meanwhile, and one asked for only now, are read so too.
+  raw({ op: "values", rev: 4, values: [{ sub: 1, value: { ...row(), name: "Lab 2" } }] });
+  assert.deepEqual(got.at(-1).values[0].value, { ...row(), name: "Lab 2", local_node: HERE });
+  w.postMessage({ op: "sub", sub: 3, what: { row: { kind: "workspace", key: "wsp" } } });
+  raw({ op: "values", rev: 5, values: [{ sub: 3, value: null }] });
+  assert.equal(got.at(-1).values[0].value, null, "no row is no row");
+  um.here = "";
+  assert.deepEqual(got.at(-1).values, [{ sub: 1, value: { ...row(), name: "Lab 2" } }, { sub: 3, value: null }], "as the hub last sent it");
+  w.postMessage({ op: "unsub", sub: 1 });
+  um.here = HERE;
+  assert.deepEqual(got.at(-1).values.map((v) => v.sub), [3], "one let go is told nothing more");
+});
+
+test("Tier 2 STUB failAt pair: an extension's own steps are refused, never the install before them", () => {
+  const { um, w, sent } = stubPage();
+  Object.assign(um, { mode: "fail", reason: "nope", failAt: "pair" });
+  w.postMessage({ op: "cmd", id: 1, name: "integration.install", args: {} });
+  w.postMessage({ op: "cmd", id: 2, name: "integration.extension_pair", args: { step: "open_store" } });
+  assert.deepEqual([sent.length, um.sent.map((s) => s.refused)], [0, [undefined, "nope"]]);
+});
+
+test("Tier 2 pairSteps: the store page, then the link, then the wait for it; else what never came", async () => {
+  /** Pairing rows as ExtensionPairSetup draws them: "Copy link" once the store page was opened, the clock once copied. */
+  const rowsApp = ({ store = true, link = true, clock = true, busy = 0 } = {}) => {
+    const log = [];
+    const button = (label) => ({ textContent: ` ${label} `, disabled: false, getAttribute: () => (busy-- > 0 ? "true" : null), click: () => log.push(label) });
+    const document = {
+      querySelectorAll: () => [...(store ? [button("Open Chrome Web Store")] : []), ...(link && log.length ? [button("Copy link")] : [])],
+      querySelector: () => (clock && log.includes("Copy link") ? {} : null),
+    };
+    const until = async (expression) => {
+      for (let i = 0; i < 5; i++) if (new Function("document", `return ${expression}`)(document)) return true;
+      throw new Error("not in time");
+    };
+    return { until, log };
+  };
+  const drive = async (o) => {
+    const app = rowsApp(o);
+    return { missing: await pairSteps(app, 1), log: app.log };
+  };
+  assert.deepEqual(await drive(), { missing: "", log: ["Open Chrome Web Store", "Copy link"] });
+  assert.deepEqual((await drive({ busy: 2 })).log, ["Open Chrome Web Store", "Copy link"], "one that says it waits is not pressed yet");
+  assert.match((await drive({ store: false })).missing, /store page is never offered/);
+  assert.match((await drive({ link: false })).missing, /no "Copy link"/);
+  assert.match((await drive({ clock: false })).missing, /no wait for the browser/);
+});
+
+test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it offers to, or says nothing", () => {
+  const away = (o = {}) => pairsAway({ primary: o.primary ?? null, widgets: { pair: !!o.pair, notes: o.notes ?? ["Open Pill on Studio server to connect its Chrome."] } });
+  assert.equal(away(), "");
+  assert.match(away({ primary: { label: "Continue" } }), /offers to pair from here \("Continue"\)/);
+  assert.match(away({ pair: true }), /offers to pair from here/);
+  for (const notes of [[], ["Something else."]]) assert.match(away({ notes }), /does not say where/);
+  // The words are the app's own: changed there alone, every phone would be a breach.
+  assert.match(readFileSync(join(PILL, "client/app/src/settings/integrations/ExtensionPairSetup.tsx"), "utf8"), /awaySays = [^\n]*`Open Pill on \$\{machine\} to connect its \$\{browser\}\.`/);
 });
 
 test("Tier 2 markSent/machineBlocked: a failed or missing read counts as blocked, a failed mark reads from 0", async () => {
@@ -972,6 +1045,8 @@ test("scope: a changed built-in brings those that sign in with it, and that it s
   assert.deepEqual(of("agent-browser"), ["agent-browser", "uber"], "Uber signs in with Web Browser");
   assert.deepEqual(of("uber"), ["agent-browser", "uber"], "Web Browser's own page names what signs in with it");
   assert.deepEqual(main(["--files", `${MANIFEST}/agent-browser/pill-plugin.json`]).slugs, ["agent-browser", "uber"]);
+  // Dia's page and sheet are Your Browser's: a change to either manifest is tried from both.
+  for (const id of ["dia", "your-browser"]) assert.deepEqual(of(id), ["dia", "your-browser"], id);
   // Every edge the manifests declare, whichever way in names it.
   const uber = JSON.parse(readFileSync(join(PILL, "plugins/integrations/uber/pill-plugin.json"), "utf8"));
   assert.deepEqual(uber.auth.requires_integrations, ["dev.pill.agent-browser"], "moved: is the edge still read?");
@@ -996,6 +1071,12 @@ test("scope: a changed built-in brings those that sign in with it, and that it s
     }
     put("github", {}, 7);
     assert.throws(cat, /it has no id/);
+    // One shown under another's entry is that one's neighbour, both ways; a pair with only one of them here says nothing.
+    put("github");
+    const under = (pairs) => builtInCatalog(dir, new Set(), pairs);
+    assert.deepEqual([of("exa", under({ aws: "exa" })), of("aws", under({ aws: "exa" }))], [["aws", "exa", "linear", "uber"], ["aws", "exa", "linear", "uber"]]);
+    assert.throws(() => under({ gone: "exa" }), /gone is shown under exa, and gone is not here/);
+    assert.throws(() => under({ aws: "gone" }), /aws is shown under gone, and gone is not here/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1419,12 +1500,15 @@ test("Tier 2: a child no machine can run is a breach where its parent's page or 
   const [dia] = pick("dia");
   const runs = ["Tool By browserskill bsk", "Extension BrowserSkill Updated by the browser", "Source MIT"];
   const choice = ["chrome", "edge", "arc"];
-  const codes = (o) => childOffers(dia, { runs, choice, ...o }).map((f) => `${f.sev} ${f.code}`);
+  const codes = (o) => childOffers(dia, { runs, choice, all: true, ...o }).map((f) => `${f.sev} ${f.code}`);
   assert.deepEqual(codes({}), [], "the parent's own Connect is no breach");
   assert.deepEqual(codes({ runs: [...runs, "Tool for Dia By pill.dev Pill"] }), ["P1 offers-unrunnable"]);
   assert.deepEqual(codes({ runs: [...runs, "Tool pill-dia-mcp"] }), ["P1 offers-unrunnable"]);
   assert.deepEqual(codes({ choice: [...choice, "dia"] }), ["P1 offers-unrunnable"]);
   for (const none of [[], null, undefined]) assert.deepEqual(codes({ runs: none, choice: none }), ["P1 what-runs-missing", "P1 browser-choice-missing"]);
+  // "Other browsers" never opened: what was read is only part of the choice, which passes for nothing.
+  assert.deepEqual(codes({ all: false }), ["P1 browser-choice-missing"]);
+  assert.deepEqual(codes({ all: undefined, choice: ["dia"] }), ["P1 offers-unrunnable"], "a leak read in part is still a leak");
 });
 
 /** Your Browser's sheet as `chooseChild` reads it: Runs on, the chips its machine offers, and the body of the one chosen. */
