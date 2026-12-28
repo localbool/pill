@@ -193,7 +193,10 @@ const ERROR_CLASS = /\s*\((?:\w+\.)*[A-Z]\w*(?:Error|Exception|Timeout)\)/g;
 /** An environment variable or an error's constant (`DEFECTDOJO_URL`): nothing Pill shows goes by that name. */
 const ENV_NAME = /\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/;
 
-/** `said` as "Last error" says a server not reached: what and where. The tool's own fix is Details'. */
+/**
+ * `said` as "Last error" says a server not reached: what and where. The tool's own fix is Details'. Where the words left
+ * out were the ones that said it was not reached, the fallback says so instead.
+ */
 export function reachLine(raw: unknown, said: string): string {
   const fallback = healthReachFallback(raw);
   if (!fallback) return said;
@@ -201,5 +204,7 @@ export function reachLine(raw: unknown, said: string): string {
     .replace(ERROR_CLASS, "")
     .split(/(?<=[.!?])\s+(?=[A-Z])/)
     .filter((x) => !ENV_NAME.test(x));
-  return kept.length > 1 ? kept.join(" ") : (kept[0] || fallback).replace(/\.$/, "");
+  const left = kept.join(" ");
+  const line = !left || (healthReachFallback(said) && !healthReachFallback(left)) ? fallback : left;
+  return kept.length > 1 && line === left ? line : line.replace(/\.$/, "");
 }

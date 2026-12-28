@@ -12,7 +12,7 @@ import { builtInHelpers, errorJargon, execRootCause, fakeField, fakeSecret, inst
 import { gateBreaches, noteLine, secretEchoes, verdict } from "../lib/integration-matrix/verdict.mjs";
 import { profileState, stateOf } from "../integration-connect-matrix.mjs";
 import { renderMarkdown } from "../lib/integration-matrix/render.mjs";
-import { CELLS, CUTS, OFFER_SLOW_MS, addFaults, manifests, markdown, offerDrawn, offerLost, offerTimed, owedOn, sticksOut } from "../integration-connect-ui-matrix.mjs";
+import { CELLS, CUTS, INSPECT, OFFER_SLOW_MS, addFaults, closeAndCheck, errorPass, manifests, markdown, namedBy, offerDrawn, offerLost, offerTimed, owedOn, sticksOut, sweepOne } from "../integration-connect-ui-matrix.mjs";
 import { INSTALL_TIMEOUT_S, VERSION_TIMEOUT_MS, main, parseArgs } from "../integration-connect-matrix.mjs";
 import { saidAt } from "../../client/app/test/product-features.mjs";
 
@@ -617,11 +617,21 @@ test("Tier 2: a Connect drawn late, or after the note that no machine is connect
   const noted = rec();
   offerTimed(noted, { drawn: true, ms: 2_200, noted: true }, "opened");
   assert.deepEqual(noted.ux.map((u) => [u.code, u.what]), [["connect-late", "opened, its page first said no machine that can keep it is connected, then drew Connect, 2200ms in"]], "however soon");
-  // The longest of a record's waits, in one note.
-  offerTimed(noted, { drawn: true, ms: OFFER_SLOW_MS + 1, noted: false }, "after esc");
-  offerTimed(noted, { drawn: true, ms: 900, noted: true }, "after x");
-  assert.equal(noted.checks.offerMs, OFFER_SLOW_MS + 1);
-  assert.deepEqual(noted.ux.map((u) => u.what), [`after esc, its page was slow to draw Connect, ${OFFER_SLOW_MS + 1}ms in`]);
+  // One UX note a record: a wait the page's note stood in before one that was only slow, in either order; then the longer.
+  const said = (...waits) => {
+    const r = rec();
+    for (const [ms, stood, when] of waits) offerTimed(r, { drawn: true, ms, noted: stood }, when);
+    assert.equal(r.checks.offerMs, Math.max(...waits.map(([ms]) => ms)), "the longest wait, whichever is said");
+    return r.ux.map((u) => u.what);
+  };
+  const slow = [OFFER_SLOW_MS + 1, false, "after esc"];
+  const first = (when, ms) => [`${when}, its page first said no machine that can keep it is connected, then drew Connect, ${ms}ms in`];
+  assert.deepEqual(said([2_200, true, "opened"], slow), first("opened", 2_200));
+  assert.deepEqual(said(slow, [2_200, true, "opened"]), first("opened", 2_200));
+  assert.deepEqual(said([2_200, true, "opened"], [900, true, "after x"]), first("opened", 2_200));
+  assert.deepEqual(said([900, true, "after x"], slow, [2_200, true, "opened"]), first("opened", 2_200));
+  assert.deepEqual(said(slow, [OFFER_SLOW_MS + 9, false, "after x"]), [`after x, its page was slow to draw Connect, ${OFFER_SLOW_MS + 9}ms in`]);
+  assert.deepEqual(said([OFFER_SLOW_MS + 9, false, "after x"], slow), [`after x, its page was slow to draw Connect, ${OFFER_SLOW_MS + 9}ms in`]);
   // Never drawn: the finding says it, no note beside it.
   const never = rec();
   offerTimed(never, { drawn: false, ms: 20_050, noted: true }, "opened");
@@ -629,7 +639,7 @@ test("Tier 2: a Connect drawn late, or after the note that no machine is connect
   // Said in the report, and no finding.
   const md = markdown({ cells: [], records: [{ id: "aws", kind: "keys", cell: "phone-dark", phase: "linux", ...noted }], all: [] });
   assert.match(md, /P1: 0 · P2: 0 · UX notes: 1/);
-  assert.match(md, /- \*\*connect-late\*\* \(1\)\n {2}- aws@phone-dark: after esc, /);
+  assert.match(md, /- \*\*connect-late\*\* \(1\)\n {2}- aws@phone-dark: opened, /);
 });
 
 test("Tier 2: after a close, the note is no answer where Connect is owed", () => {
@@ -640,6 +650,116 @@ test("Tier 2: after a close, the note is no answer where Connect is owed", () =>
   assert.equal(offerLost({ connectBtn: null, stuck: "" }, "connect"), "after the close its page offers no Connect");
   assert.equal(offerLost({ connectBtn: null, stuck }, "note"), "", "none can keep it: the note is right");
   assert.equal(offerLost({ connectBtn: null, stuck: "" }, "note"), "after the close its page offers no Connect");
+});
+
+const [NOTE, CONNECT] = ["um-int-stuck", "um-int-connect"];
+const AWS = { id: "aws", name: "AWS", kind: "keys", flow: "api_key_guided", os: ["linux", "macos"], linux: true };
+const MAC = { ...AWS, id: "notes", name: "Notes", os: ["macos"], linux: false };
+
+/**
+ * One cell on a clock of its own, no sheet open: `drawn` is what its page shows, `[ms, class]` each (what stands is the
+ * last one due), its rows are the hub's until `rowsGo`, and `stop` ends the run at the first expression it is true of.
+ */
+function cellOf(t, drawn, { m = AWS, phase = "linux", rowsGo = 0, stop = () => false } = {}) {
+  let now = 0;
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(globalThis, "setTimeout", (f, ms) => {
+    now += ms;
+    queueMicrotask(f);
+  });
+  const stands = () => drawn.filter(([at]) => now >= at).at(-1)?.[1] ?? "";
+  const document = { querySelector: (q) => (q === ".us-page #us-t" ? { textContent: m.name } : q === `.us-page .${stands()}` ? {} : null), querySelectorAll: () => [] };
+  const run = async (x) => {
+    if (stop(x)) throw new Error("stopped here");
+    if (x === INSPECT) return { connectBtn: stands() === CONNECT ? { label: "Connect", disabled: false } : null, stuck: stands() === NOTE ? "None is." : "", pageWords: "", pageActs: ["Add a machine"], faults: [], ux: [] };
+    return new Function("document", "__pill", `return ${x}`)(document, { go: () => {} });
+  };
+  const until = async (x, ms) => {
+    for (const end = now + ms; now <= end; now += 50) {
+      const v = await run(x);
+      if (v) return v;
+    }
+    throw new Error("not in time");
+  };
+  const rows = (kind) => (kind === "integration_connection" && now < rowsGo ? [{ id: "con_1", integration_id: m.id }] : []);
+  const opts = { reps: new Set(), real: new Set(), closes: "one", errors: "none", index: () => 0 };
+  const ctx = { app: { run, until, send: async () => {} }, rows, opts, baseline: { conns: [] }, tag: CELLS[0], shotsDir: "", reopen: async () => {} };
+  const rec = { id: m.id, phase, checks: {}, findings: [], ux: [], errors: [], shots: [] };
+  return { ctx, rec, m, phase };
+}
+
+test("Tier 2: what a page owes is asked for as it is opened, after a close and before a refusal", async (t) => {
+  // The note, then Connect: read as an answer anywhere but where Connect is owed.
+  const flash = [[0, NOTE], [2_000, CONNECT]];
+  const late = (rec) => rec.ux.filter((u) => u.code === "connect-late").map((u) => u.what.split(",")[0]);
+  const stub = (mode) => (x) => x.includes(`"mode":"${mode}"`);
+  // `sweepOne`: up to its first Connect press, whose stub is the second it sets.
+  let stubs = 0;
+  const swept = cellOf(t, flash, { stop: (x) => stub("hang")(x) && ++stubs > 1 });
+  assert.deepEqual(late(await sweepOne(swept.ctx, swept.m, { phase: "linux", expectOffer: true })), ["opened"]);
+  const closed = cellOf(t, flash);
+  await closeAndCheck(closed.ctx, closed.rec, closed.m, "x");
+  assert.deepEqual([late(closed.rec), closed.rec.findings], [["after x"], []]);
+  const refused = cellOf(t, flash, { stop: stub("fail") });
+  await assert.rejects(errorPass(refused.ctx, refused.rec, refused.m, { tag: "raw", reason: "no", leak: /no/ }), /stopped here/);
+  assert.deepEqual(late(refused.rec), ["opened"]);
+  // Where no machine can keep it, the note is what is owed: nothing waited for, nothing said.
+  const none = cellOf(t, [[0, NOTE]], { m: MAC });
+  const rec = await sweepOne(none.ctx, none.m, { phase: "linux", expectOffer: false });
+  assert.deepEqual([rec.findings, rec.ux], [[], []]);
+  assert.ok(rec.ms < 1_000, `${rec.ms}`);
+  const shut = cellOf(t, [[0, NOTE]], { m: MAC });
+  await closeAndCheck(shut.ctx, shut.rec, shut.m, "x");
+  assert.deepEqual([shut.rec.findings, shut.rec.ux, shut.rec.checks], [[], [], {}]);
+});
+
+test("Tier 2: after a close, Connect is timed from when the sheet was gone, not from when its rows were", async (t) => {
+  const close = async (drawn, rowsGo) => {
+    const { ctx, rec, m } = cellOf(t, drawn, { rowsGo });
+    await closeAndCheck(ctx, rec, m, "x");
+    return { ms: rec.checks.offerMs, ux: rec.ux.map((u) => u.what), codes: rec.findings.map((f) => f.code) };
+  };
+  // Rows gone at 3 s, Connect at 4.5 s: 4.5 s to the member, not 1.5 s.
+  assert.deepEqual(await close([[4_500, CONNECT]], 3_000), { ms: 4_500, ux: ["after x, its page was slow to draw Connect, 4500ms in"], codes: [] });
+  // A note that came and went while the rows were waited for is still said.
+  assert.deepEqual(await close([[500, NOTE], [1_500, ""], [3_500, CONNECT]], 3_000), { ms: 3_500, ux: ["after x, its page first said no machine that can keep it is connected, then drew Connect, 3500ms in"], codes: [] });
+  // A Connect that stood while slow rows went was never late; one that went away again is timed to when it was back.
+  assert.deepEqual(await close([[0, CONNECT]], 6_000), { ms: 0, ux: [], codes: [] });
+  assert.deepEqual(await close([[0, CONNECT], [1_000, ""], [5_000, CONNECT]], 3_000), { ms: 5_000, ux: ["after x, its page was slow to draw Connect, 5000ms in"], codes: [] });
+  // Rows that never go are taken back by hand after 8 s, and the page is timed from there: the phantom is the finding.
+  assert.deepEqual(await close([[8_300, CONNECT]], Infinity), { ms: 300, ux: [], codes: ["phantom-row"] });
+});
+
+test("Tier 2: an overflow is named by what its element is, however it stands", () => {
+  assert.equal(namedBy("um-int-chips"), "um-int-chips");
+  for (const now of ["open", "active", "focus", "focused", "hover", "selected", "checked", "disabled", "loading", "busy", "is-open", "has-value"]) {
+    assert.equal(namedBy(`um-int-chips ${now}`), "um-int-chips", now);
+    assert.equal(namedBy(`${now}  um-int-chips\n`), "um-int-chips", now);
+  }
+  assert.equal(namedBy("um-int-qr-wait um-int-qr-later"), namedBy("um-int-qr-wait"), "a phone's wait, before its QR and after");
+  // What a kind of element is stays, and so does a name that only holds one of those words.
+  for (const c of ["u-btn pri", "u-note fault", "u-panel u-on-panel", "um-int-say um-int-now", "um-int-setup-on", "um-int-in-place", "u-toggle"]) assert.equal(namedBy(c), c);
+  assert.notEqual(namedBy("um-int-chips open"), namedBy("u-btn pri"));
+  for (const none of [null, undefined, "", "  ", "open is-busy"]) assert.equal(namedBy(none), "");
+});
+
+test("Tier 2: a read sheet names the first element that sticks out of it", () => {
+  // A 390px screen, its sheet as wide, and in the sheet's body one element 492px wide.
+  const box = (more) => ({ innerText: "", childNodes: [], style: {}, parentElement: null, getClientRects: () => [1], getBoundingClientRect: () => ({ left: 0, right: 390, top: 0, bottom: 800, width: 390, height: 800 }), getAttribute: () => null, closest: () => null, querySelector: () => null, querySelectorAll: () => [], ...more });
+  const faults = (cls) => {
+    const body = box({ scrollWidth: 390, clientWidth: 390 });
+    const wide = box({ innerText: "x", tagName: "DIV", parentElement: body, getBoundingClientRect: () => ({ left: 16, right: 492 }), getAttribute: (a) => (a === "class" ? cls : null) });
+    const sheet = box({ querySelector: (q) => (q === ".u-sheet-b" ? body : null), querySelectorAll: (q) => (q === ".u-sheet-b *" ? [wide] : []) });
+    const document = { body, documentElement: { scrollWidth: 390 }, querySelector: () => null, querySelectorAll: (q) => (q === ".u-sheet" ? [sheet] : []) };
+    const styleOf = () => ({ visibility: "visible", position: "static", overflowX: "visible", display: "block" });
+    return new Function("document", "getComputedStyle", "matchMedia", "innerWidth", "innerHeight", `return ${INSPECT}`)(document, styleOf, () => ({ matches: false }), 390, 800).faults;
+  };
+  const [plain] = faults("um-int-chips");
+  assert.deepEqual([plain.code, plain.first], ["content-overflow", "um-int-chips"]);
+  assert.match(plain.what, /^1 element\(s\) stick out of the sheet, first: um-int-chips 'x'$/);
+  assert.equal(faults("um-int-chips is-open")[0].first, "um-int-chips", "one element, one overflow");
+  assert.equal(faults("u-btn pri")[0].first, "u-btn pri");
+  for (const none of [null, "open"]) assert.equal(faults(none)[0].first, "div");
 });
 
 test("Tier 2: overflows of two elements are two lines in the report and two findings of a record", () => {

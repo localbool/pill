@@ -226,8 +226,9 @@ bash pill/scripts/render-homebrew-cask.sh --dmg "cask/Pill-v$v-macos-universal.d
   --deny-self-hosted-runners --out homebrew-tap/Casks/pill.rb
 ```
 
-`--commit` also requires that commit to be the tag's. It needs `gh` and `pill-release` on `PATH` (or `--pill-release <bin>`). Its other form, `--sha256` or
-`--sums`, takes a checksum on trust and is for tests alone.
+`--commit` also requires that commit to be the tag's. It needs `gh` on `PATH`, and a `pill-release` no older than the
+checkout's version: `--pill-release <bin>`, else the checkout's own (`pill/target/release/pill-release`), else
+the one on `PATH`. Its other form, `--sha256` or `--sums`, takes a checksum on trust and is for tests alone.
 
 ## Reproducing a release from source
 

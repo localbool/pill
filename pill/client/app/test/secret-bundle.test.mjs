@@ -4,13 +4,14 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(APP, "dist-secrets");
+const DEPLOY = resolve(APP, "../../scripts/deploy-app-pages.py");
 
 /** The custom properties `css` reads with no fallback and neither it nor `js` ever says. */
 function unsaid(css, js) {
@@ -49,6 +50,19 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   // Its own strict policy beside it.
   const headers = readFileSync(join(DIST, "_headers"), "utf8");
   for (const rule of ["default-src 'none'", "script-src 'self'", "worker-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "Referrer-Policy: no-referrer", "Cache-Control: no-store"]) assert.ok(headers.includes(rule), rule);
+  // Pages' default `Access-Control-Allow-Origin: *` taken off every path.
+  assert.match(headers, /^\/\*\n(?:  .*\n)*?  ! Access-Control-Allow-Origin\n/m);
+  // What a stable release publishes to secrets.pill.link (.github/workflows/deploy-app-pages.yml): the deploy's own check
+  // takes this build, and it says what it was built from, which is read and never published.
+  const deploy = (...args) => spawnSync("python3", ["-I", DEPLOY, "--project", "pill-secrets", "--dist", DIST, ...args], { encoding: "utf8" });
+  const checked = deploy("--check");
+  assert.equal(checked.status, 0, checked.stderr);
+  // As a release's build is checked: against its own public/ folder.
+  const released = deploy("--check", "--source", join(APP, "secrets/public"));
+  assert.equal(released.status, 0, released.stderr);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(DIST, "pill-build.json"), "utf8"))).sort(), ["app_version", "commit", "dirty"]);
+  const manifest = JSON.parse(deploy("--dry-run").stdout);
+  assert.ok(manifest["/index.html"] && !manifest["/pill-build.json"] && !manifest["/_headers"]);
 });
 
 test("the form's modules take the sync package's modules one by one, never the whole of it or the app's", () => {

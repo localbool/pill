@@ -58,6 +58,7 @@ const STAYS_OUT = [
   "pill/mobile/scripts/boat-mobile-check.sh",
   "pill/mobile/scripts/swift-source.mjs",
   "pill/mobile/scripts/kotlin-source.mjs",
+  "pill/mobile/scripts/gradle-libraries.mjs",
   // The F-Droid repository's site and tools, which take a built app as it is.
   "pill/mobile/fdroid/index.html.tmpl",
   "pill/mobile/fdroid/render-site.mjs",

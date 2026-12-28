@@ -344,6 +344,7 @@ function envNames(m) {
   for (const s of m.auth?.secrets ?? []) if (s.env) out.push([`auth.secrets ${s.name}`, s.env]);
   if (m.profiles?.config_dir_env) out.push(['profiles.config_dir_env', m.profiles.config_dir_env]);
   if (m.profiles?.profile_env_var) out.push(['profiles.profile_env_var', m.profiles.profile_env_var]);
+  if (m.profiles?.session_scope_env) out.push(['profiles.session_scope_env', m.profiles.session_scope_env]);
   if (m.auth?.vault?.session_env) out.push(['auth.vault.session_env', m.auth.vault.session_env]);
   // Every way in: its fields', vault's and OAuth token's variables.
   for (const [at, way] of [['auth', m.auth], ...(m.auth?.providers ?? []).map((p) => [`auth.providers[${p.id}]`, p])]) {
@@ -990,13 +991,28 @@ const POLICIES = {
     if (m.runtime?.env_overrides?.BSK_UPDATE_MANIFEST_URL !== '') err('bsk fetches its update manifest from Tencent COS and GitHub every 30 minutes unless BSK_UPDATE_MANIFEST_URL is set empty');
     const readOnly = m.runtime?.tier_subcommands?.read_only ?? [];
     if (!readOnly.length) err('Your Browser\'s Read-only level lists what it may run (runtime.tier_subcommands.read_only, ruling 34)');
-    const acts = ['click', 'fill', 'type', 'press', 'evaluate', 'navigate', 'open', 'goto', 'upload', 'download', 'cookies', 'storage', 'close', 'daemon', 'mcp', 'hover', 'drag', 'select', 'focus', 'blur', 'wheel', 'scroll-to', 'reload', 'navigate-back', 'navigate-forward', 'record', 'video', 'cooperate', 'step', 'plan', 'recipe', 'dialog', 'operation', 'emulate', 'window', 'request-help', 'debug', 'sync', 'update', 'install-skill'];
+    const acts = ['click', 'fill', 'type', 'press', 'evaluate', 'navigate', 'open', 'goto', 'upload', 'download', 'cookies', 'storage', 'close', 'daemon', 'mcp', 'hover', 'drag', 'select', 'focus', 'blur', 'wheel', 'scroll-to', 'reload', 'navigate-back', 'navigate-forward', 'eval', 'js', 'back', 'forward', 'scroll', 'browser', 'record', 'video', 'cooperate', 'step', 'plan', 'recipe', 'dialog', 'operation', 'emulate', 'window', 'request-help', 'debug', 'sync', 'update', 'install-skill'];
     for (const prefix of readOnly) if (acts.includes(prefix[0]) || (prefix[0] === 'tab' && prefix[1] !== 'list')) err(`Read-only may not run ${JSON.stringify(prefix)}: it acts`);
     if (m.profiles?.multi_profile !== true || m.profiles?.config_dir_scope !== 'per_machine') err('Your Browser pairs another browser as another profile, all on one bsk service per machine: multi_profile true, config_dir_scope per_machine');
     if (m.category !== 'web_media_design' || m.subcategory !== 'web') err('Your Browser sits on Web, Media & Design, Web');
     if (m.runtime?.execution_locality !== 'local_host_only' || m.runtime?.proxy_allowed !== false || m.runtime?.per_machine !== true) err('Your Browser is one machine\'s browser: local_host_only, proxy_allowed false, per_machine true');
     if (m.runtime?.env_overrides?.BSK_AUTO_UPDATE !== 'off') err('bsk updates itself unless BSK_AUTO_UPDATE=off');
     for (const words of [['update'], ['install-skill'], ['daemon', 'start'], ['daemon', 'restart'], ['daemon', 'trust-local'], ['browser']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}`);
+    // One bsk service holds every profile's sessions: no call names
+    // another's browser or scope, ends them all, or lists their ids
+    // (AUDIT.md, "Sessions across profiles").
+    for (const [flag, subcommand] of [['--browser'], ['--scope'], ['--all', ['session', 'stop']], ['--all', ['close']], ['--json', ['status']]]) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !f.tier && deepEqual(f.subcommand ?? null, subcommand ?? null))) err(`Your Browser must block ${flag} on ${subcommand ? subcommand.join(' ') : 'every call'}: it reaches another profile's sessions`);
+    for (const words of [['session', 'list'], ['logs'], ['ledger']]) {
+      if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}: it names every profile's sessions`);
+      for (const prefix of readOnly) if (words.every((word, i) => prefix[i] === word)) err(`Read-only may not run ${JSON.stringify(prefix)}: it names every profile's sessions`);
+    }
+    // One recording for the machine, and `record stop` names no browser or
+    // session: both are blocked until upstream tells them apart.
+    if (!has(m.runtime?.blocked_subcommands, ['record'])) err('Your Browser must block ["record"]: record stop ends any profile\'s recording and is given its trace');
+    if (m.profiles?.session_scope_env !== 'BSK_SCOPE') err('Your Browser keeps each profile\'s sessions under its own name: profiles.session_scope_env BSK_SCOPE');
+    const bound = (m.profiles?.arg_bindings ?? []).map((b) => [b.subcommand.join(' '), b.flag, b.field, b.unless_flag ?? null]);
+    const binds = [['session start', null], ['open', null], ['recipe run', '--session'], ...['status', 'stop', 'save', 'list', 'discard'].map((sub) => [`video ${sub}`, null])].map(([sub, unless]) => [sub, '--browser', 'browser_id', unless]);
+    if (!deepEqual(bound, binds)) err(`Your Browser binds the profile's browser_id to --browser on every command that picks one: ${binds.map(([sub]) => sub).join(', ')}`);
     if (m.auth?.flow !== 'extension_pair') err('Your Browser signs in with extension_pair');
     const stores = Object.fromEntries((m.auth?.extension_pair?.stores ?? []).map((s) => [s.browser, s.url]));
     const CWS = 'https://chromewebstore.google.com/detail/hhcmgoofomhgciiibhipgmgkgnoenaoi';
@@ -4244,6 +4260,7 @@ async function selfTest() {
   ok(reservedAt('runtime.env_overrides', 'PILL_THREAD_ID') && reservedAt('runtime.env_overrides', 'pill_thread_id'), 'an override never forges the thread pill-node sets');
   ok(reservedAt('auth.secrets s', 'PILL_THREAD_ID'), 'a secret never takes the thread pill-node sets');
   ok(reservedAt('profiles.config_dir_env', 'PILL_THREAD_ID'), 'a config folder never takes the thread pill-node sets');
+  ok(envNames({ profiles: { session_scope_env: 'PILL_THREAD_ID' } }).some(([where, n]) => where === 'profiles.session_scope_env' && reservedAt(where, n)) && !reservedAt('profiles.session_scope_env', 'BSK_SCOPE'), 'a session scope takes no reserved variable');
   ok(!reservedAt('profiles.config_dir_env', 'BAKU_RUNTIME_DIR') && reservedAt('profiles.config_dir_env', 'XDG_CONFIG_HOME') && reservedAt('profiles.config_dir_env', 'GEM_HOME'), 'a config folder may be one the node isolates, nothing else it reserves');
   {
     const notes = JSON.parse(readFileSync(join(ROOT, 'apple-notes', 'pill-plugin.json'), 'utf8'));
@@ -5305,6 +5322,42 @@ async function selfTest() {
     for (const [platform, url] of Object.entries(JSON.parse(readFileSync(bskPath, 'utf8')).install.download_urls)) {
       const want = platform.startsWith('windows_') ? 'pill-tech/pill-browserskill' : 'Tencent/BrowserSkill';
       ok(downloadProblem(bsk, url) === null && releaseOf(bsk, url).repo === want, `Your Browser's ${platform} program is a release of ${want} (${url})`);
+    }
+  }
+  // The Your Browser rule: the shipped manifest passes; each way back into
+  // another profile's sessions is caught.
+  if (existsSync(bskPath)) {
+    const shipped = JSON.parse(readFileSync(bskPath, 'utf8'));
+    const says = (m) => {
+      const out = [];
+      POLICIES['dev.pill.your-browser'](m, (why) => out.push(why));
+      return out;
+    };
+    ok(says(shipped).length === 0, `the shipped Your Browser manifest holds its rule: ${says(shipped).join('; ')}`);
+    const unflag = (flag, sub) => (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag || (f.subcommand ?? []).join(' ') !== sub); };
+    const unblock = (words) => (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((p) => p.join(' ') !== words); };
+    for (const [what, why, weaken] of [
+      ['a caller names a browser', 'must block --browser on every call', unflag('--browser', '')],
+      ['a caller names a scope', 'must block --scope on every call', unflag('--scope', '')],
+      ['a scope blocked at one level alone', 'must block --scope on every call', (m) => { m.runtime.blocked_flags.find((f) => f.flag === '--scope').tier = 'read_only'; }],
+      ['close --all', 'must block --all on close', unflag('--all', 'close')],
+      ['session stop --all', 'must block --all on session stop', unflag('--all', 'session stop')],
+      ['status --json', 'must block --json on status', unflag('--json', 'status')],
+      ['session list', 'must block ["session","list"]', unblock('session list')],
+      ['logs', 'must block ["logs"]', unblock('logs')],
+      ['ledger', 'must block ["ledger"]', unblock('ledger')],
+      ['ledger blocked in part', 'must block ["ledger"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((p) => (p[0] === 'ledger' ? ['ledger', 'status'] : p)); }],
+      ['Read-only ledger status', 'Read-only may not run ["ledger","status"]', (m) => { m.runtime.tier_subcommands.read_only.push(['ledger', 'status']); }],
+      ['record', 'must block ["record"]', unblock('record')],
+      ...['start', 'stop'].map((sub) => [`only record ${sub} blocked`, 'must block ["record"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((p) => (p[0] === 'record' ? ['record', sub] : p)); }]),
+      ['one scope for every profile', 'session_scope_env BSK_SCOPE', (m) => { delete m.profiles.session_scope_env; }],
+      ['a video command left unbound', 'on every command that picks one', (m) => { m.profiles.arg_bindings = m.profiles.arg_bindings.filter((b) => b.subcommand.join(' ') !== 'video list'); }],
+      ["open's binding let go by a flag", 'on every command that picks one', (m) => { m.profiles.arg_bindings.find((b) => b.subcommand[0] === 'open').unless_flag = '--session'; }],
+      ...['eval', 'js', 'back', 'forward', 'scroll', 'browser'].map((word) => [`Read-only ${word}`, `Read-only may not run ["${word}"]`, (m) => { m.runtime.tier_subcommands.read_only.push([word]); }]),
+    ]) {
+      const m = JSON.parse(JSON.stringify(shipped));
+      weaken(m);
+      ok(says(m).some((said) => said.includes(why)), `Your Browser: ${what} is refused (${says(m).join('; ') || 'nothing said'})`);
     }
   }
   // The ElevenLabs rule: the shipped manifest passes; each weakening is caught.

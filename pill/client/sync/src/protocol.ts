@@ -3,7 +3,7 @@
 // again whenever it changes.
 
 import type { OauthCaptureSaid, TerminalEventFrame, TerminalGet } from "./frames.js";
-import type { AnyRow, Expect, ThreadPageBucket, HarnessSignInAction, HarnessUpdatesAction, PageAuthClientAction, PageAuthScope, PageAuthStatus, Json, Piece, Rejected, Row, UsageChange, UsageFilter, UsageGroup, UsageRange, UsageTickFrame, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
+import type { AnyRow, Expect, ThreadPageBucket, HarnessSignInAction, HarnessUpdatesAction, PageAuthClientAction, PageAuthScope, PageAuthStatus, Json, Piece, Rejected, Row, UsageChange, UsageFilter, UsageGroup, UsageRange, UsageTickFrame, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { LineState } from "./line.js";
 import type { ListSpec } from "./lists.js";
 import type { ThreadSearchKind } from "./uiPrefs.js";
@@ -272,6 +272,10 @@ export type ToWorker =
   | { op: "trust_hub_key" }
   /** Whether the line is taken as on a slow link (`Status.lowBandwidth`): kept for the session. */
   | { op: "low_bandwidth"; mode: LowBandwidth }
+  /** Whether live pictures of screens are held back while the line is on a slow link (`Status.liveScreensDeferred`): kept for the session. */
+  | { op: "defer_live_screens"; defer: boolean }
+  /** Whether a thread's live pictures come all the same: kept until this client has the thread on screen no more. */
+  | { op: "live_screen"; thread: string; allow: boolean }
   /** Whether this device is in use now (`notifications_v1`): kept, and said again on every welcome. */
   | { op: "focus"; focused: boolean; surface?: string }
   /** This device takes pushes (`notifications_v1`): kept for the session, and said again on every welcome. */
@@ -384,6 +388,11 @@ export interface Status {
    */
   slowLink: boolean;
   lowBandwidth: LowBandwidth;
+  /**
+   * The hub holds back the live pictures of screens on this line, but those of the threads asked for
+   * (`Pill.allowLiveScreen`): the page asked for that, the line is taken as slow, and the hub can.
+   */
+  liveScreensDeferred?: true;
   /** How far the line and the catch-up are: for a screen that shows it. */
   sync?: SyncProgress;
   why?: string;
@@ -515,6 +524,8 @@ export type ToPage =
   | { op: "usage_tick"; tick: Omit<UsageTickFrame, "t"> }
   /** A live computer-use frame of a thread this client has open (`CuaPipFrameEvent`): handed on, never kept. */
   | { op: "cua_pip"; frame: Omit<CuaPipFrame, "t"> }
+  /** A thread's live screens as they stand now, whole (`Pill.liveScreen`): whether its pictures are asked for, and what is held back. */
+  | { op: "live_screen"; thread: string; allowed: boolean; held: LiveScreenHeld[] }
   /** One event of a terminal this line watches (`terminal_event`): handed on, never kept. */
   | { op: "terminal_event"; frame: Omit<TerminalEventFrame, "t"> }
   /** A live frame of a metered integration session of a thread this client has open (`IntegrationPipFrameEvent`): handed on, never kept. */

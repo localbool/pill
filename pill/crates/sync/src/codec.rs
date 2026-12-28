@@ -183,8 +183,8 @@ pub enum Unread {
     Failed { req: u64, why: CodecError },
     /// A command with its id: refused as invalid.
     Refused { id: CommandId, why: CodecError },
-    /// What is on screen (`open`, `close`, `view`, `board`): nothing is
-    /// changed, nothing is answered.
+    /// What is on screen (`open`, `close`, `view`, `board`), or how
+    /// the line is paced (`pace`): nothing is changed, nothing is answered.
     Ignored { t: &'static str, why: CodecError },
     /// Anything else: the line closes, as it always has.
     Close(CodecError),
@@ -277,6 +277,7 @@ fn unread_as(frame: &serde_json::Value, why: serde_json::Error, bytes: bool) -> 
         "close" => Unread::Ignored { t: "close", why },
         "view" => Unread::Ignored { t: "view", why },
         "board" => Unread::Ignored { t: "board", why },
+        "pace" => Unread::Ignored { t: "pace", why },
         _ => Unread::Close(why),
     }
 }
@@ -417,6 +418,7 @@ mod tests {
             (r#"{"t":"close","thread":"thr_bad"}"#, "close"),
             (r#"{"t":"view","project":"prj_bad"}"#, "view"),
             (r#"{"t":"board","project":"prj_bad"}"#, "board"),
+            (r#"{"t":"pace","low_bandwidth":true,"defer_live_screens":true,"live_screen_threads":["thr_bad"]}"#, "pace"),
         ] {
             match read(json) {
                 Err(Unread::Ignored { t: ignored, .. }) => assert_eq!(ignored, t),

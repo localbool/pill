@@ -1,9 +1,10 @@
 // The model capability controls and the composer's "by path" chips (`multimodal_input_controls`, src/features.ts) on
 // the real hub, in Chrome. The same walk on hubs that do not offer them, Stable and Redpill (the part is
-// `FeatureStage::Hidden`), and on one told to by name: an account's models and their tags, the capabilities of a model
-// and of a provider being added, pill-router's models, and files pasted for Claude Code. Then a model's capabilities
-// changed in place and kept. Then one page, open all the while, as its hub stops offering them, offers them again, and
-// restarts with nothing changed.
+// `FeatureStage::Hidden`), and on one told to by name: an account's models and their tags, what a model's editor offers
+// (the editor itself is `provider_model_picker`'s, on every hub), the capabilities of a model being added (a provider
+// being added asks for none), pill-router's models, and files pasted for Claude Code. Then a model's capabilities changed
+// in place and kept. Then one page, open all the while, as its hub stops offering them, offers them again, and restarts
+// with nothing changed.
 //
 //   CHROME=… node --test test/multimodal-live.test.mjs   (needs pill/target/release/pill-hub and a vite build)
 
@@ -109,6 +110,12 @@ async function walk(app, thread) {
   await sleep(700);
   said.modelTags = await app.run(tags(MODEL));
   said.edits = await app.run(EDITS);
+  const edit = `${row(MODEL)}.querySelector('button[aria-label^="Capabilities of"]')`;
+  await app.run(`(${edit}.click(), true)`);
+  await app.until(`!!${row(MODEL)}.querySelector('.acx-edit .acx-cap')`, 10_000);
+  said.editor = await app.run(media(".us-page .acx-m .acx-edit .acx-cap .kl"));
+  await app.run(`(${edit}.click(), true)`);
+  await app.until("!document.querySelector('.us-page .acx-edit')", 10_000);
 
   await app.run("(() => { const i = document.querySelector('.us-page .acx-addm input'); i.focus(); i.value = 'claude-lab-1'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()");
   await app.until("!!document.querySelector('.us-page .acx-addm details .acx-cap')", 10_000);
@@ -119,7 +126,7 @@ async function walk(app, thread) {
   const custom = "[...document.querySelectorAll('.us-page .acx-add li.acx-preset button.u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Custom')";
   await app.until(`!!${custom}`, 20_000);
   await app.run(`(${custom}.click(), true)`);
-  await app.until("!!document.querySelector('.us-page form[aria-label=\"Add Custom\"] .acx-cap')", 10_000);
+  await app.until("!!document.querySelector('.us-page form[aria-label=\"Add Custom\"] input[type=password]')", 10_000);
   await sleep(300);
   said.addProvider = await app.run(media('.us-page form[aria-label="Add Custom"] .acx-cap .kl'));
 
@@ -137,9 +144,11 @@ const HIDDEN = {
   offered: false,
   // As before the part: the PDF the record says it takes is not spoken of.
   modelTags: ["Vision"],
-  edits: 0,
+  // An API provider's models are each changed in place on every hub, with no word of PDFs, audio or video.
+  edits: 2,
+  editor: ["Vision"],
   addModel: ["Vision"],
-  addProvider: ["Vision"],
+  addProvider: [],
   router: { "claude-opus-5-6": ["Anthropic"], "gemini-4-neon": ["Chat"], "gpt-6-sol": ["Responses"] },
   chips: [["audio", "", false], ["pdf", "", false]],
 };
@@ -147,8 +156,10 @@ const SHOWN = {
   offered: true,
   modelTags: ["Vision", "PDF"],
   edits: 2,
+  editor: ["Vision", "PDF", "Audio", "Video"],
   addModel: ["Vision", "PDF", "Audio", "Video"],
-  addProvider: ["Vision", "PDF", "Audio", "Video"],
+  // A provider is added with no word on what its models can do: that is said a model at a time, on its page.
+  addProvider: [],
   router: { "claude-opus-5-6": ["Anthropic", "Vision", "PDF"], "gemini-4-neon": ["Chat", "Vision", "PDF", "Audio", "Video"], "gpt-6-sol": ["Responses", "Vision"] },
   chips: [["audio", "by path", true], ["pdf", "", false]],
 };

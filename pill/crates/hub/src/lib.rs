@@ -132,6 +132,7 @@ pub mod placement;
 pub mod places;
 pub mod relay;
 pub mod mobility;
+pub mod models_dev;
 pub mod sandboxes;
 pub mod secret_leases;
 pub mod sandbox_git;
@@ -823,6 +824,7 @@ impl Hub {
             ids: ids.clone(),
             trusted: gateway::trusted_of(config.gateway_settings.as_deref()),
             trier: std::sync::OnceLock::new(),
+            models_dev: models_dev::ModelsDev::default(),
             lines: clients::Lines::default(),
             owner_steps: integrations::OwnerStepRegistry::default(),
             secret_leases: secret_leases::SecretLeaseRegistry::default(),
@@ -962,6 +964,7 @@ impl Hub {
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
             let card_blocks = way.offers_feature(cards::blocks::FEATURE);
+            let models_search = way.offers_feature(models_dev::FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -985,6 +988,8 @@ impl Hub {
                 let catalog = if login_anywhere { catalog } else { catalog.without_login_anywhere() };
                 // Nor of cards composed of blocks, which no screen draws.
                 let catalog = if card_blocks { catalog } else { catalog.without_card_blocks() };
+                // Nor is the search of models.dev, where the hub makes none.
+                let catalog = if models_search { catalog } else { catalog.without_models_search() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }
@@ -1636,6 +1641,8 @@ impl Hub {
             integrations::web_deploy::listen(&way);
             // A lease a member's yes lent is held live from the answer.
             secret_leases::listen(&way);
+            // An unlock still waiting is shown as the kind its item is now.
+            vault_unlock::listen(&way);
             // *Keep in-app only* takes a card's live link down from the
             // answer, whether or not its agent takes it up.
             cards::listen(&way);

@@ -2944,6 +2944,7 @@
           "config_dir_env",
           "default_profile",
           "config_dir_scope",
+          "session_scope_env",
           "extra_dir_envs",
           "file_envs",
           "seed_files",
@@ -3117,10 +3118,14 @@
             ]
           }
         },
+        "session_scope_env": {
+          "$ref": "#/$defs/secret_env_name",
+          "description": "A variable set to a name no other profile has (`pill.<integration id>.<profile>`, and on an agent's call its thread after it), for a tool whose one service keeps each caller's session under the name it gives (Your Browser: `BSK_SCOPE`): a call that names no session finds its own, never another profile's. Only for a `cli`; a variable no secret, field, folder, file or override has. Block any flag that says the name instead (`--scope`) in `runtime.blocked_flags`."
+        },
         "arg_bindings": {
           "type": "array",
           "description": "Arguments a profile's own value fills on an agent's call: on `subcommand`, `flag` and the profile's `field` (Your Browser: `{ \"subcommand\": [\"session\", \"start\"], \"flag\": \"--browser\", \"field\": \"browser_id\" }`, the browser that profile is paired with), put right after the subcommand. The flag must be one `runtime.blocked_flags` keeps from callers there, so no call reaches another profile's; the value is a plain id, never a secret.",
-          "maxItems": 8,
+          "maxItems": 16,
           "items": {
             "type": "object",
             "propertyNames": {
@@ -3151,7 +3156,7 @@
               "unless_flag": {
                 "type": "string",
                 "pattern": "^--?[^\\s=-][^\\s=]*$",
-                "description": "Not bound when the caller passes this flag (`--session`: a session it names already has its browser)."
+                "description": "Not bound when the caller gives this flag a value (`--session s-1`: a session it names already has its browser). An empty one (`--session=`) names none: still bound."
               }
             },
             "required": [
@@ -8613,6 +8618,27 @@
               "profiles": {
                 "type": "object",
                 "properties": { "isolate_home": { "const": false } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "profiles": {
+                "type": "object",
+                "required": ["session_scope_env"]
+              }
+            },
+            "required": ["profiles"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": { "mode": { "const": "cli" } }
               }
             }
           }

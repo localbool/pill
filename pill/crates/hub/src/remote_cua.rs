@@ -452,6 +452,11 @@ impl Inner {
     /// turn no call of it is passed on, and each under way is cancelled now.
     /// A thread with no open turn has nothing to stop here.
     pub(super) fn remote_cua_stop_thread(&self, thread: &ThreadId) {
+        // Nor is a picture of its desktop held back for anyone, whenever the
+        // machine lets go of it.
+        if let Some(lines) = self.lines.get() {
+            lines.cua_ended(thread);
+        }
         let mark = self.transcripts.view(thread).filter(|v| v.turn_open).map(|v| v.started_seq as i64);
         let (to_caller, to_target) = {
             let mut state = self.remote_cua.state();

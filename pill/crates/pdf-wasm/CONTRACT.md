@@ -94,6 +94,20 @@ An empty op list returns the input bytes unchanged (`mode: "unchanged"`).
 | `set_pages` | `order: number[]` (indices into the pages as they are now; repeat = duplicate, omit = delete) | `SetPages` |
 | `redact` | `areas: [{page, rects: Rect[]}], fill? ([0,0,0])` | `Redact` (true removal, forces rewrite) |
 
+A text box's words are drawn in Helvetica, which has Windows-1252: ASCII,
+Latin-1 and `€ ‚ ƒ „ … † ‡ ˆ ‰ Š ‹ Œ Ž ‘ ’ “ ” • – — ˜ ™ š › œ ž Ÿ`, and line
+breaks. Any other letter is refused (`op_failed`, "no font on this system has
+'→' (U+2192) for a text box"), the same whether `text_box` places the box,
+`edit_note` changes its words or `move_annot` draws it again, and the same
+before and after the stamps' faces are in (`add_bundled_font`): they never lend
+a text box a letter. So a box another program saved with such a letter can be
+removed or given other words, not moved. A box in another standard font takes
+the same letters; one in Symbol or ZapfDingbats, the characters U+0020 to
+U+00FF, each drawn as that code of the font. The 17 of these letters Darkline
+doesn't set itself (`š`, `œ` and the like) need a Latin-1 letter the words
+don't use, so words with nearly all of Latin-1 can be refused one. A `note`
+takes any text.
+
 A text, drop-down or list field's words are drawn in the form's own font, or,
 where that lacks any of them, all in one face compiled in and embedded as a
 subset: Liberation Sans (Greek, Cyrillic, Hebrew, more of Latin), then Vazirmatn

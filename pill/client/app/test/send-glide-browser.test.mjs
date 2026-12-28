@@ -213,7 +213,10 @@ function cases(page, sizes) {
       const said = early.find((f) => f.kind);
       // From the press itself: a slow machine draws the message late, and what is said of it no later.
       const quiet = said.t - (await page().run(`window.__sentAt`));
-      assert.ok(quiet >= 440, `nothing said for a moment: ${quiet} ms`);
+      assert.ok(quiet >= 440, `nothing said under it for a moment: ${quiet} ms`);
+      // The head all that while, from the first frame the message is drawn in: never the word it had before.
+      const alone = early.filter((f) => f.me !== null && !f.kind);
+      assert.deepEqual([...new Set(alone.map((f) => f.head))], ["Sending"], `the head says it at once: ${J(alone.map((f) => [f.t - alone[0].t, f.head]))}`);
       // Where it stands once it is there: a slow machine can say what it waits on while it is still on its way.
       const sending = await page().until(`(() => { const s = ${STATE(ASK)}; return s.anchor === 'anchored' && s.kind === 'sending' && s; })()`, 10_000);
       assert.deepEqual([sending.says, sending.head, sending.tkH, await page().run(listed)], ["Sending", "Sending", 32, 0]);

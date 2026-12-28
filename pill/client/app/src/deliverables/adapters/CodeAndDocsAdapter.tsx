@@ -12,7 +12,7 @@
 //   inclusive). Notes show as annotations under their last line; choosing one marks it in place, without drawing the
 //   file again.
 // - Markdown: drawn by the app's own Markdown renderer (`md/Words`, no raw HTML), its ```` ```mermaid ```` blocks drawn
-//   by the app's diagram frame (`wiki/Mermaid`: `securityLevel: "strict"`, in a sandboxed frame, shown back as an
+//   by the app's diagram frame (`wiki/Mermaid`: `securityLevel: "stricter"`, in a sandboxed frame, shown back as an
 //   `<img>`, never markup). Headings are its outline. Chosen words are a `text` selector: its UTF-16 offsets (spanning
 //   exactly the chosen text) only when the source holds the words once, or as many times as the page shows them (then
 //   the same copy); otherwise the quote alone, with the words around it as the reader saw them.

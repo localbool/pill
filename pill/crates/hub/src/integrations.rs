@@ -1334,6 +1334,14 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     if let Some(name) = spec.config_dir_env.as_ref().filter(|name| !isolated(name)) {
         profile_env.insert(name.clone(), config_dir.to_owned());
     }
+    // The name its sessions go under in a service a machine's profiles
+    // share (`profiles.session_scope_env`: `BSK_SCOPE`), no other profile's:
+    // an agent's call puts its thread after it ([`scope_to_thread`]).
+    if let Some(name) = &spec.session_scope_env {
+        if profile_env.insert(name.clone(), format!("pill.{}.{profile}", manifest.id)).is_some() {
+            return Err(format!("{}'s manifest names {name} twice for a profile", entry.name()));
+        }
+    }
     // A manifest whose variables the node would refuse fails here, when the
     // run is planned.
     let secret_envs: Vec<String> = manifest.secret_envs().into_iter().collect();
@@ -1563,6 +1571,18 @@ fn pins_jar(args: &[String]) -> bool {
 fn pinned_split<'a>(program: &str, prefix: &[String], manifest: &'a [String]) -> (Vec<String>, &'a [String]) {
     let pinned = pinned_len(is_interpreter(program), manifest);
     (manifest[..pinned].iter().chain(prefix).cloned().collect(), &manifest[pinned..])
+}
+
+/// An agent's `run` with its sessions kept under a name of its thread's own
+/// too (`profiles.session_scope_env`). A tool that starts or finds a session
+/// by that name would otherwise put two threads of one profile in one: `bsk
+/// session start` takes the name, and `bsk open` works in whatever holds it.
+/// A thread that means another's session names it.
+fn scope_to_thread(entry: &Entry, run: &mut IntegrationRunSpec, thread: &ThreadId) {
+    if let Some(scope) = entry.manifest.profile_spec().session_scope_env.and_then(|name| run.profile_env.get_mut(&name)) {
+        scope.push('.');
+        scope.push_str(thread.as_str());
+    }
 }
 
 /// A planned run's profile's bound arguments filled into `argv`
@@ -3809,6 +3829,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // node: a level's own (Stripe Link's read-only `--include`) too.
     let tier = effective_tier(&entry, granted).unwrap_or(granted);
     let mut run = plan_profile(&entry, profile.as_ref(), plan_run_held(&entry, &slug, access.capability_tier, granted, tier, &argv)?)?;
+    scope_to_thread(&entry, &mut run, thread);
     // Held to the live manifest's levels too: a connection kept before the
     // record kept them, and a legacy grant past them, run no higher.
     tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own_tier, &argv).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
@@ -4425,7 +4446,7 @@ pub fn effective_runtime_for_opening(store: &SqliteStore, row: &Thread) -> Resul
             (next.turn_in_sandbox, next.turn_sandbox_provider) = (false, None);
         }
         if left_in_vm {
-            (next.turn_in_vm, next.turn_placed_in_vm) = (false, None);
+            (next.turn_in_vm, next.turn_placed_in_vm, next.turn_vm_host, next.turn_vm_marked) = (false, None, None, false);
         }
         next
     });
@@ -11224,9 +11245,11 @@ pub(crate) mod tests {
         let rules = browser.tier_rules();
         let reads = rules.read_only.clone().expect("a read-only list");
         // `session list` left the list in A3b-2 (blocked: it would list
-        // every browser's sessions).
-        assert_eq!(reads.len(), 18, "{reads:?}");
+        // every browser's sessions), and `logs` after it: the helper's one log
+        // names every profile's sessions, as does `ledger status` with none live.
+        assert_eq!(reads.len(), 16, "{reads:?}");
         assert!(!reads.contains(&v(&["session", "list"])));
+        assert!(!reads.iter().any(|read| read[0] == "logs" || read[0] == "ledger"));
         for read in &reads {
             let mut argv = read.clone();
             argv.push("--json".into());
@@ -13974,27 +13997,78 @@ pub(crate) mod tests {
         let mut row = with_values(7, "your-browser", None, &[("browser_id", "b-2"), ("browser_app", "Google Chrome"), ("browser_name", "Chrome 2")]);
         row.slug = "chrome-2".into();
         let run = plan_profile(&browser, Some(&row), plan_run(&browser, "chrome-2", &v(&["session", "start", "--json"])).unwrap()).unwrap();
-        assert_eq!(run.arg_bindings.len(), 4, "session start, open, record start and recipe run: {:?}", run.arg_bindings);
+        assert_eq!(run.arg_bindings.len(), 8, "session start, open, recipe run and five of video: {:?}", run.arg_bindings);
         assert_eq!(run.arg_bindings[0], ArgBinding { subcommand: v(&["session", "start"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: None });
         assert_eq!(pill_proto::integrations_exec::bind_args(&run.arg_bindings, &run.prefix_args, &run.fixed_args, &run.argv).unwrap(), v(&["session", "start", "--browser", "b-2", "--json"]));
         // A caller's own `--browser` is refused when planned.
-        for argv in [v(&["session", "start", "--browser", "b-1"]), v(&["session", "start", "--browser=b-1"])] {
+        for argv in [v(&["session", "start", "--browser", "b-1"]), v(&["session", "start", "--browser=b-1"]), v(&["video", "list", "--browser", "b-1"])] {
             assert!(plan_run(&browser, "chrome-2", &argv).unwrap_err().contains("--browser"), "{argv:?}");
         }
+        // Its stored recordings are its own browser's, and an empty
+        // `--session` leaves no call to whichever session `bsk` finds.
+        let ran = |argv: &[&str]| bound_args(&run, &v(argv)).unwrap();
+        for sub in ["status", "stop", "save", "list", "discard"] {
+            assert_eq!(ran(&["video", sub, "--json"]), v(&["video", sub, "--browser", "b-2", "--json"]));
+        }
+        for empty in [&["open", "--session=", "x"][..], &["open", "--session", "", "x"]] {
+            assert_eq!(ran(empty), [&v(&["open", "--browser", "b-2"])[..], &v(&empty[1..])].concat());
+        }
+        // `open` in a named session names the browser too, and `bsk` refuses
+        // one in another's (`#84626` P2-2); `recipe run` takes not both.
+        assert_eq!(ran(&["open", "--session", "s-1", "x"]), v(&["open", "--browser", "b-2", "--session", "s-1", "x"]));
+        assert_eq!(ran(&["recipe", "run", "r", "--session", "s-1"]), v(&["recipe", "run", "r", "--session", "s-1"]));
         // A profile paired before Wave A3b-2, or not paired yet, binds no
         // browser: a call that would be bound is refused, never run on
         // whichever browser is online; one that is not bound runs.
         let old = plan_profile(&browser, Some(&profile(8, "Old")), plan_setup(&browser, "old").unwrap()).unwrap();
-        assert!(old.arg_bindings.iter().all(|b| b.value.is_empty()) && old.arg_bindings.len() == 4);
+        assert!(old.arg_bindings.iter().all(|b| b.value.is_empty()) && old.arg_bindings.len() == 8);
+        for picks in [&["video", "list"][..], &["open", "--session=", "x"], &["open", "--session", "s-1", "x"]] {
+            assert!(bound_args(&old, &v(picks)).is_err(), "{picks:?}");
+        }
         let said = pill_proto::integrations_exec::bind_args(&old.arg_bindings, &old.prefix_args, &old.fixed_args, &v(&["session", "start"])).unwrap_err();
         assert!(said.contains("has none yet") && said.contains("pairs"), "{said}");
         assert_eq!(pill_proto::integrations_exec::bind_args(&old.arg_bindings, &old.prefix_args, &old.fixed_args, &v(&["tab", "list"])).unwrap(), v(&["tab", "list"]));
-        assert_eq!(pill_proto::integrations_exec::bind_args(&old.arg_bindings, &old.prefix_args, &old.fixed_args, &v(&["open", "--session", "s-1", "x"])).unwrap(), v(&["open", "--session", "s-1", "x"]), "a named session has its browser");
+        assert_eq!(pill_proto::integrations_exec::bind_args(&old.arg_bindings, &old.prefix_args, &old.fixed_args, &v(&["recipe", "run", "r", "--session", "s-1"])).unwrap(), v(&["recipe", "run", "r", "--session", "s-1"]), "a named session has its browser");
         let bad = with_values(9, "your-browser", None, &[("browser_id", "--all")]);
         assert!(plan_profile(&browser, Some(&bad), plan_setup(&browser, "work").unwrap()).is_err());
         // Its smoke test names one browser.
         let pair = pair_spec_of(&browser, plan_setup(&browser, "chrome-2").unwrap()).unwrap();
         assert!(pair.smoke_test_args.contains(&BROWSER_ID_WORD.to_owned()), "{:?}", pair.smoke_test_args);
+    }
+
+    /// `#84271` P2-2 and P2-3: every profile's sessions are on one `bsk`
+    /// service, so a call names its own by its profile and its thread, at
+    /// every level, and none ends, lists or picks another's.
+    #[test]
+    fn a_your_browser_call_never_reaches_another_profiles_sessions() {
+        let browser = bundled().get("your-browser").unwrap().clone();
+        let scope = |run: &IntegrationRunSpec| run.profile_env.get("BSK_SCOPE").cloned().expect("a name of its own");
+        let threads: Vec<ThreadId> = ["thr_01ARZ3NDEKTSV4RRFFQ69G5F01", "thr_01ARZ3NDEKTSV4RRFFQ69G5F02"].iter().map(|id| id.parse().unwrap()).collect();
+        let mut names = std::collections::BTreeSet::new();
+        for profile in ["chrome", "chrome-2"] {
+            for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard] {
+                let run = plan_run_for_tier(&browser, profile, tier, &v(&["snapshot"])).unwrap();
+                assert_eq!(scope(&run), format!("pill.dev.pill.your-browser.{profile}"));
+                assert_eq!(run.profile_env["BSK_HOME"], SHARED_DIR, "one service, whichever profile");
+                for thread in &threads {
+                    let mut own = run.clone();
+                    scope_to_thread(&browser, &mut own, thread);
+                    assert_eq!(scope(&own), format!("pill.dev.pill.your-browser.{profile}.{thread}"));
+                    names.insert(scope(&own));
+                }
+            }
+            assert_eq!(scope(&plan_setup(&browser, profile).unwrap()), format!("pill.dev.pill.your-browser.{profile}"), "its owner's test too");
+        }
+        assert_eq!(names.len(), 4, "no two threads or profiles share one: {names:?}");
+        for argv in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["--scope=default", "read"], &["close", "--all"], &["session", "stop", "--all"], &["status", "--json"], &["session", "list"], &["logs"], &["ledger", "status"], &["--json", "ledger", "status"], &["ledger", "resolve", "--operation-id", "op-1"], &["record", "start"], &["record", "stop"], &["--json", "record", "stop"]] {
+            assert!(plan_run(&browser, "chrome-2", &v(argv)).unwrap_err().contains("blocked"), "{argv:?}");
+        }
+        // One with no such service is told no name.
+        let github = bundled().get("github").unwrap().clone();
+        let mut run = plan_run(&github, "work", &v(&["pr", "list"])).unwrap();
+        let before = run.profile_env.clone();
+        scope_to_thread(&github, &mut run, &threads[0]);
+        assert_eq!(run.profile_env, before);
     }
 
     const BROWSER_ID_WORD: &str = pill_proto::integrations_exec::BROWSER_ID;

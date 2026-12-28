@@ -241,11 +241,12 @@ case "$1 ${2:-}" in
       case "$n" in
         SHA256SUMS* | manifest.json* | node-manifest.json*) continue ;;
         "pill-web-ui-v$v.zip") kind=web-ui ;;
-        "pill-v$v-"*.tar.gz) kind=cli ;;
+        "pill-v$v-"*.tar.gz | "pill-v$v-"*.zip) kind=cli ;;
         "pill-desktop-v$v-"*.tar.gz | "pill-desktop-v$v-windows-"*.exe) kind=desktop ;;
         "pill-vm-image-v$v-"*.tar.gz) kind=vm-image ;;
         "pill-vm-source-v$v-"*.json) kind=vm-source ;;
         "pill-vm-gpl-sources-v$v-"*.tar) kind=vm-gpl-sources ;;
+        *"-v$v-"*.dmg | *"-v$v-"*.msi | *"-v$v-"*.AppImage | *"-v$v-"*.deb | *"-v$v-"*.rpm) kind=installer ;;
         *) kind="" ;;
       esac
       if [ "$kind" = web-ui ] && [ "${FAKE_SIGN_DROP_WEB_UI:-0}" = 1 ]; then kind=""; fi
@@ -980,14 +981,11 @@ check "  ... the channel names Windows' app" jq -e 'any(.artifacts[]; .os == "wi
 check "  ... and its programs" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "cli")' "$tmp/winfeed/channels/redpill.json"
 check "  ... the sums are no release file" test ! -e "$tmp/winfeed/v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.sums"
 # Signed with one of them left out, as an older pill-release does: refused,
-# the tarball as any release file is, the installer as Windows' app.
+# as any release file is.
 for f in pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe; do
   : >"$log"
   FAKE_SIGN_DROP_ARTIFACT="$f" exits "a manifest with no $f is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
-  case "$f" in
-    pill-desktop-*) says "  ... saying so" "$tmp/err" "the manifest's windows x86_64 desktop is 'none', not '$f " ;;
-    *) says "  ... saying so" "$tmp/err" "the signed manifest leaves out $f" ;;
-  esac
+  says "  ... saying so" "$tmp/err" "the signed manifest leaves out $f"
   says_not "  ... publish not even as a dry run" "$log" "pill-release publish"
 done
 exits "--feed-out never writes into a folder with files in it" 2 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
@@ -1196,6 +1194,7 @@ half_signed() { # name says VAR=value
   says "  ... saying so" "$tmp/err" "$2"
   says "  ... and to rebuild pill-release" "$tmp/err" "cd pill && cargo build --release --locked -p pill-release"
   says "  ... it was signed" "$log" "pill-release sign v0.1.1-redpill.2"
+  says_not "  ... --dist's files, where they were, not kept again" "$tmp/err" "files are kept"
   says_not "  ... publish not even as a dry run" "$log" "pill-release publish"
   : >"$log"
   exits "$1: a publish fails" 1 env "$3" R2_ACCESS_KEY_ID=a R2_SECRET_ACCESS_KEY=b R2_ENDPOINT=https://r2.test \
@@ -1217,7 +1216,10 @@ half_signed "a manifest with no min_native_version" "min_native_version is none,
 sm="$tmp/signed"
 mkdir -p "$sm"
 for f in pill-v1.2.3-redpill.4-linux-x86_64.tar.gz pill-v1.2.3-redpill.4-macos-aarch64.tar.gz pill-web-ui-v1.2.3-redpill.4.zip \
-  pill-vm-image-v1.2.3-redpill.4-linux-aarch64.tar.gz pill-vm-source-v1.2.3-redpill.4-linux-aarch64.json pill-vm-gpl-sources-v1.2.3-redpill.4-linux-aarch64.tar; do
+  pill-vm-image-v1.2.3-redpill.4-linux-aarch64.tar.gz pill-vm-source-v1.2.3-redpill.4-linux-aarch64.json pill-vm-gpl-sources-v1.2.3-redpill.4-linux-aarch64.tar \
+  pill-v1.2.3-redpill.4-windows-x86_64.zip pill-desktop-v1.2.3-redpill.4-macos-universal.tar.gz pill-desktop-v1.2.3-redpill.4-windows-x86_64.exe \
+  Pill-v1.2.3-redpill.4-macos-universal.dmg Pill-v1.2.3-redpill.4-windows-x86_64.msi Pill-v1.2.3-redpill.4-linux-x86_64.AppImage \
+  Pill-v1.2.3-redpill.4-linux-x86_64.deb Pill-v1.2.3-redpill.4-linux-x86_64.rpm; do
   printf '%s' "$f" >"$sm/$f"
 done
 CALLS=/dev/null "$bin/pill-release" sign v1.2.3-redpill.4 --channel redpill --dist "$sm" --seq 3 --key "$key" --whats-new "$tmp/signed-feed" --min-native-version 1.0.2 >/dev/null 2>&1 || bad "the stand-in signs $sm"
@@ -1227,11 +1229,16 @@ check "check_signed_manifest: every file named" signed_ok
 check "  ... no min_native_version asked for" signed_ok ""
 exits "  ... another one asked for" 1 signed_ok 1.0.3
 says "  ... naming both" "$tmp/err" "min_native_version is 1.0.2, not 1.0.3"
-for f in "$sm"/pill-*; do
+for f in "$sm"/[Pp]ill-*; do
   jq --arg n "$(basename "$f")" 'del(.artifacts[] | select(.name == $n))' "$tmp/signed.json" >"$sm/manifest.json"
   exits "  ... $(basename "$f") left out" 1 signed_ok
   says "  ... named" "$tmp/err" "leaves out $(basename "$f")"
 done
+# What pill-release signs by no name, it leaves out rightly.
+cp "$tmp/signed.json" "$sm/manifest.json"
+for f in pill-v1.2.3-redpill.4-windows-x86_64.sums pill-desktop-v1.2.3-redpill.4-linux-x86_64.exe notes.txt; do echo x >"$sm/$f"; done
+check "  ... a file of no release's name beside them" signed_ok
+rm "$sm/pill-v1.2.3-redpill.4-windows-x86_64.sums" "$sm/pill-desktop-v1.2.3-redpill.4-linux-x86_64.exe" "$sm/notes.txt"
 edited() { # name jq-filter says
   jq "$2" "$tmp/signed.json" >"$sm/manifest.json"
   exits "  ... $1" 1 signed_ok
@@ -1564,6 +1571,20 @@ exits "a stale macos-x86_64 in --dist beside a fast aarch64 build fails closed" 
   --version 0.1.1-redpill.2 --changelog "$feed" --dist "$tmp/x86dist" --app-dist "$appd" --key "$key" --allow-dirty --dry-run --include-macos
 says "  ... naming it" "$tmp/err" "gave pill-v0.1.1-redpill.2-macos-x86_64.tar.gz, which this build is not of (macOS: aarch64)"
 says_not "  ... nothing signed" "$log" "pill-release sign"
+
+# A macOS build beside --dist's files, signed by an older pill-release: all of
+# it is kept, Windows' sums too, for a run that builds nothing. --dist's web
+# app is this commit's, as the macOS build's is.
+rm -rf "$tmp/headdist"; cp -R "$dist" "$tmp/headdist"; mkdist "$tmp/headdist" 0.1.1-redpill.2 linux-x86_64 "$appv"
+dist="$tmp/headdist" windist "$tmp/windist"
+keepargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --allow-dirty --dry-run --include-windows)
+exits "--dist with a macOS build whose manifest leaves a file out" 1 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp" -- \
+  "${keepargs[@]}" --dist "$tmp/windist" --app-dist "$appd" --include-macos
+says "  ... for that reason" "$tmp/err" "leaves out pill-web-ui-v0.1.1-redpill.2.zip"
+kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
+for f in linux-x86_64.tar.gz macos-aarch64.tar.gz windows-x86_64.tar.gz windows-x86_64.sums; do holds "  ... keeps the $f" test -f "$kept/dist/pill-v0.1.1-redpill.2-$f"; done
+exits "  ... which a run that builds nothing takes" 0 run "${keepargs[@]}" --dist "$kept/dist"
+says "  ... macOS' with them" "$tmp/out" "pill-v0.1.1-redpill.2-macos-aarch64.tar.gz"
 
 # ---------------- --include-macos: PILL_PACKAGE_ALLOW_MISSING, never inherited
 # The operator's shell may carry PILL_PACKAGE_ALLOW_MISSING=1: the macOS
@@ -3733,6 +3754,39 @@ says "  ... after check read it" "$log" "connect-gate check"
 : >"$log"
 exits "connect gate, not due: a --build publish makes no VM for it" 0 cg_build
 says_not "  ... none" "$log" "pill-redpill-gate"
+
+# ------------------- a build signed by an older pill-release: kept, not lost
+# Its files and its gate.json are kept, and the run printed ships them.
+: >"$log"
+exits "a --build publish whose manifest leaves a file out" 1 cg_build FAKE_GATE_SCOPE=all FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp"
+says "  ... the file named" "$tmp/err" "the signed manifest leaves out pill-web-ui-v0.1.1-redpill.2.zip"
+says_not "  ... nothing published" "$log" "pill-release publish"
+kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
+says "  ... and how to go on from them" "$tmp/err" "run this again with --dist $kept/dist --commit $cg_sha --connect-gate $kept/gate.json in place of --build"
+holds "  ... the tarball kept" test -f "$kept/dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+holds "  ... and the guest images" test -f "$kept/dist/$vmi"
+holds "  ... nothing that was signed" sh -c '[ -d "$1" ] && [ -z "$(ls "$1" | grep -E "^(SHA256SUMS|manifest\.json|node-manifest\.json)")" ]' _ "$kept/dist"
+holds "  ... the run's own folder gone" sh -c '! ls -d "$1"/pill-redpill-release.* 2>/dev/null' _ "$tmp"
+: >"$log"
+exits "  ... that run, with pill-release built again, ships them" 0 cg FAKE_GATE_SCOPE=all PILL_HARNESS_SMOKE_GIT="$cg_repo" -- --dist "$kept/dist" --commit "$cg_sha" --connect-gate "$kept/gate.json"
+says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+says_not "  ... nothing built, nor the gate run, again" "$log" "home-rust new"
+: >"$log"
+exits "a --build publish, no gate due, whose manifest leaves a file out" 1 cg_build FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp"
+kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
+says "  ... kept, with no gate.json to give" "$tmp/err" "run this again with --dist $kept/dist --commit $cg_sha in place of --build"
+holds "  ... none beside them" test ! -e "$kept/gate.json"
+: >"$log"
+exits "a --build dry run whose manifest leaves a file out" 1 "${cg_env[@]}" FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp" \
+  bash "$cg_repo/pill/scripts/pill-redpill-release" --pill-release "$bin/pill-release" --version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --build --dry-run
+says "  ... keeps its build too" "$tmp/err" "the release's files are kept in "
+: >"$log"
+mkdir "$tmp/nomv"
+printf '#!/bin/sh\ncase "$*" in *pill-redpill-dist*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v mv)" >"$tmp/nomv/mv"
+chmod 755 "$tmp/nomv/mv"
+exits "a build that cannot be kept" 1 cg_build FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp" PATH="$tmp/nomv:$bin:$PATH"
+says "  ... says so" "$tmp/err" "the release's files could not be kept; build again"
+says_not "  ... and never that it was" "$tmp/err" "files are kept in"
 
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

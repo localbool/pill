@@ -55,24 +55,23 @@ inside libgit2.
 
 `pill-pdf-wasm` is a workspace of its own (excluded from `pill/Cargo.toml`), so Darkline's patched
 crates never reach the hub's lock. It links Darkline's `reader-ops`, `reader-core` and `reader-3d`
-at commit `4f4f23da47df2237f3922386529af3288b98d0f4` (`MIT OR Apache-2.0`, declared in Darkline's
-`Cargo.toml`; the repository has no license file of its own at that commit) and Darkline's patched
-`hayro-*` and `zune-jpeg` (`[patch.crates-io]`, same commit). Built without Darkline's default
-features: no threads, no system fonts, no SVG, and nothing of its desktop app, `rune` or the GPU
+at commit `735171a1166b1afcaf605198f13c81bdb2358478` (v1.7.9, `MIT OR Apache-2.0`, Copyright (c)
+2026 Anomaly) and Darkline's patched `hayro-*`, `zune-jpeg`, `vello_common` and `vello_cpu`
+(`[patch.crates-io]`, same commit). Built without Darkline's default features: no threads, no system
+fonts, no SVG, no HTTP form submission, no JPEG encoder, and nothing of its desktop app, `rune` or the GPU
 renderer. `pill/crates/pdf-wasm/scripts/license-check.sh` lists every crate it links, for the host
 and for `wasm32-unknown-unknown`, and fails on any license that is the GPL, the AGPL, the LGPL or
-the SSPL alone. The 2026-12-18 audit:
+the SSPL alone. The 2026-12-28 audit:
 
 | Target | Crates | Result |
 | --- | --- | --- |
-| `wasm32-unknown-unknown` (what ships) | 149 | Every crate permissive; MIT, Apache-2.0 or both for nearly all |
-| Host (native tests only) | 188 | Every crate permissive |
+| `wasm32-unknown-unknown` (what ships) | 147 | Every crate permissive; MIT, Apache-2.0 or both for nearly all |
+| Host (native tests only) | 154 | Every crate permissive |
 
 The ones that need a note:
 
 | Crate | Declared license | Note |
 | --- | --- | --- |
-| `jpeg-encoder` 0.6.1 | (MIT OR Apache-2.0) AND IJG | Through `reader-ops` (compressing saves). The IJG terms ask for "this software is based in part on the work of the Independent JPEG Group" in the documentation: in `THIRD_PARTY_NOTICES.md` |
 | `self_cell` 1.3.0 | Apache-2.0 OR GPL-2.0-only | Used under Apache-2.0 |
 | `r-efi` 7.2.0 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | Host only, never in the WebAssembly; used under MIT or Apache-2.0 |
 
@@ -93,7 +92,8 @@ the build and CI fail on any other.
   MIT, ISC, BSD-3-Clause or Apache-2.0. Since then `libheif-js` (LGPL-3.0, below) and
   `qr` 0.7.2 (`MIT OR Apache-2.0`, used under MIT) were added. That
   audit did not name `mermaid`'s dependency `elkjs` (`EPL-2.0 OR GPL-3.0-or-later`), built into the
-  Mermaid bundle the client ships and used under EPL-2.0, whose text ships as `licenses/EPL-2.0.txt`.
+  Mermaid 12 bundle the client then shipped; Mermaid 13 has no third-party dependency, so `elkjs` and
+  the EPL-2.0 text that went with it are gone.
   Nor did it name the Unicode-3.0 parts of two WebAssembly packages: the ICU4X crates in
   `@f-office/core`, and the CLDR locale data in `@ironcalc/wasm-xlsx`. That text ships as
   `licenses/LICENSE-Unicode-3.0.txt`, and IronCalc's own copy of the notice is in
@@ -138,7 +138,7 @@ the build and CI fail on any other.
   "Deliverables, Office & PDF"): `pdfjs-dist` 6.5.438 (Apache-2.0), `textglide` 0.1.1 (MIT), `@ironcalc/wasm-xlsx` 0.9.1
   (`MIT OR Apache-2.0`), `@f-office/core` 0.14.0 (MIT) with the OFL-1.1 Office page fonts,
   `@p10node/office-engine` 0.22.0 (MIT), the `@pierre/*` packages above (Apache-2.0), `three`
-  0.187.0 (MIT), `@videojs/html` 10.9.0 (Apache-2.0) and `mermaid` 12.3.0 (MIT). The prebuilt
+  0.187.0 (MIT), `@videojs/html` 10.9.0 (Apache-2.0) and `mermaid` 13.0.0 (MIT). The prebuilt
   `pill-pdf-wasm` files in `src/deliverables/pdf/wasm/` are the crate above (MIT, with the notices
   of what it links).
 - **`pill/client/sync`.** It has 4 dev-only packages (MIT, Apache-2.0) and ships nothing.
@@ -181,7 +181,7 @@ What ships with each release:
 Every client (the web app, the desktop app, and the iOS and Android apps, `play` and `foss`) also
 carries `licenses/`, from `pill/client/app/public/licenses/`: `THIRD_PARTY_NOTICES.md`, `NOTICE`
 (also as `NOTICE.txt`, since Capacitor serves no path without an extension), the license text of
-every font and of the PDF engine's data files, and the Apache-2.0, EPL-2.0, GPL-3.0, LGPL-3.0 and
+every font and of the PDF engine's data files, and the Apache-2.0, GPL-3.0, LGPL-3.0 and
 Unicode-3.0 texts. They are copies: change the original, then run `node pill/scripts/client-licenses.mjs`. Its `--check` runs in
 CI and fails on a copy that is missing, empty, changed or of no known source.
 Settings, General, About, Open Source Licenses lists every text in that folder and opens each in the
@@ -203,6 +203,7 @@ Still to do:
    license fields don't name the C code they bundle.
 2. The license texts of the web client's other npm packages (MIT, ISC and BSD-3-Clause ones not in
    `THIRD_PARTY_NOTICES.md`), of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
-   package's `THIRD-PARTY-NOTICES.md`), and of the Android app's other libraries, among its bundled
-   licenses.
+   package's `THIRD-PARTY-NOTICES.md`), and, for the Android app's `play` build, the whole of the
+   `third_party_licenses.txt` in Google Play services' libraries (`THIRD_PARTY_NOTICES.md` has only
+   the parts it names), among its bundled licenses.
 3. `cargo deny check licenses` in CI, so a crate under an unlisted license fails the build.

@@ -532,6 +532,9 @@ pub struct Sessions {
     /// Tests' own count of the live views sent to the screens.
     #[cfg(test)]
     sent_views: Mutex<Vec<IntegrationSessionLiveUrlEvent>>,
+    /// The sessions whose held pictures the lines were told to let go of.
+    #[cfg(test)]
+    ended_screens: Mutex<Vec<IntegrationSessionId>>,
 }
 
 /// A stop that did not go through: how many tries, not before when, and
@@ -606,6 +609,8 @@ impl Sessions {
             next: AtomicU64::new(0),
             #[cfg(test)]
             sent_views: Mutex::default(),
+            #[cfg(test)]
+            ended_screens: Mutex::default(),
         })
     }
 
@@ -767,6 +772,13 @@ impl Sessions {
         self.row(id).await.is_some_and(|row| row.state == IntegrationSessionState::Active) && !self.stopping_now(id)
     }
 
+    /// What the lines hold back of a session's picture goes.
+    fn end_screen(&self, id: &IntegrationSessionId) {
+        self.lines.integration_screen_ended(id);
+        #[cfg(test)]
+        self.ended_screens.lock().unwrap_or_else(PoisonError::into_inner).push(id.clone());
+    }
+
     fn wipe_live_view(&self, id: &IntegrationSessionId) {
         if let Some(live) = self.live().get_mut(id) {
             live.live_view_url.take();
@@ -920,6 +932,10 @@ impl Sessions {
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).push(frame.clone());
         self.lines.integration_pip(&frame);
         self.touched(&session.id, 1, None).await;
+        // Its stop began while the picture was taken: as if it never came.
+        if !self.still_active(&session.id).await {
+            self.end_screen(&session.id);
+        }
         true
     }
 
@@ -937,7 +953,7 @@ impl Sessions {
 
     /// Lets go of what the hub held of an ended session: its token wiped,
     /// its plan, its index entry and its frames (the strip of a stopped
-    /// session is not kept).
+    /// session is not kept), those held back from a slow line too.
     fn forget(&self, id: &IntegrationSessionId) {
         if let Some(mut live) = self.live().remove(id) {
             // Wiped as it drops ([`Zeroizing`]).
@@ -947,6 +963,7 @@ impl Sessions {
         self.unindex(id);
         self.retries.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).forget(id);
+        self.end_screen(id);
     }
 
     /// A session no longer found by its provider's id: its stop has begun,
@@ -1020,9 +1037,10 @@ impl Sessions {
             return;
         }
         // From here, a new start of the same provider id is a new session,
-        // and its live view is shown no more.
+        // and its live view and its pictures are shown no more.
         self.unindex(&id);
         self.wipe_live_view(&id);
+        self.end_screen(&id);
         let reason = match row.state {
             IntegrationSessionState::Stopping | IntegrationSessionState::TeardownFailed => row.stop_reason.unwrap_or(reason),
             IntegrationSessionState::Active | IntegrationSessionState::Stopped | IntegrationSessionState::Reaped => reason,
@@ -2613,6 +2631,33 @@ mod tests {
         assert!(!sessions.live_view(&stale, Some(LIVE)).await);
         sessions.looked_up(&id, true).await;
         assert!(!sessions.has_live_view(&id) && !sessions.live().contains_key(&id));
+    }
+
+    /// A picture held back from a slow line goes as its session's stop
+    /// begins, and one taken meanwhile is held back for nobody.
+    #[tokio::test]
+    async fn integration_session_a_stopped_ones_held_pictures_are_let_go_of() {
+        let dir = crate::nodes::door_tests::scratch("sessions-held-pictures");
+        let (record, _owner, node, _transcripts) = crate::nodes::door_tests::with_a_node(&dir).await;
+        let sessions = Sessions::new(record, crate::clients::Lines::default(), Arc::new(crate::clock::SystemClock), SessionConfig::default());
+        let ended = || std::mem::take(&mut *sessions.ended_screens.lock().unwrap());
+        for (provider_id, by_agent) in [("one", true), ("two", false)] {
+            let started = Started { kind: IntegrationSessionKind::BrowserUseCloud, integration: AGENT_BROWSER, thread: None, project: None, profile: None, node: Some(node.clone()), provider_id, label: "Cloud Browser", live_url: None, expires_at: None };
+            let id = sessions.started(started).await.unwrap();
+            let row = sessions.row(&id).await.unwrap();
+            assert!(sessions.frame(&row, "image/png", PNG, None, None).await);
+            assert!(ended().is_empty(), "it runs: its picture stays");
+            if by_agent {
+                sessions.ended_by_agent(&id, IntegrationSessionStopReason::Manual).await;
+            } else {
+                // No provider to stop it at: its stop is begun all the same.
+                sessions.finish(id.clone(), IntegrationSessionStopReason::IdleTtl).await;
+            }
+            assert_eq!(ended().first(), Some(&id));
+            // Taken before the stop, and here after it.
+            assert!(sessions.frame(&row, "image/png", PNG, None, None).await);
+            assert_eq!(ended(), [id]);
+        }
     }
 
     /// Each session's live view, as [`Sessions::live_view_url`] gave it.

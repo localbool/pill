@@ -512,7 +512,7 @@ check_pill_release_version() { # bin
     || fail "$1 --version says no version (pill-release X.Y.Z) but '$said'; $want (pill/Cargo.toml) or later is needed: $pill_release_fix"
   v="${BASH_REMATCH[1]}"
   [ "$(core_cmp "$v" "$want")" != -1 ] \
-    || fail "$1 is pill-release $v, older than $want (pill/Cargo.toml), and may leave release files out of the manifest: $pill_release_fix"
+    || fail "$1 is pill-release $v, older than $want (pill/Cargo.toml), and may not know every file of a release: $pill_release_fix"
 }
 
 # The live manifest's manifest_seq, digits alone, or a failure: a live
@@ -721,7 +721,11 @@ pack_web_ui() { # dist version work-dir
 
 # Fails unless the manifest signed in <dist> names every release file staged
 # there, each once, the mobile apps' web UI by its own SHA-256, and the oldest
-# app given. `pill-release sign` leaves out a file its build does not know,
+# app given. A release file is one of a name this checkout's pill-release
+# knows (`classify` in pill/crates/release/src/bin/pill-release.rs: a new kind
+# there is a line here), the desktop app and its installers too, which a
+# Redpill release has none of but in a Windows dry run or a --dist that brings
+# them. `pill-release sign` leaves out a file its build does not know,
 # with a line on stderr and success, and a build of the same version may still
 # be of an older commit: only the manifest says what a release ships.
 check_signed_manifest() { # dist version [min-native-version]
@@ -731,8 +735,10 @@ check_signed_manifest() { # dist version [min-native-version]
     "$m" >/dev/null 2>&1 || fail "the signed manifest ($m) is not there or lists no artifacts by name; $fix"
   said="$(jq -r '[.artifacts[].name] | group_by(.) | map(select(length > 1) | .[0]) | join(", ")' "$m")" || fail "the signed manifest could not be read; $fix"
   [ -z "$said" ] || fail "the signed manifest names $said more than once; $fix"
-  for f in "$1/$ui" "$1"/pill-v"$2"-*.tar.gz "$1"/pill-vm-image-v"$2"-*.tar.gz \
-    "$1"/pill-vm-source-v"$2"-*.json "$1"/pill-vm-gpl-sources-v"$2"-*.tar; do
+  for f in "$1/$ui" "$1"/pill-v"$2"-*.tar.gz "$1"/pill-v"$2"-*.zip \
+    "$1"/pill-desktop-v"$2"-*.tar.gz "$1"/pill-desktop-v"$2"-windows-*.exe \
+    "$1"/pill-vm-image-v"$2"-*.tar.gz "$1"/pill-vm-source-v"$2"-*.json "$1"/pill-vm-gpl-sources-v"$2"-*.tar \
+    "$1"/*-v"$2"-*.dmg "$1"/*-v"$2"-*.msi "$1"/*-v"$2"-*.AppImage "$1"/*-v"$2"-*.deb "$1"/*-v"$2"-*.rpm; do
     [ -f "$f" ] || continue
     name="$(basename "$f")"
     jq -e --arg n "$name" 'any(.artifacts[]; .name == $n)' "$m" >/dev/null \
@@ -2537,6 +2543,32 @@ fi
 
 # --- 6. Sums, sign, verify. ---
 
+# The signed manifest is not this release's (said already): most often for a
+# pill-release of this version but an older commit, which only signing shows,
+# so what this run built is kept to be signed again, not built again. With it
+# what a --dist run of it asks for: the gate.json of a gate that ran here, and
+# Windows' sums. What was signed is not kept. --dist's own files, with nothing
+# built beside them, are where they were.
+manifest_stopped() {
+  local kept with
+  [ "$build" = 1 ] || [ "$include_macos" = 1 ] || exit 1
+  { kept="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-dist.XXXXXX")" && mv "$work/dist" "$kept/dist"; } \
+    || fail "the release's files could not be kept; build again"
+  rm -f "$kept/dist/SHA256SUMS" "$kept/dist"/manifest.json* "$kept/dist"/node-manifest.json*
+  with="--dist $kept/dist${commit:+ --commit $commit}"
+  if [ "$include_windows" = 1 ]; then
+    cp "$work/$sums" "$kept/dist/" || fail "the release's files are kept in $kept/dist, but not Windows' $sums: build again, or ship them without --include-windows"
+  fi
+  if [ -n "$connect_receipt" ]; then
+    if [ "$connect_receipt" = "$work/gate.json" ]; then
+      cp "$connect_receipt" "$kept/gate.json" || fail "the release's files are kept in $kept/dist, but not the Connect-Matrix gate's gate.json: run the gate again, then ship them with $with --connect-gate <gate.json>"
+      connect_receipt="$kept/gate.json"
+    fi
+    with="$with --connect-gate $connect_receipt"
+  fi
+  fail "the release's files are kept in $kept/dist: with pill-release built again, run this again with $with in place of --build and what shapes it (--include-macos, --rebuild-vm-image), its other options as they were"
+}
+
 # A copy of the changelog is signed (sign writes <changelog>.sig beside it)
 # and published: the same bytes, and nothing new in the checkout.
 cp "$changelog" "$work/$channel_name.json"
@@ -2611,8 +2643,10 @@ fi
 "$pill_release" "${sign[@]}" || fail "pill-release sign failed"
 "$pill_release" verify --manifest "$work/dist/manifest.json" --channel "$channel_name" \
   || fail "the signed manifest does not verify"
-check_signed_manifest "$work/dist" "$version" "$min_native_version"
-check_windows_manifest "$work/dist/manifest.json" "$work/dist" "$version" "$include_windows"
+(
+  check_signed_manifest "$work/dist" "$version" "$min_native_version"
+  check_windows_manifest "$work/dist/manifest.json" "$work/dist" "$version" "$include_windows"
+) || manifest_stopped
 
 # --- 7. Publish. ---
 

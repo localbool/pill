@@ -1398,3 +1398,86 @@ fn only_the_owner_says_yes_to_a_vault_items_unlock() {
     let declined = raised(&mut w, &thread, part);
     w.ok(as_sam, answer(&declined, AnswerValue::No));
 }
+
+/// The kind a `vault_unlock` part's item is kept as moves on while the part
+/// waits, by the hub alone: no newer a question for it, with nothing noted
+/// for its reader. Answered, withdrawn or saying so already, it stays; and
+/// no other part takes a kind.
+#[test]
+fn an_unlocks_kind_is_the_hubs_to_move_while_it_waits() {
+    use pill_proto::vault::SecretKind;
+    let mut w = World::new();
+    let thread = drafter(&mut w, "Unlocks");
+    let unlock = json!([{ "kind": "vault_unlock", "secret": "DEPLOY_KEY", "action": "secret_env", "reason": "Deploy the site" }]);
+    let ask = raised(&mut w, &thread, unlock.clone());
+    let says = |ask: &AskId, secret_kind: SecretKind| Command::HubAskUnlockKind(AskUnlockKind { ask: ask.clone(), part: "p1".into(), secret_kind });
+    let kind = |w: &World, ask: &AskId| if let PartSpec::VaultUnlock { secret_kind, .. } = &w.ask(ask).parts[0].spec { *secret_kind } else { panic!("an unlock") };
+    let skipped = |applied: Applied| matches!(applied.output, Output::Skipped { .. }) && applied.events.is_empty();
+
+    for actor in [w.member(), World::agent(&thread)] {
+        let refused = w.refused(actor, says(&ask, SecretKind::Password));
+        assert!(matches!(refused, Rejected::HubOnly { .. }), "{refused:?}");
+    }
+    let before = w.ask(&ask);
+    for now in [SecretKind::ApiKey, SecretKind::Password] {
+        let moved = w.hub(says(&ask, now)).unwrap();
+        assert!(moved.events.iter().any(|e| e.kind == EventKind::AskUpdated && e.row.id == ask.as_str()), "{:?}", moved.events);
+        assert_eq!(kind(&w, &ask), Some(now));
+        assert!(skipped(w.hub(says(&ask, now)).unwrap()), "says so already");
+    }
+    let after = w.ask(&ask);
+    assert!(after.rev > before.rev, "sent to screens");
+    assert_eq!((after.parts[0].changed_rev(), &after.updates), (before.parts[0].changed_rev(), &before.updates));
+
+    w.ok(w.member(), answer(&ask, AnswerValue::No));
+    assert!(skipped(w.hub(says(&ask, SecretKind::Card)).unwrap()), "answered");
+    assert_eq!(kind(&w, &ask), Some(SecretKind::Password));
+    let gone = raised(&mut w, &thread, unlock);
+    let withdraw: Command = serde_json::from_value(json!({ "name": "ask.withdraw", "args": { "ask": gone } })).unwrap();
+    w.ok(World::agent(&thread), withdraw);
+    assert!(skipped(w.hub(says(&gone, SecretKind::Card)).unwrap()), "withdrawn");
+    let lease = raised(&mut w, &thread, lease_parts());
+    assert!(matches!(w.hub(says(&lease, SecretKind::Card)), Err(Rejected::Invalid { .. })), "no unlock");
+}
+
+/// On an answered ask, an unlock its answers rule out waits for nothing: its
+/// kind stays, and moves on once it is asked. The hub looks over only the
+/// asks with an unlock still unanswered.
+#[test]
+fn an_unlock_ruled_out_by_its_asks_answers_keeps_its_kind() {
+    use pill_proto::vault::SecretKind;
+    let mut w = World::new();
+    let thread = drafter(&mut w, "Unlocks");
+    let unlock = json!([{ "kind": "vault_unlock", "secret": "DEPLOY_KEY", "action": "secret_env", "reason": "Deploy the site" }]);
+    let says = |ask: &AskId, secret_kind: SecretKind| Command::HubAskUnlockKind(AskUnlockKind { ask: ask.clone(), part: "p2".into(), secret_kind });
+    let kind = |w: &World, ask: &AskId| if let PartSpec::VaultUnlock { secret_kind, .. } = &w.ask(ask).parts[1].spec { *secret_kind } else { panic!("an unlock") };
+    let looked_over = |w: &World| w.store.vault_unlock_asks().unwrap().into_iter().map(|ask| ask.id).collect::<Vec<_>>();
+    let ask = raised(&mut w, &thread, then_optional(&unlock));
+    w.hub(says(&ask, SecretKind::ApiKey)).unwrap();
+    assert_eq!(kind(&w, &ask), Some(SecretKind::ApiKey), "open: it may be asked yet");
+
+    w.ok(w.member(), answer(&ask, AnswerValue::No));
+    let row = w.ask(&ask);
+    assert!(row.state == AskState::Answered && row.parts[1].answer.is_none() && !row.part_is_active("p2"), "the premise: ruled out");
+    let applied = w.hub(says(&ask, SecretKind::Password)).unwrap();
+    assert!(matches!(&applied.output, Output::Skipped { reason } if reason == "the part is not active") && applied.events.is_empty(), "{:?}", applied.output);
+    assert_eq!(kind(&w, &ask), Some(SecretKind::ApiKey));
+
+    w.ok(w.member(), take_back(&ask, "p1"));
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    assert!(w.ask(&ask).state == AskState::Answered && w.ask(&ask).part_is_active("p2"), "the premise: asked, and optional");
+    w.hub(says(&ask, SecretKind::Password)).unwrap();
+    assert_eq!(kind(&w, &ask), Some(SecretKind::Password));
+
+    assert_eq!(looked_over(&w), std::slice::from_ref(&ask), "answered, its unlock not");
+    let approve = raised(&mut w, &thread, json!([{ "id": "p1", "kind": "approve", "action": "Go ahead", "does": "Starts it", "where": "Here", "undo": "Stop it" }]));
+    let plain = raised(&mut w, &thread, unlock);
+    assert_ne!(approve, plain);
+    let mut both = looked_over(&w);
+    both.sort();
+    let mut waiting = vec![ask.clone(), plain.clone()];
+    waiting.sort();
+    assert_eq!(both, waiting, "none without an unlock");
+    w.ok(w.member(), answer(&plain, AnswerValue::No));
+    assert_eq!(looked_over(&w), [ask], "answered: looked over no more");
+}

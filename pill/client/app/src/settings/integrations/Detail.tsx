@@ -501,7 +501,8 @@ export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }
           {e().auth === "none" ? `Add ${e().name}` : "Connect"}
         </Btn>
       </Head>
-      <Show when={!can()}>
+      {/* Before the machines have come, none is said to be missing. */}
+      <Show when={machines.loaded() && !can()}>
         <p class="u-note fault um-int-stuck">
           <Ic i="i-fault" class="u-ic" />
           <span>{`${e().name} needs ${needs(e())} that is connected. None is.`}</span>

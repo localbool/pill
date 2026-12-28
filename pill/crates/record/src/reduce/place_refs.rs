@@ -6,8 +6,10 @@
 
 use pill_proto::assistant::{Preapproval, RunsAt};
 use pill_proto::*;
+use serde_json::json;
 
-use crate::ctx::{Ctx, Stored, R};
+use crate::ctx::{self, Ctx, Stored, R};
+use crate::hub;
 
 /// A row type, each of the places it names, mutably.
 trait NamesPlaces: Stored + Sized {
@@ -374,6 +376,35 @@ fn release_all<T: NamesPlaces>(ctx: &mut Ctx, id: &PlaceId) -> R<()> {
     Ok(())
 }
 
+/// [`release_all`] of the items. An open wait for room at the place ends
+/// with it, as one taken off by hand does (`wait::remove`): said, and the
+/// note the item was held with goes if nothing else holds it back
+/// ([`hub::drop_outlived_note`]). What an owed item needs of the place is
+/// refused for before this (`wait::not_needed`).
+fn release_items(ctx: &mut Ctx, id: &PlaceId) -> R<()> {
+    for mut row in ctx.list::<Item>("1", &[])? {
+        let ended: Vec<WaitOn> = row.open_waits().map(|w| &w.on).filter(|on| names_wait(on, id) && !matches!(on, WaitOn::Needs { .. })).cloned().collect();
+        if !row.let_go(id) {
+            continue;
+        }
+        if !ended.is_empty() {
+            hub::drop_outlived_note(ctx, &mut row, true)?;
+        }
+        ctx.put_item(&mut row)?;
+        if !row.state.owed() {
+            continue;
+        }
+        for on in ended {
+            ctx.emit(
+                EventKind::WaitRemoved,
+                ctx::row_ref(&row),
+                json!({ "waiter": { "kind": "item", "item": row.id }, "on": on, "why": "the place it waited for room at was removed" }),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// What keeps a member from removing a place by hand, in words: a role
 /// that may use it, threads queued for room there, a contact whose
 /// assistant runs there, a preapproval still waiting to send work there.
@@ -421,7 +452,7 @@ pub(crate) fn release(ctx: &mut Ctx, id: &PlaceId) -> R<()> {
     release_all::<Project>(ctx, id)?;
     release_all::<QueueEntry>(ctx, id)?;
     release_all::<Contact>(ctx, id)?;
-    release_all::<Item>(ctx, id)?;
+    release_items(ctx, id)?;
     release_all::<Routine>(ctx, id)?;
     release_all::<Run>(ctx, id)?;
     release_all::<Job>(ctx, id)?;

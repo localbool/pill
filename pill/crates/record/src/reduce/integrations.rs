@@ -1242,10 +1242,12 @@ fn runtime_by<L: FindRow>(look: &L, thread: &Thread, helped: bool) -> Result<Opt
     let turn_sandbox = thread.turn_sandbox_provider.as_ref().filter(|_| thread.turn_in_sandbox && thread.node.is_none());
     // So too the Isolated VM it was placed in: its host is the machine the
     // turn runs on, never the one a target changed since names. And past that
-    // turn, for what may be left of it there, until the next is placed.
+    // turn, for what may be left of it there, until the next is placed: a
+    // helper's own row may name another machine than that VM's
+    // (`Thread::turn_vm_host`).
     let in_vm = thread.turn_in_vm || super::containment::left_in_vm(thread);
     let vm = vm_host(look, thread)?;
-    let vm = if in_vm { thread.node.clone().or(vm) } else { vm };
+    let vm = if in_vm { thread.placed_vm_host(vm) } else { vm };
     if in_vm && vm.is_none() {
         return Ok(None);
     }

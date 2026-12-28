@@ -979,7 +979,10 @@ export interface LineSaid {
 }
 const REACHED: LineSaid = { word: "Connected", lingering: false };
 
-/** How long after Send nothing is said of a message on its way: a turn that starts at once goes straight to its own line. */
+/**
+ * How long after Send the line under a message on its way says nothing: a turn that starts at once goes straight to its
+ * own line. The thread's head says it from the start.
+ */
 export const FEEDBACK_MS = 450;
 
 /**
@@ -994,12 +997,13 @@ export interface PendingFeedback {
 
 /**
  * What the message the thread's next turn takes waits on: the head's word (`waits`) and the line under it (`says`), read
- * together so the two never disagree. `says` is null where the queue says it instead, or for the first moment after Send
- * (`FEEDBACK_MS`, the drawing woken as it ends).
+ * together so the two never disagree: the head at once, the line only after the first moment after Send (`FEEDBACK_MS`,
+ * the drawing woken as it ends). `says` is null until then, and where the queue says it instead.
  *
  * The hub not said to have it (`local`, or no row of it yet): with the hub out of reach a while (`Offline`, `Signed out`)
- * it waits to be sent, said at once; reconnecting, once that is said anywhere (`lingering`); else it is sending, said
- * after the moment, the head as it was until then. The hub has it: it starts, whatever the line does since.
+ * it waits to be sent, both said at once; reconnecting, both too, once that is said anywhere (`lingering`); else it is
+ * sending, the head at once and the line after the moment. The hub has it: it starts, said the same way, whatever the
+ * line to the hub does since.
  *
  * `drawn`: what the thread draws as sent (`pendingFor`); `ahead`: `aheadOfQueue`'s, answered already; `takes`: a turn can
  * start now (`takesNow`), were the hub in reach. A settled (`archived`) thread comes back with the message: only one of
@@ -1023,7 +1027,7 @@ export function sentWait(queued: Row[], drawn: Pending[], ahead: string | null, 
     if (word === "Offline") return { waits: "unsent", says: { kind: "unsent", text: "Waiting to send" } };
     if (word === "Signed out") return { waits: "unsent", says: { kind: "unsent", line: word, text: "Waiting to send" } };
     if (lingering && (word === "Reconnecting" || word === "Connecting")) return { waits: "sending", says: { kind: "sending", line: word, text: "Sending" } };
-    return past(x) ? { waits: "sending", says: { kind: "sending", text: "Sending" } } : only(null);
+    return { waits: "sending", says: past(x) ? { kind: "sending", text: "Sending" } : null };
   };
   const head = queued.find((q) => String(q.id) !== ahead);
   if (!head) {

@@ -270,11 +270,44 @@ export const UNANSWERED = "unanswered";
  * Installed before the app's own code: `globalThis.__um` says how the machine calls are answered (`mode` "hang", "fail"
  * or "real"; `hangAt` "install" or "probe"; `reason` the refusal), and keeps every integration call the page made
  * (`__um.sent`). `gen` is new on every install (every load of the page), so a mark taken before a reload never reads
- * the next page's list as its own. `studio`/`studioOs`: the demo's Studio server is read as that system.
+ * the next page's list as its own. `studio`/`studioOs`: the demo's Studio server is read as that system. `here`: the
+ * machine the page says it is on, with a host proof, as the desktop app's page does. That page is served by the hub on
+ * its own machine, so while it is set the workspace's row names it as `local_node` (the demo's hub runs no node of its
+ * own); the row came as the page loaded, so it is told again each time `here` changes, and as the hub sent it once
+ * `here` is let go. `failAt` "pair": only an extension's own steps are refused, never the install before them.
  */
 export const STUB = (o) => `(() => {
   const um = (globalThis.__um = { gen: Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10), mode: "hang", hangAt: "probe", reason: "", kind: "", sent: [], held: 0, studio: ${J(o.studio ?? "")}, studioOs: ${J(o.studioOs ?? "")} });
   window.open = () => null;
+  // Each worker's subscriptions to the workspace's row, by number, with what the hub last sent for each.
+  const lines = new Map();
+  let here = "";
+  const seated = (v) => ({ ...v, value: here && v.value && typeof v.value === "object" ? { ...v.value, local_node: here } : v.value });
+  const noteSubs = (worker, subs, unsubs) => {
+    const mine = lines.get(worker) ?? new Map();
+    lines.set(worker, mine);
+    for (const s of subs) if (s?.what?.row?.kind === "workspace") mine.set(s.sub, null);
+    for (const sub of unsubs) mine.delete(sub);
+  };
+  // Once a message, whichever listener reads it first; \`um\` marks it done, and one told again here.
+  const seat = (worker, d) => {
+    if (d?.op !== "values" || d.um || !Array.isArray(d.values)) return;
+    d.um = true;
+    const mine = lines.get(worker);
+    d.values.forEach((v, i) => { if (mine?.has(v.sub)) { mine.set(v.sub, v); d.values[i] = seated(v); } });
+  };
+  Object.defineProperty(um, "here", {
+    enumerable: true,
+    get: () => here,
+    set: (id) => {
+      if ((id || "") === here) return;
+      here = id || "";
+      for (const [worker, mine] of lines) {
+        const values = [...mine.values()].filter(Boolean).map(seated);
+        if (values.length) worker.dispatchEvent(new MessageEvent("message", { data: { op: "values", values, um: true } }));
+      }
+    },
+  });
   // The desktop app's page, where asked (\`here\`): the machine it is on, with a host proof, as integrations-stand-in.mjs.
   Object.defineProperty(globalThis, "__pillHere", { configurable: true, get: () => (um.here ? () => um.here : undefined) });
   Object.defineProperty(globalThis, "__pillHostProof", { configurable: true, get: () => (um.here ? async () => "e2e-host-proof" : undefined) });
@@ -294,7 +327,7 @@ export const STUB = (o) => `(() => {
   let session = 0;
   const HOLD = { never: true };
   const answer = (name, args) => {
-    if (um.mode === "fail" && !ALWAYS_OK.has(name)) return { ok: false, reason: um.reason };
+    if (um.mode === "fail" && !ALWAYS_OK.has(name) && (um.failAt !== "pair" || name === "integration.extension_pair")) return { ok: false, reason: um.reason };
     switch (name) {
       case "integration.install":
         return um.hangAt === "install" ? HOLD : { ok: true, output: { kind: "integration_installed", ok: true, installed: true, version: "e2e" } };
@@ -339,7 +372,6 @@ export const STUB = (o) => `(() => {
     if (!um.studio || !um.studioOs || !v || typeof v !== "object" || depth > 9) return;
     if (Array.isArray(v)) { for (const x of v) patch(x, depth + 1); return; }
     if (v.id === um.studio && typeof v.name === "string" && !v.os) v.os = um.studioOs;
-    if (um.here && v.kind === "workspace" && typeof v.id === "string") v.local_node = um.here;
     const c = v[um.studio];
     if (c && typeof c === "object" && !Array.isArray(c) && "online" in c) {
       if (!c.os) c.os = um.studioOs;
@@ -362,7 +394,7 @@ export const STUB = (o) => `(() => {
     entry.refused = String(a.reason || a.rejected?.why || (typeof err === "string" ? err : err ? JSON.stringify(err) : "") || "refused").slice(0, 40);
   };
   // Settled on its own: a patch that throws never leaves a call unanswered.
-  const wrap = (fn, self) => (ev) => { try { settle(ev.data); } catch {} try { patch(ev.data, 0); } catch {} return fn.call(self, ev); };
+  const wrap = (fn, self) => (ev) => { try { settle(ev.data); } catch {} try { seat(self, ev.data); } catch {} try { patch(ev.data, 0); } catch {} return fn.call(self, ev); };
   const Real = globalThis.Worker;
   globalThis.Worker = class extends Real {
     addEventListener(type, fn, ...rest) { return super.addEventListener(type, type === "message" && typeof fn === "function" ? wrap(fn, this) : fn, ...rest); }
@@ -370,6 +402,9 @@ export const STUB = (o) => `(() => {
     get onmessage() { return super.onmessage; }
     postMessage(m, ...rest) {
       try {
+        if (m?.op === "sub") noteSubs(this, [m], []);
+        if (m?.op === "subs") noteSubs(this, m.subs ?? [], m.unsubs ?? []);
+        if (m?.op === "unsub") noteSubs(this, [], [m.sub]);
         if (m && m.op === "cmd" && typeof m.name === "string" && m.name.startsWith("integration.")) {
           const args = JSON.parse(JSON.stringify(m.args ?? {}));
           const entry = { name: m.name, step: args.step ?? "", at: Date.now(), mode: um.mode };
@@ -441,8 +476,18 @@ export function sticksOut(e, sheet, body, cuts, styleOf = getComputedStyle) {
   return right > sheet.right + 2 || left < sheet.left - 2;
 }
 
+/**
+ * In the page: the classes that name an element (its `class` attribute), less those that only say how it stands now
+ * (open, focused, a QR's wait before its code), so one element is one overflow however it stands. "" where none names it.
+ * A kind stays: a primary button (`pri`) and a fault's note are elements of their own.
+ */
+export function namedBy(classes) {
+  const now = /^((is|has)-.+|on|off|open|closed|active|focus|focused|focus-visible|hover|pressed|selected|checked|expanded|collapsed|disabled|loading|busy|um-int-qr-later)$/;
+  return (classes ?? "").split(/\s+/).filter((c) => c && !now.test(c)).join(" ");
+}
+
 /** The sheet, and the page behind it, read at once: words, buttons, fields, widgets, layout faults. */
-const INSPECT = `(() => {
+export const INSPECT = `(() => {
   const vw = innerWidth, vh = innerHeight;
   const coarse = matchMedia("(pointer: coarse)").matches;
   const sheet = [...document.querySelectorAll(".u-sheet")].filter((s) => s.getClientRects().length).at(-1) || null;
@@ -476,6 +521,7 @@ const INSPECT = `(() => {
     asked: [...sheet.querySelectorAll('input[autocomplete="one-time-code"]')].some(vis),
     wait: [...sheet.querySelectorAll(${J(WAITS.join(", "))})].filter(vis).map(words),
     spin: [...sheet.querySelectorAll(".u-spin")].filter(vis).length,
+    pair: [...sheet.querySelectorAll(".um-int-pairrows")].some(vis),
     fault: [...sheet.querySelectorAll(".u-note.fault")].filter(vis).map(words),
     links: [...sheet.querySelectorAll("a[href]")].filter(vis).map((a) => a.getAttribute("href")).slice(0, 10),
     permRows: [...sheet.querySelectorAll("li, [role=row]")].filter(vis).length,
@@ -493,7 +539,7 @@ const INSPECT = `(() => {
   const body = sheet.querySelector(".u-sheet-b");
   if (body && body.scrollWidth > body.clientWidth + 2) out.faults.push({ sev: "P2", code: "sheet-overflow-x", what: "the sheet's body is " + (body.scrollWidth - body.clientWidth) + "px wider than the sheet" });
   const wide = [...sheet.querySelectorAll(".u-sheet-b *")].filter((e) => vis(e) && !e.closest("pre, code, .um-int-qr, [data-scroll-x]")).filter((e) => (${sticksOut})(e, r, body, ${J(CUTS)}));
-  const first = wide[0]?.getAttribute("class") || wide[0]?.tagName.toLowerCase();
+  const first = wide.length ? (${namedBy})(wide[0].getAttribute("class")) || wide[0].tagName.toLowerCase() : "";
   if (wide.length) out.faults.push({ sev: "P2", code: "content-overflow", what: wide.length + " element(s) stick out of the sheet, first: " + first + " '" + words(wide[0]).slice(0, 40) + "'", first });
   // A finger's tap targets (layout-lint's rule: 44px, a segmented part 38px; the area that takes the tap).
   if (coarse) {
@@ -754,7 +800,7 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
     }
 
     // Invariant 4: a machine call refused with a raw reason.
-    const passes = opts.errors === "none" ? [] : opts.real.has(m.id) ? ["real"] : opts.errors === "all" || rep ? (rep ? [0, 1] : [0]).map((k) => RAW[(opts.index(m.id) + k * 2) % RAW.length]) : [];
+    const passes = opts.errors === "none" ? [] : opts.real.has(m.id) ? ["real"] : opts.errors === "all" || rep ? (rep ? [0, 1] : [0]).map((k) => ({ ...RAW[(opts.index(m.id) + k * 2) % RAW.length], ...(k && m.flow === "extension_pair" ? { at: "pair" } : {}) })) : [];
     await refusalChecks(rec, passes, (raw) => errorPass(ctx, rec, m, raw));
   } catch (e) {
     find("P2", "harness", `the matrix could not finish it: ${String(e.message ?? e).slice(0, 300)}`);
@@ -768,39 +814,66 @@ async function sweepOne(ctx, m, { phase, expectOffer }) {
 }
 
 // An extension's pairing is the desktop app's alone: for it, the page poses as the desktop app on the Studio server.
-const setStub = (app, s) => app.run(`(() => { const u = globalThis.__um; if (!u) return false; Object.assign(u, ${J({ reason: "", probed: false, ...s })}); u.here = u.kind === "extension_pair" ? u.studio : ""; return true; })()`);
+const setStub = (app, s) => app.run(`(() => { const u = globalThis.__um; if (!u) return false; Object.assign(u, ${J({ reason: "", failAt: "", probed: false, ...s })}); u.here = u.kind === "extension_pair" ? u.studio : ""; return true; })()`);
 
 /** A Connect drawn later than this on its page is said (`connect-late`): one on time is there in well under a second. */
 export const OFFER_SLOW_MS = 4_000;
 
+/** In the page: whether the page has `sel`; and which it says, "connect" (its Connect), "note" (`um-int-stuck`) or "". */
+const onPage = (sel) => `!!document.querySelector('.us-page ${sel}')`;
+const OFFER = `${onPage(".um-int-connect")} ? "connect" : ${onPage(".um-int-stuck")} ? "note" : ""`;
+
 /**
  * Waits until its page says what it `owes` (`owedOn`): "connect" (its Connect) or "note" (why no machine can keep it, or
- * a Connect it should not offer); "" owes neither. Until the machines' list is in, the page of one a machine can keep
- * says none is connected (`um-int-stuck`), then draws Connect in its place: up to 2.2 s later on a crowded machine. So
- * that note is no answer where Connect is owed; one that stands for `ms` is, and is a `no-connect`.
+ * a Connect it should not offer); "" owes neither. A page says no machine is connected (`um-int-stuck`) only once the
+ * machines' list is in, so where Connect is owed that note is wrong however briefly it stands: it is no answer, Connect
+ * is still waited for, and `noted` says it was there. One that stands for `ms` is the answer, and is a `no-connect`.
  * `{ drawn, ms, noted }`: whether what is owed came, how long that took, and whether the note stood where Connect is owed.
  */
 export async function offerDrawn(app, owes, ms = DRAWN_MS) {
   if (!owes) return { drawn: true, ms: 0, noted: false };
   const t = Date.now();
-  const up = (c) => `!!document.querySelector('.us-page ${c}')`;
-  const seen = await app.until(`${up(".um-int-connect")} ? "connect" : ${up(".um-int-stuck")} ? "note" : ""`, ms).catch(() => "");
+  const seen = await app.until(OFFER, ms).catch(() => "");
   const noted = owes === "connect" && seen === "note";
-  const drawn = noted ? await inTime(app, up(".um-int-connect"), Math.max(0, ms - (Date.now() - t))) : !!seen;
+  const drawn = noted ? await inTime(app, onPage(".um-int-connect"), Math.max(0, ms - (Date.now() - t))) : !!seen;
   return { drawn, ms: Date.now() - t, noted };
 }
 
 /**
+ * `offerDrawn` for a page timed from now (its sheet just closed) while something else is waited for: `look` at it on the
+ * way, then wait for it with `drawn`. A Connect up since an earlier look is timed to that look, not to the wait it stood
+ * through; a note any look saw where Connect is owed is `noted`.
+ */
+export function offerFrom(app, owes) {
+  const t = Date.now();
+  let upAt = null;
+  let noted = false;
+  const look = async () => {
+    const seen = owes === "connect" ? await app.run(OFFER).catch(() => "") : "";
+    noted ||= seen === "note";
+    upAt = seen === "connect" ? (upAt ?? Date.now() - t) : null;
+  };
+  const drawn = async () => {
+    await look();
+    if (upAt !== null) return { drawn: true, ms: upAt, noted };
+    const offer = await offerDrawn(app, owes);
+    return { ...offer, ms: owes ? Date.now() - t : 0, noted: noted || offer.noted };
+  };
+  return { look, drawn };
+}
+
+/**
  * Keeps how long a page took to draw the Connect it owes (`checks.offerMs`, the longest), and says so where it came late
- * or in place of the note that no machine is connected: a member reads that note as the answer. One note a record, its
- * longest wait; a Connect that never came is a finding of its own, not this.
+ * or in place of the note that no machine is connected: a member reads that note as the answer. One UX note a record: a
+ * wait that note stood in (`noted`) before one that was only slow, whatever each took, then the longer; a Connect that
+ * never came is a finding of its own, not this.
  */
 export function offerTimed(rec, { drawn, ms, noted }, when) {
   rec.checks.offerMs = Math.max(rec.checks.offerMs ?? 0, ms);
   if (!drawn || (!noted && ms <= OFFER_SLOW_MS)) return;
   const was = rec.ux.find((u) => u.code === "connect-late");
-  if (was && was.ms >= ms) return;
-  const note = { code: "connect-late", what: `${when}, its page ${noted ? "first said no machine that can keep it is connected, then drew" : "was slow to draw"} Connect, ${ms}ms in`, ms };
+  if (was && (was.noted === noted ? was.ms >= ms : was.noted)) return;
+  const note = { code: "connect-late", what: `${when}, its page ${noted ? "first said no machine that can keep it is connected, then drew" : "was slow to draw"} Connect, ${ms}ms in`, ms, noted };
   if (was) Object.assign(was, note);
   else rec.ux.push(note);
 }
@@ -837,10 +910,11 @@ const CHOICE = `(() => { const c = [...document.querySelectorAll('.u-sheet')].at
 
 /**
  * What is wrong with a parent's page and sheet where no machine can run the child: `[{ sev, code, what }]`, none where
- * the child is offered in neither. `runs` is WHAT_RUNS, `choice` CHOICE with every browser shown. Either one not drawn
- * is a finding of its own: what was never read never passes for a child not offered.
+ * the child is offered in neither. `runs` is WHAT_RUNS, `choice` CHOICE, `all` whether "Other browsers" opened, so that
+ * every browser was in it. Either one not drawn, or read in part, is a finding of its own: what was never read never
+ * passes for a child not offered.
  */
-export function childOffers(m, { runs, choice }) {
+export function childOffers(m, { runs, choice, all }) {
   const out = [];
   const add = (code, what) => out.push({ sev: "P1", code, what });
   const none = `though no machine the member has can run it (${m.os.join(", ")})`;
@@ -848,6 +922,7 @@ export function childOffers(m, { runs, choice }) {
   else if (new Function(`return ${runsChild(m)}`)()(runs)) add("offers-unrunnable", `${m.under.name}'s page names ${m.name} under What runs ${none}`);
   if (!choice?.length) add("browser-choice-missing", `${m.under.name}'s sheet offers no browser, so whether it offers ${m.name} is not known`);
   else if (choice.includes(m.id)) add("offers-unrunnable", `${m.under.name}'s sheet offers ${m.name} ${none}`);
+  else if (!all) add("browser-choice-missing", `"Other browsers" in ${m.under.name}'s sheet did not open, so whether it offers ${m.name} there is not known`);
   return out;
 }
 
@@ -864,14 +939,15 @@ async function childNotOffered(ctx, rec, m, pre) {
   const runs = await app.run(WHAT_RUNS);
   if (!(await openConnect(ctx, rec, { attempt: 1, of: 1, method: "x" }))) return;
   let choice = null;
+  let all = false;
   if (await inTime(app, `!!${CHOICE}`, DRAWN_MS)) {
     // Every browser it has, those under "Other browsers" too.
     await app.run(`(() => { const b = [...document.querySelectorAll('.u-sheet')].at(-1)?.querySelector('.um-int-chips-more[aria-expanded="false"]'); b?.click(); return true; })()`);
-    await inTime(app, `!document.querySelector('.u-sheet .um-int-chips-more[aria-expanded="false"]')`, 4000);
+    all = await inTime(app, `!!document.querySelector('.u-sheet .um-int-chips-more[aria-expanded="true"]')`, DRAWN_MS);
     choice = await app.run(CHOICE);
   }
-  rec.checks.under = { parent: m.under.id, runs, choice };
-  const wrong = childOffers(m, { runs, choice });
+  rec.checks.under = { parent: m.under.id, runs, choice, all };
+  const wrong = childOffers(m, { runs, choice, all });
   rec.findings.push(...wrong);
   await atRest(app);
   await snap(ctx, rec, "unsupported", wrong.length > 0);
@@ -1051,9 +1127,29 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   TYPED.set(rec, [...(TYPED.get(rec) ?? []), ...typed]);
   // A machine's own permissions are checked as the sheet opens: Connect follows once they are found allowed.
   if (m.flow === "local_permission" && !fail) await app.until(`(() => { const p = [...document.querySelectorAll('.u-sheet .u-sheet-f .u-btn.pri')].at(-1); return !!p && !p.disabled; })()`, 7000).catch(() => {});
+  // A phone is never at the machine, whatever the page says of itself: it says where to finish, and pairs nothing.
+  if (m.flow === "extension_pair" && ctx.cell.viewport === "phone") {
+    await inTime(app, `!!document.querySelector('.u-sheet .u-note, .u-sheet .u-sheet-f .u-btn.pri')`, DRAWN_MS);
+    const there = await app.run(INSPECT);
+    const wrong = pairsAway(there);
+    if (wrong) {
+      find("P1", "pairs-away", `on a phone, ${wrong} (${openingAt(opening)})`, "idle", opening);
+      await snap(ctx, rec, `pairs-away-${openingFile(opening)}`, true);
+    } else rec.checks.blocked = there.widgets.notes.join(" ").slice(0, 200);
+    return there;
+  }
+  // An extension's first half finds out whether this page is at its machine, then offers "Continue".
+  if (m.flow === "extension_pair") await inTime(app, `!!document.querySelector('.u-sheet .u-sheet-f .u-btn.pri:not(:disabled)')`, 7000);
   const ready = await app.run(INSPECT);
   if (!ready.primary) {
     const why = [...ready.widgets.notes, ...ready.widgets.fault].join(" ");
+    // The page poses as the desktop app at that machine (`setStub`), so "Open Pill on …" here is a pairing never tried,
+    // not a step that is rightly another screen's. A real pass is on the real node, where it is.
+    if (m.flow === "extension_pair" && opening.refusal !== "real") {
+      find("P1", "challenge-missing", `at its machine, the sheet offers no way to begin pairing${why ? `: "${why.slice(0, 200)}"` : ""} (${openingAt(opening)})`, "idle", opening);
+      await snap(ctx, rec, `challenge-missing-${openingFile(opening)}`, true);
+      return ready;
+    }
     if (why) rec.checks.blocked = why.slice(0, 200);
     else if (!fail) find("P2", "no-primary", `no primary action in the sheet's foot, and nothing says why (buttons: ${ready.buttons.map((b) => b.label).join(", ") || "none"})`, "idle");
     return ready;
@@ -1084,6 +1180,13 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
     steps.push(await press());
   }
   if (steps.length > 1) rec.checks.steps = steps;
+  // An extension's rows are pressed on to its link, which the machine then waits on its browser to use.
+  if (m.flow === "extension_pair" && shown.up) {
+    const unpaired = await pairSteps(app);
+    await atRest(app);
+    ch = { ...(await app.run(INSPECT)), unpaired };
+    if (!unpaired) rec.checks.linksWaited = (rec.checks.linksWaited ?? 0) + 1;
+  }
   // Stopped by the sheet's own field checks (made-up values it refuses): said, and nothing reached the hub.
   if (ch.open && ch.widgets.fieldErrors.length && !ch.widgets.wait.length && !ch.widgets.spin && !ch.widgets.code && !ch.widgets.qr && !ch.widgets.asked) {
     rec.checks.validation = ch.widgets.fieldErrors;
@@ -1128,6 +1231,28 @@ async function pressThrough(ctx, rec, m, { snapIdle, snapChallenge, fail = false
   if (profs.some((p) => (p.auth_state ?? "ok") === "ok")) find("P1", "phantom-ok-profile", `the hub holds its new profile as ok (signed in) before any probe passed (${profs.map((p) => p.auth_state ?? "ok(default)").join(", ")})`, "challenge");
   if (snapChallenge) await snap(ctx, rec, "challenge", false);
   return ch;
+}
+
+/**
+ * What is wrong with an extension's sheet read where it cannot pair, a screen that is not at its machine (Ruling 44): ""
+ * where it says to open Pill there and offers no step of the pairing.
+ */
+export function pairsAway(s) {
+  if (s.widgets.pair || s.primary) return `its sheet offers to pair from here${s.primary ? ` ("${s.primary.label}")` : ""}`;
+  return s.widgets.notes.some((n) => /^Open Pill on .+ to connect its .+\.$/.test(n)) ? "" : "its sheet does not say where to pair it";
+}
+
+/** In the page: presses the button of an extension's pairing rows that `re` names, once it can be; whether it did. */
+const pressPairRow = (app, re, ms = DRAWN_MS) => inTime(app, `(() => { const b = [...document.querySelectorAll('.u-sheet .um-int-pairrows button')].find((b) => ${re}.test(b.textContent.trim()) && !b.disabled && b.getAttribute('aria-disabled') !== 'true'); if (!b) return false; b.click(); return true; })()`, ms);
+
+/**
+ * An extension's pairing as a person does it, up to where its browser must answer: its store page opened, its link
+ * copied, and the wait for that link up, with its clock. "" once it is, else what never came.
+ */
+export async function pairSteps(app, ms = DRAWN_MS) {
+  if (!(await pressPairRow(app, /^Open /, ms))) return "its extension's store page is never offered";
+  if (!(await pressPairRow(app, /^Copy link$/, ms))) return 'no "Copy link" once its store page was opened';
+  return (await inTime(app, `!!document.querySelector('.u-sheet .um-int-wait .um-int-clock')`, ms)) ? "" : "its link copied, no wait for the browser shows";
 }
 
 /** Which of a record's openings, in words: "opening 3 of 5, closed by esc"; an error pass's own, "refusal check (json)". */
@@ -1239,7 +1364,8 @@ function challengeOf(flow, m) {
     case "oauth_pkce":
       return { ready: `!!${has("/Waiting|approve|E2E7-C0DE/")}`, sev: "P2", check: (c) => (!/Waiting|approve|E2E7-C0DE/.test(c.words) ? "no wait for the browser's approval" : "") };
     case "extension_pair":
-      return { ready: `!!${has("/Waiting|Install|extension|Pair|Check/i")}`, sev: "P2", check: () => "" };
+      // Its rows, once the tool is on the machine (its store page can be opened); `unpaired` is what `pairSteps` missed.
+      return { ready: `!!document.querySelector('.u-sheet .um-int-pairrows button:not(:disabled)')`, sev: "P1", check: (c) => (!c.widgets.pair ? "its pairing steps never show" : (c.unpaired ?? "its extension's store page is never offered") || (!c.primary ? 'no "Connect" under its pairing steps' : !c.primary.disabled ? `"${c.primary.label}" can be pressed before its browser has answered` : "")) };
     default:
       return { ready: `!!document.querySelector('${GOING}')`, sev: "P2", check: () => "" };
   }
@@ -1302,6 +1428,9 @@ async function closeAndCheck(ctx, rec, m, method) {
     await snap(ctx, rec, `close-${method}-stuck`, true);
     await closeAnySheet(app);
   }
+  // The page is timed from here, the sheet gone: what its rows take to go is a wait the member sees too.
+  const owes = owedOn(m, rec.phase);
+  let offer = offerFrom(app, owes);
   // Invariant 2: what the sheet made is taken back (its calls may still be in flight: up to 8 s).
   // One shown under another's entry shares its sheet: a row of either is that sheet's.
   const ours = (r) => r.integration_id === m.id || r.integration_id === m.under?.id;
@@ -1311,6 +1440,7 @@ async function closeAndCheck(ctx, rec, m, method) {
     conns = ctx.rows("integration_connection").filter(ours);
     profs = ctx.rows("integration_profile").filter(ours);
     if (!conns.length && !profs.length) break;
+    await offer.look();
     await sleep(250);
   }
   // A sheet that is done made what it made on purpose only when no machine call was held, refused or unanswered since
@@ -1328,10 +1458,12 @@ async function closeAndCheck(ctx, rec, m, method) {
     for (const p of profs) execHub(ctx, "integration.profile_remove", { profile: p.id });
     for (const c of conns) execHub(ctx, "integration.disconnect", { connection: c.id });
   }
+  // Rows taken back by hand: the page could not offer Connect before that, so it is timed from here instead, and the
+  // rows' wait and the clean-up are not counted as its redraw.
+  if (conns.length || profs.length) offer = offerFrom(app, owes);
   // The page offers Connect again, and says nothing is connected (it redraws a moment after the rows go).
-  const owes = owedOn(m, rec.phase);
-  const offer = await offerDrawn(app, owes);
-  if (owes === "connect") offerTimed(rec, offer, `after ${used}`);
+  const drawn = await offer.drawn();
+  if (owes === "connect") offerTimed(rec, drawn, `after ${used}`);
   await sleep(200);
   const after = await app.run(INSPECT);
   const lost = offerLost(after, owes);
@@ -1339,6 +1471,9 @@ async function closeAndCheck(ctx, rec, m, method) {
   if (claims(after.pageWords) > (rec.claims ?? 0)) find("P1", "phantom-connected-after", "after the close its page still says Connected or Signed in");
   return { method, used, closed, asked: asked.slice(0, 80), left: { connections: conns.length, profiles: profs.length } };
 }
+
+/** One manifest's passes, for a test to run each on a page of its own. */
+export { closeAndCheck, errorPass, sweepOne };
 
 function execHub(ctx, name, args) {
   try {
@@ -1368,14 +1503,17 @@ export async function refusalChecks(rec, passes, run) {
   }
 }
 
-/** One error pass: every machine call refused with `raw.reason` (or, `real`, the real node's own refusal). */
+/**
+ * One error pass: every machine call refused with `raw.reason` (or, `real`, the real node's own refusal). `raw.at` "pair":
+ * the tool goes on the machine, and an extension's own steps are what is refused.
+ */
 async function errorPass(ctx, rec, m, raw) {
   const { app } = ctx;
   const real = raw === "real";
   const tagged = refusalTag(raw);
   const find = (sev, code, what) => rec.findings.push({ sev, code, what, state: `error:${tagged}` });
   await goDetail(ctx, rec, m, owedOn(m, rec.phase));
-  await setStub(app, real ? { mode: "real", kind: challengeKind(m) } : { mode: "fail", reason: raw.reason, kind: challengeKind(m) });
+  await setStub(app, real ? { mode: "real", kind: challengeKind(m) } : { mode: "fail", reason: raw.reason, failAt: raw.at ?? "", kind: challengeKind(m) });
   if (real) {
     // Marked before the sheet opens (a stub pass is marked before its Connect press): a call it makes as it opens is the
     // pass's own. Its machine: the real node, chosen as the sheet is opened.
@@ -1384,6 +1522,10 @@ async function errorPass(ctx, rec, m, raw) {
   }
   const ready = await pressThrough(ctx, rec, m, { snapIdle: false, snapChallenge: false, fail: true, opened: real, opening: { attempt: 1, of: 1, method: "", refusal: tagged } });
   if (!ready) return;
+  if (raw.at === "pair" && ready.primary) {
+    if (!(await pressPairRow(app, /^Open /))) find("P1", "challenge-missing", "its extension's store page is never offered, so its refusal was not tried");
+    else await inTime(app, `!!document.querySelector('.u-sheet .u-note.fault')`, DRAWN_MS);
+  }
   // The refusal: said as a fault, or the stage back with its words. Never a spinner without end.
   const ms = real ? 120_000 : DRAWN_MS;
   await refusalSettled(app, ms);
@@ -1399,7 +1541,7 @@ async function errorPass(ctx, rec, m, raw) {
     await closeAndCheck(ctx, rec, m, "cancel");
     return;
   }
-  const entry = { tag: tagged, fault: (f.widgets?.fault ?? []).join(" ").slice(0, 300), spinning: !!(f.widgets?.wait?.length || f.widgets?.spin), primary: f.primary?.label ?? "", primaryDisabled: !!f.primary?.disabled };
+  const entry = { tag: tagged, ...(raw.at ? { at: raw.at } : {}), fault: (f.widgets?.fault ?? []).join(" ").slice(0, 300), spinning: !!(f.widgets?.wait?.length || f.widgets?.spin), primary: f.primary?.label ?? "", primaryDisabled: !!f.primary?.disabled };
   rec.errors.push(entry);
   const madeConns = ctx.rows("integration_connection").filter((c) => c.integration_id === m.id);
   if (!f.open && madeConns.length) {
@@ -1518,7 +1660,7 @@ function summarize(s) {
   return { title: s.title, primary: s.primary, fields: s.fields.length, ways: s.ways.length, code: s.widgets.code, qr: s.widgets.qr, asked: s.widgets.asked, wait: s.widgets.wait.slice(0, 2), fault: s.widgets.fault.slice(0, 2), runsOn: s.widgets.runsOn.slice(0, 120), proseWords: s.proseWords, rect: s.rect };
 }
 
-/** A read sheet's layout faults and notes on the record, each once: an overflow, once for each element first to stick out. */
+/** A read sheet's layout faults and notes on the record, each once: an overflow, once for each element first to stick out (`namedBy`). */
 export function addFaults(rec, s, state) {
   for (const f of s.faults ?? []) if (!rec.findings.some((x) => x.code === f.code && x.first === f.first)) rec.findings.push({ ...f, state });
   for (const u of s.ux ?? []) if (!rec.ux.some((x) => x.code === u.code)) rec.ux.push({ ...u, state });
@@ -1543,7 +1685,7 @@ const SEV = ["P1", "P2"];
 /**
  * The layout faults whose reason is a measurement (px, a count, the first element that sticks out), another in nearly
  * every cell. The report says each once a manifest and state, as its first cell measured it; the JSON has them all. An
- * overflow is once for each element first to stick out too (`first`, its class): the chips and a button are two faults.
+ * overflow is once for each element first to stick out too (`first`, its `namedBy`): the chips and a button are two faults.
  */
 export const MEASURED = new Set(["sideways-scroll", "sheet-clipped-x", "foot-offscreen", "sheet-overflow-x", "content-overflow"]);
 

@@ -35,6 +35,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { missingNotices, shippedLibraries } from "./gradle-libraries.mjs";
 import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 import { OTA_ROOTS } from "./sync-web.mjs";
@@ -302,6 +303,13 @@ test("Capacitor's fold polyfill stays off in both apps", () => {
   assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /if \(config\.isDisplayFeaturesPolyfillEnabled\(\)\) \{\s*installDisplayFeatures\(/);
 });
 
+test("every library the installed @capacitor/android brings into the app has its notice", () => {
+  const gradle = readFileSync(join(MOBILE, "node_modules/@capacitor/android/capacitor/build.gradle"), "utf8");
+  const names = shippedLibraries(gradle).map((l) => l.name);
+  for (const name of ["androidx.webkit:webkit", "androidx.window:window", "androidx.window:window-java"]) assert.ok(names.includes(name), name);
+  assert.deepEqual(missingNotices(read("../../THIRD_PARTY_NOTICES.md"), gradle, read("android/variables.gradle")), []);
+});
+
 /** What is wrong with how MainActivity puts Pill's theme back on the bars after Capacitor's SystemBars: empty when both
  *  repaints are posted after `super`, where SystemBars posts its own, and do nothing once the activity is going away. */
 export function chromeRepaintProblems(src) {
@@ -336,6 +344,30 @@ test("Android puts Pill's theme back on the bars after Capacitor's SystemBars dr
   assert.match(bodyAfter(bars, /\bvoid initSystemBars\(\)/), /getBridge\(\)\.executeOnMainThread\(\(\) -> \{\s*setStyle\(/);
   assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /void executeOnMainThread\(Runnable runnable\) \{\s*Handler mainHandler = new Handler\(context\.getMainLooper\(\)\);\s*mainHandler\.post\(runnable\);/);
   assert.match(bars, /void handleOnConfigurationChanged\(Configuration newConfig\) \{\s*super\.handleOnConfigurationChanged\(newConfig\);\s*getActivity\(\)\s*\.getWindow\(\)\s*\.getDecorView\(\)\s*\.post\(\(\) -> \{\s*setStyle\(/);
+});
+
+/** What is wrong with `setAppearance`: empty when it paints no activity that is going away (Capacitor's `getActivity()`
+ *  still answers with one), and resolves whether it painted or not, so the page's promise never hangs. */
+export function setAppearanceProblems(src) {
+  const body = bodyAfter(kotlinCode(src), /\bfun\s+setAppearance\s*\([^)]*\)/) ?? "";
+  const posted = bodyAfter(body, /\bbridge\s*\.\s*executeOnMainThread\b/) ?? "";
+  const problems = [];
+  const guarded = /\bif\s*\(\s*act\s*!=\s*null\s*&&\s*!\s*act\s*\.\s*isDestroyed\s*&&\s*!\s*act\s*\.\s*isFinishing\s*\)\s*\{\s*paintChrome\s*\(\s*act\s*,[^{}]*\}/;
+  if (!guarded.test(posted) || /\bpaintChrome\b/.test(body.replace(guarded, ""))) problems.push("setAppearance paints an activity that is going away");
+  if (/\breturn\b/.test(posted) || !/^\s*call\s*\.\s*resolve\s*\(/m.test(posted.replace(guarded, ""))) problems.push("setAppearance does not always resolve");
+  return problems;
+}
+
+test("setAppearance paints no activity that is going away, and resolves all the same", () => {
+  const src = read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt");
+  assert.deepEqual(setAppearanceProblems(src), []);
+  const guard = "if (act != null && !act.isDestroyed && !act.isFinishing) {";
+  const as = (line) => {
+    assert.ok(src.includes(guard));
+    return setAppearanceProblems(src.replace(guard, line));
+  };
+  for (const line of ["if (act != null) {", "if (act != null && !act.isDestroyed) {", "if (act != null && !act.isFinishing) {", "if (act != null) { // && !act.isDestroyed && !act.isFinishing"]) assert.deepEqual(as(line), ["setAppearance paints an activity that is going away"], line);
+  assert.deepEqual(as(`if (act == null || act.isDestroyed) return@executeOnMainThread\n            ${guard}`), ["setAppearance does not always resolve"]);
 });
 
 test("iOS asks for no speech recognition and dictates through the microphone only", () => {
@@ -490,13 +522,13 @@ test("Android takes shares in its own sheet, reads only content another app gran
   for (const mime of ["text/plain", "image/*", "application/pdf", "audio/*"]) assert.ok(share.includes(`android:mimeType="${mime}"`), mime);
   // The staged files are never something the app's FileProvider hands out.
   assert.doesNotMatch(read("android/app/src/main/res/xml/file_paths.xml"), /pill-share-inbox/);
-  const activity = swiftCode(read("android/app/src/main/java/dev/pill/app/share/ShareTargetActivity.kt"));
+  const activity = kotlinCode(read("android/app/src/main/java/dev/pill/app/share/ShareTargetActivity.kt"));
   const readable = bodyAfter(activity, /\bprivate\s+fun\s+readable\s*\(/) ?? "";
   assert.match(readable, /\buri\s*\.\s*scheme\s*!=\s*ContentResolver\s*\.\s*SCHEME_CONTENT\b/, "content:// only, never file://");
   assert.match(readable, /\bresolveContentProvider\s*\(/, "never one of Pill's own providers");
   // Pill opens on pill://share; the extras another app sends are read one at a time.
   assert.match(activity, /\bFLAG_ACTIVITY_NEW_TASK\s+or\s+Intent\s*\.\s*FLAG_ACTIVITY_CLEAR_TOP\s+or\s+Intent\s*\.\s*FLAG_ACTIVITY_SINGLE_TOP\b/);
-  const plugin = swiftCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
+  const plugin = kotlinCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
   for (const m of ["getPendingShare", "shareFileReadChunk", "shareFileRelease", "syncShareTargets", "getPendingIntent"]) {
     assert.match(plugin, new RegExp(String.raw`@PluginMethod\s+fun\s+${m}\s*\(`), m);
   }
@@ -1413,7 +1445,7 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
   ]) assert.match(play, new RegExp(`<meta-data\\s+android:name="${name.replaceAll(".", "\\.")}"\\s+android:${value}`), name);
   // Both flavors answer the same interface, and the plugin goes through it.
   for (const flavor of ["play", "foss"]) assert.match(read(`android/app/src/${flavor}/java/dev/pill/app/FlavorPush.kt`), /internal object FlavorPush : PushBridge \{/);
-  const plugin = swiftCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
+  const plugin = kotlinCode(read("android/app/src/main/java/dev/pill/app/PillNativePlugin.kt"));
   for (const call of ["available", "register", "unregister"]) assert.match(plugin, new RegExp(`\\bFlavorPush\\.${call}\\b`), call);
 });
 

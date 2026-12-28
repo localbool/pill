@@ -4644,6 +4644,19 @@ impl SqliteStore {
         Ok(crate::ctx::list::<Ask>(&self.conn, &format!("{live}{NAMING}"), &params)?)
     }
 
+    /// The asks, open or answered, with a `vault_unlock` part not answered
+    /// yet: what the hub looks over when a vault item is saved as another
+    /// kind. Every ask not withdrawn is looked through (the `state` index
+    /// rules out no more), a body naming no unlock by its text alone; only
+    /// those with one still waiting are read whole.
+    pub fn vault_unlock_asks(&self) -> Result<Vec<Ask>, StoreError> {
+        const NAMING: &str = "state IN ('open', 'answered') AND instr(body, '\"vault_unlock\"') > 0 \
+             AND EXISTS (SELECT 1 FROM json_each(body, '$.parts') AS part \
+             WHERE json_extract(part.value, '$.spec.kind') = 'vault_unlock' \
+             AND json_extract(part.value, '$.answer') IS NULL)";
+        Ok(crate::ctx::list::<Ask>(&self.conn, NAMING, &[])?)
+    }
+
     /// The asks, open or answered, with a sign-in part (`connect`) naming
     /// this integration profile or this connection: what the hub's health
     /// check weighs before telling the owner's assistant, read by them

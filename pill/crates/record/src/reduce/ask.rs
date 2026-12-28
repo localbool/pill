@@ -4612,6 +4612,39 @@ pub(crate) fn secret_lease_status(ctx: &mut Ctx, a: &AskSecretLeaseStatus) -> R<
     Ok(Output::Done)
 }
 
+/// `hub.ask_unlock_kind`: the item a `vault_unlock` part names was saved as
+/// another kind while the part waits. Only how it is shown moves on: the
+/// part is no newer for it (`updated_rev`), so an answer on its way is
+/// still taken, and nobody is told. One answered, withdrawn with its ask,
+/// or ruled out by an answered ask's own answers, stays as it was.
+pub(crate) fn unlock_kind(ctx: &mut Ctx, a: &AskUnlockKind) -> R<Output> {
+    if !matches!(ctx.actor, Actor::Hub) {
+        return not_allowed("what kind of item an unlock names is the hub's alone to say");
+    }
+    let mut ask: Ask = ctx.need(a.ask.as_str())?;
+    if ask.state == AskState::Withdrawn {
+        return Ok(Output::Skipped { reason: "the ask was withdrawn".into() });
+    }
+    // On an answered ask, a part its answers rule out waits for nothing.
+    let asked = ask.state == AskState::Open || ask.part_is_active(&a.part);
+    let Some(Part { spec: PartSpec::VaultUnlock { secret_kind, .. }, answer, .. }) = ask.parts.iter_mut().find(|p| p.id == a.part) else {
+        return invalid(format!("{} has no vault unlock part `{}`", a.ask, a.part));
+    };
+    if answer.is_some() {
+        return Ok(Output::Skipped { reason: "the part is answered".into() });
+    }
+    if !asked {
+        return Ok(Output::Skipped { reason: "the part is not active".into() });
+    }
+    if *secret_kind == Some(a.secret_kind) {
+        return Ok(Output::Skipped { reason: "it says that kind already".into() });
+    }
+    *secret_kind = Some(a.secret_kind);
+    ctx.put(&mut ask)?;
+    ctx.emit(EventKind::AskUpdated, ctx::row_ref(&ask), json!({ "by": ctx.actor, "reason": "the item it unlocks is kept as another kind now", "part": a.part }));
+    Ok(Output::Done)
+}
+
 /// The parts a machine's yes answered, each with the answers it took back
 /// (`clear_unasked`), in order.
 type MachineYeses = Vec<(String, Vec<String>)>;

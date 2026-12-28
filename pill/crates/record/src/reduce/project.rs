@@ -1102,6 +1102,14 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
     // thread (a message waiting for it), never into a turn that is going.
     let mut unanswered_by = Vec::new();
     let mut marked = Vec::new();
+    // Before any is written: a thread in an Isolated VM by whom it helps alone
+    // is read by the turns of those above it, parked here too.
+    let mut unmarked = Vec::new();
+    for thread in &parked {
+        if let Some((turn, host)) = super::run::unmarked_running_in_vm(ctx, thread)? {
+            unmarked.push((thread.id.clone(), turn, host));
+        }
+    }
     for mut thread in parked {
         let was = thread.state;
         // A wait for a turn that is a routine's run's stays that run's.
@@ -1140,7 +1148,10 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
     // Only once each is written: a helper marked before would be written over
     // as it was read.
     for (thread, was) in marked {
-        super::run::marked_anew(ctx, &thread, Some(&was))?;
+        super::run::marked_anew(ctx, &thread, Some(&was), None)?;
+    }
+    for (thread, turn, host) in unmarked {
+        super::run::mark_helpers_of_turn(ctx, &thread, &turn, &host)?;
     }
     for (thread, unanswered) in unanswered_by {
         super::run::peers_come_back(ctx, &thread, unanswered, "its project was stopped")?;

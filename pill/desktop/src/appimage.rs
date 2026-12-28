@@ -1423,7 +1423,7 @@ impl AppImageService {
         });
         command.arg(swap_tries.to_string());
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        update::leave_mount(&mut command, &self.places.canonical, &ThisProcess::now());
+        update::leave_mount(&mut command, &ThisProcess::now());
         // Not ended with this one, by a Ctrl-C where Pill was started from a terminal.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command

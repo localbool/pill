@@ -33,7 +33,9 @@
 # signed manifest must say the same, and they must still be the same after the
 # last. makepkg holds each download to its SHA-256 and checks nothing else, so
 # what the package is worth is what was checked before it was written.
-# pill-release is --pill-release's, else the one on PATH; gh is on PATH.
+# pill-release is --pill-release's, else this checkout's
+# pill/target/release/pill-release, else the one on PATH; whichever it is, one
+# that reports a version below pill/Cargo.toml's is refused. gh is on PATH.
 #
 # With checksums taken on trust (tests, and a look at what it renders):
 #
@@ -144,10 +146,17 @@ if [ -n "$deb_x86_64" ] || [ -n "$deb_aarch64" ]; then
   [[ "$repo" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || bad_use "$repo is not <owner>/<repo>"
   case "$deb_x86_64" in /*) ;; *) deb_x86_64="./$deb_x86_64" ;; esac
   case "$deb_aarch64" in /*) ;; *) deb_aarch64="./$deb_aarch64" ;; esac
-  pill_release="${pill_release:-pill-release}"
+  if [ -z "$pill_release" ]; then
+    pill_release="$here/../target/release/pill-release"
+    [ -x "$pill_release" ] || pill_release=pill-release
+  fi
   for tool in "$pill_release" gh; do
     command -v "$tool" >/dev/null 2>&1 || refuse "$tool is needed to verify the release"
   done
+  # pill-redpill-release's own check: sourced, it runs nothing else.
+  # shellcheck disable=SC2016 # expanded by the bash that sources it
+  said="$("${BASH:-bash}" -c '. "$1"; check_pill_release_version "$2"' _ "$here/pill-redpill-release" "$pill_release" 2>&1)" \
+    || refuse "${said//pill-redpill-release: /}"
 
   sha_x86_64="$(sha256_of "$deb_x86_64")" || refuse "$deb_x86_64 cannot be read"
   sha_aarch64="$(sha256_of "$deb_aarch64")" || refuse "$deb_aarch64 cannot be read"

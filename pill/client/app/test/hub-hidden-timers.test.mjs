@@ -219,7 +219,7 @@ test("a line that flaps under a message just sent: never said offline before 20 
     w.say(i % 2 ? { ...DOWN, line: "dialling" } : DOWN);
     go(400);
   }
-  assert.deepEqual(seen, ["null | ", "sending | Sending", "sending | Reconnecting · Sending"]);
+  assert.deepEqual(seen, ["sending | ", "sending | Sending", "sending | Reconnecting · Sending"]);
   go(1_000);
   assert.equal(seen.at(-1), "unsent | Waiting to send", "down for 20 s: said so");
   assert.equal(seen.length, 4);

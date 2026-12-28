@@ -11,18 +11,19 @@
 //! the action says. A company's own name (`No Frills Ltd`, `Reverse Logistics
 //! Ltd`) says none of that ([`unnamed`]).
 
-use super::{folded, hosted, name_words, singular, tokens};
+use super::{folded, hosted, name_words, singular, tokens, xero_records};
 
 const AUTHORISE: &[&str] = &["authorise", "authorize", "approve", "issue", "finalise", "finalize"];
 const CREATE: &[&str] = &["create", "make", "issue", "raise", "add", "enter", "record", "approve", "authorise", "authorize"];
 const EDIT: &[&str] = &["update", "change", "edit", "amend", "correct", "modify", "adjust", "revise"];
 const OFF: &[&str] = &["void", "cancel", "delete", "remove", "revoke"];
+const ARCHIVE: &[&str] = &["archive", "deactivate", "void", "cancel", "delete", "remove", "revoke"];
 
 /// What a tool does, by the verb its name begins with, and the verbs an
 /// approval says it with. `confirm` is in none: it may only say that a thing
 /// is so. Nor is `set`, which leaves it to what follows. A tool whose verb is
 /// not here is said with that verb alone.
-const VERBS: [(&str, &[&str], &[&str]); 14] = [
+const VERBS: [(&str, &[&str], &[&str]); 15] = [
     ("create", &["create", "put"], CREATE),
     ("update", &["update", "edit", "change", "amend", "patch", "correct"], EDIT),
     ("authorise", &["authorise", "authorize", "approve", "finalise", "finalize"], AUTHORISE),
@@ -33,6 +34,7 @@ const VERBS: [(&str, &[&str], &[&str]); 14] = [
     ("decline", &["decline"], &["decline", "reject"]),
     ("settle", &["pay", "settle"], &["pay", "settle"]),
     ("void", &["void", "cancel", "delete", "remove", "revoke"], OFF),
+    ("archive", &["archive", "deactivate"], ARCHIVE),
     ("start", &["trigger", "start", "launch", "run"], &["start", "trigger", "launch", "run", "begin"]),
     ("complete", &["complete", "finish"], &["complete", "finish"]),
     ("generate", &["generate"], &["generate", "create", "make"]),
@@ -64,7 +66,8 @@ const THINGS: [(&str, &[&str], &[&str]); 17] = [
 ];
 
 /// The statuses a Xero call may give a record, and what giving one does.
-/// `DRAFT` gives none, and any other is said by no approval.
+/// `DRAFT` gives none, nor does a contact's `ACTIVE`, and any other is said by
+/// no approval.
 const STATUSES: [(&str, &str); 8] =
     [("SUBMITTED", "submit"), ("AUTHORISED", "authorise"), ("AUTHORIZED", "authorise"), ("POSTED", "post"), ("SENT", "send"), ("ACCEPTED", "accept"), ("DECLINED", "decline"), ("PAID", "settle")];
 /// The things that are papers: an envelope may be of one.
@@ -122,6 +125,11 @@ fn does_of(verb: &str) -> Option<&'static str> {
     VERBS.iter().find(|(_, own, _)| own.contains(&verb)).map(|(does, ..)| *does)
 }
 
+/// Whether doing it calls something off.
+fn undoes(does: &str) -> bool {
+    does == "void" || does == "archive"
+}
+
 /// The verbs that say it.
 fn said_with(does: &str) -> &'static [&'static str] {
     VERBS.iter().find(|(of, ..)| *of == does).map_or(&[], |(_, _, verbs)| *verbs)
@@ -144,7 +152,7 @@ impl Says {
             verbs: owned(said_with(does)),
             alone: if makes { things.iter().flat_map(|thing| alone_of(thing)).copied().collect() } else { Vec::new() },
             things: things.to_vec(),
-            off: does == "void",
+            off: undoes(does),
             noun_first: does == "create" || does == "post",
             by_name: true,
             ..Says::default()
@@ -161,7 +169,7 @@ impl Says {
         if does == Some("create") {
             verbs = owned(&["create", "add", "make"]);
         }
-        Says { verbs, nouns: nouns_of(tool), off: does == Some("void"), by_name: true, ..Says::default() }
+        Says { verbs, nouns: nouns_of(tool), off: does.is_some_and(undoes), by_name: true, ..Says::default() }
     }
 
     /// An envelope sent for signing.
@@ -186,25 +194,34 @@ impl Says {
     }
 
     /// A Xero write, by its tool's name and the statuses and types its call
-    /// gives the records it writes. An update that puts a record live is said
-    /// as that, never as an edit. `Err`: why no approval can say it.
-    pub(super) fn xero(tool: &str, off: bool, statuses: &[String], types: &[String]) -> Result<Says, String> {
+    /// gives the records it writes (`contacts`: those by a contact's own key).
+    /// An update that puts a record live is said as that, and one that puts a
+    /// contact away as archiving it, never as an edit. `Err`: why no approval
+    /// can say it.
+    pub(super) fn xero(tool: &str, off: bool, statuses: &[String], contacts: &[String], types: &[String]) -> Result<Says, String> {
         let name = folded(tool);
         let does = does_of(&name_words(tool).first().cloned().unwrap_or_default());
+        let of_contacts = matches!(xero_records(tool).as_slice(), [record] if record.is("contact"));
+        if let Some(status) = contacts.iter().find(|status| !["ACTIVE", "ARCHIVED"].contains(&status.as_str())) {
+            return Err(format!("it gives a contact the status `{status}`, which Pill has no words for: leave it out, or make that change in Xero itself"));
+        }
         let mut gives: Vec<&str> = Vec::new();
-        for status in statuses.iter().map(String::as_str).filter(|s| *s != "DRAFT") {
+        for status in statuses.iter().chain(contacts).map(String::as_str).filter(|s| *s != "DRAFT") {
             let gave = match status {
                 "VOIDED" | "DELETED" => "void",
+                "ARCHIVED" if of_contacts => "archive",
+                "ACTIVE" if of_contacts => "keep",
                 _ => STATUSES.iter().find(|(of, _)| *of == status).map(|(_, does)| *does).ok_or_else(|| format!("it gives the status `{status}`, which Pill has no words for: leave the status out, or make that change in Xero itself"))?,
             };
             if !gives.contains(&gave) {
                 gives.push(gave);
             }
         }
-        if gives.len() > 1 || (off && gives.iter().any(|gave| *gave != "void")) {
+        if gives.len() > 1 || (off && gives.iter().any(|gave| !undoes(gave))) {
             return Err("it gives its records more than one status, and no one approval says them all: make one call per status".into());
         }
-        let gives = gives.first().copied().filter(|gave| *gave != "void");
+        let archives = gives.first() == Some(&"archive");
+        let gives = gives.first().copied().filter(|gave| !undoes(gave) && *gave != "keep");
         match (does, gives) {
             _ if off => {}
             (_, None) | (Some("update"), _) => {}
@@ -235,6 +252,7 @@ impl Says {
             () => {
                 let says = Says::tool(tool);
                 return Ok(match gives.filter(|_| does == Some("update")) {
+                    _ if archives && !says.off => Says { verbs: owned(ARCHIVE), off, by_name: false, ..says },
                     // Called off by the status its call gives, whatever its name.
                     _ if off && !says.off => Says { verbs: owned(OFF), off, by_name: false, ..says },
                     Some(gave) => Says { verbs: owned(said_with(gave)), by_name: false, ..says },
@@ -243,7 +261,8 @@ impl Says {
             }
         };
         if off {
-            return Ok(Says { by_name: does == Some("void"), ..Says::of("void", things) });
+            let named = does.filter(|does| undoes(does));
+            return Ok(Says { by_name: named.is_some(), ..Says::of(named.unwrap_or("void"), things) });
         }
         let mut says = match (does, gives) {
             (Some("update"), Some(gave)) => Says { by_name: false, ..Says::of(gave, things) },
@@ -354,14 +373,90 @@ impl Says {
     }
 
     /// Whether any words speak of writing a thing off, wherever they stand, and
-    /// this neither calls one off nor has it in its name.
-    fn writes_off(&self, op: &str, words: &[String]) -> bool {
+    /// this neither calls one off nor has it in its name. A journal or a credit
+    /// note is how the books write one off (`the write-off journal`, `the credit
+    /// note to write off invoice 12`): there, only what writes off that very
+    /// journal or note counts ([`Says::writes_itself_off`]).
+    fn writes_off(&self, op: &str, said: &str) -> bool {
+        let (words, gaps) = (&tokens(said)[..], &gaps(said)[..]);
         let off = |words: &[String], at: usize| {
             let writes = hosted::form_of(&words[at], "write") || ["wrote", "written"].contains(&words[at].as_str());
             if ["writeoff", "writeoffs"].contains(&words[at].as_str()) { Some(at) } else { (at + 1..words.len()).take_while(|n| writes && !STOPS.contains(&words[*n].as_str())).find(|n| ["off", "offs"].contains(&words[*n].as_str())) }
         };
         let name = name_words(op);
-        !self.off && !self.signs() && !(0..name.len()).any(|at| off(&name, at).is_some()) && (0..words.len()).any(|at| off(words, at).is_some_and(|at| !self.compound(words, at, 1)))
+        let books = self.own("journal") || self.own("credit note");
+        let counts = |at: usize| off(words, at).is_some_and(|end| !self.compound(words, end, 1) && (!books || self.writes_itself_off(words, gaps, at, end)));
+        !self.off && !self.signs() && !(0..name.len()).any(|at| off(&name, at).is_some()) && (0..words.len()).any(counts)
+    }
+
+    /// Whether the write-off said from `at` to `end` is of the operation's own
+    /// thing: named between (`writing the credit note off`, `write it off`),
+    /// after (`writing off credit note cn-1`, `the write-off of the journal`) or
+    /// just before (`the credit note write-off`, `credit note cn-1, to be
+    /// written off`). `The write-off journal` is what writes another off. One
+    /// that is there already is taken to be what is written off (`credit note
+    /// cn-1 for Acme write-off`), but where the words say it is what writes off,
+    /// or name another thing that is ([`Says::writes_another_off`]).
+    fn writes_itself_off(&self, words: &[String], gaps: &[Gap], at: usize, end: usize) -> bool {
+        const IT: [&str; 10] = ["it", "its", "them", "this", "that", "these", "those", "both", "all", "everything"];
+        const SOON: [&str; 7] = ["now", "today", "please", "entirely", "completely", "fully", "again"];
+        // What may stand between a thing and that it is written off, and what of the thing is.
+        const LINKS: [&str; 13] = ["to", "be", "been", "being", "as", "is", "are", "was", "were", "now", "and", "then", "or"];
+        const PARTS: [&str; 8] = ["s", "balance", "full", "total", "partial", "entire", "complete", "final"];
+        let is = |n: usize, own: bool| thing_at(words, n).is_some_and(|(thing, _)| self.own(thing) == own);
+        let word = |n: usize| words[n].as_str();
+        if (at + 1..end).any(|n| is(n, true) || IT.contains(&word(n))) || words.get(end + 1).is_some_and(|next| ["it", "its", "them"].contains(&next.as_str())) {
+            return true;
+        }
+        // `Write` may be the noun's; any other form, or one after `to`, is the verb's.
+        let written = word(at) == "written";
+        let verb = ["writing", "writes", "wrote", "written"].contains(&word(at)) || (word(at) == "write" && gaps[at] == Gap::Break && gaps[end] == Gap::Space) || (word(at) == "write" && at.checked_sub(1).is_some_and(|n| ["to", "and", "or", "then", "please", "we", "i", "will"].contains(&word(n))));
+        let next = (end + 1..words.len()).find(|n| word(*n) != "of" && !ARTICLES.contains(&word(*n))).unwrap_or(words.len());
+        if (verb || next > end + 1) && (next..words.len()).take_while(|n| !STOPS.contains(&word(*n))).any(|n| is(n, true)) {
+            return true;
+        }
+        // One that is made has nothing yet to write off, so `for write-off` is why.
+        let makes = self.verbs.iter().any(|verb| verb == "create");
+        let bare = words.get(end + 1).is_none_or(|next| STOPS.contains(&next.as_str()) || SOON.contains(&next.as_str()));
+        let mut from = at;
+        while from > 0 && (bare || written) && (LINKS.contains(&word(from - 1)) || (!makes && word(from - 1) == "for")) {
+            from -= 1;
+        }
+        let linked = from;
+        while from > 0 && PARTS.contains(&word(from - 1)) {
+            from -= 1;
+        }
+        if self.just_named(words, from) {
+            return true;
+        }
+        !makes && !self.writes_another_off(words, gaps, (linked, at, end), verb)
+    }
+
+    /// Whether the write-off said from `at` to `end` is one by the operation's
+    /// own thing (`the write-off journal`), or of another that is named with it:
+    /// after (`to write off invoice inv-9`, `a write-off for the Acme debt`) or
+    /// before (`the bad-debt write-off`, `for invoice inv-9, written off`, whose
+    /// link to it begins at `linked`). What stands past a mark is said apart: `a
+    /// write-off: credit note cn-1`.
+    fn writes_another_off(&self, words: &[String], gaps: &[Gap], (linked, at, end): (usize, usize, usize), verb: bool) -> bool {
+        let word = |n: usize| words[n].as_str();
+        let own = |n: usize| thing_at(words, n).is_some_and(|(thing, _)| self.own(thing));
+        let another = |n: usize| ["debt", "debts", "receivable", "receivables"].contains(&word(n)) || thing_at(words, n).is_some_and(|(thing, _)| !self.own(thing));
+        let joined = |n: &usize| gaps[*n] != Gap::Break;
+        let first = (end + 1..words.len()).take_while(joined).find(|n| !ARTICLES.contains(&word(*n)) && !["of", "for", "against", "on"].contains(&word(*n)));
+        let after: Vec<usize> = first.map(|first| (first..words.len()).take_while(joined).take_while(|n| !STOPS.contains(&word(*n))).collect()).unwrap_or_default();
+        if after.iter().any(|n| own(*n)) {
+            return !verb && first == Some(end + 1);
+        }
+        if after.iter().any(|n| another(*n)) {
+            return true;
+        }
+        // Only what is said to be `written off` may stand past a mark from it.
+        if word(at) != "written" && !(linked..=at).all(|n| joined(&n)) {
+            return false;
+        }
+        let before = (0..linked).rev().take_while(|n| *n + 1 == linked || joined(&(n + 1))).take_while(|n| !STOPS.contains(&word(*n)));
+        before.into_iter().find(|n| own(*n) || another(*n)).is_some_and(|n| !own(n))
     }
 
     /// The first word past `from`, where what it is done to begins, that turns
@@ -377,7 +472,9 @@ impl Says {
                 self.nouns.contains(&singular(&words[n])) || thing_at(words, n).is_some_and(|(thing, _)| self.own(thing) || (self.things == ["payment"] && ["invoice", "bill"].contains(&thing)))
             })
         };
-        (1..words.len()).find(|at| opposes(words, *at) && !(described(words, *at) && (self.off || (*at > head && !itself(*at))))).map(|at| words[at].as_str())
+        // Only a contact is archived, so elsewhere the word is of what a thing is for (`archive storage`).
+        let archives = |at: usize| !self.off && self.nouns.iter().any(|noun| noun == "contact") && (["archive", "deactivate"].iter().any(|verb| hosted::form_of(&words[at], verb)) || ["archival", "deactivation"].contains(&words[at].as_str()));
+        (1..words.len()).find(|at| (opposes(words, *at) || archives(*at)) && !(described(words, *at) && (self.off || (*at > head && !itself(*at))))).map(|at| words[at].as_str())
     }
 
     /// Whether an approval's `action` says this operation, and no other. The
@@ -395,9 +492,9 @@ impl Says {
         let (words, about) = (tokens(&action), tokens(&target));
         let undoes = name_words(op).iter().any(|w| reverses(w));
         if !undoes && words.iter().chain(&about).any(|w| reverses(w)) {
-            return Err(format!("it speaks of a reversal, and `{op}` makes none: leave that out of its `action` and `target`"));
+            return Err(format!("it speaks of a reversal, and `{op}` makes none: leave that out of its `action` and `target`, and put a name that has such a word in `facts` by itself"));
         }
-        if [&words, &about].iter().any(|words| self.writes_off(op, words)) {
+        if [&action, &target].iter().any(|said| self.writes_off(op, said)) {
             return Err(format!("it speaks of writing something off, which is no part of `{op}`: say only what it does, and put why in `facts`"));
         }
         if self.stays_draft(&words, &about) {
@@ -408,7 +505,7 @@ impl Says {
         };
         let turned = |words: &[String], from: usize| self.turned_round(words, from).map_or(Ok(()), |word| Err(against("action", word)));
         let statement = |word: &str| format!("its `action` says how something stands (`{word}`), not what to do: begin it with {}", self.ways(op));
-        let other = |thing: &str| format!("it approves something done to {}, not `{op}`: begin its `action` with {}", a(thing), self.ways(op));
+        let other = |thing: &str| format!("it approves something done to {}, not `{op}`: begin its `action` with {}, and put a name that has such a word (`Global Payments Inc`) in `facts` by itself, not in the `action`", a(thing), self.ways(op));
 
         // The target is held to all of it whatever the action says. What it
         // takes back may be said of it there (`Envelope env-1, to be voided`).
@@ -578,6 +675,41 @@ impl Says {
     }
 }
 
+/// What stands before a word: nothing but space, the hyphen that joins it to
+/// the one before (`write-off`), or a mark that sets it apart, as the text's
+/// beginning does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gap {
+    Space,
+    Hyphen,
+    Break,
+}
+
+/// The gap before each of a text's words ([`tokens`]).
+fn gaps(text: &str) -> Vec<Gap> {
+    const MARKS: [char; 20] = [':', ';', ',', '.', '!', '?', '(', ')', '[', ']', '{', '}', '/', '|', '=', '>', '\n', '\r', '\u{2014}', '\u{2026}'];
+    const HYPHENS: [char; 4] = ['-', '\u{2010}', '\u{2011}', '\u{2013}'];
+    let mut out = Vec::new();
+    let (mut gap, mut inside) = (String::new(), false);
+    for c in text.chars() {
+        if !c.is_alphanumeric() {
+            gap.push(c);
+            inside = false;
+        } else if !std::mem::replace(&mut inside, true) {
+            let hyphen = gap.contains(HYPHENS);
+            out.push(if out.is_empty() || gap.contains(MARKS) || (hyphen && gap.contains(char::is_whitespace)) {
+                Gap::Break
+            } else if hyphen {
+                Gap::Hyphen
+            } else {
+                Gap::Space
+            });
+            gap.clear();
+        }
+    }
+    out
+}
+
 /// A thing with its article.
 fn a(thing: &str) -> String {
     format!("{} {thing}", if thing.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })
@@ -592,8 +724,8 @@ fn does(word: &str, verb: &str) -> bool {
 /// approval of it names.
 pub fn nouns_of(tool: &str) -> Vec<String> {
     let words = name_words(tool);
-    const LEADS: [&str; 26] = [
-        "create", "update", "delete", "get", "trigger", "start", "complete", "install", "generate", "send", "email", "void", "authorise", "authorize", "remove", "add", "set", "approve", "cancel", "clone", "run", "post", "publish", "put", "patch", "resend",
+    const LEADS: [&str; 28] = [
+        "create", "update", "delete", "get", "trigger", "start", "complete", "install", "generate", "send", "email", "void", "authorise", "authorize", "remove", "add", "set", "approve", "cancel", "clone", "run", "post", "publish", "put", "patch", "resend", "archive", "deactivate",
     ];
     let start = words.iter().take_while(|w| LEADS.contains(&w.as_str())).count();
     let nouns: Vec<String> = words[start.min(words.len())..].iter().map(|w| singular(w)).filter(|w| !w.is_empty()).collect();
@@ -709,26 +841,69 @@ fn trails(action: &str, at: usize, len: usize, target: &str) -> bool {
 /// A word that makes an action a statement (`Invoice Acme is on hold`, `Payment
 /// to Acme was returned`, `Record the payment lapsed`), wherever past `from` it
 /// stands: but for one about a thing the action names (`the invoice that was
-/// agreed`, `the returned payment`). How the operation's own thing went is one
-/// there too (`the payment that was returned`). `thing`: where the thing is
-/// named.
+/// agreed`, `the returned payment`). That the operation's own thing went wrong
+/// is one there too (`the payment that was returned`), and that it came or
+/// cleared is not (`the invoice that arrived today`). `thing`: where the thing
+/// is named.
 fn stands<'w>(says: &Says, words: &'w [String], from: usize, thing: Option<usize>) -> Option<&'w str> {
     const IS: [&str; 14] = ["is", "are", "was", "were", "has", "have", "had", "will", "would", "did", "does", "got", "gets", "stays"];
-    const WENT: [&str; 14] = ["lapsed", "returned", "missed", "lost", "expired", "dishonoured", "dishonored", "disputed", "unpaid", "cleared", "arrived", "came", "went", "succeeded"];
+    const WRONG: [&str; 9] = ["lapsed", "returned", "missed", "lost", "expired", "dishonoured", "dishonored", "disputed", "unpaid"];
+    const WENT: [&str; 5] = ["cleared", "arrived", "came", "went", "succeeded"];
+    // What makes one of those a wrong one, wherever in its clause (`came right back`, `went sadly missing`).
+    const ASTRAY: [&str; 9] = ["back", "missing", "astray", "wrong", "bad", "nowhere", "awry", "amiss", "sour"];
     // Each begins what is said of a thing, or why, and one verb after it is its.
     const WHICH: [&str; 22] = ["that", "which", "who", "whom", "whose", "what", "where", "as", "it", "they", "we", "because", "so", "if", "until", "when", "while", "after", "before", "since", "i", "you"];
     const SAID: [&str; 7] = ["made", "sent", "paid", "gave", "got", "took", "bought"];
     // Those that go on with the clause they stand in (`the payment that we lost`).
     const GOES_ON: [&str; 7] = ["it", "they", "we", "i", "you", "as", "since"];
+    // What these say, they say only with one of those (`has gone missing`).
+    const TURNED: [&str; 2] = ["come", "gone"];
+    const WHEN: [&str; 9] = ["again", "now", "today", "yesterday", "already", "last", "this", "late", "early"];
+    // Not what another thing is like: `for` says what for (`that came in for
+    // missing parcels`), and past `from`, or an `and` past `for`, only a word
+    // with none after it is of how it went (`that went from Acme right back`,
+    // not `from back office`). `To the wrong account` is wrong wherever it is.
+    let astray = |at: usize| {
+        let mut past = "";
+        for n in at + 1..words.len() {
+            let word = words[n].as_str();
+            if WHICH.contains(&word) && !GOES_ON.contains(&word) {
+                break;
+            }
+            past = match word {
+                "for" | "from" => word,
+                "but" => "",
+                "and" if past == "for" => "from",
+                _ => past,
+            };
+            let like = ARTICLES.contains(&words[n - 1].as_str()) || ["his", "her", "s"].contains(&words[n - 1].as_str());
+            let last = words.get(n + 1).is_none_or(|next| [&STOPS[..], &WHICH, &WHEN].iter().any(|all| all.contains(&next.as_str())));
+            if ASTRAY.contains(&word) && (word == "wrong" || (!like && (past.is_empty() || (past == "from" && last)))) {
+                return true;
+            }
+        }
+        false
+    };
     // `own`: in a clause of the operation's own thing.
     let (mut its, mut own, mut last) = (false, false, None);
+    // `helped`: past its `has`; `other`: past a word that brings in another thing
+    // (`that came in for parcels gone missing`).
+    let (mut helped, mut other) = (false, false);
     for at in from.max(1)..words.len() {
         let (word, before) = (words[at].as_str(), words[at - 1].as_str());
         if WHICH.contains(&word) {
             // `Record that payment cleared` says that it did.
             its = !(word == "that" && at == from);
             own = (own && GOES_ON.contains(&word)) || (["that", "which", "who"].contains(&word) && says.just_named(words, at));
+            if !GOES_ON.contains(&word) {
+                (helped, other) = (false, false);
+            }
             continue;
+        }
+        if IS.contains(&word) {
+            (helped, other) = (true, false);
+        } else if STOPS.contains(&word) {
+            other = !helped && !["and", "or", "but"].contains(&word);
         }
         // `was returned` is one verb, and so is `has been lost`.
         let same = last == Some(at - 1);
@@ -739,11 +914,16 @@ fn stands<'w>(says: &Says, words: &'w [String], from: usize, thing: Option<usize
         // What a thing is like stands before it: `the lost parcel`.
         let like = ARTICLES.contains(&before) || STOPS.contains(&before) || ["his", "her", "all", "each", "any", "s"].contains(&before);
         let its_own = own && ["and", "or", "but", "that", "all"].contains(&before);
-        let went = WENT.contains(&word) && (own || thing.is_some_and(|thing| at > thing)) && (!like || its_own);
-        if went && own {
+        let turned = TURNED.contains(&word) && ((own && !other) || says.just_named(words, at));
+        let wrong = WRONG.contains(&word) || ((WENT.contains(&word) || turned) && astray(at));
+        let went = (wrong || WENT.contains(&word)) && (own || thing.is_some_and(|thing| at > thing)) && (!like || its_own);
+        if wrong && went && own {
             return Some(word);
         }
-        if went && same {
+        // `That has cleared` and `that was made and cleared` are one clause, but
+        // `the payment that Acme made cleared` says that it did.
+        let goes_on = if own { (same && !before.ends_with("ed") && !SAID.contains(&before)) || ["and", "or", "but"].contains(&before) } else { same };
+        if went && goes_on {
             last = Some(at);
         } else if IS.contains(&word) || went {
             if !std::mem::take(&mut its) {
@@ -818,9 +998,9 @@ fn described(words: &[String], at: usize) -> bool {
 /// and nothing in it names what a call does. In an action, one with a word that
 /// denies or takes back is a name only where the member is shown the very same
 /// (`shown`: the target, one part of it between commas, then the facts, one of
-/// them whole): `to Cancel Acme Ltd` may be an order. In a target, one past its
-/// first word may name a thing (`Global Payments Inc`), where a legal suffix
-/// ends it and no word of it denies or takes back.
+/// them whole): `to Cancel Acme Ltd` may be an order. One past its first word may
+/// name a thing (`Global Payments Inc`), where a legal suffix ends it and no
+/// word of it denies or takes back, and in an action where it is shown too.
 ///
 /// An action's `Will` before a surname (`Invoice Will Turner`) is a name too.
 fn unnamed(text: &str, target: bool, shown: &[&str]) -> String {
@@ -883,7 +1063,8 @@ fn unnamed(text: &str, target: bool, shown: &[&str]) -> String {
                 return None;
             }
             if legal && things {
-                return (!doubt).then_some(n);
+                let shows = || same(first, n) && text[spans[first].0..spans[n].1].contains(|c: char| c.is_lowercase());
+                return (!doubt && (target || shows())).then_some(n);
             }
             // `No Ltd` and `Hold Group` are no names of one.
             if (legal && (n > first + 1 || !odd(&lead))) || (!things && LOOSE.contains(&end.as_str()) && !odd(&lead) && !spans.get(n + 1).is_some_and(|_| LEGAL.contains(&low(n + 1).as_str()))) {
@@ -893,7 +1074,7 @@ fn unnamed(text: &str, target: bool, shown: &[&str]) -> String {
             let holding = LOOSE.contains(&end.as_str());
             // Money going back is never only a name.
             let begins = n == first + 1 && thing_at(&[lead.clone(), end.clone()], 0).is_some();
-            let thing = target && !begins && thing_at(std::slice::from_ref(&end), 0).is_some_and(|(thing, _)| thing != "refund");
+            let thing = !begins && thing_at(std::slice::from_ref(&end), 0).is_some_and(|(thing, _)| thing != "refund");
             if !plain(&end) && !odd(&end) && !holding && !thing {
                 return None;
             }
@@ -1204,6 +1385,46 @@ mod tests {
         assert_eq!(fits(&xero("create_payment"), "Approve", "Payment pay-1, Global Payments Inc"), Ok(()));
     }
 
+    /// In an action it is one where the target or a fact shows the very same.
+    #[test]
+    fn a_companys_name_with_a_thing_in_it_is_one_in_an_action_too() {
+        // The last two say what is done before the name, or pay a payment, whatever it reads as.
+        let ops = [(xero("create_invoice"), "Invoice {} for consulting", false), (xero("authorise_invoice"), "Invoice {}", false), (books("invoices create --deliver"), "Bill {} for consulting", false), (xero("create_payment"), "Pay {}", true), (books("bills create --open"), "Bill from {}", true)];
+        let said = |need: &Need, action: &str, target: &str, facts: &[&str]| need.says.as_ref().unwrap().fits(&need.op, action, target, facts);
+        for (need, action, either) in &ops {
+            for name in ["Global Payments Inc", "Northwind Transfer Services LLC", "Acme Journal & Press, Inc.", "Acme Payout Holdings Ltd"] {
+                let action = action.replace("{}", name);
+                let bare = name.trim_end_matches('.');
+                for (target, facts, shown) in [
+                    (name.to_owned(), vec![], true),
+                    (format!("inv-9, {name}"), vec![], true),
+                    ("inv-9".to_owned(), vec!["Customer", name], true),
+                    ("inv-9".to_owned(), vec!["Customer", bare], true),
+                    ("inv-9".to_owned(), vec![], false),
+                    ("inv-9".to_owned(), vec!["Note", "please pay Global Payments Inc now"], false),
+                    ("inv-9, Big Global Payments Inc".to_owned(), vec![], false),
+                ] {
+                    let got = said(need, &action, &target, &facts);
+                    assert!(got.is_ok() == shown || (*either && got.is_ok()), "{}: {action} / {target} / {facts:?}: {got:?}", need.op);
+                }
+                assert!(said(need, &format!("{action}, do not pay"), name, &[]).is_err(), "{}: {action}", need.op);
+                assert!(said(need, &format!("{action} on hold"), name, &[]).is_err(), "{}: {action}", need.op);
+            }
+        }
+        // One it cannot be sure of is told where to go, and one that begins with
+        // such a word, gives money back, denies or is all in capitals is none.
+        let invoice = xero("create_invoice");
+        assert!(said(&invoice, "Invoice Global Payments Inc for consulting", "inv-9", &[]).unwrap_err().contains("`facts`"));
+        for name in ["Payments Global Inc", "Transfer Logistics Ltd", "Global Refunds Inc", "Hold Payments Inc", "Global Payments Hold Inc", "Reverse Payments Ltd", "Bank Transfer Ltd", "GLOBAL PAYMENTS INC", "global payments inc", "Global Payments", "Global Payments Group"] {
+            for action in [format!("Invoice {name}"), format!("Invoice {name} for consulting")] {
+                let refused = said(&invoice, &action, name, &[name]).unwrap_err();
+                assert!(refused.contains("`facts`"), "{action}: {refused}");
+            }
+        }
+        assert!(said(&invoice, "INVOICE GLOBAL PAYMENTS INC", "GLOBAL PAYMENTS INC", &["GLOBAL PAYMENTS INC"]).is_err());
+        assert_eq!(said(&invoice, "Create the invoice", "inv-9", &["Transfer Logistics Ltd"]), Ok(()));
+    }
+
     /// How the operation's own thing went makes a statement of what says which
     /// one it is; how another did, or what it is like, does not.
     #[test]
@@ -1222,8 +1443,42 @@ mod tests {
             (pay(), "Record payment pay-9 that was returned"),
             (pay(), "Record the payment of USD 49.00 that was returned"),
             (pay(), "Record payment number 12 that lapsed"),
-            (pay(), "Record the payment that cleared"),
             (pay(), "Record the payments that all returned"),
+            (pay(), "Record the payment that lapsed"),
+            (pay(), "Record the payment that went unpaid"),
+            (pay(), "Record the payment that came back"),
+            (pay(), "Record the payment that went missing"),
+            (pay(), "Record the payment that came right back"),
+            (pay(), "Record the payment that went straight back"),
+            (pay(), "Record the payment that went sadly missing"),
+            (pay(), "Record the payment that went very wrong"),
+            (pay(), "Record the payment that came in and went right back"),
+            (pay(), "Record the payment that arrived on Monday and came back"),
+            (pay(), "Record the payment that came in, as agreed, but bad"),
+            (pay(), "Record the payment that went to the wrong account"),
+            (authorise(), "Approve the invoice that came straight back"),
+            (pay(), "Record the payment that has come back"),
+            (pay(), "Record the payment that has gone missing"),
+            (pay(), "Record the payment that has come right back"),
+            (pay(), "Record the payment that has gone very wrong"),
+            (pay(), "Record the payment that has since gone missing"),
+            (pay(), "Record the payment that has in fact gone missing"),
+            (pay(), "Record the payment that had gone to the wrong account"),
+            (pay(), "Record the payment gone missing"),
+            (pay(), "Record the payment that went from Acme right back"),
+            (pay(), "Record the payment that went from Acme straight back to us"),
+            (pay(), "Record the payment that came in for Acme and went missing"),
+            (pay(), "Record the payment that came in for Acme and straight back"),
+            (pay(), "Record the payment that cleared for the wrong amount"),
+            (pay(), "Record the payment that went to bad debt"),
+            (pay(), "Record the payment that arrived and was returned"),
+            (pay(), "Record the payment that cleared but was disputed"),
+            // It says that it did, or how it stands.
+            (pay(), "Record the payment cleared"),
+            (pay(), "Record that payment cleared"),
+            (pay(), "Record the payment that arrived is late"),
+            (pay(), "Record the payment that Acme made cleared"),
+            (pay(), "Record the payment that we approved cleared"),
             (pay(), "Make the payment that was disputed"),
             (pay(), "Payment that was returned"),
             (authorise(), "Authorise the invoice that was disputed"),
@@ -1247,6 +1502,34 @@ mod tests {
             (pay(), "Record the payment for the parcel that was returned"),
             (pay(), "Record the payment that Acme made because the parcel was lost"),
             (pay(), "Record the payment that Acme made on 3 May"),
+            (pay(), "Record the payment that cleared"),
+            (pay(), "Record the payments that all cleared"),
+            (pay(), "Record the payment that has cleared"),
+            (pay(), "Record the payment that was made and cleared"),
+            (pay(), "Record the payment that went through"),
+            (pay(), "Record the payment that succeeded"),
+            (pay(), "Pay the invoice that arrived today"),
+            (authorise(), "Approve the invoice that arrived today"),
+            (authorise(), "Approve the invoice that came in today"),
+            (authorise(), "Approve the invoice that came in for the missing parcel"),
+            (authorise(), "Approve the invoice that came in because the parcel went missing"),
+            (pay(), "Record the payment that came in from the back office"),
+            (pay(), "Record the payment that came in from back office"),
+            (pay(), "Record the payment that cleared for missing parcels"),
+            (pay(), "Record the payment that has cleared for missing parcels"),
+            (pay(), "Record the payment that has come in"),
+            (pay(), "Record the payment that has gone through"),
+            (pay(), "Record the payment that has come in for missing parcels"),
+            (pay(), "Pay Acme for the parcel that has gone missing"),
+            (pay(), "Pay Acme for parcels gone missing"),
+            (authorise(), "Approve the invoice that came in for missing parcels"),
+            (authorise(), "Approve the invoice that came in for lost and missing parcels"),
+            (authorise(), "Approve the invoice that came in for parcels gone missing"),
+            (authorise(), "Approve the invoice that arrived for bad-debt recovery"),
+            (authorise(), "Approve the invoice that came in for back rent"),
+            (xero("create_manual_journal"), "Post the journal that arrived for bad-debt write-off"),
+            (xero_as("update_manual_journal", json!({ "ManualJournalID": "mj-1", "Status": "POSTED" })), "Post the journal that arrived for bad-debt write-off"),
+            (authorise(), "Approve invoice inv-9, which arrived today"),
         ] {
             assert_eq!(fits(&need, action, "Acme"), Ok(()), "{}: {action}", need.op);
         }
@@ -1275,6 +1558,96 @@ mod tests {
             (docusign("triggerWorkflow"), "Start the write-off workflow"),
         ] {
             assert_eq!(fits(&need, action, "Acme"), Ok(()), "{}: {action}", need.op);
+        }
+    }
+
+    /// The books write a thing off by a journal or a credit note, which is
+    /// what those approve; writing off that journal or note itself is not.
+    #[test]
+    fn a_journal_or_a_credit_note_may_write_a_thing_off() {
+        let (journal, note) = (|| xero("create_manual_journal"), || xero("create_credit_note"));
+        // One that is there already, put live.
+        let live = || xero_as("update_credit_note", json!({ "CreditNoteID": "cn-1", "Status": "AUTHORISED" }));
+        let posted = || xero_as("update_manual_journal", json!({ "ManualJournalID": "mj-1", "Status": "POSTED" }));
+        for (need, action, target) in [
+            (books("journals publish 42"), "Publish the write-off journal", "Journal 42"),
+            (books("journals create --publish"), "Post the bad-debt write-off journal", "Acme"),
+            (journal(), "Post the bad-debt write-off journal", "Acme"),
+            (journal(), "Post the journal to write off invoice inv-9", "Acme"),
+            (journal(), "Post the writeoff journal", "Write-off of invoice inv-9"),
+            (journal(), "Run create_manual_journal for the write-off", "Acme"),
+            (note(), "Create the credit note to write off invoice inv-9", "Acme"),
+            (note(), "Issue the write-off credit note", "Invoice inv-9"),
+            (xero("update_credit_note"), "Update the write-off credit note", "cn-1"),
+            (note(), "Create the credit note for the written-off invoice", "Acme"),
+            (note(), "Create the credit note for a write-off", "Invoice inv-9, to be written off"),
+            (note(), "Create the credit note and write off invoice inv-9", "Acme"),
+            (live(), "Approve the credit note to write off invoice inv-9", "cn-1"),
+            (live(), "Approve the write-off credit note cn-1", "Acme"),
+            (live(), "Approve credit note cn-1 for invoice inv-9, written off", "Acme"),
+            (posted(), "Post the write-off journal mj-1", "Acme"),
+            (posted(), "Post journal mj-1 to write off invoice inv-9", "Acme"),
+            (posted(), "Post the bad-debt write-off journal", "mj-1"),
+            (posted(), "Post the write-off journal: mj-1", "Acme"),
+            (posted(), "Post journal mj-1 for the bad-debt write-off", "Acme"),
+            (posted(), "Post the journal", "mj-1, write-off of invoice inv-9"),
+            (live(), "Approve credit note cn-1 for the write-off of invoice inv-9", "Acme"),
+            (live(), "Approve credit note cn-1, a write-off for invoice inv-9", "Acme"),
+            (live(), "Approve the credit note", "Write off invoice inv-9"),
+        ] {
+            assert_eq!(fits(&need, action, target), Ok(()), "{}: {action} / {target}", need.op);
+        }
+        for (need, action, target) in [
+            (journal(), "Approve the write-off of the journal", "Acme"),
+            (note(), "Approve writing off the credit note", "Acme"),
+            (note(), "Create the credit note", "Write-off of the credit note"),
+            (live(), "Approve writing off credit note cn-1", "Acme"),
+            (live(), "Approve writing the credit note off", "cn-1"),
+            (live(), "Approve the credit note write-off", "cn-1"),
+            (live(), "Approve the credit note writeoff", "cn-1"),
+            (live(), "Approve credit note cn-1 and write it off", "Acme"),
+            (live(), "Approve credit note cn-1 and write off", "Acme"),
+            (live(), "Approve credit note cn-1 and write off its balance", "Acme"),
+            (live(), "Approve the credit note", "Credit note cn-1, to be written off"),
+            (live(), "Approve the credit note", "cn-1, to be written off"),
+            (live(), "Approve credit note cn-1 as written off", "Acme"),
+            (live(), "Approve credit note cn-1 for write-off", "Acme"),
+            (live(), "Approve the credit note's write-off", "cn-1"),
+            (live(), "Approve the credit note balance write-off", "cn-1"),
+            (live(), "Approve the written-off credit note", "cn-1"),
+            (live(), "Approve writing off Acme's credit note", "cn-1"),
+            (live(), "Approve the credit notes and write them off", "cn-1"),
+            (live(), "Approve a write-off: credit note cn-1", "Acme"),
+            (live(), "Approve a write-off - credit note cn-1", "Acme"),
+            (live(), "Approve a write-off (credit note cn-1)", "Acme"),
+            (live(), "Approve a write-off for credit note cn-1", "Acme"),
+            (live(), "Approve a write-off for the invoice credit note cn-1", "Acme"),
+            (live(), "Approve credit note cn-1 for Acme write-off", "Acme"),
+            (live(), "Approve credit note cn-1 for a write-off", "Acme"),
+            (live(), "Approve the credit note", "Write off cn-1"),
+            (live(), "Approve the credit note", "Write off credit note cn-1"),
+            (live(), "Approve the credit note", "cn-1, write off credit note"),
+            (live(), "Approve the credit note", "cn-1 write-off"),
+            (live(), "Approve the credit note", "Invoice inv-9, cn-1 write-off"),
+            (live(), "Approve the credit note", "Invoice inv-9, cn-1, to be written off"),
+            (posted(), "Post a write-off: journal mj-1", "Acme"),
+            (posted(), "Post the journal", "mj-1 write-off"),
+            (posted(), "Post journal mj-1 write-off", "Acme"),
+            (posted(), "Post the journal and write it off", "mj-1"),
+            (note(), "Approve writing the credit note off", "cn-1"),
+            (note(), "Approve writing off credit note cn-1", "Acme"),
+            (note(), "Approve the credit note write-off", "cn-1"),
+            (journal(), "Approve writing the journal off", "j-1"),
+            (journal(), "Approve writing off journal j-1", "Acme"),
+            (journal(), "Approve the journal write-off", "j-1"),
+            (journal(), "Write off the invoice", "Acme"),
+            (journal(), "Reverse the write-off journal", "Acme"),
+            (journal(), "Hold the write-off journal", "Acme"),
+            (xero("authorise_invoice"), "Approve the invoice write-off", "inv-9"),
+            (xero("authorise_invoice"), "Write off the invoice", "inv-9"),
+            (xero("create_payment"), "Pay the write-off invoice", "inv-9"),
+        ] {
+            assert!(fits(&need, action, target).is_err(), "{}: {action} / {target}", need.op);
         }
     }
 

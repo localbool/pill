@@ -260,15 +260,22 @@ grep -qF 'version "1.2.3-rc.1"' "$tmp/out" && ok "cask: the pre-release is its v
 # vouch for. Each a stand-in here, logging what it was asked: pill-release
 # answers as the real one does, for the version, commit and SHA-256 in
 # $cv/version, $cv/commit and $cv/sha256, and either refuses while
-# $cv/<name>-refuses is there, or runs $cv/<name>-does as it answers.
+# $cv/<name>-refuses is there, or runs $cv/<name>-does as it answers. Its
+# --version, not logged, is what $cv/says-version holds, else this checkout's.
+# The renderer is a copy, in a checkout with no pill-release built.
 cv="$tmp/cask-verified"
-mkdir -p "$cv/bin" "$cv/out"
+mkdir -p "$cv/bin" "$cv/out" "$cv/pill/scripts" "$cv/pill/packaging"
+cp "$cask" "$here/pill-redpill-release" "$cv/pill/scripts/"
+cp -R "$pill/packaging/homebrew" "$cv/pill/packaging/"
+cp "$pill/Cargo.toml" "$cv/pill/"
+cv_checkout="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$pill/Cargo.toml" | head -n 1)"
 cv_dmg="$cv/Pill-v1.2.3-macos-universal.dmg"
 printf 'the disk image' >"$cv_dmg"
 cv_sha="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$cv_dmg"; else shasum -a 256 "$cv_dmg"; fi | cut -d' ' -f1)"
 for f in manifest.json manifest.json.sig root.json bundle.json; do echo x >"$cv/$f"; done
 cat >"$cv/bin/pill-release" <<FAKE
 #!/bin/sh
+[ "\$*" != --version ] || { cat "$cv/says-version" 2>/dev/null || echo "pill-release $cv_checkout"; exit 0; }
 echo "pill-release \$*" >>"$cv/calls"
 [ ! -e "$cv/pill-release-refuses" ] || { echo "pill-release: does not verify" >&2; exit 1; }
 [ ! -e "$cv/pill-release-does" ] || . "$cv/pill-release-does"
@@ -284,7 +291,7 @@ FAKE
 chmod 755 "$cv/bin/pill-release" "$cv/bin/gh"
 cv_run() { # <more arguments...>: a verified render of the disk image
   : >"$cv/calls"; rm -f "$cv/out/pill.rb"
-  env PATH="$cv/bin:$PATH" "$bash_bin" "$cask" --dmg "$cv_dmg" --manifest "$cv/manifest.json" --sig "$cv/manifest.json.sig" --out "$cv/out/pill.rb" "$@"
+  env PATH="$cv/bin:$PATH" "$bash_bin" "$cv/pill/scripts/render-homebrew-cask.sh" --dmg "$cv_dmg" --manifest "$cv/manifest.json" --sig "$cv/manifest.json.sig" --out "$cv/out/pill.rb" "$@"
 }
 cv_none() { [ ! -e "$cv/out/pill.rb" ] && ok "  ... no cask is written" || bad "  ... a cask was written"; }
 cv_calls() { # <what> <line...>: exactly what the two were asked, in order
@@ -383,6 +390,28 @@ echo 1.2.3 >"$cv/version"
 cp "$cv_dmg" "$cv/Pill-v1.2.3-linux-x86_64.AppImage"
 exits "cask, verified: another of the release's files" 1 cv_run --dmg "$cv/Pill-v1.2.3-linux-x86_64.AppImage"; cv_none
 exits "cask, verified: no pill-release" 1 cv_run --pill-release "$cv/none"; cv_none
+# Which pill-release: one of this checkout's version or later, this checkout's
+# own before PATH's, and --pill-release's before both.
+for old in "pill-release 0.0.9" "pill-release unknown" ""; do
+  echo "$old" >"$cv/says-version"
+  exits "cask, verified: a pill-release whose --version is '$old'" 1 cv_run; cv_none
+  grep -qF "$cv_checkout (pill/Cargo.toml)" "$tmp/err" && grep -qF "cd pill && cargo build --release --locked -p pill-release" "$tmp/err" && ok "  ... said, and the fix" || bad "  ... $(cat "$tmp/err")"
+  exits "  ... given as --pill-release" 1 cv_run --pill-release "$cv/bin/pill-release"; cv_none
+  [ ! -s "$cv/calls" ] && ok "  ... and nothing was asked" || bad "  ... $(cat "$cv/calls")"
+done
+echo "pill-release 999.0.0" >"$cv/says-version"
+check "cask, verified: a later pill-release" cv_run
+mkdir -p "$cv/pill/target/release"
+printf '#!/bin/sh\n[ "$*" != --version ] || { echo "pill-release %s"; exit 0; }\necho "checkout $*" >>"%s/calls"\nexit 1\n' "$cv_checkout" "$cv" >"$cv/pill/target/release/pill-release"
+chmod 755 "$cv/pill/target/release/pill-release"
+exits "cask, verified: this checkout's pill-release before PATH's" 1 cv_run; cv_none
+[ "$(cut -d' ' -f1 "$cv/calls" | sort -u)" = checkout ] && ok "  ... it alone is asked" || bad "  ... $(cat "$cv/calls")"
+check "  ... --pill-release's before it" cv_run --pill-release "$cv/bin/pill-release"
+! grep -q '^checkout' "$cv/calls" && ok "  ... it is not asked" || bad "  ... $(cat "$cv/calls")"
+echo "pill-release 0.0.9" >"$cv/says-version"
+exits "  ... an older one on PATH is no matter" 1 cv_run; cv_none
+[ "$(cut -d' ' -f1 "$cv/calls" | sort -u)" = checkout ] && ok "  ... it alone is asked" || bad "  ... $(cat "$cv/calls")"
+rm -r "$cv/says-version" "$cv/pill/target"
 exits "cask, verified: with --sha256" 2 cv_run --sha256 "$sha"; cv_none
 exits "cask, verified: with --sums" 2 cv_run --sums "$tmp/SHA256SUMS"; cv_none
 exits "cask, verified: a short commit" 2 cv_run --commit 0123456; cv_none
@@ -403,7 +432,10 @@ if [ -x "$cv_pr" ]; then
   mkdir -p "$cv/real"
   cp "$cv_dmg" "$cv/real/"
   "$cv_pr" sums --dist "$cv/real" && "$cv_pr" root test >"$cv/root.json"
-  check "cask, verified: a release signed here" "$cv_pr" sign v1.2.3 --dist "$cv/real" --seq 1 --test-key primary --no-attestation --commit "$cv_commit" --root "$cv/root.json" --protocol 1..1
+  # From a folder in no source tree: the commit is made up, and a checkout is
+  # asked what it says of the oldest app.
+  cv_sign() { (cd "$cv/real" && "$cv_pr" "$@"); }
+  check "cask, verified: a release signed here" cv_sign sign v1.2.3 --dist "$cv/real" --seq 1 --test-key primary --no-attestation --commit "$cv_commit" --root "$cv/root.json" --protocol 1..1
   cv_real() { cv_run --dmg "$cv/real/Pill-v1.2.3-macos-universal.dmg" --manifest "$cv/real/manifest.json" --sig "$cv/real/manifest.json.sig" --pill-release "$cv_pr" "$@"; }
   check "  ... renders under its root" cv_real --root "$cv/root.json"
   exits "  ... not under the release keys" 1 cv_real; cv_none
@@ -3582,7 +3614,13 @@ HOOK
     for f in verify unsigned; do [ -s "$wf/$f.sh" ] && check "workflows: the $f step is found and is bash" "$bash_bin" -n "$wf/$f.sh" || bad "workflows: no $f step"; done
     mkdir -p "$wf/bin" "$wf/repo/dist" "$wf/repo/pill/target/release"
     ln -s . "$wf/repo/trusted"
-    printf '#!/bin/sh\necho "$*" >>"%s/pr-calls"\n[ ! -e "%s/unverified" ]\n' "$wf" "$wf" >"$wf/repo/pill/target/release/pill-release"
+    # Refuses what is asked with the text of <workflows>/unverified in it: all, where it is empty.
+    cat >"$wf/repo/pill/target/release/pill-release" <<FAKE
+#!/bin/sh
+echo "\$*" >>"$wf/pr-calls"
+[ -e "$wf/unverified" ] || exit 0
+case "\$*" in *"\$(cat "$wf/unverified")"*) exit 1 ;; esac
+FAKE
     printf '#!/bin/sh\nexit 0\n' >"$wf/bin/cargo"
     # gh release download <tag> … --dir <dir>, the last word.
     # Its attestation verify: refused where <workflows>/unattested has text of
@@ -3649,6 +3687,26 @@ FAKE
       exits "mirror: a maintainer's tag, refused with no provenance ($no)" 1 wf_stands true
     done
     rm -f "$wf/unattested" "$wf/repo/dist/SHA256SUMS" "$wf/repo/dist/slsa-provenance.sigstore.json"
+    # A newer Sigstore root, by the release keys: with its signature, or neither.
+    sg=sigstore-trusted-root.json
+    wf_root_asked() { grep -cxF "sigstore-root verify --root pill/crates/release/keys/root.json dist/$sg" "$wf/pr-calls"; }
+    : >"$wf/pr-calls"
+    exits "mirror: a release with no Sigstore root" 0 wf_stands true
+    [ "$(wf_root_asked)" = 0 ] && ok "  ... is asked of none" || bad "  ... asked: $(cat "$wf/pr-calls")"
+    echo '{}' >"$wf/repo/dist/$sg"; echo sig >"$wf/repo/dist/$sg.sig"
+    : >"$wf/pr-calls"
+    exits "mirror: a release with a Sigstore root and its signature" 0 wf_stands true
+    [ "$(wf_root_asked)" = 1 ] && ok "  ... checked by the default branch's keys" || bad "  ... asked: $(cat "$wf/pr-calls")"
+    echo "sigstore-root verify" >"$wf/unverified"
+    exits "mirror: ... that does not verify" 1 wf_stands true
+    rm -f "$wf/unverified"
+    for f in "$sg" "$sg.sig"; do
+      mv "$wf/repo/dist/$f" "$wf/kept"; : >"$wf/pr-calls"
+      exits "mirror: ... without its $f" 1 wf_stands true
+      [ "$(wf_root_asked)" = 0 ] && ok "  ... refused for that" || bad "  ... asked: $(cat "$wf/pr-calls")"
+      mv "$wf/kept" "$wf/repo/dist/$f"
+    done
+    rm -f "$wf/repo/dist/$sg" "$wf/repo/dist/$sg.sig"
     # By a gh that matches the whole of the workflow's name: 2.102.0 on.
     for v in 2.102.0:0 2.102.1:0 2.107.0:0 2.1000.0:0 3.0.0:0 2.101.0:1 2.97.0:1 2.45.0:1 1.200.0:1 DEV:1 :1; do
       echo "gh version ${v%:*} (2026-12-10)" >"$wf/gh-version"; rm -f "$wf/gh-calls"
@@ -3659,13 +3717,15 @@ FAKE
     # The bundle is written as JSON, before the manifest that is read first.
     wf_step mirror.yml "Mirror to R2" >"$wf/r2.sh"
     # A bucket of its own: what is read back is what was put at that key, and
-    # a file that is not there, on either side, is an error.
+    # a file that is not there, on either side, is an error. One whose key ends
+    # as <workflows>/garbled says is not kept as it was put.
     cat >"$wf/bin/aws" <<FAKE
 #!/bin/sh
 echo "\$*" >>"$wf/aws-calls"
 case "\$3" in
   s3://*) cp "$wf/r2/\${3#s3://}" "\$4" ;;
-  *) to="$wf/r2/\${4#s3://}"; mkdir -p "\${to%/*}" && cp "\$3" "\$to" ;;
+  *) to="$wf/r2/\${4#s3://}"; mkdir -p "\${to%/*}" && cp "\$3" "\$to"
+    [ ! -e "$wf/garbled" ] || case "\$to" in *"\$(cat "$wf/garbled")") echo x >>"\$to" ;; esac ;;
 esac
 FAKE
     chmod 755 "$wf/bin/aws"
@@ -3690,6 +3750,28 @@ FAKE
     grep -q '^s3 cp dist/slsa-provenance.sigstore.json s3://b/v1.2.3/slsa-provenance.sigstore.json .*--content-type application/json' "$wf/aws-calls" && ok "  ... beside its artifacts, as JSON" || bad "  ... $(cat "$wf/aws-calls")"
     wf_put_in_turn v1.2.3/a.tar.gz v1.2.3/install.sh v1.2.3/install.ps1 v1.2.3/slsa-provenance.sigstore.json v1.2.3/manifest.json.sig v1.2.3/manifest.json \
       channels/stable.json.sig channels/stable.json channels/stable/install.sh channels/stable/install.ps1
+    # A newer Sigstore root: both files beside the bundle, before the manifest
+    # that names the release, and read back.
+    echo '{"root":1}' >"$wf/repo/dist/$sg"; echo "its signatures" >"$wf/repo/dist/$sg.sig"
+    exits "mirror: a release with its bundle and a Sigstore root" 0 wf_r2
+    wf_put_in_turn v1.2.3/a.tar.gz v1.2.3/install.sh v1.2.3/install.ps1 v1.2.3/slsa-provenance.sigstore.json "v1.2.3/$sg" "v1.2.3/$sg.sig" v1.2.3/manifest.json.sig v1.2.3/manifest.json \
+      channels/stable.json.sig channels/stable.json channels/stable/install.sh channels/stable/install.ps1
+    for f in "$sg application/json" "$sg.sig text/plain"; do
+      kind="${f#* }" f="${f% *}"
+      grep -qF "s3 cp dist/$f s3://b/v1.2.3/$f --endpoint-url https://r2 --cache-control public, max-age=31536000, immutable --content-type $kind " "$wf/aws-calls" && ok "  ... $f, for good, as $kind" || bad "  ... $f: $(cat "$wf/aws-calls")"
+      grep -q "^s3 cp s3://b/v1.2.3/$f " "$wf/aws-calls" && cmp -s "$wf/repo/dist/$f" "$wf/r2/b/v1.2.3/$f" && ok "  ... $f read back" || bad "  ... $f: $(cat "$wf/aws-calls")"
+    done
+    for f in "$sg" "$sg.sig"; do
+      echo "/$f" >"$wf/garbled"
+      exits "mirror: $f not read back as it was put" 1 wf_r2
+      ! wf_puts | grep -q 'manifest\|channels/' && ok "  ... names no release" || bad "  ... put: $(wf_puts | tr '\n' ' ')"
+      rm -f "$wf/garbled"
+      mv "$wf/repo/dist/$f" "$wf/kept"
+      exits "mirror: a Sigstore root without its $f" 1 wf_r2
+      ! wf_puts | grep -q 'sigstore-trusted-root\|manifest\|channels/' && ok "  ... is not mirrored, nor the release named" || bad "  ... put: $(wf_puts | tr '\n' ' ')"
+      mv "$wf/kept" "$wf/repo/dist/$f"
+    done
+    rm -f "$wf/repo/dist/$sg" "$wf/repo/dist/$sg.sig"
     rm -f "$wf/repo/dist/slsa-provenance.sigstore.json" "$wf/repo/dist/a.tar.gz"
 
     # mirror.yml takes a published release that is no prerelease.

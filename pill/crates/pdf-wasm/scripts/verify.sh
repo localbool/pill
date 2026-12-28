@@ -51,6 +51,10 @@ if cargo tree --locked --target wasm32-unknown-unknown -e normal --prefix none |
   exit 1
 fi
 echo "deps: no rune, wgpu, vello GPU or Darkline app crates"
+# Every crate Darkline patches (its vendor/*.patch) that is linked here is its
+# patched copy: [patch.crates-io] applies at a workspace's root alone, so one
+# Darkline starts to patch has to be named in this Cargo.toml too.
+cargo metadata --format-version 1 --locked --filter-platform wasm32-unknown-unknown | python3 -I "$here/patched_crates.py"
 
 size() { wc -c <"$1" | tr -d ' '; }
 gzip -9 -c "$bg" >"$bg.gz"

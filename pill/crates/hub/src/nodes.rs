@@ -3088,11 +3088,25 @@ impl Inner {
             self.keep_cua_report(node, report);
             self.cua_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(node.clone(), threads.clone())
         };
+        // Those that hold or wait for it no more, and for no other machine's,
+        // drive no desktop: no picture of one is held back for them.
+        if let Some(lines) = self.lines.get() {
+            for thread in had.iter().flatten().filter(|thread| !self.cua_listed(None, thread)) {
+                lines.cua_ended(thread);
+            }
+        }
         // A new holder (a thread of another place's, too) is shown the
         // desktop at once, not at the next tick.
         if had.as_ref() != Some(&threads) {
             self.tell_watched();
         }
+    }
+
+    /// Whether a machine (`node`, or any) last said `thread` holds or waits
+    /// for its desktop.
+    fn cua_listed(&self, node: Option<&NodeId>, thread: &ThreadId) -> bool {
+        let said = self.cua_threads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        said.iter().any(|(of, threads)| node.is_none_or(|node| of == node) && threads.contains(thread))
     }
 
     /// Sends a node's report of its computer use on its way to the record.
@@ -5569,6 +5583,11 @@ impl Inner {
                 if held && self.speaks_cua(node) && frame.data_base64.len() <= pill_proto::cua::PIP_MAX_BASE64 {
                     if let Some(lines) = self.lines.get() {
                         lines.cua_pip(&frame);
+                        // Taken before the thread let its desktop go, and here
+                        // after: it is held back for nobody.
+                        if !self.cua_listed(Some(node), &frame.thread_id) {
+                            lines.cua_ended(&frame.thread_id);
+                        }
                     }
                 }
             }

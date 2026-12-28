@@ -77,8 +77,13 @@ root with it. Do this **before** the first release made under them:
    Put it in the file above in place of the old one, **keeping** the old keys and authorities it still lists, as older
    releases are checked against them. Raise `sigstore_version`.
 2. Sign it on **both** YubiKeys, one after the other, and check it. `sign` first shows what the file changes, key by
-   key: compare that with what Sigstore published before you touch the YubiKey. It adds each signature to
+   key: compare that with what Sigstore published before you touch the YubiKey. It does not sign a changed file whose
+   `sigstore_version` is not above the one its build pins. It adds each signature to
    `sigstore-trusted-root.json.sig`, and says `"complete": true` once an install would take it.
+
+   If the file names a log or an authority in a form this build does not read, `sign` warns and counts it: a line
+   that says `skipped`, and `skipped_unreadable` in its answer. This build passes such an entry over, but a later one
+   may read it and trust its key. Find each in what Sigstore published, or do not sign.
 
    ```sh
    cp pill/crates/release/keys/sigstore-trusted-root.json dist/
@@ -95,7 +100,64 @@ root with it. Do this **before** the first release made under them:
    build pins. If the release updates the hub alone, it also fetches
    the provenance of the node build it names, from that build's own release, and refuses one that is missing or that
    the new root no longer covers. (v1.0.0 was published with none, so no such release can name it.)
+   `--node-slsa-bundle` checks a local copy first, but never stands in for the published one: machines have only that.
+
+   `mirror.yml`, the backup, copies both files to `releases.pill.dev` too, and refuses a release with only one.
 
 Keep both files in every later release's `--dist`: a machine that was off for a year updates straight to the newest
 one. An updater looks for them beside each bundle, takes a higher version signed on two of the `stable` YubiKeys, and
 keeps it, with its signatures, in its trust file (`release-trust.json`, the desktop app's `shell-update/trust.json`).
+
+### If a YubiKey was replaced in between
+
+A hub hands the root on to its nodes, and one of them may still hold a release root from before the YubiKey was
+replaced. So sign with the old YubiKey as well, if you still have it and it is not revoked: with the retired one, the
+one kept and the new one, installs on either side of the change each find two they know. For the retired one, give
+`sigstore-root sign` the release root that still names it (`--root <old root.json>`): it signs with no key its root does
+not name.
+
+`sigstore-root sign`, and every install that takes the root, keep a good signature by a key they do not know (16
+signatures at most, and of two by one key, the one made with its PIN). It never counts towards their own two.
+
+A signature by a key the release root revokes is left out whenever `sign` writes the file, and whenever an install
+saves the root or hands on the one it holds. A file already published, or already in a hub's release folder, stays as
+it is: a revoked signature may still be in it, and counts for nothing where the key is known to be revoked.
+
+All three signatures also keep older releases mirrorable. `mirror.yml` checks the root a release carries against the
+default branch's `keys/root.json`, whatever release it is. Once that no longer names the old YubiKey, it refuses a root
+signed only with the old one and the one kept.
+
+## An install more than 16 versions behind
+
+An install takes no root more than 16 versions past its own (`MOST_AHEAD`), so that one bad version number cannot shut
+out every later one. If it was off for that long, it says so in its log, and once provenance is enforced it cannot
+update by itself. There are two ways on, and each is checked against the release keys:
+
+1. **Install a newer release over it** with `install.sh` or `install.ps1`, as for a new machine (for the desktop app,
+   its installer). The script checks the manifest's signature against the release keys it carries, and the new build
+   pins a newer Sigstore root. This is the usual way, and keeps the install's data.
+2. **Step through the roots between**, if the build itself must stay. Every signed root is still beside the release that
+   brought it. Take one no more than 16 past the install's, then the next, each with its `.sig` beside it:
+
+   ```sh
+   pill-release sigstore-root adopt root-17.json root-20.json --state <data folder>/release-trust.json
+   ```
+
+   Each is held to all that an update holds one to: two YubiKeys, no more than 16 at a time, and nothing changed but
+   Sigstore's keys. If one is refused, the trust file is left as it was. Stop the hub, node or app first, and run it as
+   the user it runs as.
+
+   No release ships `pill-release`: build it from source, as in [reproducible builds](reproducible-builds.md), at the
+   tag of the version installed, or of the first one that has `adopt`. One that pins a newer Sigstore root itself keeps
+   nothing older, and says so.
+
+   ```sh
+   (cd pill && cargo build --release --locked -p pill-release)   # pill/target/release/pill-release
+   ```
+
+   The trust file also holds the **release root**, which says whose signature a manifest needs. `adopt` checks the
+   Sigstore roots against it. If this `pill-release` pins a later release root, that one takes its place, as it would
+   when a build that pins it starts. To keep the one the file holds, give that very one as `--root`. `--root` never
+   puts another there, because nothing shows who made it: `adopt` refuses any other, or any at all where there is no
+   trust file yet, and changes nothing. If a YubiKey was replaced so that the install's release root no longer takes the
+   newer Sigstore roots, use the first way.

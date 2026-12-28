@@ -3037,6 +3037,23 @@ fn a_secret_config_file_reads_alike_in_the_schema_and_the_validator() {
     }, at, "false");
 }
 
+/// `itm_01MAXR18ZPA5CN0MSC5XQDS0MB`: `profiles.session_scope_env`, a `cli`'s
+/// alone, as the schema and `IntegrationManifest::check` both read it.
+#[test]
+fn a_session_scope_reads_alike_in_the_schema_and_the_validator() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let at = "/profiles/session_scope_env";
+    cases.valid("a cli that names one", template(), |m| m["profiles"]["session_scope_env"] = json!("EXAMPLE_SCOPE"));
+    cases.refused("a name that is no variable's", template(), |m| m["profiles"]["session_scope_env"] = json!("example scope"), at, "pattern");
+    cases.refused("more than a name", template(), |m| m["profiles"]["session_scope_env"] = json!({ "env": "EXAMPLE_SCOPE" }), at, "type");
+    cases.refused("a stdio MCP server", template(), |m| {
+        m["profiles"]["session_scope_env"] = json!("EXAMPLE_SCOPE");
+        m["runtime"]["mode"] = json!("stdio_mcp");
+        m.as_object_mut().unwrap().remove("triggers");
+    }, "/runtime/mode", "const");
+}
+
 /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home`, a `cli`'s
 /// alone and never beside what macOS finds from the person's own `HOME`, as
 /// the schema and `IntegrationManifest::check` both read it.

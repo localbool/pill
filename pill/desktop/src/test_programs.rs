@@ -21,6 +21,27 @@ pub fn plant_program(path: &Path, ran: &Path) {
     write_program(path, &format!("#!/bin/sh\n: >'{}/{name}'\nPATH=/usr/bin:/bin\nexec {name} \"$@\"\n", ran.display()));
 }
 
+/// Plants a C library in `folder` that nothing can start with, once it has shown
+/// that a shell standing there does take it, by each way `LD_LIBRARY_PATH` has
+/// to name the folder a program stands in.
+#[cfg(target_os = "linux")]
+pub fn plant_libc(folder: &Path) {
+    std::fs::write(folder.join("libc.so.6"), "no library").unwrap();
+    let beside = Path::new("..").join(folder.file_name().unwrap());
+    for libraries in [Path::new("."), Path::new(":"), &beside] {
+        let starts = |from: &Path| Command::new("/bin/sh").args(["-c", ":"]).env("LD_LIBRARY_PATH", libraries).current_dir(from).output().unwrap().status.success();
+        assert!(!starts(folder) && starts(Path::new("/")), "what this is for: {libraries:?}");
+    }
+}
+
+/// In a test [`again_in_mount`] runs: the person's own `LD_LIBRARY_PATH`, as
+/// what Pill starts has it, with nothing of `mount`.
+#[cfg(target_os = "linux")]
+pub fn own_libraries(mount: &Path) -> String {
+    let all = std::env::var("LD_LIBRARY_PATH").unwrap();
+    all.strip_prefix(&format!("{}/usr/lib/:", mount.display())).unwrap_or(&all).to_owned()
+}
+
 /// In a test [`again_in_mount`] runs: the mount.
 #[cfg(target_os = "linux")]
 pub fn in_mount() -> Option<std::path::PathBuf> {

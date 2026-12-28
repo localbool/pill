@@ -888,9 +888,14 @@ pub fn mcp_transport_check(transport: &McpTransport) -> Result<McpTransport, Str
             if let Some(cwd) = &cwd {
                 plain_text(cwd, "an MCP server's `cwd`")?;
             }
+            let mut seen = BTreeSet::new();
             for (name, value) in env {
                 if !env_name_ok(name) {
                     return Err(format!("`{}` is no environment variable's name", clip(name)));
+                }
+                // In any case: Windows reads both as one.
+                if !seen.insert(name.to_ascii_lowercase()) {
+                    return Err(format!("`{}` is named twice", clip(name)));
                 }
                 plain_text(value, "each environment variable's value")?;
             }
@@ -927,9 +932,9 @@ pub fn mcp_transport_check(transport: &McpTransport) -> Result<McpTransport, Str
 }
 
 /// Why an MCP server's secrets are not its own: each named as its
-/// transport names a variable or a header, once (a header's case aside),
-/// none also a plain one, and each read from a secret kept under its own
-/// `mcp/<id>/`.
+/// transport names a variable or a header, once and none also a plain one
+/// (their case aside: Windows reads `Path` as `PATH`), and each read from a
+/// secret kept under its own `mcp/<id>/`.
 pub fn mcp_secrets_check(id: &McpServerId, transport: &McpTransport, secrets: &[SecretName]) -> Result<(), String> {
     if secrets.len() > MCP_LIST_MOST {
         return Err(format!("an MCP server has at most {MCP_LIST_MOST} secrets"));
@@ -938,7 +943,7 @@ pub fn mcp_secrets_check(id: &McpServerId, transport: &McpTransport, secrets: &[
     let mut seen = BTreeSet::new();
     for secret in secrets {
         let (ok, plain) = match transport {
-            McpTransport::Stdio { env, .. } => (env_name_ok(&secret.name), env.contains_key(&secret.name)),
+            McpTransport::Stdio { env, .. } => (env_name_ok(&secret.name), env.keys().any(|e| e.eq_ignore_ascii_case(&secret.name))),
             McpTransport::Http { headers, .. } => (header_name_ok(&secret.name), headers.keys().any(|h| h.eq_ignore_ascii_case(&secret.name))),
         };
         if !ok {
@@ -1829,6 +1834,12 @@ mod tests {
         assert!(mcp_transport_check(&McpTransport::Stdio { command: " ".into(), args: vec![], cwd: None, env: BTreeMap::new() }).is_err());
         assert!(mcp_transport_check(&McpTransport::Stdio { command: "a\0b".into(), args: vec![], cwd: None, env: BTreeMap::new() }).is_err());
         assert!(mcp_transport_check(&McpTransport::Stdio { command: "a".into(), args: vec![], cwd: None, env: BTreeMap::from([("1BAD".into(), "x".into())]) }).is_err());
+        // One variable twice, in any case; names apart by more are kept.
+        let given = |names: &[&str]| McpTransport::Stdio { command: "a".into(), args: vec![], cwd: None, env: names.iter().map(|name| ((*name).to_owned(), "x".to_owned())).collect() };
+        for twice in [["GH_TOKEN", "gh_token"], ["GH_TOKEN", "Gh_Token"]] {
+            assert_eq!(mcp_transport_check(&given(&twice)).unwrap_err(), format!("`{}` is named twice", twice[1]));
+        }
+        assert!(mcp_transport_check(&given(&["GH_TOKEN", "gh_token_2", "GHTOKEN"])).is_ok());
         let http = McpTransport::Http { url: "HTTPS://mcp.example/a".into(), headers: BTreeMap::new() };
         assert_eq!(mcp_transport_check(&http).unwrap(), McpTransport::Http { url: "https://mcp.example/a".into(), headers: BTreeMap::new() });
         for bad in ["ftp://x", "https:///x", "http://\\x", "https://a b", "https://x:99999", "mcp.example"] {
@@ -1850,6 +1861,11 @@ mod tests {
         assert!(mcp_secrets_check(&id, &stdio, &[named("API_KEY", format!("mcp/{id}/a/b"))]).is_err());
         assert!(mcp_secrets_check(&id, &stdio, &[named("PLAIN", format!("mcp/{id}/plain"))]).is_err(), "plain and secret");
         assert!(mcp_secrets_check(&id, &stdio, &[named("A", format!("mcp/{id}/a")), named("A", format!("mcp/{id}/b"))]).is_err(), "twice");
+        for plain in ["plain", "Plain"] {
+            assert_eq!(mcp_secrets_check(&id, &stdio, &[named(plain, format!("mcp/{id}/plain"))]).unwrap_err(), format!("`{plain}` is both a plain value and a secret"));
+        }
+        assert_eq!(mcp_secrets_check(&id, &stdio, &[named("GH_TOKEN", format!("mcp/{id}/a")), named("gh_token", format!("mcp/{id}/b"))]).unwrap_err(), "`gh_token` is named twice");
+        assert!(mcp_secrets_check(&id, &stdio, &[named("PLAIN_2", format!("mcp/{id}/a")), named("plain_3", format!("mcp/{id}/b"))]).is_ok());
         let http = McpTransport::Http { url: "https://x".into(), headers: BTreeMap::from([("X-Plain".into(), "v".into())]) };
         assert!(mcp_secrets_check(&id, &http, &[named("Authorization", format!("mcp/{id}/authorization"))]).is_ok());
         assert!(mcp_secrets_check(&id, &http, &[named("x-plain", format!("mcp/{id}/x"))]).is_err(), "a header's case aside");

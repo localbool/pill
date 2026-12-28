@@ -2172,6 +2172,14 @@ pub struct ProfileSpec {
     /// its fixed port, each paired browser addressed by `{browser_id}`).
     #[serde(default, skip_serializing_if = "is_per_profile")]
     pub config_dir_scope: ConfigDirScope,
+    /// A variable set to a name no other profile has
+    /// (`pill.<integration id>.<profile>`, and on an agent's call its thread
+    /// after it), for a tool whose one service keeps a caller's session
+    /// under the name it gives (Your Browser's `BSK_SCOPE`): a call that
+    /// names no session finds its own, never another profile's. Only a
+    /// `cli`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_scope_env: Option<String>,
     /// More variables pointed at folders of the profile's own, by a
     /// relative path under it (`"EDGAR_CACHE_DIR": "cache/edgar"`): made
     /// `0700` before every run, never `..`, never a path from `/`.
@@ -2242,7 +2250,7 @@ pub enum SecretConfigSource {
 }
 
 /// The most `arg_bindings` a profile names.
-pub const ARG_BINDINGS_MOST: usize = 8;
+pub const ARG_BINDINGS_MOST: usize = 16;
 /// What an `extension_pair` profile keeps of the browser it is paired with,
 /// besides its manifest's fields: the helper's id for it, and its
 /// application and name, as the helper said them.
@@ -2258,8 +2266,9 @@ pub struct ProfileArgBinding {
     pub flag: String,
     /// The profile's value it takes (`browser_id`).
     pub field: String,
-    /// Not bound when the caller passes this flag (`--session`: a session
-    /// it names already has its browser).
+    /// Not bound when the caller gives this flag a value (`--session s-1`: a
+    /// session it names already has its browser). An empty one names none,
+    /// so the argument is still bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unless_flag: Option<String>,
 }
@@ -5894,7 +5903,7 @@ impl IntegrationManifest {
 
     /// The variables profile isolation, secrets and inputs own, which no
     /// override may name: `config_dir_env`, `profile_env_var`,
-    /// [`Self::secret_envs`], [`Self::field_envs`],
+    /// `profiles.session_scope_env`, [`Self::secret_envs`], [`Self::field_envs`],
     /// `profiles.extra_dir_envs`, `profiles.file_envs` and each
     /// `profiles.seed_files[].env`. (`HOME`, `XDG_*` and
     /// `GIT_CONFIG_GLOBAL` are refused for every override already.)
@@ -5905,6 +5914,7 @@ impl IntegrationManifest {
             .chain(self.field_envs())
             .chain(profiles.config_dir_env)
             .chain(profiles.profile_env_var)
+            .chain(profiles.session_scope_env)
             .chain(profiles.extra_dir_envs.into_keys())
             .chain(profiles.file_envs.into_keys())
             .chain(profiles.seed_files.into_iter().filter_map(|seed| seed.env))
@@ -6696,6 +6706,9 @@ impl IntegrationManifest {
                 wrong.push(format!("profiles.default_profile {name:?} is not 1 to 64 letters, digits, spaces, . _ or -, starting with a letter or digit"));
             }
         }
+        if let Some(var) = &profiles.session_scope_env {
+            self.check_session_scope_env(profiles, var, wrong);
+        }
         self.check_extra_dir_envs(profiles, wrong);
         self.check_file_envs(profiles, wrong);
         self.check_seed_files(profiles, wrong);
@@ -6962,6 +6975,32 @@ impl IntegrationManifest {
             } else if secrets.contains(&binding.field) {
                 wrong.push(format!("{here}.field {} is a secret: a secret never goes into an argument", binding.field));
             }
+        }
+    }
+
+    /// `profiles.session_scope_env`: a `cli`'s alone (an MCP server's calls
+    /// are not each a run with an environment of their own), a variable no
+    /// one else owns. What may override it is held off by
+    /// [`Self::reserved_envs`].
+    fn check_session_scope_env(&self, profiles: &ProfileSpec, var: &str, wrong: &mut Vec<String>) {
+        let here = format!("profiles.session_scope_env {var}");
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push(format!("{here} is for a cli: only each of its calls runs with its own environment"));
+        }
+        let owned = self
+            .secret_envs()
+            .into_iter()
+            .chain(self.field_envs())
+            .chain(profiles.config_dir_env.clone())
+            .chain(profiles.profile_env_var.clone())
+            .chain(profiles.extra_dir_envs.keys().cloned())
+            .chain(profiles.file_envs.keys().cloned())
+            .chain(profiles.seed_files.iter().filter_map(|seed| seed.env.clone()))
+            .collect::<BTreeSet<String>>();
+        if let Err(why) = extra_dir_env_ok(var) {
+            wrong.push(format!("{here}: {why}"));
+        } else if owned.contains(var) {
+            wrong.push(format!("{here} is already a profile, secret, input, folder or file variable"));
         }
     }
 
@@ -7362,7 +7401,7 @@ impl IntegrationManifest {
             }
         }
         let spec = self.profile_spec();
-        let owned: BTreeSet<String> = self.secret_envs().into_iter().chain(spec.config_dir_env).chain(spec.profile_env_var).chain(spec.extra_dir_envs.into_keys()).chain(spec.file_envs.into_keys()).chain(spec.seed_files.into_iter().filter_map(|seed| seed.env)).collect();
+        let owned: BTreeSet<String> = self.secret_envs().into_iter().chain(spec.config_dir_env).chain(spec.profile_env_var).chain(spec.session_scope_env).chain(spec.extra_dir_envs.into_keys()).chain(spec.file_envs.into_keys()).chain(spec.seed_files.into_iter().filter_map(|seed| seed.env)).collect();
         let mut out = BTreeMap::new();
         for (name, value) in &values {
             let Some(env) = envs.get(name.as_str()) else { continue };
@@ -8484,7 +8523,7 @@ impl IntegrationManifest {
     fn check_auth(&self, wrong: &mut Vec<String>) {
         let auth = &self.auth;
         let profiles = self.profile_spec();
-        let profile_vars: BTreeSet<String> = profiles.config_dir_env.iter().chain(profiles.profile_env_var.iter()).cloned().collect();
+        let profile_vars: BTreeSet<String> = profiles.config_dir_env.iter().chain(profiles.profile_env_var.iter()).chain(profiles.session_scope_env.iter()).cloned().collect();
         match (auth.providers.is_empty(), auth.flow.is_some()) {
             (true, false) => wrong.push("auth names no flow: give auth.flow, or two or more auth.providers".into()),
             (false, _) if auth.says_a_way() => wrong.push("auth gives both a way in (flow and its keys) and auth.providers: with providers, flow and its keys move into each provider".into()),

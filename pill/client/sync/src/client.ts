@@ -12,7 +12,7 @@ import { DICTATION_PCM_RATE } from "./dictation.js";
 import { RELAY_DIAL_MOST, relayLineUrl, relaySocket } from "./relay.js";
 import type { HubConnection, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
 import { HEALTH_KEY, MIN_VERSION, TERMINAL_CLIPBOARD, VERSION } from "./frames.js";
-import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
+import type { ChangesGot, ChannelSentGot, Expect, HarnessSignInAction, HarnessUpdatesAction, PageAuthBundle, PageAuthScope, PageAuthStatus, Json, NodeHarnessSignIn, NodeHarnessUpdate, Provider, Row, UsageChange, UsageTickFrame, WeekDay, CuaPipFrame, LiveScreenHeld, IntegrationPipFrameEvent, IntegrationSessionLiveUrlEvent, NotifyFrame, NotifyDismissFrame, RegisterPushFrame } from "./frames.js";
 import type { OauthCaptureSaid, TerminalEventFrame, TerminalEventKind, TerminalNodeNote, TerminalSessionInfo } from "./frames.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
@@ -449,6 +449,9 @@ export class Pill {
    * node's window (its listeners told `lagged` first, to reset their screens) when output could not be sent whole.
    */
   private terminalsWatched = new Map<string, TerminalWatched>();
+  private liveScreenListeners = new Set<(thread: string) => void>();
+  /** The live screens the worker last said of each thread on screen (`liveScreen`). */
+  private liveScreens = new Map<string, { allowed: boolean; held: LiveScreenHeld[] }>();
   private integrationPipListeners = new Set<(frame: IntegrationPipFrameEvent) => void>();
   private integrationLiveUrlListeners = new Set<(frame: IntegrationSessionLiveUrlEvent) => void>();
   private notifyListeners = new Set<(frame: Omit<NotifyFrame, "t">) => void>();
@@ -853,6 +856,11 @@ export class Pill {
         break;
       case "cua_pip":
         for (const fn of this.cuaListeners) fn(message.frame);
+        break;
+      case "live_screen":
+        if (message.allowed || message.held.length) this.liveScreens.set(message.thread, { allowed: message.allowed, held: message.held });
+        else this.liveScreens.delete(message.thread);
+        for (const fn of [...this.liveScreenListeners]) fn(message.thread);
         break;
       case "terminal_event":
         this.terminalEvent(message.frame);
@@ -1317,6 +1325,40 @@ export class Pill {
   onCuaPip(fn: (frame: Omit<CuaPipFrame, "t">) => void): () => void {
     this.cuaListeners.add(fn);
     return () => this.cuaListeners.delete(fn);
+  }
+
+  /**
+   * Whether live pictures of the screens threads drive are held back while the line is on a slow link
+   * (`status.liveScreensDeferred`), on a hub that can: off until said. A page says so only if it draws what is held back
+   * (`liveScreen`) and a way to ask for it (`allowLiveScreen`). Kept for the session, not beyond it.
+   */
+  setDeferLiveScreens(defer: boolean): void {
+    this.post({ op: "defer_live_screens", defer });
+  }
+
+  /**
+   * Asks for a thread's live pictures while others are held back, or lets them be held back again. The hub sends the
+   * newest at once. Only of a thread this client has open, and until it closes it: a thread opened again is held back
+   * again.
+   */
+  allowLiveScreen(thread: string, allow: boolean): void {
+    this.post({ op: "live_screen", thread, allow });
+  }
+
+  /**
+   * How a thread's live screens stand: `deferred`, its pictures are held back now; `allowed`, they were asked for;
+   * `held`, what each screen shows in words (the app, the step, the page), until its picture comes. One with no
+   * `session_id` is the desktop the thread drives, any other a metered session's.
+   */
+  liveScreen(thread: string): { deferred: boolean; allowed: boolean; held: readonly LiveScreenHeld[] } {
+    const said = this.liveScreens.get(thread);
+    return { deferred: this.status.liveScreensDeferred === true && !said?.allowed, allowed: said?.allowed === true, held: said?.held ?? [] };
+  }
+
+  /** Says a thread whose `liveScreen` changed. `deferred` also goes by the status (`status.liveScreensDeferred`). */
+  onLiveScreen(fn: (thread: string) => void): () => void {
+    this.liveScreenListeners.add(fn);
+    return () => this.liveScreenListeners.delete(fn);
   }
 
   // ------------------------------------------------------------------ terminals

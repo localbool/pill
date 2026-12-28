@@ -61,7 +61,7 @@ const NOT_NATIVE = [
   /^test-vectors\//,
   /^fdroid\//,
   /^scripts\/[^/]+\.test\.mjs$/,
-  /^scripts\/(?:swift-source|kotlin-source|transport-rules|gen-push-vectors)\.mjs$/,
+  /^scripts\/(?:swift-source|kotlin-source|gradle-libraries|transport-rules|gen-push-vectors)\.mjs$/,
   /^scripts\/gen-ota-zip-vectors\.py$/,
   /^scripts\/(?:boat-mobile-check|check-elf-alignment|check-foss-apk|check-ota-channel|check-release-dex|publish-fdroid-repo)\.sh$/,
 ];

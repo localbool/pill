@@ -6753,13 +6753,15 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// now comes before a target changed since: one placed in a VM
 /// (`Thread::turn_in_vm`) is in the VM of the node calling, and so is what is
 /// left there of the last one until the next is placed
-/// ([`pill_record::left_in_vm`]), or a helper run in the VM of the thread it
-/// helps ([`pill_record::helps_in_vm`]). Fails closed: a
+/// ([`pill_record::left_in_vm`]), but where its row says that VM is another
+/// machine's (`Thread::turn_vm_host`); a helper run in the VM of the thread it
+/// helps is in that one ([`pill_record::helps_in_vm`]). Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
 /// whose target is a sandbox or whose turn is in one, on no machine
 /// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]), or for a
-/// helper whose line is not known ([`pill_record::HelpsInVm::Unknown`]), has
-/// no runtime, and so is given nothing.
+/// helper whose line is not known ([`pill_record::HelpsInVm::Unknown`]), or
+/// left in a VM on no machine known (`PlacedVmHost::Unknown`), has no runtime,
+/// and so is given nothing.
 ///
 /// `sandbox_link`: none for a node's link; for a sandbox's, the provider
 /// the hub's bindings name for it, if they do.
@@ -6783,11 +6785,17 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
             _ => return Ok(None),
         };
         EffectiveRuntime::Sandbox { provider }
-    } else if row.turn_in_vm || pill_record::left_in_vm(row) {
+    } else if row.turn_in_vm {
         EffectiveRuntime::Vm { host_node: caller.clone() }
+    } else if pill_record::left_in_vm(row) {
+        match &row.turn_vm_host {
+            Some(pill_proto::PlacedVmHost::On(host)) => EffectiveRuntime::Vm { host_node: host.clone() },
+            Some(pill_proto::PlacedVmHost::Unknown) => return Ok(None),
+            None => EffectiveRuntime::Vm { host_node: caller.clone() },
+        }
     } else {
         match pill_record::helps_in_vm(store, row)? {
-            pill_record::HelpsInVm::On(_) => EffectiveRuntime::Vm { host_node: caller.clone() },
+            pill_record::HelpsInVm::On(host) => EffectiveRuntime::Vm { host_node: host },
             pill_record::HelpsInVm::Unknown => return Ok(None),
             pill_record::HelpsInVm::No if row.turn_in_sandbox || pill_record::runs_off_machines(row) => return Ok(None),
             pill_record::HelpsInVm::No => match target.as_ref().map(ExecTarget::kind) {
@@ -8622,7 +8630,7 @@ mod tests {
         fn after_a_restart_a_helper_is_in_the_vm_it_helps_in_or_nowhere_where_that_is_not_known() {
             use pill_proto::targets::ExecTarget;
             let mut w = World::new();
-            let studio = w.node("Studio", "1a");
+            let (studio, mac) = (w.node("Studio", "1a"), w.node("MacBook", "2b"));
             let provider = provider_added(&mut w);
             let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
             w.store.apply(&Envelope::new("vm-said".to_owned(), Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })), NOW).unwrap();
@@ -8651,6 +8659,50 @@ mod tests {
                     let placed = Thread { turn_node: Some(studio.clone()), ..row };
                     assert_eq!(caller_runtime(&w.store, &placed, &studio, None).unwrap(), node, "placed there itself, it helps one {what}");
                 }
+                // Its row, and its call, may name another machine than that VM's.
+                let row = Thread { node: Some(mac.clone()), ..helps(&in_vm.id, target.clone()) };
+                assert_eq!(caller_runtime(&w.store, &row, &mac, None).unwrap(), vm, "it helps one in another machine's VM, set to {target:?}");
+                assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), vm, "the record's own reading: it helps one in another machine's VM, set to {target:?}");
+            }
+        }
+
+        /// A helper left in the VM of another machine than its row names is in
+        /// that one after a restart, whichever machine's link its call came
+        /// over, and has no runtime where that one runs no VM of ours: not
+        /// there, revoked or a sandbox. Nor has one left in a VM on no machine
+        /// known. The record's own reading says the same.
+        #[test]
+        fn after_a_restart_a_helper_left_in_a_vm_is_on_the_machine_its_row_says() {
+            use pill_proto::PlacedVmHost;
+            let mut w = World::new();
+            let (mac, studio) = (w.node("MacBook", "1a"), w.node("Studio", "2b"));
+            let vm = |host: &NodeId| Some(EffectiveRuntime::Vm { host_node: host.clone() });
+            let thread = w.thread(None);
+            let left = |host: Option<PlacedVmHost>, node: &NodeId| Thread { node: Some(node.clone()), turn_placed_in_vm: Some(pill_proto::IdGen::new().id(7)), turn_vm_host: host, ..thread.clone() };
+            let gone: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F88".parse().unwrap();
+            for (what, host, runs) in [
+                ("its own machine's", None, vm(&studio)),
+                ("another's", Some(PlacedVmHost::On(mac.clone())), vm(&mac)),
+                ("one not there's", Some(PlacedVmHost::On(gone)), None),
+                ("none known", Some(PlacedVmHost::Unknown), None),
+            ] {
+                let row = left(host, &studio);
+                assert_eq!(caller_runtime(&w.store, &row, &studio, None).unwrap(), runs, "{what}");
+                assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), runs, "{what}, the record's own reading");
+                // Its own turn in its caller's VM comes first.
+                let own = Thread { turn_in_vm: true, ..row };
+                assert_eq!(caller_runtime(&w.store, &own, &studio, None).unwrap(), vm(&studio), "{what}, its own turn in one");
+            }
+            // The machine its row says is weighed, not its caller's.
+            let provider = provider_added(&mut w);
+            let pool = w.node("Pool", "3c");
+            let reported = NodeReported { node: pool.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(provider), capacity: None, threads_dir: None, home: None };
+            w.store.apply(&Envelope::new("pool-said".to_owned(), Actor::Hub, Command::HubNodeReported(reported)), NOW).unwrap();
+            w.send(Command::NodeRevoke(OnNode { node: mac.clone() }));
+            for (what, host) in [("revoked", mac), ("a sandbox", pool)] {
+                let row = left(Some(PlacedVmHost::On(host)), &studio);
+                assert_eq!(caller_runtime(&w.store, &row, &studio, None).unwrap(), None, "that machine {what}");
+                assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), None, "that machine {what}, the record's own reading");
             }
         }
 

@@ -388,7 +388,8 @@ pub struct Config {
     /// no harness is given a row.
     pub harnesses: Option<HarnessDefaults>,
     /// Where the gateway takes model requests. Port 0 takes a free port
-    /// once, and keeps it for the hub's later starts.
+    /// once, and keeps it for the hub's later starts, until one finds it
+    /// taken by another program and takes a new one.
     pub models_listen: String,
     /// More of the gateway's own settings, as a JSON object in a file: its
     /// waits, its picker's set times.

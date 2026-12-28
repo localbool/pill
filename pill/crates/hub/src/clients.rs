@@ -1101,16 +1101,33 @@ impl Lines {
         self.notifications.get().cloned()
     }
 
-    /// One live picture of the desktop a thread drives, for the lines that
-    /// have that thread open and no other. Kept nowhere. Returns how many
-    /// lines it went to: none before the feed is up.
     /// Whether a client has `thread` open now.
     pub fn watching(&self, thread: &pill_proto::ThreadId) -> bool {
         self.feed.get().is_some_and(|feed| feed.watching(thread))
     }
 
+    /// One live picture of the desktop a thread drives, for the lines that
+    /// have that thread open and no other, but one it is held back from
+    /// ([`pill_sync::Feed::cua_pip`]). Kept nowhere here. Returns how many
+    /// lines it went to: none before the feed is up.
     pub fn cua_pip(&self, frame: &pill_proto::cua::CuaPipFrameEvent) -> usize {
         self.feed.get().map_or(0, |feed| feed.cua_pip(frame))
+    }
+
+    /// A thread drives a desktop no more: what was held back of its picture
+    /// from any line goes ([`pill_sync::Feed::cua_ended`]).
+    pub fn cua_ended(&self, thread: &pill_proto::ThreadId) {
+        if let Some(feed) = self.feed.get() {
+            feed.cua_ended(thread);
+        }
+    }
+
+    /// An integration session ended, as [`Lines::cua_ended`]
+    /// ([`pill_sync::Feed::integration_screen_ended`]).
+    pub fn integration_screen_ended(&self, session: &pill_proto::IntegrationSessionId) {
+        if let Some(feed) = self.feed.get() {
+            feed.integration_screen_ended(session);
+        }
     }
 
     /// A frame for each of `lines` alone, kept nowhere: a terminal's events

@@ -195,6 +195,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     redpill("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
     hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
+    // The hub waits for it too: unsaid, it reads no models.dev for an API
+    // provider's models, answers no `models.search`, and offers its agents
+    // no `models_search` ([`crate::reads::MODELS_SEARCH_FEATURE`]).
+    stable("provider_model_picker", "An API provider's models picked in the Add models sheet as it is added, with what models.dev knows of each"),
     // The card, its actions and the two tools that keep one: the hub offers
     // its threads those tools only where this is said
     // (`pill_hub::Config::withheld_tools`).
@@ -523,6 +527,7 @@ mod tests {
             crate::integration_subscriptions::INTEGRATION_SUBSCRIPTIONS_FEATURE, "routines_ux_v2", "settings_search_ask_agent", "deliverable_thread_stepper",
             "ask_dismiss_attachments", "update_controls_v2", "roles_ux_v2", "docx_track_changes_ui", "inbox_row_chooser", "composer_ux_v2",
             "deliverables_library_v2", "sent_paste_chips", "agent_vault_writes", crate::integrations_exec::LOCAL_SIGNIN_ADOPT_PRODUCT_FEATURE,
+            crate::reads::MODELS_SEARCH_FEATURE,
         ] {
             let token = format!("{FEATURE_PREFIX}{id}");
             for version in ["0.1.1", "1.0.0", "0.1.0-0123456789ab", "0.1.1-redpill.49"] {

@@ -17,13 +17,15 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # Darkline (github.com/anomalyco/darkline, Anomaly Innovations, MIT OR Apache-2.0),
-# pinned. Without default features: no threads, no system fonts, no SVG parser,
-# and never its app, Rune or a GPU renderer. Native builds compile the
-# standard fonts and CMaps in (reader-ops' own target features); the wasm
-# build installs the same files from assets/ once (src/api.rs, `ready`), so
-# the module needs nothing fetched beside it.
-reader-ops = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4", default-features = false }
-reader-core = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4", default-features = false }
+# pinned at v1.7.9. Without default features: no threads, no system fonts, no
+# SVG parser, no HTTP form submission, no JPEG encoder (for shrinking and
+# greyscaling images, which Pill offers neither of), and never its app, Rune or
+# a GPU renderer. Native builds compile the standard fonts and CMaps in
+# (reader-ops' own target features); the wasm build installs the same files
+# from assets/ once (src/api.rs, `ready`), so the module needs nothing fetched
+# beside it.
+reader-ops = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478", default-features = false }
+reader-core = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
@@ -32,6 +34,9 @@ js-sys = "0.3"
 # The order right-to-left words are seen in, for a field drawn cell by cell
 # (reader-ops' own dependency, named here too).
 unicode-bidi = "0.3"
+# Which characters a face itself has (reader-ops' own dependency and version,
+# named here too).
+skrifa = "0.49"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # crypto.getRandomValues (reader-ops' own wasm32 dependency, named here too).
@@ -51,12 +56,17 @@ debug = false
 
 # Darkline's patches to its vendored crates (its Cargo.toml documents each:
 # bounded decoders, a lazy page tree, annotation appearances drawn from data,
-# CMap fixes), from the same pinned revision.
+# CMap fixes; vello's CPU renderer: bounded scratch, exact thin strokes and
+# seamless tile edges), from the same pinned revision. Every crate Darkline
+# patches that this one links is here (scripts/verify.sh checks): a patch left
+# out builds against the crates.io release instead, or not at all.
 [patch.crates-io]
-hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
-hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
-hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
-hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
-hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
-hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
-zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "4f4f23da47df2237f3922386529af3288b98d0f4" }
+hayro-syntax = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+hayro-interpret = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+hayro-font = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+hayro-cmap = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+hayro-jpeg2000 = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+hayro-jbig2 = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+zune-jpeg = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+vello_common = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }
+vello_cpu = { git = "https://github.com/anomalyco/darkline", rev = "735171a1166b1afcaf605198f13c81bdb2358478" }

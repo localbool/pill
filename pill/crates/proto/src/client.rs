@@ -140,7 +140,9 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `deliverables_watch`: see [`DELIVERABLES_WATCH_FEATURE`].
 ///
 /// `slow_link_tuning`: see [`SLOW_LINK_TUNING_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE];
+///
+/// `cua_frame_deferral`: see [`CUA_FRAME_DEFERRAL_FEATURE`].
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE, CUA_FRAME_DEFERRAL_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -229,6 +231,25 @@ pub const DELIVERABLES_WATCH_FEATURE: &str = "deliverables_watch";
 /// catch-up, and what is sent deflated harder. A client says either only to
 /// a hub whose welcome said this.
 pub const SLOW_LINK_TUNING_FEATURE: &str = "slow_link_tuning";
+
+/// The feature that says a hub holds back the live pictures of a screen
+/// ([`FeedFrame::CuaPip`], [`FeedFrame::IntegrationPip`]) from a line on a
+/// slow link whose client asked for that ([`Pace::defer_live_screens`]), and
+/// says what they show in words instead ([`FeedFrame::LiveScreenHeld`]),
+/// until the client asks for a thread's ([`Pace::live_screen_threads`]). A
+/// line that asks for nothing is sent every picture, slow or not. Only with
+/// [`SLOW_LINK_TUNING_FEATURE`], and a client says those fields only to a hub
+/// whose welcome said this.
+pub const CUA_FRAME_DEFERRAL_FEATURE: &str = "cua_frame_deferral";
+
+/// The most threads one line may ask the live pictures of while the rest
+/// are held back ([`Pace::live_screen_threads`]): the first of a longer list
+/// count, the rest are not read.
+pub const LIVE_SCREEN_THREADS_MOST: usize = 16;
+
+/// The most pictures one line may say its client has
+/// ([`Pace::live_screens_received`]): the first of a longer list count.
+pub const LIVE_SCREENS_RECEIVED_MOST: usize = 32;
 
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
@@ -460,10 +481,127 @@ pub enum ClientFrame {
 
 /// How a line is to be paced ([`SLOW_LINK_TUNING_FEATURE`]), until the next
 /// one says otherwise.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pace {
     #[serde(default)]
     pub low_bandwidth: bool,
+    /// While the line is on a slow link, live pictures of screens are held
+    /// back from it, and said in words ([`CUA_FRAME_DEFERRAL_FEATURE`]).
+    /// Never on by itself: a client that cannot ask for a held picture must
+    /// not be left without it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub defer_live_screens: bool,
+    /// The threads whose live pictures are sent all the same: all of them,
+    /// each time ([`LIVE_SCREEN_THREADS_MOST`]). One counts while the line
+    /// has the thread open, and until it closes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_screen_threads: Vec<ThreadId>,
+    /// The newest picture the client has of each screen of those threads
+    /// ([`LIVE_SCREENS_RECEIVED_MOST`]): as one of them is opened, a picture
+    /// kept from the line before is sent unless it is said here. The hub
+    /// cannot tell by itself: what it wrote to a line that dropped may never
+    /// have come. A client that says none is sent it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_screens_received: Vec<LiveScreenReceived>,
+}
+
+/// A live picture a client has ([`Pace::live_screens_received`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveScreenReceived {
+    pub thread_id: ThreadId,
+    /// The integration session it is of; none: the thread's desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::IntegrationSessionId>,
+    pub seq: u64,
+    /// With its number, as a desktop's begin again at 1 each time a thread
+    /// takes one.
+    pub timestamp_ms: crate::Millis,
+}
+
+impl LiveScreenReceived {
+    /// Whether it is the picture `words` are said of.
+    pub fn is_of(&self, words: &LiveScreenHeld) -> bool {
+        self.thread_id == words.thread_id && self.session_id == words.session_id && self.seq == words.seq && self.timestamp_ms == words.timestamp_ms
+    }
+}
+
+/// A live screen whose pictures are held back from this line
+/// ([`CUA_FRAME_DEFERRAL_FEATURE`]): what its newest one shows, in words.
+/// Said when the pictures are first held, and again only when the words
+/// change; once more, `ended` and with no words, when the screen is no more.
+/// Only to a line that has the thread open. A line that opens the thread
+/// while one is held back from others, or shortly after (a client back on a
+/// new line), is told of it at once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveScreenHeld {
+    pub thread_id: ThreadId,
+    /// The integration session whose screen it is; none: the desktop the
+    /// thread drives with computer use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::IntegrationSessionId>,
+    /// The number of the picture these words were first said of. The picture
+    /// that comes once asked for has this number or a later one: the newest
+    /// is kept, and the same words are not said again of it.
+    pub seq: u64,
+    pub timestamp_ms: crate::Millis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_action_label: Option<String>,
+    /// The page a cloud browser was on, `https://` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The screen is no more (its session ended, the thread drives the
+    /// desktop no longer): nothing of it is held back, and none comes if it
+    /// is asked for.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ended: bool,
+}
+
+/// The most bytes of an app's name or a step's words said of a held picture
+/// ([`LiveScreenHeld`]): longer ones are cut.
+pub const LIVE_SCREEN_WORDS_MOST: usize = 256;
+/// The most bytes of a page's address said of one: a longer one is left out,
+/// as part of an address is another page's.
+pub const LIVE_SCREEN_URL_MOST: usize = 2_048;
+
+impl LiveScreenHeld {
+    pub(crate) fn of(thread_id: ThreadId, session_id: Option<crate::IntegrationSessionId>, seq: u64, timestamp_ms: crate::Millis) -> LiveScreenHeld {
+        LiveScreenHeld { thread_id, session_id, seq, timestamp_ms, active_app: None, last_action_label: None, url: None, ended: false }
+    }
+
+    /// With what the picture shows, within the bounds of the words.
+    pub(crate) fn saying(self, active_app: Option<&str>, last_action_label: Option<&str>, url: Option<&str>) -> LiveScreenHeld {
+        let cut = |said: Option<&str>| said.map(|said| crate::routine_script::truncate_utf8(said, LIVE_SCREEN_WORDS_MOST).0.to_owned());
+        LiveScreenHeld {
+            active_app: cut(active_app),
+            last_action_label: cut(last_action_label),
+            url: url.filter(|url| url.len() <= LIVE_SCREEN_URL_MOST).map(str::to_owned),
+            ..self
+        }
+    }
+
+    /// The screen is no more.
+    pub fn ended(thread_id: ThreadId, session_id: Option<crate::IntegrationSessionId>) -> LiveScreenHeld {
+        LiveScreenHeld { ended: true, ..LiveScreenHeld::of(thread_id, session_id, 0, 0) }
+    }
+
+    /// Whether both say the same of the same screen, whichever pictures they
+    /// are of.
+    pub fn says_as(&self, other: &LiveScreenHeld) -> bool {
+        self.thread_id == other.thread_id
+            && self.session_id == other.session_id
+            && self.active_app == other.active_app
+            && self.last_action_label == other.last_action_label
+            && self.url == other.url
+            && self.ended == other.ended
+    }
+}
+
+impl From<&crate::cua::CuaPipFrameEvent> for LiveScreenHeld {
+    fn from(frame: &crate::cua::CuaPipFrameEvent) -> LiveScreenHeld {
+        LiveScreenHeld::of(frame.thread_id.clone(), None, frame.seq, frame.timestamp_ms).saying(frame.active_app.as_deref(), frame.last_action_label.as_deref(), None)
+    }
 }
 
 /// A screen pairs with a pairing link's token.
@@ -1430,6 +1568,11 @@ pub enum FeedFrame {
     /// drives with computer use. Sent only to a client that has that thread
     /// open ([`ClientFrame::Open`]), never to another, and kept nowhere.
     CuaPip(crate::cua::CuaPipFrameEvent),
+    /// A live screen of an open thread whose pictures are held back from
+    /// this line, in words. Sent only to a client that asked for them to be
+    /// ([`Pace::defer_live_screens`]), in place of [`FeedFrame::CuaPip`] and
+    /// [`FeedFrame::IntegrationPip`].
+    LiveScreenHeld(LiveScreenHeld),
     /// A notification, for a client that takes them
     /// ([`crate::notifications::NOTIFICATIONS_FEATURE`]): shown in place,
     /// or as the system's own on a desktop app. Kept nowhere.
@@ -2933,7 +3076,8 @@ mod tests {
                 features: vec!["catch_up_parts".into()],
                 low_bandwidth: true,
             }),
-            ClientFrame::Pace(Pace { low_bandwidth: true }),
+            ClientFrame::Pace(Pace { low_bandwidth: true, ..Pace::default() }),
+            ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![thread()], live_screens_received: Vec::new() }),
             ClientFrame::View(View { project: None }),
             ClientFrame::Open(OpenThread { thread: thread(), have: 4 }),
             ClientFrame::Close(CloseThread { thread: thread() }),
@@ -3127,6 +3271,7 @@ mod tests {
             FeedFrame::HarnessSignIn(_) => "harness_sign_in",
             FeedFrame::HarnessUpdates(_) => "harness_updates",
             FeedFrame::CuaPip(_) => "cua_pip",
+            FeedFrame::LiveScreenHeld(_) => "live_screen_held",
             FeedFrame::Notify(_) => "notify",
             FeedFrame::NotifyDismiss(_) => "notify_dismiss",
             FeedFrame::SidebarPageStoreChanged(_) => "sidebar_page_store_changed",
@@ -3151,11 +3296,11 @@ mod tests {
         }
     }
 
-    const HUB_TAGS: [&str; 62] = [
+    const HUB_TAGS: [&str; 63] = [
         "welcome", "rows", "caught_up", "behind", "done", "refused", "pieces", "piece", "warm", "detail", "got",
         "files", "page_read", "picture_read", "settings", "failed", "pong", "bye", "health", "sign_in_link", "oauth_capture",
         "found", "changes", "since_seen", "channel_sent", "board_got", "board_frame", "board_gap", "board", "deliverables", "providers", "paired", "pair_waiting", "read_got", "usage_dashboard",
-        "usage_tick", "usage_settings", "dictation_result", "dictation_status", "harness_sign_in", "harness_updates", "cua_pip",
+        "usage_tick", "usage_settings", "dictation_result", "dictation_status", "harness_sign_in", "harness_updates", "cua_pip", "live_screen_held",
         "notify", "notify_dismiss",
         "sidebar_page_store_changed", "view_contract_changed", "sidebar_page_auth", "sidebar_page_auth_changed", "threads_page", "notices_page", "items_page",
         "integration_pip", "integration_session_frames", "integration_session_live_url",
@@ -3414,6 +3559,10 @@ mod tests {
                 "args": {"thread": THR, "title": "The launch"}, "expect": [{"row": {"kind": "thread", "id": THR}, "rev": 22100}]})),
             ("client-ping", json!({"t": "ping", "n": 5})),
             ("client-pace", json!({"t": "pace", "low_bandwidth": true})),
+            ("client-pace-live_screens", json!({"t": "pace", "low_bandwidth": true, "defer_live_screens": true, "live_screen_threads": [THR]})),
+            ("client-pace-live_screens_received", json!({"t": "pace", "low_bandwidth": true, "defer_live_screens": true, "live_screen_threads": [THR],
+                "live_screens_received": [{"thread_id": THR, "seq": 3, "timestamp_ms": 1796083200000i64},
+                    {"thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 9, "timestamp_ms": 1796083200000i64}]})),
             ("client-hello-low_bandwidth", json!({"t": "hello", "token": "a-token", "have": {"core": 1, "open": 2, "threads": 3}, "project": null,
                 "parts": true, "version": 1, "min_version": 1, "max_version": 1, "features": ["slow_link_tuning"], "low_bandwidth": true})),
             ("client-board", json!({"t": "board", "project": PRJ, "scope": "dev/", "after": 48100u64, "rev": 4821u64})),
@@ -3587,6 +3736,12 @@ mod tests {
             ("hub-cua_pip", json!({"t": "cua_pip", "thread_id": "thr_01JD0000000000000000000002", "seq": 3, "timestamp_ms": 1794873600000u64,
                 "mime_type": "image/png", "width": 960, "height": 600, "data_base64": "iVBORw0KGgo=", "active_app": "Safari",
                 "last_action_label": "Clicked \"Save\" in Safari", "cursor": {"x_norm": 0.5, "y_norm": 0.25, "action_kind": "click"}})),
+            ("hub-live_screen_held", json!({"t": "live_screen_held", "thread_id": THR, "seq": 3, "timestamp_ms": 1794873600000u64,
+                "active_app": "Safari", "last_action_label": "Clicked \"Save\" in Safari"})),
+            ("hub-live_screen_held-session", json!({"t": "live_screen_held", "thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 3,
+                "timestamp_ms": 1794873600000u64, "last_action_label": "Opened the pricing page", "url": "https://example.com/pricing"})),
+            ("hub-live_screen_held-ended", json!({"t": "live_screen_held", "thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 0,
+                "timestamp_ms": 0, "ended": true})),
             ("hub-dictation_status", json!({"t": "dictation_status", "req": 22, "status": {"configured": true,
                 "transcription": {"mode": "api", "local_model": "whisper-base-en-q5_1", "provider": "openrouter", "base_url": "https://openrouter.ai/api/v1",
                     "wire_format": "chat_input_audio", "model": "google/gemini-2.5-flash", "key_ref": "dictation:openrouter", "language": "en"},
@@ -3811,8 +3966,8 @@ mod tests {
         assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == SLOW_LINK_TUNING_FEATURE).count(), 1);
         for low_bandwidth in [true, false] {
             let text = format!(r#"{{"t":"pace","low_bandwidth":{low_bandwidth}}}"#);
-            assert_eq!(serde_json::from_str::<ClientFrame>(&text).unwrap(), ClientFrame::Pace(Pace { low_bandwidth }));
-            assert_eq!(serde_json::to_string(&ClientFrame::Pace(Pace { low_bandwidth })).unwrap(), text);
+            assert_eq!(serde_json::from_str::<ClientFrame>(&text).unwrap(), ClientFrame::Pace(Pace { low_bandwidth, ..Pace::default() }));
+            assert_eq!(serde_json::to_string(&ClientFrame::Pace(Pace { low_bandwidth, ..Pace::default() })).unwrap(), text, "no word of live screens unless said");
         }
         let plain = serde_json::to_string(&Hello::default()).unwrap();
         assert!(!plain.contains("low_bandwidth"), "{plain}");
@@ -3821,6 +3976,77 @@ mod tests {
         // A hello takes a field it does not know, as a hub from before `low_bandwidth` took that one.
         let later: Hello = serde_json::from_str(r#"{"token":"t","from_a_later_app":true}"#).unwrap();
         assert_eq!(later, from_before);
+    }
+
+    /// Live pictures are held back only from a line that asks for it: the
+    /// fields are left out unless set, and a `pace` without them (an app from
+    /// before them) asks for nothing.
+    #[test]
+    fn live_screens_are_held_back_only_when_asked() {
+        assert_eq!(CUA_FRAME_DEFERRAL_FEATURE, "cua_frame_deferral", "as the app's `frames.ts` says it");
+        for feature in [CUA_FRAME_DEFERRAL_FEATURE, SLOW_LINK_TUNING_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE] {
+            assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == feature).count(), 1, "{feature}");
+        }
+        let ClientFrame::Pace(before) = serde_json::from_str(r#"{"t":"pace","low_bandwidth":true}"#).unwrap() else { panic!("a pace") };
+        assert!(before.low_bandwidth && !before.defer_live_screens && before.live_screen_threads.is_empty() && before.live_screens_received.is_empty());
+        let text = r#"{"t":"pace","low_bandwidth":true,"defer_live_screens":true,"live_screen_threads":["thr_01JD0000000000000000000001"]}"#;
+        let threads = vec![ThreadId::parse("thr_01JD0000000000000000000001").unwrap()];
+        let said = ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: threads, live_screens_received: Vec::new() });
+        assert_eq!(serde_json::from_str::<ClientFrame>(text).unwrap(), said);
+        assert_eq!(serde_json::to_string(&said).unwrap(), text);
+    }
+
+    /// What is said of a held picture is every word of it and none of its
+    /// bytes; and it is the same words whichever picture they are of.
+    #[test]
+    fn a_held_live_screen_is_said_in_words_alone() {
+        let mut frame = crate::cua::CuaPipFrameEvent {
+            thread_id: thread(),
+            seq: 3,
+            timestamp_ms: 5,
+            mime_type: "image/png".into(),
+            width: 960,
+            height: 600,
+            data_base64: "A".repeat(crate::cua::PIP_MAX_BASE64),
+            active_app: Some("Safari".into()),
+            last_action_label: Some("Clicked Save".into()),
+            cursor: None,
+        };
+        let held = LiveScreenHeld::from(&frame);
+        let text = serde_json::to_string(&FeedFrame::LiveScreenHeld(held.clone())).unwrap();
+        assert!(text.len() < 250 && !text.contains("AAAA") && !text.contains("session_id"), "{text}");
+        assert_eq!((held.active_app.as_deref(), held.last_action_label.as_deref(), held.seq), (Some("Safari"), Some("Clicked Save"), 3));
+        (frame.seq, frame.timestamp_ms) = (4, 6);
+        assert!(held.says_as(&LiveScreenHeld::from(&frame)));
+        frame.last_action_label = Some("Typed".into());
+        assert!(!held.says_as(&LiveScreenHeld::from(&frame)));
+
+        // Words of any length are cut, between characters; an address is
+        // whole or not said.
+        frame.active_app = Some("é".repeat(10_000));
+        let app = LiveScreenHeld::from(&frame).active_app.unwrap();
+        assert!(app.len() <= LIVE_SCREEN_WORDS_MOST && app.len() > LIVE_SCREEN_WORDS_MOST - 4 && app.chars().all(|c| c == 'é'));
+        let at = |url: String| LiveScreenHeld::of(thread(), None, 1, 1).saying(None, None, Some(&url)).url;
+        let long = format!("https://example.com/{}", "a".repeat(LIVE_SCREEN_URL_MOST));
+        assert_eq!(at(long[..LIVE_SCREEN_URL_MOST].to_owned()).map(|url| url.len()), Some(LIVE_SCREEN_URL_MOST));
+        assert_eq!(at(long), None);
+
+        // The picture a client has is known by its number and its time: a
+        // desktop taken again numbers its pictures from 1 again.
+        let words = LiveScreenHeld::from(&frame);
+        let has = LiveScreenReceived { thread_id: thread(), session_id: None, seq: words.seq, timestamp_ms: words.timestamp_ms };
+        assert!(has.is_of(&words));
+        for other in [
+            LiveScreenReceived { seq: words.seq + 1, ..has.clone() },
+            LiveScreenReceived { timestamp_ms: words.timestamp_ms + 1, ..has.clone() },
+            LiveScreenReceived { session_id: Some("ise_01JD0000000000000000000001".parse().unwrap()), ..has.clone() },
+        ] {
+            assert!(!other.is_of(&words), "{other:?}");
+        }
+
+        // One that is no more says nothing else.
+        let ended = serde_json::to_value(FeedFrame::LiveScreenHeld(LiveScreenHeld::ended(thread(), None))).unwrap();
+        assert_eq!(ended, serde_json::json!({ "t": "live_screen_held", "thread_id": thread(), "seq": 0, "timestamp_ms": 0, "ended": true }));
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of

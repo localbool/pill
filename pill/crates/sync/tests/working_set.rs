@@ -1595,7 +1595,7 @@ async fn a_slow_line_is_told_the_counts_of_the_batches_gathered() {
         client.catch_up().await;
         client.settle().await;
     }
-    slow.send(ClientFrame::Pace(Pace { low_bandwidth: true })).await;
+    slow.send(ClientFrame::Pace(Pace { low_bandwidth: true, ..Pace::default() })).await;
     slow.settle().await;
     slow.other_said.clear();
     plain.other_said.clear();

@@ -650,6 +650,38 @@ test("what runs, the tier, and the other browser named under the line", () => {
   assert.equal(D.sentence("Repositories, pull requests, issues and checks"), "Repositories, pull requests, issues and checks.");
 });
 
+test("not connected: no machine is said to be missing until the machines have come", async () => {
+  let list = [];
+  let loaded = false;
+  const O = await loadTsx(
+    "settings/integrations/Detail",
+    {
+      "./catalog": C,
+      "../../ui": { str },
+      "./AccessSheet": A,
+      "./api": { useMachines: () => Object.assign(() => list, { loaded: () => loaded }), integrationRows: () => ({ profiles: () => [] }) },
+      "../../kit": { Btn: (p) => p.children },
+      "solid-js": { Show: (p) => (p.when ? p.children : p.fallback), For: () => null },
+    },
+    // Only this page's own parts are drawn: a component of another module is stood in for, and draws what is inside it.
+    { h: "(t, p, ...c) => (typeof t === 'string' ? c : t === LPage ? c : t === WhatRuns ? null : t({ ...p, children: c }))" },
+  );
+  const says = (id) => {
+    const out = O.Offer({ entry: byId(id), go: () => {} }).flat(9).filter((x) => typeof x === "string");
+    return { connect: out.includes("Connect"), missing: out.some((x) => /that is connected\. None is\.$/.test(x)), add: out.includes("Add a machine") };
+  };
+  const waits = { connect: false, missing: false, add: false };
+  const none = { connect: false, missing: true, add: true };
+  const offered = { connect: true, missing: false, add: false };
+  assert.deepEqual(says("github"), waits, "the machines are still loading");
+  loaded = true;
+  assert.deepEqual(says("github"), none, "they have come, and there is none");
+  list = [mac("n1", "Mac Studio", false)];
+  assert.deepEqual(says("github"), none, "one, away");
+  list = [mac("n1", "Mac Studio")];
+  assert.deepEqual(says("github"), offered, "one that can keep it");
+});
+
 /** The places a routine is live in: home, and one project that is not archived. */
 const LIVE_IN = [{ key: "atlas" }, { key: "home" }];
 

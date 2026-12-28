@@ -36,6 +36,9 @@
 //! pill-release sigstore-root sign <f> (--key <handle> | --test-key <name>) [--root <f>]   shows what a newer one
 //!     changes, then signs it: once on each YubiKey, each added to <f>.sig
 //! pill-release sigstore-root verify <f> [--root <f>]   that <f>.sig is by the stable release keys, and this build reads it
+//! pill-release sigstore-root adopt <f>... --state <release-trust.json> [--root <f>]   takes signed ones into an install's
+//!     trust file, in the order given, each as an update would: for one too far behind to take the newest at once.
+//!     --root is the release root that file holds, to keep it where this build pins a later one: never another
 //! pill-release allowed-signers [--root <f>] [--channel stable]   what install.sh bakes in
 //! pill-release webauthn-keys [--root <f>] [--channel stable]     and of the WebAuthn keys (nothing when there are none)
 //! ```
@@ -127,8 +130,9 @@
 //! never expires before the release naming it, so machines behind can
 //! always catch up (pill/docs/distribution.md, "Hub-only releases"). Its
 //! provenance is its own release's: a `stable` `publish` fetches that
-//! (`curl`), from where a node will, or reads `--node-slsa-bundle`, and
-//! refuses a build whose files it does not attest.
+//! (`curl`), from where a node will, and refuses a build whose files it does
+//! not attest. `--node-slsa-bundle` is a copy to check first, with no network:
+//! never in place of what is published, for a node has only that.
 //!
 //! `sign` and `publish` say how far they are with `--progress`, for
 //! `pill-release-sign` to show: a line on stderr before and after each file
@@ -146,7 +150,7 @@
 //! `--test-key` signs with one of the published test keys, for the tests
 //! and the e2e alone; `publish` refuses anything signed under a test root.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
@@ -379,29 +383,64 @@ impl<'a> Slsa<'a> {
     }
 }
 
-/// The signatures in the file at `path`, one after another.
+/// The signatures in the file at `path`, one after another, to be written again:
+/// their ends are made good. Never to check the file by, for an install takes it
+/// as it is ([`slsa::signatures_of`]).
 fn signatures_in(path: &Path) -> Result<Vec<String>, String> {
     // Each ends its line, so that one more may follow it.
     Ok(split_signatures(&String::from_utf8_lossy(&read(path)?)).into_iter().map(|sig| format!("{}\n", sig.trim_end())).collect())
 }
 
+/// The file at `path`, if an install would fetch one of its size.
+fn read_as_fetched(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(slsa::MOST + 1).read_to_end(&mut bytes)).map_err(|err| format!("{}: {err}", path.display()))?;
+    if bytes.len() as u64 > slsa::MOST {
+        return Err(format!("{}: more than {} bytes, the most an install fetches of it", path.display(), slsa::MOST));
+    }
+    Ok(bytes)
+}
+
+/// A signed Sigstore root [`adopt_sigstore_root`] checked.
+struct Adopted {
+    root: SigstoreRoot,
+    /// It, and its signature.
+    files: [PathBuf; 2],
+    /// Whether it took the place of the one held: not when it is that one, or
+    /// an older.
+    taken: bool,
+}
+
 /// Takes the signed Sigstore root at `path` (its signature `<path>.sig`) into
-/// `state`, as an update that finds it beside a release does. Answers it, and
-/// both files.
-fn adopt_sigstore_root(state: &mut TrustState, path: &Path) -> Result<(SigstoreRoot, [PathBuf; 2]), String> {
+/// `state`, as an update that finds it beside a release does: both files as
+/// they are, and of a size it fetches. Refused, though
+/// signed, when it says it is the version this build pins, or the one held,
+/// and is another: an install would have one or the other by chance. `state`
+/// is changed only by one that is taken.
+fn adopt_sigstore_root(state: &mut TrustState, path: &Path) -> Result<Adopted, String> {
     let sig_path = PathBuf::from(format!("{}.sig", path.display()));
-    let bytes = read(path)?;
-    let signatures = signatures_in(&sig_path)?;
-    state.advance_sigstore(&bytes, &signatures).map_err(|err| format!("{}: {}", path.display(), fail(err)))?;
-    Ok((SigstoreRoot::parse(&bytes).map_err(fail)?, [path.to_owned(), sig_path]))
+    let bytes = read_as_fetched(path)?;
+    let signatures = slsa::signatures_of(&read_as_fetched(&sig_path)?);
+    let mut next = state.clone();
+    let taken = next.advance_sigstore(&bytes, &signatures).map_err(|err| format!("{}: {}", path.display(), fail(err)))?;
+    let root = SigstoreRoot::parse(&bytes).map_err(fail)?;
+    let (version, pinned) = (root.sigstore_version, SigstoreRoot::pinned().sigstore_version);
+    if !root.test && version == pinned && !SigstoreRoot::is_pinned(&bytes) {
+        return Err(format!("{} is not the Sigstore root {pinned} this build pins, though it says it is version {version}: an older install would take it, unchecked here. Put the pinned one there, or leave it out", path.display()));
+    }
+    if !taken && version == state.sigstore_root().sigstore_version && !state.holds_sigstore(&bytes) {
+        return Err(format!("{} is not the Sigstore root {version} held, though it says it is that version", path.display()));
+    }
+    *state = next;
+    Ok(Adopted { root, files: [path.to_owned(), sig_path], taken })
 }
 
 /// Refuses a `stable` release that an install would refuse for its
 /// provenance: checked here as [`slsa::attest`] checks it there, each
 /// artifact, before anything is public. So is `node`, the older node build it
-/// carries the manifest of, by its own release's bundle: `node_bundle`, else
-/// what is published. Answers the Sigstore root to publish beside it, and its
-/// signature, when `dist` holds one.
+/// carries the manifest of, by its own release's bundle as it is published, and
+/// before that by `node_bundle`, a copy of it, where one is given. Answers the
+/// Sigstore root to publish beside it, and its signature, when `dist` holds one.
 fn check_as_updaters(state: &TrustState, manifest: &Manifest, dist: &Path, bundle: Option<&Path>, node: Option<&Manifest>, node_bundle: Option<&Path>) -> Result<Option<[PathBuf; 2]>, String> {
     let mut state = state.clone();
     let path = dist.join(ROOT_UPDATE);
@@ -410,17 +449,16 @@ fn check_as_updaters(state: &TrustState, manifest: &Manifest, dist: &Path, bundl
     // below, yet an install that pins an earlier one takes it: it is the same,
     // or it is not published.
     let pinned = SigstoreRoot::pinned();
-    if let Some((root, _)) = found.as_ref().filter(|(root, _)| !root.test && root.sigstore_version <= pinned.sigstore_version) {
-        if root.sigstore_version < pinned.sigstore_version || !SigstoreRoot::is_pinned(&read(&path)?) {
-            return Err(format!("{} is not the Sigstore root {} this build pins, though it says it is version {}: an older install would take it, unchecked here. Put the pinned one there, or leave it out", path.display(), pinned.sigstore_version, root.sigstore_version));
-        }
+    // ([`adopt_sigstore_root`] has refused another of its very version.)
+    if let Some(Adopted { root, .. }) = found.as_ref().filter(|found| !found.root.test && found.root.sigstore_version < pinned.sigstore_version) {
+        return Err(format!("{} is not the Sigstore root {} this build pins, but version {}: an older install would take it, unchecked here. Put the pinned one there, or leave it out", path.display(), pinned.sigstore_version, root.sigstore_version));
     }
     if !state.needs_provenance(&manifest.channel) {
-        return Ok(found.map(|(_, files)| files));
+        return Ok(found.map(|found| found.files));
     }
     // An install that pins an earlier root than this build has only this one
     // to go by.
-    let carried = found.as_ref().map(|(root, _)| root);
+    let carried = found.as_ref().map(|found| &found.root);
     if pinned.sigstore_version > 1 && !carried.is_some_and(|root| root.test || root.sigstore_version >= pinned.sigstore_version) {
         return Err(format!("installs from before Sigstore root {} cannot check this release: put it, signed, in --dist as {ROOT_UPDATE} and {ROOT_UPDATE}.sig", pinned.sigstore_version));
     }
@@ -437,16 +475,20 @@ fn check_as_updaters(state: &TrustState, manifest: &Manifest, dist: &Path, bundl
     if let Some(node) = node {
         check_node_build(&state, node, node_bundle).map_err(|err| format!("machines behind v{} would refuse it, the node build this release names: {err}", node.version))?;
     }
-    Ok(found.map(|(_, files)| files))
+    Ok(found.map(|found| found.files))
 }
 
 /// Whether every file of `node`'s build has provenance, as a machine that
-/// must have it asks: of `bundle`, else of what is published in the folders
-/// its manifest names.
+/// must have it asks: of what is published in the folders its manifest names.
+/// `bundle`, a copy of it here, is checked first, before anything is fetched: a
+/// bad one is refused at once, and a good one proves nothing a machine can
+/// find, so what is published is asked all the same.
 fn check_node_build(state: &TrustState, node: &Manifest, bundle: Option<&Path>) -> Result<(), String> {
     if let Some(bundle) = bundle {
         let bytes = read(bundle)?;
-        return node.artifacts.iter().try_for_each(|artifact| state.verify_provenance(node, artifact, &bytes).map(drop).map_err(fail));
+        for artifact in &node.artifacts {
+            state.verify_provenance(node, artifact, &bytes).map_err(|err| format!("{}: {}", bundle.display(), fail(err)))?;
+        }
     }
     // Asked for once, however many files are beside it.
     let had = std::cell::RefCell::new(BTreeMap::new());
@@ -1728,9 +1770,19 @@ fn sign_sigstore_root(args: &Args, path: &Path) -> Result<(), String> {
     for line in old.iter().filter(|line| !new.contains(line)) {
         eprintln!("- {line}");
     }
+    let skipped = root.skipped_unreadable();
+    if skipped > 0 {
+        eprintln!("pill-release: warning: {} names {skipped} of its logs and authorities in a way this build does not read (`skipped` above). They are passed over here, but a later build may read them, and trust them: do not sign it unless Sigstore's own root has every one", path.display());
+    }
     let looser = root.loosens(&pinned);
     if !root.test && !looser.is_empty() {
         return Err(format!("not signed: every install refuses a Sigstore root that changes more than Sigstore's keys: {}", looser.join("; ")));
+    }
+    // Nor one under a version that is taken: installs that have it would pass
+    // this one over, and nothing publishes it.
+    let (version, held) = (root.sigstore_version, pinned.sigstore_version);
+    if !root.test && (version < held || version == held && !SigstoreRoot::is_pinned(&bytes)) {
+        return Err(format!("not signed: {} says it is version {version}, and is not the Sigstore root {held} this build pins: raise its `sigstore_version` above {held}", path.display()));
     }
     let release = root_of(args, keys::STABLE_CHANNEL)?;
     let sig_path = PathBuf::from(format!("{}.sig", path.display()));
@@ -1745,31 +1797,93 @@ fn sign_sigstore_root(args: &Args, path: &Path) -> Result<(), String> {
     }
     let made = made?;
     let by = release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, &made).map_err(|err| format!("not kept: {}", fail(err)))?;
-    // Those of these very bytes, by a key trusted still; and this key's once.
-    let (mut signed_by, mut signatures) = (Vec::new(), Vec::new());
-    for sig in held {
-        match release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, &sig) {
-            Ok(key) if key.id != by.id => {
-                signed_by.push(key.id.clone());
-                signatures.push(sig);
-            }
-            Ok(_) => {}
-            Err(err) => eprintln!("pill-release: a signature in {} is dropped: {}", sig_path.display(), fail(err)),
+    // Those of these very bytes, each key's once, and this key's the one just
+    // made: by the keys trusted still, and by any this root does not name, for
+    // an install that holds an older one may have only those to go by.
+    let others = held.into_iter().filter(|sig| release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, sig).map_or(true, |key| key.id != by.id));
+    let all: Vec<String> = others.chain([made]).collect();
+    let signatures = slsa::kept_signatures(&release, &bytes, &all);
+    let mut said = BTreeSet::new();
+    // The same one twice is one.
+    for sig in all.iter().filter(|sig| said.insert(*sig)) {
+        let file = sig_path.display();
+        // The key that made it, where this root does not name it; or why it is
+        // good for nothing.
+        let unnamed = match release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, sig) {
+            Ok(_) => Ok(None),
+            Err(Error::UnknownKey(_)) => release.unnamed_signer(&bytes, SIGSTORE_ROOT_NAMESPACE, sig).map(|(key, _)| Some(key)),
+            Err(err) => Err(err),
+        };
+        match (unnamed, signatures.contains(sig)) {
+            (Err(err), _) => eprintln!("pill-release: a signature in {file} is dropped: {}", fail(err)),
+            (Ok(_), false) => eprintln!("pill-release: a signature in {file} is dropped: its key has another there, or there are more than an install keeps"),
+            (Ok(Some(key)), true) => eprintln!("pill-release: a signature in {file} by {key}, a key this release root does not name, is preserved for older installs that may know it: it counts for nothing here"),
+            (Ok(None), true) => {}
         }
     }
-    signed_by.push(by.id.clone());
-    signatures.push(made);
+    let signed_by: Vec<&str> = signatures.iter().filter_map(|sig| release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, sig).ok()).map(|key| key.id.as_str()).collect();
     trust::write_atomic(&sig_path, signatures.concat().as_bytes()).map_err(fail)?;
-    let taken = TrustState::with_root(release).advance_sigstore(&bytes, &signatures);
+    let taken = TrustState::with_root(release.clone()).advance_sigstore(&bytes, &signatures);
     if let Err(err) = &taken {
         eprintln!("pill-release: no install takes it yet: {err}");
     }
-    println!("{}", json!({ "ok": true, "sigstore_version": root.sigstore_version, "signed_by": signed_by, "complete": taken.is_ok() }));
+    println!("{}", json!({ "ok": true, "sigstore_version": root.sigstore_version, "signed_by": signed_by, "complete": taken.is_ok(), "skipped_unreadable": skipped }));
+    Ok(())
+}
+
+/// Takes the signed Sigstore roots at `files`, in turn, into the trust state an
+/// install keeps at `--state`, each held to all an update holds one to: for an
+/// install too far behind ([`slsa::MOST_AHEAD`]) to take the newest at once.
+/// All of them or none: the file is written once, when every one has passed.
+///
+/// The release root in the file is what a manifest is checked against too, so
+/// `--root`, which nobody signed, never puts another there: it may only be the
+/// one the file holds. With none given, the one this build pins takes the place
+/// of an older one, as at the start of any build that pins it.
+fn adopt_sigstore_roots(args: &Args, files: &[String]) -> Result<(), String> {
+    let state_path = PathBuf::from(args.need("state")?);
+    let kept: Option<TrustState> = if state_path.exists() {
+        Some(serde_json::from_slice(&read(&state_path)?).map_err(|err| format!("{}: {err}", state_path.display()))?)
+    } else {
+        eprintln!("pill-release: {} is not there yet: an install that has taken no update has none, so check the folder is right", state_path.display());
+        None
+    };
+    let mut state = TrustState::load_channel_with(&state_path, keys::STABLE_CHANNEL, &root_of(args, keys::STABLE_CHANNEL)?).map_err(fail)?;
+    // Made to agree with the release root pinned here, as a build that pins it
+    // does at its next start: said below, for here another program does it.
+    let other_root = kept.as_ref().is_some_and(|kept| kept.root != state.root);
+    if args.one("root").is_some() && (kept.is_none() || other_root) {
+        let holds = kept.map_or("holds none yet".to_owned(), |kept| format!("holds another, release root {}", kept.root.root_version));
+        return Err(format!("--root is no way to change the release root an install trusts, and {} {holds}: leave --root out, or install a newer release over this one\n{0} is as it was", state_path.display()));
+    }
+    let from = state.sigstore_root().sigstore_version;
+    let mut taken = Vec::new();
+    for file in files {
+        let held = state.sigstore_root().sigstore_version;
+        let adopted = adopt_sigstore_root(&mut state, Path::new(file)).map_err(|err| format!("{err}\n{} is as it was", state_path.display()))?;
+        let version = adopted.root.sigstore_version;
+        if adopted.taken {
+            taken.push(version);
+        } else {
+            eprintln!("pill-release: {file} is version {version}, and {held} is held: passed over");
+        }
+    }
+    // Held only because this program pins it, and the install may not.
+    if state.sigstore.is_none() {
+        return Err(format!("nothing to keep in {}: this pill-release pins Sigstore root {from} itself, and none of these is later. Use the pill-release of the version the install runs, or install a newer release over it", state_path.display()));
+    }
+    if !taken.is_empty() {
+        state.save(&state_path).map_err(fail)?;
+        if other_root {
+            eprintln!("pill-release: warning: {} now holds release root {}, which this pill-release pins, in place of the one it had", state_path.display(), state.root.root_version);
+        }
+    }
+    println!("{}", json!({ "ok": true, "from": from, "sigstore_version": state.sigstore_root().sigstore_version, "taken": taken }));
     Ok(())
 }
 
 fn cmd_sigstore_root(args: &Args) -> Result<(), String> {
-    let usage = "sigstore-root show | sigstore-root sign <f> (--key <handle> | --test-key <name>) | sigstore-root verify <f>";
+    let usage = "sigstore-root show | sigstore-root sign <f> (--key <handle> | --test-key <name>) | sigstore-root verify <f> | sigstore-root adopt <f>... --state <release-trust.json>";
     let said = |root: &SigstoreRoot| {
         let instances: Vec<&str> = root.instances.iter().map(|i| i.id.as_str()).collect();
         println!("{}", json!({ "ok": true, "sigstore_version": root.sigstore_version, "repository": root.builder.repository, "workflow": root.builder.workflow, "instances": instances }));
@@ -1781,7 +1895,11 @@ fn cmd_sigstore_root(args: &Args) -> Result<(), String> {
         Some("sign") => sign_sigstore_root(args, &file()?),
         Some("verify") => {
             let mut state = TrustState::with_root(root_of(args, keys::STABLE_CHANNEL)?);
-            said(&adopt_sigstore_root(&mut state, &file()?)?.0)
+            said(&adopt_sigstore_root(&mut state, &file()?)?.root)
+        }
+        Some("adopt") => {
+            file()?;
+            adopt_sigstore_roots(args, &args.words[2..])
         }
         _ => Err(usage.into()),
     }

@@ -625,22 +625,28 @@ test("an API key is tried by the hub before it is kept: refused adds nothing, ta
       assert.ok(await app.run(typeIn(field(sheet, "Name"), "Lab box")));
       assert.ok(await app.run(typeIn(field(sheet, "Base URL"), base)));
       assert.ok(await app.run(typeIn(field(sheet, "API key"), key)));
-      assert.ok(await app.run(typeIn(field(sheet, "Models"), "lab-model-7")));
     };
+    // No model is named on it: what the provider lists is picked from once it is added.
+    assert.deepEqual(await app.run(`[...${sheet}.querySelectorAll('.stfr .kl')].map((k) => k.textContent.trim()).filter((k) => /^Model/.test(k))`), []);
     // Turned down: said plainly, the sheet stays, nothing is added.
     await fill("bad-key");
     await app.run(`${button(sheet, "Add")}.click()`);
     assert.equal(await app.until(`${sheet}?.querySelector('.why')?.textContent`, 40_000), "The provider turned this key down");
     assert.ok(!rows(app.hub, "account").some((a) => a.name === "Lab box"), "a refused key's provider is in the record");
     assert.ok(!/401|Incorrect API key|`|key_refused/.test(await app.run(`${sheet}.textContent`)), "the hub's raw words on the sheet");
-    // Taken: it works, the sheet closes, and the provider is listed under API providers.
+    // Taken: it works, the sheet gives way to the provider's own page, and the provider is listed under API providers.
     assert.ok(await app.run(typeIn(field(sheet, "API key"), "good-key")));
     await app.run(`${button(sheet, "Add")}.click()`);
-    await app.until(`!!${providerRow("Lab box")} && !document.querySelector('.us-page .acx-add')`, 40_000);
+    await app.until(`location.hash === '#/settings/models/provider/Lab%20box' && ${title} === 'Lab box' && !document.querySelector('.us-page .acx-add')`, 40_000);
+    await openHarnesses(app);
+    await app.until(`!!${providerRow("Lab box")}`, 15_000);
     const lab = rows(app.hub, "account").find((a) => a.name === "Lab box");
     assert.equal(lab?.kind, "key");
     assert.equal(lab?.api?.preset, "custom");
-    assert.deepEqual(Object.keys(lab?.models ?? {}), ["lab-model-7"]);
+    assert.deepEqual(Object.keys(lab?.models ?? {}), [], "none was named");
+    const its = () => rows(app.hub, "account").find((a) => a.name === "Lab box")?.catalog?.models ?? {};
+    assert.ok(await settle(() => !!its()["lab-model-7"]), "what it lists is in its catalog");
+    assert.deepEqual(Object.entries(its()).map(([m, e]) => [m, e.source, e.enabled]), [["lab-model-7", "discovered", false]], "offered, off until it is picked");
     assert.ok(!J(rows(app.hub, "account")).includes("good-key"), "the key's value is in the record");
   } finally {
     await app.close();

@@ -6294,6 +6294,17 @@ pub struct ContextUse {
     pub compacts_at: Option<u64>,
 }
 
+/// The machine of the Isolated VM a helper runs in, where its row's `node` is
+/// another ([`Thread::turn_vm_host`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacedVmHost {
+    /// This one.
+    On(NodeId),
+    /// Not known: never taken for the one its row or its target names.
+    Unknown,
+}
+
 /// The index row of a thread. Its transcript is stored separately.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
@@ -6807,6 +6818,22 @@ pub struct Thread {
     /// turn that held it there says so no more: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
+    /// The machine whose Isolated VM `turn_placed_in_vm` says it is in, where
+    /// `node` does not say it: a helper its parent's harness runs in that
+    /// parent's VM, on another machine than the one its own row names, or on
+    /// none known. None where `node` is that machine, and on a row written before
+    /// it was kept.
+    /// Read with that mark alone, past `turn_in_vm`, and gone with it
+    /// ([`Thread::placed_vm_host`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_vm_host: Option<PlacedVmHost>,
+    /// Whether `turn_placed_in_vm` was written of a helper known to run in an
+    /// Isolated VM, as the thread it helps stopped saying so for it: a word of
+    /// the hub's that it placed that very turn on a machine, come only since,
+    /// does not take it out. Never of one marked as it was given its task alone,
+    /// whose parent may only be set to run in a VM next. Gone with that mark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turn_vm_marked: bool,
     /// The node the hub said it placed the turn running now, or the last
     /// one, on (`hub.turn_started` naming it, of a turn it sent). None for a
     /// turn it placed on none, or has not said of yet, and for one its
@@ -7016,6 +7043,18 @@ impl ThreadVersion {
 }
 
 impl Thread {
+    /// The machine of the Isolated VM it is in, of one whose running turn, or
+    /// its last, was placed in one (`turn_in_vm`, `turn_placed_in_vm`): what
+    /// `turn_vm_host` says past `turn_in_vm`, none where that is not known;
+    /// else the one it is on, or `set`, the one it is set to run in.
+    pub fn placed_vm_host(&self, set: Option<NodeId>) -> Option<NodeId> {
+        match &self.turn_vm_host {
+            Some(PlacedVmHost::On(host)) if !self.turn_in_vm => Some(host.clone()),
+            Some(PlacedVmHost::Unknown) if !self.turn_in_vm => None,
+            _ => self.node.clone().or(set),
+        }
+    }
+
     /// A contact's own conversation: the Assistant talking with someone not
     /// of the owner's tier. The owner's own assistant thread is tagged too,
     /// with the owner's tier, and is not one.

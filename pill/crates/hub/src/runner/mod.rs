@@ -3765,8 +3765,9 @@ impl Runner {
         // passing provider fault after this has the whole
         // budget again (B69). The end it was last run again
         // from is kept: a reconcile never ends the run again
-        // for it.
-        if matches!(by, Actor::Member { .. }) {
+        // for it. The word that a file of his was opened is the
+        // hub's, posted as his: nobody is back.
+        if matches!(by, Actor::Member { .. }) && !channel.opened_file {
             self.restart_resumes(thread);
         }
         (turn, Order::Steer { id: message, thread: thread.clone(), by, text, mentions, context, ephemeral, channel, signal })

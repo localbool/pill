@@ -654,6 +654,16 @@ CREATE TABLE IF NOT EXISTS thread_chats (
 );
 CREATE INDEX IF NOT EXISTS idx_thread_chats_chat ON thread_chats (chat_id);
 CREATE INDEX IF NOT EXISTS idx_thread_chats_owed ON thread_chats (thread_id, chat_id) WHERE images_owed != 0;
+-- The files the engine stored for a chat before their names had it (`kind`:
+-- 'image' or 'visual'), kept as a sweep drops the doc that alone named them
+-- (a sub-agent's too, under its chat), for the chat's purge or removal to
+-- find. A chat of since has none. A binary from before never reads it.
+CREATE TABLE IF NOT EXISTS chat_untagged_media (
+    chat_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (chat_id, kind, path)
+);
 ";
 
 /// A chat's thread, as the docs' retention pass reads it
@@ -2712,24 +2722,64 @@ impl Store {
         Ok(chats)
     }
 
+    /// What is still to go of a chat, as bits of its `images_owed`: its
+    /// pictures and visuals. A binary from before knows this one alone, and
+    /// reads any of them as it.
+    pub(crate) const OWED_IMAGES: u8 = 1;
+    /// The engine's copy of its conversation, with its run journal.
+    pub(crate) const OWED_DOC: u8 = 2;
+    pub(crate) const OWED_ALL: u8 = Self::OWED_IMAGES | Self::OWED_DOC;
+
     /// The pictures of `thread`'s chat `chat` are still to go
-    /// (`crate::retention::retry_owed_images`).
+    /// (`crate::retention::retry_owed_images`), beside what else of it is.
     pub fn owe_images(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe(thread, chat, Self::OWED_IMAGES)
+    }
+
+    /// [`Store::owe_images`], and the chat's doc and journal are too.
+    pub fn owe_chat_purge(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe(thread, chat, Self::OWED_ALL)
+    }
+
+    fn owe(&self, thread: &ThreadId, chat: &str, owed: u8) -> anyhow::Result<()> {
         self.db().execute(
-            "INSERT INTO thread_chats (thread_id, chat_id, images_owed) VALUES (?1, ?2, 1) ON CONFLICT (thread_id, chat_id) DO UPDATE SET images_owed = 1",
-            [thread.as_str(), chat],
+            "INSERT INTO thread_chats (thread_id, chat_id, images_owed) VALUES (?1, ?2, ?3) ON CONFLICT (thread_id, chat_id) DO UPDATE SET images_owed = images_owed | excluded.images_owed",
+            params![thread.as_str(), chat, owed],
         )?;
         Ok(())
     }
 
-    /// [`Store::owe_images`] of every chat `thread` has run in.
-    pub fn owe_thread_images(&self, thread: &ThreadId) -> anyhow::Result<()> {
-        self.db().execute("UPDATE thread_chats SET images_owed = 1 WHERE thread_id = ?1", [thread.as_str()])?;
+    /// [`Store::owe_chat_purge`] of every chat `thread` has run in; of
+    /// `images_alone`, its pictures alone.
+    pub fn owe_thread_purge(&self, thread: &ThreadId, images_alone: Option<&str>) -> anyhow::Result<()> {
+        self.db().execute(
+            "UPDATE thread_chats SET images_owed = images_owed | CASE WHEN chat_id IS ?2 THEN ?3 ELSE ?4 END WHERE thread_id = ?1",
+            params![thread.as_str(), images_alone, Self::OWED_IMAGES, Self::OWED_ALL],
+        )?;
         Ok(())
     }
 
-    /// The pictures of `thread`'s chat `chat` are gone: owed no longer, and
-    /// with the thread gone too, nothing more is kept of the chat.
+    /// The doc and journal of `thread`'s chat `chat` are gone: its pictures
+    /// alone are still owed, if they were. With nothing owed and the thread
+    /// gone, nothing more is kept of the chat.
+    pub fn clear_owed_doc(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "UPDATE thread_chats SET images_owed = images_owed & ~?3 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed & ?3 != 0",
+            params![thread.as_str(), chat, Self::OWED_DOC],
+        )?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed = 0 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
+            [thread.as_str(), chat],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// All that was to go of `thread`'s chat `chat` is gone, its pictures
+    /// last: owed no longer, and with the thread gone too, nothing more is
+    /// kept of the chat.
     pub fn images_purged(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -2744,9 +2794,9 @@ impl Store {
 
     /// The pictures of `chat` are another thread's to take
     /// ([`Store::other_thread_uses_chat`]), not `thread`'s: it owes them no
-    /// longer. Unless it runs there still, nothing more is kept of the chat
-    /// for it: its row, owed nothing, would be a claim of its own again, and
-    /// keep the pictures from the other.
+    /// longer, nor its doc and journal. Unless it runs there still, nothing
+    /// more is kept of the chat for it: its row, owed nothing, would be a
+    /// claim of its own again, and keep the pictures from the other.
     pub fn leave_images_to_others(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
@@ -2761,13 +2811,61 @@ impl Store {
         Ok(())
     }
 
-    /// The chats whose pictures are still to go, with the thread each was
+    /// The chats something of which is still to go, with the thread each was
     /// purged for: `thread`'s, or every thread's, one removed since included.
     pub fn images_owed(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String)>> {
+        Ok(self.owed_chats(thread)?.into_iter().map(|(thread, chat, _)| (thread, chat)).collect())
+    }
+
+    /// [`Store::images_owed`], with what is ([`Store::OWED_IMAGES`],
+    /// [`Store::OWED_DOC`]).
+    pub fn owed_chats(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String, u8)>> {
         let db = self.db();
-        let mut statement = db.prepare_cached("SELECT thread_id, chat_id FROM thread_chats WHERE images_owed != 0 AND (?1 IS NULL OR thread_id = ?1) ORDER BY thread_id, chat_id")?;
-        let owed = statement.query_map([thread.map(ThreadId::as_str)], |row| Ok((Self::read_thread_id(row, 0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut statement = db.prepare_cached("SELECT thread_id, chat_id, images_owed FROM thread_chats WHERE images_owed != 0 AND (?1 IS NULL OR thread_id = ?1) ORDER BY thread_id, chat_id")?;
+        let owed = statement.query_map([thread.map(ThreadId::as_str)], |row| Ok((Self::read_thread_id(row, 0)?, row.get(1)?, row.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
         Ok(owed)
+    }
+
+    /// Whether anything of `chat` is still to go, whichever thread owes it.
+    pub(crate) fn chat_is_owed(&self, chat: &str) -> anyhow::Result<bool> {
+        Ok(self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1 AND images_owed != 0)", [chat], |row| row.get(0))?)
+    }
+
+    /// Keep the files a doc of `chat`'s names that nothing else does, before
+    /// the doc goes: all of them or, on an error, none.
+    pub(crate) fn remember_untagged_media(&self, chat: &str, media: &zeron_doc::ChatMediaPaths) -> anyhow::Result<()> {
+        if media.is_empty() {
+            return Ok(());
+        }
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        {
+            let mut insert = tx.prepare_cached("INSERT OR IGNORE INTO chat_untagged_media (chat_id, kind, path) VALUES (?1, ?2, ?3)")?;
+            for (kind, paths) in [(Self::UNTAGGED_IMAGE, &media.images), (Self::UNTAGGED_VISUAL, &media.visuals)] {
+                for path in paths {
+                    insert.execute([chat, kind, path])?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    const UNTAGGED_IMAGE: &str = "image";
+    const UNTAGGED_VISUAL: &str = "visual";
+
+    /// The files [`Store::remember_untagged_media`] kept of `chat`.
+    pub(crate) fn untagged_media(&self, chat: &str) -> anyhow::Result<zeron_doc::ChatMediaPaths> {
+        let db = self.db();
+        let mut statement = db.prepare_cached("SELECT path FROM chat_untagged_media WHERE chat_id = ?1 AND kind = ?2 ORDER BY path")?;
+        let mut of = |kind: &str| statement.query_map([chat, kind], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>();
+        Ok(zeron_doc::ChatMediaPaths { images: of(Self::UNTAGGED_IMAGE)?, visuals: of(Self::UNTAGGED_VISUAL)? })
+    }
+
+    /// They are gone from the disk: nothing of them is kept.
+    pub(crate) fn forget_untagged_media(&self, chat: &str) -> anyhow::Result<()> {
+        self.db().execute("DELETE FROM chat_untagged_media WHERE chat_id = ?1", [chat])?;
+        Ok(())
     }
 
     /// The threads archived before `before_ms` and not followed (`live`).
@@ -5498,6 +5596,92 @@ mod tests {
         assert!(store.set_thread_chat_at(thread, "c-4", 0).unwrap());
         store.leave_images_to_others(thread, "c-2").unwrap();
         assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3", "c-4"], "owing nothing, it goes too");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is owed of a chat is added to, never taken back by owing less;
+    /// its doc's end leaves its pictures owed, and its pictures' end nothing.
+    #[test]
+    fn what_is_owed_of_a_chat_is_kept_apart() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let (made, other) = (ThreadRow { chat: "c-1".into(), ..row(&mut ids) }, ThreadRow { chat: "o-1".into(), ..row(&mut ids) });
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        let owed = |chat: &str| store.owed_chats(Some(thread)).unwrap().into_iter().find(|(_, owed, _)| owed == chat).map(|(_, _, what)| what);
+        assert_eq!((Store::OWED_IMAGES, Store::OWED_DOC, Store::OWED_ALL), (1, 2, 3));
+        assert_eq!(owed("c-1"), None);
+        store.owe_images(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES));
+        store.clear_owed_doc(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES), "none was owed");
+        store.owe_chat_purge(thread, "c-1").unwrap();
+        store.owe_images(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_ALL), "its doc still");
+        assert_eq!(store.images_owed(None).unwrap(), [(thread.clone(), "c-1".to_owned())]);
+        assert!(!store.other_thread_uses_chat(&other.thread, "c-9").unwrap());
+        store.clear_owed_doc(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES));
+        store.owe_chat_purge(thread, "c-1").unwrap();
+        store.images_purged(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), None);
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1"], "the thread's still");
+        store.owe_chat_purge(thread, "c-1").unwrap();
+        store.leave_images_to_others(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), None, "left to another, its doc too");
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1"], "it runs there still");
+
+        // Every chat it ran in, one of them its pictures alone; no other
+        // thread's.
+        store.owe_images(thread, "c-2").unwrap();
+        store.images_purged(thread, "c-2").unwrap();
+        store.owe_thread_purge(thread, Some("c-1")).unwrap();
+        assert_eq!((owed("c-1"), owed("c-2")), (Some(Store::OWED_IMAGES), Some(Store::OWED_ALL)));
+        store.owe_thread_purge(thread, None).unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_ALL));
+        assert!(store.owed_chats(Some(&other.thread)).unwrap().is_empty());
+
+        // Any of it outlives the thread; the last of it gone, nothing does.
+        store.forget_thread(thread).unwrap();
+        store.clear_owed_doc(thread, "c-1").unwrap();
+        assert_eq!(owed("c-1"), Some(Store::OWED_IMAGES));
+        store.images_purged(thread, "c-1").unwrap();
+        store.db().execute("UPDATE thread_chats SET images_owed = 2 WHERE chat_id = 'c-2'", []).unwrap();
+        store.clear_owed_doc(thread, "c-2").unwrap();
+        assert!(store.chats_of_thread(thread).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The files a dropped doc named are kept by chat and kind, each once,
+    /// and let go of with their chat alone; a chat is owed whoever owes it.
+    #[test]
+    fn a_dropped_docs_files_are_kept_by_chat() {
+        let (store, dir) = store();
+        let media = |images: &[&str], visuals: &[&str]| {
+            let owned = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
+            zeron_doc::ChatMediaPaths { images: owned(images), visuals: owned(visuals) }
+        };
+        let rows = || store.db().query_row("SELECT count(*) FROM chat_untagged_media", [], |row| row.get::<_, i64>(0)).unwrap();
+        store.remember_untagged_media("c-1", &media(&[], &[])).unwrap();
+        assert_eq!((rows(), store.untagged_media("c-1").unwrap()), (0, media(&[], &[])));
+        store.remember_untagged_media("c-1", &media(&["/u/b", "/u/a"], &["/u/v"])).unwrap();
+        store.remember_untagged_media("c-1", &media(&["/u/a", "/u/v"], &[])).unwrap();
+        store.remember_untagged_media("c-2", &media(&["/u/a"], &[])).unwrap();
+        assert_eq!(store.untagged_media("c-1").unwrap(), media(&["/u/a", "/u/b", "/u/v"], &["/u/v"]));
+        store.forget_untagged_media("c-1").unwrap();
+        assert!(store.untagged_media("c-1").unwrap().is_empty());
+        assert_eq!(store.untagged_media("c-2").unwrap(), media(&["/u/a"], &[]));
+        // Part of it failing, none of it is.
+        store.db().execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON chat_untagged_media WHEN NEW.kind = 'visual' BEGIN SELECT RAISE(FAIL, 'no'); END").unwrap();
+        assert!(store.remember_untagged_media("c-3", &media(&["/u/c"], &["/u/w"])).is_err());
+        assert!(store.untagged_media("c-3").unwrap().is_empty());
+
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut IdGen::new()) };
+        store.add_thread(&made).unwrap();
+        assert!(!store.chat_is_owed("c-1").unwrap() && !store.chat_is_owed("none").unwrap());
+        store.owe_images(&made.thread, "c-1").unwrap();
+        assert!(store.chat_is_owed("c-1").unwrap() && !store.chat_is_owed("c-2").unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

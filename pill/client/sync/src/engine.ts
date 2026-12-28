@@ -12,8 +12,8 @@ import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
 import { Grace } from "./grace.js";
 import type { GraceBounds } from "./grace.js";
-import { BINARY_BYTES, COLLECTIONS, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
-import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, CUA_FRAME_DEFERRAL, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, LiveScreenHeld, LiveScreenReceived, Pace, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
 import { NARROW_FRAGMENT, Pacer, RECEIPT_FROM, TOO_LARGE_FOR_RELAY, relayCost } from "./pace.js";
@@ -243,6 +243,16 @@ const NEAR_SLOW_RTT = 450;
 const FAST_RTT = 300;
 /** How often a line through a relay is measured, at least, while the page is shown. */
 const MEASURE_EVERY = 15_000;
+
+/** What a hub takes a line for until it is told otherwise. */
+const NOT_PACED: Pace = { t: "pace", low_bandwidth: false };
+/** The most live screens of one thread kept as held back, as many as the hub keeps of a line. */
+const HELD_SCREENS_MOST = 32;
+
+/** What a `pace` asks for: that of what the client has changes with every picture, and is no reason to say one. */
+function askedIn({ live_screens_received: _, ...asks }: Pace): string {
+  return JSON.stringify(asks);
+}
 
 /** The mode given, or `auto` for anything that is none. */
 function lowBandwidthOf(mode: unknown): LowBandwidth {
@@ -654,8 +664,16 @@ export class Engine {
   /** The hub said `slow_link_tuning` in its last welcome; and on this line, once welcomed. */
   private paces = false;
   private paceLine = false;
-  /** What the hub was told of this line (`pace`, or the hello's `low_bandwidth`): false until it is. */
-  private paceSaid = false;
+  /** What the hub was last asked of this line, as the `pace` that asks it (or the hello's `low_bandwidth`): `askedIn`. */
+  private paceSaid = askedIn(NOT_PACED);
+  /** The page wants live pictures of screens held back while the line is on a slow link (`setDeferLiveScreens`). */
+  private deferScreens = false;
+  /** The threads on screen whose live pictures it wants all the same, the latest asked for last (`allowLiveScreen`). */
+  private readonly screensAllowed = new Set<string>();
+  /** The live screens the hub holds back, by thread on screen: each until its picture comes. */
+  private readonly screensHeld = new Map<string, LiveScreenHeld[]>();
+  /** The newest live picture that came of each screen of a thread on screen, by thread and session, the latest last. */
+  private readonly screensReceived = new Map<string, LiveScreenReceived>();
   /** The round trip the last status said. */
   private rttSaid: number | null = null;
   /**
@@ -1649,10 +1667,15 @@ export class Engine {
     this.deliverablesLine = false;
     this.line.takesBytes = false;
     this.paceLine = false;
+    // The hub says anew what it holds back from this line, as its threads are opened on it: one before it said may not.
+    this.noneHeld();
     // Off the relay: what was measured of it says nothing of this way.
     if (!this.throughRelay()) this.measuredFast();
     // The catch-up begins at the hello: a hub known to pace a line is told in it, any other after its welcome.
-    this.paceSaid = this.paces && this.slowLink;
+    // Ahead of the threads it opens, so no picture of theirs comes that is to be held back.
+    const pace = this.paceFrame();
+    const slow: Pace = { ...NOT_PACED, low_bandwidth: this.paces && this.slowLink };
+    this.paceSaid = askedIn(slow);
     // A new line: nothing of it is in flight. Reads waiting their turn on the line before (moved off it while open)
     // are offered again below; commands are, as every command not yet answered is.
     const turns = this.pacer.reset(this.throughRelay(), this.lineFragment());
@@ -1671,9 +1694,13 @@ export class Engine {
         min_version: MIN_VERSION,
         max_version: VERSION,
         features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
-        ...(this.paceSaid ? { low_bandwidth: true } : {}),
+        ...(slow.low_bandwidth ? { low_bandwidth: true } : {}),
       },
     ];
+    if (pace.defer_live_screens) {
+      out.push(pace);
+      this.paceSaid = askedIn(pace);
+    }
     // Thread rows asked for whole on the line before are asked for again.
     this.filling.clear();
     this.asked.clear();
@@ -1739,6 +1766,8 @@ export class Engine {
     if (state !== "open") {
       // A new line is connecting until its own welcome. `caughtUp` stays: the copy is still drawn from offline.
       this.welcomed = false;
+      // What was held back from the line is not to be had with none.
+      this.noneHeld();
       // A catch-up cut short: what it brought is saved now (its revisions say what it lacks), not left to the next one.
       const wasCatching = this.copy.catching;
       // What was in flight went with the line; what waited its turn goes again on the next (commands) or fails (reads).
@@ -2178,6 +2207,13 @@ export class Engine {
         const { t: _t, ...pip } = frame;
         if (this.unseen(frame.thread_id)) break;
         this.post({ op: "cua_pip", frame: pip });
+        this.screenReceived(frame.thread_id, undefined, frame);
+        break;
+      }
+      case "live_screen_held": {
+        const { t: _t, ended, ...held } = frame;
+        if (ended) this.screenReceived(held.thread_id, held.session_id, null);
+        else if (!this.unseen(held.thread_id)) this.screenHeld(held);
         break;
       }
       case "integration_pip": {
@@ -2186,6 +2222,7 @@ export class Engine {
         const { t: _t, ...pip } = frame;
         if (this.unseen(frame.thread_id)) break;
         this.post({ op: "integration_pip", frame: pip });
+        if (frame.thread_id !== undefined) this.screenReceived(frame.thread_id, frame.session_id, frame);
         break;
       }
       case "terminal_opened":
@@ -2570,8 +2607,121 @@ export class Engine {
     this.multi?.setSlow(relay && this.slowLink);
     // A busy line sends no pings of its own: one through a relay is measured all the same while the page is shown.
     this.line.measureEvery = relay && this.visible && this.lowBandwidth === "auto" ? MEASURE_EVERY : 0;
-    if (!this.paceLine || !this.line.open || this.paceSaid === this.slowLink) return;
-    if (this.line.send({ t: "pace", low_bandwidth: this.slowLink })) this.paceSaid = this.slowLink;
+    this.sayPace();
+    if (!this.screensDeferred()) this.noneHeld();
+  }
+
+  /** Tells the hub how this line is to be paced, if it was told otherwise. */
+  private sayPace() {
+    if (!this.paceLine || !this.line.open) return;
+    const pace = this.paceFrame();
+    const said = askedIn(pace);
+    if (said !== this.paceSaid && this.line.send(pace)) this.paceSaid = said;
+  }
+
+  /** How the line is to be paced: of live screens nothing is said unless they are to be held back. */
+  private paceFrame(): Pace {
+    if (!this.screensDeferred()) return { t: "pace", low_bandwidth: this.slowLink };
+    const received = [...this.screensReceived.values()].filter((of) => this.screensAllowed.has(of.thread_id));
+    return {
+      t: "pace",
+      low_bandwidth: true,
+      defer_live_screens: true,
+      ...(this.screensAllowed.size ? { live_screen_threads: [...this.screensAllowed] } : {}),
+      ...(received.length ? { live_screens_received: received } : {}),
+    };
+  }
+
+  /** Whether live pictures are held back: the page asked, the line is slow, and the hub said (in its last welcome) that it can. */
+  private screensDeferred(): boolean {
+    return this.deferScreens && this.slowLink && this.paces && this.features?.includes(CUA_FRAME_DEFERRAL) === true;
+  }
+
+  /**
+   * Whether live pictures of the screens threads drive (`cua_pip`, `integration_pip`) are held back while the line is on
+   * a slow link, on a hub that can: off until a page says so, which it does only if it can ask for one
+   * (`allowLiveScreen`). Kept for the session.
+   */
+  setDeferLiveScreens(defer: boolean): void {
+    if (this.deferScreens === (defer === true)) return;
+    this.deferScreens = defer === true;
+    this.sayPace();
+    if (!this.screensDeferred()) this.noneHeld();
+    this.status();
+  }
+
+  /**
+   * Whether a thread's live pictures come even so: the hub sends its newest at once, then each as it is taken. Only of a
+   * thread on screen, and until it is no more; at most `LIVE_SCREEN_THREADS_MOST`, the one asked for first let go for
+   * another. Said again on every new line.
+   */
+  allowLiveScreen(thread: string, allow: boolean): void {
+    if (this.screensAllowed.has(thread) === (allow === true)) return;
+    if (allow !== true) this.screensAllowed.delete(thread);
+    else {
+      if (!isThreadId(thread) || !this.threadSubs.has(thread)) return;
+      const oldest = this.screensAllowed.size >= LIVE_SCREEN_THREADS_MOST ? [...this.screensAllowed][0] : undefined;
+      if (oldest !== undefined) {
+        this.screensAllowed.delete(oldest);
+        this.tellScreen(oldest);
+      }
+      this.screensAllowed.add(thread);
+      // Asked for anew, it is sent though it came before: the page may draw it no more.
+      this.forgetReceived(thread);
+    }
+    this.sayPace();
+    this.tellScreen(thread);
+  }
+
+  /** The hub held a live screen's picture back: what it shows is kept in place of what was said of that screen before. */
+  private screenHeld(held: LiveScreenHeld) {
+    // Closed here, or no longer held back, while it was on its way.
+    if (!this.threadSubs.has(held.thread_id) || !this.screensDeferred()) return;
+    const others = (this.screensHeld.get(held.thread_id) ?? []).filter((other) => other.session_id !== held.session_id);
+    this.screensHeld.set(held.thread_id, [...others, held].slice(-HELD_SCREENS_MOST));
+    this.tellScreen(held.thread_id);
+  }
+
+  /** Nothing is held back: no line, a new one, or one whose pictures all come. */
+  private noneHeld() {
+    const threads = [...this.screensHeld.keys()];
+    this.screensHeld.clear();
+    for (const thread of threads) this.tellScreen(thread);
+  }
+
+  /** A live picture of a screen came, or (null) the screen is no more: it is not held back any more. */
+  private screenReceived(thread: string, session: string | undefined, picture: { seq: number; timestamp_ms: number } | null) {
+    const key = `${thread} ${session ?? ""}`;
+    this.screensReceived.delete(key);
+    if (picture && this.threadSubs.has(thread)) {
+      this.screensReceived.set(key, { thread_id: thread, ...(session === undefined ? {} : { session_id: session }), seq: picture.seq, timestamp_ms: picture.timestamp_ms });
+      const oldest = this.screensReceived.size > LIVE_SCREENS_RECEIVED_MOST ? [...this.screensReceived.keys()][0] : undefined;
+      if (oldest !== undefined) this.screensReceived.delete(oldest);
+    }
+    const held = this.screensHeld.get(thread);
+    if (!held) return;
+    const rest = held.filter((other) => other.session_id !== session);
+    if (rest.length === held.length) return;
+    if (rest.length) this.screensHeld.set(thread, rest);
+    else this.screensHeld.delete(thread);
+    this.tellScreen(thread);
+  }
+
+  private forgetReceived(thread: string) {
+    for (const [key, of] of this.screensReceived) if (of.thread_id === thread) this.screensReceived.delete(key);
+  }
+
+  private tellScreen(thread: string) {
+    this.post({ op: "live_screen", thread, allowed: this.screensAllowed.has(thread), held: this.screensHeld.get(thread) ?? [] });
+  }
+
+  /** A thread is on screen no more: asking for its live pictures ends with it, as the hub ends it too. */
+  private forgetScreens(thread: string) {
+    this.forgetReceived(thread);
+    const allowed = this.screensAllowed.delete(thread);
+    const held = this.screensHeld.delete(thread);
+    if (allowed) this.sayPace();
+    if (allowed || held) this.tellScreen(thread);
   }
 
   /** Whether the line is on a pill.link relay now: the way it won the race by, else the way the device was paired by. */
@@ -3053,6 +3203,12 @@ export class Engine {
       case "low_bandwidth":
         this.setLowBandwidth(message.mode);
         break;
+      case "defer_live_screens":
+        this.setDeferLiveScreens(message.defer);
+        break;
+      case "live_screen":
+        this.allowLiveScreen(message.thread, message.allow);
+        break;
       case "trust_hub_key":
         this.trustHubKey();
         break;
@@ -3496,14 +3652,16 @@ export class Engine {
         this.failedOpen.delete(sub.thread);
         this.pageFailed.delete(sub.thread);
         this.forgetJumps(sub.thread);
-        // With no line, or refused, the hub does not have it open: nothing is spared by waiting.
+        // With no line, or refused, the hub does not have it open: nothing is spared by waiting. Nor is one
+        // waited for whose live pictures are asked for or held back (`screensKnown`).
         if (this.parked.delete(sub.thread)) this.threads.show(sub.thread, false);
-        else if (this.line.open && !refused && isThreadId(sub.thread)) {
+        else if (this.line.open && !refused && isThreadId(sub.thread) && !this.screensKnown(sub.thread)) {
           // Off the screen it is at its live tail again, as `threads.show` leaves it.
           this.threads.jumpToLatest(sub.thread);
           this.closing.hold(sub.thread);
         } else this.closeNow(sub.thread);
-      }
+        this.forgetScreens(sub.thread);
+      } else if (this.screensKnown(sub.thread)) this.unseen(sub.thread);
     }
   }
 
@@ -3536,8 +3694,17 @@ export class Engine {
       const run = this.threads.run(thread);
       if (run) run.live = false;
       this.line.send({ t: "close", thread });
+      this.forgetScreens(thread);
     }
     return true;
+  }
+
+  /**
+   * Whether a thread's live pictures are asked for, or held back by the hub. It says a held screen's words only as they
+   * change, so for one nobody sees any more no frame may come to tell (`unseen`): it is closed there without waiting.
+   */
+  private screensKnown(thread: string): boolean {
+    return this.screensAllowed.has(thread) || this.screensHeld.has(thread);
   }
 
   /** A thread shown again that the hub was told is closed (`unseen`) is opened there, from the last piece held. Whether it was. */
@@ -4217,6 +4384,7 @@ export class Engine {
     if (!sub || !thread) return;
     if (gen === undefined) {
       sub.resting = true;
+      if (this.screensKnown(thread)) this.unseen(thread);
       return;
     }
     sub.resting = false;
@@ -4231,6 +4399,7 @@ export class Engine {
     }
     this.flush();
     sub.resting = true;
+    if (this.screensKnown(thread)) this.unseen(thread);
   }
 
   /**
@@ -4619,6 +4788,7 @@ export class Engine {
       rttMs: rtt === null ? null : Math.round(rtt),
       slowLink: this.slowLink,
       lowBandwidth: this.lowBandwidth,
+      ...(this.screensDeferred() ? { liveScreensDeferred: true as const } : {}),
       sync: this.syncProgress(),
       ready: this.ready,
       whole: this.whole && !this.short(),

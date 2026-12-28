@@ -281,7 +281,7 @@ sha2="$(printf 'fedcba9876543210%.0s' 1 2 3 4)"
 by_sha() { "$bash_bin" "$render" --sha256-x86_64 "$sha" --sha256-aarch64 "$sha2" "$@"; }
 check "renders" by_sha --version 1.2.3 --out-dir "$tmp/aur/pill-bin"
 pb="$tmp/aur/pill-bin/PKGBUILD" si="$tmp/aur/pill-bin/.SRCINFO"
-[ "$(ls -A "$tmp/aur/pill-bin" | sort | tr '\n' ' ')" = ".SRCINFO PKGBUILD pill-bin.install " ] && ok "  ... the three files, nothing beside them" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
+[ "$(ls -A "$tmp/aur/pill-bin" | LC_ALL=C sort | tr '\n' ' ')" = ".SRCINFO PKGBUILD pill-bin.install " ] && ok "  ... the three files, nothing beside them" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
 [ "$(ls -lA "$tmp/aur/pill-bin" | grep -c '^-rw-r--r--')" = 3 ] && ok "  ... readable by all" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
 holds "  ... pill-bin.install as it is" cmp "$pill/packaging/aur/pill-bin.install" "$tmp/aur/pill-bin/pill-bin.install"
 holds "  ... no placeholder left" [ -z "$(grep '@[A-Z0-9_]*@' "$pb" "$si")" ]
@@ -469,9 +469,15 @@ unloads "AppArmor is off" ""
 # $v/channel, $v/version and $v/commit and the SHA-256 in $v/sha256-<arch>;
 # either refuses the file whose name holds what $v/<name>-refuses says, or runs
 # $v/<name>-does as it answers for it (with $arch the .deb's); and pill-release
-# answers in full, then fails, for what $v/pill-release-fails says.
+# answers in full, then fails, for what $v/pill-release-fails says. Its
+# --version, not logged, is what $v/says-version holds, else this checkout's.
+# The renderer is a copy, in a checkout with no pill-release built.
 v="$tmp/verified"
-mkdir -p "$v/bin"
+mkdir -p "$v/bin" "$v/pill/scripts" "$v/pill/packaging"
+cp "$render" "$here/pill-redpill-release" "$v/pill/scripts/"
+cp -R "$pill/packaging/aur" "$v/pill/packaging/"
+cp "$pill/Cargo.toml" "$v/pill/"
+of_checkout="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$pill/Cargo.toml" | head -n 1)"
 dx="$v/$x" da="$v/$a"
 debs_afresh() { printf 'the x86_64 .deb' >"$dx"; printf 'the aarch64 .deb' >"$da"; }
 debs_afresh
@@ -479,6 +485,7 @@ sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum <"$1"; else shas
 for f in manifest.json manifest.json.sig root.json bundle.json; do echo x >"$v/$f"; done
 cat >"$v/bin/pill-release" <<FAKE
 #!/bin/sh
+[ "\$*" != --version ] || { cat "$v/says-version" 2>/dev/null || echo "pill-release $of_checkout"; exit 0; }
 echo "pill-release \$*" >>"$v/calls"
 case "\$*" in *x86_64.deb*) arch=x86_64 ;; *) arch=aarch64 ;; esac
 [ ! -e "$v/pill-release-refuses" ] || [ "\$(cat "$v/pill-release-refuses")" != "\$arch" ] || { echo "pill-release: does not verify" >&2; exit 1; }
@@ -504,7 +511,7 @@ told() { # the stand-ins' answers, as for a release that verifies
 told
 run() { # <more arguments...>: a verified render of the two
   : >"$v/calls"; rm -rf "$v/out"
-  env PATH="$v/bin:$PATH" "$bash_bin" "$render" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$v/out" "$@"
+  env PATH="$v/bin:$PATH" "$bash_bin" "$v/pill/scripts/render-aur-pkgbuild.sh" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$v/out" "$@"
 }
 none() { [ ! -e "$v/out" ] && ok "  ... nothing is written" || bad "  ... written: $(ls -lA "$v/out")"; }
 calls() { # <what> <line...>: exactly what the two were asked, in order
@@ -605,6 +612,30 @@ cp "$dx" "$v/Pill-v1.2.3-linux-x86_64.rpm"
 exits "verified: another of the release's files" 1 run --deb-x86_64 "$v/Pill-v1.2.3-linux-x86_64.rpm"; none
 exits "verified: no pill-release" 1 run --pill-release "$v/none"; none
 asked_nothing
+# Which pill-release: one of this checkout's version or later, this checkout's
+# own before PATH's, and --pill-release's before both.
+for old in "pill-release 0.0.9" "pill-release unknown" ""; do
+  echo "$old" >"$v/says-version"
+  exits "verified: a pill-release whose --version is '$old'" 1 run; none
+  said "$of_checkout (pill/Cargo.toml)"
+  said "cd pill && cargo build --release --locked -p pill-release"
+  asked_nothing
+  exits "  ... given as --pill-release" 1 run --pill-release "$v/bin/pill-release"; none
+  asked_nothing
+done
+echo "pill-release 999.0.0" >"$v/says-version"
+check "verified: a later pill-release" run
+mkdir -p "$v/pill/target/release"
+printf '#!/bin/sh\n[ "$*" != --version ] || { echo "pill-release %s"; exit 0; }\necho "checkout $*" >>"%s/calls"\nexit 1\n' "$of_checkout" "$v" >"$v/pill/target/release/pill-release"
+chmod 755 "$v/pill/target/release/pill-release"
+exits "verified: this checkout's pill-release before PATH's" 1 run; none
+holds "  ... it alone is asked" [ "$(cut -d' ' -f1 "$v/calls" | sort -u)" = checkout ]
+check "  ... --pill-release's before it" run --pill-release "$v/bin/pill-release"
+holds "  ... it is not asked" [ -z "$(grep '^checkout' "$v/calls")" ]
+echo "pill-release 0.0.9" >"$v/says-version"
+exits "  ... an older one on PATH is no matter" 1 run; none
+holds "  ... it alone is asked" [ "$(cut -d' ' -f1 "$v/calls" | sort -u)" = checkout ]
+rm -r "$v/says-version" "$v/pill/target"
 for f in "--version 1.0.2-redpill.1" "--version v" "--pkgrel 0" "--sha256-x86_64 $sha" "--sha256-aarch64 $sha" "--sums $tmp/SHA256SUMS" "--commit 0123456" "--repo pill" \
   "--bundle $v/none" "--manifest $v/none" "--sig $v/none" "--root $v/none" "--deb-x86_64 $v/none" "--deb-aarch64 $v/none"; do
   # shellcheck disable=SC2086 # an option and its value
@@ -626,7 +657,7 @@ holds "nothing refused wrote anything" [ ! -e "$tmp/no" ]
 
 # ------------------------------------------------------- what is there already
 o="$tmp/there"
-keep() { env PATH="$v/bin:$PATH" "$bash_bin" "$render" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$o"; }
+keep() { env PATH="$v/bin:$PATH" "$bash_bin" "$v/pill/scripts/render-aur-pkgbuild.sh" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$o"; }
 mkdir "$o"; echo old >"$o/PKGBUILD"; echo old >"$o/.SRCINFO"; echo old >"$o/pill-bin.install"; echo mine >"$o/.gitignore"
 old_kept() { [ "$(cat "$o/PKGBUILD" "$o/.SRCINFO" "$o/pill-bin.install" "$o/.gitignore")" = "$(printf 'old\nold\nold\nmine')" ] && [ "$(ls -A "$o" | wc -l | tr -d ' ')" = 4 ] && ok "  ... what was there is kept" || bad "  ... $(ls -lA "$o")"; }
 echo aarch64 >"$v/gh-refuses"
@@ -682,7 +713,10 @@ if [ -x "$real_pr" ]; then
   mkdir "$v/real"
   cp "$dx" "$da" "$v/real/"
   "$real_pr" sums --dist "$v/real" && "$real_pr" root test >"$v/root.json"
-  check "a release signed here" "$real_pr" sign v1.2.3 --dist "$v/real" --seq 1 --test-key primary --no-attestation --commit "$commit" --root "$v/root.json" --protocol 1..1
+  # From a folder in no source tree: the commit is made up, and a checkout is
+  # asked what it says of the oldest app.
+  sign_real() { (cd "$v/real" && "$real_pr" "$@"); }
+  check "a release signed here" sign_real sign v1.2.3 --dist "$v/real" --seq 1 --test-key primary --no-attestation --commit "$commit" --root "$v/root.json" --protocol 1..1
   real() { run --deb-x86_64 "$v/real/$x" --deb-aarch64 "$v/real/$a" --manifest "$v/real/manifest.json" --sig "$v/real/manifest.json.sig" --pill-release "$real_pr" "$@"; }
   check "  ... renders under its root" real --root "$v/root.json"
   exits "  ... not under the release keys" 1 real; none

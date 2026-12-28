@@ -7,9 +7,9 @@
 //! yes to a `preflight_approval` part that says what this very call does:
 //! the same integration (and profile, when the approval names one), the
 //! right category, an `action` that names the operation, the amount and
-//! currency the call carries, the recipients an envelope goes to, and a
-//! journal's debits and credits balanced, checked here again whatever the
-//! card showed. That yes is used once, told to the record as used before
+//! currency the call carries, the records it acts on, the recipients an
+//! envelope goes to, and a journal's debits and credits balanced, checked here
+//! again whatever the card showed. That yes is used once, told to the record as used before
 //! the provider hears anything, so no second call (nor a concurrent one)
 //! rides on it. Safe reads, `--dry-run` and verified unpublished drafts
 //! pass unheld; anything else a classifier does not know is held (fail
@@ -586,12 +586,14 @@ pub fn classify_docusign(tool: &str, args: &Value) -> Gate {
 
 /// The records a Xero call may carry beside its own (a payment's `Invoice`).
 /// No `item`: it has no status, and `items` may be what a tool calls its own.
-const XERO_RECORDS: [&str; 12] = ["invoice", "creditnote", "quote", "purchaseorder", "manualjournal", "banktransaction", "banktransfer", "prepayment", "overpayment", "payment", "contact", "account"];
+const XERO_RECORDS: [&str; 14] = ["repeatinginvoice", "contactgroup", "invoice", "creditnote", "quote", "purchaseorder", "manualjournal", "banktransaction", "banktransfer", "prepayment", "overpayment", "payment", "contact", "account"];
 
 /// Every value under `key` that a Xero call gives the records its tool is of,
 /// at any depth: never one of another record it only names (`update_payment`'s
-/// `Invoice.Status`). A tool of no record known here is read whole.
-fn xero_own<'a>(value: &'a Value, tool: &str, key: &str, out: &mut Vec<&'a Value>, depth: usize) {
+/// `Invoice.Status`, a contact group's `Contacts`). `own`: the records the tool
+/// is of ([`xero_records`]); one whose name ends in another's is a kind of it (a
+/// batch payment's `Payments`). A tool of no record known here is read whole.
+fn xero_own<'a>(value: &'a Value, own: &[&XeroRecord], key: &str, out: &mut Vec<&'a Value>, depth: usize) {
     if depth > DEPTH_MOST {
         return;
     }
@@ -603,13 +605,14 @@ fn xero_own<'a>(value: &'a Value, tool: &str, key: &str, out: &mut Vec<&'a Value
                     out.push(v);
                 }
                 let record = singular(&k);
-                let other = XERO_RECORDS.contains(&record.as_str()) && !tool.contains(&record) && XERO_RECORDS.iter().any(|own| tool.contains(own));
+                let its = own.iter().any(|own| own.names.iter().any(|name| name.ends_with(&record)));
+                let other = XERO_RECORDS.contains(&record.as_str()) && !its && own.iter().any(|own| own.one_of(&XERO_RECORDS));
                 if !other {
-                    xero_own(v, tool, key, out, depth + 1);
+                    xero_own(v, own, key, out, depth + 1);
                 }
             }
         }
-        Value::Array(items) => items.iter().for_each(|item| xero_own(item, tool, key, out, depth + 1)),
+        Value::Array(items) => items.iter().for_each(|item| xero_own(item, own, key, out, depth + 1)),
         _ => {}
     }
 }
@@ -643,16 +646,18 @@ pub fn classify_xero(tool: &str, args: &Value) -> Gate {
     if XERO_DRAFTABLE.contains(&name.as_str()) && all_drafts(args, "DRAFT", &XERO_COLLECTIONS, &XERO_WRAPPERS, &XERO_LIVE) {
         return Gate::Pass;
     }
+    let records = xero_records(tool);
     let own = |key: &str| {
         let mut found = Vec::new();
-        xero_own(args, &name, key, &mut found, 0);
+        xero_own(args, &records, key, &mut found, 0);
         found.into_iter().filter(|v| !v.is_null()).map(|v| v.as_str().map_or_else(|| "(not text)".to_owned(), |v| v.trim().to_ascii_uppercase())).collect::<Vec<String>>()
     };
-    let statuses = own("status");
-    let cancels = name.starts_with("void") || name.starts_with("delete") || name.starts_with("remove") || statuses.iter().any(|s| s == "VOIDED" || s == "DELETED");
+    // A contact is put away by a status of its own.
+    let (statuses, contact) = (own("status"), own("contactstatus"));
+    let cancels = ["void", "delete", "remove", "archive", "deactivate"].iter().any(|p| name.starts_with(p)) || statuses.iter().chain(&contact).any(|s| ["VOIDED", "DELETED", "ARCHIVED"].contains(&s.as_str()));
     let types = if name.contains("invoice") { own("type") } else { Vec::new() };
     let need = |says| Need::finance(XERO, tool.to_owned(), journal, if cancels { Effect::Cancelled } else { Effect::Resolved }, says);
-    Gate::Held(match Says::xero(tool, cancels, &statuses, &types) {
+    Gate::Held(match Says::xero(tool, cancels, &statuses, &contact, &types) {
         Ok(says) => need(Some(says)),
         Err(why) => need(None).never(why),
     })
@@ -920,25 +925,361 @@ fn approved_total(lines: &[PreflightLineItem], totals: Option<&PreflightTotals>)
 
 /// The Xero money writes that always carry an amount to bind.
 const XERO_MONEY: [&str; 10] = ["invoice", "creditnote", "payment", "banktransaction", "banktransfer", "batchpayment", "prepayment", "overpayment", "quote", "purchaseorder"];
-/// The keys a Xero call names its record by.
-const XERO_RECORD_IDS: [&str; 14] = [
-    "invoiceid",
-    "invoicenumber",
-    "creditnoteid",
-    "creditnotenumber",
-    "banktransactionid",
-    "paymentid",
-    "quoteid",
-    "quotenumber",
-    "purchaseorderid",
-    "purchaseordernumber",
-    "manualjournalid",
-    "contactid",
-    "itemid",
-    "itemcode",
-];
+/// A record a Xero call may act on.
+#[derive(Debug, PartialEq, Eq)]
+struct XeroRecord {
+    /// What a tool's name, and a key that holds one or a list of them, call it.
+    names: &'static [&'static str],
+    /// The keys of its id: Xero's own, one per record.
+    ids: &'static [&'static str],
+    /// Those of the number or code a person gives it, which names it to Xero
+    /// where its id is not there.
+    numbers: &'static [&'static str],
+}
 
-/// Whether `id` is named in the approval's own words (`target`, `facts`).
+/// Each by its whole name before one that is a part of it (`batchpayment`,
+/// then `payment`). Those with no name are read in a call of a tool that is of
+/// none of the others.
+const XERO_IDS: [XeroRecord; 19] = [
+    XeroRecord { names: &["repeatinginvoice"], ids: &["repeatinginvoiceid"], numbers: &[] },
+    XeroRecord { names: &["invoice", "bill"], ids: &["invoiceid", "billid"], numbers: &["invoicenumber", "billnumber"] },
+    XeroRecord { names: &["creditnote"], ids: &["creditnoteid"], numbers: &["creditnotenumber"] },
+    XeroRecord { names: &["quote"], ids: &["quoteid"], numbers: &["quotenumber"] },
+    XeroRecord { names: &["purchaseorder"], ids: &["purchaseorderid"], numbers: &["purchaseordernumber"] },
+    XeroRecord { names: &["manualjournal"], ids: &["manualjournalid"], numbers: &[] },
+    XeroRecord { names: &["banktransaction"], ids: &["banktransactionid"], numbers: &[] },
+    XeroRecord { names: &["banktransfer"], ids: &["banktransferid"], numbers: &[] },
+    XeroRecord { names: &["batchpayment"], ids: &["batchpaymentid"], numbers: &[] },
+    XeroRecord { names: &["prepayment"], ids: &["prepaymentid"], numbers: &[] },
+    XeroRecord { names: &["overpayment"], ids: &["overpaymentid"], numbers: &[] },
+    XeroRecord { names: &["payment"], ids: &["paymentid"], numbers: &[] },
+    XeroRecord { names: &["allocation"], ids: &["allocationid"], numbers: &[] },
+    XeroRecord { names: &["contactgroup"], ids: &["contactgroupid"], numbers: &[] },
+    XeroRecord { names: &["contact"], ids: &["contactid"], numbers: &["contactnumber"] },
+    XeroRecord { names: &["item"], ids: &["itemid"], numbers: &["itemcode", "code"] },
+    XeroRecord { names: &["account"], ids: &["accountid"], numbers: &["accountcode", "code"] },
+    XeroRecord { names: &[], ids: &["trackingcategoryid"], numbers: &[] },
+    XeroRecord { names: &[], ids: &["trackingoptionid"], numbers: &[] },
+];
+/// The records a payment or an allocation is made against.
+const XERO_OWED: [&str; 4] = ["invoice", "creditnote", "prepayment", "overpayment"];
+
+/// Those of them an allocation takes from.
+const XERO_CREDITS: [&str; 3] = ["creditnote", "prepayment", "overpayment"];
+
+impl XeroRecord {
+    fn is(&self, name: &str) -> bool {
+        self.names.contains(&name)
+    }
+
+    fn one_of(&self, names: &[&str]) -> bool {
+        self.names.iter().any(|name| names.contains(name))
+    }
+}
+
+/// The records a Xero tool is of, by its name.
+fn xero_records(tool: &str) -> Vec<&'static XeroRecord> {
+    let mut rest = folded(tool);
+    let mut out = Vec::new();
+    for record in &XERO_IDS {
+        for name in record.names {
+            if rest.contains(name) {
+                rest = rest.replace(name, " ");
+                if !out.contains(&record) {
+                    out.push(record);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a Xero tool sets one record against another: an allocation, or a
+/// payment made. It acts on the records it settles, whatever its verb.
+fn xero_settles(tool: &str) -> bool {
+    let name = folded(tool);
+    let makes = ["create", "add", "make", "record", "put", "apply", "allocate"].iter().any(|verb| name.starts_with(verb));
+    makes && (name.starts_with("apply") || name.starts_with("allocate") || xero_records(tool).iter().any(|record| record.one_of(&["payment", "batchpayment", "allocation"])))
+}
+
+/// Whether what it sets against another is an allocation: each one is to an
+/// invoice, from the record its name says.
+fn xero_allocates(tool: &str) -> bool {
+    let name = folded(tool);
+    xero_settles(tool) && (name.contains("allocat") || name.starts_with("apply"))
+}
+
+/// The values an object has under some keys, each with its key as it is given.
+type Given<'a> = Vec<(&'a str, &'a Value)>;
+
+/// What an object gives under the keys that are one of something.
+fn given_one<'a>(map: &'a serde_json::Map<String, Value>, is: &dyn Fn(&str) -> bool) -> Given<'a> {
+    map.iter().filter(|(k, _)| is(&folded(k))).map(|(k, v)| (k.as_str(), v)).collect()
+}
+
+/// What it gives under the keys of several, which alone take a list: one that
+/// is empty, or is no list, is itself what is given.
+fn given_many<'a>(map: &'a serde_json::Map<String, Value>, is: &dyn Fn(&str) -> bool) -> Given<'a> {
+    let lists = given_one(map, &|key| key.strip_suffix('s').is_some_and(is));
+    lists.into_iter().flat_map(|(k, v)| v.as_array().filter(|all| !all.is_empty()).map_or_else(|| vec![(k, v)], |all| all.iter().map(|v| (k, v)).collect())).collect()
+}
+
+/// The bare `id` of an object.
+fn given_bare(map: &serde_json::Map<String, Value>) -> Given<'_> {
+    let mut bare = given_one(map, &|key| key == "id");
+    bare.extend(given_many(map, &|key| key == "id"));
+    bare
+}
+
+/// What an object itself gives as the ids of a record: its id and any list of
+/// them, and its number only where there is none of those. Each is as it is
+/// given, so that what is no id is held as one no approval names. `of` and
+/// `whole`: what the object is, as [`XeroNamed::record`] has it.
+fn given_ids<'a>(map: &'a serde_json::Map<String, Value>, record: &'static XeroRecord, of: Option<&'static XeroRecord>, whole: bool) -> Given<'a> {
+    let itself = of == Some(record);
+    let mut given = given_one(map, &|key| record.ids.contains(&key));
+    given.extend(given_many(map, &|key| record.ids.contains(&key) || record.numbers.contains(&key) && key != "code"));
+    if itself && whole {
+        given.extend(given_bare(map));
+    }
+    if given.is_empty() {
+        given = given_one(map, &|key| record.numbers.contains(&key) && (itself || key != "code"));
+        given.retain(|(_, v)| !v.is_null());
+    }
+    given
+}
+
+/// The ids by which a Xero call names the records it acts on.
+struct XeroNamed<'a> {
+    /// The records whose ids the approval has to name. Any other's only says
+    /// what one of these is of (an invoice's `Contact`), where the tool is of a
+    /// record known here.
+    bound: Vec<&'static XeroRecord>,
+    /// Those of which each record acted on gives one: for an allocation, what it
+    /// is set against.
+    needs: Vec<&'static XeroRecord>,
+    /// Whether the tool is of a record known here.
+    known: bool,
+    /// Whether every one in a list has to give its own.
+    strict: bool,
+    /// Whether it sets one record against another, so that a bare `id` may be
+    /// of what it makes.
+    settles: bool,
+    allocates: bool,
+    /// For an allocation: the records it may take from, one of which is given
+    /// with each invoice, or by what holds it.
+    takes: Vec<&'static XeroRecord>,
+    ids: Given<'a>,
+    found: Vec<&'static XeroRecord>,
+    /// Whether one that is needed is there.
+    any: bool,
+    /// Whether one in a list gives none.
+    unnamed: bool,
+    /// Whether an allocation does not say what it takes from.
+    unsourced: bool,
+}
+
+impl<'a> XeroNamed<'a> {
+    /// `cancels`: whether the call takes something back, which is there already
+    /// whatever the tool's verb.
+    fn read(tool: &str, cancels: bool, args: &'a Value) -> XeroNamed<'a> {
+        let (own, settles, allocates) = (xero_records(tool), xero_settles(tool), xero_allocates(tool));
+        let all = || XERO_IDS.iter();
+        let (bound, needs): (Vec<_>, Vec<_>) = if settles {
+            let made = ["payment", "batchpayment", "allocation"];
+            (all().filter(|r| own.contains(r) || r.one_of(&XERO_OWED) || r.one_of(&made)).collect(), all().filter(|r| if allocates { r.is("invoice") } else { r.one_of(&XERO_OWED) }).collect())
+        } else if own.is_empty() {
+            (all().collect(), all().collect())
+        } else {
+            (own.clone(), own.clone())
+        };
+        let of = if settles { None } else { Some(own.as_slice()).filter(|own| own.len() == 1).map(|own| own[0]) };
+        let credits = |from: &[&'static XeroRecord]| from.iter().copied().filter(|r| r.one_of(&XERO_CREDITS)).collect::<Vec<_>>();
+        let takes = match credits(&own) {
+            _ if !allocates => Vec::new(),
+            // Its name says no record it takes from: any that may be one.
+            none if none.is_empty() && folded(tool).contains("allocat") => all().filter(|r| r.one_of(&XERO_CREDITS) || r.one_of(&["payment", "batchpayment"])).collect(),
+            named => named,
+        };
+        let mut named = XeroNamed { bound, needs, known: settles || !own.is_empty(), strict: settles || cancels || !folded(tool).starts_with("create"), settles, allocates, takes, ids: Vec::new(), found: Vec::new(), any: false, unnamed: false, unsourced: false };
+        match args {
+            Value::Object(map) => {
+                named.record(map, of, true, &[]);
+            }
+            Value::Array(items) => named.list(("arguments", items), of, true, true, &[]),
+            _ => {}
+        }
+        named
+    }
+
+    /// The records an allocation may take from that an object says it is of: by
+    /// their ids, or by one that it only refers to (`CreditNote: { CreditNoteID }`).
+    /// One in a list, or with allocations of its own, is of those alone.
+    fn sources(&self, map: &'a serde_json::Map<String, Value>, of: Option<&'static XeroRecord>, whole: bool) -> Vec<&'static XeroRecord> {
+        const SET: [&str; 14] = ["allocation", "allocations", "invoice", "invoices", "bill", "bills", "invoiceid", "invoiceids", "invoicenumber", "invoicenumbers", "billid", "billids", "billnumber", "billnumbers"];
+        let refers = |record: &'static XeroRecord, value: &'a Value| match value {
+            Value::String(_) => true,
+            Value::Object(inner) => {
+                let mut set = Vec::new();
+                values_under(value, &SET, &mut set, 0);
+                set.is_empty() && !given_ids(inner, record, Some(record), true).is_empty()
+            }
+            _ => false,
+        };
+        let is = |record: &'static XeroRecord| !given_ids(map, record, of, whole).is_empty() || map.iter().any(|(key, value)| record.is(&folded(key)) && refers(record, value));
+        XERO_IDS.iter().filter(|r| self.takes.contains(r) || r.one_of(&XERO_CREDITS)).filter(|r| is(r)).collect()
+    }
+
+    /// Reads an object, and whether it names a record that is needed. `of`: the
+    /// record it is, where that is known; `whole`: whether it is one, whose bare
+    /// `id` is its own; `above`: what an allocation in it takes from, as what
+    /// holds it says.
+    fn record(&mut self, map: &'a serde_json::Map<String, Value>, of: Option<&'static XeroRecord>, whole: bool, above: &[&'static XeroRecord]) -> bool {
+        // What holds a call's own words, by none of its records' names.
+        const HOLDS: [&str; 6] = ["body", "data", "request", "params", "input", "payload"];
+        let mut from = above.to_vec();
+        if self.allocates {
+            from.extend(self.sources(map, of, whole));
+            self.unsourced |= of.is_some_and(|of| of.one_of(&XERO_CREDITS) && !from.contains(&of));
+        }
+        let mut names = false;
+        for record in self.bound.clone() {
+            names |= self.gives(record, given_ids(map, record, of, whole), &from);
+        }
+        let bare = if whole && of.is_none() { given_bare(map) } else { Vec::new() };
+        if !bare.is_empty() {
+            self.ids.extend(bare);
+            self.any |= !self.settles;
+            names |= !self.settles;
+        }
+        for (said, value) in map {
+            let key = folded(said);
+            let one = singular(&key);
+            let held = XERO_IDS.iter().find(|record| record.is(&one));
+            match (held, value) {
+                (Some(record), _) if self.bound.contains(&record) => names |= self.records((said, value), record, &from),
+                // `items` may be what a tool calls its own records.
+                (Some(record), _) if self.known && !record.is("item") => {}
+                (_, value) => {
+                    let sure = HOLDS.contains(&key.as_str());
+                    let holds = sure || key == "items";
+                    let of = of.filter(|_| holds);
+                    match value {
+                        Value::Object(inner) => names |= self.record(inner, of, whole && holds, &from) && holds,
+                        Value::Array(items) => self.list((said, items), of, whole && holds, whole && sure, &from),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// Reads what is under a record's own name: one, a list of them, or an id.
+    fn records(&mut self, (key, value): (&'a str, &'a Value), of: &'static XeroRecord, above: &[&'static XeroRecord]) -> bool {
+        match value {
+            Value::Null => false,
+            Value::Object(map) => {
+                let names = self.record(map, Some(of), true, above);
+                self.unnamed |= self.allocates && of.is("allocation") && !names;
+                names
+            }
+            Value::Array(items) => {
+                let mut names = false;
+                for item in items {
+                    let one = match item {
+                        Value::Object(map) => self.record(map, Some(of), true, above),
+                        _ => self.gives(of, vec![(key, item)], above),
+                    };
+                    self.unnamed |= self.strict && !one;
+                    names |= one;
+                }
+                names
+            }
+            _ => self.gives(of, vec![(key, value)], above),
+        }
+    }
+
+    /// Reads a list by a name that says nothing of what is in it. It is one of
+    /// records where any in it has an id or a status, or its name is only of what
+    /// holds a call's words (`sure`), and then each has an id. `of` and `whole`:
+    /// what each is, as [`XeroNamed::record`] has it; where they are the call's
+    /// own, all that is no object is none that is named, and so it is beside one
+    /// that is a record.
+    fn list(&mut self, (key, items): (&'a str, &'a [Value]), of: Option<&'static XeroRecord>, whole: bool, sure: bool, above: &[&'static XeroRecord]) {
+        let (mut records, mut without) = (sure, false);
+        for item in items {
+            match item {
+                Value::Object(map) => {
+                    let before = self.ids.len();
+                    let names = self.record(map, of, whole, above);
+                    records |= names || self.ids.len() > before || map.keys().any(|key| ["status", "contactstatus"].contains(&folded(key).as_str()));
+                    without |= !names;
+                }
+                Value::Array(items) => self.list((key, items), of, whole, sure, above),
+                _ => {
+                    if whole {
+                        self.ids.push((key, item));
+                        records = true;
+                    }
+                    without = true;
+                }
+            }
+        }
+        self.unnamed |= self.strict && records && without;
+    }
+
+    /// Takes a record's ids, and whether they are of one that is needed. `from`:
+    /// what an allocation there takes from.
+    fn gives(&mut self, record: &'static XeroRecord, ids: Given<'a>, from: &[&'static XeroRecord]) -> bool {
+        if ids.is_empty() {
+            return false;
+        }
+        self.unsourced |= record.is("invoice") && !self.takes.is_empty() && !from.iter().any(|from| self.takes.contains(from));
+        self.ids.extend(ids);
+        self.found.push(record);
+        let needed = self.needs.contains(&record);
+        self.any |= needed;
+        needed
+    }
+}
+
+/// Whether an approval names every record a Xero call acts on, by its id, or
+/// by its number where it gives no id: none it changes, pays or takes back is
+/// one the member was not asked about. A tool that makes one may give none, but
+/// one that it gives is an existing record's, which Xero then changes; and one
+/// it takes back is there already.
+fn xero_records_named(need: &Need, args: &Value, said: &str) -> Result<(), String> {
+    let tool = need.op.as_str();
+    let named = XeroNamed::read(tool, need.effect == Effect::Cancelled, args);
+    // What no approval could name is the call's to put right.
+    if let Some((key, _)) = named.ids.iter().find(|(_, id)| id.as_str().is_none_or(|id| id.trim().is_empty())) {
+        return Err(format!("the call's `{}` is not an id: give it as text or leave it out, then call again, as no other approval changes that", cut(key, 40)));
+    }
+    if let Some(id) = named.ids.iter().filter_map(|(_, id)| id.as_str()).find(|id| !names_id(said, id)) {
+        return Err(format!("it does not name the record `{}` in its `action`, `target` or `facts`", cut(id, 80)));
+    }
+    if named.unnamed {
+        return Err(format!("`{tool}` names no record id for one of the records in its list, to check against the approval: give each its own"));
+    }
+    if named.strict && !named.any {
+        return Err(format!("`{tool}` names no record id to check against the approval"));
+    }
+    // An allocation is of one record to an invoice, and both are named.
+    if named.unsourced {
+        return Err(format!("`{tool}` does not say which record each allocation takes from, to check against the approval: give its id in the allocation, or in what holds it"));
+    }
+    if named.allocates {
+        let own = xero_records(tool);
+        if let Some(missing) = XERO_IDS.iter().find(|r| (r.is("invoice") || (own.contains(r) && r.one_of(&XERO_OWED))) && !named.found.contains(r)) {
+            return Err(format!("`{tool}` names no record id for the {} it is of, to check against the approval", missing.names[0]));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `id` is named in the approval's own words (`action`, `target`,
+/// `facts`).
 fn names_id(said: &str, id: &str) -> bool {
     let (said, id) = (said.to_lowercase(), id.trim().to_lowercase());
     if id.is_empty() {
@@ -953,33 +1294,41 @@ fn names_id(said: &str, id: &str) -> bool {
     })
 }
 
+/// The sum of amounts in minor units. One past what is counted here is refused,
+/// never wrapped or cut to what is.
+fn sum_of(amounts: impl IntoIterator<Item = i64>) -> Result<i64, String> {
+    // The ends are what [`minor_of`] makes of anything beyond them.
+    let sum = amounts.into_iter().try_fold(0i64, |sum, amount| sum.checked_add(amount).filter(|_| amount != i64::MAX && amount != i64::MIN));
+    sum.ok_or_else(|| "the call states an amount too large to check against the approval".to_owned())
+}
+
 /// The sum, in minor units, of `Quantity × UnitAmount` over a call's line
 /// items (one naming either but not both counts as unknown).
-fn lines_sum(args: &Value, digits: u32) -> Option<i64> {
+fn lines_sum(args: &Value, digits: u32) -> Result<Option<i64>, String> {
     let mut items = Vec::new();
     values_under(args, &["lineitems"], &mut items, 0);
-    let mut total: i64 = 0;
-    let mut any = false;
+    let (mut amounts, mut unknown) = (Vec::new(), false);
     for line in items.iter().filter_map(|v| v.as_array()).flatten() {
-        let map = line.as_object()?;
+        let Some(map) = line.as_object() else {
+            unknown = true;
+            continue;
+        };
         let field = |key: &str| map.iter().find(|(k, _)| folded(k) == key).map(|(_, v)| v);
         // A quantity in hundredths, a price in the currency's minor units.
         let quantity = field("quantity").map(|q| minor_of(q, 2));
         let unit = field("unitamount").map(|u| minor_of(u, digits));
         match (quantity, unit) {
-            (None, None) => continue,
+            (None, None) => {}
             (Some(Some(q)), Some(Some(u))) => {
-                total = total.checked_add((q as i128 * u as i128 / 100).try_into().ok()?)?;
-                any = true;
+                let (q, u) = (sum_of([q])?, sum_of([u])?);
+                amounts.push((i128::from(q) * i128::from(u) / 100).try_into().unwrap_or(i64::MAX));
             }
-            (None, Some(Some(u))) => {
-                total = total.checked_add(u)?;
-                any = true;
-            }
-            _ => return None,
+            (None, Some(Some(u))) => amounts.push(u),
+            _ => unknown = true,
         }
     }
-    any.then_some(total)
+    let sum = sum_of(amounts.iter().copied())?;
+    Ok((!unknown && !amounts.is_empty()).then_some(sum))
 }
 
 /// A Bigcapital `--data` document's amounts, in minor units: every one it
@@ -1020,9 +1369,12 @@ fn bigcapital_data_amounts(argv: &[String], digits: u32) -> Option<Vec<i64>> {
 /// A finance call's amount, currency and record, held to the approval's;
 /// a money write whose amount cannot be worked out is refused (fail closed).
 /// `said`: the approval's `target` and `facts`, where a record it acts on
-/// by id is named.
-fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals: &PreflightTotals, said: &str) -> Result<(), String> {
+/// by id is named; a Xero one may be named in its `action` too.
+fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals: &PreflightTotals, action: &str, said: &str) -> Result<(), String> {
     let digits = hosted::minor_digits(&totals.currency);
+    if need.integration == XERO && totals.total.is_none() && sum_of(lines.iter().filter_map(|line| line.amount)).is_err() {
+        return Err("its `line_items` come to an amount too large to check".into());
+    }
     let approved = approved_total(lines, Some(totals));
     let differs = |what: &str, got: i64, want: Option<i64>| match want {
         Some(want) if want == got => Ok(()),
@@ -1076,29 +1428,31 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
             if let Some(code) = currencies.iter().filter_map(|v| v.as_str()).find(|c| !c.trim().eq_ignore_ascii_case(totals.currency.trim())) {
                 return Err(format!("the call's currency `{}` is not the approved `{}`", code.trim(), totals.currency.trim()));
             }
-            let sum = |keys: &[&str]| -> Option<i64> {
+            let sum = |keys: &[&str]| -> Result<Option<i64>, String> {
                 let mut found = Vec::new();
                 values_under(args, keys, &mut found, 0);
                 let minors: Vec<i64> = found.iter().filter_map(|v| minor_of(v, digits)).collect();
-                (!minors.is_empty()).then(|| minors.iter().sum())
+                if minors.is_empty() { Ok(None) } else { sum_of(minors).map(Some) }
             };
+            let mut measured = false;
             if need.journal {
-                let mut journal_lines = Vec::new();
-                values_under(args, &["journallines"], &mut journal_lines, 0);
-                let amounts: Vec<i64> = journal_lines.iter().filter_map(|v| v.as_array()).flatten().filter_map(|line| line.as_object()).filter_map(|line| line.iter().find(|(k, _)| folded(k) == "lineamount").and_then(|(_, v)| minor_of(v, digits))).collect();
+                // Wherever its lines are: what the server calls them is its own.
+                let mut found = Vec::new();
+                values_under(args, &["lineamount"], &mut found, 0);
+                let amounts: Vec<i64> = found.iter().map(|v| minor_of(v, digits)).collect::<Option<_>>().ok_or("a journal line's `LineAmount` is not a number, so it cannot be checked against the approval")?;
                 if !amounts.is_empty() {
-                    let debit: i64 = amounts.iter().filter(|a| **a > 0).sum();
-                    let credit: i64 = amounts.iter().filter(|a| **a < 0).map(|a| -a).sum();
+                    let debit = sum_of(amounts.iter().copied().filter(|a| *a > 0))?;
+                    let credit = sum_of(amounts.iter().filter(|a| **a < 0).map(|a| a.saturating_neg()))?;
                     let (want_debit, want_credit) = sides(lines)?;
                     if i128::from(debit) != want_debit || i128::from(credit) != want_credit {
                         return Err(format!("the call's journal lines ({} debit, {} credit) are not the approved lines", money(&totals.currency, debit), money(&totals.currency, credit)));
                     }
-                    return Ok(());
+                    measured = true;
                 }
             } else {
                 // Every measure the call states is checked, so no decoy total
                 // hides line items that move more.
-                let (total, amount, line_amounts, unit_lines) = (sum(&["total"]), sum(&["amount"]), sum(&["lineamount"]), lines_sum(args, digits));
+                let (total, amount, line_amounts, unit_lines) = (sum(&["total"])?, sum(&["amount"])?, sum(&["lineamount"])?, lines_sum(args, digits)?);
                 if total.is_some() || amount.is_some() || line_amounts.is_some() || unit_lines.is_some() {
                     if let Some(total) = total {
                         differs("total", total, approved)?;
@@ -1117,27 +1471,20 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                     if let Some(lined) = unit_lines {
                         differs("line items (quantity × unit amount)", lined, want)?;
                     }
-                    return Ok(());
+                    measured = true;
                 }
             }
-            // No amount: a new money record is refused; anything else acts on a
-            // record by id, and that id is the approval's.
+            // No amount: a new money record is refused, and so is a payment or an
+            // allocation. Whatever it comes to, each record it acts on is one the
+            // approval names.
             let name = folded(&need.op);
-            if name.starts_with("create") && XERO_MONEY.iter().any(|m| name.contains(m)) {
+            if !measured && need.journal && name.starts_with("create") {
+                return Err(format!("`{}` names no `LineAmount` to check against the approval's lines", need.op));
+            }
+            if !measured && ((name.starts_with("create") && XERO_MONEY.iter().any(|m| name.contains(m))) || xero_settles(&need.op)) {
                 return Err(format!("`{}` names no amount (`Total`, `Amount`, `LineAmount` or `Quantity` × `UnitAmount`) to check against the approval", need.op));
             }
-            let mut ids = Vec::new();
-            values_under(args, &XERO_RECORD_IDS, &mut ids, 0);
-            let ids: Vec<&str> = ids.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).collect();
-            if ids.is_empty() {
-                if name.starts_with("create") {
-                    return Ok(());
-                }
-                return Err(format!("`{}` names no record id to check against the approval", need.op));
-            }
-            if !ids.iter().any(|id| names_id(said, id)) {
-                return Err(format!("it does not name the record `{}` in its `target` or `facts`", ids[0]));
-            }
+            xero_records_named(need, args, &format!("{action} {said}"))?;
         }
         _ => {}
     }
@@ -1246,7 +1593,7 @@ pub fn approval_fits(spec: &PartSpec, need: &Need, profile: Option<&IntegrationP
                 return Err(format!("it approves a journal entry, not `{}`", need.op));
             }
             balance_check(line_items, Some(totals), need.journal)?;
-            amount_fits(call, need, line_items, totals, &said)?;
+            amount_fits(call, need, line_items, totals, action, &said)?;
         }
     }
     Ok(())
@@ -1271,7 +1618,10 @@ pub fn refusal(need: &Need, why: &str) -> String {
         },
         (None, PreflightKind::Signature) if need.effect == Effect::Cancelled => format!("`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with {ways}, and the id of what it takes back in `target` or `facts`"),
         (None, PreflightKind::Signature) => format!("`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with {ways}, the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`"),
-        _ => format!("`category: \"finance\"`, the `integration_id`, an `action` that begins with {ways}, `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)"),
+        _ => {
+            let records = if need.integration == XERO { ", the id of every existing record the call acts on, and any id, number or code it gives one it makes, in `target` or `facts`" } else { "" };
+            format!("`category: \"finance\"`, the `integration_id`, an `action` that begins with {ways}{records}, `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)")
+        }
     };
     format!(
         "{} `{}` changes something outside Pill and needs the member's yes first ({why}): raise an Inbox Ask with a `preflight_approval` part ({fields}, plus `target` and `undo`), wait for the yes, then call again. Each yes is good for one call, even one that failed or timed out; reads, `--dry-run` and drafts need none.",
@@ -2251,6 +2601,382 @@ mod tests {
         assert!(approval_fits(&big_yes, &big_need, None, &Call::Cli(&entries)).is_ok());
         let other = argv("journals create --entry 12:900.00: --entry 45::900.00 --publish");
         assert!(approval_fits(&big_yes, &big_need, None, &Call::Cli(&other)).unwrap_err().contains("entries"));
+    }
+
+    /// A yes to `action` of USD `total`, its target, its facts, and whether it
+    /// fits a Xero call.
+    fn xero_ask(action: &str, target: &str, facts: &[&str], tool: &str, args: &Value) -> Result<(), String> {
+        let journal = tool.contains("journal");
+        let mut spec = with_totals(approval("xero", PreflightKind::Finance, action), totals("USD", if journal { None } else { Some(4_900) }));
+        if let PartSpec::PreflightApproval { target: said, facts: shown, line_items, .. } = &mut spec {
+            *said = target.into();
+            shown.extend(facts.iter().map(|value| pill_proto::PreflightFact { label: "Record".into(), value: (*value).into(), tone: None }));
+            if journal {
+                line_items.push(line("Accrued", None, Some(4_900), None));
+                line_items.push(line("Revenue", None, None, Some(4_900)));
+            }
+        }
+        approval_fits(&spec, held(&classify_xero(tool, args)), None, &Call::Remote(args))
+    }
+
+    /// Each Xero call here moves or changes a record the approval does not
+    /// name, whatever amount it states.
+    #[test]
+    fn a_xero_call_with_an_amount_still_names_its_record() {
+        let lines = json!([{ "LineAmount": 49 }, { "LineAmount": -49 }]);
+        for (action, tool, of, args) in [
+            ("Pay invoice inv-9", "create_payment", "InvoiceID", json!({ "InvoiceID": "inv-9", "Amount": 49 })),
+            ("Pay invoice inv-9", "create_payment", "InvoiceID", json!({ "Invoice": { "InvoiceID": "inv-9" }, "Account": { "AccountID": "acc-1", "Code": "090" }, "Amount": 49 })),
+            ("Pay invoice inv-9", "create_payment", "InvoiceNumber", json!({ "Invoice": { "InvoiceNumber": "inv-9" }, "Amount": 49 })),
+            ("Pay bill inv-9", "create_payment", "BillID", json!({ "BillID": "inv-9", "Amount": 49 })),
+            ("Pay invoice inv-9", "create_payment", "id", json!({ "Invoice": { "id": "inv-9" }, "Amount": 49 })),
+            ("Pay invoice inv-9", "create_payment", "Invoice", json!({ "Invoice": "inv-9", "Amount": 49 })),
+            ("Pay invoice inv-9", "create_payments", "InvoiceID", json!({ "Payments": [{ "Invoice": { "InvoiceID": "inv-9" }, "Amount": 49 }] })),
+            ("Pay invoice inv-9", "create_batch_payment", "InvoiceID", json!({ "BatchPayments": [{ "Account": { "AccountID": "acc-1" }, "Payments": [{ "Invoice": { "InvoiceID": "inv-9" }, "Amount": 49 }] }] })),
+            ("Authorise invoice inv-9", "update_invoice", "InvoiceID", json!({ "InvoiceID": "inv-9", "Status": "AUTHORISED", "LineItems": [{ "UnitAmount": 49 }] })),
+            ("Authorise invoice inv-9", "update_invoice", "InvoiceID", json!({ "InvoiceID": "inv-9", "Status": "AUTHORISED", "Total": 49 })),
+            ("Authorise invoice inv-9", "update_invoice", "InvoiceID", json!({ "Invoices": [{ "InvoiceID": "inv-9", "Status": "AUTHORISED", "Total": 49 }] })),
+            ("Authorise invoice inv-9", "update_invoice", "InvoiceID", json!({ "items": [{ "InvoiceID": "inv-9", "Status": "AUTHORISED", "Total": 49 }] })),
+            ("Authorise invoice inv-9", "authorise_invoice", "id", json!({ "id": "inv-9", "Total": 49 })),
+            ("Authorise invoice inv-9", "authorise_invoice", "id", json!({ "body": { "id": "inv-9" }, "Total": 49 })),
+            ("Update journal inv-9", "update_manual_journal", "ManualJournalID", json!({ "ManualJournalID": "inv-9", "JournalLines": lines })),
+            ("Update the bank transfer inv-9", "update_bank_transfer", "BankTransferID", json!({ "BankTransferID": "inv-9", "Amount": 49 })),
+            ("Delete the payment inv-9", "delete_batch_payment", "BatchPaymentID", json!({ "BatchPaymentID": "inv-9", "Amount": 49 })),
+            // One a call makes may be there already: Xero then changes that.
+            ("Create invoice inv-9", "create_invoice", "InvoiceID", json!({ "InvoiceID": "inv-9", "Status": "AUTHORISED", "Total": 49 })),
+            ("Create invoice inv-9", "create_invoice", "InvoiceNumber", json!({ "Invoices": [{ "InvoiceNumber": "inv-9", "Status": "AUTHORISED", "Total": 49 }] })),
+            ("Post journal inv-9", "create_manual_journal", "ManualJournalID", json!({ "ManualJournalID": "inv-9", "Status": "POSTED", "JournalLines": lines })),
+            ("Create the contact inv-9", "create_contact", "ContactID", json!({ "Contacts": [{ "ContactID": "inv-9", "Name": "Acme" }] })),
+        ] {
+            assert_eq!(xero_ask(action, "Acme", &[], tool, &args), Ok(()), "{tool} {args}: named in the action");
+            let unnamed = action.replace(" inv-9", "");
+            assert_eq!(xero_ask(&unnamed, "inv-9, Acme", &[], tool, &args), Ok(()), "{tool} {args}: named in the target");
+            assert_eq!(xero_ask(&unnamed, "Acme", &["inv-9"], tool, &args), Ok(()), "{tool} {args}: named in a fact");
+            // Another record, a longer id, none that is text.
+            for other in [json!("inv-2"), json!("inv-91"), json!("nv-9"), json!(""), json!(" "), json!(7), json!(["inv-9", "inv-2"]), json!({ "is": "inv-9" })] {
+                let args = serde_json::from_str(&args.to_string().replace("\"inv-9\"", &other.to_string())).unwrap();
+                let refused = xero_ask(action, "Acme", &["Customer"], tool, &args).err().unwrap_or_default();
+                assert!(refused.contains("does not name the record") || refused.contains("names no record id") || refused.contains("is not an id"), "{tool} {of} {args}: {refused}");
+            }
+        }
+    }
+
+    /// Every record in a list is one the approval names, and each gives its id.
+    #[test]
+    fn every_record_a_xero_call_lists_is_named() {
+        let (pay, authorise, update) = ("Pay invoice inv-1", "Authorise invoice inv-1", "Update invoice inv-1");
+        for (action, tool, args, fits) in [
+            (authorise, "authorise_invoice", json!({ "InvoiceIDs": ["inv-1"] }), true),
+            (authorise, "authorise_invoice", json!({ "InvoiceIDs": ["inv-1", "inv-2"] }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceIDs": ["inv-1", null] }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceIDs": [] }), false),
+            (authorise, "authorise_invoice", json!({ "Invoices": ["inv-1", "inv-2"] }), false),
+            (authorise, "authorise_invoice", json!({ "Invoices": [] }), false),
+            (authorise, "authorise_invoice", json!({}), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": null }), false),
+            // An id that is no text is none, and no number stands in for it.
+            (authorise, "authorise_invoice", json!({ "InvoiceNumber": "inv-1" }), true),
+            (authorise, "authorise_invoice", json!({ "InvoiceNumber": ["inv-1"] }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceIDs": [], "InvoiceNumber": "inv-1" }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceIDs": null, "InvoiceNumber": "inv-1" }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "InvoiceNumbers": [] }), false),
+            (authorise, "update_invoice", json!({ "Invoices": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, { "InvoiceID": "inv-2", "Status": "AUTHORISED" }] }), false),
+            (authorise, "update_invoice", json!({ "Invoices": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, { "Status": "AUTHORISED" }] }), false),
+            (authorise, "update_invoice", json!({ "Invoices": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, { "x": { "InvoiceID": "inv-1" } }] }), false),
+            (authorise, "update_invoice", json!({ "InvoiceID": "inv-1", "Invoices": [{ "Status": "AUTHORISED" }] }), false),
+            (authorise, "update_invoice", json!({ "InvoiceID": "inv-1", "Invoice": { "Status": "AUTHORISED" } }), true),
+            (authorise, "update_invoice", json!({ "InvoiceID": "inv-1", "Invoice": { "InvoiceID": "inv-2", "Status": "AUTHORISED" } }), false),
+            (authorise, "update_invoice", json!({ "items": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, { "Status": "AUTHORISED" }] }), false),
+            (authorise, "update_invoice", json!({ "InvoiceID": "inv-1", "items": [{ "id": "inv-2", "Status": "AUTHORISED" }] }), false),
+            // What the call's own list holds is its records, by a bare `id` too.
+            (update, "update_invoice", json!({ "InvoiceID": "inv-1", "items": [{ "id": "inv-2", "Total": 49 }] }), false),
+            (update, "update_invoice", json!({ "InvoiceID": "inv-1", "data": [{ "id": "inv-2", "Total": 49 }] }), false),
+            (update, "update_invoice", json!({ "InvoiceID": "inv-1", "body": { "items": [{ "id": "inv-2", "Total": 49 }] } }), false),
+            (update, "update_invoice", json!([{ "id": "inv-1", "Total": 24.5 }, { "id": "inv-2", "Total": 24.5 }]), false),
+            (update, "update_invoice", json!([{ "id": "inv-1", "Total": 49 }]), true),
+            (update, "update_invoice", json!({ "items": [{ "id": "inv-1", "Total": 49 }] }), true),
+            (update, "update_invoice", json!({ "data": [{ "id": "inv-1", "Total": 49 }] }), true),
+            (update, "update_invoice", json!({ "data": [{ "id": "inv-1", "Total": 24.5 }, { "Total": 24.5 }] }), false),
+            (update, "update_invoice", json!({ "items": [{ "id": "inv-1", "Total": 24.5 }, { "Total": 24.5 }] }), false),
+            (authorise, "update_invoice", json!({ "items": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, "inv-2"] }), false),
+            (authorise, "update_invoice", json!({ "items": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, 7] }), false),
+            (authorise, "update_invoice", json!({ "items": [{ "InvoiceID": "inv-1", "Status": "AUTHORISED" }, null] }), false),
+            (update, "update_invoice", json!({ "InvoiceID": "inv-1", "items": ["inv-2"] }), false),
+            (update, "update_invoice", json!({ "InvoiceID": "inv-1", "LineItems": [{ "id": "l-1", "LineAmount": 49 }], "Tags": ["new"] }), true),
+            (update, "update_invoice", json!({ "InvoiceID": "inv-1", "items": [{ "Description": "Chair", "LineAmount": 49 }] }), true),
+            // What is no object beside a record is one with no id, by whatever name.
+            (update, "update_invoice", json!({ "rows": [{ "InvoiceID": "inv-1" }, "inv-2"] }), false),
+            (update, "update_invoice", json!({ "rows": [null, { "InvoiceID": "inv-1" }] }), false),
+            (update, "update_invoice", json!({ "rows": [{ "InvoiceID": "inv-1" }], "Tags": ["new", 7] }), true),
+            // A longer name is another record.
+            ("Update contact group inv-1", "update_contact_group", json!({ "ContactGroupID": "inv-1", "Name": "VIP" }), true),
+            ("Update contact group inv-1", "update_contact_group", json!({ "ContactGroupID": "cg-2", "Contacts": [{ "ContactID": "inv-1" }] }), false),
+            ("Update contact group inv-1", "update_contact_group", json!({ "Contacts": [{ "ContactID": "inv-1" }] }), false),
+            ("Update contact group inv-1", "update_contact_group", json!({ "ContactGroupID": "inv-1", "Contacts": [{ "ContactID": "c-1", "ContactStatus": "ACTIVE" }] }), true),
+            ("Delete contact group inv-1", "delete_contact_group", json!({ "ContactGroupID": "inv-1" }), true),
+            ("Delete contact group inv-1", "delete_contact_group", json!({ "ContactGroupID": "cg-2" }), false),
+            ("Update contact inv-1", "update_contact", json!({ "ContactID": "inv-1", "ContactGroups": [{ "ContactGroupID": "cg-2", "Status": "ACTIVE" }] }), true),
+            ("Update the repeating invoice inv-1", "update_repeating_invoice", json!({ "RepeatingInvoiceID": "inv-1", "Total": 49 }), true),
+            ("Update the repeating invoice inv-1", "update_repeating_invoice", json!({ "RepeatingInvoiceID": "ri-2", "InvoiceID": "inv-1", "Total": 49 }), false),
+            ("Delete the repeating invoice inv-1", "update_repeating_invoice", json!({ "RepeatingInvoiceID": "inv-1", "Status": "DELETED" }), true),
+            ("Update the repeating invoice inv-1", "update_repeating_invoice", json!({ "RepeatingInvoiceID": "inv-1", "Status": "DELETED" }), false),
+            // A number beside the id says nothing of which record it is.
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-2", "InvoiceNumber": "inv-1" }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "InvoiceNumber": "INV-0042" }), true),
+            (authorise, "authorise_invoice", json!({ "id": "inv-2", "InvoiceNumber": "inv-1" }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "invoice_id": "inv-2" }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "InvoiceNumbers": ["inv-1", "inv-2"] }), false),
+            // Another record's id is none of the tool's own.
+            (authorise, "authorise_invoice", json!({ "ContactID": "inv-1" }), false),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "Contact": { "ContactID": "c-2" }, "LineItems": [{ "ItemCode": "SKU-1", "LineItemID": "l-1", "AccountCode": "200" }, { "Description": "Post" }], "BrandingThemeID": "b-1" }), true),
+            ("Update the invoice inv-1", "update_invoice", json!({ "InvoiceID": "inv-1", "Payments": [{ "PaymentID": "pay-1" }], "CreditNotes": [{ "CreditNoteID": "cn-1" }] }), true),
+            // A payment's own id is not what it pays, and each in a batch pays one.
+            (pay, "create_payment", json!({ "Amount": 49 }), false),
+            (pay, "create_payment", json!({ "PaymentID": "inv-1", "Amount": 49 }), false),
+            (pay, "create_payment", json!({ "id": "inv-1", "Amount": 49 }), false),
+            (pay, "create_payment", json!({ "PaymentID": "pay-2", "InvoiceID": "inv-1", "Amount": 49 }), false),
+            (pay, "create_payment", json!({ "Contact": { "ContactID": "inv-1" }, "Amount": 49 }), false),
+            (pay, "create_payment", json!({ "InvoiceNumber": "inv-1", "CreditNoteID": "cn-2", "Amount": 49 }), false),
+            ("Add the payment for invoice inv-1", "add_payment", json!({ "InvoiceID": "inv-1", "Amount": 49 }), true),
+            ("Add the payment for invoice inv-1", "add_payment", json!({ "InvoiceID": "inv-2", "Amount": 49 }), false),
+            ("Add the payment for invoice inv-1", "add_payment", json!({ "InvoiceID": "inv-1" }), false),
+            ("Add the payment for invoice inv-1", "add_payment", json!({ "PaymentID": "inv-1", "Amount": 49 }), false),
+            (pay, "create_payment", json!({ "Payments": [{ "InvoiceID": "inv-1", "Amount": 24.5 }, { "InvoiceID": "inv-2", "Amount": 24.5 }] }), false),
+            (pay, "create_payment", json!({ "Payments": [{ "InvoiceID": "inv-1", "Amount": 24.5 }, { "Amount": 24.5 }] }), false),
+            (pay, "create_batch_payment", json!({ "Payments": [{ "Invoice": { "InvoiceID": "inv-1" }, "Amount": 24.5 }, { "BillID": "inv-2", "Amount": 24.5 }] }), false),
+            ("Pay the overpayment inv-1", "create_payment", json!({ "Overpayment": { "OverpaymentID": "inv-1" }, "Amount": 49 }), true),
+            ("Pay the overpayment inv-1", "create_payment", json!({ "PrepaymentID": "inv-2", "Amount": 49 }), false),
+            // What is made has no id yet, and what it is of is only that.
+            ("Invoice Acme", "create_invoice", json!({ "Status": "AUTHORISED", "Total": 49, "Contact": { "ContactID": "c-2" }, "LineItems": [{ "ItemCode": "SKU-1", "LineAmount": 49 }] }), true),
+            ("Invoice Acme", "create_invoice", json!({ "Invoices": [{ "Status": "AUTHORISED", "Total": 49, "InvoiceID": null }] }), false),
+            ("Invoice Acme", "create_invoice", json!({ "Invoices": [{ "Status": "AUTHORISED", "Total": 49 }] }), true),
+            ("Invoice Acme", "create_invoice", json!({ "Invoices": [{ "Status": "AUTHORISED", "Total": 49 }, { "InvoiceID": "inv-2" }] }), false),
+            ("Create the contact", "create_contact", json!({ "Name": "Acme" }), true),
+            ("Create the item", "create_item", json!({ "Name": "Chair" }), true),
+            ("Update the item inv-1", "update_item", json!({ "Code": "inv-1", "Name": "Chair" }), true),
+            ("Update the item inv-1", "update_item", json!({ "ItemID": "i-2", "Code": "inv-1" }), false),
+            // A tool of no record known here is held to every id it gives.
+            ("Update the tracking category inv-1", "update_tracking_category", json!({ "TrackingCategoryID": "inv-1", "Name": "Region" }), true),
+            ("Update the tracking category inv-1", "update_tracking_category", json!({ "TrackingCategoryID": "inv-2" }), false),
+            ("Update the tracking category inv-1", "update_tracking_category", json!({ "TrackingCategoryID": "inv-1", "Contact": { "ContactID": "c-2" } }), false),
+            ("Update the tracking category inv-1", "update_tracking_category", json!({ "Name": "Region" }), false),
+            ("Create the tracking category", "create_tracking_category", json!({ "Name": "Region" }), true),
+        ] {
+            let got = xero_ask(action, "Acme", &[], tool, &args);
+            assert_eq!(got.is_ok(), fits, "{action} / {tool} {args}: {got:?}");
+        }
+        // One id is one text, by whatever key: with a number that is named, or without.
+        for (tool, action) in [("update_invoice", update), ("create_invoice", "Create invoice inv-1")] {
+            for id in [json!(["inv-1"]), json!([]), json!(null), json!(7), json!(true), json!({}), json!({ "is": "inv-1" }), json!(""), json!(" ")] {
+                for key in ["InvoiceID", "invoice_id", "id"] {
+                    for args in [json!({ key: id, "Total": 49 }), json!({ key: id, "InvoiceNumber": "inv-1", "Total": 49 }), json!({ "Invoices": [{ key: id, "InvoiceNumber": "inv-1", "Total": 49 }] })] {
+                        assert!(xero_ask(action, "Acme", &[], tool, &args).is_err(), "{tool} {args}");
+                    }
+                }
+            }
+        }
+        // What is no id is said by its key, as the call's to put right.
+        for (args, key) in [
+            (json!({ "InvoiceID": "inv-1", "CreditNoteID": null, "Amount": 49 }), "`CreditNoteID`"),
+            (json!({ "Invoice": { "invoice_id": 7 }, "Amount": 49 }), "`invoice_id`"),
+            (json!({ "InvoiceIDs": ["inv-1", ""], "Amount": 49 }), "`InvoiceIDs`"),
+            (json!({ "InvoiceIDs": [], "Amount": 49 }), "`InvoiceIDs`"),
+        ] {
+            let refused = xero_ask(pay, "Acme", &[], "create_payment", &args).unwrap_err();
+            assert!(refused.contains(key) && refused.contains("leave it out") && !refused.contains("does not name"), "{args}: {refused}");
+        }
+        // Several, all of them named.
+        let both = json!({ "Payments": [{ "InvoiceID": "inv-1", "Amount": 24.5 }, { "InvoiceID": "inv-2", "Amount": 24.5 }] });
+        assert_eq!(xero_ask("Pay invoices inv-1 and inv-2", "Acme", &[], "create_payment", &both), Ok(()));
+        assert_eq!(xero_ask("Pay the invoices", "Acme", &["inv-1", "inv-2"], "create_payment", &both), Ok(()));
+        // What is wrong with the amount or the currency is said first.
+        assert!(xero_ask(pay, "Acme", &[], "create_payment", &json!({ "InvoiceID": "inv-2", "Amount": 50 })).unwrap_err().contains("not the approved"));
+        assert!(xero_ask(pay, "Acme", &[], "create_payment", &json!({ "InvoiceID": "inv-2", "Amount": 49, "CurrencyCode": "EUR" })).unwrap_err().contains("currency"));
+        assert!(refusal(held(&classify_xero("create_payment", &json!({}))), "x").contains("the id of every existing record the call acts on, and any id, number or code"));
+    }
+
+    /// A journal's lines are held to the approval's by whatever name they go, and
+    /// one that is made has some.
+    #[test]
+    fn a_xero_journals_lines_are_read_wherever_they_are() {
+        let lines = |amount: Value, other: Value| json!([{ "LineAmount": amount }, { "lineAmount": other }]);
+        for key in ["JournalLines", "manualJournalLines", "lines"] {
+            for (tool, action, id) in [("create_manual_journal", "Post the journal", None), ("update_manual_journal", "Post the journal", Some("mj-1"))] {
+                let call = |lines: Value| {
+                    let mut args = json!({ "Status": "POSTED", key: lines });
+                    if let Some(id) = id {
+                        args["ManualJournalID"] = json!(id);
+                    }
+                    xero_ask(action, "mj-1", &[], tool, &args)
+                };
+                assert_eq!(call(lines(json!(49), json!("-49.00"))), Ok(()), "{tool} {key}");
+                assert!(call(lines(json!(49_000), json!(-49_000))).unwrap_err().contains("journal lines"), "{tool} {key}");
+                assert!(call(lines(json!(49), json!("minus 49"))).unwrap_err().contains("not a number"), "{tool} {key}");
+                assert!(call(lines(json!(49), json!(null))).unwrap_err().contains("not a number"), "{tool} {key}");
+            }
+        }
+        for args in [json!({ "Status": "POSTED" }), json!({ "Status": "POSTED", "JournalLines": [] }), json!({ "Status": "POSTED", "JournalLines": [{ "Amount": 49_000 }] })] {
+            assert!(xero_ask("Post the journal", "Acme", &[], "create_manual_journal", &args).unwrap_err().contains("names no `LineAmount`"), "{args}");
+        }
+        // One that is there already may be posted as it stands.
+        assert_eq!(xero_ask("Post the journal", "mj-1", &[], "update_manual_journal", &json!({ "ManualJournalID": "mj-1", "Status": "POSTED" })), Ok(()));
+    }
+
+    /// An amount past what is counted here fits nothing: it is neither wrapped
+    /// round to the approved one nor passed over for another that is.
+    #[test]
+    fn a_xero_amount_too_large_to_count_fits_nothing() {
+        for amounts in [[json!(1e30), json!(1e30)], [json!(1e30), json!(-1e30)], [json!("1e30"), json!(49)], [json!(9e16), json!(9e16)], [json!(-9e16), json!(-9e16)]] {
+            let [a, b] = &amounts;
+            let calls = [
+                ("create_payment", "Pay invoice inv-1", json!({ "Payments": [{ "InvoiceID": "inv-1", "Amount": a }, { "InvoiceID": "inv-1", "Amount": b }] })),
+                ("update_invoice", "Update invoice inv-1", json!({ "Invoices": [{ "InvoiceID": "inv-1", "Total": a }, { "InvoiceID": "inv-1", "Total": b }] })),
+                ("update_invoice", "Update invoice inv-1", json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": [{ "LineAmount": a }, { "LineAmount": b }] })),
+                ("update_invoice", "Update invoice inv-1", json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": [{ "UnitAmount": a }, { "UnitAmount": b }] })),
+                ("update_invoice", "Update invoice inv-1", json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": [{ "Quantity": 1 }, { "Quantity": 1, "UnitAmount": a }, { "Quantity": 1, "UnitAmount": b }] })),
+            ];
+            for (tool, action, args) in calls {
+                assert!(xero_ask(action, "Acme", &[], tool, &args).unwrap_err().contains("too large"), "{tool} {args}");
+            }
+        }
+        let product = json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": [{ "Quantity": 9e15, "UnitAmount": 9e15 }] });
+        assert!(xero_ask("Update invoice inv-1", "Acme", &[], "update_invoice", &product).unwrap_err().contains("too large"));
+        for lines in [json!([1e30, 1e30, -49]), json!([49, -1e30, -1e30]), json!([9e16, 9e16, -49])] {
+            let lines: Vec<Value> = lines.as_array().unwrap().iter().map(|amount| json!({ "LineAmount": amount })).collect();
+            assert!(xero_ask("Post the journal", "mj-1", &[], "update_manual_journal", &json!({ "ManualJournalID": "mj-1", "Status": "POSTED", "JournalLines": lines })).unwrap_err().contains("too large"));
+        }
+        // Lines that say only how many leave it to the total, as before.
+        assert_eq!(xero_ask("Update invoice inv-1", "Acme", &[], "update_invoice", &json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": [{ "Quantity": 1 }] })), Ok(()));
+        // Nor does what the approval's own lines come to wrap round.
+        let mut spec = with_totals(approval("xero", PreflightKind::Finance, "Update invoice inv-1"), totals("USD", None));
+        if let PartSpec::PreflightApproval { line_items, .. } = &mut spec {
+            line_items.extend([line("A", Some(i64::MAX - 1), None, None), line("B", Some(i64::MAX - 1), None, None), line("C", Some(4_904), None, None)]);
+        }
+        let args = json!({ "InvoiceID": "inv-1", "Total": 49 });
+        assert!(approval_fits(&spec, held(&classify_xero("update_invoice", &args)), None, &Call::Remote(&args)).unwrap_err().contains("too large"));
+    }
+
+    /// An allocation names the record it takes from and the invoice it is set
+    /// against, in each of its rows, and what it comes to.
+    #[test]
+    fn a_xero_allocation_names_both_its_records() {
+        let action = "Create the credit note allocation";
+        for (args, fits) in [
+            (json!({ "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 49 }), true),
+            (json!({ "CreditNoteID": "cn-1", "Allocations": [{ "Invoice": { "InvoiceID": "inv-1" }, "Amount": 49 }] }), true),
+            (json!({ "CreditNoteID": "cn-1", "Allocations": [{ "Invoice": { "InvoiceID": "inv-1" }, "Amount": 24.5 }, { "Invoice": { "InvoiceID": "inv-2" }, "Amount": 24.5 }] }), false),
+            (json!({ "CreditNoteID": "cn-1", "Allocations": [{ "Invoice": { "InvoiceID": "inv-1" }, "Amount": 24.5 }, { "Amount": 24.5 }] }), false),
+            // An invoice in one row is none in another, nor is one beside them.
+            (json!({ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": "24.5" }, { "CreditNoteID": "cn-1", "Amount": "24.5" }] }), false),
+            (json!({ "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Allocations": [{ "CreditNoteID": "cn-1", "Amount": 49 }] }), false),
+            (json!({ "InvoiceID": "inv-1", "rows": [{ "CreditNoteID": "cn-1", "Amount": 49 }] }), false),
+            (json!({ "InvoiceID": "inv-1", "Allocation": { "CreditNoteID": "cn-1", "Amount": 49 } }), false),
+            (json!({ "InvoiceID": "inv-1", "CreditNotes": [{ "CreditNoteID": "cn-1", "Amount": 49 }] }), false),
+            // Each may say what it takes from, or leave that to the call.
+            (json!({ "Allocations": [{ "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 24.5 }, { "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 24.5 }] }), true),
+            (json!({ "Allocations": [{ "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 24.5 }, { "CreditNoteID": "cn-2", "InvoiceID": "inv-1", "Amount": 24.5 }] }), false),
+            (json!({ "CreditNotes": [{ "CreditNoteID": "cn-1", "Allocations": [{ "Invoice": { "InvoiceID": "inv-1" }, "Amount": 49 }] }] }), true),
+            // What is beside an allocation is not what it takes from, unless the call only refers to it.
+            (json!({ "CreditNotes": [{ "CreditNoteID": "cn-1" }], "Allocations": [{ "InvoiceID": "inv-1", "Amount": 49 }] }), false),
+            (json!({ "CreditNote": { "CreditNoteID": "cn-1" }, "Allocations": [{ "InvoiceID": "inv-1", "Amount": 49 }] }), true),
+            (json!({ "CreditNote": { "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }, "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }), false),
+            (json!({ "CreditNote": { "CreditNoteID": "cn-1", "InvoiceNumbers": ["inv-1"] }, "Allocations": [{ "InvoiceID": "inv-1", "Amount": 49 }] }), false),
+            (json!({ "Allocations": [{ "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 24.5 }, { "InvoiceID": "inv-1", "Amount": 24.5 }] }), false),
+            (json!({ "Allocations": [{ "CreditNote": { "CreditNoteID": "cn-1" }, "Invoice": { "InvoiceID": "inv-1" }, "Amount": 49 }] }), true),
+            // Each of several says which it is, or what holds it does.
+            (json!({ "CreditNotes": [{ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }, { "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }] }), false),
+            (json!({ "CreditNotes": [{ "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }, { "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }] }), false),
+            (json!({ "CreditNotes": [{ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }, { "CreditNoteNumber": null, "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }] }), false),
+            (json!({ "CreditNotes": [{ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }, { "id": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }] }), true),
+            (json!({ "CreditNoteID": "cn-1", "CreditNotes": [{ "Allocations": [{ "InvoiceID": "inv-1", "Amount": 49 }] }] }), true),
+            (json!({ "CreditNoteID": "cn-1", "body": { "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }, { "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 24.5 }] } }), true),
+            (json!({ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }, { "CreditNoteID": "cn-2", "InvoiceID": "inv-1", "Amount": 24.5 }] }), false),
+            (json!({ "CreditNoteID": "cn-1", "Overpayment": { "Allocations": [{ "InvoiceID": "inv-1", "Amount": 49 }] } }), false),
+            (json!({ "CreditNoteID": "cn-2", "InvoiceID": "inv-1", "Amount": 49 }), false),
+            (json!({ "CreditNoteID": "cn-1", "TargetInvoice": "inv-2", "Amount": 49 }), false),
+            (json!({ "InvoiceID": "inv-1", "Amount": 49 }), false),
+            (json!({ "CreditNoteID": "cn-1", "InvoiceID": "inv-1" }), false),
+        ] {
+            let got = xero_ask(action, "cn-1, inv-1", &[], "create_credit_note_allocation", &args);
+            assert_eq!(got.is_ok(), fits, "{args}: {got:?}");
+        }
+        let args = json!({ "CreditNoteID": "cn-1", "InvoiceID": "inv-1", "Amount": 49 });
+        assert_eq!(xero_ask("Allocate the credit note", "cn-1, inv-1", &[], "allocate_credit_note", &args), Ok(()));
+        assert!(xero_ask("Allocate the credit note", "cn-1", &[], "allocate_credit_note", &args).unwrap_err().contains("`inv-1`"));
+        assert!(xero_ask("Allocate the credit note", "cn-1, inv-1", &[], "allocate_credit_note", &json!({ "CreditNoteID": "cn-1", "InvoiceID": "inv-1" })).unwrap_err().contains("names no amount"));
+        // Several, all of them named, some by the call and some by the row.
+        let mixed = json!({ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }, { "CreditNoteID": "cn-2", "InvoiceID": "inv-2", "Amount": 24.5 }] });
+        assert_eq!(xero_ask(action, "cn-1, cn-2, inv-1, inv-2", &[], "create_credit_note_allocation", &mixed), Ok(()));
+        let sourceless = json!({ "CreditNotes": [{ "CreditNoteID": "cn-1", "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }, { "Allocations": [{ "InvoiceID": "inv-1", "Amount": 24.5 }] }] });
+        assert!(xero_ask(action, "cn-1, inv-1", &[], "create_credit_note_allocation", &sourceless).unwrap_err().contains("which record each allocation takes from"));
+        // A tool that says no record it takes from still takes from one.
+        for (args, fits) in [(json!({ "InvoiceID": "inv-1", "Amount": 49 }), false), (json!({ "InvoiceID": "inv-1", "PrepaymentID": "cn-1", "Amount": 49 }), true)] {
+            assert_eq!(xero_ask("Create the allocation", "cn-1, inv-1", &[], "create_allocation", &args).is_ok(), fits, "{args}");
+        }
+        // Taking one back is of that very one.
+        for (id, fits) in [("al-1", true), ("al-2", false)] {
+            assert_eq!(xero_ask("delete_credit_note_allocation", "cn-1, al-1", &[], "delete_credit_note_allocation", &json!({ "CreditNoteID": "cn-1", "AllocationID": id })).is_ok(), fits, "{id}");
+        }
+    }
+
+    /// Archiving a contact is said as that, never as an update of it.
+    #[test]
+    fn a_contact_is_archived_only_by_a_yes_to_that() {
+        let yes = ["Archive contact c-77", "Deactivate contact c-77", "Archive the contact", "Void the contact", "Cancel the contact", "Delete the contact", "Remove the contact", "Revoke the contact"];
+        let no = ["Update the contact", "Change the contact", "update_contact c-77", "Run update_contact", "Edit the contact's status", "Don't archive the contact", "Archived contact c-77", "Archive the invoice", "Archive the contact's phone number", "Archive"];
+        for args in [json!({ "ContactID": "c-77", "ContactStatus": "ARCHIVED" }), json!({ "ContactID": "c-77", "contact_status": "archived" }), json!({ "Contacts": [{ "ContactID": "c-77", "ContactStatus": "ARCHIVED" }] }), json!({ "ContactID": "c-77", "Status": "ARCHIVED" })] {
+            let gate = classify_xero("update_contact", &args);
+            assert_eq!(held(&gate).effect, Effect::Cancelled, "{args}");
+            for action in yes {
+                assert_eq!(xero_ask(action, "c-77, Acme", &[], "update_contact", &args), Ok(()), "{action}: {args}");
+            }
+            for action in no {
+                assert!(xero_ask(action, "c-77, Acme", &[], "update_contact", &args).is_err(), "{action}: {args}");
+            }
+            assert!(xero_ask("Archive the contact", "c-78, Acme", &[], "update_contact", &args).unwrap_err().contains("`c-77`"));
+            assert!(refusal(held(&gate), "x").contains("begins with `archive` or `deactivate`"));
+        }
+        // One kept active is an update, and no word of archiving is said of it.
+        for args in [json!({ "ContactID": "c-77", "ContactStatus": "ACTIVE" }), json!({ "ContactID": "c-77", "Status": "ACTIVE" }), json!({ "ContactID": "c-77", "Name": "Acme" })] {
+            assert_eq!(held(&classify_xero("update_contact", &args)).effect, Effect::Resolved, "{args}");
+            for action in ["Update the contact", "Change contact c-77", "update_contact c-77"] {
+                assert_eq!(xero_ask(action, "c-77, Acme", &[], "update_contact", &args), Ok(()), "{action}: {args}");
+            }
+            for action in ["Archive the contact", "Deactivate the contact", "Update the contact to archived", "Update the contact and archive it", "Update the contact for its deactivation"] {
+                assert!(xero_ask(action, "c-77, Acme", &[], "update_contact", &args).is_err(), "{action}: {args}");
+            }
+        }
+        // Two at once, or one Pill has no words for, is said by no approval.
+        for (tool, args, why) in [
+            ("update_contact", json!({ "Contacts": [{ "ContactID": "c-77", "ContactStatus": "ACTIVE" }, { "ContactID": "c-78", "ContactStatus": "ARCHIVED" }] }), "one call per status"),
+            ("update_contact", json!({ "ContactID": "c-77", "Status": "ACTIVE", "ContactStatus": "ARCHIVED" }), "one call per status"),
+            ("update_contact", json!({ "ContactID": "c-77", "ContactStatus": "GDPRREQUEST" }), "`GDPRREQUEST`"),
+            ("update_contact", json!({ "ContactID": "c-77", "ContactStatus": 7 }), "(not text)"),
+            ("update_contact", json!({ "ContactID": "c-77", "ContactStatus": ["ARCHIVED"] }), "(not text)"),
+            ("update_contact", json!({ "ContactID": "c-77", "ContactStatus": "" }), "no words for"),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "Status": "ARCHIVED" }), "`ARCHIVED`"),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "ContactStatus": "ARCHIVED" }), "`ARCHIVED`"),
+            ("update_contact_group", json!({ "ContactGroupID": "cg-1", "ContactStatus": "ARCHIVED" }), "`ARCHIVED`"),
+            ("update_contact_group", json!({ "ContactGroupID": "cg-1", "Status": "ARCHIVED" }), "`ARCHIVED`"),
+        ] {
+            let refused = held(&classify_xero(tool, &args)).refused.clone().unwrap_or_default();
+            assert!(refused.contains(why), "{tool} {args}: {refused}");
+        }
+        // One that is archived is there already, whatever the tool's verb.
+        for args in [json!({ "Name": "Northwind", "ContactStatus": "ARCHIVED" }), json!({ "Contacts": [{ "ContactID": "c-77", "ContactStatus": "ARCHIVED" }, { "Name": "Northwind", "ContactStatus": "ARCHIVED" }] })] {
+            assert!(xero_ask("Archive contact c-77", "Acme", &[], "create_contact", &args).unwrap_err().contains("names no record id"), "{args}");
+        }
+        assert_eq!(xero_ask("Archive contact c-77", "Acme", &[], "create_contact", &json!({ "ContactID": "c-77", "ContactStatus": "ARCHIVED" })), Ok(()));
+        // Its own status is no invoice's.
+        assert_eq!(xero_ask("Authorise invoice inv-1", "Acme", &[], "authorise_invoice", &json!({ "InvoiceID": "inv-1", "Contact": { "ContactStatus": "ARCHIVED" } })), Ok(()));
+        // By the tool's own name too.
+        let args = json!({ "ContactID": "c-77" });
+        assert_eq!(held(&classify_xero("archive_contact", &args)).effect, Effect::Cancelled);
+        assert_eq!(xero_ask("archive_contact c-77", "Acme", &[], "archive_contact", &args), Ok(()));
+        assert_eq!(xero_ask("Archive contact c-77", "Acme", &[], "archive_contact", &args), Ok(()));
+        assert!(xero_ask("Update contact c-77", "Acme", &[], "archive_contact", &args).is_err());
+        // Elsewhere it is only what a thing is for.
+        assert_eq!(xero_ask("Authorise invoice inv-1 for archive storage", "Acme", &[], "authorise_invoice", &json!({ "InvoiceID": "inv-1" })), Ok(()));
     }
 
     /// Amounts in yen and dinars are read with their own decimals, as the

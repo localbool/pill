@@ -407,6 +407,8 @@ pub const BLOCKED_READS: &[&str] = &[
     // Metered media renders (NI-W7): the app's own reads.
     "media_renders",
     "memory",
+    // models.dev searched for the Add models sheet: the app's and an agent's.
+    "models",
     "node",
     "outward",
     "page",
@@ -529,7 +531,7 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Places, &["node", "mcp_servers", "skills"]),
     (RowCollection::Members, &["notification_prefs", "ui_prefs", "whats_new_seen", "in_app_read_at"]),
-    (RowCollection::Threads, &["node", "node_paths", "granted_paths", "target", "runs_at"]),
+    (RowCollection::Threads, &["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host"]),
 ];
 
 /// A collection's name, as `record.rows` takes it (`integration_connections`).
@@ -1526,7 +1528,7 @@ mod tests {
         assert_eq!(without_unsaid_fields(RowCollection::Members, members), json!({ "collection": "members", "rows": [{ "id": "mem_1", "name": "Ana", "role": "owner" }] }));
         // A thread's machine and the folders it may read there go; its
         // place, title and anything else of it stay.
-        let threads = json!({ "collection": "threads", "rows": [{ "id": "thr_1", "title": "Ships", "place": "plc_1", "node": "nod_1", "node_paths": [{ "node": "nod_1", "path": "/srv/notes" }], "target": "node:nod_1", "runs_at": "vm:nod_1", "skills": ["x"] }] });
+        let threads = json!({ "collection": "threads", "rows": [{ "id": "thr_1", "title": "Ships", "place": "plc_1", "node": "nod_1", "node_paths": [{ "node": "nod_1", "path": "/srv/notes" }], "target": "node:nod_1", "runs_at": "vm:nod_1", "turn_vm_host": { "on": "nod_1" }, "skills": ["x"] }] });
         assert_eq!(
             without_unsaid_fields(RowCollection::Threads, threads),
             json!({ "collection": "threads", "rows": [{ "id": "thr_1", "title": "Ships", "place": "plc_1", "skills": ["x"] }] })
@@ -1567,7 +1569,7 @@ mod tests {
                     "pinned", "no_auto_settle", "prompt_cache_ttl", "rank", "snoozed_until", "last_seq", "last_line", "last_at", "holds_work", "holds_work_drains", "session_started_at", "rotation_nudged_at", "rotation_pending", "session_generation", "started_by", "settle_after_at", "pinned_place",
                     "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",
-                    "wrote_to", "integration_choices", "vm_network", "assistant", "handoff", "versions", "forked_from_seq", "folder", "sandbox_status", "lease_wait", "sandbox_provider", "sandbox_image", "turn_in_sandbox", "turn_sandbox_provider", "turn_sandbox_workspace", "turn_in_vm", "turn_off_machines", "turn_placed_in_vm", "turn_node", "turn_routine", "turn_routine_run", "routine_runs",
+                    "wrote_to", "integration_choices", "vm_network", "assistant", "handoff", "versions", "forked_from_seq", "folder", "sandbox_status", "lease_wait", "sandbox_provider", "sandbox_image", "turn_in_sandbox", "turn_sandbox_provider", "turn_sandbox_workspace", "turn_in_vm", "turn_off_machines", "turn_placed_in_vm", "turn_vm_marked", "turn_node", "turn_routine", "turn_routine_run", "routine_runs",
                     "from_routine_turn", "routine_hold", "directed_by", "let_go_turn", "local_key", "granted_threads", "rev", "created_rev",
                 ],
             ),
