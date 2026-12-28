@@ -311,6 +311,9 @@ pub struct Shared {
     /// One install of each harness at a time on this node: the hub's
     /// install orders, and the installs its turns ask for.
     pub harness_installs: crate::sandbox_server::HarnessInstalls,
+    /// On a sandbox server: the updates of its CLI harnesses to their pins
+    /// that failed, kept on disk ([`crate::drive::FailedUpgrades`]).
+    pub(crate) failed_upgrades: crate::drive::FailedUpgrades,
     /// The hub's MCP servers (Slice 3): those this node hosts, those each
     /// thread's turn may use, and the calls through the hub
     /// ([`crate::mcp_proxy`]).
@@ -506,7 +509,8 @@ impl Shared {
         // this node's own folder (its installs, profiles and secrets).
         let mcp: Arc<crate::mcp_proxy::McpProxy> = Arc::default();
         mcp.host.set_data(config.data.clone());
-        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(),
+        let failed_upgrades = crate::drive::FailedUpgrades::in_folder(&config.data);
+        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), failed_upgrades, mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(),
             verifications_to: Mutex::default(), launched: Mutex::default(), retention: crate::retention::Live::default(), spotlight: crate::spotlight::Live::default() })
     }
 

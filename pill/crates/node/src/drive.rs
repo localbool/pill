@@ -17,7 +17,7 @@
 //! the start of a turn that waits for a stopped turn to be cleared up,
 //! holds up that thread's orders and no other's.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -5650,6 +5650,8 @@ const ANTIGRAVITY_CLI: (&str, &str) = ("antigravity-cli", "Antigravity CLI");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InstallStatus {
     Installing,
+    /// Installing its pinned build over an older one that runs.
+    Updating,
     Installed,
     Failed,
 }
@@ -5662,6 +5664,7 @@ fn install_note(node: &Arc<Node>, thread: &ThreadId, what: &str, name: &str, sta
     let place = if node.shared.is_sandbox_server() { "in this sandbox" } else { "on this machine" };
     let text = match status {
         InstallStatus::Installing => format!("Installing {name} {place}…"),
+        InstallStatus::Updating => format!("Updating {name} {place}…"),
         InstallStatus::Installed => format!("Installed {name} {place}."),
         InstallStatus::Failed => format!("Couldn't install {name} {place}."),
     };
@@ -5670,7 +5673,7 @@ fn install_note(node: &Arc<Node>, thread: &ThreadId, what: &str, name: &str, sta
         thread,
         threads::Note::External {
             key: format!("{SANDBOX_INSTALL_KEY}:{what}"),
-            open: status == InstallStatus::Installing,
+            open: matches!(status, InstallStatus::Installing | InstallStatus::Updating),
             entry: Box::new(pill_proto::transcript::EntryBody::Note { text, divider: None }),
         },
     );
@@ -5691,40 +5694,109 @@ fn kept_note(node: &Arc<Node>, thread: &ThreadId, what: &str, name: &str, said: 
     );
 }
 
+/// How long a turn waits, at most, for a managed CLI harness's update to its
+/// pin while the build its sandbox has may run: it runs on that one past it.
+/// A harness that is missing is waited for as long as its settings say.
+const STALE_UPGRADE_WAIT: Duration = Duration::from_secs(90);
+
 /// How long a failed update of a managed CLI harness to its pin is not
-/// tried again on this sandbox: its turns run on the build it has meanwhile.
-const STALE_UPGRADE_BACKOFF: Duration = Duration::from_secs(600);
+/// tried again on this sandbox (its turns run on the build it has
+/// meanwhile): this long after the first failure, twice as long after each
+/// one that follows, up to [`STALE_UPGRADE_BACKOFF_MAX`].
+const STALE_UPGRADE_BACKOFF_FIRST: Duration = Duration::from_secs(600);
+const STALE_UPGRADE_BACKOFF_MAX: Duration = Duration::from_secs(6 * 3600);
 
-/// When each managed CLI harness's update to its pin last failed, by
-/// harness and pinned version.
-type FailedUpgrades = Mutex<HashMap<(String, String), std::time::Instant>>;
+/// Where [`FailedUpgrades`] is kept, in the node's folder.
+const FAILED_UPGRADES_FILE: &str = "sandbox-upgrade-backoff.json";
 
-fn failed_upgrades() -> &'static FailedUpgrades {
-    static FAILED: std::sync::OnceLock<FailedUpgrades> = std::sync::OnceLock::new();
-    FAILED.get_or_init(Default::default)
+/// How long an update waits after its `failures`th failure in a row.
+fn upgrade_backoff(failures: u32) -> Duration {
+    let doubled = 2u32.saturating_pow(failures.saturating_sub(1));
+    STALE_UPGRADE_BACKOFF_FIRST.saturating_mul(doubled).min(STALE_UPGRADE_BACKOFF_MAX)
 }
 
-/// Note (`Some(at)`) or forget (`None`) a failed update of `id` to `pin`.
-fn note_failed_upgrade(id: &str, pin: &str, at: Option<std::time::Instant>) {
-    let mut failed = failed_upgrades().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let key = (id.to_owned(), pin.to_owned());
-    match at {
-        Some(at) => {
-            failed.insert(key, at);
+/// An update that failed: how many times in a row, and when it may be tried
+/// again (on the system's clock, which a restart keeps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FailedUpgrade {
+    failures: u32,
+    retry_after_ms: u64,
+}
+
+/// Failed updates by harness, then by the pinned version it was to have.
+type FailedUpgradeTable = BTreeMap<String, BTreeMap<String, FailedUpgrade>>;
+
+/// The managed CLI harnesses' updates to their pins that failed on this
+/// node, kept in its folder ([`FAILED_UPGRADES_FILE`]): a sandbox server
+/// started again in the same sandbox goes on waiting, and never tries at
+/// once what just failed.
+pub(crate) struct FailedUpgrades {
+    file: std::path::PathBuf,
+    /// Read from the file when first asked; one missing or unreadable holds
+    /// nothing.
+    table: Mutex<Option<FailedUpgradeTable>>,
+}
+
+impl FailedUpgrades {
+    pub(crate) fn in_folder(data: &std::path::Path) -> Self {
+        Self { file: data.join(FAILED_UPGRADES_FILE), table: Mutex::default() }
+    }
+
+    /// `look` at the table, read first where it was not yet.
+    fn with<T>(&self, look: impl FnOnce(&mut FailedUpgradeTable) -> T) -> T {
+        let mut table = self.table.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        look(table.get_or_insert_with(|| std::fs::read(&self.file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()))
+    }
+
+    /// Writes `table` to the file, whole or not at all. Best effort: one not
+    /// written is still held in memory.
+    fn keep(&self, table: &FailedUpgradeTable) {
+        let aside = self.file.with_extension("json.tmp");
+        let written = serde_json::to_vec(table).map_err(std::io::Error::other).and_then(|bytes| std::fs::write(&aside, bytes)).and_then(|()| std::fs::rename(&aside, &self.file));
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&aside);
+            tracing::warn!(file = %self.file.display(), error = %err, "a harness's failed update was not kept on disk: a restart forgets it");
         }
-        None => {
-            failed.remove(&key);
-        }
+    }
+
+    /// An update of `id` to `pin` failed at `now` (ms): how long it waits.
+    fn failed(&self, id: &str, pin: &str, now: u64) -> Duration {
+        self.with(|table| {
+            let of = table.entry(id.to_owned()).or_default();
+            let failures = of.get(pin).map_or(0, |known| known.failures).saturating_add(1);
+            let wait = upgrade_backoff(failures);
+            of.insert(pin.to_owned(), FailedUpgrade { failures, retry_after_ms: now.saturating_add(wait.as_millis() as u64) });
+            self.keep(table);
+            wait
+        })
+    }
+
+    /// An update of `id` to `pin` went well: its failures are forgotten.
+    fn forget(&self, id: &str, pin: &str) {
+        self.with(|table| {
+            let Some(of) = table.get_mut(id) else { return };
+            if of.remove(pin).is_none() {
+                return;
+            }
+            if of.is_empty() {
+                table.remove(id);
+            }
+            self.keep(table);
+        });
+    }
+
+    /// Whether an update of `id` to `pin` that failed still waits at `now`.
+    /// One that would wait longer than any does was noted by a clock since
+    /// set back: it waits no more.
+    fn backing_off(&self, id: &str, pin: &str, now: u64) -> bool {
+        let until = self.with(|table| table.get(id).and_then(|of| of.get(pin)).map(|known| known.retry_after_ms));
+        until.is_some_and(|until| until > now && until - now <= STALE_UPGRADE_BACKOFF_MAX.as_millis() as u64)
     }
 }
 
-/// Whether an update of `id` to `pin` failed within [`STALE_UPGRADE_BACKOFF`] of `now`.
-fn upgrade_backing_off(id: &str, pin: &str, now: std::time::Instant) -> bool {
-    failed_upgrades()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&(id.to_owned(), pin.to_owned()))
-        .is_some_and(|at| now.saturating_duration_since(*at) < STALE_UPGRADE_BACKOFF)
+/// The system's clock, as [`FailedUpgrades`] reads it.
+fn clock_ms() -> u64 {
+    u64::try_from(now_ms()).unwrap_or(0)
 }
 
 /// Whether a build that says `said` may still run when its update fails:
@@ -5750,11 +5822,11 @@ async fn present_build(node: &Node, harness: &str) -> Option<Option<String>> {
 }
 
 /// Where a managed CLI harness's update to its pin (`pinned`: its id and
-/// version) failed within [`STALE_UPGRADE_BACKOFF`] and the build this
+/// version) failed and still waits ([`FailedUpgrades`]) and the build this
 /// sandbox has may run meanwhile: `Some(what that build says)`.
 async fn backing_off_on(node: &Node, harness: &str, pinned: Option<&(String, String)>) -> Option<Option<String>> {
     let (id, version) = pinned?;
-    if !upgrade_backing_off(id, version, std::time::Instant::now()) {
+    if !node.shared.failed_upgrades.backing_off(id, version, clock_ms()) {
         return None;
     }
     present_build(node, harness).await
@@ -5854,8 +5926,10 @@ fn fresh_enough(id: &str, antigravity: impl FnOnce() -> (Option<String>, Option<
 /// ([`crate::sandbox_server::HarnessInstalls`]): a turn that comes while
 /// another turn's install of it still runs waits for that instead of
 /// failing on a missing binary, and looks again after. The thread is told
-/// while it installs, and how it ended ([`close_install`]). Still not
-/// runnable: refused, saying why.
+/// while it installs, and how it ended ([`close_install`]). An update of a
+/// build that may run meanwhile holds the turn up for [`STALE_UPGRADE_WAIT`]
+/// at most, and one that failed is not tried again for a while, longer each
+/// time ([`FailedUpgrades`]). Still not runnable: refused, saying why.
 async fn ready_in_sandbox(node: &Arc<Node>, thread: &ThreadId, harness: &str, stopped: &mut crate::staging::Stopped) -> anyhow::Result<()> {
     ready_in_sandbox_until(node, thread, harness, thread_stopped(stopped)).await
 }
@@ -5877,7 +5951,9 @@ pub(crate) async fn ready_in_sandbox_until(node: &Arc<Node>, thread: &ThreadId, 
         kept_note(node, thread, &what, &name, said.as_deref());
         return Ok(());
     }
-    install_note(node, thread, &what, &name, InstallStatus::Installing);
+    // An older build its turn can run on: an update, worth only a short wait.
+    let has_fallback = pinned.is_some() && present_build(node, harness).await.is_some();
+    install_note(node, thread, &what, &name, if has_fallback { InstallStatus::Updating } else { InstallStatus::Installing });
     let (on, slug, thread) = (node.clone(), harness.to_owned(), thread.clone());
     until_stop(stop, async move {
         // Looked at again once this turn holds the install lock: a turn
@@ -5892,15 +5968,23 @@ pub(crate) async fn ready_in_sandbox_until(node: &Arc<Node>, thread: &ThreadId, 
             .shared
             .harness_installs
             .ensure(&slug, installed, || async {
-                tracing::info!(harness = %slug, "this sandbox has no {slug}: installing it before its turn");
+                let most = has_fallback.then_some(STALE_UPGRADE_WAIT);
+                match most {
+                    Some(most) => tracing::info!(harness = %slug, "this sandbox's {slug} is older than its pin: updating it before its turn (timeout {} s)", most.as_secs()),
+                    None => tracing::info!(harness = %slug, "this sandbox has no {slug}: installing it before its turn"),
+                }
                 let order = HarnessOrder { id: format!("sandbox-turn:{slug}"), harness: slug.clone(), version: None, source: None };
-                let installed = install(&on, order).await.map_err(|err| format!("{name} could not be installed in this sandbox: {err:#}"));
+                let installed = install_with_timeout(&on, order, most).await.map_err(|err| format!("{name} could not be installed in this sandbox: {err:#}"));
                 // Noted while the lock is held, so a turn queued behind this
                 // one sees it: an install that ended well but left nothing
                 // the engine runs failed too.
                 if let Some((id, version)) = &pinned {
-                    let failed = installed.is_err() || !runs_here(&on, &slug).await;
-                    note_failed_upgrade(id, version, failed.then(std::time::Instant::now));
+                    if installed.is_err() || !runs_here(&on, &slug).await {
+                        let wait = on.shared.failed_upgrades.failed(id, version, clock_ms());
+                        tracing::info!(harness = %slug, "its install failed: while a build of it runs here, not tried again for {} s", wait.as_secs());
+                    } else {
+                        on.shared.failed_upgrades.forget(id, version);
+                    }
                 }
                 installed
             })
@@ -6189,6 +6273,12 @@ fn antigravity_on_cli(node: &Node, harness: &str, token: &str, model: Option<&st
 }
 
 async fn install(node: &Arc<Node>, order: HarnessOrder) -> anyhow::Result<()> {
+    install_with_timeout(node, order, None).await
+}
+
+/// [`install`], a harness's own install command ended after `most` where its
+/// settings give it longer ([`setup::install_with_timeout`]).
+async fn install_with_timeout(node: &Arc<Node>, order: HarnessOrder, most: Option<Duration>) -> anyhow::Result<()> {
     // Said at once, whoever asks: no installer is started to find it out.
     if let Some(refused) = unbuilt(&node.shared.settings(), &order, crate::harness_install::platform()) {
         let why = refused.error.clone().unwrap_or_default();
@@ -6199,7 +6289,7 @@ async fn install(node: &Arc<Node>, order: HarnessOrder) -> anyhow::Result<()> {
     let own = node.shared.settings().harnesses.into_iter().find(|table| table.harness == order.harness).and_then(|table| table.setup);
     if let Some((own, plan)) = own.and_then(|own| Some((own.clone(), own.install?))) {
         anyhow::ensure!(order.source.is_none(), "{} is installed by its own command; another source is not supported", order.harness);
-        return setup::install(node, &order, &own, &plan).await;
+        return setup::install_with_timeout(node, &order, &own, &plan, most).await;
     }
     anyhow::ensure!(
         order.source.is_none(),
@@ -7329,21 +7419,71 @@ mod tests {
         }
     }
 
-    /// A failed update is not tried again for [`STALE_UPGRADE_BACKOFF`],
-    /// per harness and pin; one that succeeds forgets it.
+    /// A failed update waits 10 minutes, then twice as long each time it
+    /// fails again, up to 6 hours.
     #[test]
-    fn a_failed_update_backs_off_for_a_while() {
-        let now = std::time::Instant::now();
-        let (id, pin) = ("pi", "backoff-test-1.0.0");
-        assert!(!upgrade_backing_off(id, pin, now));
-        note_failed_upgrade(id, pin, Some(now));
-        assert!(upgrade_backing_off(id, pin, now));
-        assert!(upgrade_backing_off(id, pin, now + STALE_UPGRADE_BACKOFF - Duration::from_secs(1)));
-        assert!(!upgrade_backing_off(id, pin, now + STALE_UPGRADE_BACKOFF), "expired");
-        assert!(!upgrade_backing_off(id, "another-pin", now), "per pin");
-        assert!(!upgrade_backing_off("codex", pin, now), "per harness");
-        note_failed_upgrade(id, pin, None);
-        assert!(!upgrade_backing_off(id, pin, now), "a success forgets it");
+    fn a_failed_update_waits_twice_as_long_each_time_up_to_six_hours() {
+        let place = crate::node::test_node::Place::new("upgrade-backoff");
+        let failed = FailedUpgrades::in_folder(&place.data());
+        let (id, pin) = ("pi", "1.0.0");
+        let mut now = 1_798_000_000_000;
+        assert!(!failed.backing_off(id, pin, now));
+        for minutes in [10, 20, 40, 80, 160, 320, 360, 360] {
+            let wait = Duration::from_secs(minutes * 60);
+            assert_eq!(failed.failed(id, pin, now), wait);
+            let ms = wait.as_millis() as u64;
+            assert!(failed.backing_off(id, pin, now) && failed.backing_off(id, pin, now + ms - 1), "{minutes} minutes");
+            assert!(!failed.backing_off(id, pin, now + ms), "{minutes} minutes are over");
+            now += ms;
+        }
+        assert_eq!(upgrade_backoff(u32::MAX), STALE_UPGRADE_BACKOFF_MAX);
+    }
+
+    /// Failures are counted per harness and per pin, and one that succeeds
+    /// forgets its own alone.
+    #[test]
+    fn a_failed_update_is_of_its_harness_and_pin_and_a_success_forgets_it() {
+        let place = crate::node::test_node::Place::new("upgrade-backoff-keys");
+        let failed = FailedUpgrades::in_folder(&place.data());
+        let now = 1_798_000_000_000;
+        failed.failed("pi", "1.0.0", now);
+        assert!(!failed.backing_off("pi", "1.1.0", now), "per pin");
+        assert!(!failed.backing_off("codex", "1.0.0", now), "per harness");
+        failed.failed("codex", "1.0.0", now);
+        failed.failed("pi", "1.0.0", now);
+        failed.forget("pi", "1.0.0");
+        assert!(!failed.backing_off("pi", "1.0.0", now), "a success forgets it");
+        assert!(failed.backing_off("codex", "1.0.0", now), "and no other's");
+        assert_eq!(failed.failed("pi", "1.0.0", now), STALE_UPGRADE_BACKOFF_FIRST, "counted anew");
+    }
+
+    /// A node started again on the same folder goes on waiting, and its next
+    /// failure waits longer. A file it cannot read, or a time set by a clock
+    /// since put back, holds nothing up.
+    #[test]
+    fn a_failed_update_still_waits_after_the_node_starts_again() {
+        let place = crate::node::test_node::Place::new("upgrade-backoff-kept");
+        let file = place.data().join("sandbox-upgrade-backoff.json");
+        let now = 1_798_000_000_000;
+        let first = FailedUpgrades::in_folder(&place.data());
+        first.failed("codex", "1.0.0", now);
+        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept, json!({ "codex": { "1.0.0": { "failures": 1, "retry_after_ms": now + 600_000 } } }));
+
+        let again = FailedUpgrades::in_folder(&place.data());
+        assert!(again.backing_off("codex", "1.0.0", now + 599_999));
+        assert!(!again.backing_off("codex", "1.0.0", now + 600_000));
+        assert_eq!(again.failed("codex", "1.0.0", now + 600_000), Duration::from_secs(1200), "its second in a row");
+        assert!(!again.backing_off("codex", "1.0.0", now - 86_400_000), "the clock was put back a day");
+        again.forget("codex", "1.0.0");
+        assert!(!FailedUpgrades::in_folder(&place.data()).backing_off("codex", "1.0.0", now), "forgotten on disk too");
+
+        std::fs::write(&file, "{ not json").unwrap();
+        let broken = FailedUpgrades::in_folder(&place.data());
+        assert!(!broken.backing_off("codex", "1.0.0", now));
+        broken.failed("codex", "1.0.0", now);
+        assert!(FailedUpgrades::in_folder(&place.data()).backing_off("codex", "1.0.0", now), "written whole again");
+        assert!(!place.data().join("sandbox-upgrade-backoff.json.tmp").exists());
     }
 
     /// A turn queued behind an update that fails sees that failure once it
@@ -7353,20 +7493,28 @@ mod tests {
     async fn a_turn_queued_behind_a_failed_update_does_not_try_it_again() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let installs = Arc::new(crate::sandbox_server::HarnessInstalls::default());
-        let (id, pin) = ("pi", "queued-backoff-test-1.0.0");
+        let place = crate::node::test_node::Place::new("upgrade-backoff-queued");
+        let upgrades = Arc::new(FailedUpgrades::in_folder(&place.data()));
+        let (id, pin) = ("pi", "1.0.0");
         let tries = Arc::new(AtomicUsize::new(0));
         let (started, has_started) = tokio::sync::oneshot::channel::<()>();
         let (release, released) = tokio::sync::oneshot::channel::<()>();
-        let looks = move || async move { upgrade_backing_off(id, pin, std::time::Instant::now()) };
+        let looks = {
+            let upgrades = upgrades.clone();
+            move || {
+                let upgrades = upgrades.clone();
+                async move { upgrades.backing_off(id, pin, clock_ms()) }
+            }
+        };
         let first = {
-            let (installs, tries) = (installs.clone(), tries.clone());
+            let (installs, tries, looks) = (installs.clone(), tries.clone(), looks.clone());
             tokio::spawn(async move {
                 installs
                     .ensure(id, looks, || async move {
                         tries.fetch_add(1, SeqCst);
                         let _ = started.send(());
                         let _ = released.await;
-                        note_failed_upgrade(id, pin, Some(std::time::Instant::now()));
+                        upgrades.failed(id, pin, clock_ms());
                         Err::<(), _>("offline".to_owned())
                     })
                     .await
@@ -7390,7 +7538,6 @@ mod tests {
         assert_eq!(first.await.unwrap(), Err("offline".to_owned()));
         assert_eq!(second.await.unwrap(), Ok(false), "it backs off: nothing installed");
         assert_eq!(tries.load(SeqCst), 1, "the failed update is tried once");
-        note_failed_upgrade(id, pin, None);
     }
 
     /// A build its settings rule out never runs in place of its update.

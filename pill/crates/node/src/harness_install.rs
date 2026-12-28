@@ -14,7 +14,8 @@
 //! - **Atomic.** Each install is staged in a `.tmp-*` folder beside where it
 //!   goes, its `.pill-install-ok` (the digest it was checked against)
 //!   written last, then renamed into `<dir>/<harness>/<version>`; a failure
-//!   leaves nothing behind ([`TmpGuard`]). The entrypoint
+//!   leaves nothing behind ([`TmpGuard`]), and what an install that was
+//!   killed left is swept ([`sweep_stale_tmps`]). The entrypoint
 //!   `<dir>/bin/<bin>` (`<bin>.cmd` on Windows) is a small wrapper, written
 //!   aside and renamed.
 //! - **Idempotent.** A completed install whose marker holds the digest
@@ -576,6 +577,62 @@ fn make_writable(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// How old a staging entry whose process cannot be asked about must be to be
+/// swept: longer than any install takes.
+const STALE_AFTER: Duration = Duration::from_secs(2 * 3600);
+
+/// Removes what installs into `dir` that were killed (out of time, out of
+/// memory: no [`TmpGuard`] ran) left half-made: `.tmp-*` in it, and `.tmp-*`
+/// and `.verify-*` in its `bin`. Never one of a process still there (another
+/// harness installing meanwhile, or this one). At best: one that will not go
+/// is left for the next sweep.
+pub fn sweep_stale_tmps(dir: &Path) {
+    for (folder, prefixes) in [(dir.to_path_buf(), &[".tmp-"][..]), (dir.join("bin"), &[".tmp-", ".verify-"][..])] {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if prefixes.iter().any(|prefix| name.starts_with(prefix)) && stale(&name, &entry.path()) {
+                drop(TmpGuard::new(entry.path()));
+            }
+        }
+    }
+}
+
+/// Whether the staging entry `name` at `path` is no running install's: its
+/// process is gone, or, where that cannot be told, it is older than
+/// [`STALE_AFTER`].
+fn stale(name: &str, path: &Path) -> bool {
+    match tmp_pid(name).and_then(process_there) {
+        Some(there) => !there,
+        None => std::fs::symlink_metadata(path).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > STALE_AFTER)),
+    }
+}
+
+/// The process that made a staging entry: the number right before the UUID
+/// in its name, whatever comes after (`.verify-<pid>-<uuid>-<command>`) or
+/// before (`.tmp-<harness>-<version>-<pid>-<uuid>`).
+fn tmp_pid(name: &str) -> Option<i32> {
+    let parts: Vec<&str> = name.split('-').collect();
+    let uuid = parts.iter().rposition(|part| part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    parts[uuid.checked_sub(1)?].parse().ok().filter(|pid| *pid > 0)
+}
+
+/// Whether process `pid` is there; one that ended and waits to be reaped is
+/// not. None where the system is not asked.
+#[cfg(unix)]
+fn process_there(pid: i32) -> Option<bool> {
+    // SAFETY: signal 0 only asks whether the process is there.
+    let there = unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    let ended = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with(['Z', 'X'])));
+    Some(there && !ended())
+}
+
+#[cfg(not(unix))]
+fn process_there(_pid: i32) -> Option<bool> {
+    None
+}
+
 /// Whether `folder` holds a completed install: its marker holds `expected`
 /// (any `sha512-`/`sha256:` digest where none is expected: a named
 /// version, checked when it was installed) and its entry runs.
@@ -612,6 +669,7 @@ pub fn install(harness: &str, dir: &Path, version: Option<&str>, system: Option<
     std::fs::create_dir_all(dir).map_err(|err| anyhow::anyhow!("cannot make {}: {err}", dir.display()))?;
     // Never Windows' `\\?\` form: npm and a batch file take no such path.
     let dir = zeron_harness::plain_path(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+    sweep_stale_tmps(&dir);
     if let Some(system) = system.filter(|system| std::fs::canonicalize(system).map_or(true, |at| at != dir)) {
         let linked = crate::sandbox_server::link_system_harnesses(system, &dir);
         if !linked.is_empty() {
@@ -1282,6 +1340,82 @@ mod tests {
             assert_eq!(muse.digest(), Some(format!("sha256:{}", platforms[platform].1)));
         }
         assert!(pin("antigravity").is_none() && pin("cursor").is_none() && pin("nope").is_none());
+    }
+
+    #[test]
+    fn a_staging_entrys_process_is_the_number_before_its_uuid() {
+        let uuid = uuid::Uuid::new_v4().simple().to_string();
+        for (name, pid) in [
+            (format!(".tmp-codex-0.200.0-4321-{uuid}"), Some(4321)),
+            (format!(".tmp-codex-security-1.0.0-beta-2-4321-{uuid}"), Some(4321)),
+            (format!(".tmp-verify-home-4321-{uuid}"), Some(4321)),
+            (format!(".tmp-claude-4321-{uuid}"), Some(4321)),
+            (format!(".verify-4321-{uuid}-claude"), Some(4321)),
+            (format!(".verify-4321-{uuid}-codex-security.cmd"), Some(4321)),
+            (format!(".tmp-codex-{uuid}"), None),
+            (format!(".tmp-codex-0-{uuid}"), None),
+            (format!(".tmp-codex-99999999999-{uuid}"), None),
+            (".tmp-codex-4321".to_owned(), None),
+            (".tmp-".to_owned(), None),
+        ] {
+            assert_eq!(tmp_pid(&name), pid, "{name}");
+        }
+    }
+
+    /// What a killed install left goes, read-only folders and all; what a
+    /// process still there is making stays, as does anything that is no
+    /// staging entry, and one whose process cannot be told until it is old.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_killed_install_left_is_swept_and_a_running_ones_is_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("pill-sweep-{}", uuid::Uuid::new_v4().simple()));
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        // Past any system's highest: no such process.
+        let gone = 2_000_000_000;
+        // One that ended and is not reaped yet: a zombie, as good as gone.
+        let mut zombie = Command::new("true").spawn().unwrap();
+        assert!(ends(zombie.id() as i32));
+        let here = std::process::id();
+        let uuid = || uuid::Uuid::new_v4().simple().to_string();
+        let staged = |pid: u32| {
+            let made = [dir.join(format!(".tmp-codex-0.200.0-{pid}-{}", uuid())), dir.join(format!(".tmp-verify-home-{pid}-{}", uuid())), bin.join(format!(".tmp-codex-{pid}-{}", uuid())), bin.join(format!(".verify-{pid}-{}-codex", uuid()))];
+            for folder in &made[..2] {
+                let deep = folder.join("pkg/node_modules");
+                std::fs::create_dir_all(&deep).unwrap();
+                std::fs::write(deep.join("file"), "x").unwrap();
+                std::fs::set_permissions(deep.join("file"), std::fs::Permissions::from_mode(0o444)).unwrap();
+                std::fs::set_permissions(&deep, std::fs::Permissions::from_mode(0o555)).unwrap();
+            }
+            for file in &made[2..] {
+                std::fs::write(file, "#!/bin/sh\n").unwrap();
+            }
+            made
+        };
+        let (dead, running) = (staged(gone), staged(here));
+        let unreaped = if cfg!(target_os = "linux") { staged(zombie.id()).to_vec() } else { Vec::new() };
+        let (young, old) = (dir.join(".tmp-codex"), dir.join(".tmp-older"));
+        for file in [&young, &old] {
+            std::fs::write(file, "").unwrap();
+        }
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - STALE_AFTER - Duration::from_secs(60)).unwrap();
+        let others = [dir.join("codex/0.200.0"), dir.join("node/.tmp-node-22.0.0-1-x"), bin.join("codex")];
+        for other in &others {
+            std::fs::create_dir_all(other).unwrap();
+        }
+
+        sweep_stale_tmps(&dir);
+        for path in dead.iter().chain(&unreaped).chain([&old]) {
+            assert!(std::fs::symlink_metadata(path).is_err(), "{} was left", path.display());
+        }
+        for path in running.iter().chain([&young]).chain(&others) {
+            assert!(path.exists(), "{} was taken", path.display());
+        }
+        zombie.wait().unwrap();
+        // No folder there: nothing to do.
+        sweep_stale_tmps(&dir.join("missing"));
+        drop(TmpGuard::new(dir));
     }
 
     #[test]
