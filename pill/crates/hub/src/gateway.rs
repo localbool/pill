@@ -1166,17 +1166,26 @@ pub(crate) fn probation_holds(pending: &Path) -> bool {
     }
 }
 
-/// Whether the watchdog has moved an update's probation ([`PENDING_FILE`]
-/// at `pending`) on to the gateway's stage, now or before a reload or a
+/// Whether the watchdog knows an update's probation ([`PENDING_FILE`] at
+/// `pending`) to have started a gateway, now or before a reload, a stop or a
 /// restart of its own: its `stage` is [`PENDING_STAGE_GATEWAY`], or it says
-/// `gateway_entered`. A gateway on the program file on disk, or one started
-/// fresh, may then be one the update started, not yet seen to come up: it
-/// is watched as a replacement is.
+/// `gateway_entered` (that stage was entered, or a hub said in its own stage
+/// that it had started a replacement already). A gateway on the program file
+/// on disk may then be that one, not yet seen to come up: it is watched as a
+/// replacement is. One started before the watchdog asked is known by its
+/// record ([`awaits_hello`]).
 pub(crate) fn pending_gateway_entered(pending: &Path) -> bool {
     std::fs::read(pending)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .is_some_and(|p| p["stage"] == PENDING_STAGE_GATEWAY || p["gateway_entered"] == true)
+}
+
+/// Which update is on probation ([`PENDING_FILE`] at `pending`): when it
+/// began (`at`), which the watchdog keeps through every reload and restart.
+/// None: no update is, or its file does not say.
+fn pending_at(pending: &Path) -> Option<i64> {
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(pending).ok()?).ok()?["at"].as_i64()
 }
 
 /// Where the replacement of a gateway on another program file is, as
@@ -1743,16 +1752,42 @@ fn sha256_of(path: &Path) -> Option<String> {
 struct ProgramRecord {
     pid: u32,
     program: ProgramId,
+    /// It was started as a replacement on an update's probation, and has
+    /// not said hello on the link yet: which update ([`pending_at`]), so one
+    /// left from an earlier update says nothing about a later one, which
+    /// never replaced this gateway. None: it said hello, or was not started
+    /// so (or by a hub from before this).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    awaiting_hello: Option<i64>,
 }
 
 fn read_program_record(path: &Path) -> Option<ProgramRecord> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// Writes down that the gateway running as `pid` runs `program`.
-fn write_program_record(data: &Path, pid: u32, program: ProgramId) -> Result<(), String> {
-    let record = serde_json::to_string(&ProgramRecord { pid, program }).map_err(|err| err.to_string())?;
+/// Writes down that the gateway running as `pid` runs `program`, and the
+/// update it is still to say hello for, if any.
+fn write_program_record(data: &Path, pid: u32, program: ProgramId, awaiting_hello: Option<i64>) -> Result<(), String> {
+    let record = serde_json::to_string(&ProgramRecord { pid, program, awaiting_hello }).map_err(|err| err.to_string())?;
     private(&data.join(PROGRAM_FILE), &record)
+}
+
+/// Whether the gateway running as `pid` was started as a replacement by the
+/// update on probation now (`pending`), and has not said hello since: a hub
+/// that reloads before the watchdog asks it leaves this for the next one.
+fn awaits_hello(data: &Path, pid: u32, pending: &Path) -> bool {
+    read_program_record(&data.join(PROGRAM_FILE))
+        .filter(|record| record.pid == pid)
+        .and_then(|record| record.awaiting_hello)
+        .is_some_and(|at| pending_at(pending) == Some(at))
+}
+
+/// Writes down that the gateway running as `pid` has said hello.
+fn said_hello(data: &Path, pid: u32) {
+    let Some(record) = read_program_record(&data.join(PROGRAM_FILE)).filter(|record| record.pid == pid && record.awaiting_hello.is_some()) else { return };
+    if let Err(why) = write_program_record(data, pid, record.program, None) {
+        eprintln!("pill-hub: that the gateway (process {pid}) said hello could not be written down: {why}");
+    }
 }
 
 /// Whether the gateway running as `pid` runs the program file on disk now.
@@ -1793,7 +1828,7 @@ fn runs(data: &Path, pid: u32, program: &Path) -> Runs {
         return match ProgramId::read(program) {
             Some(now) if now.sha256.as_deref() == Some(held) => {
                 eprintln!("pill-hub: {} was put in place again with the same build: the gateway (process {pid}) runs it already", program.display());
-                if let Err(why) = write_program_record(data, pid, now) {
+                if let Err(why) = write_program_record(data, pid, now, record.awaiting_hello) {
                     eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
                 }
                 Runs::Current
@@ -1804,7 +1839,7 @@ fn runs(data: &Path, pid: u32, program: &Path) -> Runs {
     let said = runs_as_the_system_says(pid, program, &on_disk);
     if said == Runs::Current {
         if let Some(now) = ProgramId::read(program) {
-            if let Err(why) = write_program_record(data, pid, now) {
+            if let Err(why) = write_program_record(data, pid, now, None) {
                 eprintln!("pill-hub: which program file the gateway runs could not be written down: {why}");
             }
         }
@@ -2216,11 +2251,12 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 set(&|now| now.upgrade = Upgrade::None);
             }
             match said {
-                Runs::Current if pending_gateway_entered(&pending) => {
+                Runs::Current if pending_gateway_entered(&pending) || awaits_hello(&keeping.data, pid, &pending) => {
                     // The update's gateway, started by the hub before a
-                    // reload or a restart of the watchdog in the gateway's
-                    // stage: it has not been seen to come up yet, and is
-                    // watched as the replacement it is.
+                    // reload or a restart of the watchdog, in the gateway's
+                    // stage or already in the hub's own: the watchdog has
+                    // not seen it come up yet, or it never said hello, and
+                    // it is watched as the replacement it is.
                     eprintln!("pill-hub: the gateway of an earlier start (process {pid}) runs the program file on disk, started on the update's probation: it is watched until it runs well");
                     set(&|now| {
                         now.replacing = true;
@@ -2306,7 +2342,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     now.replacing
                 };
                 if replacing {
-                    tokio::spawn(watch_replacement(pid, link.clone(), process.clone(), stopping.clone()));
+                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone()));
                 }
                 // Not this process's child, so it cannot be waited for: it
                 // is looked at.
@@ -2385,8 +2421,13 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 let pid = child.id();
                 if let Some(pid) = pid {
                     let _ = private(&pid_file, &pid.to_string());
+                    // A replacement on probation is written down as one
+                    // until it says hello: the watchdog may not have asked
+                    // by the time this hub reloads.
+                    let replacing = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replacing;
+                    let awaiting_hello = if replacing { pending_at(&pending) } else { None };
                     let written = match started_from.clone() {
-                        Some(program) => write_program_record(&keeping.data, pid, program),
+                        Some(program) => write_program_record(&keeping.data, pid, program, awaiting_hello),
                         None => std::fs::remove_file(keeping.data.join(PROGRAM_FILE)).or_else(|err| match err.kind() {
                             std::io::ErrorKind::NotFound => Ok(()),
                             _ => Err(err),
@@ -2421,7 +2462,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     return;
                 }
                 if let (true, Some(pid)) = (replacing, pid) {
-                    tokio::spawn(watch_replacement(pid, link.clone(), process.clone(), stopping.clone()));
+                    tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone()));
                 }
                 match child.wait().await {
                     Ok(status) => format!("{status}"),
@@ -2475,7 +2516,8 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
 /// [`REPLACEMENT_HELLO`] and keeps running for [`RAN_WELL`]. One that does
 /// not say hello is said to be in trouble; one that then runs well is
 /// trouble no more. Its exits are counted where they are seen, in [`keep`].
-async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
+/// Its hello is written down ([`said_hello`]), for a hub that starts next.
+async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
     let started = Instant::now();
     let still = || process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).pid == Some(pid);
     let mut said = false;
@@ -2488,6 +2530,9 @@ async fn watch_replacement(pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Proc
             let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if now.pid == Some(pid) {
                 now.upgrade = Upgrade::Ready;
+                // Under the lock: the keeper notes that this one exited
+                // before it writes another's record.
+                said_hello(&data, pid);
             }
             break;
         }
@@ -4184,7 +4229,7 @@ mod tests {
         let running = gateway_command(program, &setup).spawn().unwrap();
         let pid = running.id();
         std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
-        write_program_record(data, pid, started_from).unwrap();
+        write_program_record(data, pid, started_from, None).unwrap();
         (running, pid)
     }
 
@@ -4391,7 +4436,7 @@ mod tests {
         let running = gateway_command(program, &setup).spawn().unwrap();
         let pid = running.id();
         std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
-        write_program_record(data, pid, started_from).unwrap();
+        write_program_record(data, pid, started_from, None).unwrap();
         (running, setup)
     }
 
@@ -4513,7 +4558,7 @@ mod tests {
         let me = std::process::id();
 
         // Written down by the hub that started it: the same file is current.
-        let record = |pid: u32, of: &Path| write_program_record(&dir, pid, ProgramId::read(of).unwrap()).unwrap();
+        let record = |pid: u32, of: &Path| write_program_record(&dir, pid, ProgramId::read(of).unwrap(), None).unwrap();
         record(me, &program);
         assert_eq!(runs(&dir, me, &program), Runs::Current);
         // An update moves it aside and puts another in its place.
@@ -4535,7 +4580,7 @@ mod tests {
         // A record from before contents were read: another file is another.
         let mut old = ProgramId::of(&program).unwrap();
         old.ino += 1;
-        write_program_record(&dir, me, old).unwrap();
+        write_program_record(&dir, me, old, None).unwrap();
         assert!(matches!(runs(&dir, me, &program), Runs::Other(_)));
 
         // No record of this process (one for another, or none at all): the
@@ -4969,6 +5014,131 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// A hub that started a gateway on an update's probation (none ran, or
+    /// the old one exited while it was held) and reloads before the watchdog
+    /// asked it, so `pending.json` says nothing of that gateway: it is
+    /// written down as one still to say hello, the next hub watches it, and
+    /// once it has said hello the hub after that takes it as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_replacement_that_has_not_said_hello_is_watched_by_the_hub_after_an_early_reload() {
+        const PENDING: &str = r#"{"from":"0.1.0","to":"0.2.0","at":7,"stage":"hub","gateway_entered":false}"#;
+        for held in [false, true] {
+            let root = std::env::temp_dir().join(format!("pill-hub-early-reload-{held}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let pending = root.join(PENDING_FILE);
+            let awaiting = || read_program_record(&root.join(PROGRAM_FILE)).expect("no program record").awaiting_hello;
+            stand_in(&program, if held { "v1" } else { "v2" });
+            let old = if held { Some(updated(&root, &program, |program| stand_in(program, "v2")).await.0) } else { None };
+            std::fs::write(&pending, PENDING).unwrap();
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            if let Some(mut old) = old {
+                until("the old gateway was not held", || kept.view().stale.is_some()).await;
+                assert_eq!(awaiting(), None, "the old gateway was taken for the update's");
+                kill(old.id());
+                let _ = old.wait();
+            }
+            until("no gateway was started", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            let pid = view.pid.unwrap();
+            assert_eq!((view.upgrade, awaiting()), (Upgrade::Starting, Some(7)), "{view:?}");
+            kept.stop().await;
+            drop(kept);
+
+            // The hub the reload starts.
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            let view = kept.view();
+            assert_eq!((view.starts, view.upgrade, awaiting()), (0, Upgrade::Starting, Some(7)), "{view:?}");
+            let hello = Hello::say(&root, pid);
+            until("the gateway was not said to be ready once it said hello", || kept.view().upgrade == Upgrade::Ready).await;
+            assert_eq!(awaiting(), None, "its hello was not written down");
+            drop(hello);
+            kept.stop().await;
+            drop(kept);
+
+            // And the one after that: it came up, so there is nothing to watch.
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            assert_eq!(kept.view().upgrade, Upgrade::None, "{:?}", kept.view());
+            assert_eq!(std::fs::read_to_string(&pending).unwrap(), PENDING, "the keeper never touches the watchdog's file");
+            kept.stop().await;
+            kill(pid);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A gateway the update on probation did not start is never said to be
+    /// starting, so a rollback never stops it: one no update started, one an
+    /// earlier update did, or one with no probation, or none that says which
+    /// update it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_the_update_on_probation_did_not_start_is_taken_as_it_is() {
+        for (case, awaiting, pending) in [
+            ("unreplaced", None, Some(r#"{"at":7,"stage":"hub","gateway_entered":false}"#)),
+            ("earlier-update", Some(6), Some(r#"{"at":7,"stage":"hub","gateway_entered":false}"#)),
+            ("no-probation", Some(7), None),
+            ("unnamed-update", Some(7), Some(r#"{"stage":"hub"}"#)),
+        ] {
+            let root = std::env::temp_dir().join(format!("pill-hub-not-its-own-{case}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            stand_in(&program, "v1");
+            let (mut running, setup) = started_by_an_earlier_hub(&root, &program);
+            until("the gateway did not come up", || is_ours(running.id(), &setup)).await;
+            let pid = running.id();
+            write_program_record(&root, pid, ProgramId::read(&program).unwrap(), awaiting).unwrap();
+            if let Some(pending) = pending {
+                std::fs::write(root.join(PENDING_FILE), pending).unwrap();
+            }
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("the running gateway was not taken", || kept.view().adopted && kept.view().pid == Some(pid)).await;
+            let view = kept.view();
+            assert_eq!((view.upgrade, view.starts, view.recycled), (Upgrade::None, 0, 0), "{case}: {view:?}");
+            assert!(is_ours(pid, &setup), "{case}: the gateway was stopped");
+            kept.stop().await;
+            kill(pid);
+            let _ = running.wait();
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    /// A program record from a hub before `awaiting_hello` reads as one with
+    /// nothing to wait for, and one with nothing to wait for is written as
+    /// before. The same build put in place again keeps what it waits for.
+    #[test]
+    fn a_program_record_says_what_it_waits_for_only_where_it_does() {
+        let dir = scratch("program-record");
+        let file = dir.join(PROGRAM_FILE);
+        std::fs::write(&file, r#"{"pid":41,"program":{"dev":1,"ino":2,"size":3,"mtime":4,"mtime_nsec":5}}"#).unwrap();
+        let old = read_program_record(&file).expect("a record from before could not be read");
+        assert_eq!((old.pid, old.awaiting_hello), (41, None));
+        write_program_record(&dir, old.pid, old.program, None).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("awaiting_hello"));
+
+        let program = dir.join("pill-gateway");
+        stand_in(&program, "v1");
+        write_program_record(&dir, 41, ProgramId::read(&program).unwrap(), Some(7)).unwrap();
+        stand_in(&program, "v1");
+        assert_eq!(runs(&dir, 41, &program), Runs::Current);
+        let kept = read_program_record(&file).unwrap();
+        assert!(kept.program.same_file(&ProgramId::of(&program).unwrap()), "{kept:?}");
+        assert_eq!(kept.awaiting_hello, Some(7));
+        // Another process's hello is not this one's.
+        said_hello(&dir, 42);
+        assert_eq!(read_program_record(&file).unwrap().awaiting_hello, Some(7));
+        said_hello(&dir, 41);
+        assert_eq!(read_program_record(&file).unwrap().awaiting_hello, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
     /// A new program file that cannot be run at all is a replacement in
     /// trouble, said so after as many tries as one that keeps exiting.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5130,7 +5300,7 @@ mod tests {
         let running = gateway_command(program, &setup).spawn().unwrap();
         let pid = running.id();
         std::fs::write(data.join(PID_FILE), pid.to_string()).unwrap();
-        write_program_record(data, pid, started_from).unwrap();
+        write_program_record(data, pid, started_from, None).unwrap();
         (running, pid)
     }
 
