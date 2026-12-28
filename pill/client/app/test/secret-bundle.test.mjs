@@ -50,6 +50,8 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   // Its own strict policy beside it.
   const headers = readFileSync(join(DIST, "_headers"), "utf8");
   for (const rule of ["default-src 'none'", "script-src 'self'", "worker-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "Referrer-Policy: no-referrer", "Cache-Control: no-store"]) assert.ok(headers.includes(rule), rule);
+  // Pages' default `Access-Control-Allow-Origin: *` taken off every path.
+  assert.match(headers, /^\/\*\n(?:  .*\n)*?  ! Access-Control-Allow-Origin\n/m);
   // What a stable release publishes to secrets.pill.link (.github/workflows/deploy-app-pages.yml): the deploy's own check
   // takes this build, and it says what it was built from, which is read and never published.
   const deploy = (...args) => spawnSync("python3", ["-I", DEPLOY, "--project", "pill-secrets", "--dist", DIST, ...args], { encoding: "utf8" });

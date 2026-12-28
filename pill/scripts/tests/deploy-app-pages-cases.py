@@ -131,6 +131,9 @@ class Check(Builds):
             ("_headers", headers.replace("; frame-ancestors 'none'", ""), "the CSP is"),
             ("_headers", headers.replace("X-Frame-Options: DENY", "X-Frame-Options: SAMEORIGIN"), "x-frame-options is 'SAMEORIGIN', not 'DENY'"),
             ("_headers", headers.replace("  X-Robots-Tag: noindex\n", ""), "x-robots-tag is None"),
+            ("_headers", headers.replace("  ! Access-Control-Allow-Origin\n", ""), "_headers /: access-control-allow-origin is '*', not taken off"),
+            ("_headers", headers.replace("  ! Access-Control-Allow-Origin\n", "  !Access-Control-Allow-Origin\n"), "access-control-allow-origin is '*', not taken off"),
+            ("_headers", headers + "  Access-Control-Allow-Origin: https://evil.example\n", "_headers /assets/test.js: access-control-allow-origin is 'https://evil.example'"),
             ("_headers", headers.replace("Cache-Control: no-store, no-cache, must-revalidate", "Cache-Control: public, max-age=60"), "may be stored"),
             ("_headers", headers.replace("  ! Cache-Control\n", ""), "not cached as immutable"),
             ("_headers", headers.replace("camera=()", "camera=(self)"), "Permissions-Policy is"),
@@ -214,6 +217,25 @@ class Release(Builds):
         # And is published: past every check, to Cloudflare, which is out of reach here.
         env = {"GITHUB_ACTIONS": "true", "CLOUDFLARE_API_TOKEN": "t", "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9"}
         self.assertIn("/pill-app/upload-token", run("--project", "pill-app", "--dist", root, "--source", public, "--account", "acc", **env).stderr)
+
+    def test_a_release_that_keeps_pages_own_cors_header_still_goes_out(self):
+        # As v1.0.2 was: its secret form does not take Access-Control-Allow-Origin off.
+        root, public = self.cut("pill-secrets", "cors", lambda text: text.replace("  ! Access-Control-Allow-Origin\n", ""))
+        self.assertTrue(pages.check(root, "pill-secrets"), "today's rules refuse it")
+        self.assertEqual(pages.check(root, "pill-secrets", public), [])
+
+    def test_the_sandbox_pages_other_loads_are_none_or_left_out(self):
+        # Each stands in for a directive the floor holds, or for default-src: said, it is 'none' alone.
+        for directive in ("style-src-elem", "worker-src", "child-src", "manifest-src"):
+            said = lambda sources: lambda text: text.replace("sandbox allow-scripts allow-forms;", f"sandbox allow-scripts allow-forms; {directive} {sources};")
+            with self.subTest(directive=directive, sources="'none'"):
+                root, public = self.cut("pill-app", f"{directive}-none", said("'none'"))
+                self.assertEqual(pages.check(root, "pill-app", public), [])
+            for i, sources in enumerate(("https:", "'self'", "blob:", "'unsafe-inline'", "'none' https://evil.example")):
+                with self.subTest(directive=directive, sources=sources):
+                    root, public = self.cut("pill-app", f"{directive}-{i}", said(sources))
+                    for page in pages.SANDBOX_PATHS:
+                        self.refused("pill-app", root, public, f"{page}: the CSP's {directive} is")
 
     def test_the_exact_rules_growing_never_reach_a_release(self):
         # Every exact rule made stricter than today's sources, one at a time and then all at once.

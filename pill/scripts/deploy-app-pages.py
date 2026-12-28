@@ -305,6 +305,10 @@ SECRETS_HEADERS = {
     "cross-origin-opener-policy": "same-origin",
     "x-robots-tag": "noindex",
 }
+# What Pages adds to every answer unless a rule takes it off: any site's script
+# could read the page. Asked of this checkout alone, not of a release
+# (FLOOR_SECRETS): v1.0.2 and older do not take it off, and may be gone back to.
+PAGES_CORS = {"access-control-allow-origin": "*"}
 SECRETS_PERMISSIONS = {"camera": "()", "geolocation": "()", "microphone": "()", "payment": "()", "usb": "()"}
 # Its page: at /, as /index.html, and at a hub's id, which Pages answers with it.
 SECRETS_PAGES = ("/", "/index.html", "/" + "a" * 32)
@@ -351,13 +355,15 @@ FLOOR_SECRETS = {
 # The app's two pages with a policy of their own, where a release has them. The
 # sandbox host page never keeps the app's origin, and loads nothing from the
 # network, whichever directive would let it; the sign-in return page runs
-# nothing but the script it holds (its hash is added).
+# nothing but the script it holds (its hash is added). None among a directive's
+# sources: it may be left out, another here then standing in for it.
 FLOOR_SANDBOX = {
     "sandbox": {"allow-scripts", "allow-forms"},
     "frame-ancestors": {"'self'", "'none'"},
     **{directive: {"'unsafe-inline'", "'none'"} for directive in ("script-src", "style-src")},
     **{directive: {"data:", "blob:", "'none'"} for directive in ("img-src", "font-src", "media-src")},
     **{directive: {"'none'"} for directive in ("default-src", "connect-src", "frame-src", "object-src", "base-uri", "form-action")},
+    **{directive: {"'none'", None} for directive in ("style-src-elem", "worker-src", "child-src", "manifest-src")},
 }
 FLOOR_BOUNCE = {directive: {"'none'"} for directive in ("default-src", "base-uri", "form-action", "frame-ancestors")}
 FLOOR_SECRETS_NEVER = (
@@ -512,11 +518,12 @@ def path_matches(rule, host, path):
     return rule["rx"].match(f"https://{host}{path}" if rule["path"].startswith("https://") else path) is not None
 
 
-def served_headers(rules, host, path):
+def served_headers(rules, host, path, default=()):
     """The headers Pages sends for `path` at `host` from _headers: every rule
     that matches, in the order kept, takes off its `! ` names, then adds its
-    own (a header said again is joined to what is there with a comma)."""
-    out = {}
+    own (a header said again is joined to what is there with a comma). With
+    `default`, over the headers Pages would send of itself."""
+    out = dict(default)
     for r in rules:
         if not path_matches(r, host, path):
             continue
@@ -774,7 +781,10 @@ def check_secrets(root, project=SECRETS_PROJECT):
         for host in hosts_of(project):
             at = (lambda page: page) if host == SECRETS_HOST else (lambda page, host=host: f"https://{host}{page}")
             for page in SECRETS_PAGES + (ASSET_PATH,):
-                got = served_headers(rules, host, page)
+                got = served_headers(rules, host, page, PAGES_CORS)
+                for name in PAGES_CORS:
+                    if name in got:
+                        wrong.append(f"_headers {at(page)}: {name} is {got[name]!r}, not taken off (`! Access-Control-Allow-Origin`): Pages lets any site's script read the page")
                 for name, value in SECRETS_HEADERS.items():
                     if got.get(name) != value:
                         wrong.append(f"_headers {at(page)}: {name} is {got.get(name)!r}, not {value!r}")
@@ -826,14 +836,15 @@ def as_source(root, source, secrets, wrong):
 
 
 def hold_csp(csp, floor, where, wrong):
-    """A policy against its floor: each directive there, with no source but its own."""
+    """A policy against its floor: each directive there (or left out, where None
+    is among its sources), with no source but its own."""
     policy = parse_csp(csp, where, wrong)
     for directive, may in floor.items():
         have = policy.get(directive)
         # A hash is compared as written; keywords and schemes in any case.
         over = None if have is None else [w for w in have if w not in may and w.lower() not in may]
-        if have is None or over:
-            wrong.append(f"_headers {where}: the CSP's {directive} is {'missing' if have is None else ' '.join(have)!r}: every release's holds {' or '.join(sorted(may)) or 'nothing'} alone")
+        if over or (have is None and None not in may):
+            wrong.append(f"_headers {where}: the CSP's {directive} is {'missing' if have is None else ' '.join(have)!r}: every release's holds {' or '.join(sorted(w for w in may if w)) or 'nothing'} alone")
     for directive, what in SCRIPT_OVERRIDES.items():
         if directive in policy:
             wrong.append(f"_headers {where}: the CSP names {directive}, which takes script-src's place for {what}")
