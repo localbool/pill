@@ -1203,7 +1203,9 @@ describe("the wiring, read from its source", () => {
     const src = code(thread);
     const set = src.slice(src.indexOf("const setOutlineOpen = "), src.indexOf("\n  };", src.indexOf("const setOutlineOpen = ")));
     assert.match(set, /setOutlineShown\(on\);\s*setOutlinePinned\(on && pinned\);\s*if \(!on\) return void setOutlineFilter\("all"\);/);
-    assert.match(src, /\(\) => !!covered\(\),\s*\(on\) => \{\s*if \(!on\) return;\s*setAssetsOpen\(false\);\s*setOutlineOpen\(false\);\s*\},/);
+    // Covered, or its pane kept out of sight (shell/keptPanes.ts).
+    assert.match(src, /const hidden = \(\) => covered\(\) \|\| parked\(\);/);
+    assert.match(src, /\(\) => hidden\(\),\s*\(on\) => \{\s*if \(!on\) return;\s*setAssetsOpen\(false\);\s*setOutlineOpen\(false\);\s*\},/);
   });
 
   // itm_01MATJXN: two calls within two frames each had a pair of their own, and the first's took the second's hold away.
