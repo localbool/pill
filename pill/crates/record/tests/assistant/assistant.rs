@@ -7304,8 +7304,8 @@ fn not_them_after_an_approval_in_part_leaves_it_to_be_undone() {
     }
 }
 
-/// Someone let in for part of what they wrote, then the pre-approval given
-/// another number, their handle taken off them, and the pre-approval another
+/// Someone pre-approved by name let in for part of what they wrote, then the
+/// pre-approval given a number, their handle taken off them, and the pre-approval another
 /// number again: undone one by one, newest first, all of it goes back, though
 /// the match went with the last number and no undo in between could offer it.
 /// So it does with Not them said of the match while it was only kept, which is
@@ -7315,8 +7315,17 @@ fn not_them_after_an_approval_in_part_leaves_it_to_be_undone() {
 fn an_approval_in_part_is_undone_after_its_match_was_withdrawn() {
     for (not_them, all) in [(false, true), (true, true), (false, false)] {
         let which = format!("Not them said: {not_them}, all undone: {all}");
-        let (mut s, pre, offered, left, someone) = sara_let_in_but_for_her_sms(false);
+        let mut s = setup();
+        let place = s.place.clone();
+        s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
         let hers = preapproval_named(&s.w, "Sara");
+        let pre = hers.id.clone();
+        s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
+        s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+        let offered = waiting_from(&s.w, "+15550120");
+        let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"])));
+        let left = waiting_from(&s.w, "+15550120");
+        assert_eq!((left.maybe.as_ref(), left.contact.as_ref(), left.held.len()), (Some(&pre), Some(&someone), 1), "{which}: the premise");
         let approved = undo_of(&s.w, "assistant.contact.approve");
 
         s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550198"), None, None));
@@ -7351,6 +7360,33 @@ fn an_approval_in_part_is_undone_after_its_match_was_withdrawn() {
             assert_eq!((&now.handle, now.state), (&hers.handle, PreapprovalState::Waiting), "{which}");
         }
     }
+}
+
+/// The same where she was pre-approved by the number she writes from: once it
+/// is her contact's again, the pre-approval is not given it back beside them,
+/// so the approval is undone first, and then it is. She is offered it as she
+/// next writes.
+#[test]
+fn an_approval_in_part_is_undone_before_the_number_it_was_matched_by() {
+    let (mut s, pre, offered, _, someone) = sara_let_in_but_for_her_sms(false);
+    let approved = undo_of(&s.w, "assistant.contact.approve");
+    s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550198"), None, None));
+    let moved = undo_of(&s.w, "assistant.contact.update_preapproval");
+    s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+    let taken_off = undo_of(&s.w, "assistant.contact.update");
+    s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550199"), None, None));
+    let moved_again = undo_of(&s.w, "assistant.contact.update_preapproval");
+    s.w.ok(s.w.member(), moved_again);
+    s.w.ok(s.w.member(), taken_off);
+    let refused = s.w.refused(s.w.member(), moved.clone());
+    assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("+15550120 is Sara's on iMessage"), "{refused:?}");
+    s.w.ok(s.w.member(), approved);
+    let back = waiting_from(&s.w, "+15550120");
+    assert_eq!((&back.maybe, &back.contact, &back.held), (&None, &None, &offered.held));
+    s.w.ok(s.w.member(), moved);
+    assert_eq!(preapproval_named(&s.w, "Sara").handle.map(|h| h.address).as_deref(), Some("+15550120"));
+    s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "still me"));
+    assert_eq!(waiting_from(&s.w, "+15550120").maybe, Some(pre));
 }
 
 /// Not them, said since of the match an approval left, is his own later
