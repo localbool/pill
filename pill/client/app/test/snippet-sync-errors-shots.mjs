@@ -80,7 +80,7 @@ const MEASURE = `(() => {
   const at = (sel) => { const e = document.querySelector(sel); if (!e || !e.getClientRects().length || !e.textContent.trim() && !/snp-b|comp/.test(sel)) return null; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, cut: e.scrollWidth - e.clientWidth > 1 && s.display !== 'inline', rows: Math.round(r.height / parseFloat(s.lineHeight)) || 1, text: e.textContent.trim(), radius: s.borderTopLeftRadius, color: s.color }; };
   const parts = Object.fromEntries(Object.entries({ comp: '.snp-comp', count: '.snp-a .snp-l', why: '.snp-why', cancel: '.snp-cancel', save: '.snp-save', label: '.snp-slugf label', taken: '.snp-slugf .u-field-h bdi', will: '.snp-will', slug: '.snp-slugf', toast: '.u-toasts .u-toast-item' }).map(([k, sel]) => [k, at(sel)]));
   const q = (sel) => document.querySelector('.snp-sheet ' + sel);
-  const focus = ['.u-sheet-bk', '.snp-slugf input', '.snp-b', '.snp-save'].find((sel) => document.activeElement && document.activeElement === q(sel)) ?? null;
+  const focus = ['.u-cr-a', '.snp-slugf input', '.snp-b', '.snp-save'].find((sel) => document.activeElement && document.activeElement === q(sel)) ?? null;
   return { ...parts, focus, state: q('.snp-comp')?.dataset.state ?? null, promptInvalid: q('.snp-b')?.getAttribute('aria-invalid') ?? null, slugInvalid: q('.snp-slugf input')?.getAttribute('aria-invalid') ?? null, over: document.documentElement.scrollWidth - innerWidth, w: innerWidth, h: innerHeight, kb: 'uKb' in document.documentElement.dataset, coarse: matchMedia('(pointer: coarse)').matches, toastLines: [...document.querySelectorAll('.u-toasts .u-toast-item *')].filter((e) => !e.children.length && e.textContent.trim()).map((e) => e.textContent.trim()), toasts: [...document.querySelectorAll('.u-toasts .u-toast-item')].map((t) => t.textContent.trim()) };
 })()`;
 
@@ -151,7 +151,7 @@ function wrong(m, { at, says, will, kb }, device) {
   expect("beside the slug", m.taken?.text ?? null, at === "slug" && !(kb && will) ? says : null);
   expect("at the foot", m.why?.text ?? null, at === "slug" ? null : says);
   if (at === "slug") expect("the slug it gets instead", m.will?.text ?? "", will ? `Saves as ${will}` : "");
-  if (!kb) expect("the focus", m.focus, at === "prompt" ? ".snp-b" : device.touch ? ".u-sheet-bk" : at === "slug" ? ".snp-slugf input" : ".snp-save");
+  if (!kb) expect("the focus", m.focus, at === "prompt" ? ".snp-b" : device.touch ? ".u-cr-a" : at === "slug" ? ".snp-slugf input" : ".snp-save");
   if (m.toasts.length) no.push(`toasts up: ${J(m.toasts)}`);
   const line = (keys, inside, gap) => {
     const shown = keys.filter((k) => m[k]);
@@ -306,7 +306,7 @@ for (const device of DEVICES.filter((d) => wanted(3, d.name))) {
           }
           await app.until(`document.querySelector('.snp-why')?.textContent.trim() === 'Not synced'`, 10_000);
           // Cancel, or a phone's way back, which has none.
-          await click(device.mobile ? ".snp-sheet .u-sheet-bk" : ".snp-sheet .snp-cancel");
+          await click(device.mobile ? ".snp-sheet .u-cr-a" : ".snp-sheet .snp-cancel");
           await app.until(`document.querySelectorAll('.snp-sheet .snp-ns').length === ${i + 1}`, 5_000);
         }
         await quiet();

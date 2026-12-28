@@ -51,11 +51,12 @@ import { openNewProject } from "../project/newProjectState";
 import { Confirm } from "./Overlay";
 import { reveal } from "./reveal";
 import { keepAsking, overlayOpen } from "./nameFocus";
-import { beforeFlow, canGoBackHistory, closeTo, discussBrief, go, goBack, hashOf, phone, place, replacePlace, settingsAt } from "../route";
-import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
-import { liveNames, placeLabel } from "../shell/backLabel";
+import { beforeFlow, closeTo, discussBrief, go, hashOf, phone, place, replacePlace, settingsAt } from "../route";
+import { shownScreen } from "../shell/shownPlace";
+import { sayAbove, type Above, type Crumb } from "../shell/breadcrumbs";
+import { Crumbs } from "../kit/Crumbs";
 import { nameSettingsPages } from "../shell/settingsPageNames";
-import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBack";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { closeDetail } from "./detail";
 import { harnessId, signInLinkStays } from "./harnessAuth";
 import { accountHeld, hearCapture, heardLink, lineOpened } from "./accountCapture";
@@ -978,7 +979,7 @@ export const agentsIndex = (list: Row[] = []): PageFind[] => agentsFinds(list, h
 // ------------------------------------------------------------ the place, U5-A's half (Settings 1)
 //
 // UNIFIED_SPEC 7.12, "The place": the list of areas (the sidebar's body on the desktop, the root screen on the phone),
-// the page at an address (the bar with the page's name and Back one step up, under it one column: 760 where it is
+// the page at an address (the bar with the pages above it and the page's name, under it one column: 760 where it is
 // read, 1200 where it is a list or a table; ruling 25) and the address that names nothing. The router's half (route.ts,
 // App.tsx, shell/Sidebar.tsx, search/Search.tsx) is Stage 3's, which mounts these and retires the window and
 // `openSystem` last; until then the window above keeps working beside them. The areas other waves draw are passed in
@@ -1042,7 +1043,7 @@ export interface AreaDef {
   waits?: () => number;
   /** The page is a list or a table: the column is 1200 wide, not 760. */
   wide?: (path: string[]) => boolean;
-  /** Where Back leads from a page inside the area; left out, one step up the path. */
+  /** The page above one inside the area; left out, one step up the path. */
   up?: (path: string[]) => string[];
   /** Whether a path names something here. Left out, its title says: "Not found" when not. */
   found?: (path: string[]) => boolean;
@@ -1110,64 +1111,14 @@ export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects
 const FINDS_SHOWN = 4;
 
 /**
- * Whether the sidebar header's Back (`Sidebar.tsx`, `.sh-back`) is on screen: drawn (there is somewhere to go back to;
- * never on a phone, #53300), at every width of the column (`sidebar-ux.css`), and in a header that is itself on screen.
- * Read from the screen, never from a width of its own: again as the header changes size (a drag of the column), gains
- * or loses its Back, its attributes change, the pointer turns coarse or fine, or the history behind changes.
- */
-function headerBackShown(): Accessor<boolean> {
-  const read = (): boolean => {
-    if (typeof document === "undefined") return false;
-    const b = document.querySelector("header.sh > .sh-back");
-    return !!b && b.getClientRects().length > 0;
-  };
-  const [shown, setShown] = createSignal(read(), { ownedWrite: true });
-  const sized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => update());
-  const changed = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => update());
-  // The header this watches: found again until it is (the list may be made before the header is in the page).
-  let watched: Element | null = null;
-  const watch = () => {
-    if (watched?.isConnected || typeof document === "undefined") return;
-    sized?.disconnect();
-    changed?.disconnect();
-    watched = document.querySelector("header.sh");
-    if (!watched) return;
-    sized?.observe(watched);
-    changed?.observe(watched, { childList: true, attributes: true });
-  };
-  const update = () => (watch(), setShown(read()));
-  let frame = 0;
-  const later = () => {
-    if (typeof requestAnimationFrame === "undefined") return;
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(update);
-  };
-  // The header's Back comes and goes with the history (its own `Show`): read now and once its screen has drawn.
-  const behind = createMemo(() => canGoBackHistory());
-  createEffect(behind, () => (update(), later()));
-  const pointer = typeof matchMedia === "undefined" ? null : matchMedia("(pointer: coarse)");
-  pointer?.addEventListener("change", later);
-  onCleanup(() => {
-    sized?.disconnect();
-    changed?.disconnect();
-    pointer?.removeEventListener("change", later);
-    if (typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(frame);
-  });
-  return shown;
-}
-
-/**
- * The list of areas. Desktop: the sidebar's body, its head "Settings" and "Search settings" (with a Back out of
- * Settings beside "Settings" only while the sidebar header shows none of its own: opened cold, with nothing behind),
+ * The list of areas. Desktop: the sidebar's body, its head "Settings" and "Search settings",
  * the groups Workspace and System heard by name and parted by space, then "Projects" with "New project". The row of
  * the page on show has `aria-current="page"`. Phone: the root screen in the ledger's grammar, each row ending in what
  * the area says of itself. A search lists its finds in the list's place, a group for each area (rows on the phone).
  */
-export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => void; areas?: Record<string, AreaDef>; settings?: Row[] }): JSX.Element {
+export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record<string, AreaDef>; settings?: Row[] }): JSX.Element {
   const m = useModel();
   const [q, setQ] = createSignal("");
-  // One Back at a time: the list's own only while the sidebar header's is not on screen.
-  const headerBack = headerBackShown();
   // U5-A's own areas are made once; the others come in as they are given.
   const own = ownAreas(() => props.settings ?? []);
   const defs = createMemo(() => ({ ...(props.areas ?? {}), ...own }));
@@ -1311,7 +1262,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
     <Show
       when={!phone()}
       fallback={
-        <Page title="Settings" layout="reading" class="us-page us-root" root={!!rootBack()} back={rootBack()} backLabel={rootBackTo()}>
+        <Page title="Settings" layout="reading" class="us-page us-root" trail={<ScreenTrail />}>
           {search}
           <Show when={!q().trim()} fallback={found()}>
             <For each={["Workspace", "System"] as const}>
@@ -1342,13 +1293,6 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; leave: () => v
       <nav class="us-side" aria-label="Settings">
         <div class="us-side-top">
           <div class="us-side-name">
-            {/* One Back at a time: while the sidebar header's Back is on screen (`Sidebar.tsx`), none here; opened cold
-                (nothing behind), the list carries its own. */}
-            <Show when={!headerBack()}>
-              <button type="button" class="u-ib" aria-label={`Back to ${leaveWhere()}`} title={`Back to ${leaveWhere()}`} onClick={() => props.leave()}>
-                <Ic i="i-back" class="u-ic" />
-              </button>
-            </Show>
             <h2>Settings</h2>
           </div>
           {search}
@@ -1439,44 +1383,59 @@ function openerOn(path: string, page: Element | null): HTMLElement | null {
 }
 
 /**
- * The page at an address: the bar with the page's name (Back one step up, on a page inside an area), and the one
+ * The page at an address: the bar with the page's name (the pages above it before that), and the one
  * column under it. An area of the list that names nothing at its path, or no area at all, is "Not found"; a page that
  * fails as it is drawn says "This page did not open." On the phone `#/settings` itself is the list of areas.
  */
-export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void; areas?: Record<string, AreaDef>; settings?: Row[]; routed?: boolean }): JSX.Element {
+export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<string, AreaDef>; settings?: Row[]; routed?: boolean }): JSX.Element {
   // Made once, so a page is not drawn again when its own data changes (an interval renamed keeps its focus).
   const own = ownAreas(() => props.settings ?? []);
   const defs = createMemo(() => ({ ...(props.areas ?? {}), ...own }));
   const area = () => props.path[0] ?? (phone() ? "" : "general");
   return (
-    <Show when={area()} fallback={<SettingsAreaList at={[]} go={props.go} leave={props.leave} areas={props.areas} settings={props.settings} />}>
+    <Show when={area()} fallback={<SettingsAreaList at={[]} go={props.go} areas={props.areas} settings={props.settings} />}>
       {/* One page frame an area: keyed on the area's id, not on its definition. */}
       <Show when={area()} keyed>
         {(at) => {
           const def = () => defs()[at] ?? null;
           const rest = () => props.path.slice(1);
           const title = () => (def() ? def()!.title(rest()) : "Not found");
-          // Back: the area's own way up, else one step; none from an area's own page (the list is beside it) or from
-          // an address that names nothing.
+          // Up: the area's own way up, else one step; none from an area's own page (Settings is above it), what is shown within it,
+          // or an address that names nothing.
           const up = () => (def() && rest().length && !def()!.within?.(rest()) ? (def()!.up?.(rest()) ?? rest().slice(0, -1)) : null);
-          const upName = () => {
-            const u = up();
-            if (!u || !def()) return "Settings";
-            return u.length ? def()!.title(u) : (AREA_NAME.get(at) ?? "Settings");
-          };
-          // At an address (Settings as a place), Back is the app's one Back: to the screen this page was opened from
-          // (a thread's link, Usage's Model prices), else up the area, written over this page so the two never loop.
-          // Hosted in a window's tab, the window's own steps (`props.go`).
-          const upPlace = (): Place => {
-            const u = up();
+          // What is shown within the area's own page is no page of its own: its trail is the area's.
+          const page = (): Place | null => {
             const a = routeArea(at);
-            return u && a ? settingsAt(a, ...u) : settingsAt();
+            return a && rest().length && def()?.within?.(rest()) ? settingsAt(a) : null;
           };
-          const backWhere = () => {
-            const prev = props.routed ? shownPreviousPlace() : null;
-            return prev ? placeLabel(prev, liveNames) : up() ? upName() : "Settings";
-          };
-          const backTo = () => (props.routed ? void goBack(upPlace()) : up() ? props.go(at, up()!) : props.go(""));
+          // The pages above inside the area, nearest first. Its trail reads them from the path (`parentOf`) unless the area
+          // says better (`up`: a path may name a part that is no page of its own).
+          const above = createMemo((): string[][] => {
+            const out: string[][] = [];
+            for (let u = up(); u && out.length < 8; u = u.length ? (def()?.up?.(u) ?? u.slice(0, -1)) : null) out.push(u);
+            return out;
+          }, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+          const said = createMemo(
+            () => {
+              const a = routeArea(at);
+              return props.routed && a && def()?.up && above().length ? { at: settingsAt(a, ...rest()), steps: above().map((u): Above => ({ to: settingsAt(a, ...u) })) } : null;
+            },
+            { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+          );
+          createEffect(said, (x) => (x ? sayAbove(x.at, x.steps) : undefined));
+          // Hosted in a window's tab, the window's own steps (`props.go`): no address to climb to.
+          const hosted = (): Crumb[] =>
+            [...above()].reverse().map((u) => ({
+              key: u.join("/"),
+              to: null,
+              run: () => props.go(at, u),
+              label: u.length ? def()!.title(u) : (AREA_NAME.get(at) ?? "Settings"),
+              icon: { kind: "sprite", i: "i-gear" },
+              pending: false,
+            }));
+          // A narrow bar with tools of its own (the theme builder's More and Save) has no room to name the page above beside
+          // the title and them.
+          const crowded = () => !!def()?.tools && rest().length > 0;
           // After a change of page the focus is on the page's name, unless something on the page or the list of areas
           // still has it (a pressed row of the sidebar keeps it).
           let heading: HTMLHeadingElement | undefined;
@@ -1511,8 +1470,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
                 const page = heading.closest(".us-page");
                 const onBar = (e: Element | null) => !!e && e !== document.body && !!page?.querySelector(".u-bar")?.contains(e);
                 // A control on the page the member already moved the keyboard to keeps it: the opener only takes it from
-                // nowhere, the page's name, the bar's own Back, or anything outside the page (a phone's Back in the
-                // app's own head, which is no part of the page).
+                // nowhere, the page's name, the bar's own trail, or anything outside the page.
                 const free = !on || on === document.body || !on.isConnected || on === heading || onBar(on) || !page?.contains(on);
                 // The control that opened the page inside, given the keyboard: true once it holds it. On a phone it may
                 // not take it yet (the page under it still sliding back in), so it is asked again below.
@@ -1523,13 +1481,14 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
                   return document.activeElement === o;
                 };
                 if (up && free && tryOpener()) return;
-                // Back pressed (the bar's own Back keeps the keyboard as the page under it draws): where the opener is
+                // Gone back up (a crumb of the bar keeps the keyboard as the page above it draws): where the opener is
                 // kept but not drawn yet, or not able to take the keyboard yet, it is waited for.
                 const waitFor = up && free && openers.has(path);
                 if (on && on !== document.body && on.isConnected && page?.contains(on) && !(waitFor && onBar(on))) return;
-                if (!onBar(on)) heading.focus({ preventScroll: true });
+                // A crumb pressed names another screen now, or none: never where the keyboard stays.
+                if (!onBar(on) || on?.closest(".u-cr")) heading.focus({ preventScroll: true });
                 if (!waitFor) return keepAsking(() => heading, on, () => shownPath === path, onFrame);
-                // The name (or Back) holds the keyboard meanwhile and hands it to the opener once it can: a second at
+                // The name (or the bar) holds the keyboard meanwhile and hands it to the opener once it can: a second at
                 // most, and never past an overlay opened or a focus the member moved.
                 const until = performance.now() + 1000;
                 const look = () => {
@@ -1553,9 +1512,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; leave: () => void;
               titleRef={(el) => (heading = el)}
               titleEnd={def()?.titleEnd?.(rest())}
               tools={def()?.tools?.(rest(), props.go)}
-              back={up() || phone() ? backTo : undefined}
-              backLabel={backWhere()}
-              deskBack={!!up() && (!props.routed || wideDetailBack())}
+              trail={props.routed ? <ScreenTrail at={page} crowded={crowded()} /> : <Crumbs trail={hosted()} crowded={crowded()} />}
             >
               <Show when={def()?.found?.(rest()) ?? (!!def() && title() !== "Not found")} fallback={<SettingsNotFound go={props.go} />}>
                 <Errored fallback={<p class="us-none" role="alert">This page did not open.</p>}>
@@ -1643,14 +1600,14 @@ export function harnessItems(harnesses: Row[]): Array<{ name: string; label: str
 // Dictation with no model to clean up with: Models, whose section "Providers" holds the API providers.
 onOpenProviders(() => go(settingsAt("models")));
 
-/** The last address outside Settings: where "Back" at the list's head leads (Home when there is none). */
+/** The last address outside Settings: where leaving it leads (Home when there is none). */
 let outside: Place | null = null;
 
 /** A Settings page (or a project's shipped settings): what leaving Settings steps back over. */
 const inSettings = (p: Place): boolean => p.screen.kind === "settings-page" || p.screen.kind === "settings";
 
 /** Where leaving Settings goes: the screen just before the Settings pages walked through, else the last address outside
- * Settings, else Home. One place for the Back's words and its move, so they never part. */
+ * Settings, else Home. */
 const leaveTarget = (): Place => beforeFlow(inSettings) ?? outside ?? { project: null, screen: { kind: "none" } };
 
 /**
@@ -1660,11 +1617,6 @@ const leaveTarget = (): Place => beforeFlow(inSettings) ?? outside ?? { project:
  */
 export function leaveSettings(): void {
   closeTo(leaveTarget(), inSettings);
-}
-
-/** Where leaving Settings goes, by name, for its Back: "Back to Home". */
-export function leaveWhere(): string {
-  return placeLabel(leaveTarget(), liveNames);
 }
 
 const goTo: GoTo = (area, path = [], opts) => openSettings(area, path, opts);
@@ -1708,7 +1660,7 @@ nameSettingsPages((area, path) => (settingsAreaSlots()[area]?.title ?? OWN_TITLE
 /** The list of areas as the sidebar's body on the desktop, the page at the address beside it. */
 export function SettingsSide(): JSX.Element {
   const list = useSettings();
-  return <SettingsAreaList at={settingsPath(place().screen)} go={goTo} leave={leaveSettings} areas={settingsAreaSlots()} settings={list() ?? []} />;
+  return <SettingsAreaList at={settingsPath(place().screen)} go={goTo} areas={settingsAreaSlots()} settings={list() ?? []} />;
 }
 
 /**
@@ -1723,10 +1675,6 @@ export function SettingsPlace(): JSX.Element {
   const path = () => settingsPath(shownScreen());
   const project = () => (path()[0] === "projects" && path()[1] && path()[1] !== "add" ? path()[1]! : null);
   const projectSettings = createMemo(() => (list() ?? []).filter((s) => scopeOf(s) === "project"));
-  // Back from a project's page: to the screen it was opened from (the project's own page, its menu), else the list of
-  // areas. Shown on a desktop or an iPad only while the sidebar's own Back is not on screen (`wideBack`).
-  const back = () => void goBack(settingsAt());
-  const backWhere = () => placeLabel(shownPreviousPlace() ?? settingsAt(), liveNames);
   const adding = () => path()[0] === "projects" && path()[1] === "add" && path().length === 2;
   createEffect(adding, (add) => {
     // Only over Settings' own address: never over a move away still waiting on its thread (`useShown`).
@@ -1737,7 +1685,7 @@ export function SettingsPlace(): JSX.Element {
   });
   return (
     <div class={{ main: true, "us-main": true, mm: phone() }}>
-      <Show when={path()[0] === "projects"} fallback={<SettingsAt path={path()} go={goTo} leave={leaveSettings} areas={settingsAreaSlots()} settings={list() ?? []} routed />}>
+      <Show when={path()[0] === "projects"} fallback={<SettingsAt path={path()} go={goTo} areas={settingsAreaSlots()} settings={list() ?? []} routed />}>
         <Show
           when={project()}
           keyed
@@ -1753,7 +1701,7 @@ export function SettingsPlace(): JSX.Element {
             const row = createMemo(() => (path().length === 2 ? m.projects().find((p) => p.id === id) : undefined));
             return (
               <Show when={row()} fallback={<NotFoundPage />}>
-                {(r) => <ProjectPage project={r()} settings={projectSettings()} back={back} backLabel={backWhere()} deskBack={wideBack()} onArchived={() => go(settingsAt(), { replace: true })} />}
+                {(r) => <ProjectPage project={r()} settings={projectSettings()} onArchived={() => go(settingsAt(), { replace: true })} />}
               </Show>
             );
           }}
@@ -1766,14 +1714,14 @@ export function SettingsPlace(): JSX.Element {
 /** "Not found" as a page of its own, for a project's address that names nothing. */
 function NotFoundPage(): JSX.Element {
   return (
-    <Page title="Not found" layout="reading" class="us-page" back={() => void goBack(settingsAt())} backLabel={placeLabel(shownPreviousPlace() ?? settingsAt(), liveNames)} deskBack={wideBack()}>
+    <Page title="Not found" layout="reading" class="us-page" trail={<ScreenTrail />}>
       <SettingsNotFound go={goTo} />
     </Page>
   );
 }
 
 /**
- * What Settings keeps while the app runs: the last address outside it (for "Back" at the list's head), sign-in
+ * What Settings keeps while the app runs: the last address outside it (where leaving it leads), sign-in
  * links (`pill://sign-in/<account>` in a thread, and the hub's own while a sign-in waits on the member) opening the
  * account's page, and the sheets of Settings put away when the address changes.
  */

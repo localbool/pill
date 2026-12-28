@@ -1173,6 +1173,8 @@ const POLICIES = {
     const flags = new Set((m.runtime?.blocked_flags ?? []).filter((f) => !f.subcommand && !f.tier).map((f) => f.flag));
     for (const flag of ['--transport', '--transpor', '--transpo', '--transp', '--trans', '--tran', '--tra', '--tr', '--t', '--host', '--hos', '--ho', '--h', '--port', '--por', '--po', '--p']) if (!flags.has(flag)) err(`Telegram must block ${flag} on every run (argparse reads it as --transport, --host or --port)`);
     for (const prefix of ['/', '~', '.', '\\']) if (!(m.runtime?.blocked_arg_prefixes ?? []).includes(prefix)) err(`Telegram must block words starting ${JSON.stringify(prefix)}: a positional word becomes a file root`);
+    // singleton.py locks each session under Path.home(), whatever XDG_STATE_HOME says: macOS's sandbox lets a held session write there only in the profile's own home.
+    if (m.profiles?.isolate_home !== true) err('Telegram keeps its session locks in ~/.local/state/telegram-mcp/locks: profiles.isolate_home true, so a held session can write them on macOS too');
     // Two ways in: Pill's own sign-in first, and the pasted session string every profile from before it keeps.
     const ways = m.auth?.providers ?? [];
     if (!deepEqual(ways.map((w) => w.id), ['telegram_login', 'session_string']) || m.auth?.legacy_provider !== 'session_string') err('Telegram signs in with telegram_login, then session_string, which a profile from before them keeps: auth.legacy_provider "session_string"');
@@ -4749,6 +4751,8 @@ async function selfTest() {
     ['transport by env', (m) => { m.runtime.env_overrides.MCP_TRANSPORT = 'stdio'; }],
     ['an abbreviation open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transp'); }],
     ['a root prefix open', (m) => { m.runtime.blocked_arg_prefixes = ['~', '.', '\\']; }],
+    ['no home of its own', (m) => { delete m.profiles.isolate_home; }],
+    ['the person\'s own home', (m) => { m.profiles.isolate_home = false; }],
     ['positional args', (m) => { m.runtime.args = ['/']; }],
     ['no python-socks', (m) => { delete m.install.with; }],
     ['another python-socks', (m) => { m.install.with = ['python-socks==3.2.1']; }],

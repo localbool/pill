@@ -1,37 +1,21 @@
-// The page shell and its bar (spec 5.1; K14): one bar, one body, on a measure. The bar holds the screen's one name, a
-// sub line, Back and the tools. Back is an icon whose name says where it goes ("Back to Settings", K14): that name is
-// what a screen reader says and the tip. On the desktop Back shows only where a screen replaced a list in the same
-// pane (ruling 32: `deskBack`); on the phone it is the step back of the stack (ruling 51).
+// The page shell and its bar (spec 5.1; K14): one bar, one body, on a measure. The bar holds the way up (`trail`, the
+// screens above this one: `shell/ScreenTrail.tsx`), the screen's one name, a sub line and the tools. The trail is handed in
+// drawn: it reads the app's structure, which no kit part does (`kit/Crumbs.tsx`). Back is the system's: a swipe, a key.
 //
 // layout: "wide" (a list or a table, centred on --u-wide beyond it), "reading" (760, a page), "full" or "split" (the
 // screen lays out its own body; the bar runs the pane's width). The bar gets its rule once something scrolls under it.
 
 import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Ic } from "../ui";
-import { t } from "../i18n/t";
-import { phone } from "./frame";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 
 export type PageLayout = "wide" | "reading" | "full" | "split";
 
-/** Back's name: "Back to" and where it goes; plain "Back" when the screen does not say. */
-export const backName = (where?: string | null) => (where?.trim() ? t("common.kit.backTo", { place: where.trim() }) : t("common.back"));
-
 export interface PageProps {
   title: string;
   sub?: string;
-  /** Where Back goes: an address, or what a press does. Left out: a root screen, with no Back. */
-  back?: string | (() => void);
-  /** Where Back goes, in words, for its name: "Settings" makes "Back to Settings". */
-  backLabel?: string;
-  /**
-   * On the phone, a root that has a Back all the same (`rootBack`, shell/wideBack.ts: a pop-out as narrow as one): it keeps
-   * a root's title, at the start, and only moves over for its Back. A pushed screen's is centred, in the bar's voice.
-   */
-  root?: boolean;
-  /** On the desktop too (ruling 32). */
-  deskBack?: boolean;
+  /** The screens above this one, on the title's row: `<ScreenTrail />`. Left out: a root screen. */
+  trail?: JSX.Element;
   tools?: JSX.Element;
   layout?: PageLayout;
   /** The title's id, for a detail that names itself by it (ruling 11 moves the focus to it). */
@@ -57,8 +41,6 @@ export interface PageProps {
 export function Page(props: PageProps): JSX.Element {
   const [under, setUnder] = createSignal(false);
   const own = () => props.layout === "full" || props.layout === "split";
-  const showBack = () => props.back !== undefined && (phone() || !!props.deskBack);
-  const name = () => backName(props.backLabel);
   const title = () =>
     props.level === 2 ? (
       <h2 class="u-bar-t" id={props.titleId} tabindex={-1} ref={(el) => props.titleRef?.(el)}>
@@ -71,23 +53,8 @@ export function Page(props: PageProps): JSX.Element {
     );
   return (
     <section class={props.class ? `u-page ${props.class}` : "u-page"} data-layout={props.layout ?? "wide"} ref={(el) => props.ref?.(el)}>
-      <header class="u-bar" data-under={under() ? "1" : undefined} data-root={props.root ? "1" : undefined}>
-        <Show when={showBack()}>
-          <Show
-            when={typeof props.back === "string" ? (props.back as string) : null}
-            fallback={
-              <button type="button" class="u-ib u-bar-back" aria-label={name()} title={name()} onClick={() => typeof props.back === "function" && props.back()}>
-                <Ic i="i-back" class="u-ic" />
-              </button>
-            }
-          >
-            {(href) => (
-              <a class="u-ib u-bar-back" href={href()} aria-label={name()} title={name()}>
-                <Ic i="i-back" class="u-ic" />
-              </a>
-            )}
-          </Show>
-        </Show>
+      <header class="u-bar" data-under={under() ? "1" : undefined}>
+        {props.trail}
         <div class="u-bar-who">
           {title()}
           <Show when={props.titleEnd}>{(end) => <span class="u-bar-end">{end()}</span>}</Show>

@@ -441,37 +441,32 @@ if (!SHOTS) {
     }
   });
 
-  test("an iPad's Docs icon stands on the words' edge in a narrow bar, a finger's target still; with Back before it nothing moves", async (t) => {
+  test("an iPad's Docs icon stands on the words' edge in a narrow bar, a finger's target still, the trail over the doc's title and never before it", async (t) => {
     const app = await openApp({ width: 834, height: 1194, signal: t.signal });
     try {
       const project = app.world.projects[0];
       seed(app.hub, project);
-      const DOCS = `(() => { const b = document.querySelector('.wk .wk-bar .wk-pages'), r = b.getBoundingClientRect(), back = document.querySelector('.wk .wk-barl>.wk-back')?.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, margin: getComputedStyle(b).marginInlineStart, back: back ? back.right : null, hit: document.elementFromPoint(r.left + 2, (r.top + r.bottom) / 2)?.closest('button') === b }; })()`;
-      for (const [width, height] of [[834, 1194], [688, 1032]]) {
-        await windowed(app, { width, height, finger: true });
-        await goDoc(app, project, "rules", "Rules");
-        const d = await app.run(DOCS);
-        const ink = [await inkAt(app, d), await inkAt(app, await app.run(WORDS))];
-        console.log(`docs | ${width}x${height} | ink ${ink.join(" ")} | off by ${(ink[0] - ink[1]).toFixed(2)} | target ${d.right - d.left}x${d.bottom - d.top}`);
-        assert.ok(Math.abs(ink[0] - ink[1]) <= 1, `${width}: the icon's ink on the words' edge: ${ink.join(" / ")}`);
-        assert.ok(d.right - d.left >= 44 && d.bottom - d.top >= 44 && d.hit, `${width}: a whole target, its edge pressed too: ${q(d)}`);
-      }
-      step("the sidebar folded away: Back is first, Docs after it as it was");
-      await app.run(`(localStorage.setItem('pill.sidebar.collapsed.v1', '1'), true)`);
-      await windowed(app, { width: 834, height: 1194, finger: true });
-      await goDoc(app, project, "rules", "Rules");
-      const seen = await app.run(`({ back: !!document.querySelector('.wk .wk-barl>.wk-back'), docs: !!document.querySelector('.wk .wk-bar .wk-pages'), pane: document.querySelector('.main.wk').dataset.pane })`);
-      console.log(`folded | ${q(seen)}`);
-      if (seen.docs) {
-        const d = await app.run(DOCS);
-        assert.ok(seen.back && d.margin === "0px" && Math.abs(d.left - d.back - 8) <= 0.5, `Docs 8px after Back, not moved: ${q(d)}`);
-      } else assert.ok(seen.back && Number(seen.pane) >= 720, `the list is beside the doc here: ${q(seen)}`);
-      // Narrow and folded at once: Split View's width.
-      await windowed(app, { width: 688, height: 1032, finger: true });
-      await goDoc(app, project, "rules", "Rules");
-      const n = await app.run(DOCS);
-      console.log(`folded 688 | ${q(n)}`);
-      assert.ok(n.back !== null && n.margin === "0px" && Math.abs(n.left - n.back - 8) <= 0.5, `688: Docs 8px after Back, not moved: ${q(n)}`);
+      const DOCS = `(() => { const b = document.querySelector('.wk .wk-bar .wk-pages'), r = b.getBoundingClientRect(), up = document.querySelector('.wk .wk-read>.u-cr')?.getBoundingClientRect(), name = document.querySelector('.wk #wk-dt').getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, margin: getComputedStyle(b).marginInlineStart, inBar: !!document.querySelector('.wk .wk-bar .u-cr'), over: !!up && up.height > 0 && up.bottom <= name.top + 0.5, hit: document.elementFromPoint(r.left + 2, (r.top + r.bottom) / 2)?.closest('button') === b }; })()`;
+      // With the sidebar, then folded away: the trail names more then, and stands where it stood.
+      for (const folded of [false, true])
+        for (const [width, height] of [[834, 1194], [688, 1032]]) {
+          const where = `${width}${folded ? ", folded" : ""}`;
+          step(where);
+          await app.run(`(${folded ? `localStorage.setItem('pill.sidebar.collapsed.v1', '1')` : `localStorage.removeItem('pill.sidebar.collapsed.v1')`}, true)`);
+          await windowed(app, { width, height, finger: true });
+          await goDoc(app, project, "rules", "Rules");
+          const seen = await app.run(`({ docs: !!document.querySelector('.wk .wk-bar .wk-pages'), pane: Number(document.querySelector('.main.wk').dataset.pane) })`);
+          if (!seen.docs) {
+            assert.ok(folded && seen.pane >= 720, `${where}: the list is beside the doc here: ${q(seen)}`);
+            continue;
+          }
+          const d = await app.run(DOCS);
+          const ink = [await inkAt(app, d), await inkAt(app, await app.run(WORDS))];
+          console.log(`docs | ${where} | ink ${ink.join(" ")} | off by ${(ink[0] - ink[1]).toFixed(2)} | target ${d.right - d.left}x${d.bottom - d.top}`);
+          assert.ok(Math.abs(ink[0] - ink[1]) <= 1, `${where}: the icon's ink on the words' edge: ${ink.join(" / ")}`);
+          assert.ok(d.right - d.left >= 44 && d.bottom - d.top >= 44 && d.hit, `${where}: a whole target, its edge pressed too: ${q(d)}`);
+          assert.ok(d.over && !d.inBar, `${where}: the trail is over the doc's title, not in the bar: ${q(d)}`);
+        }
     } finally {
       await app.close();
     }

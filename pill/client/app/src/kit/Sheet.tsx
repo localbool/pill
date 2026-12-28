@@ -205,10 +205,10 @@ export interface SheetProps {
    * leaving (a write waiting on Inbox, kept for the next visit) says so here.
    */
   onAway?: () => void;
+  /** What stands before the title: the trail of a step inside the sheet (More, then Health), no part of its name. */
+  lead?: JSX.Element;
   /** Its name, where the title alone does not say it. */
   label?: string;
-  /** A step inside it: the way back to the one before, an arrow before the title and no part of the sheet's name. */
-  back?: { label: string; run: () => void };
   /** 720 wide on the desktop, not 480. */
   wide?: boolean;
   /** The buttons at its foot: the safe one first. */
@@ -256,13 +256,7 @@ export function Sheet(props: SheetProps): JSX.Element {
             <SheetGrab onDismiss={() => props.onClose()} canDismiss={() => props.canDrag?.() ?? true} />
           </Show>
           <div class="u-sheet-h">
-            <Show when={props.back}>
-              {(b) => (
-                <button type="button" class="u-ib u-sheet-bk" aria-label={b().label} title={b().label} onClick={() => b().run()}>
-                  <Ic i="i-back" class="u-ic" />
-                </button>
-              )}
-            </Show>
+            {props.lead}
             <DialogTitle id={tid}>{props.title}</DialogTitle>
             <Show when={props.canClose?.() ?? true}>
               <DialogClose class="u-ib u-sheet-x" aria-label={t("common.close")} title={t("common.close")} data-tip-keys="Esc">

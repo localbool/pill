@@ -32,6 +32,9 @@ import { useDeliverableHost } from "../hostContext";
 import { createNativeVideo } from "../../media/nativeVideo";
 import { typingIn } from "../../shell/typing";
 import { TICKET_IDLE_MS, isTicketAddress, mediaErrorRemints, remintGuard, remintRearms, viewKey } from "./remint";
+import "../../i18n/catalogs/en/deliverables";
+import { activeLocale } from "../../i18n/store";
+import { t } from "../../i18n/t";
 
 const BARS = 160;
 /** A seek this close to where the playhead was let go of is the same place (a seek landing late), not a move. */
@@ -589,7 +592,7 @@ function AudioView(props: DeliverableAdapterProps): JSX.Element {
       aria-label={props.deliverable.name}
       onKeyDown={onKey}
     >
-      <Show when={!m.failed()} fallback={<Notice title="This recording can’t be played here" detail="The browser doesn’t play this format. Download it to play it elsewhere." />}>
+      <Show when={!m.failed()} fallback={<Notice title={t("deliverables.media.thisRecordingCantBePlayedHere")} detail={t("deliverables.media.badFormat")} />}>
         <div class="dla-media-stage">
           {media()}
           {/* A recording's glimpse has its mark at once: its bars stand there already. */}
@@ -609,7 +612,7 @@ function AudioView(props: DeliverableAdapterProps): JSX.Element {
           ref={(t) => (track = t)}
           role="slider"
           tabindex="-1"
-          aria-label="Position"
+          aria-label={t("deliverables.media.position")}
           aria-valuemin="0"
           aria-valuemax={String(Math.round(duration()))}
           aria-valuenow={String(Math.round(time()))}
@@ -640,7 +643,7 @@ function AudioView(props: DeliverableAdapterProps): JSX.Element {
                   left: pct(usToSeconds(n.sel.start_us)),
                   ...(n.sel.end_us !== undefined ? { width: `calc(${pct(usToSeconds(n.sel.end_us))} - ${pct(usToSeconds(n.sel.start_us))})` } : {}),
                 }}
-                aria-label={`Note ${n.n} at ${formatUs(n.sel.start_us)}`}
+                aria-label={t("deliverables.media.noteAt", { n: String(n.n), time: formatUs(n.sel.start_us) })}
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={() => props.onNoteSelect(n.note.id)}
               >
@@ -650,17 +653,17 @@ function AudioView(props: DeliverableAdapterProps): JSX.Element {
           </For>
           <span class="dla-track-head" style={{ left: pct(time()) }} />
         </div>
-        <div class="dla-tools dla-transport" role="toolbar" aria-label="Playback">
-          <ToolGroup label="Play">
-            <Tool icon="i-rew" label="Back 5 seconds" onClick={() => seek(time() - SEEK_STEP_S)} />
-            <Tool icon={m.playing() ? "i-pause" : "i-play"} label={m.playing() ? "Pause" : "Play"} onClick={toggle} />
-            <Tool icon="i-ffw" label="Forward 5 seconds" onClick={() => seek(time() + SEEK_STEP_S)} />
+        <div class="dla-tools dla-transport" role="toolbar" aria-label={t("deliverables.media.playback")}>
+          <ToolGroup label={t("deliverables.media.play")}>
+            <Tool icon="i-rew" label={t("deliverables.media.back5Seconds")} onClick={() => seek(time() - SEEK_STEP_S)} />
+            <Tool icon={m.playing() ? "i-pause" : "i-play"} label={m.playing() ? t("deliverables.media.pause") : t("deliverables.media.play")} onClick={toggle} />
+            <Tool icon="i-ffw" label={t("deliverables.media.forward5Seconds")} onClick={() => seek(time() + SEEK_STEP_S)} />
           </ToolGroup>
           <span class="dla-readout" aria-live="off">
             <bdi dir="ltr">{`${formatUs(secondsToUs(time()))} / ${formatUs(secondsToUs(duration()))}`}</bdi>
           </span>
-          <label class="dla-rate dlv-pick dla-tools-end" title="Speed">
-            <span class="dla-vh">Speed</span>
+          <label class="dla-rate dlv-pick dla-tools-end" title={t("deliverables.media.speed")}>
+            <span class="dla-vh">{t("deliverables.media.speed")}</span>
             <select value={String(rate())} onChange={(e) => setRate(Number((e.currentTarget as HTMLSelectElement).value) || 1)}>
               <For each={[...RATES]}>{(r) => <option value={String(r)}>{`${r}x`}</option>}</For>
             </select>
@@ -682,6 +685,12 @@ const PLAYER_WORDS = {
   fullscreen: { enter: "Enter full screen", exit: "Exit full screen" },
   status: { fullscreen: "Full screen" },
 };
+
+/**
+ * The language of the player's own words: Video.js ships each Chinese by its region, and reads the page's `zh-Hant` as a
+ * bare `zh`, so it is told which. None in English: it is as the page is.
+ */
+const playerLang = (): string | undefined => (activeLocale() === "en" ? undefined : activeLocale());
 
 /** Video.js 10's player and skin, defined once for the page, read only when an interactive video first shows. */
 let videoJs: Promise<void> | null = null;
@@ -747,13 +756,13 @@ function dressSkin(skin: Element) {
 const PLAY_KEYS = new Set([" ", "k", "j", "l", "ArrowLeft", "ArrowRight"]);
 /**
  * Whether a node on a press's path is the player's time (scrub) bar: Video.js's time slider element, or a slider that
- * says it seeks. Never its volume slider.
+ * says it seeks, in a language the app speaks (Video.js's own words for it). Never its volume slider.
  */
 export function isTimeSlider(n: EventTarget): boolean {
   if (!(typeof Element !== "undefined" && n instanceof Element)) return false;
   const label = `${n.getAttribute("aria-label") ?? ""} ${n.localName}`.toLowerCase();
-  if (/volume/.test(label)) return false;
-  return /time-slider/.test(n.localName) || (n.getAttribute("role") === "slider" && /seek|time|progress|position/.test(label));
+  if (/volume|音量/.test(label)) return false;
+  return /time-slider/.test(n.localName) || (n.getAttribute("role") === "slider" && /seek|time|progress|position|定位/.test(label));
 }
 /** Whether a key went to the player itself (its controls, its container): those keys are Video.js's. */
 const fromPlayer = (e: Event) => e.composedPath().some((n) => n instanceof Element && n.localName === "video-player");
@@ -930,17 +939,17 @@ function VideoView(props: DeliverableAdapterProps): JSX.Element {
       role="group"
       aria-label={props.deliverable.name}
     >
-      <Show when={!m.failed()} fallback={<Notice title="This video can’t be played here" detail="The browser doesn’t play this format. Download it to play it elsewhere." />}>
+      <Show when={!m.failed()} fallback={<Notice title={t("deliverables.media.thisVideoCantBePlayedHere")} detail={t("deliverables.media.badFormat")} />}>
         <div class="dla-media-stage dla-video-stage">
           <Show when={!inline()} fallback={media()}>
-            <video-player class="dla-vjs">
+            <video-player class="dla-vjs" lang={playerLang()}>
               <video-skin ref={(el) => setSkinEl(el)} class="dla-vjs-skin">
                 {media()}
               </video-skin>
             </video-player>
           </Show>
           <Show when={!m.ready()}>
-            <div class="dla-media-wait" role="status" aria-label="Loading video">
+            <div class="dla-media-wait" role="status" aria-label={t("deliverables.media.loadingVideo")}>
               <span class="dla-media-wait-i" aria-hidden="true">
                 <Glyph i="i-play" />
               </span>
@@ -953,7 +962,7 @@ function VideoView(props: DeliverableAdapterProps): JSX.Element {
           </Show>
           <Show when={m.audioOnly() && !inline()}>
             <p class="dla-video-audio" role="status">
-              This browser can’t decode the video track (audio only). Download to watch externally.
+              {t("deliverables.media.audioOnly")}
             </p>
           </Show>
         </div>
@@ -964,7 +973,7 @@ function VideoView(props: DeliverableAdapterProps): JSX.Element {
         </Show>
         {/* The review row: the notes' chips. Never in a glimpse; notes are made in Notes, never from here. */}
         <Show when={!inline() && m.notes().length > 0}>
-          <div class="dla-review" role="toolbar" aria-label="Review">
+          <div class="dla-review" role="toolbar" aria-label={t("deliverables.bar.review")}>
             <Show when={m.notes().length > 0}>
               <div class="dla-review-notes">
                 <For each={m.notes()}>
@@ -974,7 +983,7 @@ function VideoView(props: DeliverableAdapterProps): JSX.Element {
                       class="dla-review-chip"
                       data-selected={props.selectedNoteId === n.note.id ? "" : undefined}
                       data-resolved={n.note.status === "resolved" ? "" : undefined}
-                      aria-label={`Note ${n.n} at ${chipTime(n.sel)}`}
+                      aria-label={t("deliverables.media.noteAt", { n: String(n.n), time: chipTime(n.sel) })}
                       onClick={() => {
                         seek(usToSeconds(n.sel.start_us));
                         props.onNoteSelect(n.note.id);

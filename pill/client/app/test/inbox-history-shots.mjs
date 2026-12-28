@@ -140,7 +140,7 @@ const MEASURE = (finger) => `(() => {
   return {
     hash: location.hash,
     h1: document.querySelector('.main h1, .u-sheet .u-sheet-h')?.textContent?.trim() ?? null,
-    back: [...document.querySelectorAll('.u-bar-back, .akv-bk')].filter(shown).map((b) => b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 2),
+    back: [...document.querySelectorAll('.u-bar .u-cr-it[data-parent]>.u-cr-a, .akv-nav .u-cr-it[data-parent]>.u-cr-a, .pgh .u-cr-it[data-parent]>.u-cr-a')].filter(shown).map((b) => b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 2),
     history: [...document.querySelectorAll('.ih-link')].filter(shown).map((b) => ({ label: b.getAttribute('aria-label'), s: r(b) })),
     rows: document.querySelectorAll('.ih-row').length,
     count: document.querySelector('.ih-nw')?.textContent?.trim() ?? null,

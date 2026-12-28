@@ -343,7 +343,7 @@ test("a computer: Ctrl+↑ / Ctrl+↓ hop the landmarks of a virtualized long th
     await openThread(app, w.project, w.thread);
 
     step("the head: one compact Deliverables and files control with its count, before Lineage and More");
-    const tools = await app.run(`[...document.querySelectorAll('.thh > :is(button, [role=button]):not(.bk)')].map((b) => b.getAttribute('aria-label'))`);
+    const tools = await app.run(`[...document.querySelectorAll('.thh > :is(button, [role=button])')].map((b) => b.getAttribute('aria-label'))`);
     const label = tools.find((t) => /^Deliverables and files, \d+$/.test(t ?? ""));
     assert.ok(label, J(tools));
     assert.ok(Number(label.split(", ")[1]) >= 8, `every deliverable, chart, table, view and file: ${label}`);

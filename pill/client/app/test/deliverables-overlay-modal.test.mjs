@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { cmd, rows, uploadKept } from "./deliverables-seed.mjs";
 import { reportPdf } from "./pdf-fixture.mjs";
+import { upFrom } from "./crumbs-up.mjs";
 
 const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
@@ -314,11 +315,11 @@ test("an ask's Markdown file, real bytes: drawn in the overlay over the ask, a n
     const FILE = `[...document.querySelectorAll('.main.akv .lge li button.ln')].find((b) => b.textContent.trim() === ${J(NAME)})`;
     await app.until(`!!${FILE}`, 20_000);
     await app.run(`(${FILE}.focus({ preventScroll: true }), ${FILE}.click(), true)`);
-    const DRAWN = `(() => { const o = ${DLO}; const v = o?.querySelector('.dlv[data-context]'); return o && v ? { over: o.dataset.context, ctx: v.dataset.context, back: o.querySelector('.dlv-back')?.getAttribute('aria-label') ?? null, heading: [...o.querySelectorAll('h1, h2, h3')].some((h) => h.textContent.trim() === 'Release notes'), words: o.textContent.includes(${J(WORDS)}), raw: o.textContent.includes('# Release notes') } : null; })()`;
+    const DRAWN = `(() => { const o = ${DLO}; const v = o?.querySelector('.dlv[data-context]'); return o && v ? { over: o.dataset.context, ctx: v.dataset.context, back: o.querySelector('.dlv-bar .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() ?? null, heading: [...o.querySelectorAll('h1, h2, h3')].some((h) => h.textContent.trim() === 'Release notes'), words: o.textContent.includes(${J(WORDS)}), raw: o.textContent.includes('# Release notes') } : null; })()`;
     const shown = await app.until(`(() => { const d = ${DRAWN}; return d && d.words ? d : null; })()`, 20_000).catch(async (e) => {
       throw new Error(`${e.message}: never drawn: ${await app.run(`JSON.stringify({ dlo: ${MODAL}, title: document.querySelector('.dlo .dlv-title')?.textContent ?? null, opening: !!document.querySelector('.dlo .dlv-skel'), trouble: document.querySelector('.dlo .dlv-trouble, .dlo [role=alert]')?.textContent ?? null })`)}`);
     });
-    assert.deepEqual([shown.over, shown.ctx, shown.back], ["ask", "ask", "Back to the ask"], J(shown));
+    assert.deepEqual([shown.over, shown.ctx, !!shown.back], ["ask", "ask", true], J(shown));
     assert.equal(shown.heading, true, `the Markdown drawn, its heading a heading: ${J(shown)}`);
     assert.equal(shown.raw, false, "never its source");
 
@@ -430,7 +431,7 @@ test("phone 390: a gallery on the ask's own screen steps by Previous, Next and t
 
     step("phone: Back closes it the same way");
     await open();
-    await press(app, `document.querySelector('.dlo .dlv-back')`);
+    await upFrom(app, ".dlo .dlv-bar", (el) => press(app, el));
     await closed("Back");
 
     step("phone: Escape (a keyboard's, or a system Back's) closes it the same way");

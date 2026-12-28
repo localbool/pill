@@ -41,6 +41,8 @@ import { PdfChromeTools, PdfEditToolbar, PdfFormFieldSheet, PdfRailToggle, PdfTh
 import { PdfPageOverlay } from "../pdf/PdfPageOverlay";
 import { PdfPageOrganizer } from "../pdf/PdfPageOrganizer";
 import { PdfSignaturePad } from "../pdf/PdfSignaturePad";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "textglide/styles.css";
 import "../pdf/pdf-editor.css";
 
@@ -226,7 +228,7 @@ async function outlineOf(doc: PDFDocumentProxy): Promise<OutlineItem[]> {
       const id = `o${count++}`;
       const page = await pageOf(it.dest);
       const children = it.items?.length ? await walk(it.items, depth + 1) : [];
-      out.push({ id, title: it.title || "Untitled", depth, ...(page !== null ? { selector: pageSelector(page) } : {}), ...(children.length ? { children } : {}) });
+      out.push({ id, title: it.title || t("deliverables.brief.untitled"), depth, ...(page !== null ? { selector: pageSelector(page) } : {}), ...(children.length ? { children } : {}) });
     }
     return out;
   };
@@ -386,7 +388,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
         setHits(null);
       }
       opened = v;
-      if (!url) return void setFailed("This PDF has no address to read");
+      if (!url) return void setFailed(t("deliverables.pdf.thisPdfHasNoAddressTo"));
       // Its bytes held while this address is shown: Compare and Edit read them from here, never again.
       // An inline card never Edits or Compares, and stays mounted near the viewport: it holds nothing.
       const release = localFileOf(url) || localRangeOf(url) || untrack(() => props.placement) === "inline" ? null : sharedPdfBytes.retain(url);
@@ -470,7 +472,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           (e: unknown) => {
             if (!live) return;
             const name = (e as { name?: string })?.name;
-            setFailed(name === "PasswordException" ? "This PDF is locked with a password" : name === "InvalidPDFException" ? "This file isn’t a PDF this viewer can read" : "This PDF couldn’t be opened");
+            setFailed(name === "PasswordException" ? t("deliverables.pdf.thisPdfIsLockedWithA") : name === "InvalidPDFException" ? t("deliverables.pdf.thisFileIsntAPdfThis") : t("deliverables.pdf.thisPdfCouldntBeOpened"));
           },
         );
       return () => {
@@ -610,7 +612,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           markHits();
         })
         .catch((e: unknown) => {
-          if ((e as { name?: string })?.name !== "RenderingCancelledException" && live) setFailed("This page couldn’t be drawn");
+          if ((e as { name?: string })?.name !== "RenderingCancelledException" && live) setFailed(t("deliverables.pdf.thisPageCouldntBeDrawn"));
         });
       return () => void (live = false);
     },
@@ -972,7 +974,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     if (untrack(edit.selected) === r.id) edit.setSelected(null);
     if (r.source === "object") {
       const o = untrack(edit.objects).find((x) => x.oid === r.id);
-      if (o) await edit.stage({ op: "drop", oid: o.oid }, `Delete ${objectWord(o.op)}`);
+      if (o) await edit.stage({ op: "drop", oid: o.oid }, t("deliverables.pdf.deleteWhat", { what: objectWord(o.op) }));
     } else if (r.source === "mark") await edit.stage({ op: "delete_annots", items: [{ page: r.page, id: r.id }] });
   };
 
@@ -997,7 +999,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           });
         }),
       )
-      .catch(() => live && edit.setNotice("This edit couldn't be drawn"));
+      .catch(() => live && edit.setNotice(t("deliverables.pdf.thisEditCouldntBeDrawn")));
     return () => void (live = false);
   });
   // Compare's stepper chooses a change: its page is shown.
@@ -1118,12 +1120,12 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
   const findFields = () => (
     <>
       <label class="dla-field">
-        <span class="dla-vh">Find in this PDF</span>
+        <span class="dla-vh">{t("deliverables.pdf.findInThisPdf")}</span>
         <Glyph i="i-search" />
         <input
           ref={(el) => (findField = el)}
           type="search"
-          placeholder="Find"
+          placeholder={t("deliverables.bar.find")}
           enterkeyhint="search"
           autocorrect="off"
           spellcheck="false"
@@ -1140,11 +1142,11 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
         />
         <FieldClear />
       </label>
-      <Show when={hits()}>{(h) => <span class="dla-readout">{h().length === 0 ? "No matches" : `${h().length} pages`}</span>}</Show>
+      <Show when={hits()}>{(h) => <span class="dla-readout">{h().length === 0 ? t("deliverables.find.noMatches") : t("deliverables.pdf.pagesFound", { n: String(h().length) })}</span>}</Show>
       <Show when={hits() && hits()!.length > 1}>
-        <Tool icon="i-upc" label="Previous match" onClick={() => void search(-1)} />
+        <Tool icon="i-upc" label={t("deliverables.bar.previousMatch")} onClick={() => void search(-1)} />
       </Show>
-      <Tool icon="i-down" label="Next match" disabled={searching() || !query().trim()} onClick={() => void search(1)} />
+      <Tool icon="i-down" label={t("deliverables.bar.nextMatch")} disabled={searching() || !query().trim()} onClick={() => void search(1)} />
     </>
   );
   const onFindSubmit = (e: SubmitEvent) => {
@@ -1170,11 +1172,11 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
     return (
       <>
         {/* The page of its count and the zoom, each one capsule: the value between its two steps. */}
-        <ToolGroup label="Pages" stepper>
-          <Tool icon="i-back" label="Previous page" disabled={page() <= 0} onClick={() => go(page() - 1)} />
+        <ToolGroup label={t("deliverables.pdf.pages")} stepper>
+          <Tool icon="i-back" label={t("deliverables.pdf.previousPage")} disabled={page() <= 0} onClick={() => go(page() - 1)} />
           {/* "1 of 3" in either app: the number, then its count. */}
           <label class="dla-pageno" dir="ltr">
-            <span class="dla-vh">Page</span>
+            <span class="dla-vh">{t("deliverables.page.one")}</span>
             {/* Acrobat's page box: pressed, its number chosen to type over; Enter goes there, Escape leaves it as it was. */}
             <input
               type="number"
@@ -1213,19 +1215,19 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
               }}
               onChange={(e) => jumpTo(e.currentTarget as HTMLInputElement)}
             />
-            <span class="dla-readout">{`of ${pages() || "…"}`}</span>
+            <span class="dla-readout">{t("deliverables.pdf.ofPages", { n: String(pages() || "…") })}</span>
           </label>
-          <Tool icon="i-chev" label="Next page" disabled={page() >= pages() - 1} onClick={() => go(page() + 1)} />
+          <Tool icon="i-chev" label={t("deliverables.pdf.nextPage")} disabled={page() >= pages() - 1} onClick={() => go(page() + 1)} />
         </ToolGroup>
-        <ToolGroup label="Zoom" stepper>
-          <Tool icon="i-zoom-out" label="Zoom out" disabled={zoom() <= ZOOM_MIN} onClick={() => zoomTo(zoom() / 1.25)} />
+        <ToolGroup label={t("deliverables.zoom.zoom")} stepper>
+          <Tool icon="i-zoom-out" label={t("deliverables.zoom.out")} disabled={zoom() <= ZOOM_MIN} onClick={() => zoomTo(zoom() / 1.25)} />
           {/* The readout is the zoom menu: Fit width, Fit page and the presets. */}
           <PdfZoomMenu zoom={zoom} fit={() => (fitWidth() ? "width" : fitPage() ? "page" : null)} onPick={pickZoom} host={() => root} />
-          <Tool icon="i-zoom-in" label="Zoom in" disabled={zoom() >= ZOOM_MAX} onClick={() => zoomTo(zoom() * 1.25)} />
+          <Tool icon="i-zoom-in" label={t("deliverables.zoom.in")} disabled={zoom() >= ZOOM_MAX} onClick={() => zoomTo(zoom() * 1.25)} />
         </ToolGroup>
         {/* On a phone Fit width is drawn while it has something to do: the page fits already until it is zoomed. */}
         <Show when={!(phone() && fitWidth())}>
-          <Tool icon="i-fit-w" label="Fit width" pressed={fitWidth()} onClick={() => setFitWidth(true)} />
+          <Tool icon="i-fit-w" does="fit-width" label={t("deliverables.pdf.fitWidth")} pressed={fitWidth()} onClick={() => setFitWidth(true)} />
         </Show>
         <Show when={railRoom() && canRail()}>
           <PdfRailToggle open={rail()} onToggle={() => setRail(!rail())} />
@@ -1234,7 +1236,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             third row. A phone keeps the view's own row, and its Find, while editing. */}
         <Show when={edit.active() && !phone()}>
           <span class="dla-tools-end pdfe-find-tool">
-            <Tool icon="i-search" label="Find" pressed={findOpen()} onClick={toggleFind} />
+            <Tool icon="i-search" label={t("deliverables.bar.find")} pressed={findOpen()} onClick={toggleFind} />
           </span>
         </Show>
       </>
@@ -1263,16 +1265,16 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
       <Show when={!failed() || edit.phase() !== "off" || edit.dirty()}>
         <PdfChromeTools ctl={edit} />
       </Show>
-      <Show when={!failed()} fallback={<Notice title={failed()!} detail="Download it to open it elsewhere." />}>
+      <Show when={!failed()} fallback={<Notice title={failed()!} detail={t("deliverables.pdf.openElsewhere")} />}>
         {/* The view's row while the PDF is read; while it is edited, its page and zoom ride the editor's bar (two bars
             at most over the page) and Find waits for the editor to close. */}
         {/* A phone keeps this row at the top while editing: the editor's bars are at its foot. */}
         <Show when={!edit.active() || phone()}>
-          <div class="dla-tools" role="toolbar" aria-label="PDF tools">
+          <div class="dla-tools" role="toolbar" aria-label={t("deliverables.pdf.pdfTools")}>
             {pageTools()}
             <Show when={findOnAsk()}>
               <span class="dla-tools-end">
-                <Tool icon="i-search" label="Find" pressed={findOpen()} onClick={toggleFind} />
+                <Tool icon="i-search" label={t("deliverables.bar.find")} pressed={findOpen()} onClick={toggleFind} />
               </span>
             </Show>
             <Show when={!findOnAsk() || findOpen()}>
@@ -1338,7 +1340,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
           aria-label={props.deliverable.name}
         >
           <Show when={!doc()}>
-            <p class="dla-wait">Opening the PDF</p>
+            <p class="dla-wait">{t("deliverables.pdf.openingThePdf")}</p>
           </Show>
           <div
             class="dla-pdf-page"
@@ -1370,7 +1372,7 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
                     data-selected={props.selectedNoteId === m.note.id ? "" : undefined}
                     data-resolved={m.note.status === "resolved" ? "" : undefined}
                     style={m.sel.rect ? pct(m.sel.rect) : undefined}
-                    aria-label={`Note ${m.n}`}
+                    aria-label={t("deliverables.note.numbered", { n: String(m.n) })}
                     // A press on the painted number or box is the pin's; on its finger reach, the page's.
                     onPointerDown={(e) => reach.pin(e, m.note.id)}
                     // A drag from its reach that a finger's own slop still clicks is the page's box, never the note.
@@ -1387,15 +1389,15 @@ function PdfView(props: DeliverableAdapterProps): JSX.Element {
             <Show when={edit.active() && size()}>{(sz) => <PdfPageOverlay ctl={edit} words={words} pageSize={{ width: sz().w / zoom(), height: sz().h / zoom() }} />}</Show>
           </div>
           <Show when={size() && notes().length > 0}>
-            <p class="dla-hint">{`${notes().length === 1 ? "1 note" : `${notes().length} notes`} · ${onPage().length} on this page`}</p>
+            <p class="dla-hint">{t("deliverables.pdf.notesOnPage", { notes: notes().length === 1 ? t("deliverables.note.oneNote") : t("deliverables.note.many", { n: String(notes().length) }), n: String(onPage().length) })}</p>
           </Show>
           <Show when={partLost()}>
             {(retry) => (
               <p class="dla-hint dla-lost" role="status">
-                <span>Part didn’t load</span>
+                <span>{t("deliverables.pdf.partDidntLoad")}</span>
                 {" · "}
                 <Tool
-                  label="Try again"
+                  label={t("deliverables.tryAgain")}
                   onClick={() => {
                     const again = retry();
                     setPartLost(null);

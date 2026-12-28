@@ -22,6 +22,8 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AFTER_EYE, EDGE, FADE, ROOM } from "./docs-view-switch-pin-probe.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src/deliverables");
 const css = (name) => readFileSync(resolve(SRC, name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -29,7 +31,7 @@ const DOCUMENT = css("office/css/document.css");
 const DOCS = css("office/docs-parity.css");
 const SURFACE = css("deliverables.css");
 const UNIFIED = css("../design/unified.css");
-const EDITOR = readFileSync(resolve(SRC, "office/DocumentEditor.tsx"), "utf8");
+const EDITOR = saidAtOnce(asEnglish(readFileSync(resolve(SRC, "office/DocumentEditor.tsx"), "utf8"), { tr: "" }));
 
 /** The rules of a compact sheet (one to a line, no nesting inside one): each selector with its declarations. */
 const rules = (sheet) => [...sheet.matchAll(/([^{}\n]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));

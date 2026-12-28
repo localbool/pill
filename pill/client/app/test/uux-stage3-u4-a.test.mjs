@@ -81,19 +81,17 @@ test("R2: three tabs, Requests with its count in its name, Approved with none, t
   assert.match(css, /\[data-slot=tabs-tab\]\{justify-content:center;min-height:44px/);
 });
 
-test("R2: the Assistant's model lives in the bar, right before Pre-approve; the phone's root has its name in the bar and no Back", () => {
+test("R2: the Assistant's model lives in the bar, right before Pre-approve; the phone's root has its name in the bar alone", () => {
   const a = code("assistant/Assistant.tsx");
   const bar = a.slice(a.indexOf("const bar = (tabs"), a.indexOf("return (\n    <AssistantContext"));
   assert.ok(bar.indexOf("<AssistantModelPicker") > 0 && bar.indexOf("<AssistantModelPicker") < bar.indexOf("Pre-approve"), "model, then Pre-approve");
   assert.ok(bar.indexOf("{tabs}") > bar.indexOf("<h1") && bar.indexOf("{tabs}") < bar.indexOf("<AssistantModelPicker"), "name, tabs, model");
-  // Beside the sidebar's own Back (desktop and iPad), none of its own (`detailBack`, #38479); the root's is a pop-out's
-  // alone (`rootBack`, phone-root-back.test.mjs).
-  assert.match(bar, /<Show when=\{ctx\.detail\(\) \? detailBack\(\) : rootBack\(\)\}>\s*<button type="button" class="ib" aria-label=\{backName\(\)\} title=\{backName\(\)\}/, "Back from what is open, and from the root in a pop-out alone, named for where it goes");
-  assert.match(a, /goBack\(listPlace\(\)\);/, "the app's one Back: where it was opened from, else the tab's list");
-  assert.doesNotMatch(bar, /setDrawer\(true\)/, "the root is a root screen: no Back to a drawer");
+  assert.match(bar, /<ScreenTrail frame=\{\(\) => \(\{ assistant: !ctx\.detail\(\) \}\)\} onGo=\{goUp\} \/>/, "what is open alone stands under the Assistant's list; beside it, the list is on screen");
+  assert.doesNotMatch(bar, /i-back/, "no Back");
+  assert.doesNotMatch(bar, /setDrawer\(true\)/, "the root is a root screen: never a drawer");
   assert.match(bar, /when=\{stack\(\)\}/, "under 832px of pane Pre-approve is an icon button with the same name");
   assert.match(bar, /aria-label="Pre-approve"/);
-  assert.match(a, /phone\(\) && ctx\.detail\(\) && shown\(\) \? shown\(\) : "Assistant"/, "a pushed page's bar names what is shown");
+  assert.match(a, /ctx\.detail\(\) && shown\(\) \? shown\(\) : "Assistant"/, "a pushed page's bar names what is shown");
 });
 
 test("W2: the wizard is drawn in place of the tabs at its addresses", () => {

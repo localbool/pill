@@ -10,15 +10,16 @@ const OWN = /^(["']?)\w+\1\s*\(?\s*(?:project|fileTree)\s*\(.*\)$/;
 const NOT_SHIPPED = /^(?:test|androidTest)[A-Z]|[cC]ompileOnly$/;
 
 /**
- * The libraries the top-level `dependencies` block of `gradle` ships, whichever flavor or build type asks for them:
+ * The libraries every top-level `dependencies` block of `gradle` ships, whichever flavor or build type asks for them:
  * `{ name, key, version }`, with the name of the version's variable or the version itself (neither: a platform's to give).
- * Throws on a line it cannot read, so none is passed over in silence.
+ * Throws on a line or a block it cannot read, so none is passed over in silence.
  */
 export function shippedLibraries(gradle) {
-  const block = /^dependencies \{\n([^]*?)^\}/m.exec(gradle)?.[1];
-  if (block === undefined) throw new Error("no dependencies block");
+  const blocks = [...gradle.matchAll(/^dependencies\s*\{([^]*?)^\}/gm)].map((m) => m[1]);
+  if (!blocks.length) throw new Error("no dependencies block");
+  if (blocks.length !== gradle.match(/^dependencies\b/gm).length) throw new Error("a dependencies block that is not read here");
   const out = [];
-  for (const raw of block.replace(/\/\*[^]*?\*\//g, "").split("\n")) {
+  for (const raw of blocks.join("\n").replace(/\/\*[^]*?\*\//g, "").split("\n")) {
     const line = raw.replace(/(^|\s)\/\/.*$/, "").trim();
     if (!line || OWN.test(line)) continue;
     const m = LIBRARY.exec(line);

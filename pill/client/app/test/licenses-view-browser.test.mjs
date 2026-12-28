@@ -57,7 +57,7 @@ test("on a phone: from About to every licence text, whole, from the app's own fi
       } else assert.deepEqual(drawn, [file], x.file);
       assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('.lic-doc').scrollWidth <= document.querySelector('.lic-doc').clientWidth`), true, `${x.file} scrolls sideways`);
       opened.push(x.file);
-      await app.run(`(document.querySelector('.us-page .u-bar-back').click(), true)`);
+      await app.run(`(document.querySelector('.us-page .u-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click(), true)`);
       await app.until(`${title} === 'Open Source Licenses' && document.activeElement === ${row(`license:${x.id}`)}`, 10_000);
       const at = await app.run(`(({ top, bottom }) => top >= 0 && bottom <= innerHeight)(${row(`license:${x.id}`)}.getBoundingClientRect())`);
       assert.equal(at, true, `Back shows the row of ${x.file}`);
@@ -76,7 +76,7 @@ test("on a phone: from About to every licence text, whole, from the app's own fi
     // What was found is still there on the way back from it.
     await app.run(`(${row("license:license-carlito")}.click(), true)`);
     await app.until(`!!document.querySelector('.lic-doc[data-license=license-carlito]')`, 10_000);
-    await app.run(`(document.querySelector('.us-page .u-bar-back').click(), true)`);
+    await app.run(`(document.querySelector('.us-page .u-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click(), true)`);
     await app.until(`document.querySelector('.lic-list .u-search-in')?.value === 'carlito' && document.activeElement === ${row("license:license-carlito")}`, 5_000);
     assert.equal(await app.run(`document.querySelectorAll('.lic-list button.us-row').length`), 2);
     await type("zzz");
@@ -150,7 +150,7 @@ test("in an Android app with licence texts of its own: listed with the notices, 
     assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('.lic-doc').scrollWidth <= document.querySelector('.lic-doc').clientWidth`), true, "scrolls sideways");
     await app.run(`(document.querySelector('.us-page .us-sec-a').click(), true)`);
     await app.until(`window.__copied === ${J(text)}`, 5_000);
-    await app.run(`(document.querySelector('.us-page .u-bar-back').click(), true)`);
+    await app.run(`(document.querySelector('.us-page .u-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click(), true)`);
     await app.until(`${title} === 'Open Source Licenses' && document.querySelectorAll('.lic-list button.us-row').length > 3`, 10_000);
     assert.deepEqual(await app.run(names), [...shared, `license:${id}`]);
     await app.run(`(() => { const i = document.querySelector('.lic-list .u-search-in'); i.value = 'app libraries'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);

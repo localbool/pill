@@ -18,7 +18,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
-import { back, backLeavesModels } from "./settings-back.mjs";
+import { back, backLeavesModels, up } from "./settings-back.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -71,8 +71,9 @@ async function openHarnesses(app) {
 
 for (const [width, height] of [[1440, 900], [390, 844]]) {
   test(`harnesses at ${width}px: the areas hold no Accounts, Accounts lands on Models and a sign-in link on its account, each row says how it gets in, a crisp Google sign-in`, async (t) => {
-    // `AREAS` on any release track: a hub with no Appearance area.
-    const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization" }, () => openApp({ width, height, signal: t.signal }));
+    // `AREAS` on any release track: a hub with no Appearance area. Its Google sign-in is the one finished by hand: a hub
+    // that catches the return draws another form (oauth-capture.test.mjs).
+    const app = await withHubEnv({ PILL_HUB_FEATURES: "-appearance_customization,-oauth_loopback_capture" }, () => openApp({ width, height, signal: t.signal }));
     try {
       if (width <= 600) await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
       await app.run(RECORD);
@@ -334,7 +335,7 @@ test("Behavior: background auto-compact is on by default on Claude Code and Code
       window.__hold = true;
       return true;
     })()`);
-    await back(app, "Models");
+    await up(app, "Models");
     await app.until(`!!${hnRow("ChatGPT")}`, 15_000);
     await app.run(`${hnRow("ChatGPT")}.click()`);
     await app.until(`${title} === 'ChatGPT' && !!document.querySelector('.us-page .hx-ver')`, 15_000);
@@ -546,7 +547,8 @@ test("Antigravity left on API by an older `gemini: api_only` route: its page say
 });
 
 test("Antigravity's Google sign-in finished on its page: the address the browser lands on, or Google's bare code, pasted back", async (t) => {
-  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  // A hub that catches no return: one that does asks for the address only once nothing listens (oauth-capture.test.mjs).
+  const app = await withHubEnv({ PILL_HUB_FEATURES: "-oauth_loopback_capture" }, () => openApp({ width: 1440, height: 900, signal: t.signal }));
   try {
     // The account's own page (Harnesses with its account: 7.12, "Ways in"), where its sign-in goes on.
     await app.run(`window.__pill.openSystem("Harnesses", "Antigravity Ultra")`);

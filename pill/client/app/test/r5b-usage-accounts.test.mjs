@@ -885,8 +885,7 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     assert.equal(await app.run(`document.querySelectorAll('.us-page .acx-edit').length`), 0);
 
     // Claude Code on Zen: its page, API Provider, Zen picked. The hub is told with harness.set_auth and keeps it.
-    // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
-    const back = `(document.querySelector('.us-page .u-bar .u-bar-back[aria-label="Back to Models"]') ?? document.querySelector('.app.r27 > .sh > .sh-back[aria-label="Back to Models"]'))`;
+    const back = `[...document.querySelectorAll('.us-page .u-bar .u-cr-a')].find((e) => e.textContent.trim() === 'Models')`;
     await app.until(`!!${back}`);
     await app.run(`${back}.click()`);
     await app.until(`${title} === 'Models'`);

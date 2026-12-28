@@ -16,6 +16,8 @@
 import { read } from "../sync";
 import type { ReachAt } from "./secretWords";
 import type { Row } from "@pill/sync";
+export { keyHolds } from "./keyHolds";
+export type { KeyHolds } from "./keyHolds";
 
 /** One saved secret as the hub lists it: its name, never a value. */
 export interface SavedSecret {
@@ -252,34 +254,6 @@ export function reconcileMissing(refused: Refused, got: PartSecrets | null, only
   if (!got || !refused.missing.size) return refused;
   const still = [...refused.missing].filter((n) => (only !== undefined && n !== only) || !savedHas(got.secrets, n));
   return still.length === refused.missing.size ? refused : { ...refused, missing: new Set(still) };
-}
-
-/**
- * Keys held by any number of holders at once, each counted: a key is held while one holder still holds it. `claim`
- * gives the holder's release, which lets go once however often it is called. (A secret part's ask blocked for the
- * thread's composer: two places drawing the same ask, one let go, the other still holds it.)
- */
-export interface KeyHolds {
-  claim(key: string): () => void;
-  has(key: string): boolean;
-}
-
-export function keyHolds(): KeyHolds {
-  const counts = new Map<string, number>();
-  return {
-    claim(key) {
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-      let held = true;
-      return () => {
-        if (!held) return;
-        held = false;
-        const n = (counts.get(key) ?? 1) - 1;
-        if (n > 0) counts.set(key, n);
-        else counts.delete(key);
-      };
-    },
-    has: (key) => counts.has(key),
-  };
 }
 
 // ---- What the hub said of each part drawn: in memory, by (ask, part) ----

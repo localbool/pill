@@ -17,6 +17,7 @@ import { neverSwept } from "./sweepApprove";
 import type { RowAnswer } from "./rowAnswer";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
+import "../i18n/catalogs/en/asks";
 
 export type RowOption = { id: string; label: string; says: string; recommended: boolean; picked: boolean };
 /** `says`: the answer the row's tick sends, in its own words; null while nothing is picked and there is no tick. */
@@ -91,9 +92,9 @@ export const rowWho = (who: string, showProject: boolean): string => (showProjec
  * would be, so never twice.
  */
 export function unnamedWho(ask: Row | null | undefined, thread: Row | null | undefined, settled = false): string {
-  if (str(ask?.thread)) return !thread ? "" : (settled ? "" : str(thread.title).trim()) || t("inbox.who.assistant");
+  if (str(ask?.thread)) return !thread ? "" : (settled ? "" : str(thread.title).trim()) || t("asks.who.assistant");
   const by = (((ask?.raised ?? {}) as Row).by ?? {}) as Row;
-  if (str(by.kind) === "routine") return t("inbox.who.routine");
-  if (str(by.kind) === "outside") return str(by.name) || t("inbox.who.outside");
+  if (str(by.kind) === "routine") return t("asks.who.routine");
+  if (str(by.kind) === "outside") return str(by.name) || t("asks.who.outside");
   return "Pill";
 }

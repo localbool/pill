@@ -177,8 +177,8 @@ test("wiring: the frame keeps its one pane a direct child; the second pane's tit
   assert.match(thread, /void Promise\.resolve\(leaveBeside\(h\.thread\)\)\.then\(\(ok\) => void \(!ok && besideOf\(props\.id\) && closeBeside\(props\.id\)\)\);/, "the other file's close steps first, never a raw close of a live surface");
   assert.match(thread, /if \(was === undefined \|\| was === null\) return void leaveBeside\(props\.id\);/, "a mounting pane yields its own kept file");
   assert.doesNotMatch(thread, /closeBeside\(other\)/);
-  const head = thread.slice(thread.indexOf('<header class="thh">'), thread.indexOf("<Menu", thread.indexOf('<header class="thh">')));
-  assert.equal((head.match(/<button/g) ?? []).length, 2, "the head draws Back and the title's rename: nothing else before More");
+  const head = thread.slice(thread.indexOf('<header class="thh u-trail-h">'), thread.indexOf("<Menu", thread.indexOf('<header class="thh u-trail-h">')));
+  assert.equal((head.match(/<button/g) ?? []).length, 1, "the head draws the title's rename: nothing else before More");
   assert.match(read("thread/CuaPreview.tsx"), /onClick=\{\(\) => detachMiniPill\(props\.thread\)\}/);
   const main = read("main.tsx");
   assert.ok(main.indexOf('import "./design/upload-send.css"') < main.indexOf('import "./design/split-pane.css"'), "after upload-send.css");
@@ -270,7 +270,7 @@ test("desktop: the split from its picker, its focus cue and ⌘F's pane, the div
       const p = document.querySelector(${J(PRIMARY)}), s = document.querySelector(${J(SECONDARY)});
       const host = document.querySelector('.app.r27>.sp-ws').getBoundingClientRect().width;
       return { dup, host, pw: p.getBoundingClientRect().width, sw: s.getBoundingClientRect().width,
-        pBack: p.querySelectorAll('.thh .bk').length, sBack: s.querySelectorAll('.thh .bk').length,
+        backs: document.querySelectorAll('.thh .bk, .thh [aria-label^=Back]').length,
         titles: [document.querySelectorAll('#th-title').length, document.querySelectorAll('#th-title-split').length],
         sLabel: s.getAttribute('aria-labelledby'), pFind: p.dataset.findActive ?? null, sFind: s.dataset.findActive ?? null,
         activeBar: document.querySelector('.sp-bar[data-active]')?.dataset.role, overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -279,7 +279,7 @@ test("desktop: the split from its picker, its focus cue and ⌘F's pane, the div
     assert.deepEqual(two.dup.filter((id) => id !== "msg"), [], `no duplicate ids but the composer's own (Composer.tsx, out of N12's scope): ${J(two.dup)}`);
     assert.deepEqual(two.titles, [1, 1]);
     assert.equal(two.sLabel, "th-title-split");
-    assert.deepEqual([two.pBack, two.sBack], [1, 0], "one Back, the first pane's");
+    assert.equal(two.backs, 0, "no Back in either head");
     assert.ok(two.pw >= 359 && two.sw >= 359 && Math.abs(two.pw + two.sw - two.host) <= 2, `two panes share the host: ${J(two)}`);
     assert.equal(two.activeBar, "secondary", "the pane just opened has the keyboard");
     assert.deepEqual([two.pFind, two.sFind], ["false", null], "⌘F finds in the active pane only");

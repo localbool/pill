@@ -1,7 +1,9 @@
 // A thread's handoff on its way to the hub (thread/handingOff.ts): what is sent meanwhile waits for the hub's word on
 // it, the latest pick's where the member picked again, and is told why when the thread did not move. A message sent
 // behind it (thread/uploadSend.ts) takes that word as Send is pressed, so a refusal is heard however late the message
-// could go; while it waits it can be cancelled or edited, and its words are on the device (thread/waitingWords.ts).
+// could go; while it waits it can be cancelled or edited, and its words are on the device (thread/waitingWords.ts), given
+// back once its page goes, though another tab had sent them just before. A pick made while another is on its way changes
+// where that one takes the thread; picked back to where it runs, a refusal there is none.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -64,6 +66,83 @@ test("picked again before the first answered: the latest pick's answer counts", 
   }
 });
 
+const at = (model) => ({ harness: "claude-code", model, effort: null });
+const move = (from, to) => ({ from: at(from), to: at(to), same: (a, b) => a.model === b.model });
+
+test("where a thread is headed is the latest pick's, until it is answered", async () => {
+  const [b, a] = [held(), held()];
+  assert.equal(H.headedTo("t1"), null);
+  void H.handOff("t1", b.answer, move("A", "B"));
+  assert.equal(H.headedTo("t1").model, "B");
+  void H.handOff("t1", a.answer, move("A", "A"));
+  assert.equal(H.headedTo("t1").model, "A");
+  b.settle(null);
+  a.settle(null);
+  assert.equal(await H.handedOff("t1"), null);
+  assert.equal(H.headedTo("t1"), null);
+});
+
+test("picked back to where it runs: refused there is a refusal only where the pick between was taken", async () => {
+  for (const [between, why] of [["B is signed out", null], [null, "A is signed out"]]) {
+    const [b, a] = [held(), held()];
+    const first = H.handOff("t1", b.answer, move("A", "B"));
+    const back = H.handOff("t1", a.answer, move("A", "A"));
+    const sent = H.handedOff("t1");
+    a.settle("A is signed out");
+    assert.equal(await settled(back), false, "where it stands is the first's to say");
+    b.settle(between);
+    assert.deepEqual([await first, await back, await sent], [between, why, why]);
+  }
+  // Refused anywhere else, it is said, whatever was picked before.
+  const [b, c] = [held(), held()];
+  void H.handOff("t1", b.answer, move("A", "B"));
+  const last = H.handOff("t1", c.answer, move("A", "C"));
+  b.settle("no");
+  c.settle("C is signed out");
+  assert.equal(await last, "C is signed out");
+  // Nor is one picked alone ever taken for done, nor one that asks for another place too.
+  assert.equal(await H.handOff("t1", Promise.resolve("no"), move("A", "A")), "no");
+  void H.handOff("t1", Promise.resolve("no"), move("A", "B"));
+  assert.equal(await H.handOff("t1", Promise.resolve("its machine is away"), { ...move("A", "A"), same: () => false }), "its machine is away");
+});
+
+test("a model picked over the composer (NoModel) is a handoff on its way, but for a role's", async () => {
+  const stubs = {
+    "solid-js": "const Show = null, createSignal = () => [() => '', () => {}];",
+    "../model": "const useModel = () => null;",
+    "../sync": "const send = (name, args) => globalThis.__send(name, args);",
+    "../kit/ModelPicker": "const ModelPicker = null;",
+    "../settings/state": "const openSystem = () => {};",
+    "../ui": "const str = (v) => (typeof v === 'string' ? v : ''), cap = (s) => s.slice(0, 1).toUpperCase() + s.slice(1);",
+    "./pickerData": "const usePickerData = () => null;",
+  };
+  const [N, W] = await loadMany(["thread/NoModel", "thread/handingOff"], stubs);
+  const sent = [];
+  let answers = [];
+  globalThis.__send = (name, args) => (sent.push([name, args]), { answer: new Promise((r, no) => answers.push([r, no])) });
+  try {
+    const pick = { model: "Haiku 5.5", harness: "claude-code", effort: null };
+    const taken = N.sendPick(null, "thr_1", pick);
+    assert.deepEqual(sent, [["thread.handoff", { thread: "thr_1", model: "Haiku 5.5", harness: "claude-code" }]]);
+    assert.equal(W.headedTo("thr_1").model, "Haiku 5.5");
+    const words = W.onceHandedOff("thr_1");
+    assert.equal(await settled(words), false, "what is sent at once waits for it");
+    answers[0][0]({ ok: true });
+    assert.deepEqual([await taken, await words, W.handingOff("thr_1")], [null, null, false]);
+    const refused = N.sendPick(null, "thr_1", pick);
+    const behind = W.onceHandedOff("thr_1");
+    answers[1][0]({ ok: false, reason: "haiku is signed out" });
+    assert.deepEqual([await refused, await behind], ["Haiku is signed out", "Haiku is signed out"]);
+    const lost = N.sendPick(null, "thr_1", pick);
+    answers[2][1](new Error("no line"));
+    assert.equal(await lost, "Not saved");
+    void N.sendPick({ id: "rol_1" }, "thr_1", pick);
+    assert.deepEqual([sent[3][0], sent[3][1].role, W.handingOff("thr_1")], ["role.update", "rol_1", false]);
+  } finally {
+    delete globalThis.__send;
+  }
+});
+
 // ------------------------------------------------------------------------------------- messages sent behind a handoff
 
 const STUBS = {
@@ -83,14 +162,16 @@ const turns = async (n = 8) => {
 function lane(thread) {
   const sent = [];
   const kept = new Map();
-  const put = (label, value = [label], handles = []) =>
+  const spokenOf = new Map();
+  const put = (label, value = [label], handles = [], more = {}) =>
     U.sendWhenUploaded({
       thread, key: thread, placement: "bubble", how: "send", newThread: null, value, handles, cites: [], notes: [], refs: [], tagPicks: [], dictated: false, brief: null, carriesMore: false,
       waitsFor: () => HO.onceHandedOff(thread),
-      kept: { put: (text) => void kept.set(label, text), drop: () => void kept.delete(label) },
+      kept: { put: (text, spoken) => void (kept.set(label, text), spokenOf.set(label, spoken)), drop: () => void kept.delete(label) },
       dispatch: async (text) => (sent.push(text), null),
+      ...more,
     });
-  return { sent, kept, put };
+  return { sent, kept, spokenOf, put };
 }
 /** A file still going up, until `finish`. */
 function goingUp(name) {
@@ -222,32 +303,71 @@ test("while it waits it is not being sent: Cancel and Edit take it back, its wor
   assert.deepEqual([sent, kept.size], [["kept"], 0]);
 });
 
-test("a page gone with words waiting: they come back to their thread's draft, before what it holds, once", async () => {
+test("words its dictation wrote down while it waited are kept as spoken", async () => {
+  const h = held();
+  HO.handOff("said", h.answer);
+  const { kept, spokenOf, put } = lane("said");
+  let state = "transcribing";
+  let changed;
+  const handle = { state: () => state, active: () => state === "transcribing", text: () => (state === "done" ? "spoken words" : null), error: () => null, cleanupWarning: () => null, cancel: () => {}, listen: (fn) => ((changed = fn), () => {}) };
+  const item = put("typed", ["typed "], [], { dictation: { handle, caret: null } });
+  put("aloud", ["aloud"], [], { dictated: true });
+  put("by hand", ["by hand"]);
+  // It waits on its handoff only once its words are written down; the handoff is on its way all the while.
+  state = "done";
+  changed();
+  await turns();
+  assert.match(kept.get("typed"), /spoken words/);
+  assert.deepEqual([...spokenOf], [["typed", true], ["aloud", true], ["by hand", false]]);
+  for (const i of [...U.outgoing()]) if (i.thread === "said") U.cancelOutgoing(i.id);
+  assert.equal(kept.size, 0);
+  assert.ok(item);
+});
+
+const T = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const draft = (words, more = {}) => ({ words, dictated: false, cites: [], notes: [], refs: [], pastes: [], ...more });
+/**
+ * A device's store and locks, as every tab of the app has them: `page` opens a tab, `closed` closes those open so far
+ * (their locks go to whoever waits). No tab hears of another's writes: a `storage` event comes later, or never.
+ */
+async function onADevice(run) {
   const store = new Map();
   const was = { localStorage: Object.getOwnPropertyDescriptor(globalThis, "localStorage"), navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator") };
   const put = (name, value) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
   put("localStorage", { get length() { return store.size; }, key: (i) => [...store.keys()][i] ?? null, getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, String(v)), removeItem: (k) => void store.delete(k) });
   // Each lock's holders and those waiting, first come first served.
   const queues = new Map();
+  let holders = [];
   put("navigator", {
     locks: {
       request: (name, run) => {
-        const ran = (queues.get(name) ?? Promise.resolve()).then(run);
+        const ran = (queues.get(name) ?? Promise.resolve()).then(() => Promise.race([run(), new Promise((r) => holders.push(r))]));
         queues.set(name, ran.catch(() => {}));
         return ran;
       },
     },
   });
+  const page = () => loadMany(["thread/waitingWords", "drafts"], { "./attach/entities": 'const entityOf = () => undefined; const resolveIds = () => {}; const titleNow = () => "";' });
+  const closed = () => {
+    for (const release of holders) release();
+    holders = [];
+  };
   try {
-    const T = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV";
-    const page = () => loadMany(["thread/waitingWords", "drafts"], { "./attach/entities": 'const entityOf = () => undefined; const resolveIds = () => {}; const titleNow = () => "";' });
-    const draft = (words, more = {}) => ({ words, dictated: false, cites: [], notes: [], refs: [], pastes: [], ...more });
+    await run({ store, page, closed });
+  } finally {
+    for (const [name, d] of Object.entries(was)) d ? Object.defineProperty(globalThis, name, d) : delete globalThis[name];
+  }
+}
+
+test("a page gone with words waiting: they come back to their thread's draft, before what it holds, once", () =>
+  onADevice(async ({ store, page, closed }) => {
     const [W1] = await page();
     const [one, two, gone] = [W1.waitingWords(T), W1.waitingWords(T), W1.waitingWords(T)];
     one.put(draft("first", { notes: [{ id: "n1" }] }));
     two.put(draft("second", { dictated: true }));
     gone.put(draft("sent since"));
     gone.drop();
+    await turns();
 
     const [W2, D2] = await page();
     D2.keepDraft(T, "typed after");
@@ -257,16 +377,95 @@ test("a page gone with words waiting: they come back to their thread's draft, be
     assert.equal(D2.draftOf(T), "typed after", "its page still runs: it will send them");
 
     // The page goes, and its lock with it.
-    for (const name of queues.keys()) queues.set(name, Promise.resolve());
-    void given;
+    closed();
+    await given;
+    const whole = "first\n\nsecond\n\ntyped after";
+    assert.equal(D2.draftOf(T), whole);
+    assert.deepEqual([D2.partOf("notes", T), D2.dictatedOf(T)], [[{ id: "n1" }], true]);
+    assert.ok(![...store.keys()].some((k) => k.includes("waiting:")), [...store.keys()].join());
+    await W2.giveBackWaiting();
+    assert.equal(D2.draftOf(T), whole, "once");
     const [W3, D3] = await page();
     await W3.giveBackWaiting();
-    assert.equal(D3.draftOf(T), "first\n\nsecond\n\ntyped after");
-    assert.deepEqual([D3.partOf("notes", T), D3.dictatedOf(T)], [[{ id: "n1" }], true]);
+    assert.equal(D3.draftOf(T), whole, "in every tab");
+  }));
+
+test("words given back that were spoken are said to be before they are there, for a composer open on the draft", () =>
+  onADevice(async ({ store, page, closed }) => {
+    const [W1] = await page();
+    W1.waitingWords(T).put(draft("spoken", { dictated: true }));
+    // Nothing said, but a comment: it says nothing of the words typed there.
+    W1.waitingWords("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB").put(draft("", { dictated: true, notes: [{ id: "n1" }] }));
+    await turns();
+    const [W2, D2] = await page();
+    D2.keepDraft("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB", "typed");
+    const given = W2.giveBackWaiting();
+    await turns();
+    const wrote = [];
+    const set = store.set.bind(store);
+    store.set = (k, v) => (wrote.push(k), set(k, v));
+    closed();
+    await given;
+    const [said, words] = [wrote.indexOf(`pill:dictated:${T}`), wrote.indexOf(`pill:draft:${T}`)];
+    assert.ok(said >= 0 && said < words, wrote.join());
+    assert.deepEqual([D2.draftOf(T), D2.dictatedOf(T)], ["spoken", true]);
+    assert.deepEqual([D2.draftOf("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB"), D2.dictatedOf("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB")], ["typed", false]);
+  }));
+
+test("a page that sent its words just before it went: nothing of them comes back, though this one never heard they went", () =>
+  onADevice(async ({ store, page, closed }) => {
+    const [W1, D1] = await page();
+    const [sent, left] = [W1.waitingWords(T), W1.waitingWords(T)];
+    sent.put(draft("sent", { notes: [{ id: "n1" }] }));
+    left.put(draft("left"));
+    await turns();
+    const [W2, D2] = await page();
+    assert.equal(D2.draftOf(T), "");
+    const given = W2.giveBackWaiting();
+    await turns();
+    // What it had read of them, and of the draft, is from before.
+    sent.drop();
+    D1.keepDraft(T, "typed there since");
+    closed();
+    await given;
+    assert.equal(D2.draftOf(T), "left\n\ntyped there since");
+    assert.deepEqual(D2.partOf("notes", T), []);
     assert.ok(![...store.keys()].some((k) => k.includes("waiting:")), [...store.keys()].join());
-    await W3.giveBackWaiting();
-    assert.equal(D3.draftOf(T), "first\n\nsecond\n\ntyped after", "once");
-  } finally {
-    for (const [name, d] of Object.entries(was)) d ? Object.defineProperty(globalThis, name, d) : delete globalThis[name];
-  }
-});
+  }));
+
+test("what was given back to a draft is told from any other change of it", () =>
+  onADevice(async ({ page, closed }) => {
+    const [W1] = await page();
+    for (const words of ["first", " second,\n\nof two parts "]) W1.waitingWords(T).put(draft(words));
+    await turns();
+    const [W2, D2] = await page();
+    const before = (was, now = D2.draftOf(T)) => W2.givenBefore(T, was, now);
+    D2.keepDraft(T, "typed");
+    assert.equal(before("typed"), "");
+    const given = W2.giveBackWaiting();
+    await turns();
+    closed();
+    await given;
+    const both = "first\n\nsecond,\n\nof two parts";
+    assert.equal(before("typed"), both);
+    assert.equal(before("typed", "typed more"), "", "typed on, in another tab");
+    assert.equal(before("typed", "untyped"), "");
+    assert.equal(before("typed", ""), "", "thrown away");
+    // Given to a draft of nothing, it is known as what waited; anything else is another tab's own typing.
+    assert.equal(before("", both), both);
+    assert.equal(before("", "first"), "first");
+    assert.equal(before("", "first of all"), "");
+    assert.equal(before("", `${both}\n\nand more`), "");
+    assert.equal(W2.givenBefore("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB", "", "first"), "", "another thread's");
+  }));
+
+test("words another tab has just left waiting are known as such, though this one has not heard of them yet", () =>
+  onADevice(async ({ page }) => {
+    const [[W1], [W2, D2]] = [await page(), await page()];
+    // This page's look at the store is from before they were there.
+    assert.equal(D2.draftOf(T), "");
+    W1.waitingWords(T).put(draft("first"));
+    await turns();
+    assert.equal(W2.givenBefore(T, "", "first"), "first");
+    assert.equal(W2.givenBefore(T, "", "firs"), "");
+  }));

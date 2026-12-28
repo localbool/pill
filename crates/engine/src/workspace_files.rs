@@ -26,6 +26,7 @@ use zeron_proto::{
 };
 use zeron_rpc::RpcError;
 
+use crate::fs_watch::{Rewatch, WATCHES_END, watch_ended};
 use crate::workspace_search::{IndexState, NameKinds, normalize_name_query};
 use crate::{Repos, WorkspaceHost, WorkspaceSearch};
 
@@ -701,13 +702,28 @@ impl CheckoutWatch {
         over_budget: bool,
         cancel: CancellationToken,
     ) -> Arc<Self> {
+        Self::start_with(checkout_id, root, over_budget, cancel, WATCHES_END)
+    }
+
+    /// As [`CheckoutWatch::start`]. With `watches_end` ([`WATCHES_END`]), a
+    /// watch the system ended is put back.
+    fn start_with(
+        checkout_id: String,
+        root: PathBuf,
+        over_budget: bool,
+        cancel: CancellationToken,
+        watches_end: bool,
+    ) -> Arc<Self> {
         let (changes_tx, _) = broadcast::channel(WATCH_BROADCAST_BUFFER);
         let (event_tx, event_rx) = mpsc::channel(WATCH_EVENT_BUFFER);
         let overflow = Arc::new(AtomicBool::new(false));
         let overflow_notify = Arc::new(Notify::new());
+        let ended = Arc::new(AtomicBool::new(false));
         let watcher = if over_budget {
             None
         } else {
+            let callback_root = root.clone();
+            let callback_ended = ended.clone();
             let callback_overflow = overflow.clone();
             let callback_notify = overflow_notify.clone();
             notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
@@ -716,6 +732,10 @@ impl CheckoutWatch {
                     .is_ok_and(|event| matches!(event.kind, notify::EventKind::Access(_)))
                 {
                     return;
+                }
+                // Kept beside the event, which a full queue drops.
+                if watches_end && watch_ended(&callback_root, &event) {
+                    callback_ended.store(true, Ordering::Release);
                 }
                 let event = TimedWatchEvent {
                     received_at: Instant::now(),
@@ -755,10 +775,36 @@ impl CheckoutWatch {
             event_rx,
             overflow,
             overflow_notify,
+            ended,
             repair_only,
         ));
         *lock(&watch.task) = Some(task);
         watch
+    }
+
+    /// Watch the root again, its watch having ended. Blocking. The watcher is
+    /// out of its slot meanwhile, so no one ending this watch waits for it.
+    fn rewatch(&self) -> bool {
+        use notify::Watcher as _;
+        let Some(mut watcher) = lock(&self.watcher).take() else {
+            return false;
+        };
+        // An error: the watcher let go of it already.
+        let _ = watcher.unwatch(&self.root);
+        let again = watcher.watch(&self.root, notify::RecursiveMode::Recursive);
+        if let Err(error) = &again {
+            tracing::debug!(
+                checkout_id = %self.checkout_id,
+                %error,
+                "workspace file watch could not be put back yet"
+            );
+        }
+        let mut slot = lock(&self.watcher);
+        if self.cancel.is_cancelled() {
+            return false;
+        }
+        *slot = Some(watcher);
+        again.is_ok()
     }
 
     fn subscribe(self: &Arc<Self>, owner: Weak<WorkspaceFilesInner>) -> WorkspaceFileSubscription {
@@ -867,6 +913,7 @@ async fn watch_task(
     mut event_rx: mpsc::Receiver<TimedWatchEvent>,
     overflow: Arc<AtomicBool>,
     overflow_notify: Arc<Notify>,
+    ended: Arc<AtomicBool>,
     repair_only: bool,
 ) {
     let Some(initial) = watch.upgrade() else {
@@ -877,16 +924,22 @@ async fn watch_task(
     let mut repair = tokio::time::interval(WATCH_REPAIR_INTERVAL);
     repair.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     repair.tick().await;
+    let now = || tokio::time::Instant::now().into_std();
+    let mut rewatch = Rewatch::default();
     loop {
         enum Wake {
             Event(TimedWatchEvent),
             Overflow,
             Repair,
+            Rewatch,
         }
+        let rewatch_due = rewatch.due();
         let wake = tokio::select! {
             _ = cancel.cancelled() => return,
             _ = overflow_notify.notified() => Wake::Overflow,
             _ = repair.tick() => Wake::Repair,
+            _ = tokio::time::sleep_until(rewatch_due.unwrap_or_else(now).into()),
+                if rewatch_due.is_some() => Wake::Rewatch,
             event = event_rx.recv(), if !repair_only => match event {
                 Some(event) => Wake::Event(event),
                 None => return,
@@ -895,6 +948,7 @@ async fn watch_task(
         let Some(watch) = watch.upgrade() else {
             return;
         };
+        let mut watch_ended = false;
         match wake {
             Wake::Overflow => {
                 overflow.store(false, Ordering::Release);
@@ -911,6 +965,19 @@ async fn watch_task(
                     "workspace file watcher repair requested resync"
                 );
                 watch.publish(true, Vec::new());
+            }
+            Wake::Rewatch => {
+                let target = watch.clone();
+                let back = tokio::task::spawn_blocking(move || target.rewatch())
+                    .await
+                    .unwrap_or(false);
+                if back {
+                    rewatch.back(now());
+                    // What changed while it was gone was not seen.
+                    watch.publish(true, Vec::new());
+                } else {
+                    rewatch.failed(now());
+                }
             }
             Wake::Event(first) => {
                 let burst_started = first.received_at;
@@ -930,7 +997,8 @@ async fn watch_task(
                 let overflowed = overflow.swap(false, Ordering::AcqRel);
                 let event_count = events.len();
                 let (mut resync_required, changes) = normalize_watch_events(&watch.root, events);
-                resync_required |= overflowed;
+                watch_ended = ended.swap(false, Ordering::AcqRel);
+                resync_required |= overflowed || watch_ended;
                 tracing::trace!(
                     checkout_id = %watch.checkout_id,
                     event_count,
@@ -943,6 +1011,13 @@ async fn watch_task(
                     watch.publish(resync_required, changes);
                 }
             }
+        }
+        if watch_ended || ended.swap(false, Ordering::AcqRel) {
+            tracing::debug!(
+                checkout_id = %watch.checkout_id,
+                "workspace file watch ended; watching again"
+            );
+            rewatch.ended(now());
         }
     }
 }
@@ -3663,6 +3738,150 @@ mod tests {
         assert!(batch.changes.iter().any(|change| change.path == "busy.txt"));
         assert!(!producer.is_finished());
         producer.await.unwrap();
+    }
+
+    /// The next batch that asks for a resync, well before the repair tick
+    /// (120 s) would.
+    async fn resync(subscription: &mut WorkspaceFileSubscription) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !subscription
+                .recv()
+                .await
+                .expect("watch open")
+                .resync_required
+            {}
+        })
+        .await
+        .expect("a resync in time");
+    }
+
+    /// Writes `name` and waits until it is reported.
+    async fn hears(subscription: &mut WorkspaceFileSubscription, root: &Path, name: &str) {
+        std::fs::write(root.join(name), b"x").unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let batch = subscription.recv().await.expect("watch open");
+                if batch.changes.iter().any(|change| change.path == name) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the file is reported");
+    }
+
+    /// Windows drops the watch of a removed folder, and so does inotify: with
+    /// recovery on, it comes back with the folder.
+    #[tokio::test]
+    async fn watch_comes_back_after_its_root_is_removed_and_made_again() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(parent.path()).unwrap().join("app");
+        std::fs::create_dir(&root).unwrap();
+        let cancel = CancellationToken::new();
+        let watch = CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, true);
+        let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
+        subscription.recv().await.unwrap();
+
+        std::fs::remove_dir(&root).unwrap();
+        resync(&mut subscription).await;
+        std::fs::create_dir(&root).unwrap();
+        resync(&mut subscription).await;
+        hears(&mut subscription, &root, "after.txt").await;
+    }
+
+    /// A fatal error: the system lets go of the watch, and it is put back even
+    /// if the queue was too full to take the error.
+    #[tokio::test]
+    async fn watch_comes_back_after_it_ended_with_an_error() {
+        use notify::Watcher as _;
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        for queued in [true, false] {
+            let (event_tx, event_rx) = mpsc::channel(4);
+            let watch = CheckoutWatch::start_with(
+                "checkout".into(),
+                root.clone(),
+                false,
+                CancellationToken::new(),
+                true,
+            );
+            // The task under test, told by hand what the callback would say.
+            lock(&watch.task).take().unwrap().abort();
+            let ended = Arc::new(AtomicBool::new(true));
+            let overflowed = Arc::new(Notify::new());
+            if queued {
+                let event = Err(notify::Error::generic("the read failed").add_path(root.clone()));
+                let received_at = Instant::now();
+                event_tx
+                    .try_send(TimedWatchEvent { received_at, event })
+                    .unwrap();
+            } else {
+                overflowed.notify_one();
+            }
+            let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
+            subscription.recv().await.unwrap();
+            lock(&watch.watcher)
+                .as_mut()
+                .unwrap()
+                .unwatch(&root)
+                .unwrap();
+            let task = tokio::spawn(watch_task(
+                Arc::downgrade(&watch),
+                event_rx,
+                Arc::default(),
+                overflowed,
+                ended.clone(),
+                false,
+            ));
+            // Told at once, then again when the watch is back.
+            resync(&mut subscription).await;
+            resync(&mut subscription).await;
+            assert!(!ended.load(Ordering::Acquire));
+            let watched = lock(&watch.watcher)
+                .as_ref()
+                .unwrap()
+                .watched_paths()
+                .unwrap();
+            assert_eq!(watched.len(), 1, "queued: {queued}");
+            watch.cancel.cancel();
+            task.await.unwrap();
+        }
+    }
+
+    /// Without recovery (everywhere but Windows) nothing is watched again.
+    #[tokio::test]
+    async fn watch_is_left_alone_where_the_system_ends_none() {
+        let parent = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(parent.path()).unwrap().join("app");
+        std::fs::create_dir(&root).unwrap();
+        let cancel = CancellationToken::new();
+        let watch =
+            CheckoutWatch::start_with("checkout".into(), root.clone(), false, cancel, false);
+        let mut subscription = watch.subscribe(Weak::<WorkspaceFilesInner>::new());
+        subscription.recv().await.unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        let told = tokio::time::timeout(Duration::from_millis(1_500), async {
+            while !subscription
+                .recv()
+                .await
+                .expect("watch open")
+                .resync_required
+            {}
+        });
+        assert!(told.await.is_err(), "no resync, and so no watch put back");
+    }
+
+    /// A watch ended for good while it is being put back stays ended.
+    #[tokio::test]
+    async fn watch_is_not_put_back_once_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root.path()).unwrap();
+        let watch = CheckoutWatch::start("checkout".into(), root, false, CancellationToken::new());
+        assert!(watch.rewatch());
+        assert!(lock(&watch.watcher).is_some());
+        watch.cancel.cancel();
+        assert!(!watch.rewatch());
+        assert!(lock(&watch.watcher).is_none());
     }
 
     #[tokio::test]

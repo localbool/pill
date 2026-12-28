@@ -31,7 +31,7 @@ describe("Notice Focus's head (source)", () => {
     assert.ok(head.indexOf('class="btn ask-src"') < head.indexOf('class="akn-ways"'), "Open thread first, More last");
     assert.match(head, /<CopyIdButton id=\{props\.id\} kind="notice" class="ib" \/>\s*<Show when=\{menuItems\(\)\.length > 0\}>/, "Copy ID between them, on every notice");
     // The same row on every frame: the phone's bar, the title's row elsewhere.
-    assert.match(view, /<header class="pgh">[^]*?\{head\(\)\}\s*\{ways\(\)\}\s*<\/header>/);
+    assert.match(view, /<header class="pgh u-trail-h">[^]*?<ScreenTrail shape="stacked" \/>\s*\{head\(\)\}\s*\{ways\(\)\}\s*<\/header>/);
     assert.match(view, /<div class="akv-tr">\s*\{head\(\)\}\s*\{ways\(\)\}\s*<\/div>/);
   });
 

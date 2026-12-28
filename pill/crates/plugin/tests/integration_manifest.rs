@@ -8393,8 +8393,8 @@ fn an_oauth_pkce_ways_broker_discovery_and_return_params_are_checked() {
 
 /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: WHOOP is signed in by the hub with the
 /// member's own app. Its server is handed a file in the profile's own home,
-/// on macOS too (the one MCP server the owner allowed that by name), never the
-/// client's secret, and can never open a sign-in of its own.
+/// on macOS too, never the client's secret, and can never open a sign-in of
+/// its own.
 #[test]
 fn whoop_signs_in_through_the_hub_and_reads_its_sign_in_from_its_own_home() {
     let whoop = track4("whoop");
@@ -8414,16 +8414,44 @@ fn whoop_signs_in_through_the_hub_and_reads_its_sign_in_from_its_own_home() {
     assert!(whoop.auth.secrets.iter().all(|secret| secret.env != "WHOOP_CLIENT_SECRET"));
     assert_eq!(whoop.runtime.os_support, vec![integ::OsKind::Macos, integ::OsKind::Linux], "`doctor` never passes on Windows");
     assert!(whoop.setup_steps.iter().any(|step| step.copy.as_deref() == Some("{redirect_uri}")));
-    // Allowed by name: any other MCP server that asks is refused, and so is
-    // WHOOP's name on a plugin that is no built-in.
     assert!(whoop.profile_spec().isolate_home);
-    assert_eq!(integ::ISOLATED_HOME_SERVERS, ["dev.pill.whoop"]);
-    for (key, value) in [("id", json!("dev.pill.other")), ("built_in", json!(false))] {
-        let mut other = serde_json::to_value(&whoop).unwrap();
-        other[key] = value;
-        let why = serde_json::from_value::<integ::IntegrationManifest>(other).unwrap().check(None, true).unwrap_err().join("; ");
-        assert!(why.contains("profiles.isolate_home is for a cli"), "{key}: {why}");
+}
+
+/// `itm_01MAYDR01JN1K9GMNX5QF09MWS`: a built-in's `stdio_mcp` server may ask
+/// for a `HOME` of each profile's own on macOS too (WHOOP's sign-in file,
+/// Telegram's session locks), whatever its id; a plugin's own server and a
+/// remote one may not, nor any beside what macOS finds from the person's own.
+#[test]
+fn a_built_ins_stdio_server_may_have_a_home_of_its_own_and_no_other_server_may() {
+    let checked = |manifest: &integ::IntegrationManifest, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut raw = serde_json::to_value(manifest).unwrap();
+        change(&mut raw);
+        serde_json::from_value::<integ::IntegrationManifest>(raw).unwrap().check(None, true).map_err(|wrong| wrong.join("; "))
+    };
+    for folder in ["whoop", "telegram"] {
+        let server = track4(folder);
+        assert_eq!(server.runtime.mode, integ::RuntimeMode::StdioMcp, "{folder}");
+        assert!(server.built_in && server.profile_spec().isolate_home, "{folder}");
+        assert_eq!(checked(&server, &|_| {}), Ok(()), "{folder}");
+        for (what, words, change) in [
+            ("not built in", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &(|m: &mut serde_json::Value| m["built_in"] = json!(false)) as &dyn Fn(&mut serde_json::Value)),
+            ("in a plugin's tier", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &|m| m["tier"] = json!("custom")),
+            ("remote", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &|m| m["runtime"]["mode"] = json!("remote_mcp")),
+            ("a Keychain namespace", "profiles.isolate_home and profiles.isolation keychain_namespace", &|m| m["profiles"]["isolation"] = json!("keychain_namespace")),
+            ("a folder its machine's profiles share", "profiles.isolate_home and profiles.config_dir_scope per_machine", &|m| m["profiles"]["config_dir_scope"] = json!("per_machine")),
+            ("macOS only", "profiles.isolate_home and runtime.execution_locality macos_node_only", &|m| m["runtime"]["execution_locality"] = json!("macos_node_only")),
+            ("an OS permission", "profiles.isolate_home and permissions.os_permissions", &|m| m["permissions"]["os_permissions"] = json!(["automation"])),
+        ] {
+            let why = checked(&server, change).unwrap_err();
+            assert!(why.contains(words), "{folder}, {what}: {why}");
+        }
+        // Claimed by a package Pill does not ship, `built_in` opens nothing.
+        let why = server.check(None, false).unwrap_err().join("; ");
+        assert!(why.contains("profiles.isolate_home is for a cli or a built-in's stdio_mcp server"), "{folder}: {why}");
     }
+    // The way in's own OS permission, wherever it is named.
+    let why = checked(&track4("telegram"), &|m| m["auth"]["providers"][1]["os_permissions"] = json!(["contacts"])).unwrap_err();
+    assert!(why.contains("profiles.isolate_home and auth.providers[session_string].os_permissions"), "{why}");
 }
 
 /// QuickBooks Online runs as Pill's own helper on macOS and Linux, signed in

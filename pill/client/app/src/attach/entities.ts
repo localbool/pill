@@ -465,7 +465,7 @@ export async function openEntity(kind: string, id: string): Promise<void> {
       // A page an agent made before the terms were locked: opened as the Markdown deliverable it is, in the Deliverable
       // Overlay over the screen it was named on (it reads the page itself, and says so when it is gone).
       const { openDeliverableOverlay } = await import("../deliverables/overlayStore");
-      openDeliverableOverlay({ target: { kind: "page", page: id }, context: "page", backLabel: "Back", ...(e?.title ? { title: e.title } : {}) });
+      openDeliverableOverlay({ target: { kind: "page", page: id }, context: "page", ...(e?.title ? { title: e.title } : {}) });
       return;
     }
     default:

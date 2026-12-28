@@ -3,12 +3,14 @@
 
 import { SAVE_STATE_WORDS, type DeliverablePlacement, type SaveState } from "./adapterContract";
 import type { Actor, DeliverableRecord, DeliverableRevisionRecord } from "./types";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /** The three slots of the top bar, always all three, in this order, wherever a bar is drawn (a card has none). */
 export const BAR_SLOTS = ["left", "center", "right"] as const;
 export type BarSlot = (typeof BAR_SLOTS)[number];
 
-export type LeftItem = "close" | "title" | "revision" | "save";
+export type LeftItem = "trail" | "title" | "revision" | "save";
 /**
  * The end slot's items (DELIVERABLES_UNIFIED_SPEC 5.6). `find` and `download`: Find in file and Download as icons of
  * their own, only where the bar has the room for them (Expanded, from 880px of surface); More keeps both everywhere.
@@ -38,11 +40,11 @@ export function barModel(placement: DeliverablePlacement, shortWide = false): Ba
     case "panel":
       return { bar: true, left: ["title", "revision", "save"], center: "tools", right: ["notes", "expand", "overflow", "close"] };
     case "fullpage":
-      return { bar: true, left: ["close", "title", "revision", "save"], center: "tools", right: ["find", "download", "compare", "notes", "placement", "overflow"] };
+      return { bar: true, left: ["trail", "title", "revision", "save"], center: "tools", right: ["find", "download", "compare", "notes", "placement", "overflow"] };
     case "compare":
-      return { bar: true, left: ["close", "title", "revision", "save"], center: "tools", right: ["compare"] };
+      return { bar: true, left: ["trail", "title", "revision", "save"], center: "tools", right: ["compare"] };
     case "mobile":
-      return { bar: true, left: ["close", "title", "revision", "save"], center: shortWide ? "tools" : "bottom", right: ["notes", "overflow"] };
+      return { bar: true, left: ["trail", "title", "revision", "save"], center: shortWide ? "tools" : "bottom", right: ["notes", "overflow"] };
   }
 }
 
@@ -62,23 +64,23 @@ export function stateWord(i: { state: SaveState; failed?: boolean; pinned?: bool
   switch (i.state) {
     case "readonly":
     case "proposed":
-      return "Read-only";
+      return t("deliverables.state.readOnly");
     case "conflict":
-      return "Conflict";
+      return t("deliverables.state.conflict");
     case "unsaved":
-      if (i.failed) return SAVE_FAILED_WORD;
+      if (i.failed) return saveFailedWord();
       return "";
     case "saving":
       return "";
   }
   if (i.edited) return "";
-  if (i.pinned) return "Pinned";
-  if (i.delivered) return "Delivered";
+  if (i.pinned) return t("deliverables.state.pinned");
+  if (i.delivered) return t("deliverables.state.delivered");
   return "";
 }
 
 /** The bar's word for an auto-save that failed (not a conflict): with the file's own notice and its Retry. */
-export const SAVE_FAILED_WORD = "Save failed";
+export const saveFailedWord = (): string => t("deliverables.state.saveFailed");
 
 /** The bar's class for its state word: `is-error` for Save failed, else `is-<state>`. */
 export function stateClass(state: SaveState, failed?: boolean): string {
@@ -100,17 +102,17 @@ export function placementChoices(placement: DeliverablePlacement): readonly Deli
  * own names stay; no label ever says the retired word for Expanded.
  */
 export const PLACEMENT_WORDS: Readonly<Record<DeliverablePlacement, string>> = {
-  inline: "In the thread",
-  panel: "Side Panel",
-  fullpage: "Expanded",
-  compare: "Compare",
-  mobile: "Full screen",
+  get inline() { return t("deliverables.place.inline"); },
+  get panel() { return t("deliverables.place.panel"); },
+  get fullpage() { return t("deliverables.place.expanded"); },
+  get compare() { return t("deliverables.bar.compare"); },
+  get mobile() { return t("deliverables.place.full"); },
 };
 
 /** The control that moves a file to a placement: "Expand" to Expanded, "Show beside the thread" back. */
 export const PLACEMENT_ACTIONS: Readonly<Record<"panel" | "fullpage", string>> = {
-  panel: "Show beside the thread",
-  fullpage: "Expand",
+  get panel() { return t("deliverables.place.beside"); },
+  get fullpage() { return t("deliverables.place.expand"); },
 };
 
 /** Compare shows both revisions side by side from this width of surface; below it, one at a time with a toggle (2.4, 10). */
@@ -235,12 +237,16 @@ export function isPostDragPress(lift: DragLiftClock, press: DragLiftClock, windo
  */
 export function revisionLabel(revision: DeliverableRevisionRecord | null, deliverable: DeliverableRecord, latestSeq?: number): string {
   if (!revision) return "";
-  if (revision.state === "proposed") return `Proposed rev ${revision.seq}`;
+  if (revision.state === "proposed") return t("deliverables.rev.proposed", { n: String(revision.seq) });
   const isHead = deliverable.head_revision === undefined || deliverable.head_revision === revision.id;
-  if (!isHead && latestSeq !== undefined && latestSeq > revision.seq) return `Viewing rev ${revision.seq}, latest is ${latestSeq}`;
-  if (!isHead) return `Viewing rev ${revision.seq}`;
-  return `Rev ${revision.seq}`;
+  if (!isHead && latestSeq !== undefined && latestSeq > revision.seq) return t("deliverables.rev.viewingOf", { n: String(revision.seq), latest: String(latestSeq) });
+  if (!isHead) return t("deliverables.rev.viewing", { n: String(revision.seq) });
+  return t("deliverables.rev.is", { n: String(revision.seq) });
 }
+
+/** Whether the bar says its revision as `Rev N` alone: the latest one, and no proposal. In words of any language. */
+export const revisionPlain = (revision: DeliverableRevisionRecord | null, deliverable: DeliverableRecord): boolean =>
+  !!revision && revision.state !== "proposed" && (deliverable.head_revision === undefined || deliverable.head_revision === revision.id);
 
 /**
  * The bar's revision switcher in short (`Rev N ▾`): `Rev 12`; `Rev 12 of 15` on an older revision; `Proposed rev 13`.
@@ -248,14 +254,14 @@ export function revisionLabel(revision: DeliverableRevisionRecord | null, delive
  */
 export function revisionChip(revision: DeliverableRevisionRecord | null, deliverable: DeliverableRecord, latestSeq?: number): string {
   if (!revision) return "";
-  if (revision.state === "proposed") return `Proposed rev ${revision.seq}`;
+  if (revision.state === "proposed") return t("deliverables.rev.proposed", { n: String(revision.seq) });
   const isHead = deliverable.head_revision === undefined || deliverable.head_revision === revision.id;
-  if (!isHead && latestSeq !== undefined && latestSeq > revision.seq) return `Rev ${revision.seq} of ${latestSeq}`;
-  return `Rev ${revision.seq}`;
+  if (!isHead && latestSeq !== undefined && latestSeq > revision.seq) return t("deliverables.rev.of", { n: String(revision.seq), latest: String(latestSeq) });
+  return t("deliverables.rev.is", { n: String(revision.seq) });
 }
 
 /** A revision's state, as the switcher's badge says it: one word, or none for an older committed revision. */
-export type RevisionBadge = "Latest" | "Proposed" | "Superseded" | "Rejected" | "";
+export type RevisionBadge = string;
 
 /** One row of the bar's revision switcher (Version history). */
 export interface RevisionRow {
@@ -286,8 +292,8 @@ export function revisionRows(revisions: readonly DeliverableRevisionRecord[], vi
   const latest = head ?? revisions.find((r) => r.state === "committed")?.id;
   return revisions.map((r) => {
     const badge: RevisionBadge =
-      r.state === "proposed" ? "Proposed" : r.state === "rejected" ? "Rejected" : r.state === "superseded" ? "Superseded" : r.id === latest ? "Latest" : "";
-    return { id: r.id, seq: r.seq, label: `Rev ${r.seq}`, badge, current: r.id === viewing, pickable: r.state !== "rejected" && r.state !== "superseded", actor: r.actor, at: r.created_at, what: revisionWhat(r) };
+      r.state === "proposed" ? t("deliverables.rev.isProposed") : r.state === "rejected" ? t("deliverables.rev.isRejected") : r.state === "superseded" ? t("deliverables.rev.isSuperseded") : r.id === latest ? t("deliverables.rev.isLatest") : "";
+    return { id: r.id, seq: r.seq, label: t("deliverables.rev.is", { n: String(r.seq) }), badge, current: r.id === viewing, pickable: r.state !== "rejected" && r.state !== "superseded", actor: r.actor, at: r.created_at, what: revisionWhat(r) };
   });
 }
 

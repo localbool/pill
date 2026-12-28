@@ -152,7 +152,7 @@ const PICKER = `(() => {
 })()`;
 
 const WIKI = `(() => {
-  const tls = [...document.querySelectorAll('.wk .wk-trail .wk-tl')].filter((e) => e.getClientRects().length);
+  const tls = [...document.querySelectorAll('.wk .wk-read > .u-cr .u-cr-a')].filter((e) => e.getClientRects().length);
   const hits = tls.map((e) => {
     const r = e.getBoundingClientRect(), cs = getComputedStyle(e, '::before');
     const on = cs.content !== 'none' && cs.position === 'absolute';
@@ -406,7 +406,7 @@ for (const d of DEVICES) {
         step(`wiki ${tag}`);
         await asked(`__pill.the().send("wiki.write", { project: ${J(project)}, slug: "ops/deploys/runbook", title: "Runbook", summary: "How a deploy goes", body: "# Runbook\\n\\nHow a deploy goes, step by step.", expected_version: 0, change_summary: "New doc" }).answer`).catch(() => null);
         await go({ kind: "wiki", slug: "ops/deploys/runbook" }, project);
-        await app.until(`document.querySelectorAll('.wk .wk-trail .wk-tl').length >= 1`, 20_000).catch(() => null);
+        await app.until(`document.querySelectorAll('.wk .wk-read > .u-cr .u-cr-a').length >= 1`, 20_000).catch(() => null);
         await settle();
         const w = await app.run(WIKI);
         // A phone draws no trail: its bar holds the title and Back says the way up (Wiki.tsx, ruling 51).

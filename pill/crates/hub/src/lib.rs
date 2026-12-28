@@ -1331,6 +1331,11 @@ impl Hub {
         nodes.set_lines(way.lines.clone());
         files.terminals().set_lines(way.lines.clone());
         files.set_way(Arc::downgrade(&way));
+        // Before any machine is on its line: what removed profiles left on those
+        // that were away is known again.
+        if !shadow {
+            Box::pin(files.settle_used(&way)).await;
+        }
         let stale_pause = Arc::new(runner::StaleWorkPause::default());
         let runner = Runner {
             pill_router_sync,
@@ -2179,6 +2184,9 @@ impl Hub {
                 // What the owner is owed of the Vault password, from a hub
                 // that stopped before it told him.
                 syncing.vault_notices_told().await;
+                // Then what a disconnected password manager left behind, from
+                // a hub that stopped before it was done with it.
+                syncing.vault_orphans_swept().await;
                 let every = vault_sync::VAULT_SYNC_TICK_EVERY;
                 let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

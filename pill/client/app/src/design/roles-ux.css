@@ -336,11 +336,9 @@ html[data-u-at="phone"] .rx-sh.u-sheet-in .u-sheet-b{padding-bottom:28px;scroll-
    them. With one column (under 900) both take its whole width. */
 .rlp .rp{display:grid;grid-template-columns:minmax(0,1fr);gap:40px;min-width:0;padding-bottom:40px}
 .rlp .rp-main{min-width:0;max-width:680px}
-/* Its bar: Back, then its name on every screen's title line, then its tag; More at the end. */
+/* Its bar: its trail, then its name on every screen's title line; More at the end. */
 .rlp>.rp-mh>.rp-name{min-width:0;overflow-wrap:anywhere;outline:0}
-.rlp>.mh.rp-mh>.ib{margin-inline-start:-8px;color:var(--u-text-2)}
-.app>.main.rlp>.mh.rp-mh{flex-wrap:nowrap;column-gap:4px}
-@media (pointer:coarse){.rlp>.mh.rp-mh>.rp-name{margin-inline-start:-8px}}
+.app>.main.rlp>.mh.rp-mh{flex-wrap:nowrap;column-gap:4px;--trail-gap:4px}
 .rlp>.rp-mh>.rp-more{margin-inline-start:auto}
 .rlp>.rp-mh>.rx-why{color:var(--u-fault);font:var(--u-t-small)}
 /* A group: its name, then its rows, a hairline between each. */

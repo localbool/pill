@@ -24,11 +24,11 @@ const madeId = (out, kind) => J(out).match(new RegExp(`${kind}_[0-9A-HJKMNP-TV-Z
 const VIEW = (id) => `document.querySelector(${J(`.main.akv:is([data-ask="${id}"], [data-notice="${id}"])`)})`;
 const ROW = (id) => `document.querySelector(${J(`.main.akn li:is([data-ask-id="${id}"], [data-notice-id="${id}"])`)})`;
 const FACE = (id) => `${ROW(id)}?.querySelector(':scope > .ar')`;
-/** The way back from what is open: its own (Close beside the list, or its Back), else the sidebar's one Back beside it (#38479). */
-const WAY = (id) => `(${VIEW(id)} && (${VIEW(id)}.querySelector('.akv-nav :is(.akv-x, .akv-bk)') ?? document.querySelector('.app.r27 > .sh > .sh-back')))`;
+/** The way out of what is open: Close beside the list, else the trail's nearest screen. */
+const WAY = (id) => `(${VIEW(id)} && ${VIEW(id)}.querySelector('.akv-nav :is(.akv-x, .u-cr-it[data-parent]>.u-cr-a)'))`;
 const place = (id) => `(() => {
   const v = ${VIEW(id)}?.getBoundingClientRect(), l = document.querySelector('.main.akn')?.getBoundingClientRect();
-  return { view: v ? [Math.round(v.left), Math.round(v.right)] : null, list: l ? [Math.round(l.left), Math.round(l.right)] : null, end: innerWidth, open: ${ROW(id)}?.classList.contains('akr-op') ?? null, way: ${WAY(id)}?.getAttribute('aria-label') ?? null };
+  return { view: v ? [Math.round(v.left), Math.round(v.right)] : null, list: l ? [Math.round(l.left), Math.round(l.right)] : null, end: innerWidth, open: ${ROW(id)}?.classList.contains('akr-op') ?? null, way: ${WAY(id)}?.getAttribute('aria-label') ?? ${WAY(id)}?.textContent.trim() ?? null };
 })()`;
 const escape = async (app) => {
   for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
@@ -41,7 +41,7 @@ const press = async (app, key) => {
 /** Nothing of the Inbox is shown, and the address is no Inbox's: Back left it. */
 const LEFT = `!/\\/inbox(\\/|$)/.test(location.hash) && !document.querySelector('.main.akv') && !document.querySelector('.main.akn')`;
 
-test("what is opened from the Inbox stands beside its list, from 1240; from a thread it takes the page, its way back named", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
+test("what is opened from the Inbox stands beside its list, from 1240; from a thread it takes the page, its way up named", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
   const app = await openApp({ width: 1440, height: 900, signal: t.signal });
   try {
     const project = madeId(cmd(app.hub, "project.create", { name: "Split pane" }), "prj");
@@ -95,7 +95,7 @@ test("what is opened from the Inbox stands beside its list, from 1240; from a th
     await app.until(LEFT, 10_000);
 
     // The list's head keeps its two presses in the list's own width; History takes the page, the list and what was open
-    // with it gone, and an ask opened from it fills the page, its Back leading to History.
+    // with it gone, and an ask opened from it fills the page, its trail leading to History.
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
     await app.until(`!!${ROW(van)}`, 10_000);
     await app.run(`${FACE(van)}.click()`);
@@ -117,18 +117,18 @@ test("what is opened from the Inbox stands beside its list, from 1240; from a th
     await app.run(`document.querySelector('.ih-row[data-entry="${boxes}"]').click()`);
     await app.until(`!!${WAY(boxes)}`, 15_000);
     const past = await app.run(place(boxes));
-    assert.deepEqual([past.list, past.way], [null, "Back to Inbox history"], J(past));
+    assert.deepEqual([past.list, past.way], [null, "Inbox history"], J(past));
     await app.run(`${WAY(boxes)}.click()`);
     await app.until(`!!document.querySelector('.main.ih') && !document.querySelector('.main.akv')`, 10_000);
 
-    // From the thread that asked: the page is the ask's, and Back leads to the thread.
+    // From the thread that asked: the page is the ask's, under the thread.
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "thread", id: ${J(thread)} } })`);
     await app.until(`location.hash.includes(${J(thread)}) && !document.querySelector('.main.akn')`, 15_000);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs", ask: ${J(van)} } })`);
     await app.until(`!!${WAY(van)}`, 15_000);
     const alone = await app.run(place(van));
     assert.equal(alone.list, null, `no list beside it: ${J(alone)}`);
-    assert.equal(alone.way, "Back to Plan the move");
+    assert.equal(alone.way, "Plan the move");
 
     // A narrower window: the open one takes the list's place, as before.
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 900, deviceScaleFactor: 0, mobile: false });
@@ -138,7 +138,7 @@ test("what is opened from the Inbox stands beside its list, from 1240; from a th
     await app.run(`${FACE(boxes)}.click()`);
     await app.until(`!!${WAY(boxes)} && !document.querySelector('.main.akn')`, 15_000);
     const narrow = await app.run(place(boxes));
-    assert.deepEqual([narrow.list, narrow.way], [null, "Back to Inbox"], J(narrow));
+    assert.deepEqual([narrow.list, narrow.way], [null, "Inbox"], J(narrow));
   } finally {
     await app.close();
   }
@@ -151,8 +151,8 @@ const size = async (app, width, height) => {
   await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
 };
 const LIST = `document.querySelector('.main.akn')`;
-/** Made narrower: what was open beside the list has the page, no Close, the sidebar's Back the one way back (#53300). */
-const ALONE = (id) => `(!!${VIEW(id)} && !${VIEW(id)}.querySelector('.akv-x, .akv-bk') && !!${LIST}?.hidden && document.querySelector('.app.r27 > .sh > .sh-back')?.getAttribute('aria-label') === 'Back to Inbox')`;
+/** Made narrower: what was open beside the list has the page, no Close, its trail's Inbox the way up. */
+const ALONE = (id) => `(!!${VIEW(id)} && !${VIEW(id)}.querySelector('.akv-x') && !!${LIST}?.hidden && ${WAY(id)}?.textContent.trim() === 'Inbox')`;
 /** What scrolls the list: the nearest scroller at or over its rows. */
 const SCROLLER = `(() => { let e = ${LIST}?.querySelector('.akn-l'); while (e && !(e.scrollHeight > e.clientHeight + 4 && /auto|scroll/.test(getComputedStyle(e).overflowY))) e = e.parentElement; return e; })()`;
 const shot = async (app, name) => {

@@ -30,7 +30,8 @@ import { Menu } from "../kit/Menu";
 import type { MenuChoice } from "../kit/Menu";
 import { dismissToast, toast } from "../kit/Toast";
 import type { ToastAction, ToastOptions } from "../kit/Toast";
-import { go, goBack, phone, place, replacePlace, settingsAt } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { go, phone, place, replacePlace, settingsAt } from "../route";
 import { useModel } from "../model";
 import { read, the, useHealth, useRowsLoaded } from "../sync";
 import { mode } from "../theme";
@@ -863,11 +864,7 @@ export function TerminalScreen(): JSX.Element {
     <div class="main tm-host" ref={(el) => (root = el)} data-coarse={coarse() ? "" : undefined} data-phone={phone() ? "" : undefined}>
       <section class="u-page tm-page" data-layout="full" aria-label="Terminal">
         <header class="u-bar tm-bar">
-          <Show when={phone()}>
-            <button type="button" class="u-ib u-bar-back" aria-label="Back" title="Back" onClick={() => goBack({ project: null, screen: { kind: "none" } })}>
-              <Ic i="i-back" class="u-ic" />
-            </button>
-          </Show>
+          <ScreenTrail />
           <Show
             when={byFinger()}
             fallback={

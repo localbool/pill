@@ -18,7 +18,7 @@
 //     18 an ask of Home's open from there (`#/inbox/home/<ask>`): beside the list on the desktop
 //     19 Home's History (`#/inbox/home/history`), named for it
 //   Phone 375x667 too:
-//     6  the long-named project's Inbox: Inbox (a root: no Back), the pill cut, History's clock, on one line, the sync's words too
+//     6  the long-named project's Inbox: its project, Inbox, the pill cut, History's clock, on one line, the sync's words too
 //   Desktop and tablet, the sidebar put away and a cloud session live:
 //     7  Inbox and its pill together at the start, the session's pill and Quick review together at the end
 //   Phone as the installed web app (standalone, a notch's 59px over it and a home indicator's 34 under it):
@@ -158,7 +158,7 @@ const HEAD = `(() => {
   const head = phone ? document.querySelector('.main.mbi .mbi-page > .u-bar') : document.querySelector('.main.akn > .mh');
   if (!head) return { phone, head: false };
   const parts = phone
-    ? [head.querySelector(':scope > .u-bar-back'), head.querySelector('.u-bar-t'), head.querySelector('.isp-pill'), ...head.querySelectorAll('.u-bar-tools > *')]
+    ? [head.querySelector(':scope > .u-cr'), head.querySelector('.u-bar-t'), head.querySelector('.isp-pill'), ...head.querySelectorAll('.u-bar-tools > *')]
     : [...head.children].flatMap((e) => (e.matches('.akn-who, .scp-at') ? [...e.children] : [e]));
   const named = parts.filter(vis).map((e) => ({ k: (e.className?.baseVal ?? e.className ?? e.tagName).toString().split(' ')[0] || e.tagName, ...box(e), ...(e.matches('.sy-st') ? box(((r) => (r.selectNodeContents(e), r))(document.createRange())) : {}), ...(e.matches('.u-ib') ? { ink: Math.round(e.querySelector('svg').getBoundingClientRect().right) } : {}) }));
   const overlaps = [];
@@ -725,11 +725,11 @@ try {
         });
       }
 
-      // 6: the phone at 375 wide, a long name; a root the dock opens, so no Back (`rootBack`, #62368).
+      // 6: the phone at 375 wide, a long name under its project.
       if (phone) {
         await app.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 667, deviceScaleFactor: 2, mobile: true });
         await go(ids.long);
-        await tryStep(`${tag}: the long-named project's Inbox`, () => app.until(`!document.querySelector('.main.mbi .u-bar-back') && !!document.querySelector('.main.mbi .mbi-rq') && !!document.querySelector('.main.mbi .isp-pill')`, 10_000));
+        await tryStep(`${tag}: the long-named project's Inbox`, () => app.until(`!!document.querySelector('.main.mbi .u-bar > .u-cr') && !!document.querySelector('.main.mbi .mbi-rq') && !!document.querySelector('.main.mbi .isp-pill')`, 10_000));
         const h4 = await shot(`${tag}-6-narrow-long-back`);
         headOk(`${tag} 375 long`, h4, { cutOk: true });
         check(`${tag} 375: the long name is cut, not wrapped`, h4?.pill?.cut === true, h4?.pill);

@@ -3,10 +3,11 @@
 // (`kit/Sheet`): one card for each snippet, its name, its slug and the first of its words, put in at the composer's caret
 // with one press, changed or taken off (with Undo); New and the draft kept as one at its foot, always in reach; a filter
 // once there are enough to look through. One is written in a borderless composer of its own, with the way back to the
-// list in the title.
+// list, its trail, before the title.
 
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { Crumbs } from "../../kit/Crumbs";
 import { Sheet } from "../../kit/Sheet";
 import { Btn, IconBtn } from "../../kit/Button";
 import { Field } from "../../kit/Field";
@@ -158,7 +159,7 @@ export function SnippetModal(props: {
     setWhy(no ? wrongOf(no) : null);
     setEditing({ id: s.id, title: s.title, slug: s.slug, body: s.body });
     // One changed is read first: under a finger its words are not covered by a keyboard.
-    focusSoon(touch() ? ".u-sheet-bk" : ".snp-title input");
+    focusSoon(touch() ? ".u-cr-a" : ".snp-title input");
   };
   const back = (id = editing()?.id) => {
     setEditing(null);
@@ -212,7 +213,7 @@ export function SnippetModal(props: {
       setEditing({ id: saved.id, title: saved.title, slug: saved.slug, body: saved.body });
       setWhy(wrong);
       // To what is to be changed, or pressed again; under a finger to no field, so no keyboard rises.
-      focusSoon(touch() ? ".u-sheet-bk" : { slug: ".snp-slugf input", prompt: ".snp-b", save: ".snp-save" }[wrong.at]);
+      focusSoon(touch() ? ".u-cr-a" : { slug: ".snp-slugf input", prompt: ".snp-b", save: ".snp-save" }[wrong.at]);
     });
     toast({ id: told, text: e.id ? "Snippet saved" : "Snippet added", subtitle: saved.slug ? `/${saved.slug}` : saved.title });
     back(saved.id);
@@ -245,7 +246,7 @@ export function SnippetModal(props: {
   return (
     <Sheet
       open={props.open}
-      back={editing() ? { label: "Back to snippets", run: () => back() } : undefined}
+      lead={<Crumbs trail={editing() ? [{ key: "snippets", to: null, run: () => back(), label: "Snippets", icon: { kind: "sprite", i: "i-doc" }, pending: false }] : []} />}
       title={
         <Show
           when={editing()}

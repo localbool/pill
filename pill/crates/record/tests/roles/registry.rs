@@ -78,6 +78,13 @@ fn what_a_thread_registers_is_counted_in_characters_and_a_long_description_is_cu
     assert!(note.contains("181") && note.contains("180"), "{note}");
     let cut = reg(&w, &worker).current_desc;
     assert!(cut.chars().count() <= MAX_REG_DESC_CHARS && cut.ends_with("é…"), "{cut}");
+    // One whose 180th character falls inside a word is cut before that word.
+    let words = "reading ".repeat(25);
+    let over = w.ok(me.clone(), register(&worker, "Gateway pick", &words, &[]));
+    assert!(matches!(&over.output, Output::Registered { note: Some(note), .. } if note.contains("180")), "{:?}", over.output);
+    let cut = reg(&w, &worker).current_desc;
+    let kept = cut.strip_suffix('…').expect("says it was cut").trim_end();
+    assert!(cut.chars().count() <= MAX_REG_DESC_CHARS && kept.split(' ').all(|word| word == "reading"), "{cut}");
     // Titles: 80 pass whole; 81 are cut to fit (Hill-Climb 13A-2), the
     // answer saying so and naming the title kept; a refusal changes nothing.
     let whole = w.ok(me.clone(), register(&worker, &"日".repeat(80), "Short.", &[]));
@@ -310,6 +317,11 @@ fn an_update_with_no_short_desc_keeps_the_one_registered() {
     let now = reg(&w, &loose);
     assert_eq!((now.current_title.as_str(), now.current_desc.as_str(), now.focus_paths.clone()), ("Loose ends", "Tidying what is left.", vec!["docs/more.md".to_owned()]));
     assert_eq!(history(&w, &loose).len(), 2);
+    // A title alone keeps it, and the paths.
+    let sent: ThreadRegister = serde_json::from_value(serde_json::json!({ "thread": loose, "title": "Loose ends, still" })).unwrap();
+    w.ok(w.member(), Command::ThreadRegister(sent));
+    let now = reg(&w, &loose);
+    assert_eq!((now.current_title.as_str(), now.current_desc.as_str(), now.focus_paths.clone()), ("Loose ends, still", "Tidying what is left.", vec!["docs/more.md".to_owned()]));
     // `null` and a blank keep it too; words replace it.
     let sent: ThreadRegister = serde_json::from_value(serde_json::json!({ "thread": loose, "short_desc": null, "title": "Looser ends" })).unwrap();
     w.ok(w.member(), Command::ThreadRegister(sent));

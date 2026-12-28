@@ -8,7 +8,7 @@ import { str } from "../ui";
 import { hapticNotify } from "../platform/haptics";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
-import { THIS_STOPPED, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
+import { THIS_STOPPED, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusalWords";
 import { heldNow, hold, refusedAsRewritten, release } from "./held";
 import { signAnswer } from "./dictatedAnswer";
 import { NOTE_UPLOADING, noteCarried, noteGoing, noteSaid } from "./noteWords";

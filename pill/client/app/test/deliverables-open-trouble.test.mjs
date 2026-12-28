@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
@@ -228,7 +229,7 @@ test("R4: a 502 costs at most one mint more: the next ticket says a failure that
   assert.match(nodeSource, /let \(_, size, node\) = pieces\.read\(0, 1\)\.await\?;/);
   assert.match(hub, /Target::Node \{[^}]*\} => \{[^}]*node_source\(NodePieces/);
   // The app says a stream's status as `localCopy` does.
-  const bridge = readFileSync(resolve(SRC, "deliverables/hubBridge.ts"), "utf8");
+  const bridge = asEnglish(readFileSync(resolve(SRC, "deliverables/hubBridge.ts"), "utf8"), { tr: "" });
   assert.match(bridge, /`The file did not load \(\$\{res\.status\}\)`/);
 });
 
@@ -325,7 +326,7 @@ test("N3: an older revision drawn, its head refused for good, is never minted ag
 
 test("machineAway is one classifier: openTrouble's is viewGuards', and loadReason calls it", () => {
   assert.equal(mod.machineAway, guards.machineAway);
-  const bridge = readFileSync(resolve(SRC, "deliverables/hubBridge.ts"), "utf8");
+  const bridge = asEnglish(readFileSync(resolve(SRC, "deliverables/hubBridge.ts"), "utf8"), { tr: "" });
   assert.match(bridge, /import \{ machineAway \} from "\.\/viewGuards";/);
   assert.match(bridge, /if \(machineAway\(r\)\) return "Its machine is offline\. It shows again once the machine is back\.";/);
   assert.equal(bridge.match(/is on none of the connected machines/g), null, "no copy of its regex");
@@ -455,7 +456,7 @@ test("clear (another file, or Retry) starts over with neither failure", async ()
 });
 
 test("DeliverableView is wired to it: reads, mints, the mint's key and reset", () => {
-  const src = readFileSync(resolve(SRC, "deliverables/DeliverableView.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, "deliverables/DeliverableView.tsx"), "utf8"), { tr: "" });
   // Behind (`#24949` N3): nothing drawn, or an older revision drawn while its head's mint failed.
   assert.match(src, /const trouble = openTrouble\(link, \(\) => behindMint\(mintKey\(\), view\(\)\)\);/);
   assert.match(src, /import \{ behindMint, openTrouble \} from "\.\/openTrouble";/);

@@ -22,12 +22,13 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src/deliverables");
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const read = (p) => readFileSync(join(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(join(SRC, p), "utf8"), { tr: "" });
 
 test("the bar's name takes its own direction, figures are isolated left to right, a person's words lay out by paragraph", () => {
   const surface = read("DeliverableSurface.tsx");
@@ -49,12 +50,12 @@ test("the bar's name takes its own direction, figures are isolated left to right
   assert.match(docs, /dlv-docfind-count" aria-live="polite">\s*(?:\{\/\*[^*]*\*\/\}\s*)?<Show when=\{findCountWord\([^\n]*findQuery\(\)\)\}>\{\(n\) => <bdi dir="ltr">\{n\(\)\}<\/bdi>\}<\/Show>\s*<\/span>/);
   assert.match(read("office/css/office.css"), /\.dlv-mfind-n\{unicode-bidi:plaintext\}/, "a phone's, in its own order by the stylesheet");
   assert.match(read("office/OfficeView.tsx"), /<span class="dlv-office-diff-sum"><bdi dir="ltr">\{d\(\)\.summary\}<\/bdi><\/span>/);
-  assert.match(docs, /<bdi dir="ltr">Showing the first \{DOC_BLOCKS_MOST/);
+  assert.match(docs, /<bdi dir="ltr">\{`Showing the first \$\{DOC_BLOCKS_MOST/);
   const foot = docs.slice(docs.indexOf("const statusBar = () => ("), docs.indexOf("const page = () => ("));
   assert.equal((foot.match(/dlv-docs-num"/g) ?? []).length, 14);
   assert.equal((foot.match(/dlv-docs-num"><bdi dir="ltr">/g) ?? []).length, 14, "every count, the review's two too, and the zoom");
   const compare = read("CompareView.tsx");
-  for (const words of ["{h().name}", "{stepperWords(props.at, total())}", "{here()!.where} {here()!.how}", "{`${x.c.where} ${x.c.how}`}"]) assert.ok(compare.includes(`<bdi dir="ltr">${words}</bdi>`), words);
+  for (const words of ["{h().name}", "{stepperWords(props.at, total())}", "{here()!.where} {howWord(here()!.how)}", "{`${x.c.where} ${howWord(x.c.how)}`}"]) assert.ok(compare.includes(`<bdi dir="ltr">${words}</bdi>`), words);
   assert.doesNotMatch(foot + compare, /<(?:footer|p|div|dl|dd)[^>]* dir=/, "no readout of its own turned");
 
   const css = read("deliverables.css");

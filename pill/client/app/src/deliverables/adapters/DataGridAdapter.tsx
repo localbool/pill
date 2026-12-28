@@ -36,6 +36,8 @@ import { GridEdit } from "./gridEdit";
 import { keepLineEnds, lfOnly, textLayoutOf } from "./textEdit";
 import { isOwnSaved, takeNext, useEditSave } from "./editSave";
 import { EditNotices, SaveTools } from "./editChrome";
+import "../../i18n/catalogs/en/deliverables";
+import { t as tr } from "../../i18n/t";
 
 const ROW_H = 28;
 const NUM_W = 64;
@@ -74,15 +76,14 @@ function readerOf(ext: string, mime: string, card: boolean): ReadBytes {
 
 /** The readout's rows: `1 row`, `12 rows`, or while filtered `3 of 12 rows` (counted by the table's, `1 of 1 row`). */
 export function rowsWord(shown: number, total: number, first = false): string {
-  const word = total === 1 ? "row" : "rows";
-  const all = `${total.toLocaleString()} ${word}`;
-  if (shown === total) return first ? `First ${all}` : all;
-  return `${shown.toLocaleString()} of ${first ? "first " : ""}${all}`;
+  const rows = tr(total === 1 ? "deliverables.grid.rowOne" : "deliverables.grid.rowMany", { n: total.toLocaleString() });
+  if (shown === total) return first ? tr("deliverables.grid.first", { rows }) : rows;
+  return tr(first ? "deliverables.grid.ofFirst" : "deliverables.grid.of", { shown: shown.toLocaleString(), rows });
 }
 
 /** The readout's columns: `1 column`, `4 columns`. */
 export function columnsWord(n: number): string {
-  return `${n.toLocaleString()} ${n === 1 ? "column" : "columns"}`;
+  return tr(n === 1 ? "deliverables.grid.columnOne" : "deliverables.grid.columnMany", { n: n.toLocaleString() });
 }
 
 /** Under a finger (a coarse pointer): a tap on the chosen cell opens it to type. */
@@ -150,7 +151,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
       d = readData(b.bytes, ext(), props.deliverable.name, props.deliverable.media_type, { keepSource, start: of !== null });
     } catch {
       // Longer than one text this browser holds: said, never a view that fell over.
-      return { s: "no", why: "Not enough memory on this device" };
+      return { s: "no", why: tr("deliverables.load.notEnoughMemoryOnThisDevice") };
     }
     return d ? { s: "ok", d, of } : { s: "binary", format: sniffFormat(b.bytes.subarray(0, 4096), ext(), props.deliverable.media_type) };
   });
@@ -188,9 +189,9 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
     const t = table();
     if (!t || t.editable || isRecords() || !placeEdits()) return null;
     if (partOf() !== null) return "";
-    if (t.table.truncated) return "File truncated";
-    if (t.table.clipped) return "Cell too long";
-    return "Not UTF-8";
+    if (t.table.truncated) return tr("deliverables.grid.fileTruncated");
+    if (t.table.clipped) return tr("deliverables.grid.cellTooLong");
+    return tr("deliverables.grid.notUtf8");
   };
 
   /** What is typed in the filter now, and the filter applied (a moment after typing stops). */
@@ -665,7 +666,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
     const d = editing();
     const f = d?.head ? null : (d ? { row: d.row, col: d.col } : focus());
     if (!t) return null;
-    if (d?.head) return { at: columnName(d.col), name: "Header" };
+    if (d?.head) return { at: columnName(d.col), name: tr("deliverables.grid.header") };
     if (!f) return null;
     const name = t.table.columns[f.col] ?? "";
     if (isRecords()) return { at: keyOf(t, f.row), name };
@@ -770,15 +771,15 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
       <Show
         when={table()}
         fallback={
-          <Show when={data().s !== "wait"} fallback={<Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} opening="Reading the data" inline={props.placement === "inline"} />}>
+          <Show when={data().s !== "wait"} fallback={<Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} opening={tr("deliverables.grid.readingTheData")} inline={props.placement === "inline"} />}>
             <Show
               when={data().s !== "tile"}
               fallback={
                 <FileTile
-                  kind={ext().toUpperCase() || "Data"}
+                  kind={ext().toUpperCase() || tr("deliverables.library.data")}
                   size={(data() as { size?: number | null }).size ?? props.revision?.byte_size ?? null}
                   inline={props.placement === "inline"}
-                  action={(data() as { load?: boolean }).load ? { label: "Load data", run: reread } : undefined}
+                  action={(data() as { load?: boolean }).load ? { label: tr("deliverables.grid.loadData"), run: reread } : undefined}
                 />
               }
             >
@@ -786,9 +787,9 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
               when={data().s === "binary"}
               fallback={
                 <Notice
-                  title={dropped() ? DROPPED.title : "This data can’t be read"}
+                  title={dropped() ? DROPPED.title : tr("deliverables.grid.thisDataCantBeRead")}
                   detail={dropped() ? DROPPED.detail : (data() as { why?: string }).why}
-                  {...(dropped() && props.placement !== "inline" ? { action: { label: "Try again", run: reread } } : {})}
+                  {...(dropped() && props.placement !== "inline" ? { action: { label: tr("deliverables.tryAgain"), run: reread } } : {})}
                 >
                   <Show when={!dropped() && props.placement !== "inline"}>
                     <NoticeDownload />
@@ -797,8 +798,8 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
               }
             >
               <Notice
-                title={(data() as { format: string }).format === "sqlite" ? "SQLite database" : (data() as { format: string }).format === "parquet" ? "Parquet file" : "Binary data"}
-                detail={["Binary data isn’t read here", props.revision?.byte_size ? sizeWords(props.revision.byte_size) : ""].filter(Boolean).join(" · ")}
+                title={(data() as { format: string }).format === "sqlite" ? tr("deliverables.grid.sqliteDatabase") : (data() as { format: string }).format === "parquet" ? tr("deliverables.grid.parquetFile") : tr("deliverables.grid.binaryData")}
+                detail={[tr("deliverables.grid.binaryDataIsntReadHere"), props.revision?.byte_size ? sizeWords(props.revision.byte_size) : ""].filter(Boolean).join(" · ")}
               >
                 <Show when={props.placement !== "inline"}>
                   <NoticeDownload />
@@ -812,15 +813,15 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
         {(t) => (
           <>
             <Show when={(canEditHere() || edDirty()) && !edit.conflict()}>
-              <ChromeTools label="Edit">
+              <ChromeTools label={tr("deliverables.edit")}>
                 <SaveTools canUndo={canUndo()} canRedo={canRedo()} onUndo={() => history(false)} onRedo={() => history(true)} />
               </ChromeTools>
             </Show>
-            <div class="dla-tools" role="toolbar" aria-label="Data tools">
+            <div class="dla-tools" role="toolbar" aria-label={tr("deliverables.grid.dataTools")}>
               <label class="dla-filter dla-field">
-                <span class="dla-vh">Filter rows</span>
+                <span class="dla-vh">{tr("deliverables.grid.filterRows")}</span>
                 <Glyph i="i-filter" />
-                <input type="search" autocorrect="off" spellcheck="false" placeholder="Filter" value={draft()} onInput={(e) => typed((e.currentTarget as HTMLInputElement).value)} />
+                <input type="search" autocorrect="off" spellcheck="false" placeholder={tr("deliverables.grid.filter")} value={draft()} onInput={(e) => typed((e.currentTarget as HTMLInputElement).value)} />
                 <FieldClear />
               </label>
               {/* What the table holds, each fact a token of its own: rows (of how many, filtered), columns, and whether only its first rows were read. */}
@@ -837,7 +838,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
               </span>
               <Show when={viewOnly() !== null}>
                 <span class="dla-badge">
-                  <b>View only</b>
+                  <b>{tr("deliverables.grid.viewOnly")}</b>
                   <Show when={viewOnly()}>
                     {(why) => (
                       <>
@@ -849,29 +850,29 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                 </span>
               </Show>
               <span class="dla-tools-end">
-                <ToolGroup label="Copy">
-                  <Tool icon="i-copy" label="Copy cell" disabled={!focus()} onClick={copyCell} />
-                  <Tool icon="i-row-copy" label="Copy row" disabled={!focus()} onClick={copyRow} />
+                <ToolGroup label={tr("deliverables.copy")}>
+                  <Tool icon="i-copy" label={tr("deliverables.grid.copyCell")} disabled={!focus()} onClick={copyCell} />
+                  <Tool icon="i-row-copy" label={tr("deliverables.grid.copyRow")} disabled={!focus()} onClick={copyRow} />
                 </ToolGroup>
                 {/* Only its first rows are here: the rest is a press away, where the surface's bar has no Download of its own. */}
                 <Show when={partOf() !== null && host?.download && !host.downloadInBar?.()}>
                   <ToolSep />
-                  <Tool icon="i-dl" label="Download full file" onClick={() => void host?.download?.()} />
+                  <Tool icon="i-dl" label={tr("deliverables.load.downloadFull")} onClick={() => void host?.download?.()} />
                 </Show>
                 <Show when={canEdit()}>
                   <ToolSep />
-                  <ToolGroup label="Rows and columns">
-                    <Tool icon="i-row-add" label="Add row" onClick={addRow} />
-                    <Tool icon="i-row-del" label="Delete row" disabled={!focus()} onClick={deleteRow} />
-                    <Tool icon="i-col-add" label="Add column" onClick={addColumn} />
-                    <Tool icon="i-col-name" label="Rename column" disabled={!focus()} onClick={renameColumn} />
+                  <ToolGroup label={tr("deliverables.grid.rowsAndColumns")}>
+                    <Tool icon="i-row-add" label={tr("deliverables.grid.addRow")} onClick={addRow} />
+                    <Tool icon="i-row-del" label={tr("deliverables.grid.deleteRow")} disabled={!focus()} onClick={deleteRow} />
+                    <Tool icon="i-col-add" label={tr("deliverables.grid.addColumn")} onClick={addColumn} />
+                    <Tool icon="i-col-name" label={tr("deliverables.grid.renameColumn")} disabled={!focus()} onClick={renameColumn} />
                   </ToolGroup>
                 </Show>
               </span>
             </div>
             <EditNotices edit={edit} />
             <Show when={t().errors > 0}>
-              <p class="dla-hint">{t().errors === 1 ? "1 line isn’t JSON and shows as an error row" : `${t().errors} lines aren’t JSON and show as error rows`}</p>
+              <p class="dla-hint">{t().errors === 1 ? tr("deliverables.grid.badOne") : tr("deliverables.grid.badMany", { n: String(t().errors) })}</p>
             </Show>
             <div class="dla-cellbar">
               <span class="dla-cellbar-at" data-empty={address() ? undefined : ""}>
@@ -891,8 +892,8 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                 ref={(el) => (bar = el)}
                 class="dla-cellbar-in"
                 rows={1}
-                aria-label="Cell contents"
-                placeholder={focus() ? "" : "Select a cell"}
+                aria-label={tr("deliverables.grid.cellContents")}
+                placeholder={focus() ? "" : tr("deliverables.grid.selectACell")}
                 autocorrect="off"
                 spellcheck="false"
                 autocapitalize="off"
@@ -945,10 +946,10 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                           class="dla-grid-h"
                           style={colStyle(c)}
                           aria-colindex={c + 2}
-                          aria-label={t().table.columns[c] || `Column ${columnName(c)}`}
+                          aria-label={t().table.columns[c] || tr("deliverables.sheet.columnNamed", { name: columnName(c) })}
                           aria-sort={sort()?.col === c ? (sort()!.dir === "asc" ? "ascending" : "descending") : "none"}
                           data-num={numeric()[c] ? "" : undefined}
-                          title={canEdit() ? `Sort by ${t().table.columns[c] ?? ""}. Double-click to rename.` : `Sort by ${t().table.columns[c] ?? ""}`}
+                          title={canEdit() ? tr("deliverables.grid.sortRename", { column: t().table.columns[c] ?? "" }) : tr("deliverables.grid.sortBy", { column: t().table.columns[c] ?? "" })}
                           onClick={(e) => {
                             if (e.detail > 1) return;
                             sortBeforeClick = untrack(sort);
@@ -973,7 +974,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                           class="dla-grid-in"
                           rows={1}
                           wrap="off"
-                          aria-label={`Name of column ${columnName(c)}`}
+                          aria-label={tr("deliverables.grid.nameOf", { column: columnName(c) })}
                           autocorrect="off"
                           spellcheck="false"
                           autocomplete="off"
@@ -1031,7 +1032,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                                       class="dla-grid-in"
                                       rows={1}
                                       wrap="off"
-                                      aria-label={`Edit ${addressText()}`}
+                                      aria-label={tr("deliverables.grid.editCell", { cell: addressText() })}
                                       autocorrect="off"
                                       spellcheck="false"
                                       autocomplete="off"
@@ -1048,7 +1049,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                                       <button
                                         type="button"
                                         class="dla-cell-note"
-                                        aria-label={`Note ${m().n}`}
+                                        aria-label={tr("deliverables.note.numbered", { n: String(m().n) })}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           props.onNoteSelect(m().id);

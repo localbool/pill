@@ -655,7 +655,8 @@ mod budget {
         // way in's values). Slimming them is a residual.
         ("integration_profile_add", 6528), // 6444
         // Wave AMN-2 adds `allow_agent_managed_nodes`: measured 6761 B on boat.dev.
-        ("integration_profile_update", 6848), // 6761
+        // A new slug signs it out: one short sentence, 72 B.
+        ("integration_profile_update", 6848), // 6833
         ("integration_set_access", 3072), // 3038
         // Foundations F1-B (#27706, 2026-12-19, boat.dev): `contracts` slots
         // (lazy tool, never core; `Option<Vec<Value>>` schema like `actions`).

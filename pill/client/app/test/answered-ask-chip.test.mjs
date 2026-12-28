@@ -111,7 +111,8 @@ function seedAsks(hub, project, tag) {
 
 const view = (id) => `document.querySelector(${J(`.main.akv[data-ask="${id}"]`)})`;
 /** The sidebar's one Back (desktop and iPad), beside which an ask draws no Back of its own (#38479). */
-const SB = "document.querySelector('.app.r27 > .sh > .sh-back')";
+/** The crumb of the screen right above an ask, in its row over the title (or a phone's bar). */
+const UP = "document.querySelector('.main.akv nav.u-cr .u-cr-it[data-parent]>.u-cr-a')";
 const inputs = (id) => `${view(id)}.querySelectorAll('input:not([type=hidden]), textarea, select, [contenteditable=true], [contenteditable=""]').length`;
 const noOverflow = `(() => { const d = document.documentElement; const m = document.querySelector('.main.akv'); return d.scrollWidth <= innerWidth + 1 && (!m || m.scrollWidth <= m.clientWidth + 1); })()`;
 const chip = (id) => `document.querySelector(${J(`.th .me .ech[data-entity="${id}"]`)})`;
@@ -287,8 +288,7 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
       nameQ: part('name').querySelector('.akv-q')?.textContent.trim(),
       nameA: part('name').querySelector('.akv-dec')?.textContent ?? '',
       nameBreaks: part('name').querySelectorAll('.akv-dec .dec-w br').length,
-      inPane: !!v.querySelector('.akv-bk'),
-      backName: document.querySelector('.app.r27 > .sh > .sh-back')?.getAttribute('aria-label'),
+      up: ${UP}?.textContent.trim() ?? null,
       buttons: [...v.querySelectorAll('.acts .btn')].map((b) => b.textContent.trim()),
     }; })()`);
     assert.equal(answered.title, "Plan the launch (1440)");
@@ -309,10 +309,8 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     assert.equal(answered.nameBreaks, 1, "its two lines kept apart");
     assert.deepEqual(answered.buttons, [], "nothing to answer with");
     assert.equal(await app.run(inputs(t.answered)), 0, "nothing to type in");
-    // Back names where it lands: the thread the chip was pressed in, by its title (never a bare "Back"). Beside the
-    // sidebar's own Back (`.sh-back`) the ask draws none of its own (#38479): the sidebar's is the one.
-    assert.equal(answered.inPane, false, "no in-pane Back beside the sidebar's");
-    assert.ok(answered.backName && answered.backName !== "Back" && answered.backName !== "Back to Inbox" && answered.backName.startsWith("Back to "), `Back names the thread: ${answered.backName}`);
+    // A chip is a jump across the app: the ask stands where it lives, in its Inbox, its thread named on the line above.
+    assert.equal(answered.up, "Inbox");
     assert.deepEqual(await app.run(bareControls), [], "a bare control on the ask's screen");
     assert.ok(await app.run(noOverflow), "nothing runs off the side");
     if (SHOTS) await app.shot(join(SHOTS, "ask-answered-1440-ink.png"));
@@ -325,10 +323,10 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     assert.equal(await app.run("typeof history.state?.pillIdx"), "number", "an entry of the session's stack");
     await app.run("history.back(), true");
     await app.until(`location.hash === ${J(`#/p/${project}/inbox/${t.answered}`)} && !!${view(t.answered)}?.querySelector('.akv-a')`, 15_000);
-    assert.equal(await app.run(`${SB}?.getAttribute('aria-label')`), answered.backName, "Back again: Back still returns to the thread");
+    assert.equal(await app.run(`${UP}?.textContent.trim()`), answered.up, "Back again: its trail as it was");
 
     step("Back returns to the thread the chip was pressed in");
-    await app.run(`${SB}.click(); true`);
+    await app.run(`(__pillRoute.back(), true)`);
     await app.until(`location.hash === ${J(threadHash)} && !document.querySelector('.main.akv') && !!document.querySelector('.th .comp')`, 15_000);
 
     step("a withdrawn ask: its question, Withdrawn, nothing to answer; the browser's Back returns too");
@@ -353,7 +351,7 @@ test("a chip of an answered, a withdrawn and an open ask opens the ask itself, a
     // At this width an ask opened from the Inbox stands beside its list (`inboxBeside`): nothing to go back to, it closes.
     // The Back to Inbox of a screen with no room for both is read at 834 and 390 below.
     await app.until(`!!${view(t.answered)}?.querySelector('.akv-x')`, 10_000);
-    const beside = await app.run(`(() => { const v = ${view(t.answered)}; return { close: v.querySelector('.akv-x').getAttribute('aria-label'), back: !!v.querySelector('.akv-bk'), list: [...document.querySelectorAll('.main h1')].some((h) => h.textContent.includes('Inbox')) }; })()`);
+    const beside = await app.run(`(() => { const v = ${view(t.answered)}; return { close: v.querySelector('.akv-x').getAttribute('aria-label'), back: !!v.querySelector('nav.u-cr'), list: [...document.querySelectorAll('.main h1')].some((h) => h.textContent.includes('Inbox')) }; })()`);
     assert.deepEqual(beside, { close: "Close", back: false, list: true });
     await app.run(`${view(t.answered)}.querySelector('.akv-x').click(); true`);
     await app.until(`location.hash === '#/inbox' && !document.querySelector('.main.akv') && [...document.querySelectorAll('.main h1')].some((h) => h.textContent.includes('Inbox'))`, 15_000);
@@ -474,9 +472,8 @@ test("a kept ask is read again behind it; a Home ask opens on Home, another proj
     await press(app, t.answered);
     await app.until(`location.hash === ${J(`#/p/${project}/inbox/${t.answered}`)} && !!${view(t.answered)}?.querySelector('.akv-a')`, 15_000);
     assert.equal(await app.run("__pillRoute.place().project"), project);
-    // Opened from Home's thread, the sidebar's Back beside it (#38479): its own Back is that one.
-    assert.equal(await app.run(`!!${view(t.answered)}.querySelector('.akv-bk')`), false);
-    await app.run(`${SB}.click(); true`);
+    // Not that thread's own: it stands under its Inbox, and Back is the way it came.
+    await app.run(`(__pillRoute.back(), true)`);
     await app.until(`location.hash === ${J(`#/t/${home}`)} && !document.querySelector('.main.akv')`, 15_000);
     assert.equal(await app.run("__pillRoute.place().project"), null);
 
@@ -835,19 +832,19 @@ for (const [width, height] of [
         await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
         // Every part drawn through, its answer or Not answered included, before it is measured.
         await app.until(`!!${view(t.answered)}?.querySelector('.akv-a') && ${view(t.answered)}.querySelectorAll('.akv-pt').length === 3 && !!${view(t.answered)}.querySelector('[data-part="extra"] .akv-na')`, 20_000);
-        const look = await app.run(`(() => { const v = ${view(t.answered)}; const bk = v.querySelector('.akv-bk'); const r = bk.getBoundingClientRect(); const h = v.querySelector('.akv-h').getBoundingClientRect(); return {
+        const look = await app.run(`(() => { const v = ${view(t.answered)}; const bk = ${UP}; const r = bk.getBoundingClientRect(); const h = v.querySelector('.akv-h').getBoundingClientRect(); return {
           inset: Math.round(h.left - v.getBoundingClientRect().left),
           title: v.querySelector('h1')?.textContent.trim(),
           header: !!v.querySelector(':scope > .pgh'),
-          back: bk.getAttribute('aria-label'),
+          back: bk.textContent.trim(),
           backSize: [Math.round(r.width), Math.round(r.height)],
           chosen: [...v.querySelectorAll('.akv-o[data-chosen] b')].map((b) => b.textContent.trim()),
           na: v.querySelector('[data-part="extra"] .akv-na')?.textContent.trim(),
           qs: [...v.querySelectorAll('.akv-q')].map((q) => q.textContent.trim()),
         }; })()`);
         assert.equal(look.title, `Plan the launch (${width})`);
-        assert.equal(look.header, width <= 600, "a phone's page header, with its back button");
-        assert.equal(look.back, "Back to Inbox");
+        assert.equal(look.header, width <= 600, "a phone's page header, with its trail");
+        assert.equal(look.back, "Inbox");
         if (width <= 600) assert.ok(look.backSize[0] >= 44 && look.backSize[1] >= 44, `a phone's target: ${J(look.backSize)}`);
         if (width <= 600) assert.ok(look.inset >= 12 && look.inset <= 24, `the screen's own inset on a phone, never doubled: ${look.inset}`);
         assert.deepEqual(look.chosen, ["The roof terrace"]);

@@ -189,7 +189,7 @@ test("a note's place in the rail: the picture's name gives way, its region never
   const css = src("deliverables/deliverables.css");
   assert.match(css, /\.dlv-place-n\{flex:0 1 auto;min-width:4ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\}/);
   assert.match(css, /\.dlv-place-t\{flex:none;white-space:pre\}/, "never cut");
-  assert.match(rail, /\{row\(\)\.placeParts\.name \? `, \$\{regionWord\(row\(\)\.placeParts\.token\)\.toLowerCase\(\)\}` : regionWord\(row\(\)\.placeParts\.token\)\}/);
+  assert.match(rail, /\{row\(\)\.placeParts\.name \? `\$\{t\("deliverables\.list\.join"\)\}\$\{regionWord\(row\(\)\.placeParts\.token\)\.toLowerCase\(\)\}` : regionWord\(row\(\)\.placeParts\.token\)\}/);
   // One helper for a region's words: the chip's and the rail's never differ (M6).
   assert.match(src("attach/format.ts"), /case "box":[\s\S]{0,160}?return regionToken\(s\);/);
 });
@@ -315,8 +315,8 @@ test("the picture opened again shows its own notes from the deliverable, where t
   const send = B.bridgeSendCommand(dark);
   await send("deliverable.note_update", { note: onDark[0].id, body: "Darker" });
   assert.deepEqual(d.sent.at(-1), ["deliverable.note_update", { note: onDark[0].id, body: "Darker" }]);
-  await assert.rejects(send("deliverable.note_update", { note: "dnt_doc", body: "x" }), new RegExp(B.NOT_HERE));
-  await assert.rejects(send("deliverable.note_discard", { note: d.notes[1].id }), new RegExp(B.NOT_HERE));
+  await assert.rejects(send("deliverable.note_update", { note: "dnt_doc", body: "x" }), new RegExp(`^Error: ${B.notHere()}$`));
+  await assert.rejects(send("deliverable.note_discard", { note: d.notes[1].id }), new RegExp(`^Error: ${B.notHere()}$`));
   await send("deliverable.note_discard", { note: onDark[1].id });
   assert.equal(d.sent.at(-1)[0], "deliverable.note_discard");
   // Sent with the deliverable's own notes, from its Notes: never from the picture.

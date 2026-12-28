@@ -20,6 +20,8 @@ import { read } from "../sync";
 import { Ic } from "../ui";
 import { titleOf, type ViewRow } from "./model";
 import { connectAsk, isBound, modeFor, modeWord, modesOffered, refusalWords, slotLabel, slotOf, slotsOf, stepUpAsk, stepUpsOf, type Connectable, type SlotMode, type SourceChoice, type SourceSlot, type StepUp } from "./sources";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose: () => void }): JSX.Element {
   const [slots, setSlots] = createSignal<SourceSlot[] | null>(null);
@@ -68,7 +70,7 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
   const orphanStepUps = (slot: SourceSlot) => stepUpsOf(slot).filter((s) => !slot.choices.some((c) => c.stepUp?.integration === s.integration && c.stepUp?.profile === s.profile));
 
   return (
-    <Sheet open={props.open} title="Data sources" label={`Data sources of ${titleOf(props.view)}`} onClose={props.onClose} class="vw-sheet vw-sources">
+    <Sheet open={props.open} title={t("views.sources.dataSources")} label={t("views.sources.titled", { title: titleOf(props.view) })} onClose={props.onClose} class="vw-sheet vw-sources">
       <Show when={why()}>
         <p class="vw-why" role="alert">
           {why()}
@@ -82,11 +84,11 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                 <div class="vw-shead">
                   <h3 class="vw-stitle">{slotLabel(slot.slot)}</h3>
                   <Show when={!slot.bound}>
-                    <span class="vw-sneed">{slot.optional ? "Optional" : "Required"}</span>
+                    <span class="vw-sneed">{slot.optional ? t("views.sources.optional") : t("views.sources.required")}</span>
                   </Show>
                 </div>
                 <Show when={hasCard(slot)}>
-                  <ul class="u-list vw-ledger vw-card" aria-label={`Sources for ${slotLabel(slot.slot)}`}>
+                  <ul class="u-list vw-ledger vw-card" aria-label={t("views.sources.of", { slot: slotLabel(slot.slot) })}>
                     <For each={slot.choices}>
                       {(c) => (
                         <li class={c.stepUp && slot.declared === "read_write" ? "vw-sitem vw-sitem-act" : "vw-sitem"}>
@@ -112,7 +114,7 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                           <Show when={slot.declared === "read_write" ? c.stepUp : null}>
                             {(s) => (
                               <Btn class="vw-sact" disabled={busy() !== null} onClick={() => stepUp(s())}>
-                                Allow writes
+                                {t("views.sources.allowWrites")}
                               </Btn>
                             )}
                           </Show>
@@ -125,8 +127,9 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                           <div class="vw-lrow vw-unavail-row" aria-current="true">
                             <Ic i="i-warn" class="u-ic" />
                             <span class="vw-lt">
-                              <span class="vw-ln">{b().label}</span>
-                              <span class="vw-ls">{b().label !== "Unavailable" ? "Unavailable" : "Not available"}</span>
+                              {/* `Unavailable` is the hub's own word for a source it no longer finds: said in the app's language. */}
+                              <span class="vw-ln">{b().label === "Unavailable" ? t("views.sources.unavailable") : b().label}</span>
+                              <span class="vw-ls">{b().label !== "Unavailable" ? t("views.sources.unavailable") : t("views.sources.notAvailable")}</span>
                             </span>
                             <span class="vw-le vw-check">
                               <Ic i="i-check" class="u-ic" />
@@ -146,7 +149,7 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                       >
                         <Ic i="i-minus" class="u-ic" />
                         <span class="vw-lt">
-                          <span class="vw-ln">None</span>
+                          <span class="vw-ln">{t("views.about.none")}</span>
                         </span>
                         <Show when={!slot.bound}>
                           <span class="vw-le vw-check">
@@ -162,7 +165,7 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                     <Show when={modesOffered(slot, c()).length > 1}>
                       <div class="vw-src-mode">
                         <Seg
-                          label={`Mode of ${slotLabel(slot.slot)}`}
+                          label={t("views.sources.modeOf", { slot: slotLabel(slot.slot) })}
                           value={slot.bound?.mode ?? "read_only"}
                           options={modesOffered(slot, c()).map((m) => ({ value: m, name: modeWord(m) }))}
                           disabled={busy() !== null}
@@ -174,9 +177,9 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                 </Show>
                 <Show when={orphanStepUps(slot).length || slot.connectable.length}>
                   <Show when={hasCard(slot)}>
-                    <p class="vw-sublabel">Add a source</p>
+                    <p class="vw-sublabel">{t("views.sources.addASource")}</p>
                   </Show>
-                  <ul class="u-list vw-ledger vw-card" aria-label={`Connections for ${slotLabel(slot.slot)}`}>
+                  <ul class="u-list vw-ledger vw-card" aria-label={t("views.sources.connectionsOf", { slot: slotLabel(slot.slot) })}>
                     <For each={orphanStepUps(slot)}>
                       {(s) => (
                         <li class="vw-lrow vw-crow">
@@ -186,7 +189,7 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                             <span class="vw-ls">{modeWord("read_only")}</span>
                           </span>
                           <Btn class="vw-sact" disabled={busy() !== null} onClick={() => stepUp(s)}>
-                            Allow writes
+                            {t("views.sources.allowWrites")}
                           </Btn>
                         </li>
                       )}
@@ -199,7 +202,7 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                             <span class="vw-ln">{c.label}</span>
                           </span>
                           <Btn class="vw-sact" disabled={busy() !== null} onClick={() => connect(c)}>
-                            Connect
+                            {t("views.sources.connect")}
                           </Btn>
                         </li>
                       )}
@@ -207,8 +210,8 @@ export function DataSourcesSheet(props: { open: boolean; view: ViewRow; onClose:
                   </ul>
                 </Show>
                 <Show when={!slot.bound && !slot.choices.length && !slot.connectable.length && !orphanStepUps(slot).length}>
-                  <ul class="u-list vw-ledger vw-card" aria-label={`Sources for ${slotLabel(slot.slot)}`}>
-                    <li class="vw-lrow vw-crow vw-none">No sources available</li>
+                  <ul class="u-list vw-ledger vw-card" aria-label={t("views.sources.of", { slot: slotLabel(slot.slot) })}>
+                    <li class="vw-lrow vw-crow vw-none">{t("views.sources.noSourcesAvailable")}</li>
                   </ul>
                 </Show>
               </section>

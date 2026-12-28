@@ -19,7 +19,7 @@ import { FakeChannel } from "./sidebar-pages-port.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const code = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+const code = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" }).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 
 const C = await load("views/contracts");
 const S = await load("views/sources");
@@ -757,7 +757,7 @@ const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "so
 const solid = await import(SOLID);
 
 async function compiled(rel, stubs) {
-  let text = readFileSync(resolve(SRC, rel), "utf8");
+  let text = asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
   for (const [spec, stand] of Object.entries(stubs)) {
     const re = new RegExp(`import\\s*\\{[^}]*\\}\\s*from\\s*"${spec.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}";`);
     assert.match(text, re, `${rel} imports ${spec}`);
@@ -858,7 +858,6 @@ test("P1-1: Sheet: an address change says `onAway` where given, else `onClose`; 
     "../settings/Overlay": "const refocus = () => {};",
     "../shell/focusBack": "const focusLost = () => true, focusNow = () => true, holdUndo = () => () => {}, raisesKeyboard = () => false;",
     "../ui": 'const Ic = "Ic";',
-    "../i18n/t": "const t = (key) => key;",
     "./Button": 'const Btn = "Btn";',
     "./Field": "const fieldId = (p) => `${p}-1`;",
     // K18's hook, as Back, Forward (`popstate`), a hash change or a route switch calls it.

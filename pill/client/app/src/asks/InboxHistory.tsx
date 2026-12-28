@@ -20,12 +20,11 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { useModel } from "../model";
 import { link, read } from "../sync";
-import { go, goBack, lastTraversalAt, phone, place, previousPlace, stepAhead } from "../route";
+import { go, lastTraversalAt, phone, place, stepAhead } from "../route";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { openAsk } from "./openAsk";
-import { liveNames, placeLabel } from "../shell/backLabel";
 import { paneWidth } from "../shell/viewport";
-import { wideDetailBack } from "../shell/wideBack";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { Page } from "../kit/Page";
 import { Search } from "../kit/Search";
 import { Btn } from "../kit/Button";
@@ -87,7 +86,7 @@ import {
   withoutFilters,
 } from "./inboxHistory";
 import type { FilterKey, HistoryEntry, HistoryFilters, HistoryKind, HistoryPage } from "./inboxHistory";
-import { inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
+import { inboxScopeOf, isHomeScope } from "./inboxScope";
 import "./inbox-history.css";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -112,8 +111,6 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
   const m = useModel();
   // Read once from what the screen is shown for, never the place being moved to (test/shown-project-keys.test.mjs).
   const where = untrack(() => (props.project === undefined ? inboxScopeOf(place()) : props.project));
-  const inbox = () => inboxPlace(where);
-  const backTo = () => previousPlace() ?? inbox();
 
   // The filters, as this list was left (History, an entry, Back), kept as they change.
   const [filters, setFilters] = createSignal<HistoryFilters>(keptFilters(where), { ownedWrite: true });
@@ -695,9 +692,7 @@ export function InboxHistory(props: { project?: string | null }): JSX.Element {
       <Page
         title={isHomeScope(where) ? t("asks.hist.home") : t("asks.hist.name")}
         layout="full"
-        deskBack={wideDetailBack()}
-        back={() => void goBack(inbox())}
-        backLabel={placeLabel(backTo(), liveNames)}
+        trail={<ScreenTrail />}
         class="ih-page"
       >
         <div class="ih-body">

@@ -208,7 +208,7 @@ test("a finger's icon buttons in an outcome's and a task's heads keep their clea
   const css = readFileSync(resolve(SRC, "design/tablet-touch.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const [block, ...more] = css.match(/@media \(pointer:coarse\) and \(forced-colors:active\)\{\n[\s\S]*?\n\}/g) ?? [];
   assert.ok(block && !more.length);
-  const all = ".s10e :is(.tkbar>.xb,.mh.omh>:is(.bk,.omc),.tkd>.ih>:is(.cpi,.tf-open))";
+  const all = ".s10e :is(.tkbar>.xb,.mh.omh>.omc,.tkd>.ih>:is(.cpi,.tf-open))";
   assert.equal(block.split(all).length, 4, "at rest, pressed or open, and pointed at");
   assert.match(block, /forced-color-adjust:none;color:ButtonText\}/);
   assert.doesNotMatch(block, /(?:[\s;{])(?:border|height|width|padding|margin)[\w-]*:|outline/, "nothing moves");
@@ -354,7 +354,7 @@ test("the wordmark follows the system's dark or light in High Contrast, over Pil
   const mine = weight(swaps(side).dark[0][0]);
   assert.ok(over(mine, weight(".pd[data-mode=paper] .wmk svg:first-child")), "over the boards' swap by mode");
   const buddy = [...side.matchAll(/([^{}]+)\{display:none\}/g)].map((m) => m[1].trim()).filter((s) => /\.wmk>svg$/.test(s));
-  assert.ok(buddy.length >= 4, "the narrow steps are read");
+  assert.ok(buddy.length >= 2, "the narrow steps are read");
   for (const s of buddy) assert.ok(over(weight(s), mine), `under ${s}`);
   assert.ok(over(weight(swaps(vault).dark[0][0]), weight('.vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:last-child')), "the form's, over its own");
 });
@@ -1000,10 +1000,10 @@ async function pressed(app, sel, finger) {
   await wait(120);
 }
 
-/** The Assistant's Back on a phone's root, against the window's edge: a pop-out's alone, come to it from another screen. */
-const ROOT_BACK = ".asx.aphn:not(.adet) .amh>.ib:first-child";
-/** The Assistant's tabs in a pop-out as narrow as a phone (`rootBack`, shell/wideBack.ts): opened on Home, then gone on to them. */
-const poppedOut = (tabs) => ({ ...tabs, name: "assistant-popout", hash: "&popout=1", opened: `${tabs.opened} && !!document.querySelector(${J(ROOT_BACK)})?.getClientRects().length` });
+/** The way back on a phone's root, a crumb over the Assistant's name: a pop-out's alone, come to it from another screen. Its ring is its words' (`FACE`). */
+const ROOT_CRUMB = ".asx.aphn:not(.adet) .amh>.u-cr .u-cr-a", FACE = `${ROOT_CRUMB}>.u-cr-g`;
+/** The Assistant's tabs in a pop-out as narrow as a phone (`trailIn`, shell/breadcrumbs.ts): opened on Home, then gone on to them. */
+const poppedOut = (tabs) => ({ ...tabs, name: "assistant-popout", hash: "&popout=1", opened: `${tabs.opened} && !!document.querySelector(${J(ROOT_CRUMB)})?.getClientRects().length` });
 /**
  * A fault the walk knows of, in a pop-out under a finger: Open in main's ring is cut by the window's top
  * (itm_01MAVQSN17XPPM84S260BFRKM1). Held to be there still, so its fix takes this out.
@@ -1025,17 +1025,18 @@ for (const v of VIEWS)
         const o = { ...v, mode, forced: true };
         const tag = `${v.view} ${mode}`;
         const to = async (scene) => (await atScene(app, o, scene), app.run(`(document.activeElement?.blur(), true)`), app.run(PROBE));
-        /** Each kind by name: `[selector, the ring's colour, how far out]`, focused by the keyboard; then pressed: nothing. */
+        /** Each kind by name: `[selector, the ring's colour, how far out, what has the ring where it is not its own]`, focused by the keyboard; then pressed: nothing. */
         const rings = async (scene, list) => {
           const sys = await to(scene);
-          for (const [sel, colour, off] of list) {
+          for (const [sel, colour, off, face = sel] of list) {
             await keyTo(app, sel);
-            const r = await ring(app, sel);
-            assert.deepEqual([r.on, r.style, r.width, r.colour, r.off], [true, "solid", 2, sys[colour], off], `${tag}: ${scene.name}: ${sel}`);
+            const { on, width } = await ring(app, sel), r = await ring(app, face);
+            assert.deepEqual([on, r.style, r.width, r.colour, r.off], [true, "solid", 2, sys[colour], off], `${tag}: ${scene.name}: ${sel}`);
+            if (face !== sel) assert.equal(width, 0, `${tag}: ${scene.name}: ${sel}: one ring, its face's`);
             // Let go first: a press on what has the keyboard's focus already moves none, and the browser keeps its mark.
             await app.run(`(document.activeElement.blur(), true)`);
             await pressed(app, sel, v.finger);
-            assert.equal((await ring(app, sel)).width, 0, `${tag}: ${scene.name}: ${sel} pressed by a ${v.finger ? "finger" : "mouse"}`);
+            for (const e of new Set([sel, face])) assert.equal((await ring(app, e)).width, 0, `${tag}: ${scene.name}: ${e} pressed by a ${v.finger ? "finger" : "mouse"}`);
           }
         };
         // A finger's button too: 2px clear of the pill it paints, all round, though its box is 4px taller each way.
@@ -1045,8 +1046,8 @@ for (const v of VIEWS)
           : [[".rail > button:not([aria-current])", "CanvasText", -2], [".rail > button[aria-current]", "HighlightText", -4], ['.col .row.vw-row[aria-current="page"]', "HighlightText", -4], [".col .row:not([aria-current])", "CanvasText", -2]]);
         await rings(all.access, [['.asx .aacs > [aria-checked="true"]', "HighlightText", -4], ['.asx .aacs > [aria-checked="false"]', "CanvasText", -2]]);
         await rings(all.tabs, [['.atabs [data-slot=tabs-tab][aria-selected="false"]', "CanvasText", -2]]);
-        // Against the window's edge, each its own way: a ring outside either's box would be cut there.
-        if (popped) await rings(popped, [[ROOT_BACK, "CanvasText", -2], [PLUS, "CanvasText", -2]]);
+        // The crumb's words stand clear of the window's edge, its ring round them; the plus is against it: a ring outside its box would be cut there.
+        if (popped) await rings(popped, [[ROOT_CRUMB, "CanvasText", 2, FACE], [PLUS, "CanvasText", -2]]);
         if (all.wiki) await rings(all.wiki, [[".wk .wk-row[aria-current=page], .wk-row[aria-current=page]", "HighlightText", -4], [".wk-row:not([aria-current])", "CanvasText", -2]]);
         if (phone) {
           // New's ring goes round the circle it paints, not the tab.
@@ -1194,7 +1195,7 @@ for (const v of VIEWS)
 
         // A real walk: every stop has its mark, whole (no list or strip cuts it), in an ink told from what it is on.
         const bad = [], met = {};
-        let atBack = null, known = 0;
+        let atCrumb = null, known = 0;
         for (const scene of [HARNESS, all.nav, all.project, all.assistant, all.tabs, all.access, all.preapprove, all.search, all.provider, all.role, all.roles, all.machine, all.wiki, all.dockMore, all.filters, popped].concat(all.chat, { ...COMPOSER, act: compose }).filter(Boolean)) {
           await to(scene);
           for (let i = 0; i < 45; i++) {
@@ -1205,12 +1206,12 @@ for (const v of VIEWS)
             if (s?.fault) (await wait(400), (s = await app.run(STOP)));
             if (!s) continue;
             met[s.by] = (met[s.by] ?? 0) + 1;
-            if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_BACK)})`))) atBack ??= s;
+            if (scene === popped && (await app.run(`document.activeElement.matches(${J(ROOT_CRUMB)})`))) atCrumb ??= s;
             if (scene === popped && s.what === KNOWN_CUT && s.fault === "cut" && s.cut.every((c) => /^t\d/.test(c))) known++;
             else if (s.fault) bad.push(`${scene.name}: ${J(s)}`);
           }
         }
-        if (popped) assert.deepEqual([atBack?.by, atBack?.ring, atBack?.fault], ["ring", { w: 2, off: -2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's Back: ${J(atBack)}`);
+        if (popped) assert.deepEqual([atCrumb?.by, atCrumb?.ring, atCrumb?.fault], ["ring", { w: 2, off: 2, c: "CT" }, null], `${tag}: the walk stops at the pop-out's crumb: ${J(atCrumb)}`);
         if (popped) assert.ok(known > 0, `${tag}: Open in main's ring is whole now: take KNOWN_CUT out`);
         assert.ok(met.ring >= 100 && met.line >= 5, `${tag}: the walk's stops: ${J(met)}`);
         assert.deepEqual([...new Set(bad)].slice(0, 20), [], `${tag}: a stop with no mark, a cut one or one that cannot be told`);
@@ -1225,9 +1226,9 @@ for (const v of VIEWS)
           assert.ok(!s || !["ring", "line", "fill"].includes(s.by), `${v.view}: ${scene.name}, normal: ${J(s)}`);
         }
         if (scene !== popped) continue;
-        await keyTo(app, ROOT_BACK);
-        const r = await ring(app, ROOT_BACK);
-        assert.deepEqual([r.on, r.width], [true, 0], `${v.view}: ${scene.name}, normal: Back`);
+        await keyTo(app, ROOT_CRUMB);
+        const r = await ring(app, ROOT_CRUMB);
+        assert.deepEqual([r.on, r.width, (await ring(app, FACE)).width], [true, 0, 0], `${v.view}: ${scene.name}, normal: the crumb`);
       }
     } finally {
       await app.close();
@@ -1635,9 +1636,9 @@ async function ends(app, sel, ink, ground) {
   }
   return out;
 }
-/** A painted highlight as the screen has it (one that is not in `but` too, where a Find paints the one it stands on in both): its fill (the commonest tone in it), its ink (the furthest from that), and whether a line runs under its words. */
+/** A painted highlight as the screen has it, one that is whole in sight, never half under Find's bar, whose line would be read as its own (and not in `but` too, where a Find paints the one it stands on in both): its fill (the commonest tone in it), its ink (the furthest from that), and whether a line runs under its words. */
 async function lit(app, name, within = ".msgs, .wk-md", but = "") {
-  const b = await app.run(`(() => { const not = [...(CSS.highlights.get(${J(but)}) ?? [])]; for (const r of CSS.highlights.get(${J(name)}) ?? []) { if (not.some((x) => x.startContainer === r.startContainer && x.startOffset === r.startOffset)) continue; const b = r.getClientRects()[0]; if (!b || b.width < 8 || b.top < 0 || b.bottom > innerHeight) continue; if (document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)?.closest(${J(within)})) return [b.left, b.top, b.right, b.bottom]; } return null; })()`);
+  const b = await app.run(`(() => { const not = [...(CSS.highlights.get(${J(but)}) ?? [])]; for (const r of CSS.highlights.get(${J(name)}) ?? []) { if (not.some((x) => x.startContainer === r.startContainer && x.startOffset === r.startOffset)) continue; const b = r.getClientRects()[0]; if (!b || b.width < 8 || b.top < 0 || b.bottom > innerHeight) continue; if ([b.top + 1, (b.top + b.bottom) / 2, b.bottom - 1].every((y) => document.elementFromPoint((b.left + b.right) / 2, y)?.closest(${J(within)}))) return [b.left, b.top, b.right, b.bottom]; } return null; })()`);
   assert.ok(b, `a ${name} in sight`);
   return tones(app, b);
 }
@@ -1812,7 +1813,7 @@ for (const v of VIEWS)
           await mine.enlarged().done(app);
 
           // An outcome's and a task's heads: each button as large, its clear edge still clear on the screen. A tablet on its
-          // side too, the sidebar folded: there an outcome has its own Back, and a task beside its list its Close.
+          // side too, the sidebar folded: there a task beside its list has its Close.
           const kinds = new Set();
           for (const turned of v.view === "tablet" ? [null, { width: 1194, height: 834 }] : [null]) {
             if (turned) await app.run(`(localStorage.setItem("pill.sidebar.collapsed.v1", "1"), true)`);
@@ -1828,7 +1829,7 @@ for (const v of VIEWS)
               const clear = now.filter((b) => b.wide[0] > 1.5);
               console.log(`${tag}: ${name}: ${J(clear.map((b) => [b.is, b.box, b.drawn, b.opted]))}`);
               for (const b of clear) {
-                for (const k of ["omc", "cpi", "tf-open", "bk", "xb"]) if (b.is.split(" ").includes(k)) kinds.add(k);
+                for (const k of ["omc", "cpi", "tf-open", "xb"]) if (b.is.split(" ").includes(k)) kinds.add(k);
                 assert.deepEqual([b.box[0], b.box[1], b.ink], [44, 44, sys.ButtonText], `${tag}: ${b.is}`);
                 assert.deepEqual(b.drawn, Array(4).fill(CLEAR), `${tag}: ${b.is}: its clear edge is drawn`);
                 // By the screen: nothing of the ring there was, 3px in on the circle the border ran.
@@ -1840,7 +1841,7 @@ for (const v of VIEWS)
             }
             if (turned) await app.run(`(localStorage.removeItem("pill.sidebar.collapsed.v1"), true)`);
           }
-          if (forced && v.view === "tablet") assert.deepEqual(["omc", "cpi", "tf-open", "bk", "xb"].filter((k) => !kinds.has(k)), [], `${tag}: every one of them was read`);
+          if (forced && v.view === "tablet") assert.deepEqual(["omc", "cpi", "tf-open", "xb"].filter((k) => !kinds.has(k)), [], `${tag}: every one of them was read`);
 
           // The Assistant's bar: the keyboard's ring whole round each of its icon buttons, on every page of it.
           if (forced)
@@ -2237,8 +2238,8 @@ test("in the app, tablet: a head's icon buttons take an edge under a trackpad be
             await atScene(app, { ...v, ...turned, finger: pointer === "finger", mode, forced: true }, scene);
             assert.deepEqual(await app.run(`['(pointer: coarse)', '(any-hover: hover)'].map((q) => matchMedia(q).matches)`), [true, pointer === "trackpad"], `a ${pointer}`);
             const sys = Object.assign(await app.run(HC), await app.run(PROBE));
-            for (const k of ["omc", "cpi", "tf-open", "bk", "xb"]) {
-              const sel = `.s10e :is(.tkbar > .xb, .mh.omh > :is(.bk, .omc), .tkd > .ih > :is(.cpi, .tf-open)).${k}`;
+            for (const k of ["omc", "cpi", "tf-open", "xb"]) {
+              const sel = `.s10e :is(.tkbar > .xb, .mh.omh > .omc, .tkd > .ih > :is(.cpi, .tf-open)).${k}`;
               if (!(await app.run(`[...document.querySelectorAll(${J(sel)})].some((e) => e.getClientRects().length)`))) continue;
               met[pointer].add(`${k} ${mode}`);
               const one = await pin(app, sel, "head"), tag = `${mode}, ${scene.name}, .${k}, a ${pointer}`;
@@ -2256,7 +2257,7 @@ test("in the app, tablet: a head's icon buttons take an edge under a trackpad be
     } finally {
       await app.close();
     }
-    assert.deepEqual(MODES.flatMap((m) => ["omc", "cpi", "tf-open", "bk", "xb"].map((k) => `${k} ${m}`)).filter((k) => !met[pointer].has(k)), [], `every one of them was read under a ${pointer}`);
+    assert.deepEqual(MODES.flatMap((m) => ["omc", "cpi", "tf-open", "xb"].map((k) => `${k} ${m}`)).filter((k) => !met[pointer].has(k)), [], `every one of them was read under a ${pointer}`);
   }
 });
 

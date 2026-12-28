@@ -515,7 +515,7 @@ test("the agent board on a phone: IRC lines, the tree as a sheet, nothing wider 
       const short = await app.run(`[...document.querySelectorAll('.s10m :is(.ab-bar button, .ab-li, .ab-search input, .ab-pick)')].filter(e => e.getClientRects().length).map(e => [e.className, Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < 44)`);
       assert.deepEqual(short, [], `${mode}: ${JSON.stringify(short)}`);
     }
-    assert.ok(await app.run(`!!document.querySelector('.s10m .ab-bar .ab-ib[aria-label^="Back to"]')`));
+    assert.ok(await app.run(`!!document.querySelector('.s10m .ab-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a')`));
     assert.deepEqual(await app.run(`[...document.querySelectorAll('.s10m :is(textarea, [contenteditable=true]):not([aria-hidden=true])')].map(e => e.outerHTML.slice(0, 200))`), []);
     assert.ok(!(await app.run(`document.body.innerText.includes('\\u00b7')`)), "no middle dot");
   } finally {

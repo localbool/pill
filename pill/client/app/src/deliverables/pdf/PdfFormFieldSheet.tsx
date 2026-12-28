@@ -17,13 +17,15 @@ import { Ic } from "../../ui";
 import { fieldLabel, fieldValues, formSteps } from "./pdfEditModel";
 import { pullToClose } from "./pdfSheet";
 import type { PdfFormField } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export const PDF_FORM_SHEET_WORDS = {
-  sheet: "Fill field",
-  prev: "Previous field",
-  next: "Next field",
-  done: "Done",
-  refused: "Not saved.",
+  get sheet() { return t("deliverables.pdf.fillField"); },
+  get prev() { return t("deliverables.pdf.previousField"); },
+  get next() { return t("deliverables.pdf.nextField"); },
+  get done() { return t("deliverables.overlay.done"); },
+  get refused() { return t("deliverables.pdf.notSavedStop"); },
 } as const;
 
 /** Room kept between the field being filled and the sheet's top (or the view's edge), in CSS pixels. */
@@ -257,7 +259,7 @@ export function PdfFormFieldSheet(props: { ctl: PdfEditController }) {
                     {`${index() + 1} / ${steps().length}`}
                   </span>
                 </Show>
-                <div class="pdfe-seg pdfe-fsheet-steps" role="group" aria-label="Fields">
+                <div class="pdfe-seg pdfe-fsheet-steps" role="group" aria-label={t("deliverables.pdf.fields")}>
                   <button type="button" class="pdfe-chip" aria-label={PDF_FORM_SHEET_WORDS.prev} title={PDF_FORM_SHEET_WORDS.prev} disabled={index() <= 0} onMouseDown={hold} onClick={() => step(-1)}>
                     <Ic i="i-upc" class="pdfe-ic" />
                   </button>

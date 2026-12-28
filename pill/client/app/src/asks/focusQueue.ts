@@ -8,7 +8,7 @@ import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import { toastText } from "./askToast";
 import type { About } from "./askToast";
-import type { FaultKind } from "./refusal";
+import type { FaultKind } from "./refusalWords";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
 

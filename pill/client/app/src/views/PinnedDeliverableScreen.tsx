@@ -16,8 +16,10 @@ import { Empty } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { back, go, hashOf, phone } from "../route";
-import { backLabel, backTarget, liveNames, placeLabel } from "../shell/backLabel";
-import { paneBack, wideBack } from "../shell/wideBack";
+import type { Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { sidebarOff } from "../shell/SidebarResize";
+import { isPopoutWindow } from "../shell/popoutDesktop";
 import { SharedSurface } from "../deliverables/sharedSurface";
 import { deliverableReason, restoreDeliverable } from "../deliverables/hubBridge";
 import type { DeliverableRecord } from "../deliverables/types";
@@ -27,11 +29,13 @@ import { MoveSheet } from "./MoveSheet";
 import { pinView, unpinDeliverable } from "./commands";
 import { viewPlace, viewsPlace } from "./data";
 import { titleOf, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** The pin's own actions, after Unpin in the surface's More. */
 const PIN_ACTIONS = [
-  { value: "rename", label: "Rename" },
-  { value: "move", label: "Move to…" },
+  { value: "rename", get label() { return t("views.pinned.rename"); } },
+  { value: "move", get label() { return t("views.pinned.moveTo"); } },
 ] as const;
 
 export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
@@ -54,6 +58,7 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
     },
     { defer: true },
   );
+  const trail = (room: () => Room) => <ScreenTrail room={room()} />;
   const openThread = () => {
     const r = record();
     if (r?.thread) go({ project: r.project ?? v().project ?? null, screen: { kind: "thread", id: r.thread } });
@@ -62,24 +67,24 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
     const project = v().project;
     const done = await unpinDeliverable(v().id);
     if (!done.ok) return void toast(done.why);
-    toast("Unpinned from sidebar");
+    toast(t("views.pinned.unpinnedFromSidebar"));
     go(viewsPlace(project), { replace: true });
   };
   // A pin hidden from the sidebar, or suggested by an agent: Pin to sidebar puts this row back (never a second pin).
   const repin = async () => {
     const done = await pinView(v().id);
-    toast(done.ok ? "Pinned to sidebar" : done.why);
+    toast(done.ok ? t("views.pinned.pinnedToSidebar") : done.why);
   };
   const copyLink = async () => {
     const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v()))}`;
-    toast((await copyText(url)) ? "Link copied" : "Copying did not work. Select it and copy by hand.");
+    toast((await copyText(url)) ? t("views.pinned.linkCopied") : t("views.copyFailed"));
   };
   const restore = async () => {
     try {
       await restoreDeliverable(v().deliverable!);
-      toast("Restored");
+      toast(t("views.pinned.restored"));
     } catch {
-      toast("Could not restore it. Try again.");
+      toast(t("views.pinned.couldNotRestoreItTryAgain"));
     }
   };
   return (
@@ -90,10 +95,9 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
         onPickRevision={(r, opts) => setRev(opts?.latest ? null : String(r.seq))}
         placement={phone() ? "mobile" : "fullpage"}
         context="page"
-        // A pushed screen: its Back on a phone, and on a desktop or an iPad whenever there is somewhere to go back to.
-        onClose={paneBack() ? () => void back() : undefined}
-        // The surface says its own words as given: where Back lands ("Back to Home", "Back to Views").
-        backLabel={backLabel()}
+        // Escape goes back as it does from a file's own page, where no sidebar stands beside it.
+        onClose={phone() || sidebarOff() || isPopoutWindow() ? () => void back() : undefined}
+        trail={trail}
         canShowBeside={false}
         onCopyLink={() => void copyLink()}
         onSaid={(w) => toast(w)}
@@ -107,20 +111,20 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
         sidebarActions={PIN_ACTIONS}
         onSidebarAction={(a) => setSheet(a === "move" ? "move" : a === "rename" ? "rename" : null)}
         fallback={(why, retry, file) => (
-          <Page class="vw-unavail-page" layout="full" title={titleOf(v())} back={paneBack() ? () => void back() : undefined} deskBack backLabel={placeLabel(backTarget() ?? viewsPlace(v().project ?? null), liveNames)}>
+          <Page class="vw-unavail-page" layout="full" title={titleOf(v())} trail={<ScreenTrail />}>
           <div class="vw-unavail" role="alert">
             <Show
               when={tooLargeHere(why)}
               fallback={
                 <Empty
                   icon="i-fault"
-                  title="Deliverable unavailable"
-                  text={deliverableReason(why) ?? "Its file can't be read now. It may have been moved or deleted, or its machine is away."}
+                  title={t("views.pinned.deliverableUnavailable")}
+                  text={deliverableReason(why) ?? t("views.pinned.unreadable")}
                   actions={
                     <>
-                      <Btn onClick={() => void unpin()}>Unpin from sidebar</Btn>
+                      <Btn onClick={() => void unpin()}>{t("views.pinned.unpinFromSidebar")}</Btn>
                       <Btn kind="quiet" onClick={retry}>
-                        Try again
+                        {t("views.pinned.tryAgain")}
                       </Btn>
                     </>
                   }
@@ -142,11 +146,11 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
                   <>
                     <Show when={file?.onDownload}>
                       <Btn kind="pri" icon="i-dl" aria-disabled={file?.busy ? "true" : undefined} onClick={() => file?.onDownload?.()}>
-                        Download
+                        {t("views.pinned.download")}
                       </Btn>
                     </Show>
                     <Btn kind={file?.onDownload ? "" : "pri"} onClick={() => void unpin()}>
-                      Unpin from sidebar
+                      {t("views.pinned.unpinFromSidebar")}
                     </Btn>
                   </>
                 }

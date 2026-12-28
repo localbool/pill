@@ -491,7 +491,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
           await shoot(app, `390-coarse-${mode}-run`);
         }
         for (let i = 0; i < 3 && (await app.run("location.hash.includes('/in/')")); i++) {
-          await app.run(`document.querySelector('.th-run .bk')?.click()`);
+          await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a')?.click()`);
           await new Promise((r) => setTimeout(r, 300));
         }
         await app.until(`!location.hash.includes('/in/') && !!document.querySelector('.th .crw-hit')`, 10_000);
@@ -629,7 +629,7 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
         throw new Error(`${e.message}\nopened: ${J(await app.run(`({ hash: location.hash, title: document.querySelector('.th-run #th-run-title')?.textContent ?? null })`))}`);
       });
       for (let i = 0; i < 3 && (await app.run("location.hash.includes('/in/')")); i++) {
-        await app.run(`document.querySelector('.th-run .bk')?.click()`);
+        await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a')?.click()`);
         await new Promise((r) => setTimeout(r, 300));
       }
       await app.until(`!location.hash.includes('/in/') && !!${card(".hb.sab")}`, 10_000);
@@ -678,19 +678,17 @@ for (const [width, height] of [[1440, 900], [834, 1194], [390, 844]]) {
       await press(app, `[...document.querySelectorAll('.th .mc[data-kind=subagent] .run-kid')].find((k) => k.querySelector('b')?.textContent === 'Map the list specs').closest('.mc-b').querySelector(':scope > .mc-hit')`, { self: true });
       await app.until(`document.querySelector('.th-run #th-run-title')?.textContent === 'Map the list specs'`, 10_000);
       for (let i = 0; i < 2 && (await app.run(`document.querySelector('.th-run #th-run-title')?.textContent !== 'Audit the sync layer'`)); i++) {
-        await app.run(`document.querySelector('.th-run .bk')?.click()`);
+        await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a')?.click()`);
         await new Promise((r) => setTimeout(r, 300));
       }
       if (!(await app.run(`document.querySelector('.th-run #th-run-title')?.textContent === 'Audit the sync layer'`))) {
         await press(app, card(".mc[data-kind=subagent] > .mc-b > .mc-hit"), { self: true });
         await app.until(`document.querySelector('.th-run #th-run-title')?.textContent === 'Audit the sync layer'`, 10_000);
       }
-      // One Back drawn and reachable, not only clickable from a script (P1-4): the run's own, or on a desktop or an iPad
-      // with the sidebar beside it, the sidebar's (`.sh-back`), never both (#38479).
-      const backs = await app.run(`(() => { const seen = (b) => { const r = b?.getBoundingClientRect(); return !!b && getComputedStyle(b).display !== 'none' && b.offsetParent !== null && !!r && r.width > 0 && r.height > 0; }; return { own: seen(document.querySelector('.th-run .bk')), side: seen(document.querySelector('.app.r27 > .sh > .sh-back')) }; })()`);
-      assert.ok(backs.own !== backs.side, `${width}: one Back on the run's screen: ${J(backs)}`);
-      assert.match(await app.run(`document.querySelector('.th-run .bk')?.getAttribute('aria-label') ?? ''`), /^Back to /);
-      await app.run(`document.querySelector(${J(backs.own ? ".th-run .bk" : ".app.r27 > .sh > .sh-back")}).click()`);
+      // Its trail drawn and reachable, not only clickable from a script (P1-4), and no Back anywhere.
+      const backs = await app.run(`(() => { const seen = (b) => { const r = b?.getBoundingClientRect(); return !!b && getComputedStyle(b).display !== 'none' && b.offsetParent !== null && !!r && r.width > 0 && r.height > 0; }; return { own: seen(document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a')), side: seen(document.querySelector('.app.r27 > .sh [aria-label^=Back], .th-run [aria-label^=Back]')) }; })()`);
+      assert.deepEqual(backs, { own: true, side: false }, `${width}: the run's trail, and no Back: ${J(backs)}`);
+      await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a').click()`);
       await app.until(`!location.hash.includes('/in/')`, 10_000);
 
       for (const mode of ["ink", "paper"]) {

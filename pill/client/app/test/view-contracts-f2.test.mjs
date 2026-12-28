@@ -17,9 +17,10 @@ import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
 import { fakeClock, flush } from "./sidebar-pages-dom.mjs";
 import { FakeChannel } from "./sidebar-pages-port.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const code = (rel) => readFileSync(resolve(SRC, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+const code = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" }).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 
 const B = await load("sidebar-pages/bridge");
 const T = await load("sidebar-pages/types");

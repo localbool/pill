@@ -76,6 +76,9 @@ test("one source for the health and the member: the foot, the dock and More read
   assert.match(dock, /export function Dock\(\): JSX\.Element \{\s*return \(\s*<Show when=\{dockOn\(\)\}>\s*<DockBar \/>\s*<\/Show>/, "read inside the shown dock");
   assert.equal((dock.match(/useHealthSummary\(\)/g) ?? []).length, 1, "once");
   assert.ok(dock.indexOf("useHealthSummary()") > dock.indexOf("function DockBar()"), "in the shown dock's body");
+  // Pressed again after a load that failed, the sheet is asked for again.
+  assert.match(dock, /void MoreSheet\.preload\(\)\.catch\(\(\) => undefined\);\s*setMore\(true\);/);
+  assert.match(source("thread/Composer.tsx"), /void SnippetModal\.preload\(\)\.catch\(\(\) => undefined\);\s*setSnippetsOpen\(start\);/);
   assert.match(dock, /<MoreSheet open=\{more\(\)\} onClose=\{\(\) => setMore\(false\)\} summary=\{summary\} signals=\{signals\} \/>/, "handed to More");
   const sheet = source("shell/MoreSheet.tsx");
   assert.doesNotMatch(sheet, /useHealthSummary\(\)/, "More reads no second set");
@@ -94,7 +97,7 @@ test("More carries a dot and says what is wrong only while something is", () => 
   }
 });
 
-test("More keeps its places, then under a rule Health and the member; Health opens in the same sheet with Back", async () => {
+test("More keeps its places, then under a rule Health and the member; Health opens in the same sheet under its trail", async () => {
   const d = await load("shell/dock");
   assert.deepEqual(d.MORE_PLACES.map((p) => p.label), ["Overview", "Assistant", "Routines", "Files", "Terminal", "Usage", "Views", "Settings"], "the places, in order");
   const more = source("shell/MoreSheet.tsx");
@@ -109,10 +112,11 @@ test("More keeps its places, then under a rule Health and the member; Health ope
   assert.match(more, /const said = \(\) => \(!well\(\) \? faultText\(\) \|\| "Needs attention" : \(note\(\) \?\? "All well"\)\);/, "unhealthy, syncing and well each said");
   assert.match(more, /class=\{!well\(\) \? "u-more-v bad" : note\(\) \? "u-more-v num" : "u-more-v"\}/);
   assert.match(more, /<Ic i="i-chev" class="u-ic u-more-chv" \/>/);
-  // The detail: Back, then the panel with its Fix, which closes the sheet and opens the fix's thread.
-  assert.match(more, /class="u-more-b u-more-back" onClick=\{\(\) => view\(false\)\}>\s*<Ic i="i-back" class="u-ic" \/>\s*<span>Back to More<\/span>/);
+  // The detail: More in the sheet's head, then the panel with its Fix, which closes the sheet and opens the fix's thread.
+  assert.match(more, /lead=\{<Crumbs trail=\{healthView\(\) \? \[\{ key: "more", to: null, run: \(\) => view\(false\), label: "More",/);
+  assert.doesNotMatch(more, /u-more-back|i-back/, "no Back row");
   // The focus follows the view, never left on the page.
-  assert.match(more, /document\.querySelector<HTMLElement>\(showHealth \? "\.u-more \.u-more-back" : "\.u-more \.u-more-health"\)\?\.focus\(\)/);
+  assert.match(more, /document\.querySelector<HTMLElement>\(showHealth \? "\.u-more \.u-cr-a" : "\.u-more \.u-more-health"\)\?\.focus\(\)/);
   assert.match(more, /<div class="hp u-more-hp">\s*<HealthPanel\s+h=\{health\(\)\}\s+line=\{line\(\)\}\s+sync=\{sync\(\)\.progress\}/);
   assert.match(more, /onFix=\{\(d\) => \{\s*props\.onClose\(\);\s*openFix\(d\);\s*\}\}/);
   // "Hub key changed → Review" closes the sheet too, even when Connections is already the page (no route change to close it).
@@ -129,8 +133,6 @@ test("More keeps its places, then under a rule Health and the member; Health ope
   assert.match(s, /\.u-more \.u-more-foot \{[^}]*border-top: 1px solid var\(--u-rule\);/);
   assert.match(s, /\.u-more \.u-more-health > \.u-more-v \{[^}]*min-width: 0;[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
   assert.match(s, /\.u-more \.u-more-health > \.u-more-v\.bad,\s*\.u-more \.u-more-b > \.u-ic\.fi \{\s*color: var\(--u-fault, var\(--fault\)\);/);
-  // Back: 44 tall, its box out to the rows' (its icon on the sheet's 16px edge, as the title).
-  assert.match(s, /\.u-more \.u-more-back \{\s*width: calc\(100% \+ 24px\);\s*min-height: 44px;\s*margin: 0 -12px 4px;/);
   // The panel's words on the sheet's edge, and a button's fill one step above the sheet (Sign in again shows).
   assert.match(s, /\.u-more \.u-more-hp\.hp \.hs > h3,\s*\.u-more \.u-more-hp\.hp \.hl,\s*\.u-more \.u-more-hp\.hp \.hl > \.n \{\s*padding-inline: 0;/);
   assert.match(s, /\.u-more \.u-more-hp \{\s*(\/\*[^*]*\*\/\s*)?--step: var\(--u-control\);\s*--surf: var\(--u-panel\);/);

@@ -5,6 +5,8 @@ import type { OutlineItem } from "../adapterContract";
 import type { DeliverableNoteRecord, DeliverableRevisionId } from "../types";
 import { noteSelectorFor } from "../types";
 import { anchorCell } from "./anchors";
+import "../../i18n/catalogs/en/deliverables";
+import { t as tr } from "../../i18n/t";
 
 /** One cell as the engine sends it: `[col, text, styleIndex, kind, color?, runs?]`. */
 export type EngineCell = [number, string, number, number, string?, unknown[]?];
@@ -270,7 +272,7 @@ export function sheetOutline(sheets: readonly { index: number; name: string }[],
 }
 
 export function slideOutline(titles: readonly string[], active: number): OutlineItem[] {
-  return titles.map((t, i): OutlineItem => ({ id: `slide${i}`, title: t.trim() || `Slide ${i + 1}`, depth: 0, active: i === active, selector: { kind: "slide", slide_index: i } }));
+  return titles.map((t, i): OutlineItem => ({ id: `slide${i}`, title: t.trim() || tr("deliverables.diff.slide", { n: String(i + 1) }), depth: 0, active: i === active, selector: { kind: "slide", slide_index: i } }));
 }
 
 /** What the formula bar shows for a cell: its formula with `=`, else its value. */

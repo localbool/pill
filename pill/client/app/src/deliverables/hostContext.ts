@@ -5,6 +5,8 @@
 import { createContext, useContext } from "solid-js";
 import type { DeliverableRevisionId } from "./types";
 import type { DeliverableImageNotes } from "./noteSinkBridge";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 export interface DeliverableSaveInfo {
   name: string;
@@ -35,7 +37,7 @@ export interface DeliverableSaveInfo {
 /** A save refused because the file moved on: the surface says Conflict, not Unsaved. */
 export class DeliverableSaveConflict extends Error {
   readonly conflict = true;
-  constructor(message = "The file changed since you opened it") {
+  constructor(message = t("deliverables.save.changedSince")) {
     super(message);
     this.name = "DeliverableSaveConflict";
   }

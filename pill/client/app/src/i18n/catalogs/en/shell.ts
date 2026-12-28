@@ -349,7 +349,6 @@ export const shell = english("shell", {
   "dock.assistantWaiting": "Assistant {n} waiting for approval",
   "dock.healthIssue": "health issue",
   "dock.moreSaid": "More, {what}",
-  "dock.backToMore": "Back to More",
   "dock.and": ", ",
   // Where a new thread starts.
   "pick.startIn": "Start in",
@@ -381,11 +380,9 @@ export const shell = english("shell", {
   "refusal.fork.other": "Couldn't fork this thread. Try again.",
   "refusal.stops.gone": "This is no longer there.",
   "refusal.stops.other": "Couldn't check what stops.",
-  // Where Back, Forward and a crumb lead.
-  "crumb.backTo": "Back to {place}",
-  "crumb.forward": "Forward",
-  "crumb.forwardTo": "Forward to {place}",
+  // Where a crumb leads.
   "crumb.inboxHistory": "Inbox history",
+  "crumb.homeInboxHistory": "Home Inbox history",
   "crumb.yourWiki": "Your wiki",
   "crumb.wikiOf": "{name}'s wiki",
   "crumb.projectSettings": "Project settings",
@@ -401,10 +398,12 @@ export const shell = english("shell", {
   "crumb.page": "Page",
   // Settings' pages, as its list names them.
   "area.general": "General",
+  "area.appearance": "Appearance",
   "area.notifications": "Notifications",
   "area.agents": "Agents",
   "area.skills": "Skills",
   "area.integrations": "Integrations",
+  "area.vault": "Vault",
   "area.voice": "Voice",
   "area.places": "Places",
   "area.vms": "Isolated VMs",

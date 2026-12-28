@@ -11,8 +11,8 @@
 // Review changes when it was rewritten, Retry and Details when the hub was not reached.
 
 import type { Row } from "@pill/sync";
-import { isRemoteJobChange } from "./refusal";
-import type { FaultKind } from "./refusal";
+import { isRemoteJobChange } from "./refusalWords";
+import type { FaultKind } from "./refusalWords";
 import { choicesOf } from "./quick";
 import { routineOf } from "./sweepApprove";
 import { andMore } from "../kit/andMore";

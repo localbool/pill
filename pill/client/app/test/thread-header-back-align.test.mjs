@@ -1,11 +1,11 @@
-// A thread's head on every frame (itm_01MAFH6DS4TW91V7GZ0ZMC9SND, waves/active #52545; the owner's iPad: Back sat 4px
-// above New discussion and its place's pill). What the sheets say, read from them; and, live in Chrome against a real
-// hub, Back's middle within 1px of the title's first line, New discussion's place pill and the head's own buttons:
+// A thread's head on every frame (first itm_01MAFH6DS4TW91V7GZ0ZMC9SND, waves/active #52545, when Back stood in it; now its
+// trail). What the sheets say, read from them; and, live in Chrome against a real hub, the head's own buttons within 1px
+// of the line they stand on: a finger's on the trail's, a mouse's on the title's first; New discussion's on one:
 // on the desktop (1440x900, a mouse), both iPads (1376x1032, 834x1194, a finger) and the phone (390x844, a finger), in
 // Dark and Light, on New discussion, New thread, Home's Threads, a thread of one line, a thread wrapped to two, a fork,
 // the second of two panes and a sub-agent's run; each again with the sync's words up; and right to left. Off the phone a
 // calm New discussion or New thread is two lines (design/new-start.css): the title and its pill on theirs, in the middle
-// of the pane; the sync's words on the pane's top line; no Back (#53300). With them, the
+// of the pane; the trail and the sync's words on the pane's top line. With them, the
 // line under a title right under its words, a finger's 44px on the title, and the head still as a title is renamed. The
 // pictures are test/thread-header-back-align-shots.mjs.
 
@@ -63,24 +63,26 @@ test("the sheets: the sync's words are on the buttons' line in a thread's and a 
   assert.ok(row1 > at(css, ".thh>.sy-st{align-self:center}"));
 });
 
-test("a calm fresh screen's measures: the pill from the title, the sync's words from the pane's top line, no Back, each still held to 1px", async () => {
+test("a calm fresh screen's measures: the pill from the title, the trail and the sync's words from the pane's top line, each still held to 1px", async () => {
   const { offs, probe } = await import("./thread-header-back-align.mjs");
   const s = { kind: "fresh" };
-  const m = (over = {}, pill = 0, sync = 0) => ({ kind: "fresh", phone: false, calm: true, bk: null, from: "the top line", title: { mid: 354.5, lines: 1 }, under: null, press: null, link: null, out: [{ what: "pill", from: "the title", delta: pill }, { what: "sync", from: "the top line", delta: sync }], missing: [], ...over });
+  const m = (over = {}, pill = 0, sync = 0) => ({ kind: "fresh", phone: false, calm: true, trail: null, from: "the top line", title: { mid: 354.5, lines: 1 }, under: null, press: null, link: null, out: [{ what: "pill", from: "the title", delta: pill }, { what: "sync", from: "the top line", delta: sync }], missing: [], ...over });
   assert.deepEqual(offs(m(), s, { synced: true }), []);
   assert.deepEqual(offs(m({}, 1.5), s), ["pill +1.5px from the title"]);
   assert.deepEqual(offs(m({}, 0, -4), s), ["sync -4px from the top line"]);
   assert.equal(offs(m({ out: [] }), s, { synced: true }).length, 1);
-  // A Back off the phone is a fault (#53300): the probe names it, and what it names is off.
-  assert.match(probe(), /if \(calm\) \{\s*if \(bk\) missing\.push\('a Back on a calm screen'\);/);
-  assert.deepEqual(offs(m({ missing: ["a Back on a calm screen"] }), s), ["a Back on a calm screen"]);
-  // One row (a phone, or a screen with something to read): the title is Back's to match.
-  assert.deepEqual(offs(m({ calm: false, out: [{ what: "title", from: "Back", delta: 326.5 }] }), s), ["title +326.5px from Back"]);
+  // Its trail is held to the pane's top line; what the probe finds missing is off.
+  assert.match(probe(), /if \(calm && cr\) put\('trail', mid\(cr\)\);/);
+  assert.deepEqual(offs(m({ missing: ["no trail"] }), s), ["no trail"]);
+  // One row (a phone, or a screen with something to read): the title is on the trail's line.
+  assert.deepEqual(offs(m({ calm: false, out: [{ what: "title", from: "the trail", delta: 326.5 }] }), s), ["title +326.5px from the trail"]);
+  // A trail over the title: right over it, never on it.
+  assert.deepEqual(offs({ ...m({ calm: false, out: [], over: -3 }), under: 0, kind: "thread" }, { kind: "thread" }), ["the title starts -3px under the trail's row"]);
 });
 
 const live = !!process.env.CHROME;
 
-test("live: Back, the title's first line, the place pill, the head's buttons and the sync's words share one middle line (a calm fresh screen's two)", { skip: !live && "CHROME is not set", timeout: 1_500_000 }, async (t) => {
+test("live: the head's buttons, the place pill and the sync's words are on the trail's line under a finger, on the title's first with a mouse (a calm fresh screen's two)", { skip: !live && "CHROME is not set", timeout: 1_500_000 }, async (t) => {
   const { openApp } = await import("./browser.mjs");
   const { newThread } = await import("./deliverables-inline-seed.mjs");
   const { HOVERS, MODES, SHORT_TITLE, TAP, TRACKPAD, TRACKPAD_FLAGS, VIEWS, hoverGround, leave, offs, open, probe, reload, renaming, screens, seed, setView, shownIn, syncWords } = await import("./thread-header-back-align.mjs");
@@ -115,7 +117,7 @@ test("live: Back, the title's first line, the place pill, the head's buttons and
               if ((m.phone ?? false) !== view.width <= 600) off.push(`phone frame ${m.phone}`);
               measured += 1;
               if (m.calm) calm += 1;
-              console.log(`${off.length ? "OFF" : "ok "} ${where} ${JSON.stringify({ from: m.from, bk: m.bk, title: m.title, under: m.under, press: m.press, link: m.link, out: m.out, head: m.head })}`);
+              console.log(`${off.length ? "OFF" : "ok "} ${where} ${JSON.stringify({ from: m.from, trail: m.trail, title: m.title, over: m.over, under: m.under, press: m.press, link: m.link, out: m.out, head: m.head })}`);
               for (const o of off) bad.push(`${where}: ${o}`);
               // The sync's words up: every head has them (of two panes, the first).
               await syncWords(app, true);

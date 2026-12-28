@@ -401,7 +401,7 @@ test("a finger: a quick swipe scrolls, a tap grants one, a held tick sweeps, on 
       step(`${view.name}: a finger drawn down the ticks at once lights and answers nothing`);
       let a = await mid(app, tick(ids[0]));
       let z = await mid(app, tick(ids[2]));
-      const ground = `(() => { let e = document.querySelector('.main.akn li'); while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; })()`;
+      const ground = `(() => { let e = document.querySelector('.main.akn li:not(nav.u-cr li)'); while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; })()`;
       // Under a finger's sweep the phone's scroller hides its overflow (no scrollbar there takes room), so iOS has no pan to
       // begin after a hold that drifted.
       const holds = `(() => { const e = document.querySelector('.main.mbi .mbi-scroll'); return [e.style.overflowY, getComputedStyle(e).overflowY]; })()`;
@@ -820,7 +820,7 @@ test("a mouse: a grant refused among others, an unfolded Snoozed group, a propos
     await app.until(`(() => { for (const b of document.querySelectorAll('.main.akn .akn-l .lk.sa')) b.click(); return document.querySelectorAll('.main.akn li:is([data-ask-id], [data-request-id])').length === 13; })()`, 10_000);
     await still(app);
     ids = await order(app);
-    const PANE = `(() => { let e = document.querySelector('.main.akn li'); while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; })()`;
+    const PANE = `(() => { let e = document.querySelector('.main.akn li:not(nav.u-cr li)'); while (e && !/(auto|scroll)/.test(getComputedStyle(e).overflowY)) e = e.parentElement; return e; })()`;
     const foot = await app.run(`${PANE}.getBoundingClientRect().bottom`);
     const low = await app.run(`${J(ids)}.find((id) => { const t = document.querySelector('.main.akn li:is([data-ask-id="' + id + '"], [data-request-id="' + id + '"]) > .apr').getBoundingClientRect(); return t.top + t.height / 2 > ${foot} - 60; })`);
     const c = await mid(app, tick(low));

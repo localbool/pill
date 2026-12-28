@@ -8,6 +8,8 @@ import type { JSX } from "@solidjs/web";
 import { read } from "../sync";
 import { Ic, now } from "../ui";
 import { dataNow, dataWord, datasetsOf, liveDatasets, whenWords, type ViewDataset, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** How often an open View's data is asked after again: only while it is on screen, and only one that keeps any or may. */
 const DATA_MS = 30_000;
@@ -51,17 +53,17 @@ export function useDatasets(view: Accessor<ViewRow>, on: Accessor<boolean>): { s
  */
 export function DataAge(props: { sets: readonly ViewDataset[]; onOpen: () => void }): JSX.Element {
   const at = createMemo(() => dataNow(props.sets));
-  const word = () => (at()?.state === "fresh" ? "Data" : dataWord(at()?.state ?? "fresh"));
+  const word = () => (at()?.state === "fresh" ? t("views.about.data") : dataWord(at()?.state ?? "fresh"));
   const age = () => {
     const d = at();
     if (!d?.at) return "";
     const when = whenWords(d.at, now()).toLowerCase();
-    return d.state === "fresh" ? when : `Data ${when}`;
+    return d.state === "fresh" ? when : t("views.data.dataWhen", { when });
   };
   return (
     <Show when={at()}>
       {(d) => (
-        <button type="button" class="vw-data" data-state={d().state} aria-label={`${word()} ${age()}`.trim()} title="Data in this view" onClick={() => props.onOpen()}>
+        <button type="button" class="vw-data" data-state={d().state} aria-label={`${word()} ${age()}`.trim()} title={t("views.data.dataInThisView")} onClick={() => props.onOpen()}>
           <Show when={d().state === "failed"}>
             <Ic i="i-fault" class="u-ic" />
           </Show>

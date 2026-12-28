@@ -18,7 +18,7 @@ import { expectRev } from "./expect";
 import { confirms, flushEdits } from "./askEditSend";
 import { heldNow, hold, refusedAsRewritten, release, rowRewrites, unseenSince } from "./held";
 import { clearAskNotes } from "./askNotes";
-import { isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
+import { isRewrittenRefusal, refusalWords, stoppedPart } from "./refusalWords";
 import { stopAt, stopSeen } from "./stopped";
 import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";

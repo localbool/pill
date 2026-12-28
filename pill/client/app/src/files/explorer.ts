@@ -2,6 +2,13 @@
 // node to browse, and whether a node is online. `Files.tsx` draws them; the unit tests read them here.
 
 import { placeSays } from "../kit/permission";
+import "../i18n/catalogs/en/files";
+import { localeNow } from "../i18n/current";
+import { dayWords, timeWords } from "../i18n/timeWords";
+import { t as tr } from "../i18n/t";
+import { HOME, parentOf, plainPath } from "./paths";
+
+export { HOME, isKnownFile, markFile, parentOf, plainPath } from "./paths";
 
 export { nodeOnline } from "./online";
 
@@ -20,19 +27,8 @@ export interface Sort {
   dir: "asc" | "desc";
 }
 
-/** Home, before the node has said where it is. */
-export const HOME = "~";
-
 const SEP = /[\\/]/;
 const isWindows = (path: string) => /^[A-Za-z]:([\\/]|$)/.test(path);
-
-/**
- * A path as the app writes it: a Windows node's canonical `\\?\C:\…` (and `\\?\UNC\server\…`) without its verbatim
- * prefix, so its crumbs, its folder and the names in it read as `C:\…`.
- */
-export function plainPath(path: string): string {
-  return path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-}
 
 /** A path's last name; the root is itself. */
 export function baseName(path: string): string {
@@ -48,19 +44,6 @@ export function joinPath(folder: string, name: string): string {
   if (folder === "/" || /^[A-Za-z]:[\\/]?$/.test(folder)) return `${folder.replace(/[\\/]?$/, isWindows(folder) ? "\\" : "/")}${name}`;
   const sep = isWindows(folder) ? "\\" : "/";
   return `${folder.replace(/[\\/]+$/, "")}${sep}${name}`;
-}
-
-/** The folder a path is in; none at a root or at home before it is resolved. */
-export function parentOf(path: string): string | null {
-  path = plainPath(path);
-  const p = path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
-  if (!p || p === "/" || p === HOME || /^[A-Za-z]:[\\/]?$/.test(p)) return null;
-  const cut = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
-  if (cut < 0) return null;
-  if (cut === 0) return "/";
-  const up = p.slice(0, cut);
-  if (/^[A-Za-z]:$/.test(up)) return `${up}\\`;
-  return up;
 }
 
 /** The crumbs of a path, root first: each a name and the path it opens. */
@@ -220,41 +203,62 @@ function reasonTail(reason: string): string {
   return colon >= 0 ? reason.slice(colon + 2) : reason;
 }
 
-/**
- * What a read refused for the file's size alone is said as (an older hub's most, the most an app saves in pieces). The
- * app itself shows a file of any size, so this is never said of one it could read.
- */
-export const SIZE_LIMIT = "Past the size limit";
+/** Why a read failed, as the app tells one from another: what is said of it (`readError`) is never compared. */
+export type ReadFault = "offline" | "dropped" | "nowhere" | "unpaired" | "away" | "elsewhere" | "large" | "gone" | "unshown" | "refused" | "notFolder" | "notFile" | "unknown";
 
 /**
- * A node's or the hub's reason a read failed, in the app's words: never the backend's own sentence on screen. `node`:
- * the machine's name, when known. The hub's whole sentences are matched whole; a node's by what follows its path.
+ * A node's or the hub's reason a read failed, by kind. The hub's whole sentences are matched whole; a node's by what
+ * follows its path. `large`: the file's size alone (an older hub's most, the most an app saves in pieces). The app itself
+ * shows a file of any size, so this is never said of one it could read.
  */
-export function readError(reason: string, node?: string | null): string {
+export function readFault(reason: string): ReadFault {
   const r = reason.trim();
-  const who = node || "The machine";
   // This device's own line to the hub (`engine.ts`), not the machine's.
-  if (/^offline$/i.test(r)) return "You're offline";
-  if (/^the line dropped$/i.test(r)) return "Connection dropped";
+  if (/^offline$/i.test(r)) return "offline";
+  if (/^the line dropped$/i.test(r)) return "dropped";
   // Looked for on every connected machine and found on none (one of them may not have answered): not one machine's.
-  if (/ is on none of the connected machines( \(.*\))?$/i.test(r)) return "Not on any connected machine";
-  if (/^that machine isn't paired any more$|^no machine is paired as /i.test(r)) return "That machine isn't paired any more";
-  if (/ is (away|offline)$/i.test(r) || /^the machine (went away|did not answer)$/i.test(r) || /^no machine is connected$/i.test(r)) return `${who} is offline`;
+  if (/ is on none of the connected machines( \(.*\))?$/i.test(r)) return "nowhere";
+  if (/^that machine isn't paired any more$|^no machine is paired as /i.test(r)) return "unpaired";
+  if (/ is (away|offline)$/i.test(r) || /^the machine (went away|did not answer)$/i.test(r) || /^no machine is connected$/i.test(r)) return "away";
   // A file the hub keeps (`attachment.file`): its own sentences.
-  if (/that file is kept on another machine$/i.test(r)) return "Kept on another machine";
+  if (/that file is kept on another machine$/i.test(r)) return "elsewhere";
   // Past a most of the hub's or a machine's: an older hub reads a kept file only whole. The hub's own sentence goes on
   // after a colon ("that file is over 25 MiB: read it in pieces, with `offset` and `length`"), so it is matched first.
-  if (/^that file is over \d+(?:\.\d+)? ?[kmg]i?b(?=:|$)/i.test(r)) return SIZE_LIMIT;
-  if (/\bis over \d+(?:\.\d+)? ?[kmg]i?b\b/i.test(reasonTail(r))) return SIZE_LIMIT;
-  if (/no file is kept under that id$/i.test(r)) return "Not found";
-  const t = reasonTail(r).toLowerCase();
-  if (/too large/.test(t)) return SIZE_LIMIT;
-  if (/^can't show|^no preview/.test(t)) return "No preview for this file";
-  if (/no such file|not found|does not exist|enoent/.test(t)) return "Not found";
-  if (/permission denied|operation not permitted|not allowed|eacces|eperm/.test(t)) return "No permission to read this";
-  if (/^is not a (folder|directory)|not a directory|enotdir/.test(t)) return "Not a folder";
-  if (/^is not a file|is a directory|eisdir/.test(t)) return "Not a file";
-  return "Can't read this here";
+  if (/^that file is over \d+(?:\.\d+)? ?[kmg]i?b(?=:|$)/i.test(r)) return "large";
+  if (/\bis over \d+(?:\.\d+)? ?[kmg]i?b\b/i.test(reasonTail(r))) return "large";
+  if (/no file is kept under that id$/i.test(r)) return "gone";
+  const said = reasonTail(r).toLowerCase();
+  if (/too large/.test(said)) return "large";
+  if (/^can't show|^no preview/.test(said)) return "unshown";
+  if (/no such file|not found|does not exist|enoent/.test(said)) return "gone";
+  if (/permission denied|operation not permitted|not allowed|eacces|eperm/.test(said)) return "refused";
+  if (/^is not a (folder|directory)|not a directory|enotdir/.test(said)) return "notFolder";
+  if (/^is not a file|is a directory|eisdir/.test(said)) return "notFile";
+  return "unknown";
+}
+
+const FAULT_WORDS = {
+  offline: "files.read.offline",
+  dropped: "files.read.dropped",
+  nowhere: "files.read.nowhere",
+  unpaired: "files.read.unpaired",
+  elsewhere: "files.read.elsewhere",
+  large: "files.read.large",
+  gone: "files.read.gone",
+  unshown: "files.read.unshown",
+  refused: "files.read.refused",
+  notFolder: "files.read.notFolder",
+  notFile: "files.read.notFile",
+  unknown: "files.read.unknown",
+} as const;
+
+/** The machine a sentence names, or "The machine" where its name is not known. */
+const machineSaid = (name: string | null | undefined): string => (name ?? "").trim() || tr("files.read.theMachine");
+
+/** Why a read failed in the app's words: never the backend's own sentence on screen. `node`: the machine's name, when known. */
+export function readError(reason: string, node?: string | null): string {
+  const fault = readFault(reason);
+  return fault === "away" ? tr("files.read.machineOffline", { who: machineSaid(node) }) : tr(FAULT_WORDS[fault]);
 }
 
 /**
@@ -264,24 +268,23 @@ export function readError(reason: string, node?: string | null): string {
  * say of one its hub refuses for its size alone.
  */
 export function readerTrouble(reason: string, machine?: string | null, file?: { name?: string | null; kind?: string | null } | null): { title: string; text: string; gone: boolean } {
-  const words = readError(reason, machine);
-  if (words === "Not found") return { title: "File not found", text: "It may have been moved or removed.", gone: true };
-  if (words === "You're offline" || words === "Connection dropped") return { title: words, text: "Check the connection and try again.", gone: false };
-  if (/ is offline$/.test(words)) return { title: words, text: "The file shows again once it is back.", gone: false };
-  if (words === "No permission to read this") return { title: words, text: `${machine || "The machine"} refused to read it.`, gone: false };
+  const fault = readFault(reason);
+  const title = readError(reason, machine);
+  if (fault === "gone") return { title: tr("files.read.fileGone"), text: tr("files.read.fileGoneText"), gone: true };
+  if (fault === "offline" || fault === "dropped") return { title, text: tr("files.read.checkConnection"), gone: false };
+  if (fault === "away") return { title, text: tr("files.read.machineOfflineText"), gone: false };
+  if (fault === "refused") return { title, text: tr("files.read.refusedText", { machine: machineSaid(machine) }), gone: false };
   // Nothing is wrong with the file: its name, with its kind, its size and Download under it (`ReaderTrouble`).
-  if (words === SIZE_LIMIT) return { title: file?.name || file?.kind || "File", text: "", gone: false };
-  if (words === "Can't read this here") return { title: "This file did not load", text: "Check the connection and try again.", gone: false };
-  return { title: words, text: "", gone: false };
+  if (fault === "large") return { title: file?.name || file?.kind || tr("files.read.file"), text: "", gone: false };
+  if (fault === "unknown") return { title: tr("files.read.notLoaded"), text: tr("files.read.checkConnection"), gone: false };
+  return { title, text: "", gone: false };
 }
 
 /**
- * Whether a reason is a file's size alone (`readError`'s `SIZE_LIMIT`): read again it is
- * as large, so its trouble offers Download and never Try again. The one rule for it (`hubBridge.ts` `loadReason` too).
+ * Whether a reason is a file's size alone (`readFault`'s `large`): read again it is as large, so its trouble offers
+ * Download and never Try again. The one rule for it (`hubBridge.ts` `loadReason` too).
  */
-export function tooLargeHere(reason: string): boolean {
-  return readError(reason) === SIZE_LIMIT;
-}
+export const tooLargeHere = (reason: string): boolean => readFault(reason) === "large";
 
 /** A reason that says the path is no folder: a link that names a file is then opened as one. */
 export function notAFolder(reason: string): boolean {
@@ -467,7 +470,7 @@ export function volumeAt<T extends { path: string }>(path: string, volumes: read
 export function mountName(path: string): string {
   const p = plainPath(path).replace(/[\\/]+$/, "");
   if (/^[A-Za-z]:$/.test(p)) return p.toUpperCase();
-  return p.split(SEP).filter(Boolean).pop() || "This drive";
+  return p.split(SEP).filter(Boolean).pop() || tr("files.place.thisDrive");
 }
 
 /**
@@ -482,7 +485,7 @@ export function volumeName(kept: readonly Volume[] | null | undefined, id: strin
     const at = volumeAt(path, list);
     if (at && at.kind !== "home" && at.kind !== "internal") return at.name;
   }
-  return path ? mountName(volumeMountOf(path)) : "This drive";
+  return path ? mountName(volumeMountOf(path)) : tr("files.place.thisDrive");
 }
 
 /** The mount folder a path names on the common layouts (`/Volumes/X`, `/media/u/X`, `/run/media/u/X`, `/mnt/X`, `D:\`). */
@@ -518,7 +521,7 @@ export function bytesWords(n: number): string {
     v /= 1000;
     u++;
   }
-  if (u === 0) return `${Math.round(v)} ${v === 1 ? "byte" : "bytes"}`;
+  if (u === 0) return v === 1 ? tr("files.size.byte") : tr("files.size.bytes", { n: String(Math.round(v)) });
   let shown = v >= 100 ? Math.round(v) : Number(v.toFixed(1));
   // 999,999 bytes rounds to 1000 KB: said as the next unit up.
   if (shown >= 1000 && u < units.length - 1) {
@@ -530,11 +533,11 @@ export function bytesWords(n: number): string {
 
 /** A location's kind in words (its row's second line), by the machine's system. */
 export function kindWords(kind: VolumeKind, os: string): string {
-  if (kind === "internal") return os === "windows" ? "System drive" : os === "linux" ? "System disk" : "This Mac's disk";
-  if (kind === "removable") return "USB drive";
-  if (kind === "network") return "Network drive";
-  if (kind === "home") return "Home";
-  return "External drive";
+  if (kind === "internal") return os === "windows" ? tr("files.place.systemDrive") : os === "linux" ? tr("files.place.systemDisk") : tr("files.place.macDisk");
+  if (kind === "removable") return tr("files.place.usb");
+  if (kind === "network") return tr("files.place.network");
+  if (kind === "home") return tr("files.place.home");
+  return tr("files.place.external");
 }
 
 /** A location row's second line: Home's path, else `{kind}, {free} free of {total}`, the sizes left out when not sent. */
@@ -543,7 +546,7 @@ export function locationLine(v: Volume, os: string): string {
   const kind = kindWords(v.kind, os);
   const free = v.available_bytes;
   const total = v.total_bytes;
-  return typeof free === "number" && typeof total === "number" ? `${kind}, ${bytesWords(free)} free of ${bytesWords(total)}` : kind;
+  return typeof free === "number" && typeof total === "number" ? tr("files.place.free", { kind, free: bytesWords(free), total: bytesWords(total) }) : kind;
 }
 
 /** What the app shows of a location or a path that is not ready. `fault`: the state word in the fault colour. */
@@ -562,7 +565,7 @@ export interface Trouble {
 
 /** Names as a sentence lists them: "Desktop, Documents and Downloads". */
 export function andList(names: readonly string[]): string {
-  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return names.length < 2 ? (names[0] ?? "") : tr("files.list.and", { names: names.slice(0, -1).join(tr("files.list.comma")), last: names[names.length - 1]! });
 }
 
 /**
@@ -590,14 +593,14 @@ export function troubleOf(
     denied: ctx.folders?.length ? ctx.folders.map((p) => ({ path: p })) : null,
   };
   const says = withHint(placeSays(place, { name: machine, os }), t);
-  if (status === "unmounted") return { status: "unmounted", word: "Not connected", title: `${name} is not connected`, sentence: says.text, steps: [], fault: false, icon: "i-plug" };
-  if (status === "unreadable") return { status: "unreadable", word: "Can't be read", title: `${name} can't be read`, sentence: says.text, steps: [], fault: true, icon: "i-warn" };
+  if (status === "unmounted") return { status: "unmounted", word: tr("files.place.unmounted"), title: tr("files.place.unmountedTitle", { name }), sentence: says.text, steps: [], fault: false, icon: "i-plug" };
+  if (status === "unreadable") return { status: "unreadable", word: tr("files.place.unreadable"), title: tr("files.place.unreadableTitle", { name }), sentence: says.text, steps: [], fault: true, icon: "i-warn" };
   if (status === "needs_permission") {
     const some = (ctx.folders?.length ?? 0) > 0 && t.kind === "home";
-    return { status: "needs_permission", word: "Needs access", title: some ? `Some folders in ${name} need access` : `${name} needs access`, sentence: says.text, steps: says.steps, fault: false, icon: "i-lock" };
+    return { status: "needs_permission", word: tr("files.place.locked"), title: some ? tr("files.place.someLocked", { name }) : tr("files.place.lockedTitle", { name }), sentence: says.text, steps: says.steps, fault: false, icon: "i-lock" };
   }
   // A status from a newer node: its hint, cleaned, else a plain sentence.
-  return { status: "unreadable", word: "Can't be read", title: `${name} can't be read`, sentence: cleanHint(t.hint) || `${name} could not be read. Check again.`, steps: [], fault: true, icon: "i-warn" };
+  return { status: "unreadable", word: tr("files.place.unreadable"), title: tr("files.place.unreadableTitle", { name }), sentence: cleanHint(t.hint) || tr("files.place.unreadableText", { name }), steps: [], fault: true, icon: "i-warn" };
 }
 
 /** The permission kinds this client has words for (8.1, `PermissionKind`). */
@@ -661,7 +664,7 @@ export function failureOf(
     const vol = (failure?.volume_id ? kept.find((v) => v.id === failure.volume_id) : undefined) ?? volumeAt(ctx.path, kept);
     const name = status === "unmounted" ? volumeName(kept, failure?.volume_id, ctx.path) : (vol?.name ?? baseName(ctx.path));
     if (status === "unmounted" && ctx.wasListed) {
-      const gone: Trouble = { status: "unmounted", word: "Not connected", title: `${name} was disconnected`, sentence: `Plug it into ${ctx.machine} again to keep browsing it.`, steps: [], fault: false, icon: "i-plug" };
+      const gone: Trouble = { status: "unmounted", word: tr("files.place.unmounted"), title: tr("files.place.gone", { name }), sentence: tr("files.place.plugIn", { machine: ctx.machine }), steps: [], fault: false, icon: "i-plug" };
       return { trouble: gone, text: gone.title };
     }
     // A folder macOS guards inside Home: named as itself, the one the member turns on.
@@ -701,18 +704,18 @@ export interface FilesTrouble {
 
 /** The failure line of each surface (ruling 30), with "Try again". */
 const FAILED: Record<FilesSurface, string> = {
-  root: "The locations did not load. Check the connection and try again.",
-  goto: "Go to file did not answer. Check the connection and try again.",
-  recent: "Recent files did not load. Check the connection and try again.",
+  get root() { return tr("files.failed.root"); },
+  get goto() { return tr("files.failed.goTo"); },
+  get recent() { return tr("files.failed.recent"); },
 };
 
 /** A machine from before the three reads: the same fallback, said once, and not asked again on a timer. */
 export function olderMachineTrouble(machine: string | null | undefined, where: FilesSurface): FilesTrouble {
-  const who = (machine ?? "").trim() || "The machine";
+  const who = machineSaid(machine);
   return {
     kind: "older_machine",
-    title: `${who} needs an update`,
-    sentence: where === "goto" ? `Update Pill on ${who} to search its files. A typed path still opens.` : `Update Pill on ${who} to see its drives and recent files.`,
+    title: tr("files.older.title", { who }),
+    sentence: where === "goto" ? tr("files.older.goTo", { who }) : tr("files.older.root", { who }),
     retry: false,
     fallback: true,
     log: false,
@@ -721,7 +724,7 @@ export function olderMachineTrouble(machine: string | null | undefined, where: F
 
 export function filesTrouble(reason: string, machine: string | null | undefined, where: FilesSurface): FilesTrouble {
   const r = String(reason ?? "").trim();
-  const who = (machine ?? "").trim() || "The machine";
+  const who = machineSaid(machine);
   // Every refusal answered with the failure line is logged (8, the rules for all three contracts).
   const failed = (): FilesTrouble => ({ kind: "failed", title: FAILED[where], sentence: "", retry: true, fallback: false, log: true });
   // A hub without the contract answers that the read is not one of its reads.
@@ -732,12 +735,12 @@ export function filesTrouble(reason: string, machine: string | null | undefined,
   if (/ runs a pill\.dev from before its volumes, Quick Go-To and recent files/i.test(r)) return olderMachineTrouble(machine, where);
   // This device's own line to the hub (`engine.ts`), not the machine's.
   if (/^offline$/i.test(r) || /^the line dropped$/i.test(r))
-    return { kind: "offline", title: readError(r), sentence: "Files show again once this device is back online.", retry: false, fallback: false, log: false };
+    return { kind: "offline", title: readError(r), sentence: tr("files.offline.device"), retry: false, fallback: false, log: false };
   if (/ is away$/i.test(r) || /^no machine is connected$/i.test(r) || /^the machine went away$/i.test(r) || / is offline$/i.test(r))
     return {
       kind: "offline",
-      title: `${who} is offline`,
-      sentence: where === "goto" ? "Its files can be searched when it is back online." : "Its files show again when it is back online.",
+      title: tr("files.read.machineOffline", { who }),
+      sentence: where === "goto" ? tr("files.offline.goTo") : tr("files.offline.root"),
       retry: false,
       fallback: false,
       log: false,
@@ -761,10 +764,14 @@ export function latestOnly(): { next(): number; isLatest(n: number): boolean } {
  */
 export function revealLabel(os: string | null | undefined): string {
   const o = (os ?? "").trim().toLowerCase();
-  if (/^(darwin|mac)/.test(o)) return "Show in Finder";
-  if (/^win/.test(o)) return "Show in Explorer";
-  return "Show in Files";
+  return tr("files.reveal.show", { where: tr(/^(darwin|mac)/.test(o) ? FINDER : /^win/.test(o) ? EXPLORER : MANAGER) });
 }
+const FINDER = "files.reveal.finder";
+const EXPLORER = "files.reveal.explorer";
+const MANAGER = "files.reveal.manager";
+
+/** The file manager a label of `revealLabel`'s names. */
+export const revealWhere = (label: string): string => [FINDER, EXPLORER, MANAGER].map((key) => tr(key as typeof FINDER)).find((where) => label === tr("files.reveal.show", { where })) ?? label.replace(/^Show in /, "");
 
 /**
  * Whether a file or folder can be shown in its machine's file manager (`files.reveal`): only on a machine that is
@@ -779,11 +786,10 @@ export function canReveal(o: { node: string | null | undefined; online: boolean;
 }
 
 /**
- * A row's own Show in… words, with its name in them ("Show report.pdf in Finder"), so a list of them reads apart. The
- * name is put in by a function: a `$&` or `$$` in a file's name is its own text, never a replacement pattern.
+ * A row's own Show in… words, with its name in them ("Show report.pdf in Finder"), so a list of them reads apart.
  */
 export function rowRevealLabel(label: string, name: string): string {
-  return label.replace(/^Show in /, () => `Show ${name} in `);
+  return tr("files.reveal.showName", { name, where: revealWhere(label) });
 }
 
 /**
@@ -791,10 +797,9 @@ export function rowRevealLabel(label: string, name: string): string {
  * or the node's sentence). `label` is `revealLabel`'s; `reason` the refusal, or `null` once it was shown.
  */
 export function revealSaid(label: string, machine: string | null | undefined, reason: string | null): string {
-  const where = label.replace(/^Show in /, "");
-  if (reason === null) return machine ? `Shown in ${where} on ${machine}` : `Shown in ${where}`;
-  const why = readError(reason, machine);
-  return why === "Can't read this here" ? `Not shown in ${where}. Try again.` : `${why}. Not shown in ${where}.`;
+  const where = revealWhere(label);
+  if (reason === null) return machine ? tr("files.reveal.shownOn", { where, machine }) : tr("files.reveal.shown", { where });
+  return readFault(reason) === "unknown" ? tr("files.reveal.tryAgain", { where }) : tr("files.reveal.not", { why: readError(reason, machine), where });
 }
 
 /** The machine's system from a path, for a fallback list that the node did not describe. */
@@ -814,7 +819,7 @@ export function homeOnly(node: string, home: string): VolumesAnswer {
     node,
     os: osOfPath(path),
     home: path,
-    volumes: [{ id: "vol:home", name: "Home", path, kind: "home", status: "ready", index: "off" }],
+    volumes: [{ id: "vol:home", name: tr("files.place.home"), path, kind: "home", status: "ready", index: "off" }],
     volumes_rev: 0,
     fallback: true,
   };
@@ -879,7 +884,7 @@ export function gotoRecent(answer: RecentAnswer | null | undefined, most = GOTO_
   for (const f of answer?.files ?? []) if (f.kind === "file") rows.push({ path: f.path, name: f.name, parent: f.parent, size: f.size, modified: f.modified ?? null, volume_id: f.volume_id ?? null, thread: null });
   for (const t of answer?.threads ?? [])
     for (const e of t.entries ?? [])
-      if (e.kind === "file") rows.push({ path: e.path, name: e.name, parent: parentOf(e.path) ?? t.folder, size: e.size, modified: e.modified ?? null, volume_id: null, thread: { id: t.thread_id, title: (t.thread_title ?? "").trim() || "Thread" } });
+      if (e.kind === "file") rows.push({ path: e.path, name: e.name, parent: parentOf(e.path) ?? t.folder, size: e.size, modified: e.modified ?? null, volume_id: null, thread: { id: t.thread_id, title: (t.thread_title ?? "").trim() || tr("files.recent.thread") } });
   return newestFirst(rows).slice(0, most);
 }
 
@@ -895,10 +900,16 @@ function newestFirst<T extends { modified?: number | null; path: string }>(rows:
 /** A thread card's second line: `{project}, {n} items`, `1 item`, and `{n}+` only from 2,000 up. */
 export function threadCardLine(t: Pick<RecentThread, "project_name" | "total_entries">): string {
   const n = Math.max(0, Number(t.total_entries) || 0);
-  const count = n >= 2000 ? `${n}+ items` : n === 1 ? "1 item" : `${n} items`;
+  const count = itemsWords(n, n >= 2000);
   const project = (t.project_name ?? "").trim();
-  return project ? `${project}, ${count}` : count;
+  return project ? joinFacts([project, count]) : count;
 }
+
+/** How many a folder holds: `1 item`, `3 items`, `2000+ items`. */
+const itemsWords = (n: number, more = false): string => (n === 1 && !more ? tr("files.folder.item") : tr("files.folder.items", { n: `${n}${more ? "+" : ""}` }));
+
+/** Facts on one line, as a list of the language's: `SSD, 12 items`. */
+const joinFacts = (facts: readonly string[]): string => facts.filter(Boolean).join(tr("files.list.facts"));
 
 /**
  * Go to file's notes under the results, read from the last volumes list (never from `indexing` or `volumes_indexed`):
@@ -910,13 +921,13 @@ export function gotoNotes(volumes: readonly Volume[] | null | undefined, scope?:
   const names = (pick: (v: Volume) => boolean) => searched.filter(pick).map((v) => v.name);
   const notes: string[] = [];
   const building = names((v) => v.status === "ready" && v.index === "building");
-  if (building.length) notes.push(`Still indexing ${andList(building)}. Results may be incomplete.`);
+  if (building.length) notes.push(tr("files.goTo.building", { names: andList(building) }));
   const partial = names((v) => v.status === "ready" && v.index === "partial");
-  if (partial.length) notes.push(`Only part of ${andList(partial)} is indexed.`);
+  if (partial.length) notes.push(tr("files.goTo.partial", { names: andList(partial) }));
   const locked = names((v) => v.status === "needs_permission" && v.kind !== "home" && v.kind !== "internal" && v.kind !== "network");
-  if (locked.length) notes.push(`${andList(locked)} ${locked.length > 1 ? "need" : "needs"} access and ${locked.length > 1 ? "were" : "was"} not searched.`);
+  if (locked.length) notes.push(tr(locked.length > 1 ? "files.goTo.lockedMany" : "files.goTo.lockedOne", { names: andList(locked) }));
   const broken = names((v) => v.status === "unreadable" && v.kind !== "internal" && v.kind !== "network");
-  if (broken.length) notes.push(`${andList(broken)} can't be read and ${broken.length > 1 ? "were" : "was"} not searched.`);
+  if (broken.length) notes.push(tr(broken.length > 1 ? "files.goTo.brokenMany" : "files.goTo.brokenOne", { names: andList(broken) }));
   return notes;
 }
 
@@ -928,7 +939,7 @@ export function searchIn(volumes: readonly Volume[] | null | undefined): Volume[
 /** The cut line, on a query that is not a path, when more matched than were sent. */
 export function cutLine(answer: Pick<FindAnswer, "query" | "hits" | "total_matched">): string {
   if (isJumpQuery(answer.query) || answer.total_matched <= answer.hits.length) return "";
-  return `Showing the first ${answer.hits.length} of ${answer.total_matched}.`;
+  return tr("files.goTo.cut", { shown: String(answer.hits.length), total: String(answer.total_matched) });
 }
 
 // ------------------------------------------------------------------ Stage 3, F2 to F8: the root, the folder, Go to file
@@ -951,20 +962,6 @@ export function keepValue(k: string, v: string | null): void {
     /* a private window keeps nothing */
   }
 }
-
-/**
- * Paths known to be files, by machine: the address names a folder or a file alike (`#/files/<node>/<path>`), and a
- * path opened from a row or a Go to file hit is remembered as a file, so it opens in the reader with no folder read
- * first. A path not known is read as a folder, and one that answers that it is no folder is remembered then.
- */
-const files = new Set<string>();
-const fileKey = (node: string, path: string) => `${node}\n${plainPath(path)}`;
-export function markFile(node: string, path: string): void {
-  files.add(fileKey(node, path));
-  // A long session keeps the newest few hundred.
-  if (files.size > 400) files.delete(files.values().next().value as string);
-}
-export const isKnownFile = (node: string, path: string) => files.has(fileKey(node, path));
 
 /** "Show in folder": the row to bring into view and focus once its folder is drawn, taken once. */
 let reveal: { node: string; path: string } | null = null;
@@ -989,11 +986,6 @@ export function midParts(path: string): { head: string; tail: string } {
   return { head: p.slice(0, at), tail: p.slice(at) };
 }
 
-/** The crumbs shown of a folder under its location: all of them up to four, else the first, a fold, and the last two. */
-export function foldCrumbs<T>(parts: readonly T[], most = 4): Array<T | null> {
-  return parts.length > most ? [parts[0]!, null, ...parts.slice(-2)] : [...parts];
-}
-
 /**
  * The folders below a location's mount, as the path bar's crumbs after the location button: each a name and the path
  * it opens. A path on no listed location starts from the root.
@@ -1008,8 +1000,7 @@ export function crumbsUnder(path: string, mount: string | null | undefined): Arr
 
 /** A folder's line under its name on the phone: `{location}, {n} items` (`{n}+` while there are more to read). */
 export function folderLine(location: string, count: number | null, more = false): string {
-  const n = count === null ? "" : `${count}${more ? "+" : ""} ${count === 1 && !more ? "item" : "items"}`;
-  return [location, n].filter(Boolean).join(", ");
+  return joinFacts([location, count === null ? "" : itemsWords(count, more)]);
 }
 
 /** The filter shows from twelve entries, or while it holds words. */
@@ -1019,14 +1010,14 @@ export const showsFilter = (entries: number, query: string) => entries >= FILTER
 /** A folder's rows say nothing in words: the empty, only-hidden and no-match sentences of the folder. */
 export function emptyWords(query: string, hiddenCount: number, showHidden: boolean): string {
   const q = query.trim();
-  if (q) return `Nothing here matches “${q}”`;
-  if (hiddenCount > 0 && !showHidden) return `Only hidden files here. Turn on Hidden files to see ${hiddenCount === 1 ? "it" : "them"}.`;
-  return "This folder is empty";
+  if (q) return tr("files.folder.noMatch", { q });
+  if (hiddenCount > 0 && !showHidden) return tr(hiddenCount === 1 ? "files.folder.hiddenOne" : "files.folder.hiddenMany");
+  return tr("files.folder.empty");
 }
 
 /** The announcement of what a volumes answer changed: "{name} connected", "{name} disconnected". */
 export function volumeNews(diff: { connected: readonly Volume[]; disconnected: readonly Volume[] }): string[] {
-  return [...diff.connected.map((v) => `${v.name} connected`), ...diff.disconnected.map((v) => `${v.name} disconnected`)];
+  return [...diff.connected.map((v) => tr("files.place.connected", { name: v.name })), ...diff.disconnected.map((v) => tr("files.place.disconnected", { name: v.name }))];
 }
 
 /**
@@ -1165,11 +1156,11 @@ export function lineLimit(text: string, most = READER_LINES): { text: string; to
   const total = lines.length;
   if (total <= most) return { text, total, cut: false, words: "" };
   const n = (v: number) => v.toLocaleString("en");
-  return { text: `${lines.slice(0, most).join("\n")}\n`, total, cut: true, words: `Showing the first ${n(most)} of ${n(total)} lines.` };
+  return { text: `${lines.slice(0, most).join("\n")}\n`, total, cut: true, words: tr("files.lines.cut", { shown: n(most), total: n(total) }) };
 }
 
 /** "Show all {n} lines". */
-export const allLinesWords = (total: number) => `Show all ${total.toLocaleString("en")} lines`;
+export const allLinesWords = (total: number) => tr("files.lines.all", { total: total.toLocaleString("en") });
 
 /** A volume as the shared permission row takes it (`kit/permission.ts`, `Place`): the same words in Files and Settings. */
 export function placeOfVolume(v: Volume, busy = false) {
@@ -1191,9 +1182,9 @@ export const guardedHome = (v: Volume) => v.kind === "home" && v.status === "nee
 
 /** The state word of a location that is not ready, for the phone's one line and the location menu. */
 export function stateWord(v: Pick<Volume, "status">): string {
-  if (v.status === "needs_permission") return "Needs access";
-  if (v.status === "unreadable") return "Can't be read";
-  if (v.status === "unmounted") return "Not connected";
+  if (v.status === "needs_permission") return tr("files.place.locked");
+  if (v.status === "unreadable") return tr("files.place.unreadable");
+  if (v.status === "unmounted") return tr("files.place.unmounted");
   return "";
 }
 
@@ -1216,15 +1207,16 @@ export function changed(at: number | null | undefined, time = false): string {
   if (!at) return "";
   const d = new Date(at);
   const now = new Date();
+  const say = timeWords(localeNow());
   const hm = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
   if (d.toDateString() === now.toDateString()) return hm;
   const days = (now.getTime() - d.getTime()) / 86_400_000;
-  const day = days < 6 ? d.toLocaleDateString("en-GB", { weekday: "short" }) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(days > 300 ? { year: "numeric" } : {}) });
+  const day = say ? (days < 6 ? say("weekdays").split(" ")[d.getDay()]! : dayWords(say, d, days > 300)) : days < 6 ? d.toLocaleDateString("en-GB", { weekday: "short" }) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(days > 300 ? { year: "numeric" } : {}) });
   return time ? `${day} ${hm}` : day;
 }
 
 /** A file row's second line on the phone: its size and when it changed; none for a folder with no date. */
-export const factsLine = (e: Entry) => [e.kind === "folder" || e.kind === "link" ? "" : bytes(Number(e.size ?? 0)), changed(e.modified, true)].filter(Boolean).join(", ");
+export const factsLine = (e: Entry) => [e.kind === "folder" || e.kind === "link" ? "" : bytes(Number(e.size ?? 0)), changed(e.modified, true)].filter(Boolean).join(tr("files.list.facts"));
 
 /** A name in runs, the letters a query matched (`name_matches`, UTF-16 code-unit indices) drawn heavier. */
 export function markedRuns(name: string, positions: readonly number[] | null | undefined): Array<{ text: string; on: boolean }> {
@@ -1248,11 +1240,11 @@ export function hitPlace(hit: Pick<FindHit, "path" | "volume_id">, volumes: read
 
 /** What a Go to file query that is not a path found nothing for: the title and the sentence under it. */
 export function nothingWords(query: string, answer: Pick<FindAnswer, "path_jump" | "volumes_indexed">, volumes: readonly Volume[] | null | undefined): { title: string; text: string } {
-  if (answer.path_jump) return { title: "Nothing at that path", text: "Check the spelling." };
+  if (answer.path_jump) return { title: tr("files.goTo.noPath"), text: tr("files.goTo.spelling") };
   const looked = (volumes ?? []).filter((v) => answer.volumes_indexed.includes(v.id)).map((v) => v.name);
   return {
-    title: `Nothing found for “${query.trim()}”`,
-    text: looked.length ? `Searched ${andList(looked)}. To go anywhere else, type a path that starts with / or ~.` : "No location is indexed yet. Type a path that starts with / or ~.",
+    title: tr("files.goTo.nothing", { query: query.trim() }),
+    text: looked.length ? tr("files.goTo.looked", { names: andList(looked) }) : tr("files.goTo.noIndex"),
   };
 }
 

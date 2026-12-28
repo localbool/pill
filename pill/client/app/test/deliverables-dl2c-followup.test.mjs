@@ -18,9 +18,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const src = (p) => readFileSync(resolve(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"), { tr: "" });
 
 const STUBS = {
   "../sync":

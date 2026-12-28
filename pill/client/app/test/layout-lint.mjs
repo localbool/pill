@@ -764,6 +764,10 @@ const AUDIT_EXPR = `(() => {
       const b = e.getBoundingClientRect();
       c = { left: Math.max(c.left, b.left), top: Math.max(c.top, b.top), right: Math.min(c.right, b.right), bottom: Math.min(c.bottom, b.bottom) };
     }
+    // A Settings page's bar stays at the top of a phone's pane, opaque (settings-surfaces.css): what scrolls under it is
+    // cut at its foot, as at a scroller's edge.
+    const bar = el.closest('.us-page, .pjp')?.querySelector(':scope > .u-bar');
+    if (bar && !bar.contains(el) && getComputedStyle(bar).position === 'sticky') c.top = Math.max(c.top, bar.getBoundingClientRect().bottom);
     return c;
   };
   const cut = (el, r) => { const c = clipOf(el); return { left: Math.max(r.left, c.left), top: Math.max(r.top, c.top), right: Math.min(r.right, c.right), bottom: Math.min(r.bottom, c.bottom) }; };
@@ -782,9 +786,9 @@ const AUDIT_EXPR = `(() => {
         if (aEl.contains(bEl) || bEl.contains(aEl)) continue;
         // A row that is wholly a choice (the phone's Settings row: its native select laid over the row, drawn at opacity 0)
         // under a control drawn above it (the row's help mark): nothing is drawn over anything, and a press on the visible
-        // one reaches it. Held only when the visible one is what a press at its middle meets.
+        // one reaches it. Held only when the visible one is what a press at the middle of its seen part meets.
         const clear = (el) => { for (let e = el; e; e = e.parentElement) if (parseFloat(getComputedStyle(e).opacity) === 0) return true; return false; };
-        const over = (top) => { const r = top.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && (h === top || top.contains(h)); };
+        const over = (top) => { const r = cut(top, top.getBoundingClientRect()); const h = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2); return !!h && (h === top || top.contains(h)); };
         if ((clear(aEl) && !clear(bEl) && over(bEl)) || (clear(bEl) && !clear(aEl) && over(aEl))) continue;
         // A control laid into the room another keeps clear for it (an Outcome's rank in the end padding of its row,
         // \`ol.ord li.og > .ogh\` over \`.row\`): it lies wholly in the other's box and meets none of what the other draws
@@ -1017,6 +1021,10 @@ const FLOORS_EXPR = (phone) => `(() => {
       const b = e.getBoundingClientRect();
       c = { left: Math.max(c.left, b.left), top: Math.max(c.top, b.top), right: Math.min(c.right, b.right), bottom: Math.min(c.bottom, b.bottom) };
     }
+    // A Settings page's bar stays at the top of a phone's pane, opaque (settings-surfaces.css): what scrolls under it is
+    // cut at its foot, as at a scroller's edge.
+    const bar = el.closest('.us-page, .pjp')?.querySelector(':scope > .u-bar');
+    if (bar && !bar.contains(el) && getComputedStyle(bar).position === 'sticky') c.top = Math.max(c.top, bar.getBoundingClientRect().bottom);
     return c;
   };
   const cut = (el, r) => { const c = clipOf(el); return { left: Math.max(r.left, c.left), top: Math.max(r.top, c.top), right: Math.min(r.right, c.right), bottom: Math.min(r.bottom, c.bottom) }; };
@@ -1656,6 +1664,8 @@ export async function auditView(app, name, vpLabel, findings, shotName, want, { 
   // for a harness, no Default badge. System's "Default model" line (owner, 30 Nov) is the one Default that stays.
   // A licence's own text is its writer's (the GPL's "the Program"), given to the letter.
   for (const bad of await app.run(COPY_FLOOR)) findings.push({ view: `${name} [${vpLabel}]`, rule: "copy-floor", detail: bad });
+  // The trails: their targets, their line, their edge, and no back glyph in a header.
+  for (const t of await app.run(CRUMBS_EXPR(POINTER === "finger"))) findings.push({ view: `${name} [${vpLabel}]`, ...t });
   // The locked glossary (UUX, held against UUX_DEBT): no retired name drawn anywhere on the view.
   for (const g of await app.run(GLOSSARY_FLOOR)) findings.push({ view: `${name} [${vpLabel}]`, ...g, uux });
   if (after) {
@@ -1709,11 +1719,11 @@ async function openAskRow(app, title) {
   return { id, unfolded, titles };
 }
 /**
- * Back to the Inbox from an open ask: its own Back (else the sidebar's, beside which it draws none, #38479), or the
- * Inbox's address where Back does not lead there.
+ * Up to the Inbox from an open ask: by its trail (beside the Inbox's list it has none, and closes), or the Inbox's
+ * address where neither leads there.
  */
 async function backToInbox(app) {
-  await app.run(`(document.querySelector('.main.akv .akv-bk') ?? document.querySelector('.app.r27 > .sh > .sh-back'))?.click()`);
+  await app.run(`([...document.querySelectorAll('.main.akv nav.u-cr a.u-cr-a')].find((a) => a.textContent.trim() === 'Inbox') ?? document.querySelector('.main.akv .akv-nav > .akv-x'))?.click()`);
   if (!(await app.until(`location.hash === '#/inbox' && !!document.querySelector('.main.akn')`, 5_000).then(() => true, () => false))) await app.run(`window.__pill.go({ project: null, screen: { kind: "needs" } })`);
   await sleep(200);
 }
@@ -1724,6 +1734,102 @@ async function backToInbox(app) {
  *  A past sessions' row in the setup guide has them too (wiki design/onboarding-memory-import), drawn after each fact
  *  as text of its own, so COPY_FLOOR takes `.ofl-fact` by itself; Settings' same rows never have one. */
 const DOTTED_FACTS = ".tm-start-q, .u-menu-gp .u-menu-s, .sbxl .us-rows .us-row-s, .sbxl .us-rows .us-row-v";
+
+/**
+ * The trails on screen (kit/Crumbs.tsx; wiki ux/structured-breadcrumbs), each finding `{ rule, detail }`, never known debt:
+ * - `crumb-target`: a crumb and `…` are 44 by 44 under a finger, 24 high with a mouse;
+ * - `crumb-line`: one line, inside its header, over none of its controls nor its title;
+ * - `crumb-edge`: a trail over its title starts where the title's first letter does (0.5px), and the ground under a crumb
+ *   (6px past its words) stays 8px inside the pane;
+ * - `crumb-title`: the title a trail stands beside or over keeps 72px, or all of its words where they are shorter ("Wiki"
+ *   is never "W…"); a file's name, its stem;
+ * - `crumb-current`: the title a trail leads to says it is the page the reader is on (`aria-current="page"`; in Files' path
+ *   bar the last item), one for each trail, and no heading says so without one;
+ * - `header-back`: no header, bar or file bar draws a back glyph, the sprite's, a plain arrow the same way, or the boards'
+ *   own (a stepper's Previous, a revision's way back, a shape's step and the setup guide's previous step are none).
+ */
+export const CRUMBS_EXPR = (finger) => `(() => {
+  const out = [];
+  const bad = (rule, detail) => out.push({ rule, detail });
+  const box = (e) => e.getBoundingClientRect();
+  const drawn = (e) => { const r = box(e); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[inert]'); };
+  // A title's words as drawn: never those for a screen reader alone (\`.sr\`), clipped to a dot somewhere beside them.
+  const text = (e) => {
+    const all = [];
+    const walk = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+      if (!t.textContent.trim() || t.parentElement.closest('.sr')) continue;
+      const g = document.createRange();
+      g.selectNodeContents(t);
+      all.push(g.getBoundingClientRect());
+    }
+    if (!all.length) return box(e);
+    const at = (f, k) => f(...all.map((r) => r[k]));
+    return { left: at(Math.min, 'left'), top: at(Math.min, 'top'), right: at(Math.max, 'right'), bottom: at(Math.max, 'bottom') };
+  };
+  const px = (n) => String(Math.round(n * 10) / 10);
+  const HEAD = 'header, [data-trail-host], .mh, .akv-nav, .dlv-bar, .u-sheet-h';
+  for (const nav of document.querySelectorAll('nav.u-cr')) {
+    if (!drawn(nav)) continue;
+    // A trail with a row of its own over a head that is no \`<header>\` (an outcome's \`.mh\`): that head, never the whole pane.
+    const next = nav.nextElementSibling;
+    const head = nav.closest('header, [data-trail-host]') ?? (next && next.matches('.mh') ? next : nav.parentElement);
+    const items = [...nav.querySelectorAll('.u-cr-a')].filter(drawn);
+    const n = box(nav), h = box(head);
+    const rtl = getComputedStyle(nav).direction === 'rtl';
+    const says = (e) => JSON.stringify(e.textContent.trim().slice(0, 40));
+    for (const e of items) {
+      const r = box(e);
+      if (${finger ? "r.width < 43.5 || r.height < 43.5" : "r.height < 23.5"}) bad('crumb-target', says(e) + ' is ' + px(r.width) + 'x' + px(r.height) + ' (needs ${finger ? "44x44" : "24 high"})');
+      if (Math.abs(r.top - box(items[0]).top) > 1) bad('crumb-line', says(e) + ' stands on another line than the first');
+      const ground = box(e.querySelector('.u-cr-g') ?? e);
+      // (What is drawn: \`…\` first in the row has a finger's target reaching back over the gutter.)
+      if (ground.left < h.left - 0.5 || ground.right > h.right + 0.5 || (rtl ? r.left < h.left - 0.5 : r.right > h.right + 0.5)) bad('crumb-line', says(e) + ' runs out of its header');
+      const pane = box(nav.closest('.main, .th, .dlv, .u-sheet, .app') ?? document.body);
+      if (ground.left - 6 < pane.left + 7.5 || ground.right + 6 > pane.right - 7.5) bad('crumb-edge', 'the ground under ' + says(e) + ' comes within 8px of the pane');
+    }
+    const title = [...head.querySelectorAll('h1, h2')].find(drawn) ?? (nav.dataset.shape === 'stacked' ? [...(nav.closest('.main, .th') ?? head).querySelectorAll('#wk-dt, #wk-ovt, h1')].find((e) => drawn(e) && box(e).top >= n.top) : null);
+    // Its own title alone: the nearest one marked, and the nearest heading there is.
+    const leaf = nav.querySelector('.u-cr-leaf');
+    let near = head;
+    while (near && !near.querySelector('h1, h2') && !near.matches('.main, .th, .wk-read, .dlv, [role=dialog], body')) near = near.parentElement;
+    const named = title ?? (near ? near.querySelector('h1, h2') : null);
+    if (leaf ? !leaf.querySelector('[aria-current=page]') : !named || named.getAttribute('aria-current') !== 'page') bad('crumb-current', (named ? says(named) : 'no title') + ' is not said to be the page its trail leads to');
+    // (A stem drawn in line with its extension is cut by the title's own box.)
+    const stem = title && title.querySelector('.dlv-title-stem');
+    const name = stem && getComputedStyle(stem).display !== 'inline' ? stem : title;
+    // (One a pixel wide is for a screen reader alone.)
+    if (name && box(name).width > 2 && name.scrollWidth > name.clientWidth + 1 && box(name).width < 71.5) bad('crumb-title', says(title) + ' is cut to ' + px(box(name).width) + 'px beside its trail');
+    // (One squeezed to nothing is no title drawn: said by its own words.)
+    const lost = [...head.querySelectorAll('h1, h2')].find((e) => e.getClientRects().length && box(e).width < 0.5 && e.textContent.trim() && !e.closest('.sr, [inert]'));
+    if (lost) bad('crumb-title', says(lost) + ' is squeezed to nothing beside its trail');
+    // (The row and what its targets reach over beside it.)
+    const taps = { left: Math.min(n.left, ...items.map((e) => box(e).left)), right: Math.max(n.right, ...items.map((e) => box(e).right)) };
+    for (const e of head.querySelectorAll('button, a[href], [role=button], h1, h2')) {
+      if (nav.contains(e) || !drawn(e) || e.classList.contains('sr')) continue;
+      const r = e.matches('h1, h2') ? text(e) : box(e);
+      if (Math.min(r.right, taps.right) - Math.max(r.left, taps.left) > 0.5 && Math.min(r.bottom, n.bottom) - Math.max(r.top, n.top) > 0.5) bad('crumb-line', 'the trail lies over ' + (e.getAttribute('aria-label') || says(e)));
+    }
+    if (nav.dataset.shape === 'stacked' && title && items.length) {
+      const first = box(items[0].querySelector('.u-cr-g') ?? items[0]);
+      const off = rtl ? first.right - text(title).right : text(title).left - first.left;
+      if (Math.abs(off) > 0.5) bad('crumb-edge', 'the title starts ' + px(off) + 'px from its trail');
+    }
+  }
+  for (const e of document.querySelectorAll(':is(h1, h2)[aria-current]')) {
+    const by = e.closest('.dlv, .dlv-state-shell, .wk-read, .uap-host, .main, .th, .lns, [role=dialog]');
+    if (drawn(e) && !(by && by.querySelector('nav.u-cr'))) bad('crumb-current', JSON.stringify(e.textContent.trim().slice(0, 40)) + ' is said to be current with no trail to it');
+  }
+  for (const use of document.querySelectorAll('use:is([href="#i-back"], [href="#bi-back"], [href="#i-arrow-l"]), svg[i="back"]')) {
+    const at = use.closest('button, a, [role=button]') ?? use.closest('svg');
+    if (!at || !drawn(at) || !at.closest(HEAD) || at.closest('.dlv-stepper, .rq-bar, .dlv-head-btn, .srw, .ofl-bar, [role=menu]')) continue;
+    // The plain arrow is a step along what the bar is of, where it says so.
+    if (use.matches('[href="#i-arrow-l"]') && /^(Previous|Move)\\b/.test(at.getAttribute('aria-label') || at.textContent.trim())) continue;
+    bad('header-back', 'a header draws a back glyph: ' + (at.getAttribute('aria-label') || at.textContent.trim() || at.className));
+  }
+  return out;
+})()`;
+
 const COPY_FLOOR = String.raw`(() => {
   const root = document.querySelector('.bd') ?? document.body;
   const seen = [];
@@ -2292,12 +2398,12 @@ async function contactWikiWalk(app, vp, findings, shot) {
   }
   const go = (slug) => app.run(`window.__pill.go(${JSON.stringify({ project: null, screen: { kind: "wiki", contact: owner, ...(slug ? { slug } : {}) } })})`);
   // From a neutral screen (the project's wiki before it may have left a sheet or a dialog open), then the contact's
-  // wiki once its own bar is drawn: its rows are counted only then.
+  // wiki once its trail is drawn (in its bar, or over a doc's title in a narrow pane): its rows are counted only then.
   await app.run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
   await app.run(`window.__pill.go({ project: null, screen: { kind: "none" } })`);
   await sleep(200);
   await go(null);
-  const drawn = await app.until(`!!document.querySelector('.wk .wk-cback')`, 15_000).then(() => true, () => false);
+  const drawn = await app.until(`!!document.querySelector('.wk nav.u-cr')`, 15_000).then(() => true, () => false);
   // Counted on its measured pane only (wikiListExpr): the list drawn before that may yet give way to "Docs".
   const listed = drawn && !!(await app.until(wikiListExpr(".wk .wk-nav :is(.wk-row, .wk-sec)"), 15_000).catch(() => ""));
   if (!listed) {
@@ -2306,7 +2412,7 @@ async function contactWikiWalk(app, vp, findings, shot) {
   if (await app.run(`!!document.querySelector('.wk .wk-hive')`)) findings.push({ view, rule: "project-only", detail: "Hive Review on a contact's wiki" });
   // The owner's contact wiki (`#/assistant/wiki/<contact>`, route.ts), its own bar and its docs drawn.
   const at = `^#/assistant/wiki/${reEsc(encodeURIComponent(owner))}`;
-  await auditView(app, "Contact wiki", vp, findings, shot && `${shot}-list`, { hash: new RegExp(`${at}$`), el: ".wk :is(.wk-cback, .wk-nav .wk-row)" });
+  await auditView(app, "Contact wiki", vp, findings, shot && `${shot}-list`, { hash: new RegExp(`${at}$`), el: ".wk :is(nav.u-cr, .wk-nav .wk-row)" });
   await go("preferences/food");
   if (!(await app.until(`document.getElementById('wk-dt')?.textContent === 'Food'`, 10_000).catch(() => false))) {
     missingView(findings, view, "the doc did not open", shot && `${shot}-doc`);
@@ -2410,6 +2516,25 @@ async function wikiViews(app, project, vp, findings, shot) {
   return n;
 }
 
+// The wiki's own address with the sidebar folded away: its trail stands over "Wiki", in the list's 264px, beside Hive
+// Review and New doc, and the name is whole (`crumb-title`). The sidebar is brought back after.
+async function wikiFoldedView(app, project, vp, findings, shot) {
+  const view = `Wiki, the sidebar folded [${vp} ${MODE}]`;
+  const fold = `(document.activeElement?.blur?.(), window.dispatchEvent(new KeyboardEvent('keydown', { key: '\\\\', code: 'Backslash', metaKey: true, bubbles: true })), window.dispatchEvent(new KeyboardEvent('keyup', { key: '\\\\', code: 'Backslash', bubbles: true })), true)`;
+  const off = `document.querySelector('.app.r27').classList.contains('sb-off')`;
+  await app.run(`window.__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "wiki" } })`);
+  await app.run(fold);
+  const el = ".wk .wk-bar nav.u-cr .u-cr-it[data-parent]>.u-cr-a";
+  const up = await app.until(`${off} && !!document.querySelector(${JSON.stringify(el)})`, 10_000).then(() => true, () => false);
+  if (up) await auditView(app, "Wiki, the sidebar folded", vp, findings, shot, { hash: inProject(project, "/wiki"), el });
+  else missingView(findings, view, "the wiki draws no trail with the sidebar folded", shot);
+  if (await app.run(off)) {
+    await app.run(fold);
+    await app.until(`!${off}`, 5_000).catch(() => false);
+  }
+  return up ? 1 : 0;
+}
+
 // Settings is a place (UNIFIED_SPEC 7.12): `#/settings/<area>/<path>`, its list of areas the sidebar's body on the
 // desktop and `#/settings` itself, a root screen, on the phone. Its fourteen areas, in order (Appearance only on a hub
 // that offers it): no setting of the record's list
@@ -2427,15 +2552,15 @@ async function openSettings(app, path, title, ms = 10_000) {
   await app.run(`(location.hash = ${JSON.stringify(`#/settings/${path}`)}, true)`);
   return app.until(`${usTitle} === ${JSON.stringify(title)}`, ms).then(() => true, () => false);
 }
-/** Presses a Settings page's Back, by the page it leads to; false when there is none. */
+/** Presses a Settings page's trail, by the page it leads to; false when it does not name it. */
 async function settingsBack(app, to) {
-  const ok = await app.run(`(() => { const b = document.querySelector(${JSON.stringify(`.us-page .u-bar-back[aria-label="Back to ${to}"]`)}); b?.click(); return !!b; })()`);
+  const ok = await app.run(`(() => { const b = [...document.querySelectorAll('.us-page > .u-bar nav.u-cr a.u-cr-a')].find((a) => a.textContent.trim() === ${JSON.stringify(to)}); b?.click(); return !!b; })()`);
   await sleep(250);
   return ok;
 }
 
 // Notifications' own pages (Mobile M5): a device's and a project's choices, each opened from its row on the area's page,
-// audited, and left by Back. The demo always has this device and a project.
+// audited, and left by its trail. The demo always has this device and a project.
 async function notificationsPages(app, vp, findings, shot) {
   let n = 0;
   for (const [sec, what] of [["Devices", "device"], ["Projects", "project"]]) {
@@ -2607,14 +2732,14 @@ async function detailPages(app, area, vp, findings, shot) {
     findings.push({ view, rule: "missing-view", detail: "Claude's page has no toggle, or no banked resets under Usage" });
   if (!(await app.run(`document.activeElement?.id === 'us-t'`))) findings.push({ view, rule: "focus", detail: "the page's title does not take the keyboard when it opens" });
   await auditView(app, `Settings > ${area} > ${want.name}`, vp, findings, shot, AT.settings(want.title, `${AREA_IDS[area]}/`));
-  if (!(await settingsBack(app, area))) findings.push({ view, rule: "missing-view", detail: `no Back to ${area}` });
+  if (!(await settingsBack(app, area))) findings.push({ view, rule: "missing-view", detail: `its trail does not name ${area}` });
   // A list whose rows draw once their read lands hands the keyboard to the row a moment later (Settings.tsx, within
   // a second): waited for, not read once.
   const back = await app.until(`(() => { const b = ${row}; return !!b && document.activeElement === b; })()`, 1500).then(() => true, () => false);
   if (!back) {
     // Where the keyboard is instead, whether the row is drawn yet, and where the app is: the finding names it.
     const where = await app.run(`(() => { const b = ${row}; const a = document.activeElement; return { row: !!b, active: a ? (a.getAttribute('aria-label') || a.id || a.className || a.tagName) + '' : null, hash: location.hash }; })()`);
-    findings.push({ view, rule: "focus", detail: "Back does not return the keyboard to the row that opened the page " + JSON.stringify(where) });
+    findings.push({ view, rule: "focus", detail: "its trail does not return the keyboard to the row that opened the page " + JSON.stringify(where) });
   }
   let n = 1;
   if (area === "Integrations") n += await gitAccountPage(app, vp, findings, shot && `${shot}-git`);
@@ -2653,7 +2778,7 @@ async function gitAccountPage(app, vp, findings, shot) {
     }
     await sleep(250);
     await auditView(app, "Settings > Integrations > Git account", vp, findings, shot, { hash: /^#\/settings\/integrations\/git\//, el: '.us-page .us-sec[data-sec-name="Account"]' });
-    if (!(await settingsBack(app, "Integrations"))) findings.push({ view, rule: "missing-view", detail: "no Back to Integrations" });
+    if (!(await settingsBack(app, "Integrations"))) findings.push({ view, rule: "missing-view", detail: "its trail does not name Integrations" });
     return 1;
   } finally {
     if (mine) {
@@ -3078,7 +3203,7 @@ async function filesViews(app, vp, findings, shot) {
     n++;
     await auditView(app, "Files > a file", vp, findings, shot && `${shot}-file`, { hash: /^#\/files\/./, el: FILE });
   }
-  await app.run(`(document.querySelector('.main .dlv .dlv-bar :is(.dlv-back, [aria-label="Close file"])') ?? document.querySelector('.main .u-bar .u-bar-back'))?.click()`);
+  await app.run(`([...document.querySelectorAll('.main .dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1) ?? document.querySelector('.main .dlv .dlv-bar [aria-label="Close file"]'))?.click()`);
   await sleep(200);
   return n;
 }
@@ -4001,7 +4126,7 @@ async function rolesPage(app, project, vp, findings, shot) {
       if (POINTER === "finger") for (const h of r.press) if (h < TARGET_MIN) findings.push({ view, rule: "touch-target", detail: `a role's page: a control of ${r.name} is ${h}px tall` });
     }
   }
-  await app.run(`document.querySelector('.rlp .rp-mh .ib')?.click()`);
+  await app.run(`document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a')?.click()`);
   await sleep(250);
   return n;
 }
@@ -5156,7 +5281,10 @@ async function main() {
     await sleep(200);
     const wikiProject = await app.run(`(() => { const m = location.hash.match(/#\\/p\\/([^/]+)\\/wiki/); return m ? decodeURIComponent(m[1]) : null; })()`);
     if (!wikiProject) findings.push({ view: "Cobalt > Wiki [1440x900]", rule: "missing-view", detail: "the Wiki row did not open the wiki" });
-    else checked += await wikiViews(app, wikiProject, "1440x900", findings, "04w-cobalt-wiki");
+    else {
+      checked += await wikiViews(app, wikiProject, "1440x900", findings, "04w-cobalt-wiki");
+      checked += await wikiFoldedView(app, wikiProject, "1440x900", findings, "04w-cobalt-wiki-folded");
+    }
 
     // Cobalt -> Outcome detail
     await app.run(`[...document.querySelectorAll('.col button')].find((b) => /Companion app v1/i.test(b.textContent || ''))?.click()`);

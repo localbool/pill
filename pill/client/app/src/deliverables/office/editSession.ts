@@ -17,6 +17,8 @@ import { JOURNAL_MOST_STEPS, OpJournal, type JournalStep } from "./opJournal";
 import type { DocumentInspection, OfficePatch, OperationOutcome } from "./officeTypes";
 import { failureWords, SESSION_WORDS } from "./refusalWords";
 import { isRefusal, isWasmCrash, WASM_WORDS, type OfficeWasmClient } from "./wasmClient";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** Most operations one save takes (`crates/office` `MAX_BATCH_OPS`). */
 export const SESSION_MOST_OPS = 1000;
@@ -50,11 +52,11 @@ export type StageResult = { ok: true } | { ok: false; message: string };
 
 /** What Try again on held edits says when they can't be kept. */
 export const HELD_WORDS = {
-  dropped: "Your unsaved edits no longer fit this version and were dropped.",
+  get dropped() { return t("deliverables.session.dropped"); },
 } as const;
 
 /** The engine's pause words: the only failure worth a line of its own while edits stay held. */
-const PAUSE_WORDS: readonly string[] = [WASM_WORDS.unavailable, WASM_WORDS.keepsStopping];
+const pauses = (message: string): boolean => message === WASM_WORDS.unavailable || message === WASM_WORDS.keepsStopping;
 
 /**
  * The notice a failed `restore()` raises, or null for none. While the edits stay held, the held line already says
@@ -64,7 +66,7 @@ const PAUSE_WORDS: readonly string[] = [WASM_WORDS.unavailable, WASM_WORDS.keeps
 export function restoreNotice(r: StageResult, stillHeld: boolean): string | null {
   if (r.ok) return null;
   if (!stillHeld) return r.message;
-  return PAUSE_WORDS.includes(r.message) ? r.message : null;
+  return pauses(r.message) ? r.message : null;
 }
 
 export type SaveResult =

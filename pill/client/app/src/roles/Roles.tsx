@@ -17,8 +17,8 @@ import { AtOnceStepper } from "../kit/AtOnceStepper";
 import { Field, Toggle, fieldId } from "../kit/Field";
 import { Sheet } from "../kit/Sheet";
 import { useModel } from "../model";
-import { back, discussBrief, phone } from "../route";
-import { backLabel } from "../shell/backLabel";
+import { discussBrief, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { send } from "../sync";
 import { Picker } from "../thread/Picker";
 import { sourceSaid } from "../thread/effortChoice";
@@ -119,9 +119,7 @@ export function Roles(props: { project: string }): JSX.Element {
         when={!phone()}
         fallback={
           <header class="pgh">
-            <button type="button" class="ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-              <Ic i="i-back" />
-            </button>
+            <ScreenTrail />
             <h1 class="tt who" id="rl-h">
               {t("roles.title")}
             </h1>
@@ -130,6 +128,7 @@ export function Roles(props: { project: string }): JSX.Element {
         }
       >
         <header class="mh">
+          <ScreenTrail />
           <h1 id="rl-h">{t("roles.title")}</h1>
           <SyncChromeStatus />
           <Show when={!cramped()}>{actions()}</Show>

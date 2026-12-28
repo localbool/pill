@@ -21,11 +21,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { atRuleHolding } from "./css-selectors.mjs";
 import { loadMany } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "..");
 const SRC = resolve(APP, "src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"), { tr: "" });
 const noComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "");
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 const J = JSON.stringify;
@@ -80,14 +81,14 @@ describe("1 · the app's sidebar folds for focus while a file is Expanded", () =
     }
     for (const f of ["views/PinnedDeliverableScreen.tsx", "asks/NoticeView.tsx"]) {
       const p = resolve(SRC, f);
-      if (existsSync(p)) assert.doesNotMatch(readFileSync(p, "utf8"), /holdSidebarFocus|useExpandedFocus|appSidebar=/, `${f} never folds the sidebar`);
+      if (existsSync(p)) assert.doesNotMatch(asEnglish(readFileSync(p, "utf8"), { tr: "" }), /holdSidebarFocus|useExpandedFocus|appSidebar=/, `${f} never folds the sidebar`);
     }
     // The toggle: the bar's start, a disc with a pressed state, never on a phone, the Side Panel or a card.
     assert.match(surface, /<Show when=\{props\.appSidebar && props\.placement !== "mobile" && props\.placement !== "panel" && props\.placement !== "inline"\}>\s*<button\s+type="button"\s+class="dlv-icon-btn dlv-sb-toggle"\s+aria-label="Sidebar"/);
     assert.match(surface, /aria-pressed=\{props\.appSidebar!\.open \? "true" : "false"\}/);
     assert.match(surface, /<Ic i="i-sidebar" \/>/, "the sprite's icon");
     assert.match(readFileSync(resolve(SRC, "design/sprite.svg"), "utf8"), /<symbol id="i-sidebar" viewBox="0 0 24 24">/);
-    assert.ok(surface.indexOf("dlv-sb-toggle") < surface.indexOf('class="dlv-icon-btn dlv-back"'), "first in the bar's start");
+    assert.ok(surface.indexOf("dlv-sb-toggle") < surface.indexOf('chrome().left.includes("trail")'), "first in the bar's start");
   });
 });
 
@@ -164,7 +165,7 @@ describe("4 · one-click proposal to edit", () => {
     assert.doesNotMatch(banner, /A proposal waits|is proposed/);
     assert.match(banner, /\{props\.model\.revision \? "Proposal" : props\.model\.head\}/);
     assert.match(banner, /Stale<span class="u-sr">/);
-    assert.match(surface, /Review\s*<span class="dlv-pill-word">\{pillCount\(\) === 1 \? " proposal" : ` \$\{pillCount\(\)\} proposals`\}<\/span>/);
+    assert.match(surface, /Review\s*<span class="dlv-pill-word">\{` \$\{pillCount\(\) === 1 \? "proposal" : `\$\{pillCount\(\)\} proposals`\}`\}<\/span>/);
     assert.doesNotMatch(surface, /dlv-pill-dot|dlv-notes-dot/, "no dots");
     // Narrow (a phone, a Side Panel): the plate says Review alone, its whole words in its name.
     assert.match(css, /@container dlv \(max-width:599px\)\{\s*\.dlv-pill-word\{display:none\}/);

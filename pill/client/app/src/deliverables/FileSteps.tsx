@@ -6,6 +6,8 @@
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 export type StepDir = 1 | -1;
 
@@ -37,7 +39,7 @@ export interface FileSiblings {
 export const hasBefore = (s: FileSiblings | null | undefined): boolean => !!s && s.at > 0;
 export const hasAfter = (s: FileSiblings | null | undefined): boolean => !!s && s.at < s.total - 1;
 /** `5 of 14`; "" where the list is cut short, so no place in it is known. */
-export const placeAmong = (s: FileSiblings | null | undefined): string => (s?.counted ? `${s.at + 1} of ${s.total}` : "");
+export const placeAmong = (s: FileSiblings | null | undefined): string => (s?.counted ? t("deliverables.place", { at: String(s.at + 1), of: String(s.total) }) : "");
 
 /** The room between `el` and the end of the bar's slot it is in, whichever way the page reads. */
 function roomAfter(el: Element | null): number {
@@ -53,14 +55,14 @@ export function FileSteps(props: { siblings: FileSiblings; onStep: (dir: StepDir
     props.onStep(dir, { held: document.activeElement === b, end: roomAfter(b.closest(".dlv-sibs")) });
   };
   return (
-    <span class="dlv-sibs" role="group" aria-label="Files in this thread" style={props.end === undefined ? undefined : { "margin-inline-end": `${props.end}px` }}>
-      <button type="button" class="dlv-icon-btn" data-step="-1" aria-label="Previous file" title="Previous file" disabled={!hasBefore(props.siblings)} onClick={press(-1)}>
+    <span class="dlv-sibs" role="group" aria-label={t("deliverables.bar.filesInThisThread")} style={props.end === undefined ? undefined : { "margin-inline-end": `${props.end}px` }}>
+      <button type="button" class="dlv-icon-btn" data-step="-1" aria-label={t("deliverables.bar.previousFile")} title={t("deliverables.bar.previousFile")} disabled={!hasBefore(props.siblings)} onClick={press(-1)}>
         <Ic i="i-upc" />
       </button>
       <Show when={placeAmong(props.siblings)}>
         <span class="dlv-sibs-n num">{placeAmong(props.siblings)}</span>
       </Show>
-      <button type="button" class="dlv-icon-btn" data-step="1" aria-label="Next file" title="Next file" disabled={!hasAfter(props.siblings)} onClick={press(1)}>
+      <button type="button" class="dlv-icon-btn" data-step="1" aria-label={t("deliverables.bar.nextFile")} title={t("deliverables.bar.nextFile")} disabled={!hasAfter(props.siblings)} onClick={press(1)}>
         <Ic i="i-down" />
       </button>
     </span>
@@ -76,5 +78,5 @@ export function focusStep(bar: ParentNode | null | undefined, dir: StepDir): voi
   if (!bar || (on && on !== document.body)) return;
   const at = (sel: string) => bar.querySelector<HTMLButtonElement>(sel);
   const drawn = (b: HTMLButtonElement | null) => !!b && !b.disabled && b.getClientRects().length > 0;
-  [at(`.dlv-sibs [data-step="${dir}"]`), at(`.dlv-sibs [data-step="${-dir}"]`), at('.dlv-bar-slot[data-slot=right] [aria-label="More"]')].find(drawn)?.focus({ preventScroll: true });
+  [at(`.dlv-sibs [data-step="${dir}"]`), at(`.dlv-sibs [data-step="${-dir}"]`), at('.dlv-bar-slot[data-slot=right] [data-does=more]')].find(drawn)?.focus({ preventScroll: true });
 }

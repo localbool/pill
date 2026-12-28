@@ -707,3 +707,326 @@ fn a_slug_another_source_serves_is_moved_for_antigravity_alone() {
     assert_eq!(runs(&w, &pi), on("pi", "gemini-4-neon-high", None), "Router's own model, still served");
     assert_eq!(runs(&w, &own), on("antigravity", "gemini-4-neon", Some("high")));
 }
+
+fn by_hand(name: &str, args: serde_json::Value) -> Command {
+    serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap()
+}
+
+/// `model` on or off for `harness` alone, on `source`.
+fn toggle(harness: &str, source: &str, model: &str, on: bool) -> Command {
+    by_hand("harness.set_model", serde_json::json!({ "harness": harness, "source": source, "model": model, "enabled": on }))
+}
+
+fn toggles(w: &World, harness: &str, source: &str) -> BTreeMap<String, bool> {
+    let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    ws.routing.harness_models.get(harness).and_then(|sources| sources.get(source)).cloned().unwrap_or_default()
+}
+
+fn said(models: &[(&str, bool)]) -> BTreeMap<String, bool> {
+    models.iter().map(|(model, on)| ((*model).to_owned(), *on)).collect()
+}
+
+/// A message queued on `thread` to run at `target`.
+fn queue(w: &mut World, thread: &ThreadId, target: serde_json::Value) {
+    w.ok(
+        w.member(),
+        Command::ThreadSend(ThreadText { thread: thread.clone(), text: "Go on there".into(), mentions: Vec::new(), execution_target: Some(serde_json::from_value(target).unwrap()), draft: None }),
+    );
+}
+
+/// Where each message `thread` has queued is to run: its harness, model and
+/// effort.
+fn queued(w: &World, thread: &ThreadId) -> Vec<(Option<String>, Option<String>, Option<String>)> {
+    let t = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    t.queued.into_iter().filter_map(|m| m.execution_target).map(|t| (t.harness, t.model, t.effort)).collect()
+}
+
+/// pill-router, routing `gemini-4-neon-high` to Antigravity and Pi.
+fn pill_router(w: &mut World) {
+    w.ok(w.member(), by_hand("pill_router.connect", serde_json::json!({ "url": "http://127.0.0.1:8317" })));
+    let model = serde_json::json!({ "id": "gemini-4-neon-high", "wires": ["antigravity_grant", "openai_chat"], "harnesses": ["antigravity", "pi"], "available": true, "enabled": true });
+    w.hub(by_hand("hub.pill_router_synced", serde_json::json!({ "status": { "ok": true, "checked_at": 0 }, "models": [model] }))).unwrap();
+}
+
+/// A message waiting to run at one of the old names goes on the base name at
+/// that effort, or the one it named, and is said to; else the queue would
+/// stop at it for good, on a model no longer served.
+#[test]
+fn a_queued_message_aimed_at_a_slug_goes_on_the_base_name() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(w.member(), direct(&["gemini-4-neon-high", "gemini-4-neon-low"]));
+    // One whose own model moves too, and one whose model is not Antigravity's.
+    let own: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-low", Some("antigravity")).unwrap());
+    w.ok(w.member(), claude_sign_in());
+    let other: ThreadId = made(&thread_with(&mut w, "claude-opus-5-5", Some("claude-code")).unwrap());
+    for thread in [&own, &other] {
+        queue(&mut w, thread, serde_json::json!({ "harness": "antigravity", "model": "gemini-4-neon-high" }));
+        queue(&mut w, thread, serde_json::json!({ "harness": "antigravity", "model": "gemini-4-neon-high", "effort": "low" }));
+        queue(&mut w, thread, serde_json::json!({ "harness": "antigravity", "model": "gemini-4-neon-low", "effort": " " }));
+    }
+
+    let now: &[(&str, &[&str])] = &[("gemini-4-neon", &["low", "high"])];
+    let applied = listed(&mut w, "Antigravity", now);
+    assert_eq!(runs(&w, &own), on("antigravity", "gemini-4-neon", Some("low")));
+    assert_eq!(runs(&w, &other), on("claude-code", "claude-opus-5-5", None));
+    for thread in [&own, &other] {
+        assert_eq!(queued(&w, thread), [on("antigravity", "gemini-4-neon", Some("high")), on("antigravity", "gemini-4-neon", Some("low")), on("antigravity", "gemini-4-neon", Some("low"))]);
+        let t = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+        let told: Vec<&str> = events_of(&applied.events, EventKind::ThreadQueuedEdited).into_iter().filter(|e| e.row.id == thread.as_str()).filter_map(|e| e.detail["message"].as_str()).collect();
+        assert_eq!(told, t.queued.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
+    }
+    assert_eq!(events_of(&applied.events, EventKind::ThreadHandedOff).len(), 1, "a thread only its queue moved in is not handed off");
+    let again = listed(&mut w, "Antigravity", now);
+    assert!(events_of(&again.events, EventKind::ThreadQueuedEdited).is_empty(), "nothing left to move");
+}
+
+/// What Antigravity alone was turned on or off for goes by base name with the
+/// catalog: on where the base or any slug of it was turned on. One off for everyone and
+/// on for Antigravity is served to it still, so its work goes on. What a
+/// harness chose on pill-router or an API provider stays, by their names.
+#[test]
+fn a_harness_choice_of_a_slug_is_one_of_the_base_name() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.harness("pi");
+    w.ok(w.member(), direct(&["gemini-4-neon-high", "gemini-4-neon-low", "gemini-3.6-flash-high", "gemini-3.1-pro-high", "gemini-3.1-pro-low"]));
+    w.ok(
+        w.member(),
+        by_hand(
+            "api_provider.add",
+            serde_json::json!({
+                "name": "Router", "preset": "custom", "base_url": "https://router.example", "wire": "openai_compatible",
+                "models": { "gemini-4-neon-high": "" }, "harnesses": ["pi"], "verify": false, "credential": "keys/Router",
+            }),
+        ),
+    );
+    pill_router(&mut w);
+    w.ok(w.member(), by_hand("account.set_model", serde_json::json!({ "account": "Antigravity", "model": "gemini-3.6-flash-high", "enabled": false })));
+    for (model, on) in [("gemini-4-neon-high", false), ("gemini-4-neon-low", true), ("gemini-3.6-flash-high", true), ("gemini-3.1-pro-high", false), ("gemini-3.1-pro-low", false)] {
+        w.ok(w.member(), toggle("antigravity", "account", model, on));
+    }
+    w.ok(w.member(), toggle("antigravity", "pill_router", "gemini-4-neon-high", false));
+    w.ok(w.member(), toggle("pi", "api:Router", "gemini-4-neon-high", false));
+    let flash: ThreadId = made(&thread_with(&mut w, "gemini-3.6-flash-high", Some("antigravity")).unwrap());
+
+    let now: &[(&str, &[&str])] = &[("gemini-4-neon", &["low", "high"]), ("gemini-3.6-flash", &["low", "high"]), ("gemini-3.1-pro", &["low", "high"])];
+    let applied = listed(&mut w, "Antigravity", now);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon", true), ("gemini-3.6-flash", true), ("gemini-3.1-pro", false)]));
+    assert_eq!(toggles(&w, "antigravity", "pill_router"), said(&[("gemini-4-neon-high", false)]), "pill-router's own name");
+    assert_eq!(toggles(&w, "pi", "api:Router"), said(&[("gemini-4-neon-high", false)]), "Router's own name");
+    let moved = events_of(&applied.events, EventKind::WorkspaceRoutingSet);
+    assert!(moved.len() == 1 && moved[0].detail["models_only"] == true, "{moved:?}");
+    let row = account(&w, "Antigravity");
+    assert!(!row.catalog.models["gemini-3.6-flash"].enabled && row.models.contains_key("gemini-3.6-flash"), "off for everyone, on for Antigravity: {row:?}");
+    assert_eq!(runs(&w, &flash), on("antigravity", "gemini-3.6-flash", Some("high")));
+    let again = listed(&mut w, "Antigravity", now);
+    assert!(events_of(&again.events, EventKind::WorkspaceRoutingSet).is_empty());
+}
+
+/// Whether Antigravity may run `model` on its own sign-in, by the switches.
+fn may_run(w: &World, model: &str) -> bool {
+    let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    let accounts: Vec<Account> = ["Antigravity", LEASED].into_iter().filter_map(|name| w.store.find::<Account>(name).unwrap()).collect();
+    pill_proto::api::harness_model_enabled("antigravity", "account", model, &ws.routing, &accounts, None)
+}
+
+/// One slug turned off for Antigravity is not the model turned off: where the
+/// base name or another slug of it was on by the account's own switch, no
+/// choice is kept and it is on still. Every one off, by the harness's word or
+/// the account's, it is off for the harness.
+#[test]
+fn a_model_is_off_for_a_harness_only_where_every_form_of_it_was() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(
+        w.member(),
+        direct(&["gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-carbon", "gemini-4-carbon-high", "gemini-3.6-flash-high", "gemini-3.6-flash-low", "gemini-3.1-pro-high", "gemini-3.1-pro-low", "gemini-3.8-flash", "gemini-3.8-flash-high"]),
+    );
+    // Off for everyone: what is left of it is Antigravity's own to turn off.
+    w.ok(w.member(), by_hand("account.set_model", serde_json::json!({ "account": "Antigravity", "model": "gemini-3.1-pro-low", "enabled": false })));
+    for model in ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-3.6-flash-high", "gemini-3.6-flash-low", "gemini-3.1-pro-high", "gemini-3.8-flash", "gemini-3.8-flash-high"] {
+        w.ok(w.member(), toggle("antigravity", "account", model, false));
+    }
+    let low: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-low", Some("antigravity")).unwrap());
+
+    let efforts: &[&str] = &["low", "high"];
+    let now = ["gemini-4-neon", "gemini-4-carbon", "gemini-3.6-flash", "gemini-3.1-pro", "gemini-3.8-flash"].map(|model| (model, efforts));
+    listed(&mut w, "Antigravity", &now);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-3.6-flash", false), ("gemini-3.1-pro", false), ("gemini-3.8-flash", false)]));
+    assert_eq!(now.map(|(model, _)| may_run(&w, model)), [true, true, false, false, false]);
+    assert_eq!(runs(&w, &low), on("antigravity", "gemini-4-neon", Some("low")));
+    thread_with(&mut w, "gemini-4-neon", Some("antigravity")).expect("on for Antigravity still");
+    let again = listed(&mut w, "Antigravity", &now);
+    assert!(events_of(&again.events, EventKind::WorkspaceRoutingSet).is_empty(), "a model turned off by its base name stays so");
+    assert_eq!(toggles(&w, "antigravity", "account").len(), 3);
+}
+
+/// A choice of a slug left from before, on a catalog by base name already: it
+/// said nothing of the base name, so it goes and leaves it on. The last choice
+/// a harness had gone, none of its is kept.
+#[test]
+fn a_leftover_choice_of_a_slug_leaves_the_base_name_on() {
+    let dir = std::env::temp_dir().join(format!("pill-antigravity-leftover-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).expect("a store on a file opens"));
+    harnesses(&mut w);
+    let now: &[(&str, &[&str])] = &[("gemini-4-neon", &["low", "high"])];
+    w.ok(w.member(), direct(&["gemini-4-neon"]));
+    listed(&mut w, "Antigravity", now);
+    // As a record of then keeps it: the catalog had moved, the choices had not.
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let left = serde_json::json!({ "antigravity": { "account": { "gemini-4-neon-high": false } } }).to_string();
+    assert_eq!(raw.execute("UPDATE r_workspace SET body = json_set(body, '$.routing.harness_models', json(?1)) WHERE id = ?2", [left.as_str(), WORKSPACE_KEY]).unwrap(), 1);
+    drop(raw);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon-high", false)]), "the premise");
+
+    let applied = listed(&mut w, "Antigravity", now);
+    assert_eq!(events_of(&applied.events, EventKind::WorkspaceRoutingSet).len(), 1);
+    let ws = w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap();
+    assert!(ws.routing.harness_models.is_empty(), "{:?}", ws.routing.harness_models);
+    assert!(may_run(&w, "gemini-4-neon"));
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Antigravity run on pill-router for now, which carries the slug under that
+/// very name: what was chosen of its own sign-in's models goes by base name
+/// all the same, and what was chosen of pill-router's stays.
+#[test]
+fn a_choice_of_its_own_sign_ins_models_moves_while_antigravity_runs_on_pill_router() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(w.member(), direct(&["gemini-4-neon-high", "gemini-3.6-flash-high"]));
+    for (model, on) in [("gemini-4-neon-high", true), ("gemini-3.6-flash-high", false)] {
+        w.ok(w.member(), toggle("antigravity", "account", model, on));
+    }
+    pill_router(&mut w);
+    w.ok(w.member(), toggle("antigravity", "pill_router", "gemini-4-neon-high", false));
+    w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "antigravity".into(), mode: pill_proto::AuthMode::PillRouter, provider: None }));
+
+    listed(&mut w, "Antigravity", &[("gemini-4-neon", &["low", "high"]), ("gemini-3.6-flash", &["low", "high"])]);
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon", true), ("gemini-3.6-flash", false)]));
+    assert_eq!(toggles(&w, "antigravity", "pill_router"), said(&[("gemini-4-neon-high", false)]));
+}
+
+/// A slug named by hand on the leased account stays in its catalog beside the
+/// base name: what a harness chose of it is of it alone, and stays with it.
+#[test]
+fn a_choice_of_a_slug_the_catalog_still_has_stays() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    let base = |more: &str| {
+        let models = ["gemini-4-neon", more].into_iter().map(|m| (m.to_owned(), String::new())).collect();
+        Command::HubAntigravityBroker(AntigravityBroker { on: true, models, efforts: Default::default() })
+    };
+    w.hub(base("gemini-3.1-pro")).unwrap();
+    w.ok(w.member(), by_hand("account.set_model", serde_json::json!({ "account": LEASED, "model": "gemini-4-neon-high", "enabled": true })));
+    w.ok(w.member(), toggle("antigravity", "account", "gemini-4-neon-high", false));
+    w.hub(base("gemini-3.8-flash")).unwrap();
+    assert!(leased(&w).unwrap().catalog.models.contains_key("gemini-4-neon-high"), "the premise");
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon-high", false)]));
+    assert!(may_run(&w, "gemini-4-neon"));
+}
+
+/// The same of the account leased from the grant broker, as it starts.
+#[test]
+fn a_harness_choice_of_a_leased_slug_is_one_of_the_base_name() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.hub(broker(true)).unwrap();
+    for (model, on) in [("gemini-4-neon-high", true), ("gemini-4-neon-xhigh", false), ("gemini-3.8-flash-low", false)] {
+        w.ok(w.member(), toggle("antigravity", "account", model, on));
+    }
+    let base = || {
+        let models = ["gemini-4-neon", "gemini-3.8-flash"].into_iter().map(|m| (m.to_owned(), String::new())).collect();
+        Command::HubAntigravityBroker(AntigravityBroker { on: true, models, efforts: Default::default() })
+    };
+    w.hub(base()).unwrap();
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-neon", true), ("gemini-3.8-flash", false)]));
+    assert!(matches!(w.hub(base()).unwrap().output, Output::Skipped { .. }), "as it was");
+
+    // One of two slugs off: the other was on, and so is the model.
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.hub(broker(true)).unwrap();
+    w.ok(w.member(), toggle("antigravity", "account", "gemini-4-neon-high", false));
+    w.hub(base()).unwrap();
+    assert!(toggles(&w, "antigravity", "account").is_empty() && may_run(&w, "gemini-4-neon"));
+}
+
+/// A sign-in from before Cloud Code was asked, its `gemini-4-carbon` still run
+/// as `gemini-4-carbon-medium(medium)`: a change to it moves nothing named
+/// `gemini-4-carbon-high` there, to run at medium. Its list does, once the
+/// base name is its own.
+#[test]
+fn nothing_goes_on_a_base_name_that_still_runs_as_a_slug() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    let legacy = serde_json::json!({ "gemini-4-carbon": "gemini-4-carbon-medium(medium)", "gemini-4-carbon-high": "gemini-4-carbon-high(high)" });
+    let Command::AccountAdd(mut add) = sign_in("Antigravity") else { unreachable!() };
+    add.models = serde_json::from_value(legacy.clone()).unwrap();
+    w.ok(w.member(), Command::AccountAdd(add));
+    w.ok(w.member(), toggle("antigravity", "account", "gemini-4-carbon-high", true));
+    let carbon: ThreadId = made(&thread_with(&mut w, "gemini-4-carbon-high", Some("antigravity")).unwrap());
+
+    let mut more = legacy;
+    more["gemini-4-neon"] = serde_json::json!("");
+    let applied = w.ok(w.member(), by_hand("account.update", serde_json::json!({ "account": "Antigravity", "models": more })));
+    assert!(!events_of(&applied.events, EventKind::AccountUpdated).is_empty(), "changed");
+    assert_eq!(account(&w, "Antigravity").models["gemini-4-carbon"], "gemini-4-carbon-medium(medium)");
+    assert_eq!(runs(&w, &carbon), on("antigravity", "gemini-4-carbon-high", None), "left at high");
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-carbon-high", true)]));
+
+    listed(&mut w, "Antigravity", &[("gemini-4-carbon", &["low", "medium", "high"]), ("gemini-4-neon", &["low", "high"])]);
+    assert_eq!(account(&w, "Antigravity").models["gemini-4-carbon"], "gemini-4-carbon");
+    assert_eq!(runs(&w, &carbon), on("antigravity", "gemini-4-carbon", Some("high")));
+    assert_eq!(toggles(&w, "antigravity", "account"), said(&[("gemini-4-carbon", true)]));
+}
+
+/// Work that says another harness is never Antigravity's to move, though what
+/// serves the slug there is switched off as Cloud Code's list comes in: it
+/// runs there again once that is back.
+#[test]
+fn work_in_another_harness_stays_while_its_pill_router_is_off() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.harness("pi");
+    w.ok(w.member(), direct(&["gemini-4-neon-high"]));
+    pill_router(&mut w);
+    w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "pi".into(), mode: pill_proto::AuthMode::PillRouter, provider: None }));
+    let pi: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-high", Some("pi")).unwrap());
+    let own: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-high", Some("antigravity")).unwrap());
+    queue(&mut w, &own, serde_json::json!({ "harness": "pi", "model": "gemini-4-neon-high" }));
+    let role = w.role("Workhorse", |r| {
+        r.model = Some("gemini-4-neon-high".into());
+        r.harness = Some("pi".into());
+        r.fallbacks = vec![Fallback { harness: Some("pi".into()), ..Fallback::from("gemini-4-neon-high") }, Fallback { harness: Some("antigravity".into()), ..Fallback::from("gemini-4-neon-high") }];
+    });
+    let routine: RoutineId = made(&w.ok(
+        w.member(),
+        Command::RoutineCreate(RoutineCreate {
+            id: None,
+            scope: Scope::Workspace,
+            name: "Morning".into(),
+            note: String::new(),
+            reads: None,
+            when: RoutineWhen::Manual,
+            does: RoutineDoes::Turn { text: "Go".into(), thread: None, role: None, to: Default::default(), model: Some("gemini-4-neon-high".into()), harness: Some("pi".into()), effort: None, speed: None },
+            settings: RoutineSettings::default(),
+            gate: None,
+        }),
+    ));
+    w.ok(w.member(), by_hand("pill_router.update", serde_json::json!({ "enabled": false, "verify": false })));
+
+    listed(&mut w, "Antigravity", &[("gemini-4-neon", &["low", "high"])]);
+    assert_eq!(runs(&w, &pi), on("pi", "gemini-4-neon-high", None));
+    assert_eq!(runs(&w, &own), on("antigravity", "gemini-4-neon", Some("high")), "Antigravity's own goes");
+    assert_eq!(queued(&w, &own), [on("pi", "gemini-4-neon-high", None)]);
+    let r = w.store.find::<Role>(role.as_str()).unwrap().unwrap();
+    assert_eq!((r.harness, r.model, r.effort), on("pi", "gemini-4-neon-high", None));
+    assert_eq!(r.fallbacks.into_iter().map(|f| (f.harness, Some(f.model), f.effort)).collect::<Vec<_>>(), [on("pi", "gemini-4-neon-high", None), on("antigravity", "gemini-4-neon", Some("high"))]);
+    let Routine { does: RoutineDoes::Turn { model, harness, effort, .. }, .. } = w.store.find::<Routine>(routine.as_str()).unwrap().unwrap() else { panic!("a turn routine") };
+    assert_eq!((harness, model, effort), on("pi", "gemini-4-neon-high", None));
+}

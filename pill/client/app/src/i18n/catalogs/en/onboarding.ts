@@ -419,7 +419,6 @@ export const onboarding = english("onboarding", {
   "mini.nothingNeeds": "Nothing needs you",
   "mini.carryOn": "Agents carry on by themselves.",
   "mini.answered": "Answered",
-  "mini.backToDiscussions": "Back to discussions",
   "mini.whenNeeded": "Add when you need them",
   "mini.notSent": "Not sent",
   "mini.connected": "Connected",

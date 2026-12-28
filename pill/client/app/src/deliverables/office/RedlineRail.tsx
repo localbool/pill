@@ -15,6 +15,8 @@ import { IconTool, watchScrollEnds } from "../ChromeTools";
 import { countWord } from "./docModel";
 import type { DocComment } from "./officeTypes";
 import { GROUP_WORDS, REDLINE_WORDS as W, authorName, authorsOf, settledAlone, shortDate, type ChangeCard, type CommentThread, type MarkupView } from "./redlineModel";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export type ReviewTab = "changes" | "comments";
 
@@ -258,7 +260,7 @@ export default function RedlineRail(props: RedlineRailProps): JSX.Element {
       </div>
       <Show when={props.cards.length > 0} fallback={<p class="dlv-rl-none">{W.noChanges}</p>}>
         <Show when={authorsOf(props.cards).length > 1}>
-          <div ref={(el) => setChips(el)} class="dlv-rl-chips" role="group" aria-label="Author" data-scroll-x>
+          <div ref={(el) => setChips(el)} class="dlv-rl-chips" role="group" aria-label={t("deliverables.redline.author")} data-scroll-x>
             <button type="button" class="dlv-tool dlv-rl-chip" aria-pressed={props.author === null ? "true" : "false"} onClick={(e) => pickAuthor(e, null)}>
               {W.all}
               <Count n={props.cards.length} />
@@ -313,7 +315,7 @@ export default function RedlineRail(props: RedlineRailProps): JSX.Element {
 
   /** What a press settles: a card the file cannot tell from others says how many go with it. */
   const both = (word: string, c: ChangeCard) => (c.linked > 1 ? `${word} ${countWord(c.linked)}` : word);
-  const bothSaid = (word: string, c: ChangeCard) => (c.linked > 1 ? `${word} ${countWord(c.linked)} linked changes` : undefined);
+  const bothSaid = (word: string, c: ChangeCard) => (c.linked > 1 ? t("deliverables.redline.linked", { word, n: countWord(c.linked) }) : undefined);
 
   /** One comment's own words. */
   const said = (c: DocComment) => (
@@ -347,7 +349,7 @@ export default function RedlineRail(props: RedlineRailProps): JSX.Element {
                   <span class="dlv-rl-reply-head">
                     <By author={authorName(r().author)} colour={colourOf(authorName(r().author))} date={r().date} />
                     <Show when={props.canEdit}>
-                      <IconTool icon="i-trash" label={`${W.remove} ${W.reply.toLowerCase()}`} class="dlv-rl-del-btn" disabled={off()} onClick={() => props.onDelete(r(), false)} />
+                      <IconTool icon="i-trash" label={W.removeReply} class="dlv-rl-del-btn" disabled={off()} onClick={() => props.onDelete(r(), false)} />
                     </Show>
                   </span>
                   {said(r())}
@@ -458,14 +460,14 @@ export default function RedlineRail(props: RedlineRailProps): JSX.Element {
         props.onClose();
       }}
     >
-      <button type="button" class="dlv-rl-grab" aria-label={tall() ? "Shrink review" : "Expand review"} onClick={() => setTall(!tall())} />
+      <button type="button" class="dlv-rl-grab" aria-label={tall() ? t("deliverables.redline.shrinkReview") : t("deliverables.redline.expandReview")} onClick={() => setTall(!tall())} />
       <div class="dlv-rl-head">
         {/* Its words and their count are one text, as Notes' are: the boards' `.seg span` restyles any span in a segment. */}
         <SegmentedControl class="seg dlv-seg dlv-rl-seg dlv-rl-tabs" aria-label={W.review} value={props.tab} onValueChange={(v: string | null) => v && props.onTab(v as ReviewTab)}>
-          <SegmentedControlItem value="changes" aria-label={`${W.changes}, ${countWord(props.cards.length)}`}>
+          <SegmentedControlItem value="changes" aria-label={t("deliverables.list.pair", { a: W.changes, b: countWord(props.cards.length) })}>
             {W.changes} {countWord(props.cards.length)}
           </SegmentedControlItem>
-          <SegmentedControlItem value="comments" aria-label={`${W.wordComments}, ${countWord(openCount())}`}>
+          <SegmentedControlItem value="comments" aria-label={t("deliverables.list.pair", { a: W.wordComments, b: countWord(openCount()) })}>
             {W.comments} {countWord(openCount())}
           </SegmentedControlItem>
         </SegmentedControl>

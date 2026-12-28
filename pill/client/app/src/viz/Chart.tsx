@@ -10,6 +10,8 @@ import { arcs, areaPath, bars, frame, linePath, nearest, readSpec, short, shownL
 import type { Spec } from "./geometry";
 import { Table } from "./Table";
 import { Words } from "../md/Words";
+import "../i18n/catalogs/en/viz";
+import { t as tr } from "../i18n/t";
 
 const H = 200;
 
@@ -33,7 +35,7 @@ function Stat(props: { spec: Spec }): JSX.Element {
   const v = () => props.spec.value ?? props.spec.series[0]?.values.at(-1) ?? 0;
   const d = () => props.spec.delta;
   return (
-    <figure class="viz vst" role="group" aria-label={props.spec.title ?? "Stat"}>
+    <figure class="viz vst" role="group" aria-label={props.spec.title ?? tr("viz.chart.stat")}>
       <Show when={props.spec.title}>
         <figcaption class="vzt">{props.spec.title}</figcaption>
       </Show>
@@ -42,7 +44,7 @@ function Stat(props: { spec: Spec }): JSX.Element {
         <p class={`vsd num ${d()! > 0 ? "rise" : d()! < 0 ? "fall" : ""}`}>
           <Show when={d()}>{(by) => <Ic i={by() > 0 ? "i-up" : "i-arrow-d"} class="ic s" />}</Show>
           {short(Math.abs(d()!), props.spec.unit)}
-          <span class="sr">{d()! > 0 ? " up" : d()! < 0 ? " down" : " no change"}</span>
+          <span class="sr">{` ${d()! > 0 ? tr("viz.chart.up") : d()! < 0 ? tr("viz.chart.down") : tr("viz.chart.same")}`}</span>
         </p>
       </Show>
     </figure>
@@ -52,7 +54,7 @@ function Stat(props: { spec: Spec }): JSX.Element {
 /** The chart as rows: a label a row, a series a column. */
 function asTable(spec: Spec) {
   return {
-    columns: [{ key: "label", label: "" }, ...spec.series.map((s, i) => ({ key: `s${i}`, label: s.name || "Value", kind: "number" }))],
+    columns: [{ key: "label", label: "" }, ...spec.series.map((s, i) => ({ key: `s${i}`, label: s.name || tr("viz.chart.value"), kind: "number" }))],
     rows: spec.labels.map((l, i) => Object.fromEntries([["label", l], ...spec.series.map((s, k) => [`s${k}`, s.values[i] ?? 0])])),
   };
 }
@@ -93,7 +95,7 @@ function Plot(props: { spec: Spec; width: number }): JSX.Element {
         width={f().w}
         height={H}
         role="img"
-        aria-label={`${spec().title ?? "Chart"}: ${spec().series.map((s) => s.name).filter(Boolean).join(", ")}`}
+        aria-label={tr("viz.chart.named", { title: spec().title ?? tr("viz.chart.chart"), series: spec().series.map((s) => s.name).filter(Boolean).join(tr("viz.chart.join")) })}
         onPointerMove={move}
         onPointerLeave={() => setHover(null)}
       >
@@ -166,7 +168,7 @@ function Donut(props: { spec: Spec }): JSX.Element {
   const at = () => (hover() === null ? null : parts().find((p) => p.index === hover()) ?? null);
   return (
     <div class="vdn" data-tips="off">
-      <svg viewBox="0 0 160 160" width="160" height="160" role="img" aria-label={props.spec.title ?? "Donut"} onPointerLeave={() => setHover(null)}>
+      <svg viewBox="0 0 160 160" width="160" height="160" role="img" aria-label={props.spec.title ?? tr("viz.chart.donut")} onPointerLeave={() => setHover(null)}>
         <For each={parts()}>{(p) => <path class={`vm s${p.index % 6}${hover() === p.index ? " on" : ""}`} d={p.d} onPointerEnter={() => setHover(p.index)} />}</For>
         <text x="80" y="78" text-anchor="middle" class="vdc num">
           {short(at()?.value ?? total(), props.spec.unit)}
@@ -198,12 +200,12 @@ export function Chart(props: { spec: unknown; raw?: string }): JSX.Element {
   return (
     <Show when={typeof read() !== "string"} fallback={<Words text={props.raw ?? ""} />}>
       <Show when={(read() as Spec).kind !== "stat"} fallback={<Stat spec={read() as Spec} />}>
-        <figure class="viz" ref={measure} role="group" aria-label={(read() as Spec).title ?? "Chart"}>
+        <figure class="viz" ref={measure} role="group" aria-label={(read() as Spec).title ?? tr("viz.chart.chart")}>
           <div class="vh">
             <Show when={(read() as Spec).title}>
               <figcaption class="vzt">{(read() as Spec).title}</figcaption>
             </Show>
-            <button type="button" class="ib vtb" aria-pressed={table() ? "true" : "false"} aria-label={table() ? "Show the chart" : "Show as a table"} title={table() ? "Chart" : "Table"} onClick={() => setTable(!table())}>
+            <button type="button" class="ib vtb" aria-pressed={table() ? "true" : "false"} aria-label={table() ? tr("viz.chart.showTheChart") : tr("viz.chart.showAsATable")} title={table() ? tr("viz.chart.chart") : tr("viz.chart.table")} onClick={() => setTable(!table())}>
               <Ic i={table() ? "i-chart" : "i-tbl"} class="ic s" />
             </button>
           </div>

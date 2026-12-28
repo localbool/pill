@@ -182,7 +182,7 @@ test("the screens: the lane strip, the lane order, the phone's Find, the code ba
   assert.match(oc, /aria-controls=\{findOpen\(\) \? "oc-srch" : undefined\}/);
   assert.match(oc, /const closeFind = \(\) => \{\s*setFind\(""\);\s*setSearching\(false\);\s*findButton\?\.focus\(\);/);
   // P2-5: the phone's held bar keeps the whole title as its tooltip.
-  assert.match(oc, /<h1 class="tt who" tabindex="-1" title=\{title\(\)\}>/);
+  assert.match(oc, /<h1 class="tt who u-trail-who" tabindex="-1" title=\{title\(\)\}>/);
   // P2-1, M10, M11: a picked lane with nothing to list says so; Closed picked has no open pager; the lane is declared
   // before the effect that resets it.
   assert.match(oc, /<Show when=\{lane\(\) && !laneRows\(\)\}>\s*<p class="nil">No matching tasks<\/p>/);
@@ -203,8 +203,8 @@ test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow
   assert.match(css, /mask-image:linear-gradient\(to bottom,currentColor calc\(100% - 18px\),transparent\)/, "an 18px fade");
   // P2-5: two lines of title at most in the held bar, no padding under them for a cut line to show in.
   assert.match(css, /\.bd \.app\.r27\.phn>\.main\.s10e>\.pgh\.wrh>h1\.tt\.who\{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;margin-block:0 9px;padding-block:9px 0\}/);
-  // V1: under 600px of pane the strip and "Part of" go with the list.
-  assert.match(css, /@container mn \(max-width:599\.98px\)\{\.s10e\.tko>\.mh\.lh>:is\(\.cnt\.oc-strip,\.pto\)\{display:none\}\}/);
+  // V1: under 600px of pane the strip goes with the list.
+  assert.match(css, /@container mn \(max-width:599\.98px\)\{\.s10e\.tko>\.mh\.lh>\.cnt\.oc-strip\{display:none\}\}/);
   // M1: an empty facts list keeps r5a-work.css's hide (no hairline drawn for nothing).
   assert.match(css, /\.s10e \.tkd>\.tkf:has\(>\*\)\{display:block;/);
   assert.doesNotMatch(css, /\.tkd>\.tkf\{display:block/);

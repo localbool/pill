@@ -9,10 +9,12 @@ import type { PdfEditController, PendingSignature } from "./pdfEditController";
 import { addInkPoint, inkPath } from "./pdfEditModel";
 import type { Point } from "./pdfTypes";
 import { pullToClose } from "./pdfSheet";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export const SCRIPT_FACES = [
-  { id: "script", label: "Script", css: '"Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", "URW Chancery L", cursive' },
-  { id: "plain", label: "Plain", css: 'var(--u-sans, ui-sans-serif), system-ui, sans-serif' },
+  { id: "script", get label() { return t("deliverables.pdf.script"); }, css: '"Snell Roundhand", "Segoe Script", "Apple Chancery", "Brush Script MT", "URW Chancery L", cursive' },
+  { id: "plain", get label() { return t("deliverables.pdf.plain"); }, css: 'var(--u-sans, ui-sans-serif), system-ui, sans-serif' },
 ] as const;
 
 /**
@@ -126,9 +128,9 @@ export function PdfSignaturePad(props: { ctl: PdfEditController }) {
       <div class="pdfe-dialog" role="dialog" aria-modal="true" aria-labelledby="pdfe-sign-title" ref={(el) => (dialog = el)}>
         <span class="pdfe-grab" aria-hidden="true" />
         <header class="pdfe-dialog-head">
-          <h2 id="pdfe-sign-title">Your signature</h2>
-          <div class="pdfe-seg" role="tablist" aria-label="How to sign">
-            <For each={[{ id: "draw", label: "Draw" }, { id: "type", label: "Type" }] as const}>
+          <h2 id="pdfe-sign-title">{t("deliverables.pdf.yourSignature")}</h2>
+          <div class="pdfe-seg" role="tablist" aria-label={t("deliverables.pdf.howToSign")}>
+            <For each={[{ id: "draw", label: t("deliverables.pdf.drawIt") }, { id: "type", label: t("deliverables.pdf.typeIt") }] as const}>
               {(m) => (
                 <button type="button" role="tab" class="pdfe-chip" aria-selected={mode() === m.id ? "true" : "false"} data-autofocus={m.id === "draw" ? "" : undefined} onClick={() => setMode(m.id)}>
                   {m.label}
@@ -142,10 +144,10 @@ export function PdfSignaturePad(props: { ctl: PdfEditController }) {
           fallback={
             <div class="pdfe-type">
               <label class="pdfe-type-field">
-                <span class="dla-vh">Your name</span>
-                <input type="text" placeholder="Your name" autocomplete="name" value={name()} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && ready() && use()} />
+                <span class="dla-vh">{t("deliverables.pdf.yourName")}</span>
+                <input type="text" placeholder={t("deliverables.pdf.yourName")} autocomplete="name" value={name()} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && ready() && use()} />
               </label>
-              <div class="pdfe-seg" role="radiogroup" aria-label="Style">
+              <div class="pdfe-seg" role="radiogroup" aria-label={t("deliverables.pdf.style")}>
                 <For each={SCRIPT_FACES}>
                   {(f) => (
                     <button type="button" role="radio" class="pdfe-chip pdfe-face" aria-checked={face() === f.css ? "true" : "false"} style={{ "font-family": f.css }} onClick={() => setFace(f.css)}>
@@ -161,7 +163,7 @@ export function PdfSignaturePad(props: { ctl: PdfEditController }) {
             class="pdfe-pad"
             ref={(el) => (pad = el)}
             role="img"
-            aria-label="Signature pad: draw with a finger, a pencil or a mouse"
+            aria-label={t("deliverables.pdf.padSaid")}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               drawingNow = true;
@@ -187,15 +189,15 @@ export function PdfSignaturePad(props: { ctl: PdfEditController }) {
         <footer class="pdfe-dialog-foot">
           <Show when={mode() === "draw"}>
             <button type="button" class="dlv-btn" disabled={strokes().length === 0} onClick={() => setStrokes([])}>
-              Clear
+              {t("deliverables.sheet.clear")}
             </button>
           </Show>
           <span class="pdfe-grow" />
           <button type="button" class="dlv-btn" onClick={close}>
-            Cancel
+            {t("deliverables.cancel")}
           </button>
           <button type="button" class="dlv-btn is-primary" disabled={!ready()} onClick={use}>
-            Use signature
+            {t("deliverables.pdf.useSignature")}
           </button>
         </footer>
       </div>

@@ -17,6 +17,7 @@ import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { go } from "../route";
 import { openSystem } from "../settings/state";
+import { Crumbs } from "../kit/Crumbs";
 import { Sheet } from "../kit/Sheet";
 import { Ic } from "../ui";
 import { morePlaces, moreRowSignal } from "./dock";
@@ -47,13 +48,13 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
   const view = (showHealth: boolean) => {
     setHealthView(showHealth);
     flush();
-    document.querySelector<HTMLElement>(showHealth ? ".u-more .u-more-back" : ".u-more .u-more-health")?.focus();
+    document.querySelector<HTMLElement>(showHealth ? ".u-more .u-cr-a" : ".u-more .u-more-health")?.focus();
   };
   const said = () => (!well() ? faultText() || t("shell.health.attention") : (note() ?? t("shell.health.allWell")));
   /** A fault's last words, never cut: a long machine name before them is ("Rowan's upstairs… offline"). */
   const end = () => (!well() ? faultEnd(said()) : "");
   return (
-    <Sheet open={props.open} title={healthView() ? t("shell.health.health") : t("common.more")} onClose={props.onClose} class="u-more" initialFocus=".u-more-b">
+    <Sheet open={props.open} title={healthView() ? t("shell.health.health") : t("common.more")} onClose={props.onClose} class="u-more" initialFocus=".u-more-b" lead={<Crumbs trail={healthView() ? [{ key: "more", to: null, run: () => view(false), label: t("common.more"), icon: { kind: "sprite", i: "i-more" }, pending: false }] : []} />}>
       <Show
         when={healthView()}
         fallback={
@@ -117,10 +118,6 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
           </>
         }
       >
-        <button type="button" class="u-more-b u-more-back" onClick={() => view(false)}>
-          <Ic i="i-back" class="u-ic" />
-          <span>{t("shell.dock.backToMore")}</span>
-        </button>
         <div class="hp u-more-hp">
           <HealthPanel
             h={health()}

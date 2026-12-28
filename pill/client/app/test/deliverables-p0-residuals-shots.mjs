@@ -137,7 +137,7 @@ for (const [device, width, height] of [
       // Sent from there: the draft goes to the Hive, and the next theme starts with nothing waiting.
       await app.run(`${SEND}[0]?.click()`);
       await app.until(`${SEND}.length === 0`, 20_000).catch(() => {});
-      await app.run(`document.querySelector('.akn-focus .dlv-back, .akn-focus [aria-label="Back to the notice"]')?.click()`);
+      await app.run(`document.querySelector('.akn-focus .dlv-bar .u-cr-it[data-parent]>.u-cr-a')?.click()`);
 
       // 4. The member's own notice, from no thread: Start thread alone, no Comment.
       await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs", notice: ${J(mine)} } })`);

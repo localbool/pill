@@ -22,8 +22,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { BARS } from "./office-menu-bars-probe.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
-const read = (path) => readFileSync(new URL(`../src/deliverables/${path}`, import.meta.url), "utf8");
+const read = (path) => saidAtOnce(asEnglish(readFileSync(new URL(`../src/deliverables/${path}`, import.meta.url), "utf8"), { tr: "" }));
 
 // The one bar, as each stylesheet writes it.
 const WORD = "flex:none;display:inline-flex;align-items:center;min-height:28px;padding:0 10px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;cursor:pointer";

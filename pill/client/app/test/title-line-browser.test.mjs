@@ -6,8 +6,8 @@
 //   - a desktop and an iPad: Routines, Usage, Channel setup, the In-app chat, Queue and Roles have their name 28px from
 //     the pane's top (30 at most under a finger), the bars of the kit, the setup and the chat 56px tall;
 //   - an iPad's sidebar: Home's name and a project's hold one height;
-//   - a phone: Queue's and Roles' names stand in the screen's middle, and Back at its edge; right to left (by `dir` and by
-//     the page's CSS `direction`) the name is in the middle too, Back at the right edge, and its chevron as far in from it as left to right.
+//   - a phone: Queue's and Roles' names stand at the start, on the page's 16px or right after their trail, which stands there;
+//     right to left (by `dir` and by the page's CSS `direction`) the same from the other side.
 //
 //   TITLE_LINE_SHOTS=<dir> node --test test/title-line-browser.test.mjs     pictures, and geometry.json, for the audit
 
@@ -43,17 +43,17 @@ const GEO = `(() => {
   const P = R(pane), B = R(bar), N = R(name.closest('.iac-who') ?? name);
   const words = document.createRange(); words.selectNodeContents(name);
   const W = R(words);
-  // Back's chevron: its square, and what is drawn in it, each by how far in it is from either edge of the screen.
-  const svg = bar.querySelector(':scope > .ib:first-child > svg'), ink = svg?.querySelector('use, path');
-  const inset = (e) => (e ? [r(R(e).left), r(innerWidth - R(e).right)] : null);
-  return { name: name.textContent.trim(), bar: r(B.height), line: r((N.top + N.bottom) / 2 - P.top), start: r(W.left - P.left), back: ((b) => (b ? r(R(b).left) : null))(bar.querySelector(':scope > .ib:first-child')), backEnd: ((b) => (b ? r(innerWidth - R(b).right) : null))(bar.querySelector(':scope > .ib:first-child')), chevron: inset(svg), ink: inset(ink), centre: r((W.left + W.right) / 2 - innerWidth / 2) };
+  // A phone's trail, where there is one: where its first letter and its end are, in from either edge of the screen.
+  const inset = (x) => [r(x.left), r(innerWidth - x.right)];
+  const nav = [...bar.querySelectorAll('nav.u-cr')].filter(shown)[0];
+  return { name: name.textContent.trim(), bar: r(B.height), line: r((N.top + N.bottom) / 2 - P.top), start: r(W.left - P.left), words: inset(W), up: nav ? inset(R(nav.querySelector('.u-cr-a'))) : null, upEnd: nav ? inset(R(nav)) : null };
 })()`;
 
 /** The sidebar's head: Home's name or a project's. */
 const HEAD = `(() => { const e = [...document.querySelectorAll('.app.r27 > .col > .pj')].find((x) => x.getClientRects().length); return e ? Math.round(e.getBoundingClientRect().height * 10) / 10 : null; })()`;
 
 for (const { view, w, h, finger, phone } of process.env.CHROME ? VIEWS : []) {
-  test(`${view} (${w}x${h}, ${finger ? "a finger" : "a mouse"}), Ink and Paper: ${phone ? "a section's name in the middle of its bar" : "every name on one line"}`, { timeout: 600_000 }, async (t) => {
+  test(`${view} (${w}x${h}, ${finger ? "a finger" : "a mouse"}), Ink and Paper: ${phone ? "a section's name from the start of its bar, after its trail" : "every name on one line"}`, { timeout: 600_000 }, async (t) => {
     const app = await openApp({ width: w, height: h, plugins: true, hover: !finger, signal: t.signal });
     try {
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -103,20 +103,17 @@ for (const { view, w, h, finger, phone } of process.env.CHROME ? VIEWS : []) {
         const rolesRtl = phone ? await turned("roles") : {};
         const say = (key, what) => bad.push(`[${view} ${look} ${key}] ${what}`);
         if (phone) {
-          for (const [key, g] of Object.entries({ queue, roles })) {
-            if (Math.abs(g.centre) > 0.5) say(key, `the name ${g.centre}px off the screen's middle`);
-            if (g.back !== 0) say(key, `Back ${g.back}px from the screen's edge`);
-          }
-          for (const [key, ways] of Object.entries({ queue: queueRtl, roles: rolesRtl }))
-            for (const [way, g] of Object.entries(ways)) {
-              if (Math.abs(g.centre) > 0.5) say(`${key} rtl ${way}`, `the name ${g.centre}px off the screen's middle`);
-              if (g.backEnd !== 0) say(`${key} rtl ${way}`, `Back ${g.backEnd}px from the screen's right edge`);
-              // The box alone says nothing of the chevron in it. Turned by `dir` its drawing is mirrored too (rtl-chevrons.css).
-              const ltr = { queue, roles }[key];
-              if (!ltr.chevron || !(ltr.chevron[0] > 8)) say(key, `no chevron in from the edge: ${J(ltr.chevron)}`);
-              else if (Math.abs(g.chevron[1] - ltr.chevron[0]) > 0.5) say(`${key} rtl ${way}`, `the chevron ${g.chevron[1]}px in from the right edge, ${ltr.chevron[0]} from the left`);
-              if (way === "dir" && Math.abs(g.ink[1] - ltr.ink[0]) > 0.5) say(`${key} rtl ${way}`, `the chevron's point ${g.ink[1]}px in from the right edge, ${ltr.ink[0]} from the left`);
-            }
+          // From the start: the trail on the page's 16px, its name right after it; with none, the name there.
+          const holds = (key, g, start, end) => {
+            const first = g.up ?? g.words;
+            if (Math.abs(first[start] - 16) > 0.5) say(key, `starts ${first[start]}px in, not on the page's 16`);
+            const gap = g.up ? g.words[start] - (innerW - g.upEnd[end]) : 0;
+            if (gap < -0.5 || gap > 8.5) say(key, `the name ${gap}px after its trail`);
+          };
+          const innerW = w;
+          for (const [key, g] of Object.entries({ queue, roles })) holds(key, g, 0, 1);
+          for (const [key, ways] of Object.entries({ queue: queueRtl, roles: rolesRtl })) for (const [way, g] of Object.entries(ways)) holds(`${key} rtl ${way}`, g, 1, 0);
+          if (!roles.up) say("roles", "a project's Roles stands under its project");
           continue;
         }
         const setup = await at("channel-setup", `(location.hash = '#/assistant/lines/add', true)`, "Add a channel");

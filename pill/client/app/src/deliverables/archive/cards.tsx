@@ -7,6 +7,8 @@ import type { JSX } from "@solidjs/web";
 import { Glyph } from "../adapters/shared";
 import { sizeWords } from "../../files/progress";
 import { PREVIEW_ENTRY_MOST, TAR_MOST, TAR_UNPACKED_MOST } from "./formats";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export interface CardAct {
   label: string;
@@ -73,9 +75,9 @@ export function Bars(props: { n: number; label: string }): JSX.Element {
 
 /** Why a tar, or a file of an archive, is not shown for how large it is: the most there may be, as a figure (`no-too-large.test.mjs`). */
 export const LIMIT_LINE = {
-  "too-large": `No preview over ${sizeWords(TAR_MOST)}`,
-  "too-large-unpacked": `No preview over ${sizeWords(TAR_UNPACKED_MOST)} unpacked`,
-  "entry-too-large": `No preview over ${sizeWords(PREVIEW_ENTRY_MOST)}`,
+  get "too-large"() { return t("deliverables.archive.over", { size: sizeWords(TAR_MOST) }); },
+  get "too-large-unpacked"() { return t("deliverables.archive.overUnpacked", { size: sizeWords(TAR_UNPACKED_MOST) }); },
+  get "entry-too-large"() { return t("deliverables.archive.over", { size: sizeWords(PREVIEW_ENTRY_MOST) }); },
 } as const;
 
 /** A figure of an archive's; `dirs`: its folders, which give way where there is no room for all. */

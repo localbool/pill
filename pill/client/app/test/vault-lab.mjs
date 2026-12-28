@@ -99,7 +99,6 @@ const STUBS = {
     // What main's app imports of the line since VC-3's base (none of it reached by the lab's parts): stood in, inert.
     export const asked = () => Promise.reject(new Error("no hub"));
     export const editHub = () => ({ why: "no hub" });
-    export const filesOnNode = { recent: () => Promise.resolve(null), volumes: () => Promise.resolve(null), find: () => Promise.resolve(null) };
     export const hubConfig = () => null;
     export const lineDown = (e) => (e instanceof Error ? e.message : e) === "offline";
     export const lineTakesBytes = () => true;
@@ -165,7 +164,6 @@ const STUBS = {
     export const parentOf = () => null;
     export const replaceAddress = () => {};
     export const settingsPageOf = () => null;
-    export const setUpPlace = () => {};
     export const taskRefPlace = () => null;`,
   model: `
     const w = () => globalThis.__vault;

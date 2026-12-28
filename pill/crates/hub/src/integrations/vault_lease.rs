@@ -31,7 +31,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{ephemeral_env_reserved, host_matches_allowlist, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
+use pill_proto::integrations_exec::{env_name_ok, ephemeral_env_reserved, host_matches_allowlist, lease_env_never_taken, same_vault_server, vault_server_check, IntegrationOp, IntegrationResult, IntegrationRunSpec, SecretString, VaultKind, VAULT_SESSION_MOST_SECS};
 use pill_proto::*;
 use serde_json::Value;
 
@@ -910,6 +910,75 @@ fn bare_host(host: &str) -> &str {
 /// variables to containers its engine keeps, on disk too.
 const LEAVES_A_PROCESS: &[&str] = &["agent-browser", "blender", "comfyui", "docker", "flyctl", "shopify", "your-browser"];
 
+/// Why `integration` is never given a lease, where its program may keep it
+/// after its run ([`LEAVES_A_PROCESS`]).
+fn leaves_a_process(integration: &str) -> Option<String> {
+    LEAVES_A_PROCESS
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(integration.trim()))
+        .then(|| format!("{integration} may leave a program running that would keep the leased value after this call: a secret lease is never given to it"))
+}
+
+/// Why a vault's own run is never given a lease.
+pub(super) fn vault_takes_none(name: &str) -> String {
+    format!("{name} is read for a lease by the hub alone: a lease is given to the run that uses it")
+}
+
+/// Why no run of `entry` could ever be given a leased value, or none in
+/// `env`: what its manifest alone settles, whatever its profile, its call or
+/// its machine. A program that may keep it, a vault and an MCP server take
+/// none. Any other is held to the run's own check
+/// ([`ephemeral_env_reserved`]) with only what every run of the manifest
+/// sets: its program and its secrets' variables. What one profile adds is
+/// checked as the run is made ([`lease_for_exec`]). None too for a name the
+/// record refuses of any integration, with words of its own
+/// ([`lease_env_never_taken`]).
+fn never_takes(entry: &Entry, env: Option<&str>) -> Option<String> {
+    let name = entry.name();
+    if let Some(why) = leaves_a_process(&entry.id) {
+        return Some(why);
+    }
+    if VaultKind::of_integration(&entry.id).is_some() {
+        return Some(vault_takes_none(name));
+    }
+    if super::is_mcp(entry) {
+        return Some(format!("{name} is an MCP server, used through its MCP tools: a secret lease is given to a program's run or a job, never to it"));
+    }
+    let env = env.filter(|env| env_name_ok(env) && !lease_env_never_taken(Some(&entry.id), env))?;
+    let run = IntegrationRunSpec {
+        integration_id: entry.id.clone(),
+        program: entry.manifest.runtime.command().trim().to_owned(),
+        secret_envs: entry.manifest.secret_envs().into_iter().collect(),
+        ..IntegrationRunSpec::default()
+    };
+    if !ephemeral_env_reserved(&run, env) {
+        return None;
+    }
+    let why = if run.secret_envs.iter().any(|own| own.eq_ignore_ascii_case(env)) { "is what it signs in with, kept with its profile" } else { "is a setting of its own" };
+    Some(format!("{name} is never given a leased value as {env}, which {why}: use its profile's own sign-in, name another `env`, or leave `target_integration` out and use the lease in a `job_start`"))
+}
+
+/// Refuses a `secret_lease` part lent to one integration no run of which
+/// could take it ([`never_takes`]), as an ask is raised or changed: the
+/// record, which reads no manifest, would raise it, and the member would
+/// approve it in vain. An integration not in the catalog is left to its
+/// run. Nothing is said on a hub that offers no leases ([`FEATURE`]): a run
+/// or a job there is told that first ([`NOT_OFFERED`]).
+pub(crate) fn check_targets(way: &WayIn, parts: &[NewPart]) -> Result<(), Rejected> {
+    if !way.offers_feature(FEATURE) {
+        return Ok(());
+    }
+    for part in parts {
+        let PartSpec::SecretLease { target_integration: Some(target), env, .. } = &part.spec else { continue };
+        // As the record keeps it, and the run is looked up.
+        let known = way.custom_plugins.for_agents();
+        if let Some(why) = known.get(&target.trim().to_ascii_lowercase()).and_then(|entry| never_takes(entry, env.as_deref())) {
+            return Err(Rejected::invalid(why));
+        }
+    }
+    Ok(())
+}
+
 /// `integration_exec`'s `secret_lease`, checked and taken: the variable and
 /// value the run is given. Never for a program that may keep it after its
 /// run ([`LEAVES_A_PROCESS`]). Checked before it is taken (the lease is used
@@ -919,8 +988,8 @@ const LEAVES_A_PROCESS: &[&str] = &["agent-browser", "blender", "comfyui", "dock
 /// ([`ephemeral_env_reserved`], the machine's own check), and the machine
 /// gives a run a leased value and is there to be sent it.
 pub async fn lease_for_exec(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk, integration: &str, run: &IntegrationRunSpec, node: &NodeId) -> Result<(String, SecretString), String> {
-    if LEAVES_A_PROCESS.iter().any(|id| id.eq_ignore_ascii_case(integration.trim())) {
-        return Err(format!("{integration} may leave a program running that would keep the leased value after this call: a secret lease is never given to it"));
+    if let Some(why) = leaves_a_process(integration) {
+        return Err(why);
     }
     let binding = binding_for(way, thread, asked).await?;
     if let Some(target) = target_integration(way, &binding).await? {
@@ -2096,7 +2165,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_lease_for_an_integration_is_never_given_to_a_job() {
         let w = Opened::new("vault-target", "bao-leased-value-0123").await;
-        let part = json!([{ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/cf#token", "target_host": "api.cloudflare.com", "target_integration": "cloudflare", "ttl_secs": 600, "why": "Purge the cache", "env": "CLOUDFLARE_API_TOKEN" }]);
+        let part = json!([{ "kind": "secret_lease", "vault_integration": "openbao", "item_name": "secret/cf#token", "target_host": "api.cloudflare.com", "target_integration": "cloudflare", "ttl_secs": 600, "why": "Purge the cache", "env": "LEASED_VALUE" }]);
         let raised = w.way.send(Actor::Thread { thread: w.thread.clone() }, None, "ask.raise", json!({ "thread": w.thread, "title": "Lend the Cloudflare token?", "context": "Purging the cache needs the token for a minute; approving lends it to Cloudflare alone.", "blocking": false, "parts": part }), vec![]).await.unwrap();
         let Output::Raised { ask } = raised.output else { panic!() };
         w.way.send(w.member.clone(), None, "integration.secret_lease_unlock", json!({ "ask": ask.id, "part": "p1", "credential": "s.bao-token-value" }), vec![]).await.unwrap();
@@ -2335,6 +2404,111 @@ mod tests {
         assert_eq!(w.statuses().await, vec![Some(SecretLeaseStatus::Active)]);
         assert!(w.way.secret_leases.is_sealed(&w.leases[0].lease_id));
         w.end();
+    }
+
+    /// `#85507` M1: a target that takes no lease, and a variable its own
+    /// manifest sets, are known from the catalog as the ask is raised; and
+    /// nothing a real run would take is refused there.
+    #[test]
+    fn what_no_run_of_an_integration_takes_is_known_from_its_manifest() {
+        let of = |id: &str, env: Option<&str>| never_takes(catalog().get(id).unwrap(), env);
+        // Its own sign-in, and a name of its program's family.
+        for (id, env, why) in [("cloudflare", "CLOUDFLARE_API_TOKEN", "signs in with"), ("github", "GH_USER", "a setting of its own")] {
+            let said = of(id, Some(env)).unwrap_or_else(|| panic!("{id}: {env}"));
+            assert!(said.contains(env) && said.contains(why) && said.contains("`job_start`"), "{said}");
+        }
+        for env in [None, Some("LEASED_VALUE"), Some("CF_API_KEY"), Some("ORIGIN_CA_SECRET")] {
+            assert_eq!(of("cloudflare", env), None, "{env:?}");
+        }
+        // One no integration takes is the record's to refuse, in its words.
+        for env in ["PATH", "CLOUDFLARE_ZONE", "api_token"] {
+            assert_eq!(of("cloudflare", Some(env)), None, "{env}");
+        }
+        // Targets that take none, whatever its name, or with none named.
+        for env in [None, Some("LEASED_VALUE")] {
+            for id in LEAVES_A_PROCESS {
+                assert!(of(id, env).is_some_and(|why| why.contains("may leave a program running")), "{id}");
+            }
+            for id in ["bitwarden", "openbao"] {
+                assert!(of(id, env).is_some_and(|why| why.contains("by the hub alone")), "{id}");
+            }
+        }
+        let (mut servers, mut own, mut planned) = (0, 0, 0);
+        for entry in catalog().iter() {
+            if super::super::is_mcp(entry) {
+                servers += 1;
+                assert!(never_takes(entry, Some("LEASED_VALUE")).is_some(), "{}", entry.id);
+                continue;
+            }
+            let secrets = entry.manifest.secret_envs();
+            for env in &secrets {
+                own += 1;
+                assert!(lease_env_never_taken(Some(&entry.id), env) || never_takes(entry, Some(env)).is_some(), "{}: {env}", entry.id);
+            }
+            if never_takes(entry, None).is_some() {
+                continue;
+            }
+            let Ok(run) = super::super::plan_run(entry, "default", &["x".to_owned()]) else { continue };
+            planned += 1;
+            let program = run.program.to_ascii_uppercase();
+            let names = [format!("{program}_USER"), format!("{program}_TOKEN"), "GH_USER".into(), "NEW_PASSWORD".into(), "LEASED_VALUE".into(), "DB_USER".into()];
+            for env in secrets.iter().chain(&names) {
+                assert!(never_takes(entry, Some(env)).is_none() || ephemeral_env_reserved(&run, env), "{}: {env} is one its run takes", entry.id);
+            }
+        }
+        assert!(servers > 100 && own > 40 && planned > 80, "{servers} servers, {own} secrets, {planned} programs");
+    }
+
+    /// `#85507` M1: such an ask is refused as it is raised or changed, with
+    /// nothing raised; one its target could take is raised. On a hub that
+    /// offers no leases it is raised as it was: its run is told that first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lease_its_target_never_takes_is_refused_as_it_is_asked_for() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        for offered in [true, false] {
+            let w = Lent::on(if offered { "target-asked" } else { "target-unoffered" }, &thread, &["app-key-value-0"], offered).await;
+            let part = |target: Value, env: Value| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": "The key", "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "target_integration": target, "env": env });
+            let agent = Actor::Thread { thread: thread.clone() };
+            let raise = async |title: &str, parts: Value| w.way.send(agent.clone(), None, "ask.raise", json!({ "thread": thread, "title": title, "context": "Rotating the key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await;
+            let asks = async || w.way.record.read(|store| store.all::<Ask>()).await.unwrap().len();
+            let before = asks().await;
+            let refused = [
+                ("cloudflare", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
+                (" Cloudflare ", json!("CLOUDFLARE_API_TOKEN"), "signs in with"),
+                ("docker", json!("LEASED_VALUE"), "may leave a program running"),
+                ("openbao", json!("LEASED_VALUE"), "by the hub alone"),
+                ("telegram", Value::Null, "is an MCP server"),
+            ];
+            if !offered {
+                assert!(raise("Lend it to Cloudflare?", json!([part(json!("cloudflare"), json!("CLOUDFLARE_API_TOKEN"))])).await.is_ok());
+                w.end();
+                continue;
+            }
+            for (target, env, why) in &refused {
+                // Behind one that is fine, too.
+                let parts = json!([part(json!("cloudflare"), json!("LEASED_VALUE")), part(json!(target), env.clone())]);
+                let said = raise("Lend it?", parts).await.unwrap_err().to_string();
+                assert!(said.contains(why), "{target:?}: {said}");
+            }
+            assert_eq!(asks().await, before, "none was raised");
+            // One no integration takes keeps the record's own words.
+            let said = format!("{:?}", raise("Lend it?", json!([part(json!("cloudflare"), json!("PATH"))])).await.unwrap_err());
+            assert!(said.contains("`target_integration` may be given"), "{said}");
+            // Lent to none, its sign-in's name is a job's to take.
+            assert!(raise("Lend it to a job?", json!([part(Value::Null, json!("CLOUDFLARE_API_TOKEN"))])).await.is_ok());
+            let raised = raise("Lend it to Cloudflare?", json!([part(json!("cloudflare"), json!("NEW_API_TOKEN"))])).await.unwrap();
+            let Output::Raised { ask } = raised.output else { panic!() };
+            // Nor is it changed into one, by a part added or replaced.
+            for (field, id) in [("add_parts", "p2"), ("replace_parts", "p1")] {
+                let mut worse = part(json!("cloudflare"), json!("CLOUDFLARE_API_TOKEN"));
+                worse["id"] = json!(id);
+                let said = w.way.send(agent.clone(), None, "ask.update", json!({ "ask": ask.id, "reason": "Its own name", field: [worse] }), vec![]).await.unwrap_err().to_string();
+                assert!(said.contains("signs in with"), "{field}: {said}");
+            }
+            let PartSpec::SecretLease { env, .. } = part_of(&w.way, &ask.id).await else { panic!() };
+            assert_eq!(env.as_deref(), Some("NEW_API_TOKEN"));
+            w.end();
+        }
     }
 
     /// `#59115` Minor 2: a hub that does not offer leases says nothing of

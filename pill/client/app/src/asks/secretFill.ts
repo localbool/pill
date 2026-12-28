@@ -3,7 +3,7 @@
 // no field here: the composer reads this on every screen, and a secret's card is drawn on few.
 
 import type { Row } from "@pill/sync";
-import { keyHolds } from "./secretNames";
+import { keyHolds } from "./keyHolds";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const specOf = (p: Row) => (p.spec ?? {}) as Row;

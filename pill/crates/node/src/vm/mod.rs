@@ -37,6 +37,8 @@
 //! - `sessions`: a thread's harness sessions, which outlive its VM.
 //! - `paths`: the machine's paths as the guest and the helpers take them.
 //! - `af_unix`: the Unix sockets all of them speak over, Windows included.
+//! - `sockets`: where those are: in the node's data, or on Windows, where its
+//!   path is often too long for one, in a short folder of the node's own.
 //!
 //! A harness runs in its thread's VM or not at all, on every system: its own
 //! tools read and write files, so on the machine they would be the machine's,
@@ -70,6 +72,7 @@ pub mod paths;
 pub mod pool;
 pub mod reaper;
 pub mod sessions;
+pub mod sockets;
 mod translate;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -84,27 +87,7 @@ use serde::{Deserialize, Serialize};
 
 use config::Clock;
 use driver::{BootSpec, MicroVmDriver, NetSpec, Probe, Running, Share};
-
-/// Where a VM's harness's egress proxy listens: a folder of its own in the
-/// VM's folder, which `pill-vm-net` relays its gateway's egress port to.
-pub fn egress_socket(instance: &Path) -> PathBuf {
-    instance.join("egress").join("proxy.sock")
-}
-
-/// Makes the folder of a VM's egress socket, owner only.
-pub fn make_egress_dir(instance: &Path) -> std::io::Result<()> {
-    let dir = egress_socket(instance).parent().map(Path::to_owned).unwrap_or_else(|| instance.join("egress"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(&dir)?;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-    }
-    #[cfg(not(unix))]
-    {
-        af_unix::private_dir(&dir)
-    }
-}
+pub use sockets::short_socket_parents;
 
 /// The file in a VM's folder that says how its harness ran last.
 pub const MODE_FILE: &str = "harness-mode.json";
@@ -343,6 +326,8 @@ impl Full {
 /// The node's VMs.
 pub struct VmManager {
     data: PathBuf,
+    /// Where its sockets are.
+    sockets: sockets::Sockets,
     driver: Arc<dyn MicroVmDriver>,
     clock: Arc<dyn Clock>,
     /// The program the shims run (`pill-node`).
@@ -827,9 +812,10 @@ impl MicroVmDriver for NoDriver {
 /// Why a thread's folder is never shared into its VM, if it is not: the
 /// whole machine, the home folder or a folder that holds it (`/home`,
 /// `/Users`), a folder that holds the node's own data (its keys, its
-/// sessions, every other VM's disk), or any of that data but this thread's
-/// own folder, `<data>/threads/<key>` exactly (where a thread runs unless it
-/// names a folder). `key` is the thread the VM isolates.
+/// sessions, every other VM's disk) or its VMs' sockets
+/// ([`short_socket_parents`]), or any of that data but this thread's own
+/// folder, `<data>/threads/<key>` exactly (where a thread runs unless it names
+/// a folder). `key` is the thread the VM isolates.
 pub fn share_refused(folder: &Path, data: &Path, key: &str) -> Option<String> {
     share_checked(folder, data, key).err()
 }
@@ -915,6 +901,8 @@ fn share_checked_beside(folder: &Path, data: &Path, key: &str, homes: &[PathBuf]
         })
     };
     let (folder, data) = (looked_at(folder)?, looked_at(data)?);
+    // Pill's own data too, wherever the node's is: its VMs' short sockets.
+    let sockets = short_socket_parents().iter().map(|parent| looked_at(parent)).collect::<Result<Vec<PathBuf>, String>>()?;
     let homes = homes.iter().map(|home| looked_at(home)).collect::<Result<Vec<PathBuf>, String>>()?;
     if cfg!(windows) {
         if homes.is_empty() {
@@ -928,7 +916,7 @@ fn share_checked_beside(folder: &Path, data: &Path, key: &str, homes: &[PathBuf]
     }
     // Whatever the letter case, where the system does not tell it apart.
     let found = folder;
-    let homes: Vec<PathBuf> = homes.iter().map(|home| told(home)).collect();
+    let [homes, sockets] = [homes, sockets].map(|paths| paths.iter().map(|path| told(path)).collect::<Vec<PathBuf>>());
     let (folder, data) = (told(&found), told(&data));
     // This thread's own folder, when its key is one plain name: another
     // thread's, `threads/` itself or a path that climbs out are not it.
@@ -946,9 +934,9 @@ fn share_checked_beside(folder: &Path, data: &Path, key: &str, homes: &[PathBuf]
         Some("the home folder")
     } else if homes.iter().any(|home| home.starts_with(&folder)) {
         Some("a folder that holds the home folder")
-    } else if data.starts_with(&folder) {
+    } else if data.starts_with(&folder) || sockets.iter().any(|sockets| sockets.starts_with(&folder)) {
         Some("a folder that holds pill's own data")
-    } else if folder.starts_with(&data) && !is_own {
+    } else if (folder.starts_with(&data) && !is_own) || sockets.iter().any(|sockets| folder.starts_with(sockets)) {
         // Inside the node's data, only this thread's own folder is shared.
         Some("part of pill's own data")
     } else {
@@ -960,21 +948,13 @@ fn share_checked_beside(folder: &Path, data: &Path, key: &str, homes: &[PathBuf]
     }
 }
 
-/// `path` as it is compared with another: on Windows as NTFS compares names
-/// not in a case-sensitive folder, each character by its one capital (`ß`
-/// has none of its own there, and is itself).
+/// `path` as it is compared with another: on Windows in any letter case
+/// ([`paths::capitals`]).
 fn told(path: &Path) -> PathBuf {
     if !cfg!(windows) {
         return path.to_owned();
     }
-    let capital = |c: char| {
-        let mut capitals = c.to_uppercase();
-        match (capitals.next(), capitals.next()) {
-            (Some(one), None) => one,
-            _ => c,
-        }
-    };
-    path.to_string_lossy().chars().map(capital).collect::<String>().into()
+    paths::capitals(&path.to_string_lossy()).into()
 }
 
 /// Why a thread's folder is not shared though it was before, as a screen says
@@ -1090,6 +1070,7 @@ impl VmManager {
         let manager = Arc::new_cyclic(|me| Self {
             // As the helpers and the sockets take it.
             data: paths::plain(data),
+            sockets: sockets::Sockets::of(&paths::plain(data)),
             driver,
             clock,
             program,
@@ -1118,6 +1099,8 @@ impl VmManager {
             me: me.clone(),
         });
         manager.load_instances();
+        // Of VMs no folder is left of, whichever run of the node had them.
+        manager.unremoved.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(manager.sockets.sweep());
         manager
     }
 
@@ -1434,6 +1417,14 @@ impl VmManager {
                 let _ = at::remove_tree(&dir);
                 continue;
             };
+            // The one its folder has, whatever is written in there: its confined
+            // VMM may write that file, and the id says whose sockets it is let at.
+            // One whose name is no id is no VM's of this node's: left as it is.
+            let Some(id) = dir.file_name().and_then(|name| name.to_str()).filter(|name| sockets::only_a_name(name).is_ok()) else {
+                tracing::warn!(folder = %dir.display(), "a folder among the VMs' own has a name no VM has: not loaded");
+                continue;
+            };
+            meta.id = id.to_owned();
             // What an earlier run left running for it is stopped first: a
             // VM is never booted twice on one disk.
             linux::reap_stale(&dir);
@@ -1480,8 +1471,24 @@ impl VmManager {
         &self.data
     }
 
+    /// What a thread's commands and harness go to.
     pub fn exec_socket(&self) -> PathBuf {
-        self.data.join("vm").join("exec.sock")
+        self.sockets.exec()
+    }
+
+    /// Where the guest agent of VM `id` is reached.
+    pub fn guest_socket(&self, id: &str) -> PathBuf {
+        self.sockets.guest(id)
+    }
+
+    /// Where the network process of VM `id` listens for its VMM (Windows).
+    pub fn net_socket(&self, id: &str) -> PathBuf {
+        self.sockets.net(id)
+    }
+
+    /// Where the egress proxy of VM `id`'s harness listens.
+    pub fn egress_socket(&self, id: &str) -> PathBuf {
+        self.sockets.egress(id)
     }
 
     pub fn settings(&self) -> VmSettings {
@@ -1520,8 +1527,11 @@ impl VmManager {
             // Said as it is for a thread, to the hub too: none here.
             found = Probe::no(found.driver, why);
         }
-        // Nor is it said to be there before what its runs go to is.
-        if found.available && !unseen && !no_image && self.ran.load(Ordering::SeqCst) && self.open_socket().is_err() {
+        let sockets = if found.available { self.sockets.ready() } else { Ok(()) };
+        // Nor is it said to be there before what its runs go to is. (Where that
+        // has no place to be, this is said below.)
+        let no_place = sockets.is_err() && self.sockets.all_must_fit();
+        if found.available && !unseen && !no_image && !no_place && self.ran.load(Ordering::SeqCst) && self.open_socket().is_err() {
             found = Probe::no(found.driver, HARNESS_NOT_SET_UP);
         }
         if found.available {
@@ -1542,8 +1552,8 @@ impl VmManager {
                     Fetching::No => why,
                 };
                 found = Probe::no(found.driver, why);
-            } else if let Err(why) = driver::socket_fits(&image::instances_dir(&self.data).join("vm-000000000000").join("guest.sock")) {
-                tracing::info!(error = %why, "the node's folder is too deep for a VM's sockets");
+            } else if let Err(why) = sockets {
+                tracing::info!(error = %format!("{why:#}"), "the node's folder is too deep for a VM's sockets");
                 found = Probe::no(found.driver, "pill's folder on this machine is too deep for an Isolated VM");
             }
         }
@@ -2189,7 +2199,7 @@ impl VmManager {
             // isolation it got is written.
             ("PILL_VM_SOCKET".to_owned(), self.exec_socket().to_string_lossy().into_owned()),
             // None with the VM's network off: the guest has no way to it.
-            ("PILL_VM_EGRESS".to_owned(), if self.network_of(&meta).on { egress_socket(&vm.dir).to_string_lossy().into_owned() } else { String::new() }),
+            ("PILL_VM_EGRESS".to_owned(), if self.network_of(&meta).on { self.egress_socket(&meta.id).to_string_lossy().into_owned() } else { String::new() }),
             ("PILL_VM_MODE_FILE".to_owned(), vm.dir.join(MODE_FILE).to_string_lossy().into_owned()),
         ]);
         // What the engine starts each harness by: with its VM, in the one map,
@@ -2260,13 +2270,20 @@ impl VmManager {
             .map_err(anyhow::Error::msg)?;
         let network = self.network_of(&meta);
         let net = if network.on { self.driver.net_program() } else { None };
-        if net.is_some() {
-            // Before `pill-vm-net` starts and seals its file system: the
-            // folder of the egress proxy's socket must be there for its
-            // rule to hold (`egress_socket`).
-            make_egress_dir(&vm.dir)?;
-        }
-        let network = net.as_ref().map(|program| NetSpec { program: program.clone(), mac: driver::mac_for(&meta.id), lan: network.lan, tailnet: network.tailnet, log: vm.dir.join("net.log") });
+        // Before `pill-vm-net` starts and seals its file system: the folder of
+        // the egress proxy's socket must be there for its rule to hold.
+        self.sockets.make_for(&meta.id, net.is_some())?;
+        // Named only where they are not beside the log, where each is looked for.
+        let short = self.sockets.are_short();
+        let network = net.as_ref().map(|program| NetSpec {
+            program: program.clone(),
+            mac: driver::mac_for(&meta.id),
+            lan: network.lan,
+            tailnet: network.tailnet,
+            log: vm.dir.join("net.log"),
+            socket: short.then(|| self.net_socket(&meta.id)),
+            egress_socket: short.then(|| self.egress_socket(&meta.id)),
+        });
         let mut cmdline = format!("{} pill.vm={} pill.shares={}", image.manifest.cmdline, meta.id, mounts.join(",")).trim().to_owned();
         cmdline.push_str(&read_only_arg(&shares));
         if network.is_some() {
@@ -2275,6 +2292,7 @@ impl VmManager {
         Ok(BootSpec {
             id: meta.id.clone(),
             instance: vm.dir.clone(),
+            guest_socket: self.guest_socket(&meta.id),
             kernel: image.kernel(),
             kernel_format: image.manifest.kernel_format.clone(),
             initrd: image.initrd(),
@@ -2568,7 +2586,7 @@ impl VmManager {
         // the process: asked again for a while, then left to the loop.
         let until = tokio::time::Instant::now() + REMOVE_WITHIN;
         let mut backoff = driver::Backoff::new();
-        while let Err(err) = image::remove_instance(&self.data, id) {
+        while let Err(err) = self.remove_folders(id) {
             if !cfg!(windows) || tokio::time::Instant::now() >= until {
                 self.unremoved.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id.to_owned());
                 if cfg!(windows) {
@@ -2824,10 +2842,17 @@ impl VmManager {
         }
     }
 
+    /// Removes the folder of VM `id`, which has stopped, and its sockets': each
+    /// whatever becomes of the other.
+    fn remove_folders(&self, id: &str) -> std::io::Result<()> {
+        let folder = image::remove_instance(&self.data, id);
+        folder.and(self.sockets.remove_for(id))
+    }
+
     /// Removes the folders of VMs stopped that would not go then.
     fn remove_leftovers(&self) {
         let mut left = self.unremoved.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        left.retain(|id| match image::remove_instance(&self.data, id) {
+        left.retain(|id| match self.remove_folders(id) {
             Ok(()) => {
                 tracing::info!(vm = id, "a stopped VM's folder went at last");
                 false
@@ -4643,6 +4668,7 @@ mod tests {
             let spec = BootSpec {
                 id: id.into(),
                 instance: dir.clone(),
+                guest_socket: dir.join("guest.sock"),
                 kernel: dir.join("kernel"),
                 kernel_format: None,
                 initrd: None,

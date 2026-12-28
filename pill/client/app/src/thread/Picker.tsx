@@ -132,8 +132,9 @@ function useHold(open: () => boolean, id: string): void {
  * `allowSpeed`: whether a speed may be picked (left out, yes); false where the hub takes none (a cleanup's model).
  * `allowSource`: whether the source may be picked (left out, no): only a thread's and a role's commands take one.
  * `revert`: counts the picks refused: each puts an open model picker back on `value` (`ModelPicker`).
+ * `heading`: where a pick on its way to the hub takes it: a pick back to `value` is then a change, and that pick again none.
  */
-export function Picker(props: { value: Choice; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: () => void; opener?: (open: () => boolean) => void }): JSX.Element {
+export function Picker(props: { value: Choice; heading?: PickValue | null; revert?: number; onChange: (c: Choice) => void; allowSpeed?: boolean; allowSource?: boolean; placeless?: boolean; modelless?: boolean; label?: string | ((v: PickValue, row: PickRow | null) => string); none?: string; clear?: string; side?: "top" | "bottom"; reaching?: Reaching; reachingIncomplete?: boolean; where?: Where; only?: (model: Row) => boolean; harnesses?: (harness: string) => boolean; onClose?: () => void; opener?: (open: () => boolean) => void }): JSX.Element {
   const m = useModel();
   // Targets only for a picker that places work; the others never read them.
   const targets = untrack(() => props.where && !props.placeless) ? useTargets(() => ({ project: props.where?.project ?? null, thread: props.where?.thread ?? null, fresh: props.where?.fresh === true })) : () => null;
@@ -513,7 +514,7 @@ export function Picker(props: { value: Choice; revert?: number; onChange: (c: Ch
           revert={props.revert}
           // A press on the row already chosen gives an equal value: no change, so nothing is sent (spec 5.4).
           onChange={(v) => {
-            if (!sameValue(readValue(v), readValue(props.value))) props.onChange(withModel(props.value, v));
+            if (!sameValue(readValue(v), readValue(props.heading ?? props.value))) props.onChange(withModel(props.value, v));
           }}
           none={props.none}
           clear={props.clear}

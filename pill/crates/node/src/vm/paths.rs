@@ -6,7 +6,7 @@
 //! with the verbatim prefix `\\?\`, which neither a Unix socket nor
 //! `pill-vm-krun` takes ([`plain`]).
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 /// `path` without Windows' verbatim prefix, where it names the same file
 /// without it: `\\?\X:\…` with every part a plain name. Any other path (a UNC
@@ -27,6 +27,62 @@ pub fn plain(path: &Path) -> PathBuf {
 /// it is where it cannot be resolved.
 pub fn resolved(path: &Path) -> PathBuf {
     plain(&std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned()))
+}
+
+/// What of `path` lies below `root` (empty: `root` itself), spelt as `path`
+/// spells it; none when it is not in `root`. On Windows in any letter case, and
+/// with the verbatim prefix or without it: a folder not made yet has no spelling
+/// of its own for the system to give, so a wall around one is held by this.
+/// (Where a folder does tell case apart, this takes two for one: right for what
+/// keeps others out, not for what lets them in.)
+pub fn below(path: &Path, root: &Path) -> Option<PathBuf> {
+    if ignores_case() { below_in_any_case(path, root) } else { path.strip_prefix(root).ok().map(Path::to_path_buf) }
+}
+
+/// Windows, and what a test has stand in for it.
+fn ignores_case() -> bool {
+    #[cfg(test)]
+    if super::sockets::testing::stands_in() {
+        return true;
+    }
+    cfg!(windows)
+}
+
+fn below_in_any_case(path: &Path, root: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    for of_root in root.components() {
+        if name_told(parts.next()?) != name_told(of_root) {
+            return None;
+        }
+    }
+    Some(parts.as_path().to_owned())
+}
+
+/// One part of a path as [`below`] compares it: a drive or a share is the same
+/// one with the verbatim prefix.
+fn name_told(part: Component) -> String {
+    let named = match part {
+        Component::Prefix(prefix) => match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => format!("{}:", char::from(drive)),
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(r"\\{}\{}", server.to_string_lossy(), share.to_string_lossy()),
+            _ => prefix.as_os_str().to_string_lossy().into_owned(),
+        },
+        part => part.as_os_str().to_string_lossy().into_owned(),
+    };
+    capitals(&named)
+}
+
+/// `text` as NTFS compares names not in a case-sensitive folder, each character
+/// by its one capital (`ß` has none of its own there, and is itself).
+pub(super) fn capitals(text: &str) -> String {
+    let capital = |c: char| {
+        let mut capitals = c.to_uppercase();
+        match (capitals.next(), capitals.next()) {
+            (Some(one), None) => one,
+            _ => c,
+        }
+    };
+    text.chars().map(capital).collect()
 }
 
 /// `path` as [`resolved`], or why the system would not say where it leads. A
@@ -103,6 +159,35 @@ fn guest_path_of_windows(path: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_below_a_folder_is_found_in_any_letter_case_and_only_there() {
+        let root = Path::new("/L/Pill/s");
+        for (path, rest) in [("/L/Pill/s", ""), ("/L/Pill/S", ""), ("/l/pill/S/New.json", "New.json"), ("/L/PILL/s/g/vm-A/g.s", "g/vm-A/g.s")] {
+            assert_eq!(below_in_any_case(Path::new(path), root), Some(PathBuf::from(rest)), "{path}");
+        }
+        for path in ["/L/Pill", "/L/Pill/ss", "/L/Pill/s.txt", "/L/Pill/app/s", "/M/Pill/s", "L/Pill/s"] {
+            assert_eq!(below_in_any_case(Path::new(path), root), None, "{path}");
+        }
+        // Elsewhere, two cases are two folders.
+        #[cfg(not(windows))]
+        assert!(below(Path::new("/L/Pill/s/x"), root).is_some() && below(Path::new("/L/Pill/S/x"), root).is_none());
+    }
+
+    /// One place has a verbatim name and a plain one, and a name Win32 would
+    /// read otherwise (one ending in a dot) only the verbatim.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_verbatim_prefix_makes_no_other_place() {
+        for (path, root) in [
+            (r"\\?\c:\Users\Ada\pill\S\x.", r"C:\Users\ada\Pill\s"),
+            (r"C:\Users\Ada\pill\S\x.", r"\\?\C:\Users\ada\Pill\s"),
+            (r"\\?\UNC\nas\Home\Pill\S\x.", r"\\NAS\home\Pill\s"),
+        ] {
+            assert_eq!(below(Path::new(path), Path::new(root)), Some(PathBuf::from("x.")), "{path}");
+        }
+        assert_eq!(below(Path::new(r"D:\Pill\s\x"), Path::new(r"C:\Pill\s")), None);
+    }
 
     #[test]
     fn a_windows_path_is_its_drive_under_mnt_in_the_guest() {

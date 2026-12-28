@@ -14,10 +14,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" });
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 const settle = async () => {
   for (let i = 0; i < 24; i++) await Promise.resolve();

@@ -9,7 +9,7 @@ import type { OnboardingStep } from "./onboarding/address";
 import { docked, isRoot } from "./shell/dock";
 import { isPopoutWindow } from "./shell/popoutDesktop";
 import { isMobileViewport } from "./thread/deskState";
-import { parentOf as folderOf } from "./files/explorer";
+import { parentOf as folderOf } from "./files/paths";
 import { entryShown } from "./shell/historyEntry";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 
@@ -511,7 +511,7 @@ let structure: Structure | null = null;
 /**
  * The structure registers itself as its module loads: this module never imports it, as it reads names and rows that
  * import this one (module cycles, test/module-init-cycles.test.mjs). With none (a unit test of the router alone) a
- * screen's parent is what it said (`setUpPlace`), else what its address tells (`parentOf`).
+ * screen's parent is what its address tells (`parentOf`).
  */
 export function registerStructure(s: Structure): void {
   structure = s;
@@ -577,9 +577,11 @@ const ours = (): NavState | null => {
 /** A stack of one: the address shown, its entry stamped as this load's first. */
 function freshStack(hash: string): void {
   const url = hash || "#/";
-  const own = beneath.get(cursor);
+  // (At load there is no stack yet, nor anything a step could have left behind.)
+  const on = entries.length ? shownOn() : cursor;
+  const own = beneath.get(on);
   // Only the shown screen's own entry says it: a second address typed over the first, before the answer, keeps it.
-  if (entryAt(cursor) === shown) letGoUnder = own ? { at: shown, under: own } : null;
+  if (entryAt(on) === shown) letGoUnder = own ? { at: shown, under: own } : null;
   entries = [norm(url)];
   jumped.clear();
   beneath.clear();
@@ -856,11 +858,12 @@ function closeOverFlow(target: Place, owns: Owns): void {
   if (!overFlow(k, next)) return goUpNow(target, Math.max(k, 1));
   const at = write(next);
   const first = cursor - k + 1;
-  const under = underFor(next, place(), beneath.get(cursor) ?? null, true);
+  const on = shownOn();
+  const under = underFor(next, place(), beneath.get(on) ?? null, true);
   leaving(next, true);
   lapsedOn = null;
   if (next.project !== place().project) the().view(next.project);
-  navigated(place(), next, { back: true });
+  navigated(place(), next, { back: true, at: on });
   show(next);
   stepping = { to: entryAt(first)!, timer: setTimeout(landed, 1500), left: true, then: at, by: first - cursor, on: first, under };
   history.go(first - cursor);
@@ -1012,29 +1015,10 @@ export function parentOf(p: Place): Place | null {
   }
 }
 
-/**
- * A screen that knows the place above it better than its address does (a sub-outcome's parent outcome, a Deliverable's
- * thread, a location's root in Files) says so here while it is shown, so every Back with nothing behind it agrees: the
- * header's, an edge swipe, Android's and the keyboard's. Kept for that one address only: once another screen is shown
- * it says nothing. `null` takes it back.
- */
-let upSet: { at: string; up: Place } | null = null;
-export function setUpPlace(up: Place | null, at: Place = place()): void {
-  const key = write(at);
-  // A screen above itself is none: its address's own parent stands.
-  if (up && write(up) !== key) upSet = { at: key, up };
-  else if (upSet?.at === key) upSet = null;
-  else return;
-  told();
-}
-/** The place `p`'s own screen said is above it (`setUpPlace`), if it did. */
-export function saidUp(p: Place): Place | null {
-  return upSet && upSet.at === write(p) ? upSet.up : null;
-}
 /** How many screens up from one are read. */
 const ABOVE_MAX = 16;
 /**
- * The screens above `p`, nearest first: the app's structure (`registerStructure`), else each one's own say or its address,
+ * The screens above `p`, nearest first: the app's structure (`registerStructure`), else each one's own address,
  * a loop never followed. A structure that could not be read never keeps a Back from going.
  */
 function aboveOf(p: Place, under: Under | null): Place[] {
@@ -1047,7 +1031,7 @@ function aboveOf(p: Place, under: Under | null): Place[] {
   }
   const out: Place[] = [];
   const seen = new Set<string>([write(p)]);
-  for (let at = saidUp(p) ?? parentOf(p); at && out.length < ABOVE_MAX && !seen.has(write(at)); at = saidUp(at) ?? parentOf(at)) {
+  for (let at = parentOf(p); at && out.length < ABOVE_MAX && !seen.has(write(at)); at = parentOf(at)) {
     seen.add(write(at));
     out.push(at);
   }
@@ -1241,8 +1225,8 @@ export function stepAhead(): number {
  * whenever the two agree.
  */
 let lapsedOn: number | null = null;
-/** The entry the screen shown stands on: the cursor's, but after a dropped step (`lapsedOn`). */
-const shownOn = (): number => lapsedOn ?? cursor;
+/** The entry the screen shown stands on: the cursor's, but after a dropped step (`lapsedOn`), or a refused one not undone (`restoring`). */
+const shownOn = (): number => lapsedOn ?? restoring?.home ?? cursor;
 /** The step landed (or never will: 1.5 s at most, a busy machine's traversal included): the moves asked meanwhile, in order. */
 function landed(): void {
   // A step that lands on the address already drawn (no hashchange will come): no move takes the swipe's or the
@@ -1924,7 +1908,8 @@ function guarded(next: Place, from: Place, move: () => void): void {
     const stray = takeStray();
     if (!stray) {
       if (!yes) return;
-      // The move is made from where the browser stands.
+      // The move is made from where the browser stands, and leaves the screen shown on its own entry all the same.
+      if (restoring && cursor !== restoring.home) lapsedOn = restoring.home;
       cameBack();
       return move();
     }
@@ -2005,8 +1990,7 @@ export function asJump<T>(fn: () => T): T {
 }
 /**
  * `via: "jump"`: opened by a jump across the app (Search, a link in a thread or a doc, an ask's card, a notice): told
- * by `currentEntryIsJump`. Kept on the session's entry only. (A desktop no longer draws a screen's own Back beside the
- * sidebar's for it, #38479: `shell/wideBack.ts`.)
+ * by `currentEntryIsJump`. Kept on the session's entry only.
  */
 export function go(to: Place, opts?: GoOpts, behind = 1): void {
   if (jumping > 0 && !opts?.replace) opts = { under: null, ...opts, via: "jump" };

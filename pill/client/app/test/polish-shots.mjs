@@ -84,7 +84,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       const part = rows(app.hub, "outcome").find((o) => o.title === "Dashboard ingress and client IP");
       const task = rows(app.hub, "item").find((i) => i.title === "Confirm the office address ranges");
       await app.run(`__pill.go({ project: ${JSON.stringify(cobalt)}, screen: { kind: "outcome", id: ${JSON.stringify(part.id)}${width > 600 ? `, item: ${JSON.stringify(task.id)}` : ""} } })`);
-      await app.until(width > 600 ? `!!document.querySelector('.main .mh.lh .pto .ln') && !!document.querySelector('.main .itm')` : `!!document.querySelector('.pto .ln')`);
+      await app.until(width > 600 ? `!!document.querySelector('.main nav.u-cr') && !!document.querySelector('.main .itm')` : `!!document.querySelector('.main nav.u-cr')`);
       await shot(width > 600 ? "outcome-partof-task" : "outcome-partof", mode);
     }
   } finally {

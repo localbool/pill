@@ -15,6 +15,7 @@ import { render } from "@solidjs/web";
 import { Show, createSignal } from "solid-js";
 import "virtual:nip-lab-css";
 import sprite from "../../../src/design/sprite.svg?raw";
+import { LabTrail } from "../labTrail";
 import { OutwardDraftPart } from "../../../src/asks/OutwardDraftPart";
 import { outwardDraftsOfferedBy } from "../../../src/asks/outwardDraftOffered";
 import { PreflightApprovalPart } from "../../../src/asks/PreflightApprovalPart";
@@ -336,20 +337,15 @@ const Shell = (p: { children: unknown }) => (
 const InboxPage = () => (
   <div class="main nar akv" data-ask={ASK.id} style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
     <Show when={phone}>
-      <header class="pgh">
-        <button type="button" class="ib akv-bk" aria-label="Back">
-          <Ic i="i-back" />
-        </button>
-        <h1 class="tt who one akv-t">{ASK.title}</h1>
+      <header class="pgh u-trail-h" data-trail="stacked">
+        <LabTrail />
+        <h1 class="tt who one akv-t u-trail-who">{ASK.title}</h1>
       </header>
     </Show>
     <Show when={!phone}>
-      <nav class="akv-nav" aria-label="Back">
-        <button type="button" class="lk akv-bk">
-          <Ic i="i-back" class="ic s" />
-          Inbox
-        </button>
-      </nav>
+      <div class="akv-nav" data-trail="stacked">
+        <LabTrail />
+      </div>
     </Show>
     <article class="akv-a" aria-labelledby="lab-h">
       <header class="akv-h">

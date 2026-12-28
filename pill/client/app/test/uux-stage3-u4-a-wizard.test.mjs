@@ -85,7 +85,9 @@ test("the frame: the desktop's bar and tool, the phone's step screens, Back and 
   assert.match(page, /<Skeleton lines=\{4\} \/>/, "loading: the bar and four skeleton lines");
   assert.match(page, /<Fail text=\{WORDS\.loadFailed\} label=\{WORDS\.tryAgain\}/);
   assert.equal(W.WORDS.loadFailed, "The channels did not load.");
-  assert.doesNotMatch(page.replace(/^\s*\/\/.*$/gm, ""), /stepper|crumb/i, "no stepper rail and no crumb");
+  assert.doesNotMatch(page.replace(/^\s*\/\/.*$/gm, ""), /stepper|class=.{0,40}crumb/i, "no stepper rail, and no crumbs of its own: the trail is the kit's");
+  assert.match(page, /bound = c\.to\?\.screen\.kind === "assistant" \? null : c;\s*up\(\);/, "a crumb to another screen (a pop-out's first) goes there, once the setup's own leaving let it");
+  assert.match(page, /onCancel=\{\(\) => \(\(bound = null\), dispatch\(\{ t: "keep" \}\)\)\}/, "kept: nowhere to go any more");
 });
 
 test("W8: the step's actions are the kit's foot bar on the phone, above the keyboard and the safe area", () => {
@@ -273,7 +275,7 @@ test("W6 Done: connected, how to write, New senders as one segmented control, th
   assert.deepEqual(W.NEW_SENDER_RULES().map((r) => r.name), ["Text me to approve", "Hold in Requests", "Ignore"], "the three shipped rules (ruling 12)");
   assert.deepEqual(M.ruleCommand("Telegram", "hold_silent"), { name: "assistant.line.update", args: { line: "Telegram", unknown: "hold_silent" } });
   assert.equal(W.doneHeading("Telegram"), "Telegram is connected");
-  assert.match(source("assistant/setup/ChannelSetup.tsx"), /if \(s\.open === "done"\) \{\s*if \(s\.channel\) toast\(`\$\{madeName\(s\)\} saved`\);\s*return toLines\(s\.channel\);\s*\}/, "Done leaves for the channel's row, saying it is saved");
+  assert.match(source("assistant/setup/ChannelSetup.tsx"), /if \(s\.open === "done"\) \{\s*if \(s\.channel\) toast\(`\$\{madeName\(s\)\} saved`\);\s*return out\(s\.channel\);\s*\}/, "Done leaves for the channel's row, saying it is saved");
 });
 
 // ------------------------------------------------------------------ W7: change and leave
@@ -416,15 +418,13 @@ test("step 1: Custom plugins under the services, Attach a plugin and Create a pl
   assert.match(CSS, /\.uw-attach \.stf \{\s*padding: 0 0 calc\(24px \+ var\(--u-safe-b, 0px\)\);\s*\}/, "room under the actions at the scroll's end");
 });
 
-test("step 1: Attach a plugin opens the shipped form in the page's place, Back to the wizard, then the new plugin at Connect", () => {
+test("step 1: Attach a plugin opens the shipped form in the page's place, the wizard in its trail, then the new plugin at Connect", () => {
   const page = source("assistant/setup/ChannelSetup.tsx");
   assert.match(page, /onAttach=\{openAttach\} onCreate=\{createPlugin\}/);
   assert.match(page, /const \[attaching, setAttaching\] = createSignal\(false/);
   assert.match(page, /title=\{attaching\(\) \? WORDS\.attachPlugin :/);
   assert.match(page, /sub=\{attaching\(\) \? undefined :/);
-  assert.match(page, /back=\{attaching\(\) \? \(\) => closeAttach\(\) :/);
-  assert.match(page, /backLabel=\{attaching\(\) \? WORDS\.title : undefined\}/, "Back to Add a channel");
-  assert.match(page, /deskBack=\{attaching\(\)\}/, "Back on the desktop too");
+  assert.match(page, /trail=\{<ScreenTrail here=\{\(\) => \(attaching\(\) \? \[\{ to: shownPlace\(\), key: "setup", run: closeAttach, label: WORDS\.title \}\] : \[\]\)\}/, "Add a channel stands above it, on every frame");
   assert.match(page, /<Show when=\{!attaching\(\)\}>\s*<Show\s+when=\{phone\(\)\}/, "no tool while the form is open");
   assert.match(page, /<Match when=\{attaching\(\)\}>\s*<div class="uw-attach">\s*<Show when=\{!reloadingAttach\(\)\} fallback=\{<Skeleton lines=\{3\} \/>\}>\s*\{attachForm\(\)\}/, "the form gives way to a skeleton while the catalog is read again");
   assert.match(page, /const attachForm = \(\) => \{\s*const gen = attachGen;\s*return <AttachPlugin kind="channel" done=\{\(attached\) => void finishAttach\(attached, gen\)\} \/>;/, "each form is drawn for its own opening");

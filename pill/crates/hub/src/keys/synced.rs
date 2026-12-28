@@ -5,9 +5,12 @@
 //! gone upstream; and the write-backs owed to two-way sources. Never a
 //! value: the item itself is sealed in `secret` as every secret is.
 
+use std::collections::HashSet;
+
 use pill_proto::vault::SyncState;
 use pill_proto::Millis;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 
 use super::{Keys, Typed};
 
@@ -26,6 +29,35 @@ pub(crate) const PROVENANCE_COLUMNS: [(&str, &str); 12] = [
     ("vault", "TEXT"),
     ("upstream_meta", "TEXT"),
 ];
+
+/// What `meta` notes what becomes of a disconnected source's items under,
+/// before its id ([`Keys::note_disposition`]).
+const DISPOSITION: &str = "vault_source_let_go:";
+
+/// What becomes of a source's items as the owner disconnects it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Disposition {
+    /// They go with it.
+    Drop,
+    /// They are the owner's own from then on, but for `valueless`, which have
+    /// no value here to keep, and go.
+    Keep { valueless: Vec<String> },
+}
+
+impl Disposition {
+    /// Those of a source's items `names` that go with it.
+    pub(crate) fn going<'a>(&self, names: &'a [String]) -> HashSet<&'a str> {
+        let names = names.iter().map(String::as_str);
+        match self {
+            Disposition::Drop => names.collect(),
+            Disposition::Keep { valueless } => {
+                let valueless: HashSet<&str> = valueless.iter().map(String::as_str).collect();
+                names.filter(|name| valueless.contains(name)).collect()
+            }
+        }
+    }
+}
 
 /// Where a synced item came from and how its sync stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -210,6 +242,58 @@ impl Keys {
         };
         let rows = stmt.query_map([source_id], |row| Ok((row.get::<_, String>(0)?, provenance_of(row, 1)?)));
         rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// The names of one source's items, or why they could not be read: for
+    /// what is let go of once none is left, where "not read" is never "none"
+    /// (as [`Keys::synced_items`] has it).
+    pub(crate) fn synced_names(&self, source_id: &str) -> Result<Vec<String>, String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let conn = self.conn();
+            let mut stmt = conn.prepare("SELECT m.name FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id = ?1 ORDER BY m.name")?;
+            let names = stmt.query_map([source_id], |row| row.get(0))?;
+            names.collect()
+        };
+        read().map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Every source something is kept of here: its key, an item it synced, or
+    /// a write-back owed to it.
+    pub(crate) fn vault_source_ids(&self) -> Result<Vec<String>, String> {
+        let read = || -> rusqlite::Result<Vec<String>> {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(
+                "SELECT substr(name, length(?1) + 1) AS id FROM secret WHERE substr(name, 1, length(?1)) = ?1 \
+                 UNION SELECT m.source_id FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id IS NOT NULL \
+                 UNION SELECT source_id FROM vault_sync_queue ORDER BY id",
+            )?;
+            let ids = stmt.query_map([pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX], |row| row.get(0))?;
+            ids.collect()
+        };
+        Ok(read().map_err(|err| format!("keys.db: {err}"))?.into_iter().filter(|id| !id.is_empty()).collect())
+    }
+
+    /// Notes, before the record lets source `id` go, what becomes of its
+    /// items, either way: should the hub stop on the way, its next start knows
+    /// ([`Keys::disposition`]). `None`: noted no more. It says nothing of a
+    /// source the record has.
+    pub(crate) fn note_disposition(&self, id: &str, disposition: Option<&Disposition>) -> Result<(), String> {
+        let name = format!("{DISPOSITION}{id}");
+        let done = match disposition {
+            Some(disposition) => {
+                let noted = serde_json::to_string(disposition).map_err(|err| err.to_string())?;
+                self.conn().execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![name, noted])
+            }
+            None => self.conn().execute("DELETE FROM meta WHERE name = ?1", [name]),
+        };
+        done.map(|_| ()).map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// What was to become of the items of source `id`, being let go
+    /// ([`Keys::note_disposition`]); none where nobody noted it.
+    pub(crate) fn disposition(&self, id: &str) -> Result<Option<Disposition>, String> {
+        let noted: Option<String> = self.conn().query_row("SELECT value FROM meta WHERE name = ?1", [format!("{DISPOSITION}{id}")], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))?;
+        noted.map(|noted| serde_json::from_str(&noted).map_err(|err| format!("keys.db: what becomes of the items of `{id}`: {err}"))).transpose()
     }
 
     /// The name a source's item (by the manager's id) is kept under.

@@ -103,7 +103,8 @@ export const ROUTES = (ids) => [
   { name: "days-sheet", hash: "#/settings/general", ready: `${PAGE} && ${ROW("Days begin in")}?.querySelector('button.us-row')?.disabled === false`, open: `(${ROW("Days begin in")}).querySelector('button.us-row, .us-row').click()`, opened: `!!document.querySelector('.u-sheet .u-sheet-b > .u-search')`, blur: true },
   { name: "integrations", hash: "#/settings/integrations", ready: `${PAGE} && !!document.querySelector('.us-page .u-search')` },
   ...(ids.project ? [{ name: "roles", hash: `#/p/${ids.project}/roles`, ready: `!!document.querySelector('.rlp .nst')`, page: ".rlp" }] : []),
-  { name: "new-project", hash: "", ready: `typeof __pill !== 'undefined'`, page: ".np-sh", open: `(document.querySelector('.rail button.npr') ? (document.querySelector('.rail button.npr').click(), true) : (window.__pillNewProject?.open(), true))`, opened: `!!document.querySelector('.u-sheet.np-sh .nst')`, blur: true },
+  // Its opener's own chunk loads after the page: pressed before it is there, nothing opens.
+  { name: "new-project", hash: "", ready: `typeof __pill !== 'undefined' && !!(document.querySelector('.rail button.npr') || window.__pillNewProject)`, page: ".np-sh", open: `(document.querySelector('.rail button.npr') ? (document.querySelector('.rail button.npr').click(), true) : (window.__pillNewProject?.open(), true))`, opened: `!!document.querySelector('.u-sheet.np-sh .nst')`, blur: true },
 ];
 
 /** A finger or a mouse, then the page at that size and mode, waited on until it is drawn (uux-coarse-fit.mjs's `at`). */

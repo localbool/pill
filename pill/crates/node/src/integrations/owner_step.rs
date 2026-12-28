@@ -1031,8 +1031,17 @@ async fn drive(session: Arc<Session>, mut child: tokio::process::Child, out: Std
         tokio::select! {
             biased;
             _ = cancel.changed() => {}
-            _turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
-                super::local_signin::signed_in_anew(&runner, &session.integration, &session.profile, &shared);
+            turn = runner.profile_lock(&session.integration, &session.profile).lock_owned() => {
+                // Off this thread: it waits for whatever else reads the
+                // database. The turn goes with it, held until it is done.
+                let (runner, integration, profile) = (runner.clone(), session.integration.clone(), session.profile.clone());
+                let anew = tokio::task::spawn_blocking(move || {
+                    let _turn = turn;
+                    super::local_signin::signed_in_anew(&runner, &integration, &profile, &shared);
+                });
+                if let Err(err) = anew.await {
+                    tracing::warn!(integration = %session.integration, profile = %session.profile, "whether a profile signed in anew still shares this machine's own sign-in could not be settled: {err}");
+                }
             }
         }
     }
@@ -2098,21 +2107,64 @@ mod tests {
         (said.id, said.reason)
     }
 
+    /// The next request made of a program that listens, and its line.
+    ///
+    /// But for a look by the Pill this test may itself run under: a node finds
+    /// the previews its threads' programs serve by asking each new port of
+    /// theirs for its `HEAD /` (`crates/preview/src/discovery.rs`), which is
+    /// passed over. A sign-in's return is a `GET`.
+    #[cfg(unix)]
+    async fn next_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
+        loop {
+            let (mut line, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                assert_ne!(line.read_buf(&mut head).await.unwrap(), 0, "{head:?}");
+            }
+            if !head.starts_with(b"HEAD / HTTP/1.1\r\n") {
+                return (line, head);
+            }
+        }
+    }
+
     /// The program's one request, and the answer it gives.
     #[cfg(unix)]
     async fn takes_one(listener: &tokio::net::TcpListener) -> String {
-        let (mut line, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept()).await.expect("it is handed its return").unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            assert_ne!(line.read_buf(&mut head).await.unwrap(), 0, "{head:?}");
-        }
+        let (mut line, head) = tokio::time::timeout(Duration::from_secs(10), next_request(listener)).await.expect("it is handed its return");
         line.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").await.unwrap();
         String::from_utf8(head).unwrap()
     }
 
     #[cfg(unix)]
     async fn handed_nothing(listener: &tokio::net::TcpListener) {
-        assert!(tokio::time::timeout(Duration::from_millis(300), listener.accept()).await.is_err(), "something reached it");
+        let until = tokio::time::Instant::now() + Duration::from_millis(300);
+        while let Ok(accepted) = tokio::time::timeout_at(until, listener.accept()).await {
+            let (mut line, _) = accepted.unwrap();
+            // One that says nothing reached it too.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") && tokio::time::timeout(Duration::from_secs(2), line.read_buf(&mut head)).await.is_ok_and(|read| read.is_ok_and(|read| read > 0)) {}
+            assert!(head.starts_with(b"HEAD / HTTP/1.1\r\n"), "something reached it: {}", String::from_utf8_lossy(&head));
+        }
+    }
+
+    /// A look by a Pill this runs under is no sign-in's return, before one or
+    /// after it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_for_previews_is_never_taken_for_a_return() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let asks = async |head: String| {
+            let mut line = tokio::net::TcpStream::connect(at).await.unwrap();
+            line.write_all(head.as_bytes()).await.unwrap();
+            line
+        };
+        let look = format!("HEAD / HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n", at.port());
+        let _looks = asks(look.clone()).await;
+        handed_nothing(&listener).await;
+        let _looks = asks(look).await;
+        let _returns = asks("GET /callback?code=c HTTP/1.1\r\n\r\n".into()).await;
+        assert!(takes_one(&listener).await.starts_with("GET /callback?code=c "));
     }
 
     /// Its true return is handed to it once, as one plain `GET`; another
@@ -2195,11 +2247,7 @@ mod tests {
             let (runner, session) = waits_at(&dir, name, "127.0.0.1", port).await;
             let program = answer.map(|answer| {
                 tokio::spawn(async move {
-                    let (mut line, _) = listener.accept().await.unwrap();
-                    let mut head = Vec::new();
-                    while !head.ends_with(b"\r\n\r\n") {
-                        assert_ne!(line.read_buf(&mut head).await.unwrap(), 0);
-                    }
+                    let (mut line, _) = next_request(&listener).await;
                     line.write_all(answer.as_bytes()).await.unwrap();
                 })
             });

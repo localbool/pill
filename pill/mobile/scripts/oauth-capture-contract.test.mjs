@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 
 const MOBILE = resolve(import.meta.dirname, "..");
@@ -26,6 +27,7 @@ const swiftPlugin = read("ios/PillNativePlugin/PillNativePlugin.swift");
 const kotlin = read(`${KOTLIN}/OauthCapture.kt`);
 const kotlinPlugin = read(`${KOTLIN}/PillNativePlugin.kt`);
 const kotlinTab = read(`${KOTLIN}/SignInTab.kt`);
+const KOTLIN_SOURCES = new Set([kotlin, kotlinPlugin, kotlinTab]);
 const rust = read("../desktop/src/oauth_capture.rs").split("#[cfg(test)]\nmod tests")[0];
 const README = read("README.md");
 const manifest = read("android/app/src/main/AndroidManifest.xml");
@@ -35,7 +37,7 @@ const match = (src, re, what) => assert.ok(re.test(src), `${what ?? "expected"}:
 const noMatch = (src, re, what) => assert.ok(!re.test(src), `${what ?? "unexpected"}: ${re}`);
 /** A function's code from its name to the next declaration at the same indent, comments and strings blanked. */
 function body(src, name) {
-  const code = swiftCode(src);
+  const code = (KOTLIN_SOURCES.has(src) ? kotlinCode : swiftCode)(src);
   const at = code.search(new RegExp(`\\bfunc?t?i?o?n? ${name}\\b|\\bfun ${name}\\b`));
   assert.notEqual(at, -1, `${name} is there`);
   const indent = /[^\n]*$/.exec(code.slice(0, at))[0].match(/^ */)[0];
@@ -69,7 +71,7 @@ test("the listener is bound to 127.0.0.1 alone, and never advertised", () => {
   // With it, iOS 27 drops every loopback connection unheard (found on a simulator; macOS lets them through).
   noMatch(ios, /acceptLocalOnly/);
   noMatch(ios, /\.service\b|NWListener\.Service|NetService|includePeerToPeer = true|\.any\)\)|IPv4Address\.any|IPv6Address\.any/);
-  const android = swiftCode(kotlin);
+  const android = kotlinCode(kotlin);
   assert.equal(android.match(/\bServerSocket\(/g)?.length, 1, "one listener");
   match(kotlin, /val server = ServerSocket\(\)\n[\s\S]{0,300}?server\.bind\(InetSocketAddress\(InetAddress\.getByName\("127\.0\.0\.1"\), ask\.port\)/);
   assert.equal(android.match(/\.bind\(/g)?.length, 1);
@@ -93,7 +95,7 @@ test("state is compared in constant time, and nothing compares it otherwise", ()
   match(body(read("ios/PillCore/Sources/PillCore/LoopbackMediaProxy.swift"), "matches"), /for i in 0\.\.<expected\.count \{\s*diff \|=/);
   match(body(kotlin, "isReturn"), /MessageDigest\.isEqual\(state\./);
   match(rust, /ct_eq\(expected\.state\.as_bytes\(\)\)/);
-  for (const [side, src] of [["iOS", swiftCode(swift)], ["Android", swiftCode(kotlin)]]) noMatch(src, /(ask|expected)\.state\s*[!=]=|[!=]=\s*(ask|expected)\.state\b/, side);
+  for (const [side, src] of [["iOS", swiftCode(swift)], ["Android", kotlinCode(kotlin)]]) noMatch(src, /(ask|expected)\.state\s*[!=]=|[!=]=\s*(ask|expected)\.state\b/, side);
   // A link back is held to the same check on both.
   match(body(swift, "returned"), /OauthQuery\.isReturn\(query, state: state\)/);
   match(body(kotlin, "returned"), /OauthCapture\.isReturn\(it, state\)/);
@@ -175,14 +177,14 @@ test("the page the browser is left on is the desktop's, with its headers and lim
   match(swift, /static func refusal\(_ status: Int\) -> Data \{\s*if status == 405 \{ return response\(status, type: "text\/plain", extra: "Allow: GET\\r\\n", body: reason\(status\)\) \}\s*return response\(status, type: "text\/html", body: page\(failed\)\)\s*\}/, "iOS: a refusal");
   match(kotlin, /fun refusal\(status: Int, words: PageWords = PageWords\.ENGLISH\): ByteArray =\s*if \(status == 405\) response\(status, "text\/plain", "Allow: GET\\r\\n", reason\(status\)\) else response\(status, "text\/html", "", page\(words\.failed, words\.lang\)\)/, "Android: a refusal");
   match(body(kotlin, "completion"), /return response\(\s*200,/);
-  for (const src of [swiftCode(kotlin), swiftCode(swift)]) noMatch(src, /\b30[1-8]\b/);
+  for (const src of [kotlinCode(kotlin), swiftCode(swift)]) noMatch(src, /\b30[1-8]\b/);
   for (const src of [swift, kotlin]) noMatch(src, /Location:|Refresh:|Open Pill/);
 });
 
 test("a sign-in's links stay native: never the page's, on either side", () => {
   for (const src of [swift, kotlin]) for (const link of ["pill://oauth-callback", "pill://oauth-done"]) assert.ok(src.includes(`"${link}"`), link);
   match(swiftCode(swiftPlugin), /if OauthLink\.isReturn\(text\) \{ return DispatchQueue\.main\.async \{ self\.signInLinkCame\(text, url\) \} \}\s*DispatchQueue\.main\.async \{ PillLinks\.shared\.open\(text\) \}/);
-  match(swiftCode(kotlinPlugin), /if \(OauthLink\.isReturn\(url\)\) return signInReturned\(url\)[\s\S]*?notifyListeners\(/);
+  match(kotlinCode(kotlinPlugin), /if \(OauthLink\.isReturn\(url\)\) return signInReturned\(url\)[\s\S]*?notifyListeners\(/);
   match(kotlinPlugin, /launchUrl = linkFrom\(launch\)\?\.takeUnless \{ OauthLink\.isReturn\(it\) \}/);
   match(manifest, /<data android:scheme="pill" \/>/);
 });
@@ -228,22 +230,22 @@ test("the sign-in page opens in the system's browser, and iOS keeps listening th
   match(ios, /beginBackgroundTask\(/);
   match(body(swiftPlugin, "enteringForeground"), /oauthCapture\.enteringForeground\(\)/);
   match(body(swiftPlugin, "safariViewControllerDidFinish"), /oauthCapture\.end\(/);
-  match(swiftCode(kotlinPlugin), /CustomTabsIntent\.Builder\(session\)/);
+  match(kotlinCode(kotlinPlugin), /CustomTabsIntent\.Builder\(session\)/);
   // A reload ends a sign-in, an iframe's load does not (`isLoading` is on for both).
   match(ios, /webView\.navigationDelegate = watch/);
   match(body(swiftPlugin, "webView"), /onStart\(\)\s*forward\?\.webView\?\(webView, didStartProvisionalNavigation: navigation\)/);
   noMatch(ios, /\.isLoading\b/);
-  for (const src of [ios, swiftCode(kotlinPlugin), swiftCode(kotlin)]) noMatch(src, /\bUIWebView\b|WKWebView\(|\bWebView\(context/, "never a web view of the app's own");
+  for (const src of [ios, kotlinCode(kotlinPlugin), kotlinCode(kotlin)]) noMatch(src, /\bUIWebView\b|WKWebView\(|\bWebView\(context/, "never a web view of the app's own");
 });
 
 test("the browser keeps Pill alive behind a sign-in's tab, through a service that does nothing", () => {
   match(kotlinTab, /KEEP_ALIVE = "android\.support\.customtabs\.extra\.KEEP_ALIVE"/);
-  match(swiftCode(kotlinPlugin), /SignInKeepAliveService\.keepAlive\(context, tab\.intent\)/);
+  match(kotlinCode(kotlinPlugin), /SignInKeepAliveService\.keepAlive\(context, tab\.intent\)/);
   const service = /<service\s+android:name="\.SignInKeepAliveService"[^>]*\/>/.exec(manifest)?.[0];
   assert.ok(service, "declared, with no intent filter of its own");
   match(service, /android:exported="true"/, "the browser is another app");
   // All any app gets by binding it is Pill running: no messenger, no call it answers.
-  const code = swiftCode(kotlinTab);
+  const code = kotlinCode(kotlinTab);
   // Started rather than bound, it stops at once and is never started again.
   match(
     code,
@@ -261,11 +263,11 @@ test("the bridge stays the main frame's alone, and nothing here is logged", () =
   // `store-hardening.test.mjs` proves the guard itself; this feature adds no way round it.
   match(read("ios/App/App/MainViewController.swift"), /controller\.add\(BridgeMessageGuard\(forward: handler, appOrigins: origins\), name: name\)/);
   for (const src of [swiftCode(swift), swiftCode(swiftPlugin)]) noMatch(src, /WKScriptMessageHandler|addScriptMessageHandler|userContentController/);
-  for (const src of [swiftCode(kotlin), swiftCode(kotlinPlugin)]) noMatch(src, /addJavascriptInterface|addWebMessageListener/);
+  for (const src of [kotlinCode(kotlin), kotlinCode(kotlinPlugin)]) noMatch(src, /addJavascriptInterface|addWebMessageListener/);
   // Capacitor would log each call's arguments (the state) and each event (the code).
   match(read("capacitor.config.ts"), /^\s*loggingBehavior: "none",$/m);
-  for (const src of [swiftCode(swift), swiftCode(kotlin), swiftCode(kotlinTab)]) noMatch(src, /\bprint\(|NSLog|os_log|Logger\b|\bLog\.|println/);
+  for (const src of [swiftCode(swift), kotlinCode(kotlin), kotlinCode(kotlinTab)]) noMatch(src, /\bprint\(|NSLog|os_log|Logger\b|\bLog\.|println/);
   const section = (src, from, to) => src.slice(src.indexOf(from), src.indexOf(to));
   noMatch(swiftCode(section(swiftPlugin, "// MARK: - Sign-ins", "// MARK: - Links and lifecycle")), /\bprint\(|NSLog|os_log|CAPLog/);
-  noMatch(swiftCode(section(kotlinPlugin, "-- sign-ins", "-- keyboard")), /\bLog\.|Logger\.|println/);
+  noMatch(kotlinCode(section(kotlinPlugin, "-- sign-ins", "-- keyboard")), /\bLog\.|Logger\.|println/);
 });

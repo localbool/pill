@@ -5893,3 +5893,81 @@ async fn only_the_refused_turns_own_end_lets_go_of_its_refusal() {
     }
     stopped(hub, dir).await;
 }
+
+/// An end accounted for before it is told (a reconcile read it first) ends
+/// nothing, and still lets go of the refusal of the very turn it ends. One of
+/// another turn lets go of none, nor does the last turn's own of the refusal
+/// of a turn begun after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_accounted_for_already_lets_go_of_its_own_turns_refusal_alone() {
+    let (hub, owner, dir) = hub_that_runs("refusal-told-end").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (what, own, refused_at, lifted) in [("its own", true, 1, true), ("another's", false, 1, false), ("begun since", true, 3, false)] {
+        let (thread, lost, second) = taken_second(&hub, &owner, &node, &format!("Refused, told: {what}")).await;
+        marks(&hub, &node, &thread, 1, begun_of(&second)).await;
+        hub.settle().await;
+        end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        hub.settle().await;
+        let last = row_of(&hub, &thread).await.last_turn.expect("the premise: it ended");
+        assert_eq!(last.turn, second, "{what}");
+        hub.tokens.refuse_node_turn(&thread, refused_at);
+        assert!(hub.tokens.is_refused_running(&thread), "the premise: {what}");
+        hub.transcripts.set(&thread, crate::transcripts::Meta::Told(2));
+        marks(&hub, &node, &thread, 2, ended_of(Some(if own { &second } else { &lost }), None)).await;
+        node.caught_up(&hub).await;
+        assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 2, "the premise: {what}");
+        assert_eq!(!hub.tokens.is_refused_running(&thread), lifted, "{what}");
+        let row = row_of(&hub, &thread).await;
+        assert_eq!((row.turn, row.last_turn), (None, Some(last)), "{what}: nothing else of it changes");
+    }
+    stopped(hub, dir).await;
+}
+
+/// The last turn's own end, told late, once the next turn was let in, handed
+/// and stopped before its node began it: that refusal, which still counts
+/// from the last turn's start, is the next turn's and stands, whether a
+/// reconcile accounted for the end first or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_turns_late_end_never_lets_go_of_the_running_turns_refusal() {
+    let (hub, owner, dir) = hub_that_runs("refusal-late-end").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for (what, accounted) in [("accounted for", true), ("not accounted for", false)] {
+        let (thread, _, second) = taken_second(&hub, &owner, &node, &format!("Refused next, {what}")).await;
+        marks(&hub, &node, &thread, 1, begun_of(&second)).await;
+        hub.settle().await;
+        end_turn(&hub, &thread, HowEnded::Interrupted).await;
+        hub.settle().await;
+        // Its end is written, its mark still on the way.
+        hub.nodes.outbox().drop_ends_of(&thread, true);
+        marks(&hub, &node, &thread, 2, ended_of(Some(&second), None)).await;
+        hub.settle().await;
+        hub.nodes.outbox().drop_ends_of(&thread, false);
+
+        say(&hub, &owner, &thread, "Third").await;
+        let start = node.started(&thread, 2).await;
+        node.answers(&hub, &start, None);
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &thread).await;
+        let third = row.turn.expect("the premise: the next turn runs");
+        assert_eq!(row.last_turn.map(|last| last.turn), Some(second.clone()), "the premise: {what}");
+        assert!(!hub.tokens.is_refused_running(&thread), "the premise: let in, nothing is refused: {what}");
+        stop(&hub, &owner, &thread).await;
+        within("the stop reaches its node", || async { node.told(&thread).contains(&"stop".to_owned()).then_some(()) }).await;
+        node.caught_up(&hub).await;
+        assert!(hub.tokens.is_refused_running(&thread), "the premise: {what}");
+        if accounted {
+            hub.transcripts.set(&thread, crate::transcripts::Meta::Told(2));
+        }
+        let view = hub.transcripts.view(&thread).unwrap();
+        assert_eq!((view.started_seq, view.told_seq), (1, if accounted { 2 } else { 0 }), "the premise: {what}");
+
+        tell(&hub, Msg::Mark { thread: thread.clone(), seq: 2, mark: ended_of(Some(&second), None) });
+        node.caught_up(&hub).await;
+        assert_eq!(hub.transcripts.view(&thread).unwrap().told_seq, 2, "it was read: {what}");
+        let row = row_of(&hub, &thread).await;
+        assert_eq!((row.state, row.turn), (ThreadState::Running, Some(third)), "{what}: the next turn is not ended");
+        assert!(hub.tokens.is_refused_running(&thread), "{what}: still refused");
+        assert!(hub.tokens.lift_refusal(&thread, 2), "{what}: by its turn alone, as that end is after what it counts from");
+    }
+    stopped(hub, dir).await;
+}

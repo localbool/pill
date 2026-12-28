@@ -47,8 +47,10 @@ export type { Kind, Directive, FileTarget, MediaAs } from "./fileLinks";
 import { absoluteIn, extOf, kindOf, nameOf, pathOfHref, PICTURE, MEDIA, HEIF, previewsBeside, mayDrawHeic, safeMediaType } from "./fileLinks";
 import type { Kind, MediaAs } from "./fileLinks";
 import { decodeHeic } from "./heicDecode";
-import { markFile } from "./explorer";
+import { markFile } from "./paths";
 import { openKey } from "./openKey";
+import "../i18n/catalogs/en/files";
+import { t, t as tr } from "../i18n/t";
 export { openKey } from "./openKey";
 
 /** What is read whole, at most. */
@@ -393,7 +395,7 @@ function begin(key: unknown, name: string): Open | null {
     if (opening !== open || open.ctl.signal.aborted) return;
     open.shown = true;
     const cancel = () => stopOpening(key);
-    toast({ id: OPENING_TOAST, text: `Opening ${nameOf(name)}…`, loading: true, duration: 0, actions: [{ label: "Cancel", run: cancel }], onDismiss: cancel });
+    toast({ id: OPENING_TOAST, text: t("files.open.openingName", { name: nameOf(name) }), loading: true, duration: 0, actions: [{ label: t("files.save.cancel"), run: cancel }], onDismiss: cancel });
   }, OPENING_SHOW_MS);
   opening = open;
   const { signal } = open.ctl;
@@ -476,7 +478,6 @@ export function showFile(target: DeliverableTarget, to: PictureNotesTo, name: st
     target,
     noteSink: sink,
     context: ask ? "ask" : (opts.context ?? "thread"),
-    backLabel: ask ? "Back to the ask" : "Back",
     ...(opts.title ? { title: opts.title } : {}),
     ...(opts.mime ? { mime: opts.mime } : {}),
     ...(opts.onClosed ? { onClosed: opts.onClosed } : {}),
@@ -812,7 +813,7 @@ async function saveKept(thread: string | null, id: string, name: string): Promis
   } catch (err) {
     t.done();
     if (isStop(err) || t.stopped()) return;
-    toast({ text: `Couldn't download ${name}: ${String((err as Error).message ?? err)}`, tone: "fault" });
+    toast({ text: tr("files.save.failedWhy", { name, why: String((err as Error).message ?? err) }), tone: "fault" });
   }
 }
 

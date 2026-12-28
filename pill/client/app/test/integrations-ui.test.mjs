@@ -386,8 +386,8 @@ const factRow = (k) => `[...${SEC}.querySelectorAll(':scope > .us-rows > li')].f
 const stateOf = `(() => { const li = ${factRow("Status")}; const s = li?.querySelector('.us-row-s'); return { word: li?.querySelector('.us-row-v')?.textContent.trim() ?? '', line: s?.textContent.trim() ?? '', fault: !!li?.querySelector('.us-row-v')?.classList.contains('fault'), red: !!s?.classList.contains('fault') }; })()`;
 /** The buttons of the section "Integration": Test now, Try now or Approve check, whichever its state offers. */
 const secButtons = `[...${SEC}.querySelectorAll('button')].map((b) => b.textContent.trim())`;
-/** Back, up to Integrations: the page's own (opened cold, the sidebar folded), else the sidebar header's beside it (#38479). */
-const BACK = `(document.querySelector('.us-page .u-bar [aria-label="Back to Integrations"]') ?? document.querySelector('.app.r27 > .sh > .sh-back[aria-label="Back to Integrations"]'))`;
+/** Up to Integrations: the crumb in the page's trail. */
+const BACK = `[...document.querySelectorAll('.us-page .u-bar .u-cr-a')].find((e) => e.textContent.trim() === 'Integrations')`;
 const button = (within, words) => `[...${within}.querySelectorAll('button')].find((b) => b.textContent.trim() === ${J(words)})`;
 const title = `document.querySelector('.us-page #us-t')?.textContent`;
 /** Everything readable under `sel`: its text and its labels. */
@@ -1165,15 +1165,14 @@ test("the rest of Settings to a finger at an iPad's 834 (coarse): the page's Bac
     const open = async (width, height, mode, finger, tab, ...path) => {
       await coarse(app, finger);
       await app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
-      // Integrations' list is opened cold, by a link straight to it: only then does the list of areas carry its own Back
-      // (with somewhere to go back to, the sidebar header's Back is the one Back, and the list has none beside it).
+      // Integrations' list is opened cold, by a link straight to it.
       const cold = tab === "Integrations" && !path.length;
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${cold ? `?cold=1${mode === "paper" ? "&mode=paper" : ""}` : mode === "paper" ? "?mode=paper" : ""}#/${cold ? "settings/integrations" : ""}` });
       await app.until(`typeof __pill !== 'undefined' && !!document.querySelector(${J(cold ? ".us-page #us-t" : ".col")}) && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
       assert.equal(await app.run(`matchMedia('(pointer: coarse)').matches`), finger, `${mode} ${width}: pointer coarse is ${finger}`);
       // Each by its address: Settings is a place (R12), and channels are the Assistant's (7.12, The place; 7.8).
       if (cold) {
-        assert.equal(await app.run(`!!document.querySelector('header.sh .sh-back')`), false, `${mode} ${width}: opened cold, the sidebar header has no Back`);
+        assert.equal(await app.run(`!!document.querySelector('.us-side [aria-label^="Back"], .us-page .u-bar > .u-cr')`), false, `${mode} ${width}: the list of areas has no Back, nor its first page a trail beside it`);
       } else if (tab === "Assistant") {
         await app.run(`__pill.go({ project: null, screen: { kind: "assistant", tab: "lines" } })`);
         await app.until(`!!document.querySelector('.main.asx .alp')`, 15_000);
@@ -1185,12 +1184,10 @@ test("the rest of Settings to a finger at an iPad's 834 (coarse): the page's Bac
     const clickDrawn = (e) => app.until(`(() => { const el = ${e}; if (!el) return false; el.click(); return true; })()`, 15_000);
     const measure = async (width, height, mode, finger) => {
       const got = {};
-      // Integrations, opened cold: the list of areas' Back (out of Settings, where the window had Close; 7.12, The place), the
-      // first page's section action, Add custom plugin (INTEGRATIONS_UNIFIED_SPEC 5.1), then a page's Back and Remove's
-      // dialog.
+      // Integrations, opened cold: the first page's section action, Add custom plugin (INTEGRATIONS_UNIFIED_SPEC 5.1), then a
+      // page's trail and Remove's dialog.
       await open(width, height, mode, finger, "Integrations");
       await app.until(`!!${connRow("Deploy tool")}`, 15_000);
-      got.close = await steady(app, tapsOf(`[document.querySelector('.us-side .us-side-name [aria-label^="Back"]')]`));
       // Add custom plugin is the toolbar's, beside the search (Direction C), no longer a section's action.
       got.heads = await steady(app, tapsOf(`[...document.querySelectorAll('.us-page .us-sec-h .us-sec-a, .us-page .um-int-top > .u-btn')]`));
       await clickDrawn(`${connRow("Deploy tool")}`);
@@ -1265,8 +1262,7 @@ test("the rest of Settings to a finger at an iPad's 834 (coarse): the page's Bac
     };
     const has = (got, mode, width) => {
       const at = `${mode} ${width}`;
-      assert.equal(got.close.length, 1, `${at}: the list of areas' Back`);
-      assert.equal(got.back.length, 1, `${at}: Back to Integrations`);
+      assert.equal(got.back.length, 1, `${at}: the trail to Integrations`);
       assert.ok(got.heads.some((b) => b.name === "Add custom plugin"), `${at}: ${J(got.heads)}`);
       assert.ok(got.chHeads.some((b) => b.name === "Add a channel"), `${at}: ${J(got.chHeads)}`);
       assert.ok(!got.chHeads.some((b) => b.name === "Create a plugin with an agent"), `${at}: ${J(got.chHeads)}`);
@@ -1292,15 +1288,15 @@ test("the rest of Settings to a finger at an iPad's 834 (coarse): the page's Bac
     const inline = (got) => [...got.choices.map((c) => ({ ...c, kind: "choice" })), ...got.lists.map((c) => ({ ...c, kind: "list" })), ...got.listSearch.map((c) => ({ ...c, kind: "search" })), ...got.ticks.map((c) => ({ ...c, kind: "tick" })), ...got.listFoot.map((c) => ({ ...c, kind: "foot" }))];
 
     // A switch keeps its track to a finger (its tap is a hit area around it): the same box under a mouse. The marks,
-    // Back and Close, are the kit's icon buttons, which grow to a finger's 44 on the desktop frame (spec 3.4; ruling
+    // Close among them, are the kit's icon buttons, which grow to a finger's 44 on the desktop frame (spec 3.4; ruling
     // 20: "only what is pressed grows") and are 32 under a mouse.
     const boxes = (got) => got.switches.map((c) => [c.name, c.w, c.h]);
-    const marks = (got) => [...got.close, ...got.back, ...got.stopsClose].map((c) => [c.name, c.w, c.h]);
+    const marks = (got) => got.stopsClose.map((c) => [c.name, c.w, c.h]);
     for (const mode of ["ink", "paper"]) {
       step(`834 coarse, ${mode}`);
       const finger = await measure(834, 1194, mode, true);
       has(finger, mode, 834);
-      assert.deepEqual([...finger.close, ...finger.back, ...finger.stopsClose, ...finger.switches].filter((c) => !c.tap), [], `${mode} 834 coarse: a mark or switch under a 44px tap`);
+      assert.deepEqual([...finger.back, ...finger.stopsClose, ...finger.switches].filter((c) => !c.tap), [], `${mode} 834 coarse: a mark or switch under a 44px tap`);
       assert.deepEqual([...finger.heads, ...finger.chHeads, ...finger.stops].filter((c) => c.h < 44), [], `${mode} 834 coarse: a button under 44px`);
       assert.deepEqual(finger.sheet.filter((c) => c.h < 44 || (c.icon && c.w < 44)), [], `${mode} 834 coarse: a Who uses it control under 44px`);
       assert.deepEqual(finger.options.filter((o) => o.h < 44), [], `${mode} 834 coarse: a search option under 44px`);
@@ -1321,7 +1317,8 @@ test("the rest of Settings to a finger at an iPad's 834 (coarse): the page's Bac
       console.log(`access ${mode}: ${J({ coarse834: inline(finger).map((c) => [c.kind, c.w, c.h, c.tap]), fine834: inline(mouse834).map((c) => [c.kind, c.w, c.h]), fine1440: inline(desk).map((c) => [c.kind, c.w, c.h]) })}`);
       const SHEET = { select: [null, 32], pick: [null, 24], trigger: [28, 28], search: [null, 28], chip: [null, 24], chipx: [20, 20], button: [null, 32] };
       for (const [at, got] of [[834, mouse834], [1440, desk]]) {
-        assert.deepEqual([...got.close, ...got.back, ...got.stopsClose].filter((c) => c.w !== 32 || c.h !== 32), [], `${mode} ${at} fine: a window mark not a mouse's 32x32`);
+        assert.deepEqual(got.stopsClose.filter((c) => c.w !== 32 || c.h !== 32), [], `${mode} ${at} fine: a window mark not a mouse's 32x32`);
+        assert.deepEqual(got.back.filter((c) => c.h !== 24), [], `${mode} ${at} fine: a crumb not a mouse's 24 high`);
         assert.deepEqual([...got.heads, ...got.chHeads, ...got.stops].filter((c) => c.h !== 32), [], `${mode} ${at} fine: a button not a mouse's 32px`);
         assert.deepEqual(got.sheet.filter((c) => (SHEET[c.kind][0] !== null && c.w !== SHEET[c.kind][0]) || c.h !== SHEET[c.kind][1]), [], `${mode} ${at} fine: a Who uses it control not a mouse's size`);
         assert.deepEqual(got.options.filter((o) => o.h !== 32), [], `${mode} ${at} fine: a search option not a mouse's 32px`);

@@ -7,7 +7,7 @@ import { createSignal } from "solid-js";
 import type { Row } from "@pill/sync";
 import type { useModel } from "../model";
 import { str } from "../ui";
-import { faultKindOf } from "./refusal";
+import { faultKindOf } from "./refusalWords";
 import { askNotesFor } from "./askNotes";
 import { aboutAsk } from "./askToast";
 import { moved, showToast, toastText } from "./focusQueue";

@@ -17,10 +17,10 @@ import type { JSX } from "@solidjs/web";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid/tabs";
 import type { Row } from "@pill/sync";
 import { ASSISTANT_TABS, go, goBack, phone } from "../route";
-import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
-import { backLabelFor, liveNames } from "../shell/backLabel";
+import { shownScreen } from "../shell/shownPlace";
 import type { AssistantTab } from "../route";
-import { detailBack, rootBack } from "../shell/wideBack";
+import { climb, isCrumbOf, type Crumb } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { useAssistantData } from "./data";
 import type { AssistantData } from "./data";
@@ -204,11 +204,17 @@ export function Assistant(): JSX.Element {
     if (p.kind === "back" && !detail) refocus(p.row);
     else if (p.kind === "detail" && detail) refocus();
   });
-  const backName = () => backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames);
-  // Closed off a phone by the sidebar's one Back, the keys or the browser's (the bar has none beside the sidebar's,
-  // #38479): focus to the row it was opened from, as the bar's Back does. Never for a close of the Assistant's own (an
-  // approve, a block, a revoke, the bar's Back), which says where focus goes itself, and only where focus is still on
-  // that Back or on nothing once the list is drawn (`refocus`): an Undo that took it meanwhile keeps it.
+  /** A crumb pressed: the list takes the keyboard back on the row this one was opened from. */
+  const goUp = (c: Crumb) => {
+    if (isCrumbOf(c, listPlace())) {
+      pendingFocus = { kind: "back", row: sel() };
+      ownClose = true;
+      return climb(c, { focus: false });
+    }
+    climb(c);
+  };
+  // Closed off a phone by the keys or the browser's Back: focus to the row it was opened from, as its trail does. Never for a close of the Assistant's own (an
+  // approve, a block, a revoke, a crumb), which says where focus goes itself, and only where focus is on nothing once the list is drawn (`refocus`): an Undo that took it meanwhile keeps it.
   let was: { tab: AssistantTab; sel: string | null } | null = null;
   createEffect(
     () => (ctx.stack() && !phone() ? { tab: tab(), sel: screen().sel ?? null } : null),
@@ -227,19 +233,13 @@ export function Assistant(): JSX.Element {
   // No channel yet: nothing can arrive, so there is nothing to approve. The walkthrough, until the first one is added.
   // Until the channels are read, neither the walkthrough nor the tabs: a workspace with channels never flashes it.
   const firstTime = () => !d.channelsRead() || d.channels().length === 0;
-  // The bar: Back (from what is open), the screen's one name, then (8px on) the tabs, and at its end the Assistant's
+  // The bar: the trail (over what is open), the screen's one name, then (8px on) the tabs, and at its end the Assistant's
   // model right before Pre-approve (R2). Under 520px, and on the phone, the tabs take their own row under it.
   const bar = (tabs?: JSX.Element) => (
           <header class="amh">
-            {/* Back: from what is open to its list. The phone's root is a root screen with the dock under it: no Back
-                (but in a pop-out: `rootBack`).
-                Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479). */}
-            <Show when={ctx.detail() ? detailBack() : rootBack()}>
-              <button type="button" class="ib" aria-label={backName()} title={backName()} onClick={() => back()}>
-                <Ic i="i-back" />
-              </button>
-            </Show>
-            <h1 id="as-h" class={{ amt: true }}>{phone() && ctx.detail() && shown() ? shown() : t("assistant.assistant")}</h1>
+            {/* What is open on its own stands under the Assistant's list; beside it, the list is there to press. */}
+            <ScreenTrail frame={() => ({ assistant: !ctx.detail() })} onGo={goUp} />
+            <h1 id="as-h" class={{ amt: true }}>{ctx.detail() && shown() ? shown() : t("assistant.assistant")}</h1>
             {tabs}
             {/* The Assistant's model: its one home, in the bar right before Pre-approve, on both frames (R2). */}
             <Show when={(listed() ?? []).some((x) => x.name === "Assistant model")}>
@@ -427,8 +427,8 @@ let refocusGen = 0;
 /**
  * After a pick, Back, or an approve, block or revoke changes what is open: focus goes to what is shown, never to the
  * page. One at a time (`stack`) with the list shown, to its row `row` (the one Back came from) or its first; otherwise
- * to the open one's heading, or the list's first row when nothing is open. `ifLost`: only while focus is on nothing, or on
- * the sidebar's Back that was pressed, once the frames have passed.
+ * to the open one's heading, or the list's first row when nothing is open. `ifLost`: only while focus is on nothing once
+ * the frames have passed.
  */
 export function refocus(row?: string | null, ifLost = false): void {
   // Only the newest call moves focus: an older one's frames, landing after it, never take focus back.
@@ -437,7 +437,7 @@ export function refocus(row?: string | null, ifLost = false): void {
     requestAnimationFrame(() => {
       if (gen !== refocusGen) return;
       const at = document.activeElement;
-      if (ifLost && at && at !== document.body && !at.matches(".sh-back")) return;
+      if (ifLost && at && at !== document.body) return;
       const rows = () => [...document.querySelectorAll<HTMLElement>(".asx .alp :is(.ait, .chrow)")];
       // Your channels share one row (UX-15): a `you-<n>` page goes back to that row, whichever channel it showed.
       const you = (id?: string) => !!id && /^you-\d+$/.test(id);

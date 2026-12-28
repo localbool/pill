@@ -5,6 +5,10 @@
 // of one. The words the card says (its state, its checks' rollup, its reviewers' verdicts, what moved in Compare) are made
 // here too, so the tests read them as they are. Pure: no page, no Solid.
 
+import "../../i18n/catalogs/en/files";
+import type { Key } from "../../i18n/types";
+import { t as tr } from "../../i18n/t";
+
 /** The media type the hub keeps a pull request snapshot under. */
 export const PR_MEDIA_TYPE = "application/vnd.pill.pull-request+json";
 
@@ -336,20 +340,20 @@ export function prRef(s: Pick<PullRequestSnapshotV1, "forge" | "number">): strin
 /** What a card's head says the deliverable is: a GitLab merge request, else a pull request. */
 export function prCardWord(d: { name?: string | null; source?: { kind?: string; provider?: string } | null } | null | undefined): string {
   const src = d?.source;
-  if (src?.kind === "provider" && src.provider === "gitlab") return "Merge request";
-  return /^\S+![0-9]+(?:\s|$)/.test(d?.name ?? "") ? "Merge request" : "Pull request";
+  if (src?.kind === "provider" && src.provider === "gitlab") return tr("files.pr.mergeRequest");
+  return /^\S+![0-9]+(?:\s|$)/.test(d?.name ?? "") ? tr("files.pr.mergeRequest") : tr("files.pr.pullRequest");
 }
 
 export function prStateLabel(s: PrState): string {
-  return s === "open" ? "Open" : s === "draft" ? "Draft" : s === "merged" ? "Merged" : "Closed";
+  return s === "open" ? tr("files.pr.open") : s === "draft" ? tr("files.pr.draft") : s === "merged" ? tr("files.pr.merged") : tr("files.pr.closed");
 }
 
 export function checkStateLabel(s: PrCheckState): string {
-  return s === "passed" ? "Passed" : s === "failed" ? "Failed" : s === "running" ? "Running" : s === "queued" ? "Queued" : s === "skipped" ? "Skipped" : "Cancelled";
+  return s === "passed" ? tr("files.pr.passed") : s === "failed" ? tr("files.pr.failed") : s === "running" ? tr("files.pr.running") : s === "queued" ? tr("files.pr.queued") : s === "skipped" ? tr("files.pr.skipped") : tr("files.pr.cancelled");
 }
 
 export function verdictLabel(v: PrVerdict): string {
-  return v === "approved" ? "Approved" : v === "changes_requested" ? "Changes requested" : "Commented";
+  return v === "approved" ? tr("files.pr.approved") : v === "changes_requested" ? tr("files.pr.changesRequested") : tr("files.pr.commented");
 }
 
 /** A file's change as its badge says it, one letter: Added, Modified, Removed, Renamed. */
@@ -358,7 +362,7 @@ export function fileStatusBadge(s: PrFileStatus): string {
 }
 
 export function fileStatusLabel(s: PrFileStatus): string {
-  return s === "added" ? "Added" : s === "modified" ? "Modified" : s === "removed" ? "Removed" : "Renamed";
+  return s === "added" ? tr("files.pr.added") : s === "modified" ? tr("files.pr.modified") : s === "removed" ? tr("files.pr.removed") : tr("files.pr.renamed");
 }
 
 /** A commit's short form: its first 7 characters. */
@@ -393,8 +397,8 @@ export function removedToken(n: number): string {
 
 /** How many files it changes (`6 files`); of a diff not read that names none, that it is short. */
 export function filesToken(s: DiffFigures): string {
-  if (diffUnread(s) && s.changed_files === 0) return "Diff truncated";
-  return `${figure(s.changed_files)} ${s.changed_files === 1 ? "file" : "files"}`;
+  if (diffUnread(s) && s.changed_files === 0) return tr("files.pr.diffTruncated");
+  return tr(s.changed_files === 1 ? "files.pr.fileOne" : "files.pr.fileMany", { n: figure(s.changed_files) });
 }
 
 /** The diff's tokens: `+120`, `−14`, `6 files`, a side with no line left out; of a diff not read, its files alone. */
@@ -404,13 +408,16 @@ export function diffTokens(s: DiffFigures): string[] {
 
 /** A commit count as its token says it (`3 commits`); "" when the forge said none. */
 export function commitsToken(n: number | null): string {
-  return n === null ? "" : `${figure(n)} ${n === 1 ? "commit" : "commits"}`;
+  return n === null ? "" : tr(n === 1 ? "files.pr.commitOne" : "files.pr.commitMany", { n: figure(n) });
 }
+
+/** The forge's own labels, as they are said here: compared by themselves (`mergeableFault`), never by these. */
+const MERGE_WORDS = { Clean: "files.pr.clean", Conflicts: "files.pr.conflicts", Blocked: "files.pr.blocked", Behind: "files.pr.behind" } as const satisfies Record<PrMergeLabel, Key>;
 
 /** Mergeability as one token: the forge's own label, else whether it merges, else Unknown. */
 export function mergeableToken(s: Pick<PullRequestSnapshotV1, "mergeable" | "mergeable_label">): string {
-  if (s.mergeable_label) return s.mergeable_label;
-  return s.mergeable === true ? "Mergeable" : s.mergeable === false ? "Not mergeable" : "Unknown";
+  if (s.mergeable_label) return tr(MERGE_WORDS[s.mergeable_label]);
+  return s.mergeable === true ? tr("files.pr.mergeable") : s.mergeable === false ? tr("files.pr.notMergeable") : tr("files.pr.unknown");
 }
 
 /** Whether the forge said how it stands while it may still merge: never `Unknown`, nor once it is merged or closed. */
@@ -441,24 +448,27 @@ export interface CheckRollup {
   counts: Record<PrCheckState, number>;
 }
 
+/** How many checks stand in a state, as a token: `1 failed`, `5 passed`. */
+export const checkCount = (state: PrCheckState, n: number): string => tr(`files.pr.count.${state}`, { n: String(n) });
+
 export function checkRollup(checks: readonly Pick<PrCheckSnapshot, "state">[]): CheckRollup {
   const counts: Record<PrCheckState, number> = { passed: 0, failed: 0, running: 0, queued: 0, skipped: 0, cancelled: 0 };
   for (const c of checks) counts[c.state]++;
-  const tokens = ROLLUP_ORDER.filter((s) => counts[s] > 0).map((s) => `${counts[s]} ${s}`);
-  if (!checks.length) return { tone: "none", word: "No checks", tokens, counts };
-  if (counts.failed > 0) return { tone: "fault", word: "Failing", tokens, counts };
-  if (counts.running > 0 || counts.queued > 0) return { tone: "wait", word: "Running", tokens, counts };
-  if (counts.cancelled > 0) return { tone: "wait", word: "Cancelled", tokens, counts };
-  return { tone: "ok", word: "Passing", tokens, counts };
+  const tokens = ROLLUP_ORDER.filter((s) => counts[s] > 0).map((s) => checkCount(s, counts[s]));
+  if (!checks.length) return { tone: "none", word: tr("files.pr.noChecks"), tokens, counts };
+  if (counts.failed > 0) return { tone: "fault", word: tr("files.pr.failing"), tokens, counts };
+  if (counts.running > 0 || counts.queued > 0) return { tone: "wait", word: tr("files.pr.running"), tokens, counts };
+  if (counts.cancelled > 0) return { tone: "wait", word: tr("files.pr.cancelled"), tokens, counts };
+  return { tone: "ok", word: tr("files.pr.passing"), tokens, counts };
 }
 
 /** Reviews as tokens, approvals first (`2 approved`, `1 changes requested`); none for no review. */
 export function reviewTokens(reviews: readonly Pick<PrReviewSnapshot, "verdict">[]): string[] {
   const n = (v: PrVerdict) => reviews.filter((r) => r.verdict === v).length;
   const out: string[] = [];
-  if (n("approved")) out.push(`${n("approved")} approved`);
-  if (n("changes_requested")) out.push(`${n("changes_requested")} changes requested`);
-  if (n("commented")) out.push(`${n("commented")} commented`);
+  if (n("approved")) out.push(tr("files.pr.approvedCount", { n: String(n("approved")) }));
+  if (n("changes_requested")) out.push(tr("files.pr.changesCount", { n: String(n("changes_requested")) }));
+  if (n("commented")) out.push(tr("files.pr.commentedCount", { n: String(n("commented")) }));
   return out;
 }
 
@@ -525,18 +535,17 @@ export function mergeMethods(forge: Forge): MergeMethod[] {
 
 /** A merge method as its picker names it. */
 export function mergeMethodLabel(m: MergeMethod): string {
-  return m === "squash" ? "Squash" : m === "merge" ? "Merge commit" : "Rebase";
+  return m === "squash" ? tr("files.pr.squash") : m === "merge" ? tr("files.pr.mergeCommit") : tr("files.pr.rebase");
 }
 
 /** What pressing Merge does with a method, as its button says it. */
 export function mergeActionLabel(m: MergeMethod): string {
-  return m === "squash" ? "Squash & merge" : m === "merge" ? "Merge commit" : "Rebase & merge";
+  return m === "squash" ? tr("files.pr.squashMerge") : m === "merge" ? tr("files.pr.mergeCommit") : tr("files.pr.rebaseMerge");
 }
 
 /** The second press, where Merge is confirmed in place: `Confirm squash & merge`. */
 export function mergeConfirmLabel(m: MergeMethod): string {
-  const a = mergeActionLabel(m);
-  return `Confirm ${a[0]!.toLowerCase()}${a.slice(1)}`;
+  return tr(m === "squash" ? "files.pr.confirmSquash" : m === "merge" ? "files.pr.confirmMerge" : "files.pr.confirmRebase");
 }
 
 /** What a first press of Merge was made on: any change to it (a method, a commit, a refresh) takes the press back. */
@@ -563,26 +572,29 @@ export function nextMergeMethod(methods: readonly MergeMethod[], at: MergeMethod
   return null;
 }
 
-/** The words an action leaves once the hub took it. */
+/** The words an action leaves in what is sent with it (an ask's answer, a review): English, as the forge and agents read it. */
 export const PR_DONE: Readonly<Record<PrAction, string>> = { approve: "Approved", request_changes: "Changes requested", merge: "Merged" };
+
+/** The words an action leaves once the hub took it, as the card says them. */
+export const prDone = (action: PrAction): string => tr(action === "approve" ? "files.pr.approved" : action === "merge" ? "files.pr.merged" : "files.pr.changesRequested");
 
 /**
  * What an action taken from an ask leaves: its word once the ask is settled with it; where the forge took it but the
  * ask was not settled (`settled: false`), what was done where, and that the ask is still open.
  */
 export function prDoneWord(action: PrAction, forgeName: string, settled: boolean | null | undefined): string {
-  return settled === false ? `${PR_DONE[action]} on ${forgeName} \u2014 ask still open` : PR_DONE[action];
+  return settled === false ? tr("files.pr.stillOpen", { done: prDone(action), forge: forgeName }) : prDone(action);
 }
 
 /** The outbound link's words: `Open on GitHub`. */
 export function openOnLabel(s: Pick<PullRequestSnapshotV1, "forge_name">): string {
-  return `Open on ${s.forge_name}`;
+  return tr("files.pr.openOn", { forge: s.forge_name });
 }
 
 /** What the hub's refusal says, verbatim; a call that never reached it says Not sent. */
 export function refusalWords(reason: string | null | undefined): string {
   const t = drawn(reason ?? "");
-  return t ? [...t].slice(0, 300).join("") : "Not sent";
+  return t ? [...t].slice(0, 300).join("") : tr("files.pr.notSent");
 }
 
 // ---------------------------------------------------------------------------------------------------- Compare
@@ -600,21 +612,21 @@ export interface PrDelta {
 export function prDeltas(before: PullRequestSnapshotV1, after: PullRequestSnapshotV1): PrDelta[] {
   const checks = (s: PullRequestSnapshotV1) => {
     const r = checkRollup(s.checks);
-    return r.tokens.length ? r.tokens : ["None"];
+    return r.tokens.length ? r.tokens : [tr("files.pr.none")];
   };
   const reviews = (s: PullRequestSnapshotV1) => {
     const t = reviewTokens(s.reviews);
-    return t.length ? t : ["None"];
+    return t.length ? t : [tr("files.pr.none")];
   };
   // A word where the forge said how it stands and it may still merge, else a dash, never Unknown.
   const merges = (s: PullRequestSnapshotV1) => [mergeableSaid(s) ? mergeableToken(s) : "\u2014"];
   const rows: PrDelta[] = [
-    { key: "state", label: "State", before: [prStateLabel(before.state)], after: [prStateLabel(after.state)], changed: false },
-    { key: "head", label: "Commit", before: [shortSha(before.head_sha) || "Unknown"], after: [shortSha(after.head_sha) || "Unknown"], changed: false },
-    { key: "diff", label: "Changes", before: diffTokens(before), after: diffTokens(after), changed: false },
-    { key: "checks", label: "Checks", before: checks(before), after: checks(after), changed: false },
-    { key: "reviews", label: "Reviews", before: reviews(before), after: reviews(after), changed: false },
-    { key: "mergeable", label: "Merge", before: merges(before), after: merges(after), changed: false },
+    { key: "state", label: tr("files.pr.state"), before: [prStateLabel(before.state)], after: [prStateLabel(after.state)], changed: false },
+    { key: "head", label: tr("files.pr.commit"), before: [shortSha(before.head_sha) || tr("files.pr.unknown")], after: [shortSha(after.head_sha) || tr("files.pr.unknown")], changed: false },
+    { key: "diff", label: tr("files.pr.changes"), before: diffTokens(before), after: diffTokens(after), changed: false },
+    { key: "checks", label: tr("files.pr.checks"), before: checks(before), after: checks(after), changed: false },
+    { key: "reviews", label: tr("files.pr.reviews"), before: reviews(before), after: reviews(after), changed: false },
+    { key: "mergeable", label: tr("files.pr.merge"), before: merges(before), after: merges(after), changed: false },
   ];
   for (const r of rows) r.changed = r.key === "head" ? before.head_sha !== after.head_sha : r.before.join("\n") !== r.after.join("\n");
   return rows;

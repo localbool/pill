@@ -414,9 +414,8 @@ export function SharedSurfaceHost(): JSX.Element {
               }}
               fallback={p().fallback}
               onClose={p().onClose}
-              onBack={p().onBack}
+              trail={p().trail}
               context={p().context}
-              backLabel={p().backLabel}
               closeLabel={p().closeLabel}
               pinned={p().pinned}
               delivered={p().delivered}

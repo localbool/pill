@@ -13,13 +13,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { docxOf, drawing, NS, para, section, words, zipOf } from "./docx-fixture.mjs";
 import { closureOf, closureOfAll } from "./office-closure.mjs";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(here, "../src/deliverables/office");
 const J = JSON.stringify;
 const [O, D, C] = await loadMany(["deliverables/office/officeOps", "deliverables/office/docModel", "deliverables/office/pictureChrome"]);
 
-const raw = (name) => readFileSync(resolve(OFFICE, name), "utf8");
+const raw = (name) => saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, name), "utf8"), { tr: "" }));
 const code = (name) =>
   raw(name)
     .replace(/\/\*[\s\S]*?\*\//g, "")

@@ -1341,13 +1341,13 @@ test("in the page: the edge follows the column in every frame and pointer, the w
       const [x, y] = await app.run(`(() => { const r = ${SPLIT}.getBoundingClientRect(); return [r.left + r.width / 2, 300]; })()`);
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       await app.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
-      for (let i = 1; i <= 4; i++) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x - i * 20, y, button: "left", buttons: 1 });
+      for (let i = 1; i <= 5; i++) await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x - i * 20, y, button: "left", buttons: 1 });
       const mid = await app.run(READ);
       check(mid, "mid-drag, narrow");
-      // 80px narrower crosses the fine steps between them (at 1440 the head is ~324 at rest, ~244 here): the tokens change.
+      // 100px narrower crosses a step between them (at 1440 the head is ~324 at rest, ~224 here): the tokens change.
       assert.notEqual(mid.sh.pw, rest.sh.pw, `the narrow head crossed a step: ${J({ rest, mid })}`);
-      assert.doesNotMatch(rest.sh.pw, /lt252/, `at rest the head is wider than 252: ${J(rest)}`);
-      assert.match(mid.sh.pw, /lt252/, `dragged narrow, it is under 252: ${J(mid)}`);
+      assert.doesNotMatch(rest.sh.pw, /lt236/, `at rest the head is wider than 236: ${J(rest)}`);
+      assert.match(mid.sh.pw, /lt236/, `dragged narrow, it is under 236: ${J(mid)}`);
       await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 });
       await app.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
       check(await app.run(READ), "let go where it began");

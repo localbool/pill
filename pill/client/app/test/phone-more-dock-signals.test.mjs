@@ -106,7 +106,7 @@ test("Home's failing routines: one predicate for the column's Routines mark and 
   assert.match(hook, /useRows\("run", \(\) => \(\{ kind: "run" \}\)\)/);
   assert.match(hook, /failingRoutines\(all\(\)\.filter\(\(r\) => listedRoutine\(r, null\)\), runs\(\)\)\.length/, "Home's own (listedRoutine at null), as More's Routines opens Home's screen");
   // The waiting count is the Assistant's own, the sidebar's.
-  assert.match(source("assistant/data.ts"), /export function useWaiting\(\): Accessor<number>/);
+  assert.match(source("assistant/act.ts"), /export function useWaiting\(\): Accessor<number>/);
 });
 
 test("the dock reads both once, while it is shown, sums them on More and hands them to its sheet", () => {

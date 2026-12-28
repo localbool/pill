@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from "node:util";
 import { gzipSync } from "node:zlib";
 import ts from "typescript";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
@@ -514,7 +515,7 @@ test("no viewer, card or trouble says a file is too large, nor sends a reader to
       }
       if (!/\.tsx?$/.test(f)) continue;
       const rel = relative(SRC, p);
-      const file = ts.createSourceFile(p, readFileSync(p, "utf8"), ts.ScriptTarget.ES2022, false, f.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      const file = ts.createSourceFile(p, asEnglish(readFileSync(p, "utf8"), { tr: "" }), ts.ScriptTarget.ES2022, false, f.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
       const see = (n) => {
         const words = ts.isStringLiteralLike(n) || ts.isJsxText(n) || n.kind === ts.SyntaxKind.TemplateHead || n.kind === ts.SyntaxKind.TemplateMiddle || n.kind === ts.SyntaxKind.TemplateTail ? n.text : "";
         if (/too (?:large|big)\b|Load preview \(|draws it all at once/i.test(words) && !UPLOADS.has(rel)) found.push(`${rel}: ${words.trim()}`);
@@ -524,6 +525,7 @@ test("no viewer, card or trouble says a file is too large, nor sends a reader to
     }
   };
   walk(SRC);
+  // The catalog's is a drag's (`files/desktopNative.ts`), as UPLOADS has it.
   // Between the reader and its caller alone: matched by the caller, which reads on by range (`shownOverLine`).
-  assert.deepEqual(found.sort(), ["deliverables/hubBridge.ts: Too large to show", "files/stream.ts: Too large to show", "files/threadFile.ts: Too large to show", "files/threadFile.ts: Too large to show"]);
+  assert.deepEqual(found.sort(), ["deliverables/hubBridge.ts: Too large to show", "files/stream.ts: Too large to show", "files/threadFile.ts: Too large to show", "files/threadFile.ts: Too large to show", "i18n/catalogs/en/filesScreen.ts: Too large to drag"]);
 });

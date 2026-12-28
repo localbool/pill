@@ -149,14 +149,16 @@ function keep(hub, name, bytes) {
  * a proposal waiting, the crop opens the head until the card has read the file and the proposal after, so a run that
  * must open one revision every time (webkit-qa/file-panel-equivalence.mjs) seeds none.
  */
-export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true, plain = false } = {}) {
+export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true, plain = false, in: into = null, askTitle: said = null, blocks = null } = {}) {
   // `plain`: titles as a person writes them, for pictures; else each run's are its own.
   const own = plain ? "" : ` ${Date.now().toString(36)}`;
+  const askTitle = said ?? `Sign off the Q4 budget${own}`;
+  // `in`: a thread there is already, in its own project; else one made for it in the first project.
   const projects = rows(hub, "project");
-  const project = projects[0]?.id ?? null;
+  const project = into ? (rows(hub, "thread").find((t) => t.id === into)?.project ?? null) : (projects[0]?.id ?? null);
   const title = `Budget review${own}`;
-  cmd(hub, "thread.create", { ...(project ? { project } : { project: null }), title, harness: "claude-code" });
-  const thread = rows(hub, "thread").find((t) => t.title === title)?.id;
+  if (!into) cmd(hub, "thread.create", { ...(project ? { project } : { project: null }), title, harness: "claude-code" });
+  const thread = into ?? rows(hub, "thread").find((t) => t.title === title)?.id;
   if (!thread) throw new Error("the thread was not made");
 
   const bytes = (proposal ? VERSIONS : VERSIONS.slice(0, -1)).map((v) => workbook(v));
@@ -202,7 +204,6 @@ export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true
   }
 
   // An ask in the thread that pins the head, and a notice that delivers it.
-  const askTitle = `Sign off the Q4 budget${own}`;
   cmd(
     hub,
     "ask.raise",
@@ -210,6 +211,7 @@ export function seedDeliverables(hub, { name = "Q4 budget.xlsx", proposal = true
       thread,
       title: askTitle,
       context: "The budget is ready for sign-off before the board pack goes out on Friday.",
+      ...(blocks ? { blocks } : {}),
       parts: [{ id: "ok", kind: "approve", action: "Approve the Q4 budget", does: "Sends rev 2 to the board pack.", where: "Q4 budget.xlsx", undo: "Ask for changes before Friday." }],
     },
     thread,

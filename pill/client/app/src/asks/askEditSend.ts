@@ -11,7 +11,7 @@ import { askEditPatch, draftOf, editRefusalWords, proposalOf } from "./askEdits"
 import type { Draft, Proposal } from "./askEdits";
 import { heldNow, heldOf, hold, refusedAsRewritten } from "./held";
 import { expectRev } from "./expect";
-import { REWRITTEN, isRewrittenRefusal } from "./refusal";
+import { REWRITTEN, isRewrittenRefusal } from "./refusalWords";
 import { fetchAsk } from "./askRow";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";

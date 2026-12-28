@@ -96,6 +96,17 @@ test("typed on one device, in the other's composer; sent there, gone from both",
     await other.run(type("From the second device"));
     await app.until(`${words} === "From the second device"`, 8_000);
 
+    step("changed there while a run of it is selected here: here in place, whole, and nothing said back");
+    await sleep(1_600);
+    await app.run(`(document.querySelector('#msg').focus(), document.getSelection().selectAllChildren(document.querySelector('#msg')), true)`);
+    await sleep(100);
+    const puts = await app.run(`${sent("composer_draft.")}.length`);
+    await other.run(type("From the second device, and more"));
+    await app.until(`${words} === "From the second device, and more"`, 8_000);
+    await sleep(1_500);
+    assert.deepEqual([await app.run(words), await other.run(words)], ["From the second device, and more", "From the second device, and more"]);
+    assert.equal(await app.run(`${sent("composer_draft.")}.length`), puts);
+
     step("a word being composed here is not touched by what is typed there, and stands once it is in");
     await sleep(1_600);
     await app.run(`(document.querySelector('#msg').focus(), true)`);

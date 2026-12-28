@@ -9,6 +9,8 @@ import { Ic } from "../../ui";
 import { DiffFigure, Disc, Faces, Ribbon, Ring, StatePill, TONE_HUE, Tally, type Mark } from "./prParts";
 import { addedToken, prDeltas, removedToken, shortSha, type PrDelta, type PullRequestSnapshotV1 } from "./prTypes";
 import { checkTallies, gateWord, mergeHeld, mergeWords, peopleHues, peopleOn, prTone, reviewSides, sizeTallies, type PrTone } from "./prVisual";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 type Side = "before" | "after";
 interface Sides {
@@ -104,7 +106,7 @@ function MoveTile(props: Sides & { d: PrDelta; hues: ReadonlyMap<string, number>
           </span>
         </Show>
         <Show when={props.d.key === "diff" && grew().length}>
-          <span class="fpr-size fpr-grew num" dir="ltr" title="Since the earlier revision">
+          <span class="fpr-size fpr-grew num" dir="ltr" title={t("deliverables.pr.sinceTheEarlierRevision")}>
             <For each={grew()}>{(t) => <span data-hue={t.startsWith("+") ? "go" : "stop"}>{t}</span>}</For>
           </span>
         </Show>
@@ -127,11 +129,11 @@ export function PullRequestCompare(props: Sides): JSX.Element {
   const moved = createMemo(() => prDeltas(props.before, props.after).filter((d) => d.changed).sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key)));
   const hues = createMemo(() => peopleHues([...peopleOn(props.after), ...peopleOn(props.before)]));
   return (
-    <section class="fpr-delta" data-kind="pull-request" aria-label="What changed">
+    <section class="fpr-delta" data-kind="pull-request" aria-label={t("deliverables.pr.whatChanged")}>
       <p class="fpr-revs num">
-        <span class="fpr-2">{`Rev ${props.before.revision}`}</span>
+        <span class="fpr-2">{t("deliverables.rev.is", { n: String(props.before.revision) })}</span>
         <Ic i="i-forward" class="u-ic s" />
-        <span>{`Rev ${props.after.revision}`}</span>
+        <span>{t("deliverables.rev.is", { n: String(props.after.revision) })}</span>
       </p>
       <ul class="fpr-moves">
         <For each={moved()}>{(d) => <MoveTile before={props.before} after={props.after} d={d} hues={hues()} />}</For>

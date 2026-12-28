@@ -537,7 +537,7 @@ test("the comment is one borderless box: its words, Attach and the mic on one ce
   assert.ok(has(note, ".bd .phn .akf-r>:is(.akna-clip,.vb)", "margin-block-end:0"), "the phone's, not lifted");
   const focusCoarse = atBlock(focus.slice(focus.lastIndexOf(coarse)), coarse);
   assert.ok(inBlock(focusCoarse, ".bd .akb-acts>:is(.btn,.lk)", "min-height:44px"), "the bar's 44px buttons");
-  assert.ok(inBlock(focusCoarse, ".bd .akv-nav>:is(.akv-bk.akv-bk,.akv-x),.bd .akv-acts>:is(.btn,.ib)", "min-height:44px"), "Back, Close and the title's actions");
+  assert.ok(inBlock(focusCoarse, ".bd .akv-nav>.akv-x,.bd .akv-acts>:is(.btn,.ib)", "min-height:44px"), "Close and the title's actions");
   // The mic's 44px outweighs 9c's 32px icon button and the phone's own.
   outweighs(".bd :is(.akf-r,.anote)>.vb>.ib", ".ib", board, "9c");
   outweighs(".bd :is(.akf-r,.anote)>.vb>.ib", ".phn .ib", board, "9c");

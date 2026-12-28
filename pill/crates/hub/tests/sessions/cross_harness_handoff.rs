@@ -32,8 +32,9 @@
 //! it; a resume its harness refuses on its first turn runs once more from
 //! the whole conversation alone; and a node that cannot leave its harness
 //! draining has a move over held work wait, as before. A move its node
-//! refused for the drain cap goes again once a slot is done draining; and
-//! a slot lost with its node is said lost once the node is back.
+//! refused for the drain cap goes again once a slot is done draining; one
+//! stopped early and made again keeps the slot it left as it was first left;
+//! and a slot lost with its node is said lost once the node is back.
 //!
 //! Run with `cargo test -p pill-hub --test sessions cross_harness_handoff::`.
 
@@ -991,6 +992,61 @@ async fn a_draining_slot_moves_at_once_on_its_own_lease_and_comes_back_resumed()
     assert!(whole.delta.is_none(), "never offered that resume again");
     assert_eq!(whole.to_harness, "mock");
     assert!(whole.earlier.contains("Again in b."), "{}", whole.earlier);
+}
+
+/// A move over held work stopped before its new harness wrote anything, and
+/// made again: the slot it left ran nothing meanwhile, so it stays kept, here
+/// and in the store, as it was first left. Gone back to while it still drains,
+/// its session is told of the stopped message too, which it never saw.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slot_handed_over_again_after_an_early_stop_is_told_all_it_never_saw() {
+    let scratch = Scratch::new("handoff-left-again");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS", "mock")]);
+    let mut client = hub.client();
+    for harness in ["mock", "b-harness"] {
+        client.harness(harness);
+    }
+    let mut node = speaking_draining(&hub).await;
+    let created = client.created("thread.create", json!({ "title": "Left again", "harness": "mock", "model": "m-1" }));
+    let thread: ThreadId = created.parse().unwrap();
+    let seq = holding_work(&mut client, &mut node, &created, &thread).await;
+    let kept = || {
+        let db = rusqlite::Connection::open(hub.data.join("transcripts.db")).unwrap();
+        db.query_row("SELECT through_seq FROM handoff_left_slots WHERE thread = ?1 AND slot = 'fg:mock'", [created.as_str()], |row| row.get::<_, i64>(0)).ok().map(|seq| seq as u64)
+    };
+
+    client.done("thread.send", json!({ "thread": created, "text": "Go on in b", "execution_target": { "harness": "b-harness", "model": "m-1" } }));
+    let (first, entries) = next_turn(&mut node, &thread).await;
+    let away = first.handoff.clone().expect("handed over over the work still running");
+    assert!(away.drains && away.through_seq > 0, "{away:?}");
+    send(&mut node, &thread, mark_piece(&thread, seq, started_in("b-harness"))).await;
+    send(&mut node, &thread, piece(&thread, seq + 1, said(member(), "Go on in b"))).await;
+    let seq = stopped(&mut client, &mut node, &created, &thread, seq + 2).await;
+    assert_eq!(handoff_state(&settled(&mut node, &thread, &running(&entries).key).await), Progress::Failed, "nothing was written there");
+    client.at_rest(&created, seq - 2, QUICK);
+    wait("the slot it left, kept", QUICK, || (kept() == Some(away.through_seq)).then_some(()));
+
+    client.done("thread.send", json!({ "thread": created, "text": "Where were we?" }));
+    let (second, entries) = next_turn(&mut node, &thread).await;
+    let again = second.handoff.clone().expect("handed over again");
+    assert_eq!(again.from_slot.as_deref(), Some("fg:mock"));
+    assert_eq!((again.through_seq, again.from_used_tokens), (away.through_seq, away.from_used_tokens), "the node is told where it was first left");
+    let seq = run(&mut node, &thread, seq, vec![said(member(), "Where were we?"), EntryBody::Text { text: "Done in b.".into() }]).await;
+    assert_eq!(handoff_state(&settled(&mut node, &thread, &running(&entries).key).await), Progress::Done);
+    // Nothing works in the background of b, where it runs now: only the slot
+    // it left still drains, so the move back is not held.
+    node.send(&NodeFrame::State(StateFrame { thread: thread.clone(), state: LiveState::Asleep, at: now_ms(), last_seq: seq - 1, holds_work: false, holds_background: false })).await;
+    node.flush().await;
+    client.at_rest(&created, seq - 2, QUICK);
+    wait("b holding no work", QUICK, || (client.thread(&created).0["holds_work"] != true).then_some(()));
+    assert_eq!(kept(), Some(away.through_seq), "kept as it was first left");
+
+    client.done("thread.send", json!({ "thread": created, "text": "Back to mock", "execution_target": { "harness": "mock", "model": "m-1" } }));
+    let (back, _) = next_turn(&mut node, &thread).await;
+    let delta = back.handoff.and_then(|handoff| handoff.delta).expect("its slot still drains: taken up again");
+    assert_eq!(delta.from_seq, away.through_seq);
+    assert!(delta.text.contains("Go on in b") && delta.text.contains("Where were we?") && delta.text.contains("Done in b."), "{}", delta.text);
+    assert!(!delta.text.contains("Started in the background"), "{}", delta.text);
 }
 
 /// Review 1 P2-1: a node that takes the hub's handoffs but cannot leave its

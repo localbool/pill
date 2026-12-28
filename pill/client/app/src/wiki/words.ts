@@ -582,26 +582,6 @@ export function searchWiki<P extends Topic & { summary?: unknown; body?: unknown
   return { hits, status };
 }
 
-// ------------------------------------------------------------------ the trail
-
-/** One part of a trail: a sub-wiki's name and its path. */
-export interface TrailPart {
-  name: string;
-  folder: string;
-}
-
-/**
- * The trail above a page or a sub-wiki (UNIFIED_SPEC 7.9, "Trail"): one part for each sub-wiki it sits in, from the
- * top down; none for a page at the top. Past four parts the middle ones fold into one "…" (`folded`), the first and
- * the last two staying.
- */
-export function trailOf(path: string): { head: TrailPart[]; folded: TrailPart[]; tail: TrailPart[] } {
-  // A page's sub-wikis, or a sub-wiki's own above it: either way every part of the path but its last.
-  const parts = foldersOf(path).map((f) => ({ name: subName(f), folder: f }));
-  if (parts.length <= 4) return { head: parts, folded: [], tail: [] };
-  return { head: parts.slice(0, 1), folded: parts.slice(1, -2), tail: parts.slice(-2) };
-}
-
 // ------------------------------------------------------------------ the move picker (A19 points 13, 15 to 18)
 
 /** One place a page can move to: `""` is the top of the wiki. `depth`: how many sub-wikis deep (0 at the top). */

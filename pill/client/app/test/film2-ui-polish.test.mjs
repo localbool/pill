@@ -117,12 +117,12 @@ const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom
 for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [390, 844, true]]) {
   const phone = width <= 600;
   // From INBOX_SPLIT_FROM (src/shell/inboxSplit.ts) the open ask stands beside the Inbox's list, so its head closes it
-  // (`.akv-x`); narrower, it takes the list's place: the phone's head goes back (`.akv-bk`), an iPad's leaves that to the
-  // sidebar's Back beside it (`.sh-back`), the one Back on screen (#38479).
+  // (`.akv-x`); narrower, it takes the list's place: its trail goes up to it, in
+  // the phone's bar and in the row over an iPad's title.
   const beside = width >= 1240;
   const pad = !phone && !beside;
-  const [away, awayName] = beside ? ["akv-x", "Close"] : pad ? ["sh-back", "The sidebar's Back"] : ["akv-bk", "Back"];
-  test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: the origin chip on its line, the stepper's chevrons, and the answer's toast ${phone ? "clear of Back, over the stepper" : "in the top right corner"}`, { timeout: 300_000 }, async (t) => {
+  const [away, awayName] = beside ? ["akv-x", "Close"] : ["u-cr-a", "The trail"];
+  test(`at ${width}${touch ? " (a finger)" : ""}, Ink and Paper: the origin chip on its line, the stepper's chevrons, and the answer's toast ${phone ? "clear of the trail, over the stepper" : "in the top right corner"}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, signal: t.signal });
     const view_ = width >= 1024 ? "desktop" : phone ? "phone" : "tablet";
     try {
@@ -195,7 +195,7 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
           const at = await app.run(`(() => { ${R}
             const card = document.querySelector('.u-toast-item[data-toast="asks-undo"]:not([data-leaving]) .u-toast-card');
             const v = ${view(next)};
-            const heads = [...document.querySelectorAll('.app.r27 > .sh > .sh-back'), ...v.querySelectorAll('.akv-bk, .akv-x, .akv-t, .akv-sp, .akv-sp > .ib, .akv-acts button')].filter((e) => e.getClientRects().length).map((e) => {
+            const heads = [...v.querySelectorAll('nav.u-cr .u-cr-a, .akv-x, .akv-t, .akv-sp, .akv-sp > .ib, .akv-acts button')].filter((e) => e.getClientRects().length).map((e) => {
               const r = R(e), hit = document.elementFromPoint(r.left + r.w / 2, r.top + r.h / 2);
               return { cls: String(e.className), label: e.getAttribute('aria-label') ?? '', ...r, hit: !!hit && e.contains(hit) };
             });
@@ -204,12 +204,11 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
           console.log(`  toast ${J(at)}`);
           assert.equal(at.act, "1", `${tag}: the stack says it holds an action`);
           assert.ok(at.heads.some((h) => new RegExp(`\\b${away}\\b`).test(h.cls)) && at.heads.some((h) => /akv-t/.test(h.cls)) && at.heads.some((h) => /akv-sp/.test(h.cls)), `${tag}: ${awayName}, the title and the stepper drawn: ${J(at.heads)}`);
-          if (pad) assert.ok(!at.heads.some((h) => /\bakv-(bk|x)\b/.test(h.cls)), `${tag}: no Back of the ask's own beside the sidebar's: ${J(at.heads)}`);
           if (phone) {
             // The title and its actions are the phone's bar, and the stepper stands on the lines under it, where an answer's
-            // toast is: under it for its few seconds, as said (toast-touch-browser.test.mjs). Back takes its tap.
+            // toast is: under it for its few seconds, as said (toast-touch-browser.test.mjs). The trail takes its tap.
             assert.ok(at.heads.filter((x) => /akv-sp/.test(x.cls)).every((h) => meets(at.card, h)), `${tag}: the stepper under the toast, as said: ${J(at)}`);
-            for (const h of at.heads.filter((x) => /akv-bk/.test(x.cls))) {
+            for (const h of at.heads.filter((x) => /u-cr-a/.test(x.cls))) {
               assert.ok(!meets(at.card, h), `${tag}: the toast over ${h.cls}: ${J({ card: at.card, h })}`);
               assert.ok(h.hit, `${tag}: ${h.cls} takes a tap with the toast up: ${J(h)}`);
             }
@@ -224,8 +223,9 @@ for (const [width, height, touch] of [[1440, 900, false], [834, 1194, true], [39
             }
             // An iPad upright: the stepper starts the row, Previous clear, and most of Next under it for its seven seconds.
             if (pad) assert.ok(meets(at.card, following) && !following.hit, `${tag}: Next under the toast, as said: ${J({ card: at.card, following })}`);
-            // The title's actions end its row, in the toast's corner: under it for its seven seconds, each one, as said.
-            for (const label of ["Open thread", ...(beside ? ["Snooze"] : []), "Copy ask ID", "More"]) {
+            // Beside the list the title's actions end its row, in the toast's corner: under it for its seven seconds, each one,
+            // as said. (An iPad upright has the trail's row over the title's.)
+            for (const label of beside ? ["Open thread", "Snooze", "Copy ask ID", "More"] : []) {
               const h = named(label);
               assert.ok(meets(at.card, h) && !h.hit, `${tag}: ${label} under the toast, as said: ${J({ card: at.card, h })}`);
             }

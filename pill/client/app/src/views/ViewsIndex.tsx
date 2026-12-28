@@ -19,9 +19,8 @@ import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { hasFeature } from "../features";
 import { useModel } from "../model";
-import { back, discussBrief, hashOf, phone } from "../route";
-import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
-import { listBack, rootBack } from "../shell/wideBack";
+import { discussBrief, hashOf, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { Ic, now, str } from "../ui";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
@@ -37,13 +36,16 @@ import type { Done } from "./commands";
 import { openView, useViewsLoaded, useWikiDocState, useWikiSlugs, viewPlace, wikiDocBlocksPin } from "./data";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 import { allIn, freshnessOf, groupsOf, iconOf, isPin, isWikiPin, kindOf, kindWord, pinnedIn, reorderOf, stepOf, titleOf, viewCap, viewMatches, wikiPinMenu, type ViewGroup, type ViewKind, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import "../i18n/catalogs/en/viewRows";
+import { t } from "../i18n/t";
 import "./icon-choice.css";
 
-const GROUP_TITLE: Record<ViewGroup, string> = { sidebar: "On the sidebar", more: "More pinned", draft: "Suggested", archived: "Hidden" };
+const GROUP_TITLE: Record<ViewGroup, string> = { get sidebar() { return t("views.list.onTheSidebar"); }, get more() { return t("views.list.morePinned"); }, get draft() { return t("viewRows.list.suggested"); }, get archived() { return t("viewRows.list.hidden"); } };
 const KINDS: ReadonlyArray<{ value: ViewKind; name: string }> = [
-  { value: "view", name: "Views" },
-  { value: "deliverable", name: "Deliverables" },
-  { value: "wiki", name: "Wiki docs" },
+  { value: "view", get name() { return t("views.list.views"); } },
+  { value: "deliverable", get name() { return t("views.list.deliverables"); } },
+  { value: "wiki", get name() { return t("views.list.wikiDocs"); } },
 ];
 /** From how many rows the list has a field to find one in: fewer are read at a glance. */
 const FIND_FROM = 8;
@@ -64,8 +66,13 @@ export function countsOf(rows: readonly ViewRow[]): string {
   const views = rows.filter((v) => !isPin(v)).length;
   const docs = rows.filter((v) => isWikiPin(v)).length;
   const pins = rows.length - views - docs;
-  const part = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : "");
-  return [part(views, "view", "views"), part(pins, "deliverable", "deliverables"), part(docs, "wiki doc", "wiki docs")].filter(Boolean).join(", ");
+  return [
+    views && t(views === 1 ? "views.list.viewOne" : "views.list.viewMany", { n: String(views) }),
+    pins && t(pins === 1 ? "views.list.pinOne" : "views.list.pinMany", { n: String(pins) }),
+    docs && t(docs === 1 ? "views.list.docOne" : "views.list.docMany", { n: String(docs) }),
+  ]
+    .filter(Boolean)
+    .join(t("views.list.join"));
 }
 
 // A finger's bar (an iPad held either way): New view is its plus, a 44px glyph with no face, so the bar's edge stays
@@ -110,7 +117,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
     if (!step) return;
     const done = await reorderView(step);
     if (!done.ok) return void toast(done.why);
-    announce(`${titleOf(v)} moved to ${order().indexOf(v.id) + 1} of ${order().length}`);
+    announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(order().indexOf(v.id) + 1), total: String(order().length) }));
     if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.vw-index [data-row="${CSS.escape(v.id)}"]`)?.focus());
   };
   const onKey = (e: KeyboardEvent, v: ViewRow) => {
@@ -124,34 +131,34 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
   const moves = (v: ViewRow): MenuLine[] => {
     const at = order().indexOf(v.id);
     if (v.status !== "pinned" || at < 0) return [];
-    if (at >= viewCap(phone())) return [{ value: "top", label: "Move to top", icon: "i-up" }];
-    return [...(at > 0 ? [{ value: "up", label: "Move up", icon: "i-up" }] : []), ...(at < order().length - 1 ? [{ value: "down", label: "Move down", icon: "i-arrow-d" }] : [])];
+    if (at >= viewCap(phone())) return [{ value: "top", label: t("views.list.moveToTop"), icon: "i-up" }];
+    return [...(at > 0 ? [{ value: "up", label: t("views.list.moveUp"), icon: "i-up" }] : []), ...(at < order().length - 1 ? [{ value: "down", label: t("views.list.moveDown"), icon: "i-arrow-d" }] : [])];
   };
 
   const items = (v: ViewRow): MenuLine[] => (isWikiPin(v) ? wikiItems(v) : viewItems(v));
   // A pinned Wiki doc: opened, put back when hidden or suggested, and unpinned. Never renamed into a View, moved off
   // its project's sidebar or deleted as one: the doc is the Wiki's.
   const WIKI_ITEM: Record<ReturnType<typeof wikiPinMenu>[number], MenuLine> = {
-    open: { value: "open", label: "Open", icon: "i-open" },
-    pin: { value: "pin", label: "Pin to sidebar", icon: "i-pin" },
-    unpin: { value: "unpin", label: "Unpin from sidebar", danger: true },
-    remove: { value: "unpin", label: "Remove", danger: true },
+    open: { value: "open", label: t("views.draft.open"), icon: "i-open" },
+    pin: { value: "pin", label: t("views.draft.pinToSidebar"), icon: "i-pin" },
+    unpin: { value: "unpin", label: t("views.pinned.unpinFromSidebar"), danger: true },
+    remove: { value: "unpin", label: t("views.icon.remove"), danger: true },
   };
   const wikiItems = (v: ViewRow): MenuLine[] => {
     const acts = wikiPinMenu(v, wikiDocBlocksPin(docs(), v.wiki_page));
     return acts.flatMap((a) => (a === "unpin" || a === "remove" ? [...moves(v), "-" as const, WIKI_ITEM[a]] : [WIKI_ITEM[a]]));
   };
   const viewItems = (v: ViewRow): MenuLine[] => [
-    { value: "open", label: "Open", icon: "i-open" },
-    ...(updates(v) ? [{ value: "update", label: `Update to ${updates(v)!.to}`, icon: "i-up" }] : []),
+    { value: "open", label: t("views.draft.open"), icon: "i-open" },
+    ...(updates(v) ? [{ value: "update", label: t("views.screen.updateTo", { version: updates(v)!.to }), icon: "i-up" }] : []),
     ...moves(v),
-    v.status === "pinned" ? { value: "hide", label: "Hide from sidebar", icon: "i-minus" } : { value: "pin", label: "Pin to sidebar", icon: "i-pin" },
-    { value: "rename", label: "Rename", icon: "i-words" },
-    { value: "move", label: "Move to…", icon: "i-swap" },
-    { value: "copy", label: "Copy link", icon: "i-link" },
+    v.status === "pinned" ? { value: "hide", label: t("views.screen.hideFromSidebar"), icon: "i-minus" } : { value: "pin", label: t("views.draft.pinToSidebar"), icon: "i-pin" },
+    { value: "rename", label: t("views.pinned.rename"), icon: "i-words" },
+    { value: "move", label: t("views.pinned.moveTo"), icon: "i-swap" },
+    { value: "copy", label: t("views.screen.copyLink"), icon: "i-link" },
     "-",
     // A pin row on the sidebar is unpinned; one hidden or only suggested is removed (never the Deliverable itself).
-    v.deliverable ? { value: "unpin", label: v.status === "pinned" ? "Unpin from sidebar" : "Remove", danger: true } : { value: "delete", label: "Delete view", danger: true },
+    v.deliverable ? { value: "unpin", label: v.status === "pinned" ? t("views.pinned.unpinFromSidebar") : t("views.icon.remove"), danger: true } : { value: "delete", label: t("views.screen.deleteView"), danger: true },
   ];
   const onItem = async (v: ViewRow, value: string) => {
     if (value === "open") return open(v);
@@ -163,19 +170,19 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
     if (value === "rename" || value === "move" || value === "delete") return setSheet({ kind: value, view: v });
     if (value === "copy") {
       const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v))}`;
-      return toast((await copyText(url)) ? "Link copied" : "Copying did not work. Select it and copy by hand.");
+      return toast((await copyText(url)) ? t("views.pinned.linkCopied") : t("views.copyFailed"));
     }
     if (value === "up" || value === "down") return void moved(v, stepOf(order(), v.id, value === "up" ? -1 : 1));
     if (value === "top") return void moved(v, reorderOf(order(), v.id, 0));
-    if (value === "pin") return said(pinView(v.id), "Pinned to sidebar");
-    if (value === "hide") return said(hideView(v.id), "Hidden from sidebar");
-    if (value === "unpin") return said(unpinDeliverable(v.id), v.status === "pinned" ? "Unpinned from sidebar" : "Removed");
+    if (value === "pin") return said(pinView(v.id), t("views.pinned.pinnedToSidebar"));
+    if (value === "hide") return said(hideView(v.id), t("views.screen.hiddenFromSidebar"));
+    if (value === "unpin") return said(unpinDeliverable(v.id), v.status === "pinned" ? t("views.pinned.unpinnedFromSidebar") : t("views.list.removed"));
   };
   const remove = () => {
     const s = sheet();
     if (!s) return;
     setSheet(null);
-    said(deleteView(s.view.id), "View deleted");
+    said(deleteView(s.view.id), t("views.screen.viewDeleted"));
   };
 
   return (
@@ -183,20 +190,15 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
     <Page
       class="vw-index"
       layout="wide"
-      title="Views"
-      // On a phone Home's is a root (More opens it), a project's is pushed from its list. On a desktop or an iPad Back
-      // shows only with the sidebar folded.
-      root={!props.project && !!rootBack()}
-      back={phone() && !props.project ? rootBack() : () => back()}
-      deskBack={listBack()}
-      backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
+      title={t("views.list.views")}
+      trail={<ScreenTrail />}
       // With no View yet the empty state holds the ways to start one: never two of them.
       tools={
         <Show when={rows().length}>
-          {/* A phone's pushed bar keeps its title centred: New view is its plus there, named for a screen reader. */}
-          <Show when={!phone() && !coarse()} fallback={<IconBtn icon="i-plus" label="New view" onClick={newView} />}>
+          {/* A phone's bar keeps its room for the title: New view is its plus there, named for a screen reader. */}
+          <Show when={!phone() && !coarse()} fallback={<IconBtn icon="i-plus" label={t("views.create.newView")} onClick={newView} />}>
             <Btn icon="i-plus" onClick={newView}>
-              New view
+              {t("views.create.newView")}
             </Btn>
           </Show>
         </Show>
@@ -211,20 +213,20 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
               fallback={
                 <Empty
                   icon="i-layers"
-                  title="No views yet"
-                  text="Ask an agent for a tracker or a dashboard, or pin a Deliverable or a Wiki doc from its More menu."
+                  title={t("views.list.noViewsYet")}
+                  text={t("views.list.emptyAsk")}
                   actions={
                     <Btn kind="pri" icon="i-plus" onClick={blank}>
-                      New view
+                      {t("views.create.newView")}
                     </Btn>
                   }
                 />
               }
             >
               <div class="vw-first">
-                <Empty icon="i-layers" title="No views yet" text="Pick a shape for an agent to build, or pin a Deliverable or a Wiki doc from its More menu." />
+                <Empty icon="i-layers" title={t("views.list.noViewsYet")} text={t("views.list.emptyPick")} />
                 <Starters onPick={(s) => discussBrief(newViewBrief(props.project, projectName(), s))} />
-                <Btn onClick={blank}>Start blank</Btn>
+                <Btn onClick={blank}>{t("views.create.startBlank")}</Btn>
               </div>
             </Show>
           }
@@ -234,7 +236,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
               <Search
                 value={typed()}
                 onInput={setTyped}
-                label="Find a view"
+                label={t("views.list.findAView")}
                 controls="vw-groups"
                 onEnter={() => {
                   const first = groups()[0]?.rows[0];
@@ -242,12 +244,12 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                 }}
               />
               <Show when={kinds().length > 1}>
-                <Seg label="Kind" value={kindNow()} options={[{ value: "all" as const, name: "All" }, ...kinds()]} onChange={setKind} />
+                <Seg label={t("views.list.kind")} value={kindNow()} options={[{ value: "all" as const, name: t("views.list.all") }, ...kinds()]} onChange={setKind} />
               </Show>
             </div>
           </Show>
           <div id="vw-groups" class="vw-groups">
-            <For each={groups()} keyed={(g) => g.group} fallback={<p class="vw-quiet">No views found</p>}>
+            <For each={groups()} keyed={(g) => g.group} fallback={<p class="vw-quiet">{t("views.list.noViewsFound")}</p>}>
               {(g) => (
                 <section class="u-sec vw-group" aria-labelledby={`vw-g-${g().group}`}>
                   <h2 id={`vw-g-${g().group}`}>
@@ -285,7 +287,7 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                             </span>
                             <Show when={updates(v())}>
                               {/* A phone's row has no room for more: an older date beside it would take a second line. */}
-                              <span class="u-chip vw-up">{phone() ? "Update" : "Update available"}</span>
+                              <span class="u-chip vw-up">{phone() ? t("views.screen.update") : t("views.list.updateAvailable")}</span>
                             </Show>
                             <Show when={viewBadges()}>
                               <span class="vw-bslot">
@@ -295,11 +297,11 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                           </button>
                           <span class="vw-le">
                             <Show when={canPin(v())}>
-                              <Btn icon="i-pin" class="vw-pin1" aria-label={`Pin ${titleOf(v())} to sidebar`} onClick={() => said(pinView(v().id), "Pinned to sidebar")}>
-                                Pin
+                              <Btn icon="i-pin" class="vw-pin1" aria-label={t("views.list.pinTitled", { title: titleOf(v()) })} onClick={() => said(pinView(v().id), t("views.pinned.pinnedToSidebar"))}>
+                                {t("views.list.pin")}
                               </Btn>
                             </Show>
-                            <Menu label={`Actions for ${titleOf(v())}`} trigger={<Ic i="i-more" class="u-ic" />} items={items(v())} onSelect={(value) => void onItem(v(), value)} align="end" />
+                            <Menu label={t("views.list.actionsFor", { title: titleOf(v()) })} trigger={<Ic i="i-more" class="u-ic" />} items={items(v())} onSelect={(value) => void onItem(v(), value)} align="end" />
                           </span>
                         </li>
                       )}
@@ -320,9 +322,9 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       </Show>
       <Confirm
         open={sheet()?.kind === "delete"}
-        title="Delete this view?"
-        lead="It leaves the sidebar for everyone who sees it, with its history and saved data."
-        ok="Delete view"
+        title={t("views.screen.deleteThisView")}
+        lead={t("views.screen.deleteText")}
+        ok={t("views.screen.deleteView")}
         danger
         onOk={remove}
         onCancel={() => setSheet(null)}

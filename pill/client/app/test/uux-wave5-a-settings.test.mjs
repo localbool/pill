@@ -398,7 +398,8 @@ test("Settings 1, U5-A's half: the list of areas, the page at an address on one 
   assert.match(list, /<Page title="Settings" layout="reading"/, "the phone's root: Settings in its bar, once");
   const at = fn(settings, "SettingsAt");
   assert.match(at, /layout=\{def\(\)\?\.wide\?\.\(rest\(\)\) \? "wide" : "reading"\}/, "760 to read, 1200 for a list (ruling 25)");
-  assert.match(at, /deskBack=\{!!up\(\) && \(!props\.routed \|\| wideDetailBack\(\)\)\}/, "Back on the desktop only on a page inside an area, and at an address only with no sidebar Back beside it (#38479)");
+  assert.match(at, /trail=\{props\.routed \? <ScreenTrail at=\{page\} crowded=\{crowded\(\)\} \/> : <Crumbs trail=\{hosted\(\)\} crowded=\{crowded\(\)\} \/>\}/, "its trail; hosted in a window, the window's own way up");
+  assert.match(at, /const crowded = \(\) => !!def\(\)\?\.tools && rest\(\)\.length > 0;/, "a narrow bar with tools of its own: `…` alone");
   assert.match(at, /This page did not open\./);
   assert.match(at, /<SettingsNotFound go=\{props\.go\} \/>/);
   assert.match(fn(settings, "SettingsNotFound"), /title="Nothing at this address" text="The setting may have moved\."[\s\S]*Open Settings/);
@@ -521,7 +522,7 @@ test("P2-2: with the hub's own record, Settings' search offers General's rows by
   assert.match(settings, /index: \(\) => generalIndex\(settings\(\)\)/);
 });
 
-test("P1-3: Back from every Memory page lands on a page, never on Nothing at this address", () => {
+test("P1-3: up from every Memory page lands on a page, never on Nothing at this address", () => {
   const titleSrc = fn(memory, "memoryTitle").replace(/^export /, "").replace("(path: string[]): string", "(path)").replace(/!\]/g, "]");
   const upSrc = fn(memory, "memoryUp").replace(/^export /, "").replace("(path: string[]): string[]", "(path)");
   const { memoryTitle, memoryUp } = new Function("sourceTitle", `${titleSrc}\n${upSrc}\nreturn { memoryTitle, memoryUp };`)((id) => ({ src_1: "Claude Code" })[id] ?? "Not found");
@@ -537,10 +538,12 @@ test("P1-3: Back from every Memory page lands on a page, never on Nothing at thi
   assert.equal(memoryTitle(["nope"]), "Not found");
   assert.match(memory, /<Show when=\{page\(\) === "" \|\| \(page\(\) === "source" && props\.path\.length === 1\)\}>\s*<MemoryPage/);
   assert.match(settings, /memory: \{ Area: [^\n]*up: memoryUp \}/);
-  // SettingsAt asks the area where Back goes, and guards an area it does not know.
+  // SettingsAt asks the area what stands above a page inside it.
   const at = fn(settings, "SettingsAt");
   assert.match(at, /def\(\) && rest\(\)\.length && !def\(\)!\.within\?\.\(rest\(\)\) \? \(def\(\)!\.up\?\.\(rest\(\)\) \?\? rest\(\)\.slice\(0, -1\)\) : null/);
-  assert.match(at, /if \(!u \|\| !def\(\)\) return "Settings";/);
+  assert.match(at, /createEffect\(said, \(x\) => \(x \? sayAbove\(x\.at, x\.steps\) : undefined\)\);/);
+  // What is shown within an area's own page (a Vault entry beside its list) is no page of its own: the trail is the area's.
+  assert.match(at, /return a && rest\(\)\.length && def\(\)\?\.within\?\.\(rest\(\)\) \? settingsAt\(a\) : null;/);
 });
 
 test("P2-3: SettingsAt makes its areas once and keys the page on the area's id", () => {

@@ -140,6 +140,7 @@ test("THIRD_PARTY_NOTICES.md names Capacitor and every library the Android app's
     "# Notices for Eclipse Jakarta Dependency Injection",
   ]) assert.ok(flat.includes(`~~~~text ${words}`), words);
   assert.match(flat, /kotlinx\.coroutines library\. Copyright 2016-2025 JetBrains s\.r\.o and contributors ~~~~/);
+  assert.match(flat, /kotlinx\.atoimcfu library\. Copyright 2017 JetBrains s\.r\.o and respective authors and developers ~~~~/, "atomicfu's, spelled as upstream has it");
 });
 
 test("a library asked for by one flavor, a platform or another version is not passed over", () => {
@@ -152,4 +153,14 @@ test("a library asked for by one flavor, a platform or another version is not pa
   assert.deepEqual(missing('implementation("androidx.a:a:${libVersion("gone")}")'), ["androidx.a:a: no gone in variables.gradle"]);
   assert.deepEqual(missing('testImplementation("junit:junit:4")', 'androidTestImplementation("androidx.e:e:1")', 'compileOnly("androidx.f:f:1")', '// implementation("androidx.g:g:1")'), []);
   for (const line of ['add("playImplementation", "androidx.c:c:1.0")', "implementation(libs.androidx.c)", 'implementation(group = "androidx.c", name = "c", version = "1.0")']) assert.throws(() => missing(line), /not read here/, line);
+});
+
+test("a library in a second top-level dependencies block is not passed over", () => {
+  const first = 'dependencies {\n    implementation("androidx.a:a:1.0")\n}\n';
+  const rest = '\nandroid {\n    namespace = "a"\n}\n\n';
+  const missing = (second) => missingNotices("`androidx.a:a` 1.0", first + rest + second, "");
+  assert.deepEqual(missing(first), []);
+  assert.deepEqual(missing('dependencies {\n    "fossImplementation"("androidx.b:b:2.0")\n}\n'), ["androidx.b:b 2.0"]);
+  assert.deepEqual(missing('dependencies{\n    implementation("androidx.b:b:2.0")\n}\n'), ["androidx.b:b 2.0"], "however it is spaced");
+  for (const second of ['dependencies { implementation("androidx.b:b:2.0") }\n', 'dependencies.add("implementation", "androidx.b:b:2.0")\n']) assert.throws(() => missing(second), /not read here/, second);
 });

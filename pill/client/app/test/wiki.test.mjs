@@ -32,6 +32,8 @@ const click = (sel) => `(() => { const e = document.querySelector(${q(sel)}); if
 const clickText = (sel, words) => `(() => { const e = [...document.querySelectorAll(${q(sel)})].find(e => e.textContent.trim() === ${q(words)}); if (!e) return false; e.click(); return true; })()`;
 const typeInto = (sel, words) =>
   `(() => { const e = document.querySelector(${q(sel)}); if (!e) return false; e.focus(); e.value = ${q(words)}; e.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
+/** The trail above the open page or sub-wiki on a computer, by name (`…`: the full path's menu). */
+const trail = `[...document.querySelectorAll('.wk .wk-read > .u-cr .u-cr-a')].map(e => e.querySelector('.u-cr-l')?.textContent.trim() ?? '…')`;
 /** The open page's title: the page's heading on a computer, the bar's name on a phone (ruling 51); both are `#wk-dt`. */
 const docTitle = `document.getElementById('wk-dt')?.textContent`;
 /** A sub-wiki's name on its own screen (`#wk-ovt`). */
@@ -474,24 +476,24 @@ test("the wiki: pages made, edited, pinned, flagged, checked, archived and read 
     await press(app, "Escape");
     await app.until(`!document.querySelector('.wkr')`);
 
-    step("a phone: the list pushed from the project with its Back, then a page pushed with a way back");
+    step("a phone: the list under the project by its trail, then a page under the list");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.run(`__pill.go({ project: ${q(project)}, screen: { kind: "wiki" } })`);
     await app.until(`!!document.querySelector('.wk.wk-ph') && document.querySelectorAll('.wk .wk-nav .wk-row').length >= 4 && !document.querySelector('.wk .wk-pane')`);
-    // The root's bar: Back out of the wiki, "Wiki" in the bar's voice, a quiet Hive Review, New doc (Wiki 6; #31374).
-    assert.deepEqual(await app.run(`[document.querySelector('.wk .wk-bar .wk-pushn')?.textContent, !!document.querySelector('.wk .wk-bar .wk-back'), !!document.querySelector('.wk .wk-bar .wk-hive.wk-quiet'), !!document.querySelector('.wk .wk-bar .wk-new')]`), ["Wiki", true, true, true]);
+    // The root's bar: the project above it, "Wiki" in the bar's voice, a quiet Hive Review, New doc (Wiki 6; #31374).
+    assert.deepEqual(await app.run(`[document.querySelector('.wk .wk-bar .wk-pushn')?.textContent, !!document.querySelector('.wk .wk-bar .u-cr'), !!document.querySelector('.wk .wk-bar .wk-hive.wk-quiet'), !!document.querySelector('.wk .wk-bar .wk-new')]`), ["Wiki", true, true, true]);
     assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth`), true, "nothing wider than the phone");
     await app.run(`${rowNamed("Architecture")}.click()`);
     await app.until(`${docTitle} === 'Architecture' && !document.querySelector('.wk .wk-nav')`);
-    // The pushed page: Back, its title in the bar alone, and no Hive Review; the body ends in About this doc.
+    // The pushed page: its trail, its title in the bar alone, and no Hive Review; the body ends in About this doc.
     assert.equal(await app.run(`document.querySelector('.wk .wk-bar .wk-pushn')?.id`), "wk-dt");
     assert.equal(await app.run(`document.querySelectorAll('.wk .wk-hive, .wk .wk-doc .wk-dh h2').length`), 0);
-    assert.equal(await app.run(`document.querySelector('.wk .wk-back')?.getAttribute('aria-label')`), "Back to Wiki");
+    assert.equal(await app.run(`document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), "Wiki");
     assert.equal(await app.run(`document.querySelector('.wk .wk-doc .wk-about h3')?.textContent`), "About this doc");
     // On the phone Edit is the first item under More.
     assert.equal((await more(app))[0]?.label, "Edit");
     assert.equal(await app.run(leaks(".main.wk")), "");
-    await app.run(click(".wk .wk-back"));
+    await app.run(click(".wk .wk-bar .u-cr-it[data-parent]>.u-cr-a"));
     await app.until(`!!document.querySelector('.wk .wk-nav') && !document.querySelector('.wk .wk-pane') && /\\/wiki$/.test(location.hash)`);
     // A new page on a phone is a screen of its own too, and Cancel goes back to the list.
     await app.run(click(".wk .wk-bar .wk-new"));
@@ -606,8 +608,9 @@ test("the wiki's fixed Rules page and its Playbooks sub-wiki: Rules first and pi
     await app.run(`__pill.go({ project: ${q(project)}, screen: { kind: "wiki", slug: "playbooks/release/hotfix" } })`);
     await app.until(`${docTitle} === 'Hotfix' && ${chev}.getAttribute('aria-expanded') === 'true'`, 10_000);
     assert.equal(await app.run(`${nest("playbooks/release")}.querySelector('.wk-row[aria-current=page] .wk-rn')?.textContent`), "Hotfix");
-    // The trail above its title: one link a sub-wiki, from the top down.
-    assert.deepEqual(await app.run(text(".wk .wk-doc .wk-trail a.wk-tl")), ["Playbooks", "Release"]);
+    // The trail above its title, once: the project, what is between, and the sub-wiki it sits in.
+    // How many of them are named is the header's width, measured once it is laid out.
+    await app.until(`${trail}.slice(1).join() === '…,Release'`, 10_000).catch(async () => assert.deepEqual((await app.run(trail)).slice(1), ["…", "Release"]));
 
     step("New playbook from the Playbooks screen: made in playbooks/, opened for writing, saved at version 1");
     await app.run(`${section("playbooks")}.querySelector('a.wk-shl').click()`);
@@ -668,8 +671,6 @@ const pageAt = (hub, project, slug) => {
     return null;
   }
 };
-/** The trail above the open page or sub-wiki: its links' names (the folded "…" is a menu button, not a link). */
-const trail = `[...document.querySelectorAll('.wk .wk-doc .wk-trail a.wk-tl')].map(e => e.textContent.trim())`;
 /** The toast's words, while one is up. */
 const toastSaid = `document.querySelector('.u-toasts .u-toast-item:not([data-leaving]) .u-toast-t')?.textContent ?? ''`;
 
@@ -743,10 +744,13 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     });
     assert.equal(await app.run(`${nest("a1/b2")}.querySelector(':scope > .wk-nr').hasAttribute('data-holds')`), true, "a closed sub-wiki holding the page on show is marked");
 
-    step("the trail above a deep page: the first sub-wiki, the middle folded into a menu past four parts, the last two");
-    assert.deepEqual(await app.run(trail), ["A1", "D4", "E5"]);
-    assert.equal(await app.run(`document.querySelector('.wk .wk-doc .wk-trail .wk-tf')?.getAttribute('aria-label')`), "2 more sub-wikis");
-    await app.run(clickText(".wk .wk-doc .wk-trail a.wk-tl", "D4"));
+    step("the trail above a deep page: the project, the parent, and every sub-wiki between in the full path");
+    const above = await app.run(trail);
+    assert.deepEqual([above.length, above.slice(1)], [3, ["…", "E5"]], q(above));
+    await app.run(click(".wk .wk-read > .u-cr .u-cr-more"));
+    await app.until(`document.querySelectorAll('.u-cr-menu .u-menu-i').length >= 6`);
+    assert.deepEqual((await app.run(text(".u-cr-menu .u-menu-i"))).slice(1), ["Wiki", "A1", "B2", "C3", "D4", "E5"]);
+    await app.run(clickText(".u-cr-menu .u-menu-i", "D4"));
     await app.until(`${ovTitle} === 'D4' && location.hash.endsWith('/wiki/' + ${q(enc("a1/b2/c3/d4/"))})`);
     await app.until(`document.activeElement?.id === 'wk-ovt'`);
     // Its screen: Sub-wikis as rows, each with what it holds; its row marked in the list.
@@ -754,7 +758,7 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     assert.equal(await app.run(`document.querySelector('.wk .wk-ov .wk-ovs .wk-sr .wk-srs').textContent`), "2 docs");
     assert.equal(await app.run(ovHolds), "2 docs, 1 sub-wiki");
     assert.equal(await app.run(`${nest("a1/b2/c3/d4")}.querySelector(':scope > .wk-nr').hasAttribute('data-current')`), true, "its row marked in the list");
-    assert.deepEqual(await app.run(trail), ["A1", "B2", "C3"]);
+    await app.until(`${trail}.slice(1).join() === '…,C3'`, 10_000).catch(async () => assert.deepEqual((await app.run(trail)).slice(1), ["…", "C3"]));
 
     step("back and forward: a sub-wiki's and a page's addresses each open what they say");
     await app.run(`location.hash = '#/p/' + encodeURIComponent(${q(project)}) + '/wiki/' + encodeURIComponent('app.example/spec/'); true`);
@@ -831,7 +835,7 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     assert.equal(pageAt(app.hub, project, "app.example/spec/hosting"), null, "nothing left at the old slug");
     assert.equal(pageAt(app.hub, project, "app.example/ops/hosting")?.title, "Hosting");
     assert.match(hubRead(app.hub, "wiki.read", { project, slug: "notes" }).page.body, /\[\[app\.example\/ops\/hosting\]\]/);
-    await app.until(`(${trail}).join() === 'app.example,Ops'`);
+    await app.until(`(${trail}).slice(1).join() === '…,Ops'`);
     // The focus on what the move opened, never left on the page's body.
     await app.until(`document.activeElement?.id === 'wk-dt'`);
     step("the moved page's entry written over: Back goes to the screen before it, never the old slug");
@@ -967,7 +971,7 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     assert.equal(pageAt(app.hub, project, "app.example/spec/api-v2")?.title, "Api v2", "not moved");
     assert.equal(pageAt(app.hub, project, "app.example/spec/api-v3"), null);
 
-    step("a phone: no trail, Back says where it goes; a sub-wiki's screen with its rows as tall as a finger");
+    step("a phone: the trail in the bar; a sub-wiki's screen with its rows as tall as a finger");
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await app.run(`__pill.go({ project: ${q(project)}, screen: { kind: "wiki", folder: "z9/b2/c3/d4/e5" } })`);
     await app.until(`!!document.querySelector('.wk.wk-ph') && ${ovTitle} === 'E5'`);
@@ -977,12 +981,12 @@ test("the wiki's tree: six parts deep, opened and closed as kept, sub-wiki scree
     assert.ok((await app.run(`${leafRow}.getBoundingClientRect().height`)) >= 44);
     await app.run(`${leafRow}.click()`);
     await app.until(`${docTitle} === 'Leaf' && !document.querySelector('.wk .wk-ov')`);
-    assert.equal(await app.run(`document.querySelectorAll('.wk .wk-trail').length`), 0, "the phone draws no trail");
-    assert.equal(await app.run(`document.querySelector('.wk .wk-back')?.getAttribute('aria-label')`), "Back to E5");
+    assert.equal(await app.run(`document.querySelectorAll('.wk .wk-read > .u-cr').length`), 0, "the phone's trail is in its bar, never over the page's body");
+    assert.equal(await app.run(`document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), "E5");
     assert.deepEqual(await app.run(`(() => { const d = [...document.querySelectorAll('.wk .wk-about dt')].find(t => t.textContent === 'Place')?.nextElementSibling; return [d?.textContent, d?.getAttribute('aria-label')]; })()`), ["Z9, …, E5", "Z9, B2, C3, D4, E5"]);
     assert.ok((await more(app)).some((i) => i.label === "Show in E5"), "More shows it in its sub-wiki");
     assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth`), true);
-    await app.run(click(".wk .wk-back"));
+    await app.run(click(".wk .wk-bar .u-cr-it[data-parent]>.u-cr-a"));
     await app.until(`${ovTitle} === 'E5' && !!document.querySelector('.wk .wk-ov')`);
   } finally {
     await app.close();

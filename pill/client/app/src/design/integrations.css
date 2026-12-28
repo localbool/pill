@@ -2480,8 +2480,8 @@ html .um-int-rqp .um-int-asked > div > dd.um-int-answer {
     padding-block: 12px;
     margin-block: -12px;
   }
-  /* The request's page in Inbox: Back and Open thread as tall as any other target. */
-  .um-int-rqp :is(.akv-bk, .ask-src) {
+  /* The request's page in Inbox: Open thread as tall as any other target. */
+  .um-int-rqp .ask-src {
     min-height: 44px;
   }
 }

@@ -1,7 +1,6 @@
-// What a phone-wide window's bar is drawn at, read in the page: for phone-root-back-browser.test.mjs, which holds it, and
-// phone-root-back-shots.mjs, which pictures it. Every edge is from the side the words start on, so right to left reads
-// the same. An icon button is seen by its glyph's ink, not by its box or its svg's: a chevron's starts 0.3 of the glyph
-// in, a plus's ends 0.2 of it before the svg does.
+// What a phone-wide window's bar is drawn at, read in the page: for phone-root-back-browser.test.mjs, which holds
+// it. Every edge is from the side the words start on, so right to left reads the same. A crumb is seen by its words, an
+// icon button by its glyph's ink, not by its box or its svg's: a plus's ends 0.2 of the glyph before the svg does.
 // A project's name is read without its icon, which is the name's first letter until its picture has loaded.
 export const BAR = `(() => {
   const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
@@ -12,7 +11,7 @@ export const BAR = `(() => {
   const main = '.app.r27 > .main ';
   const h = one(main + 'h1'), words = document.createRange();
   if (h) words.selectNodeContents(h);
-  const back = one(main + ':is(button, a)[aria-label^="Back"]'), glyph = back?.querySelector('svg');
+  const up = one(main + 'nav.u-cr .u-cr-it[data-parent] > .u-cr-a'), said = up?.querySelector('.u-cr-l');
   const plus = one(main + ':is(.apreb, .wk-new, [aria-label="New routine"])')?.querySelector('svg');
   const chip = one('.asx .amh > .amm .u-mp-chip'), cs = chip && getComputedStyle(chip);
   const tabs = [...document.querySelectorAll('.asx .amh > .atabs [data-slot=tabs-tab]')].filter(seen).map(box);
@@ -20,7 +19,7 @@ export const BAR = `(() => {
   const pob = one('.pob'), toks = [...document.querySelectorAll('.pob .pob-tok')].filter(seen);
   return {
     title: h && { ...at(words.getBoundingClientRect()), font: getComputedStyle(h).fontSize + '/' + getComputedStyle(h).lineHeight },
-    back: back && { ink: box(glyph).start + glyph.getBoundingClientRect().width * 0.3, size: glyph.getBoundingClientRect().width, color: getComputedStyle(glyph).color, box: [back.offsetWidth, back.offsetHeight] },
+    up: up && { ink: box(said).start, mid: box(said).mid, font: getComputedStyle(said).fontSize, color: getComputedStyle(said).color, box: [up.offsetWidth, up.offsetHeight] },
     plus: plus && { ink: box(plus).end + plus.getBoundingClientRect().width * 0.2, size: plus.getBoundingClientRect().width },
     chip: chip && { height: chip.offsetHeight, face: box(chip).top + parseFloat(cs.borderTopWidth), clip: cs.backgroundClip },
     tabs: tabs.length ? { start: tabs[0].start, end: tabs.at(-1).end } : null,
@@ -36,8 +35,8 @@ const J = JSON.stringify;
 /** A pop-out 480px wide, a root gone on to: what its bar is not drawn as (#71974, 1 to 5, 7 and 8). `project`: the name its window's bar says. */
 export function popoutFaults(m, { project = null } = {}) {
   const out = [];
-  if (!m.title || !near(m.title.start, 48) || !near(m.title.mid, 62) || m.title.font !== "18px/26px") out.push(`its title ${J(m.title)}, not 18px/26px at 48, 62 down`);
-  if (!m.back || !near(m.back.ink, 16) || m.back.size !== 20) out.push(`its Back ${J(m.back)}, not a 20px glyph with its ink at 16`);
+  if (!m.up || !near(m.up.ink, 16)) out.push(`its trail ${J(m.up)}, not words from 16`);
+  if (!m.title || !m.up || !near(m.title.mid, m.up.mid, 1.5) || m.title.start < m.up.ink + 40) out.push(`its title ${J(m.title)}, not after its trail on one line`);
   if (m.line) out.push("a line under its bar at rest");
   if (m.tabs && (!near(m.tabs.start, 16) || !near(m.tabs.end, 16))) out.push(`its tabs ${J(m.tabs)}, not 16 from either edge`);
   if (J(m.pob.projects) !== J(project ? [project] : [])) out.push(`the window's bar says ${J(m.pob.projects)}, not ${J(project)}`);
@@ -63,10 +62,10 @@ export function assistantFaults(m) {
   if (!m.tabs || !near(m.tabs.start, 16) || !near(m.tabs.end, 16)) out.push(`its tabs ${J(m.tabs)}`);
   return out;
 }
-/** The phone's project Wiki beside another pushed screen (`like`): its Back the same one, its plus over the search field's end. */
+/** The phone's project Wiki beside another pushed screen (`like`): its trail the same one, its plus over the search field's end. */
 export function wikiFaults(m, like) {
   const out = [];
-  if (!m.back || !near(m.back.ink, 16) || !near(m.back.ink, like.back.ink) || m.back.size !== like.back.size || m.back.color !== like.back.color || m.back.box.some((n) => n < 44)) out.push(`its Back ${J(m.back)}, not ${J(like.back)}`);
+  if (!m.up || !near(m.up.ink, like.up.ink) || m.up.font !== like.up.font || m.up.color !== like.up.color || m.up.box.some((n) => n < 44)) out.push(`its trail ${J(m.up)}, not ${J(like.up)}`);
   if (!m.plus || !near(m.plus.ink, 16) || !m.search || !near(m.search.end, 16)) out.push(`its plus ${J(m.plus)} over its search ${J(m.search)}`);
   return out;
 }

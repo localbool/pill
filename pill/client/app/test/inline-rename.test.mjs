@@ -1105,11 +1105,10 @@ test("the header on a phone: a tap edits the title, More's Rename keeps its focu
     await tap(app, await app.run(centre(BTN)));
     await app.until(fieldReady(IN, "Phone header title"));
     assert.equal(await app.run(`document.querySelector('.thh').getBoundingClientRect().height`), box.head, "the header keeps its height");
-    // Back keeps the whole of its 44px target while the title is renamed: the field's capsule reaches toward it past the
-    // header's 4px gap, under Back, never over it (inline-rename.css, `.thh>.bk`).
-    const back = await app.run(`(() => { const b = document.querySelector('.thh>.bk'), r = b.getBoundingClientRect(), f = ${IN}.getBoundingClientRect(); return { w: Math.round(r.width), hit: !!document.elementFromPoint(r.right - 1, r.top + r.height / 2)?.closest('.bk'), reach: Math.round(r.right - f.left) }; })()`);
-    assert.equal(back.w, 44, "Back is a finger's 44px");
-    assert.equal(back.hit, true, `a press on Back's last pixel lands on Back, the field reaching ${back.reach}px under it`);
+    // The trail over it keeps the whole of its 44px target while the title is renamed: the field is never over it.
+    const back = await app.run(`(() => { const b = document.querySelector('.thh>.u-cr .u-cr-it[data-parent]>.u-cr-a'), r = b.getBoundingClientRect(), f = ${IN}.getBoundingClientRect(); return { h: Math.round(r.height), hit: document.elementFromPoint(r.left + r.width / 2, r.bottom - 1)?.closest('.u-cr-a') === b, reach: Math.round(r.bottom - f.top) }; })()`);
+    assert.equal(back.h, 44, "a crumb is a finger's 44px");
+    assert.equal(back.hit, true, `a press on the crumb's last pixel lands on it, the field reaching ${back.reach}px over it`);
     await type(app, "Phone title, renamed");
     await key(app, "Enter");
     await eventually(() => titleOf(app.hub, id) === "Phone title, renamed", "renamed on a phone");
@@ -1352,10 +1351,10 @@ function setAssistantModel(hub) {
 }
 const MODEL_CHIP = `document.querySelector('.asx .amh .amm .u-mp-chip')`;
 const MODEL_SET = `${MODEL_CHIP}?.querySelector('.u-mp-chip-n')?.textContent === 'Opus 5.6' && ${MODEL_CHIP}.querySelector('.u-mp-chip-e')?.textContent === 'High'`;
-/** The phone's bar over what is open: its height, its name, whether the name is cut and stands beside Back, whether
+/** The phone's bar over what is open: its height, its name, whether the name is cut and stands beside its trail, whether
  *  Pre-approve is right after the model on the same row, and whether its box ends on the screen's edge (its plus on the
  *  16px one: the bar's end and `--phx` more). Read either way round. */
-const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'), s = getComputedStyle(b), rtl = s.direction === 'rtl'; const at = (e) => { const r = e.getBoundingClientRect(); return { start: rtl ? -r.right : r.left, end: rtl ? -r.left : r.right, mid: (r.top + r.bottom) / 2 }; }; const [back, name, model, plus, bar] = [b.querySelector('.ib'), t, b.querySelector('.amm'), b.querySelector('.ib.apreb'), b].map(at); const near = (x, y) => Math.abs(x - y) <= 1; return { h: Math.round(b.getBoundingClientRect().height), name: t.textContent, cut: t.scrollWidth > t.clientWidth, beside: name.start >= back.end && near(name.mid, back.mid), paired: near(plus.mid, model.mid) && near(plus.start - model.end, 8), atEnd: near(plus.end, bar.end - parseFloat(s.paddingInlineEnd) + parseFloat(s.getPropertyValue('--phx'))) && near(plus.end, rtl ? 0 : innerWidth) }; })()`;
+const BAR = `(() => { const b = document.querySelector('.asx .amh'), t = b.querySelector('.amt'), s = getComputedStyle(b), rtl = s.direction === 'rtl'; const at = (e) => { const r = e.getBoundingClientRect(); return { start: rtl ? -r.right : r.left, end: rtl ? -r.left : r.right, mid: (r.top + r.bottom) / 2 }; }; const [back, name, model, plus, bar] = [b.querySelector('nav.u-cr .u-cr-it[data-parent]>.u-cr-a'), t, b.querySelector('.amm'), b.querySelector('.ib.apreb'), b].map(at); const near = (x, y) => Math.abs(x - y) <= 1; return { h: Math.round(b.getBoundingClientRect().height), name: t.textContent, cut: t.scrollWidth > t.clientWidth, beside: name.start >= back.end && near(name.mid, back.mid), paired: near(plus.mid, model.mid) && near(plus.start - model.end, 8), atEnd: near(plus.end, bar.end - parseFloat(s.paddingInlineEnd) + parseFloat(s.getPropertyValue('--phx'))) && near(plus.end, rtl ? 0 : innerWidth) }; })()`;
 /** How wide the page is, the window, and what the Assistant's pane holds past its own width. */
 const WIDTHS = `({ page: document.documentElement.scrollWidth, view: innerWidth, pane: document.querySelector('.asx').scrollWidth - document.querySelector('.asx').clientWidth })`;
 /** 79 characters: two lines or more in every head that shows it. */
@@ -1429,7 +1428,7 @@ test("a two-line row keeps its box while renamed, and a contact's head keeps its
         assert.equal(await app.run(`document.querySelector('.asx .adp .adh .arn').style.minHeight`), "", `${v.name}: the head's held height is let go`);
       };
       await openContact("a short name");
-      // Too wide to stand beside the model and Pre-approve: whole on Back's row (44px), the two of them 8px under it (44px).
+      // Too wide to stand beside the model and Pre-approve: whole on its trail's row (44px), the two of them 8px under it (44px).
       if (v.phone) {
         const bar = { h: 96, name: "Family group", cut: false, beside: true, paired: true, atEnd: true };
         assert.deepEqual(await app.run(BAR), bar, "phone: an ordinary name is whole in the bar, the model and the plus together under it");
@@ -1461,13 +1460,14 @@ test("a two-line row keeps its box while renamed, and a contact's head keeps its
       await shut();
       await app.run(`(document.documentElement.dir = 'ltr', true)`);
 
-      // A short name leaves the model and Pre-approve room beside it: one row.
+      // A short name: whole beside its trail, the model and Pre-approve under it as under a longer one (the row never
+      // changes with the name's length).
       if (v.phone) {
         await app.run(`${CONTACT_PENCIL}.click()`);
         await app.until(`!!${CONTACT_IN} && document.activeElement === ${CONTACT_IN}`);
         await app.run(`(${CONTACT_IN}.value = 'Sam', ${CONTACT_IN}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))`);
         await app.until(`!${CONTACT_IN} && document.querySelector('.asx .amh .amt')?.textContent === 'Sam'`);
-        assert.deepEqual(await app.run(BAR), { h: 44, name: "Sam", cut: false, beside: true, paired: true, atEnd: true }, "phone: a short name keeps one row");
+        assert.deepEqual(await app.run(BAR), { h: 96, name: "Sam", cut: false, beside: true, paired: true, atEnd: true }, "phone: a short name, the same two rows");
       }
 
       // A person in the group: the same field, the same finger's height.
@@ -1502,7 +1502,7 @@ test("a phone's request from a sender with no name says their whole number above
       const button = (words) => `[...document.querySelectorAll('.asx .arqf button')].find((b) => b.textContent.trim().startsWith(${J(words)}))`;
       await app.until(`innerWidth === ${width} && ${MODEL_SET} && !!${button("Approve")} && !!${button("Block")}`, 15_000);
       const bar = await app.run(BAR);
-      assert.deepEqual(bar, { h: 96, name: NUMBER, cut: false, beside: true, paired: true, atEnd: true }, `${at}: the whole number beside Back, the model and the plus together`);
+      assert.deepEqual(bar, { h: 96, name: NUMBER, cut: false, beside: true, paired: true, atEnd: true }, `${at}: the whole number beside its trail, the model and the plus together`);
       assert.deepEqual(await app.run(WIDTHS), { page: width, view: width, pane: 0 }, `${at}: the page is no wider than the screen`);
       const y = await app.run(`(() => { const y = (e) => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }; return { name: y(document.querySelector('.asx .amh .amt')), approve: y(${button("Approve")}), block: y(${button("Block")}) }; })()`);
       assert.ok(y.name.top >= 0 && y.name.bottom <= y.approve.top && y.name.bottom <= y.block.top && Math.max(y.approve.bottom, y.block.bottom) <= height, `${at}: the number above Approve and Block, all on the screen (${J(y)})`);

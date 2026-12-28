@@ -84,7 +84,7 @@ function seed(app) {
   must(app.hub, "outcome.state", { outcome: base.id, text: statement() });
   must(app.hub, "outcome.create", { project, parent: outcome.id, title: "A part with a long name for its tag on the row" });
   const part = rows(app.hub, "outcome").find((o) => o.parent === outcome.id);
-  // The part's own long statement: opened, its "Part of" line sits between its header and the statement.
+  // The part's own long statement: opened, its header (the outcome it is in, over its title) stays clear of it.
   must(app.hub, "outcome.state", { outcome: part.id, text: statement() });
   must(app.hub, "outcome.create", { project, title: LATER });
   const later = rows(app.hub, "outcome").find((o) => o.title === LATER);
@@ -240,7 +240,7 @@ const projectRows = `(() => {
  * The outcome's header over its open statement, where the statement makes `.main` scroll: a scrolling grid of definite
  * height sizes an `auto` row whose item has a `min-height` to that min-height (CSS Grid §11.5), so the header stayed
  * 32px tall and its wrapped title and counts drew over the statement's first heading. `head` is the header (`.mh.omh`
- * wide, `.pgh` on a phone, where the counts and "Part of" sit below it in `.main`).
+ * wide, `.pgh` on a phone, where the counts sit below it in `.main`), `up` the trail over the title.
  */
 const clearance = (head) => `(() => {
   const m = document.querySelector('.main');
@@ -260,7 +260,7 @@ const clearance = (head) => `(() => {
     cntSpill: spills(c),
     cntLast: box(c?.querySelector(':scope > li:last-child')),
     cntIn: !!h.querySelector(':scope > .cnt'),
-    pto: box(document.querySelector('.main .pto')),
+    up: box(document.querySelector('.main nav.u-cr')),
     stm: box(stm),
     first: box(first),
   };
@@ -275,11 +275,11 @@ function clear(g, at) {
   ok(!g.headSpill && !g.cntSpill, "nothing spills out of the header or the counts");
   if (g.cnt && g.cntLast) ok(g.cnt.b >= g.cntLast.b - 0.5, "the counts hold their last count");
   if (g.cnt && g.cntIn) ok(g.head.b >= g.cnt.b - 0.5, "the header keeps its counts inside it");
-  if (g.pto && !g.cntIn) ok(g.pto.t >= g.head.b - 0.5, "Part of below the header");
-  const above = Math.max(g.head.b, g.h1.b, g.cnt?.b ?? -Infinity, g.cntLast?.b ?? -Infinity, g.pto?.b ?? -Infinity);
+  if (g.up) ok(g.up.b <= g.h1.t + 0.5, "the trail over the title");
+  const above = Math.max(g.head.b, g.h1.b, g.cnt?.b ?? -Infinity, g.cntLast?.b ?? -Infinity);
   ok(g.stm.t >= above + 8, "the statement starts clear below the title and counts");
   ok(g.first.t >= above + 8, "its first heading starts clear below the title and counts");
-  for (const k of ["head", "h1", "cnt", "pto"]) if (g[k]) ok(Math.min(g[k].b, g.stm.b) - Math.max(g[k].t, g.stm.t) <= 0, `nothing of ${k} over the statement`);
+  for (const k of ["head", "h1", "cnt", "up"]) if (g[k]) ok(Math.min(g[k].b, g.stm.b) - Math.max(g[k].t, g.stm.t) <= 0, `nothing of ${k} over the statement`);
 }
 
 // ------------------------------------------------------------------ the run, per screen
@@ -331,7 +331,10 @@ async function check(app, w, { phone = false } = {}) {
   // On the title's first line: those that start by it (Find, under 480px of pane, takes a row of its own below), each
   // centred on that line, as a finger's 44px button is too though it starts 6px above the title.
   const first = head.tops.map((t, i) => [t, head.mids[i]]).filter(([t]) => t < 40);
-  assert.ok(first.length >= 2 && first.every(([, m]) => Math.abs(m) <= 2), `controls on the title's first line: ${J(head)} ${at}`);
+  // A phone's stand on the row over the title, with the trail: on its middle.
+  const row = phone ? await app.run(`(() => { const m = (e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }; const h = document.querySelector('.main .pgh'), up = h.querySelector('nav.u-cr'); return up && { up: m(up), title: h.querySelector('h1').getBoundingClientRect().top, tools: [...h.querySelectorAll(':scope > :is(.ib,.cpi,.omb)')].filter((e) => e.getClientRects().length).map(m) }; })()`) : null;
+  if (phone) assert.ok(row && row.tools.length >= 2 && row.tools.every((y) => Math.abs(y - row.up) <= 2 && y < row.title), `the controls on the trail's line, over the title: ${J(row)} ${at}`);
+  else assert.ok(first.length >= 2 && first.every(([, m]) => Math.abs(m) <= 2), `controls on the title's first line: ${J(head)} ${at}`);
   let st = await app.run(fold(".main .stm"));
   assert.deepEqual({ long: st.long, open: st.open, md: st.md, sideways: st.sideways }, { long: true, open: false, md: true, sideways: false }, `statement: ${J(st)} ${at}`);
   assert.ok(st.shown <= 145, `folded to a few lines: ${J(st)} ${at}`);
@@ -427,13 +430,13 @@ async function check(app, w, { phone = false } = {}) {
   assert.ok(ge.h1 && ge.h1.b - ge.h1.t >= 2 * 20 - 1, `its title wraps to two lines: ${J(ge)} ${at}`);
   clear(ge, `no tasks, open statement ${at}`);
 
-  // A part of an outcome: its "Part of" line and counts, then its open statement, clear of each other.
+  // A part of an outcome: the outcome it is in (its trail) and counts, then its open statement, clear of each other.
   await go({ kind: "outcome", id: s.part });
-  await app.until(`(document.querySelector('.main h1')?.textContent ?? '').startsWith('A part with a long name') && document.querySelector('.main .stm')?.hasAttribute('data-long') && !!document.querySelector('.main .pto') && !!document.querySelector('.main .cnt li')`, 15_000);
+  await app.until(`(document.querySelector('.main h1')?.textContent ?? '').startsWith('A part with a long name') && document.querySelector('.main .stm')?.hasAttribute('data-long') && !!document.querySelector('.main nav.u-cr') && !!document.querySelector('.main .cnt li')`, 15_000);
   await app.run(`document.querySelector('.main .stm > .ltxm').click()`);
   await app.until(`document.querySelector('.main .stm')?.hasAttribute('data-open')`);
   const gp = await app.run(clearance(headSel));
-  assert.ok(gp.pto && gp.cnt, `a part shows Part of and its counts: ${J(gp)} ${at}`);
+  assert.ok(gp.up && gp.cnt, `a part shows what it is part of and its counts: ${J(gp)} ${at}`);
   clear(gp, `a part, open statement ${at}`);
 
   // Rename: the title's two lines in a two-row box, saved with Ctrl+Enter as two lines, never run together.

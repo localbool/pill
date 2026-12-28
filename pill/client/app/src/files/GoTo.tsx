@@ -28,7 +28,8 @@ import { Empty, Fail, Note } from "../kit/States";
 import { useLeaving } from "../kit/leaving";
 import { go, phone } from "../route";
 import { Select } from "../Select";
-import { filesOnNode, useHealth, useRowsLoaded } from "../sync";
+import { useHealth, useRowsLoaded } from "../sync";
+import { filesOnNode } from "./filesReads";
 import { PressPill } from "../settings/Form";
 import { Ic, str } from "../ui";
 import { useVolumes } from "./Locations";
@@ -68,6 +69,9 @@ import {
 } from "./explorer";
 import type { FilesTrouble, FindAnswer, FindHit, RecentAnswer } from "./explorer";
 import { asked, closeGoTo } from "./goToState";
+import "../i18n/catalogs/en/files";
+import "../i18n/catalogs/en/filesScreen";
+import { t as tr } from "../i18n/t";
 import "../design/files-explorer.css";
 
 export { closeGoTo, goToOpen, openGoTo } from "./goToState";
@@ -97,7 +101,7 @@ export function GoTo(): JSX.Element {
       <div class="s10h fx-gw">
         <DialogBackdrop class="veil" />
         <DialogContent ref={(el: HTMLElement) => (win = el)} class="fx-goto u-kit" data-at={phone() ? "phone" : "desk"} initialFocus=".fx-g-in">
-          <DialogTitle class="sr">Go to file</DialogTitle>
+          <DialogTitle class="sr">{tr("filesScreen.goToFile")}</DialogTitle>
           <Show when={asked()} keyed>
             {(a) => <Palette node={a.node} query={a.query ?? ""} />}
           </Show>
@@ -114,7 +118,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
   const isOnline = (n: Row | undefined) => !!n && nodeOnline(n, health()?.places as Row[] | undefined);
   const at = createMemo(() => pickNode(machines(), isOnline, props.node ?? null, keptValue(KEPT_NODE)));
   const node = () => str(at()?.id);
-  const machine = () => str(at()?.name) || "This machine";
+  const machine = () => str(at()?.name) || tr("filesScreen.thisMachine");
   const online = () => isOnline(at());
   const volumes = useVolumes(node, machine, online);
   const vols = () => volumes.answer()?.volumes ?? [];
@@ -211,7 +215,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
     const norm = (p: string) => plainPath(p).replace(/[\\/]+$/, "");
     const self = jump?.status === "found" ? f.hits.find((h) => h.via === "path" && norm(h.path) === norm(jump.path)) : undefined;
     const out: Shown[] = [];
-    if (self) out.push({ hit: self, place: "", title: "Go to path", whole: true });
+    if (self) out.push({ hit: self, place: "", title: tr("filesScreen.goTo.goToPath"), whole: true });
     for (const h of f.hits) if (h !== self) out.push({ hit: h, place: hitPlace(h, vols()) });
     return out;
   }
@@ -230,7 +234,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
     if (!f || !q) return [];
     return rowsOf(f);
   });
-  const selfShown = () => shown()[0]?.title === "Go to path";
+  const selfShown = () => !!shown()[0]?.title;
   const pathTrouble = createMemo(() => {
     const jump = found()?.path_jump;
     if (!jump || jump.status === "found" || jump.status === "not_found") return null;
@@ -255,29 +259,29 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
       <Show when={upTo()}>
         {(up) => (
           <Btn icon="i-up" class="fx-g-up" title={up()} onClick={() => typeIn(up())}>
-            Go up one folder
+            {tr("filesScreen.goTo.goUpOneFolder")}
           </Btn>
         )}
       </Show>
       <Show when={widen()}>
         <Btn class="fx-g-all" onClick={() => chooseScope("")}>
-          Search all locations
+          {tr("filesScreen.goTo.searchAllLocations")}
         </Btn>
       </Show>
       <Btn kind="quiet" class="fx-g-reset" onClick={() => typeIn("")}>
-        Clear
+        {tr("filesScreen.goTo.clear")}
       </Btn>
     </>
   );
   const said = () => {
-    if (machines().length === 0) return "No machine is paired yet";
-    if (!online()) return `${machine()} is offline`;
+    if (machines().length === 0) return tr("filesScreen.noMachineIsPairedYet");
+    if (!online()) return tr("files.read.machineOffline", { who: machine() });
     if (trouble()) return trouble()!.title;
     if (pathTrouble()) return pathTrouble()!.title;
     if (nothing()) return nothing()!.title;
     const n = shown().length;
-    if (!query().trim()) return n ? `${n} recent ${n === 1 ? "file" : "files"}` : "";
-    return n ? `${n} ${n === 1 ? "result" : "results"}` : "";
+    if (!query().trim()) return n ? tr(n === 1 ? "filesScreen.goTo.recentOne" : "filesScreen.goTo.recentMany", { n: String(n) }) : "";
+    return n ? tr(n === 1 ? "filesScreen.goTo.resultOne" : "filesScreen.goTo.resultMany", { n: String(n) }) : "";
   };
 
   const open = (s: Shown | undefined, reveal = false) => {
@@ -330,11 +334,11 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
     queueMicrotask(() => document.getElementById(`fx-g-o-${i}`)?.scrollIntoView({ block: "nearest" }));
   });
 
-  const choices = () => [{ value: "", name: "All locations" }, ...searchIn(vols()).map((v) => ({ value: v.id, name: v.name }))];
+  const choices = () => [{ value: "", name: tr("filesScreen.allLocations") }, ...searchIn(vols()).map((v) => ({ value: v.id, name: v.name }))];
   const searchInPicker = () => (
     <div class="fx-g-scope">
       <Select
-        aria-label="Search in"
+        aria-label={tr("filesScreen.goTo.searchIn")}
         value={choices().some((c) => c.value === scope()) ? scope() : ""}
         options={choices()}
         // Read by the request at once: the location just chosen is the one asked for.
@@ -353,14 +357,14 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
             class="fx-g-in"
             type="text"
             value={query()}
-            placeholder="Go to file"
+            placeholder={tr("filesScreen.goToFile")}
             maxlength={FIND_QUERY_MOST}
             autocomplete="off"
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
             enterkeyhint="go"
-            aria-label="Go to file"
+            aria-label={tr("filesScreen.goToFile")}
             role={phoneNow() ? undefined : "combobox"}
             aria-expanded={phoneNow() ? undefined : shown().length > 0 ? "true" : "false"}
             aria-controls={!phoneNow() && shown().length > 0 ? "fx-g-list" : undefined}
@@ -379,8 +383,8 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
             <button
               type="button"
               class="fx-g-clear"
-              aria-label="Clear"
-              title="Clear"
+              aria-label={tr("filesScreen.goTo.clear")}
+              title={tr("filesScreen.goTo.clear")}
               onClick={() => typeIn("")}
             >
               <Ic i="i-x" class="u-ic" />
@@ -389,7 +393,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
         </div>
         <Show when={phoneNow()} fallback={searchInPicker()}>
           <Btn kind="quiet" class="fx-g-cancel" onClick={() => closeGoTo()}>
-            Cancel
+            {tr("files.save.cancel")}
           </Btn>
         </Show>
       </div>
@@ -402,10 +406,10 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
       <div class="fx-g-body">
         <Switch>
           <Match when={machines().length === 0}>
-            <Empty icon="i-laptop" title="No machine is paired yet" text="Pair a machine in Settings, Places." />
+            <Empty icon="i-laptop" title={tr("filesScreen.noMachineIsPairedYet")} text={tr("filesScreen.pairOne")} />
           </Match>
           <Match when={!online()}>
-            <Empty icon="i-laptop" title={`${machine()} is offline`} text="Its files can be searched when it is back online." />
+            <Empty icon="i-laptop" title={tr("files.read.machineOffline", { who: machine() })} text={tr("files.offline.goTo")} />
           </Match>
           <Match when={trouble()}>
             {(t) => (
@@ -424,11 +428,11 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
                   <MidPath path={found()!.path_jump!.path} class="fx-mono" />
                   <div class="fx-g-trouble-a">
                     <Show when={!(phoneNow() && t().status === "needs_permission")}>
-                      <PressPill label="Check again" busy="Checking" onPress={() => ask(true)} />
+                      <PressPill label={tr("filesScreen.goTo.checkAgain")} busy={tr("filesScreen.goTo.checking")} onPress={() => ask(true)} />
                     </Show>
                     <Show when={t().status === "needs_permission"}>
                       <Btn kind={phoneNow() ? "" : "quiet"} onClick={() => open({ hit: { ...hitOfPath(found()!.path_jump!.path), kind: "folder" }, place: "" })}>
-                        Show the steps
+                        {tr("filesScreen.goTo.showTheSteps")}
                       </Btn>
                     </Show>
                   </div>
@@ -438,13 +442,13 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
           </Match>
           <Match when={nothing()}>{(w) => <Empty icon="i-search" title={w().title} text={w().text} actions={recovery()} />}</Match>
           <Match when={!query().trim() && !shown().length}>
-            <Empty icon="i-search" title="Go to any file" text="Type a name, or a path that starts with / or ~." />
+            <Empty icon="i-search" title={tr("filesScreen.goTo.goToAnyFile")} text={tr("filesScreen.goTo.typeAny")} />
           </Match>
           <Match when={shown().length > 0}>
-            <ul class="fx-g-list" id="fx-g-list" role={phoneNow() ? undefined : "listbox"} aria-label="Results">
+            <ul class="fx-g-list" id="fx-g-list" role={phoneNow() ? undefined : "listbox"} aria-label={tr("filesScreen.goTo.results")}>
               <Show when={!query().trim()}>
                 <li class="fx-g-h" role="presentation">
-                  Recent
+                  {tr("filesScreen.root.recent")}
                 </li>
               </Show>
               <For each={shown()}>
@@ -452,7 +456,7 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
                   <>
                     <Show when={i() === 1 && selfShown()}>
                       <li class="fx-g-h" role="presentation">
-                        In {jumpFolder(found()?.path_jump)?.name ?? baseName(s.hit.parent)}
+                        {tr("filesScreen.goTo.inFolder", { folder: jumpFolder(found()?.path_jump)?.name ?? baseName(s.hit.parent) })}
                       </li>
                     </Show>
                     <Hit s={s} index={i()} active={!phoneNow() && i() === active()} phone={phoneNow()} onOpen={(reveal) => open(s, reveal)} onHover={() => setActive(i())} />
@@ -472,19 +476,19 @@ function Palette(props: { node?: string; query: string }): JSX.Element {
         <footer class="fx-g-keys" aria-hidden="true">
           <Show when={shown().length > 0}>
             <span>
-              <Kbd keys={["↵"]} /> Open
+              <Kbd keys={["↵"]} /> {tr("filesScreen.goTo.open")}
             </span>
             <span>
-              <Kbd keys={[modKey(), "↵"]} /> Show in folder
+              <Kbd keys={[modKey(), "↵"]} /> {tr("filesScreen.showInFolder")}
             </span>
           </Show>
           <Show when={isJumpQuery(query())}>
             <span>
-              <Kbd keys={["Tab"]} /> Complete
+              <Kbd keys={["Tab"]} /> {tr("filesScreen.goTo.complete")}
             </span>
           </Show>
           <span class="fx-g-esc">
-            <Kbd keys={["Esc"]} /> Close
+            <Kbd keys={["Esc"]} /> {tr("filesScreen.goTo.close")}
           </span>
         </footer>
       </Show>
@@ -542,8 +546,8 @@ function Hit(props: { s: Shown; index: number; active: boolean; phone: boolean; 
             type="button"
             class="u-ib fx-g-show"
             tabindex={-1}
-            aria-label={`Show ${hit().name} in its folder`}
-            title="Show in folder"
+            aria-label={tr("filesScreen.goTo.showInItsFolder", { name: hit().name })}
+            title={tr("filesScreen.showInFolder")}
             onClick={(e) => {
               e.stopPropagation();
               props.onOpen(true);

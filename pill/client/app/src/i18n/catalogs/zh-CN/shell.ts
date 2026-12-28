@@ -350,7 +350,6 @@ export const shell: Translated<typeof en> = {
   "dock.assistantWaiting": "助手有{n}个等待批准",
   "dock.healthIssue": "健康状况异常",
   "dock.moreSaid": "更多，{what}",
-  "dock.backToMore": "返回“更多”",
   "dock.and": "，",
   // Where a new thread starts.
   "pick.startIn": "开始于",
@@ -382,11 +381,9 @@ export const shell: Translated<typeof en> = {
   "refusal.fork.other": "未能分叉会话，请重试。",
   "refusal.stops.gone": "它已不存在。",
   "refusal.stops.other": "未能检查会停止哪些内容。",
-  // Where Back, Forward and a crumb lead.
-  "crumb.backTo": "返回{place}",
-  "crumb.forward": "前进",
-  "crumb.forwardTo": "前往{place}",
+  // Where a crumb leads.
   "crumb.inboxHistory": "收件箱历史",
+  "crumb.homeInboxHistory": "首页收件箱历史",
   "crumb.yourWiki": "你的知识库",
   "crumb.wikiOf": "{name}的知识库",
   "crumb.projectSettings": "项目设置",
@@ -402,10 +399,12 @@ export const shell: Translated<typeof en> = {
   "crumb.page": "页面",
   // Settings' pages, as its list names them.
   "area.general": "通用",
+  "area.appearance": "外观",
   "area.notifications": "通知",
   "area.agents": "智能体",
   "area.skills": "技能",
   "area.integrations": "集成",
+  "area.vault": "保险库",
   "area.voice": "语音",
   "area.places": "运行位置",
   "area.vms": "隔离 VM",

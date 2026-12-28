@@ -14,6 +14,7 @@
 
 import { For, Loading, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
+import { fileTrail, fileTrailRoom, type FileTrail } from "./fileTrail";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Toggle } from "@ui-sdk/solid/toggle";
@@ -61,7 +62,7 @@ import {
   applyNoteOps,
   createdNoteId,
   isOptimisticNote,
-  NOTE_UNNAMED,
+  noteUnnamed,
   optimisticDraft,
   optimisticReply,
   pendingNoteOps,
@@ -112,6 +113,7 @@ import {
   placementCloses,
   revisionChip,
   revisionLabel,
+  revisionPlain,
   revisionMenuOffered,
   revisionRows,
   revisionWhat,
@@ -132,7 +134,7 @@ import {
 import { FileSteps, focusStep, hasAfter, hasBefore, placeAmong, type FileSiblings, type StepDir, type StepFrom } from "./FileSteps";
 import {
   DELIVERABLE_COMMANDS,
-  describeSelector,
+  aboutPlace,
   isSafeFileUrl,
   isSafeProviderUrl,
   validateSelector,
@@ -149,6 +151,9 @@ import {
   type ThreadId,
 } from "./types";
 import { lessMotion } from "../appearance/motion";
+import "../i18n/catalogs/en/deliverables";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
 
 /** Where the surface is shown from: what its Back says, what More offers and what its one send does. */
 export type SurfaceContext = "thread" | "files" | "ask" | "notice" | "page";
@@ -224,10 +229,11 @@ export interface DeliverableSurfaceProps {
   /** Closes the surface: run once every close step (Office saves first, R-5) said go on. */
   onClose?: () => void;
   /**
-   * Back from Expanded (or a phone's Full screen) to where this same mount stands in its host: nothing is closed, so no
-   * close step runs, and the file stays loaded as it is. Left out, Back closes (`onClose`).
+   * The screens above the file, drawn at the bar's start on Expanded, in Compare and on a phone (`shell/ScreenTrail.tsx`):
+   * the host's own, as it alone knows them and what a press on each does (the one it is open over: the same mount back in
+   * its place, or its close steps and then the way out). `room`: what the bar has for it.
    */
-  onBack?: () => void;
+  trail?: FileTrail;
   /**
    * Sends words to the file's thread, about the part picked: Ask again's line (a proposal's banner, Compare's decision).
    * Resolves when the thread took it. Without it, a send carries only what waits.
@@ -282,8 +288,6 @@ export interface DeliverableSurfaceProps {
 
   // ------------------------------------------------------------------------- where it is shown (11, 2.2)
   context?: SurfaceContext;
-  /** Back's words on Expanded, Compare and the phone ("Back to Files", "Back to the ask"); "Close" when left out. */
-  backLabel?: string;
   /** The end slot's Close: "Close file" in Files. */
   closeLabel?: string;
   /** Opened from an ask, the revision in view is the pinned one: the state word says Pinned. */
@@ -401,9 +405,9 @@ const CLOSE_APPROVED_MS = 2_000;
 
 /** Why "Send updates to thread" stops when a save would not land and the file said nothing of its own. */
 const UNSAVED_WORDS: Readonly<Record<"saving" | "unsaved" | "conflict", string>> = {
-  saving: "Your edits are still saving. Send again in a moment.",
-  unsaved: "Your edits aren't saved yet. Send again in a moment.",
-  conflict: "Your edits couldn't be saved: the file changed meanwhile. Nothing was sent.",
+  get saving() { return t("deliverables.send.saving"); },
+  get unsaved() { return t("deliverables.send.unsaved"); },
+  get conflict() { return t("deliverables.send.conflict"); },
 };
 
 /** What "Upload revised file" offers to pick: the deliverable's own extension and type. */
@@ -422,20 +426,20 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 const run = async <A,>(plan: CommandPlan<A>, send: DeliverableSurfaceProps["sendCommand"]) => {
   if (!plan.ok) throw new Error(plan.error);
-  if (!send) throw new Error("Notes can't be changed here");
+  if (!send) throw new Error(t("deliverables.note.readOnly"));
   return send(plan.command as DeliverableCommandName, plan.args);
 };
 
 /** A revision's row in words (5.4), the switcher row's label: "Proposed rev 13", "Rev 12, latest", "Rev 11, gave way to rev 14". */
 export function revisionRowWords(r: DeliverableRevisionRecord, head?: string, revisions: readonly DeliverableRevisionRecord[] = []): string {
-  if (r.state === "proposed") return `Proposed rev ${r.seq}`;
-  if (r.id === head) return `Rev ${r.seq}, latest`;
-  if (r.state === "rejected") return `Rev ${r.seq}, rejected`;
+  if (r.state === "proposed") return t("deliverables.rev.proposed", { n: String(r.seq) });
+  if (r.id === head) return t("deliverables.rev.latest", { n: String(r.seq) });
+  if (r.state === "rejected") return t("deliverables.rev.rejected", { n: String(r.seq) });
   if (r.state === "superseded") {
     const by = r.superseded_by ? revisions.find((x) => x.id === r.superseded_by) : undefined;
-    return by ? `Rev ${r.seq}, gave way to rev ${by.seq}` : `Rev ${r.seq}, gave way`;
+    return by ? t("deliverables.rev.gaveWayTo", { n: String(r.seq), by: String(by.seq) }) : t("deliverables.rev.gaveWay", { n: String(r.seq) });
   }
-  return `Rev ${r.seq}`;
+  return t("deliverables.rev.is", { n: String(r.seq) });
 }
 
 /** A deliverable the hub keeps, by its id (a file that is none is `file:`, `att:`, `local:` or `page:`). */
@@ -535,7 +539,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   onCleanup(() => clearTimeout(opTimer));
   /**
    * Drafts added here, by their `opt:dnt:` id: their own id once the hub took them, null if it refused (the draft is
-   * gone, and said so), or a rejection in plain words (`NOTE_UNNAMED`) if it took one but named none.
+   * gone, and said so), or a rejection in plain words (`noteUnnamed()`) if it took one but named none.
    */
   const adding = new Map<string, Promise<string | null>>();
   /** Drafts added here, `opt:dnt:` id to the hub's own. */
@@ -549,7 +553,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     const real = named.get(id);
     if (real) return Promise.resolve(real);
     if (!isOptimisticNote(id)) return Promise.resolve(id);
-    return adding.get(id) ?? Promise.reject(new Error(NOTE_UNNAMED));
+    return adding.get(id) ?? Promise.reject(new Error(noteUnnamed()));
   };
   /** Edits and discards on their way: Send waits for them, so the batch carries the newest words and no discarded draft. */
   const writing = new Set<Promise<unknown>>();
@@ -710,8 +714,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * never lies over the file nor takes a row from it. Compare keeps its own (its bar has the room, or its row).
    */
   const barFind = () => shortWide() && props.placement !== "compare";
-  /** Back, in the bar's start slot: to the same mount's own place where the host has one, else the file closes. */
-  const goBack = () => (props.onBack ? props.onBack() : void requestClose());
   /** Closes once every close step said go on: unsaved Office edits are saved first (R-5). */
   const requestClose = async () => {
     if (!(await closeSteps())) return;
@@ -1222,7 +1224,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     const sel: DeliverableSelector = picked ?? { kind: "whole" };
     const checked = validateSelector(sel);
     if (!checked.ok) return Promise.reject(new Error(checked.error));
-    if (!props.sendCommand) return Promise.reject(new Error("Notes can't be changed here"));
+    if (!props.sendCommand) return Promise.reject(new Error(t("deliverables.note.readOnly")));
     const args: Record<string, unknown> = { deliverable: props.deliverable.id, selector: checked.selector, body };
     // Spoken words go marked, never signed: the hub tells the thread "(dictated)" and the rail draws the mark.
     if (voice) args.voice = true;
@@ -1267,13 +1269,13 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         queueReplyFor(queue, temp, null);
         if (untrack(selectedNote) === temp) setSelectedNote(null);
         if (picked && !isMoment(picked) && !untrack(selection)) setSelection(picked);
-        refusedAway("Note not added", e);
+        refusedAway(t("deliverables.note.notAdded"), e);
         throw e;
       },
     );
     // Kept after it lands: a change made later on the `opt:dnt:` draft still reads how its add ended.
     const landed = going.then(
-      () => named.get(temp) ?? Promise.reject(new Error(NOTE_UNNAMED)),
+      () => named.get(temp) ?? Promise.reject(new Error(noteUnnamed())),
       () => null,
     );
     landed.catch(() => undefined);
@@ -1288,7 +1290,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     byHand();
     const plan = planDraftEdit(n, body, props.me, voice, carried);
     if (!plan.ok) return Promise.reject(new Error(plan.error));
-    if (!props.sendCommand) return Promise.reject(new Error("Notes can't be changed here"));
+    if (!props.sendCommand) return Promise.reject(new Error(t("deliverables.note.readOnly")));
     const fields: NotePatch = { body, voice: voice ? true : undefined };
     const change = { ...("files" in plan.args ? { files: plan.args.files } : {}), ...("refs" in plan.args ? { refs: plan.args.refs } : {}) };
     Object.assign(fields, shownCarried(change, shown, n));
@@ -1304,7 +1306,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             (e: unknown) => {
               dropOp(key);
               unsend(n.id);
-              refusedAway("Edit not saved", e);
+              refusedAway(t("deliverables.note.editNotSaved"), e);
               throw e;
             },
           );
@@ -1313,7 +1315,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         (e: unknown) => {
           dropOp(key);
           unsend(n.id);
-          refusedAway("Edit not saved", e);
+          refusedAway(t("deliverables.note.editNotSaved"), e);
           throw e;
         },
       ),
@@ -1331,7 +1333,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     byHand();
     const plan = planDiscard(n, props.me);
     if (!plan.ok) return Promise.reject(new Error(plan.error));
-    if (!props.sendCommand) return Promise.reject(new Error("Notes can't be changed here"));
+    if (!props.sendCommand) return Promise.reject(new Error(t("deliverables.note.readOnly")));
     const send = props.sendCommand;
     // Where its replies wait, read now: the hub may answer once this surface is gone.
     const queue = untrack(replyKey);
@@ -1349,12 +1351,12 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             (r) => {
               for (const x of new Set([n.id, id])) queueReplyFor(queue, x, null);
               // Said once it is so: the draft is out of sight already, and "Note discarded" over one come back is a lie.
-              props.onSaid?.("Note discarded");
+              props.onSaid?.(t("deliverables.note.discarded"));
               return r;
             },
             (e: unknown) => {
               unhide([n.id, id]);
-              refusedAway("Note not discarded", e);
+              refusedAway(t("deliverables.note.notDiscarded"), e);
               throw e;
             },
           );
@@ -1362,7 +1364,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         // Taken but not named yet: it is back, and nothing is sent by its `opt:dnt:` id.
         (e: unknown) => {
           unhide([n.id]);
-          refusedAway("Note not discarded", e);
+          refusedAway(t("deliverables.note.notDiscarded"), e);
           throw e;
         },
       ),
@@ -1406,9 +1408,9 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       }
     }
     // Start thread may go with no words (the host opens a draft about the file); a send to a thread needs something.
-    if (!send && !text.trim() && !starting) throw new Error("Nothing can be sent from here");
+    if (!send && !text.trim() && !starting) throw new Error(t("deliverables.send.nothing"));
     if (starting) {
-      if (!props.onStartThread) throw new Error("This file has no thread to send to");
+      if (!props.onStartThread) throw new Error(t("deliverables.send.noThread"));
       // Start thread leaves this file for a new draft: unsaved edits are asked about first, and a no keeps the file,
       // its edits and the words typed, with no draft seeded and nothing opened.
       if ((keepEdits || unsavedNow() !== null) && !(await closeSteps())) return false;
@@ -1455,7 +1457,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       try {
         // The drafts, the edits and the words typed in ONE batch: the hub tells the thread of all of them in one wake,
         // never one per part (7.3). The words as a steer says them: about the part picked, when one is.
-        const words = text.trim() && props.onSteer ? (about ? `About ${describeSelector(about)}: ${text.trim()}` : text.trim()) : "";
+        const words = text.trim() && props.onSteer ? (about ? aboutPlace(about, text.trim()) : text.trim()) : "";
         const sendable = planSendUpdates(props.deliverable.id, waiting, props.me, to, edits, words, queued.replies);
         if (sendable.ok) {
           // Drawn at once (Wave E2): the drafts are sent notes in Open, each reply is in its note's thread (a resolved
@@ -1509,7 +1511,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             taken = true;
           } else if (stay.size) {
             // Nothing else to send: said, never a send that silently did nothing.
-            throw new Error(NOTE_UNNAMED);
+            throw new Error(noteUnnamed());
           }
         }
       } finally {
@@ -1519,7 +1521,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         if (!taken) rollback();
       }
       // Only a reply on a note the hub has not named yet: said, never a send that silently did nothing.
-      if (!batch && !starting && !text.trim() && [...queuedReplies(replyKey()).keys()].some(isOptimisticNote)) throw new Error(NOTE_UNNAMED);
+      if (!batch && !starting && !text.trim() && [...queuedReplies(replyKey()).keys()].some(isOptimisticNote)) throw new Error(noteUnnamed());
       if (taken && batch?.ok) {
         letGo();
         for (const k of keys) settleOp(k);
@@ -1527,7 +1529,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         // was returned; until its next read says so, the range it returned (its own `edits_to`, `#19158` m1) is hidden.
         setSent((s) => new Set([...s, ...drafts.map((d) => d.id)]));
         // The rest went: the draft still being saved waits in Ready to send, and why is said.
-        if (unnamed.size) refuse(new Error(`Not every draft was sent. ${NOTE_UNNAMED}`));
+        if (unnamed.size) refuse(new Error(t("deliverables.send.notAll", { why: noteUnnamed() })));
         if (edits) setSentEditsTo(typeof out?.deliverable?.edits_to === "string" ? out.deliverable.edits_to : edits.toRevision);
         sentAny = true;
         // The words went with the batch: never a second message. A hub that predates `text` took the batch without
@@ -1536,8 +1538,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       }
     }
     if (text && props.onSteer) await props.onSteer(text, about);
-    if (sentAny && props.context === "files") props.onSaid?.(`Sent to ${props.deliverable.name}`);
-    if (sentAny && props.context === "notice") props.onSaid?.("Sent to thread");
+    if (sentAny && props.context === "files") props.onSaid?.(t("deliverables.send.sentTo", { name: props.deliverable.name }));
+    if (sentAny && props.context === "notice") props.onSaid?.(t("deliverables.send.sentToThread"));
   };
   /**
    * Saves what the file has staged now (`#19158` P1-1): every adapter's own flush (`flushEdits`), then a save still
@@ -1643,7 +1645,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       await props.onUploadRevision(file, (done) => setUploading(Math.max(0, Math.min(1, done))));
       setUploading(null);
       setSave({ state: "saved", detail: { version: null } });
-      props.onSaid?.("Revised file uploaded");
+      props.onSaid?.(t("deliverables.rev.uploaded"));
     } catch (e) {
       setUploading(null);
       setSave(null);
@@ -1658,7 +1660,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     byHand();
     setRefusal(null);
     const send = props.sendCommand;
-    if (!send) return Promise.reject(new Error("Notes can't be changed here"));
+    if (!send) return Promise.reject(new Error(t("deliverables.note.readOnly")));
     const key = drawOp({ kind: "patch", note: n.id, fields: statusPatch(status, props.me, Date.now()) });
     return landedId(n.id)
       .then((id) => (id ? run({ ok: true, command: DELIVERABLE_COMMANDS.noteUpdate, args: { note: id, status } }, send).then(() => true) : false))
@@ -1667,7 +1669,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
         (took) => (took ? settleOp(key) : dropOp(key)),
         (e: unknown) => {
           dropOp(key);
-          refusedAway(status === "resolved" ? "Note not resolved" : "Note not reopened", e);
+          refusedAway(status === "resolved" ? t("deliverables.note.notResolved") : t("deliverables.note.notReopened"), e);
           throw e;
         },
       );
@@ -1679,7 +1681,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     setRefusal(null);
     try {
       await run(planResolveProposal(rev, d), props.sendCommand);
-      props.onSaid?.(d === "accept" ? `Rev ${rev.seq} accepted` : `Rev ${rev.seq} rejected`);
+      props.onSaid?.(d === "accept" ? t("deliverables.rev.accepted", { n: String(rev.seq) }) : t("deliverables.rev.rejectedNow", { n: String(rev.seq) }));
       if (props.placement === "compare") void movePlacement("fullpage");
     } catch (e) {
       refuse(e);
@@ -1695,7 +1697,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     try {
       const by = superseder();
       await run(planKeepMine(rev, by), props.sendCommand);
-      props.onSaid?.(by ? `Rev ${rev.seq} gave way` : "Kept your version");
+      props.onSaid?.(by ? t("deliverables.rev.gaveWayNow", { n: String(rev.seq) }) : t("deliverables.rev.keptYours"));
       if (props.placement === "compare") void movePlacement("fullpage");
     } catch (e) {
       refuse(e);
@@ -1940,7 +1942,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   const headWords = () => {
     const h = headRecord();
     if (!h) return "";
-    return headEditable() ? `Edit Rev ${h.seq}` : `Latest, Rev ${h.seq}`;
+    return headEditable() ? t("deliverables.rev.edit", { n: String(h.seq) }) : t("deliverables.rev.toLatest", { n: String(h.seq) });
   };
   const offersHead = () => offBehind() && !!props.onPickRevision && props.placement !== "compare" && props.placement !== "inline";
   const toHead = () => pickRevision(props.deliverable.head_revision);
@@ -1958,7 +1960,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   /** Version history lists what waits: only then may a narrow phone's bar put the pill away (deliverables.css `[data-listed]`). */
   const pillListed = () => !!newestProposal() && revMenu();
   /** What a phone's `Rev N ▾` adds to its name, as the pill may be folded into it. */
-  const waitingWords = () => (props.placement === "mobile" && waitingPill() && newestProposal() ? `, ${pillCount() === 1 ? "1 proposal waiting" : `${pillCount()} proposals waiting`}` : "");
+  const waitingWords = () => (props.placement === "mobile" && waitingPill() && newestProposal() ? `${t("deliverables.list.join")}${pillCount() === 1 ? t("deliverables.rev.waitingOne") : t("deliverables.rev.waitingMany", { n: String(pillCount()) })}` : "");
   /** What the pill does: the newest proposal opened in place; else Compare, else the host's own review. */
   const pillAction = (): (() => void) | null => {
     const p = newestProposal();
@@ -1971,7 +1973,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   // ---------------------------------------------------------------------------------------------------- views
 
   const opening = () => (
-    <div class="dlv-state" role="status" aria-label="Opening">
+    <div class="dlv-state" role="status" aria-label={t("deliverables.pr.opening")}>
       <span class="dlv-skel" />
       <span class="dlv-skel" />
       <span class="dlv-skel" />
@@ -2219,8 +2221,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     });
   };
   const notesPanel = () => (
-    <aside class="dlv-notes" aria-label="Notes" data-detent={detent()} data-rising={rising() ? "" : undefined} ref={(el) => setSheetEl(el)}>
-      <button type="button" class="dlv-sheet-handle" aria-label={detent() === "half" ? "Expand notes" : "Shrink notes"} onClick={stepSheet} />
+    <aside class="dlv-notes" aria-label={t("deliverables.note.notes")} data-detent={detent()} data-rising={rising() ? "" : undefined} ref={(el) => setSheetEl(el)}>
+      <button type="button" class="dlv-sheet-handle" aria-label={detent() === "half" ? t("deliverables.bar.expandNotes") : t("deliverables.bar.shrinkNotes")} onClick={stepSheet} />
       <NotesOverlay
         notes={shown()}
         allNotes={live()}
@@ -2379,8 +2381,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
     <input
       ref={(el) => (findInput = el)}
       class="dlv-input dlv-find-input"
-      aria-label="Find"
-      placeholder="Find"
+      aria-label={t("deliverables.bar.find")}
+      placeholder={t("deliverables.bar.find")}
       enterkeyhint="search"
       autocorrect="off"
       spellcheck="false"
@@ -2408,11 +2410,11 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
   );
   const findSteps = () => (
     <>
-      <IconTool icon="i-upc" label="Previous match" disabled={found().total < 1} onClick={() => findStep(-1)} />
-      <IconTool icon="i-down" label="Next match" disabled={found().total < 1} onClick={() => findStep(1)} />
+      <IconTool icon="i-upc" label={t("deliverables.bar.previousMatch")} disabled={found().total < 1} onClick={() => findStep(-1)} />
+      <IconTool icon="i-down" label={t("deliverables.bar.nextMatch")} disabled={found().total < 1} onClick={() => findStep(1)} />
     </>
   );
-  const findShut = () => <IconTool icon="i-x" label="Close find" onClick={closeFind} />;
+  const findShut = () => <IconTool icon="i-x" label={t("deliverables.bar.closeFind")} onClick={closeFind} />;
   const onFindSubmit = (e: Event) => {
     e.preventDefault();
     findStep(1);
@@ -2473,7 +2475,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       return () => turn.removeAttribute("data-whole");
     },
   );
-  const backWords = () => props.backLabel ?? "Close";
 
   return (
     <DeliverableHostContext value={host}>
@@ -2505,8 +2506,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 <button
                   type="button"
                   class="dlv-icon-btn dlv-sb-toggle"
-                  aria-label="Sidebar"
-                  title="Sidebar"
+                  aria-label={t("deliverables.bar.sidebar")}
+                  title={t("deliverables.bar.sidebar")}
                   aria-pressed={props.appSidebar!.open ? "true" : "false"}
                   aria-keyshortcuts={"Meta+\\ Control+\\"}
                   onClick={() => props.appSidebar!.onToggle()}
@@ -2514,18 +2515,14 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Ic i="i-sidebar" />
                 </button>
               </Show>
-              <Show when={chrome().left.includes("close") && props.onClose}>
-                <button type="button" class="dlv-icon-btn dlv-back" aria-label={backWords()} title={backWords()} onClick={goBack}>
-                  <Ic i="i-back" />
-                </button>
-              </Show>
+              <Show when={chrome().left.includes("trail")}>{fileTrail(props, () => fileTrailRoom(props.placement, surfaceWidth()))}</Show>
               {/* The file itself, dragged out into Finder, Mail or the desktop (the desktop app, a mouse; Wave N4). Not a
                   stop for the keyboard or a reader: Download and Show in… in More say the same. */}
               <Show when={fileDrag.available && props.dragOut && !release() && props.placement !== "inline" && props.placement !== "mobile"}>
                 <span
                   class="dlv-drag-handle"
                   aria-hidden="true"
-                  title={dragStaging() ? "Preparing file…" : "Drag file out"}
+                  title={dragStaging() ? t("deliverables.bar.preparingFile") : t("deliverables.bar.dragFileOut")}
                   data-staging={dragStaging() ? "true" : undefined}
                   ref={(el) => fileDrag.bind(el, () => props.dragOut)}
                 >
@@ -2548,14 +2545,14 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               <Show when={chrome().left.includes("revision") && revisionLabel(props.revision, props.deliverable, props.latestSeq)}>
                 {(words) => (
                   // `data-more`: more than `Rev N`, for the narrow bar's rule. Never read from the title, which a hover blanks.
-                  <Show when={revMenu()} fallback={<span class="dlv-rev" data-more={words().startsWith("Rev ") ? undefined : ""} title={words()}>{words()}</span>}>
+                  <Show when={revMenu()} fallback={<span class="dlv-rev" data-more={revisionPlain(props.revision, props.deliverable) ? undefined : ""} title={words()}>{words()}</span>}>
                     {/* Version history, one press away: every revision, the one in view checked, the latest and Compare at its foot. */}
                     <Menu onAction={(v: string) => onMenu(v)}>
-                      <MenuTrigger class="dlv-rev dlv-rev-btn" data-more={words().startsWith("Rev ") ? undefined : ""} aria-label={`Version history, ${words()}${waitingWords()}`} title={words()}>
+                      <MenuTrigger class="dlv-rev dlv-rev-btn" data-more={revisionPlain(props.revision, props.deliverable) ? undefined : ""} aria-label={t("deliverables.rev.historyOf", { words: words(), waiting: waitingWords() })} title={words()}>
                         <span class="dlv-rev-word">{revisionChip(props.revision, props.deliverable, props.latestSeq)}</span>
                         <Ic i="i-down" />
                       </MenuTrigger>
-                      <MenuContent class="pop upop dlv-menu dlv-rev-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Version history">
+                      <MenuContent class="pop upop dlv-menu dlv-rev-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.rev.history")}>
                         <MenuRadioGroup value={props.revision?.id ?? ""} onValueChange={(id: string) => pickRevision(id)}>
                           {/* Keyed by id: a read again (every 15 s) keeps each row's node, so the one with the focus keeps it. */}
                           <For each={revRows()} keyed={(r) => r.id}>
@@ -2572,7 +2569,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                                   <Show when={author(r().actor)}>
                                     <span class="dlv-rev-who">{author(r().actor)}</span>
                                   </Show>
-                                  <span class="dlv-rev-at" title={new Date(r().at).toLocaleString()}>
+                                  <span class="dlv-rev-at" title={new Date(r().at).toLocaleString(localeNow() === "en" ? undefined : localeNow())}>
                                     {ago(r().at)}
                                   </span>
                                 </span>
@@ -2589,16 +2586,16 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                         <Show when={offBehind()}>
                           <MenuItem class="mi dlv-rev-row dlv-rev-back" value="latest">
                             <Ic i="i-back" />
-                            <span class="dlv-rev-seq">Back to latest</span>
+                            <span class="dlv-rev-seq">{t("deliverables.bar.backToLatest")}</span>
                             <span class="dlv-rev-meta">
-                              <span class="dlv-rev-at">{`Rev ${headRecord()!.seq}`}</span>
+                              <span class="dlv-rev-at">{t("deliverables.rev.is", { n: String(headRecord()!.seq) })}</span>
                             </span>
                           </MenuItem>
                         </Show>
                         <Show when={offersCompare() && props.placement !== "compare"}>
                           <MenuItem class="mi dlv-rev-row" value="compare">
                             <Ic i="i-swap" />
-                            <span class="dlv-rev-seq">Compare revisions</span>
+                            <span class="dlv-rev-seq">{t("deliverables.bar.compareRevisions")}</span>
                           </MenuItem>
                         </Show>
                       </MenuContent>
@@ -2614,15 +2611,15 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   when={pillAction()}
                   fallback={
                     <span class="dlv-proposal-pill is-static" role="status" data-listed={pillListed() ? "" : undefined}>
-                      <span class="dlv-pill-plate">{pillCount() === 1 ? "Proposal" : `${pillCount()} proposals`}</span>
+                      <span class="dlv-pill-plate">{pillCount() === 1 ? t("deliverables.rev.proposal") : t("deliverables.rev.proposals", { n: String(pillCount()) })}</span>
                     </span>
                   }
                 >
                   {(act) => (
-                    <button type="button" class="dlv-proposal-pill" aria-label={pillCount() === 1 ? "Review proposal" : `Review ${pillCount()} proposals`} data-listed={pillListed() ? "" : undefined} onClick={() => act()()}>
+                    <button type="button" class="dlv-proposal-pill" aria-label={pillCount() === 1 ? t("deliverables.bar.reviewProposal") : t("deliverables.bar.reviewMany", { n: String(pillCount()) })} data-listed={pillListed() ? "" : undefined} onClick={() => act()()}>
                       <span class="dlv-pill-plate">
-                        Review
-                        <span class="dlv-pill-word">{pillCount() === 1 ? " proposal" : ` ${pillCount()} proposals`}</span>
+                        {t("deliverables.bar.review")}
+                        <span class="dlv-pill-word">{` ${pillCount() === 1 ? t("deliverables.rev.oneProposal") : t("deliverables.rev.proposals", { n: String(pillCount()) })}`}</span>
                       </span>
                     </button>
                   )}
@@ -2636,11 +2633,11 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 </button>
               </Show>
               <span class={["dlv-save", stateClass(saveState(), failed()), uploading() !== null && "is-uploading"]} role="status" aria-live="polite" title={save()?.detail?.message}>
-                {uploading() !== null ? `Uploading ${Math.round(uploading()! * 100)}%` : word()}
+                {uploading() !== null ? t("deliverables.bar.uploading", { n: String(Math.round(uploading()! * 100)) }) : word()}
               </span>
             </div>
 
-            <div class="dlv-bar-slot" data-slot="center" role="toolbar" aria-label="Tools" ref={(el) => setCenterEl(el)}>
+            <div class="dlv-bar-slot" data-slot="center" role="toolbar" aria-label={t("deliverables.bar.tools")} ref={(el) => setCenterEl(el)}>
               <Show when={!narrow()}>
                 <Show when={finding() && !barFind()}>{findForm()}</Show>
                 <Show when={!finding() && adapterTools().length > 0}>{toolButtons()}</Show>
@@ -2666,20 +2663,20 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               </Show>
               {/* Find and Download stand in the bar only where it has the room (Expanded, from 880px of surface); More keeps both everywhere. */}
               <Show when={chrome().right.includes("find") && findInBar() && !narrow()}>
-                <button type="button" class="dlv-icon-btn dlv-find-btn" aria-label="Find in file" title="Find in file" aria-pressed={findActive() ? "true" : "false"} onClick={toggleFind}>
+                <button type="button" class="dlv-icon-btn dlv-find-btn" aria-label={t("deliverables.bar.findInFile")} title={t("deliverables.bar.findInFile")} aria-pressed={findActive() ? "true" : "false"} onClick={toggleFind}>
                   <Ic i="i-search" />
                 </button>
               </Show>
               <Show when={downloadInBar()}>
-                <button type="button" class="dlv-icon-btn dlv-download-btn" aria-label="Download" title="Download" aria-disabled={props.downloading ? "true" : undefined} onClick={() => void downloadFile()}>
+                <button type="button" class="dlv-icon-btn dlv-download-btn" aria-label={t("deliverables.download")} title={t("deliverables.download")} aria-disabled={props.downloading ? "true" : undefined} onClick={() => void downloadFile()}>
                   <Ic i="i-dl" />
                 </button>
               </Show>
               <Show when={chrome().right.includes("compare") && offersCompare() && !(proposalStrip() && props.placement !== "compare")}>
                 {/* Compare keeps its word where there is room: no glyph says "two revisions side by side" by itself. */}
-                <Toggle class="dlv-btn dlv-compare-btn" title="Compare" aria-label="Compare" pressed={props.placement === "compare"} onPressedChange={(on: boolean) => void movePlacement(on ? "compare" : "fullpage")}>
+                <Toggle class="dlv-btn dlv-compare-btn" title={t("deliverables.bar.compare")} aria-label={t("deliverables.bar.compare")} pressed={props.placement === "compare"} onPressedChange={(on: boolean) => void movePlacement(on ? "compare" : "fullpage")}>
                   <Ic i="i-swap" />
-                  <span class="dlv-compare-word">Compare</span>
+                  <span class="dlv-compare-word">{t("deliverables.bar.compare")}</span>
                 </Toggle>
               </Show>
               <Show when={chrome().right.includes("notes") && offersNotes()}>
@@ -2690,8 +2687,8 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   pressed={notesOpen()}
                   data-count={String(notesCount())}
                   data-anchored={anchoredAway() ? "" : undefined}
-                  title="Notes"
-                  aria-label={`Notes, ${notesCount()}${anchoredAway() ? `, note on ${anchorWords(selection())}` : ""}`}
+                  title={t("deliverables.note.notes")}
+                  aria-label={t("deliverables.note.count", { count: String(notesCount()), on: anchoredAway() ? t("deliverables.note.on", { place: anchorWords(selection()) }) : "" })}
                   onPressedChange={(on: boolean) => setNotesBy(on)}
                 >
                   <span class="dlv-notes-i">
@@ -2714,14 +2711,14 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               </Show>
               <Show when={offersMore()}>
                 <Menu onAction={(v: string) => onMenu(v)}>
-                  <MenuTrigger class="dlv-icon-btn" aria-label="More" title="More">
+                  <MenuTrigger class="dlv-icon-btn" data-does="more" aria-label={t("deliverables.more")} title={t("deliverables.more")}>
                     <Ic i="i-more" />
                   </MenuTrigger>
-                  <MenuContent class="pop upop dlv-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={props.placement === "mobile" ? props.deliverable.name : "More"}>
+                  <MenuContent class="pop upop dlv-menu" side="bottom" align="end" sideOffset={4} collisionPadding={8} aria-label={props.placement === "mobile" ? props.deliverable.name : t("deliverables.more")}>
                     <For each={adapterMenu()}>
                       {(item) => (
                         <MenuItem class="mi" value={`adapter:${item.id}`} disabled={item.disabled}>
-                          {item.checked ? `${item.label}, on` : item.label}
+                          {item.checked ? t("deliverables.bar.isOn", { label: item.label }) : item.label}
                         </MenuItem>
                       )}
                     </For>
@@ -2730,24 +2727,24 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     </Show>
                     <Show when={props.siblings && (narrow() || props.placement === "mobile")}>
                       <MenuItem class="mi" value="file-after" disabled={!hasAfter(props.siblings)}>
-                        <span>Next file</span>
+                        <span>{t("deliverables.bar.nextFile")}</span>
                         <Show when={placeAmong(props.siblings)}>
                           <span class="mt num">{placeAmong(props.siblings)}</span>
                         </Show>
                       </MenuItem>
                       <MenuItem class="mi" value="file-before" disabled={!hasBefore(props.siblings)}>
-                        Previous file
+                        {t("deliverables.bar.previousFile")}
                       </MenuItem>
                       <MenuSeparator />
                     </Show>
                     <Show when={offersDim()}>
                       <MenuCheckboxItem class="mi" value="dim" checked={dim()} onCheckedChange={(on: boolean) => setDim(on)}>
-                        Dim paper
+                        {t("deliverables.bar.dimPaper")}
                       </MenuCheckboxItem>
                     </Show>
                     <Show when={props.placement === "mobile" && offersCompare()}>
                       <MenuItem class="mi" value="compare">
-                        Compare
+                        {t("deliverables.bar.compare")}
                       </MenuItem>
                     </Show>
                     <Show when={offersBesideRow()}>
@@ -2757,38 +2754,38 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     </Show>
                     <Show when={canFind()}>
                       <MenuItem class="mi" value="find">
-                        Find in file
+                        {t("deliverables.bar.findInFile")}
                       </MenuItem>
                     </Show>
                     <Show when={offersFiles()}>
                       <MenuItem class="mi" value="files">
-                        Open in Files
+                        {t("deliverables.bar.openInFiles")}
                       </MenuItem>
                     </Show>
                     <Show when={offersThread()}>
                       <MenuItem class="mi" value="thread">
-                        Open thread
+                        {t("deliverables.bar.openThread")}
                       </MenuItem>
                     </Show>
                     <Show when={offersStartThread()}>
                       <MenuItem class="mi" value="start-thread">
-                        Start thread
+                        {t("deliverables.startThread")}
                       </MenuItem>
                     </Show>
                     <Show when={offersPopoutRow()}>
                       <MenuItem class="mi" value="popout">
-                        <span>Open in new window</span>
+                        <span>{t("deliverables.bar.openInNewWindow")}</span>
                         <span class="mt num">{popoutMenu.shortcut()}</span>
                       </MenuItem>
                     </Show>
                     <Show when={offersUpload()}>
                       <MenuItem class="mi" value="upload">
-                        Upload revised file
+                        {t("deliverables.bar.uploadRevisedFile")}
                       </MenuItem>
                     </Show>
                     <Show when={offersPinRow()}>
                       <MenuItem class="mi" value="pin-sidebar" disabled={props.sidebarPin!.disabled}>
-                        {props.sidebarPin!.pinned ? "Unpin from sidebar" : "Pin to sidebar"}
+                        {props.sidebarPin!.pinned ? t("deliverables.bar.unpinFromSidebar") : t("deliverables.bar.pinToSidebar")}
                       </MenuItem>
                     </Show>
                     <For each={sidebarRows()}>
@@ -2803,33 +2800,33 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     </Show>
                     <Show when={offersCopyPath()}>
                       <MenuItem class="mi" value="copy-path">
-                        Copy path
+                        {t("deliverables.bar.copyPath")}
                       </MenuItem>
                     </Show>
                     <Show when={props.onCopyLink}>
                       <MenuItem class="mi" value="copy-link">
-                        Copy link
+                        {t("deliverables.bar.copyLink")}
                       </MenuItem>
                     </Show>
                     <Show when={offersDownload()}>
                       <MenuItem class="mi" value="download">
-                        Download
+                        {t("deliverables.download")}
                       </MenuItem>
                     </Show>
                     <Show when={props.onReveal}>
                       <MenuItem class="mi" value="reveal">
-                        {props.revealLabel ?? "Show in Files"}
+                        {props.revealLabel ?? t("deliverables.bar.showInFiles")}
                       </MenuItem>
                     </Show>
                     <Show when={props.onOpenDefault}>
                       <MenuItem class="mi" value="open-default">
-                        Open in default app
+                        {t("deliverables.bar.openInDefaultApp")}
                       </MenuItem>
                     </Show>
                     <Show when={provider()}>
                       {(p) => (
                         <MenuItem class="mi" value="provider">
-                          Open in {p().provider}
+                          {t("deliverables.openIn", { provider: p().provider })}
                         </MenuItem>
                       )}
                     </Show>
@@ -2837,7 +2834,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 </Menu>
               </Show>
               <Show when={chrome().right.includes("close") && props.onClose}>
-                <button type="button" class="dlv-icon-btn" aria-label={props.closeLabel ?? "Close"} title={props.closeLabel ?? "Close"} onClick={() => void requestClose()}>
+                <button type="button" class="dlv-icon-btn" aria-label={props.closeLabel ?? t("deliverables.close")} title={props.closeLabel ?? t("deliverables.close")} onClick={() => void requestClose()}>
                   <Ic i="i-x" />
                 </button>
               </Show>
@@ -2859,7 +2856,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
           <div class="dlv-row">
             <Show when={props.providerBar}>{(bar) => bar()()}</Show>
             <Show when={chrome().center !== "bottom"}>
-              <div class="dlv-tool-row" role="toolbar" aria-label="Tools" ref={(el) => setToolRowEl(el)}>
+              <div class="dlv-tool-row" role="toolbar" aria-label={t("deliverables.bar.tools")} ref={(el) => setToolRowEl(el)}>
                 <Show when={narrow()}>
                   <Show when={finding() && !barFind()}>{findForm()}</Show>
                   <Show when={!finding() && adapterTools().length > 0}>{toolButtons()}</Show>
@@ -2881,7 +2878,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                 <div class="dlv-cmp-row">
                   <SegmentedControl
                     class="seg dlv-seg dlv-compare-pick"
-                    aria-label="Revision"
+                    aria-label={t("deliverables.deploy.revision")}
                     value={compareView() === "slider" ? "slider" : compareShow()}
                     onValueChange={(v: string | null) => {
                       if (!v) return;
@@ -2890,10 +2887,10 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                     }}
                   >
                     <Show when={offersSlider()}>
-                      <SegmentedControlItem value="slider">Slider</SegmentedControlItem>
+                      <SegmentedControlItem value="slider">{t("deliverables.bar.slider")}</SegmentedControlItem>
                     </Show>
-                    <SegmentedControlItem value="before">{`Rev ${before().revision.seq}`}</SegmentedControlItem>
-                    <SegmentedControlItem value="after">{props.revision ? (props.revision.state === "proposed" ? `Proposed rev ${props.revision.seq}` : `Rev ${props.revision.seq}`) : "Current"}</SegmentedControlItem>
+                    <SegmentedControlItem value="before">{t("deliverables.rev.is", { n: String(before().revision.seq) })}</SegmentedControlItem>
+                    <SegmentedControlItem value="after">{props.revision ? (props.revision.state === "proposed" ? t("deliverables.rev.proposed", { n: String(props.revision.seq) }) : t("deliverables.rev.is", { n: String(props.revision.seq) })) : t("deliverables.bar.current")}</SegmentedControlItem>
                   </SegmentedControl>
                   <Show when={narrow() && !offersSlider()}>
                     <CompareStepper changes={changes()} at={step()} onStep={setStep} />
@@ -2910,7 +2907,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             <p class="dlv-banner dlv-error dlv-refusal" role="alert">
               <span>{refusal()}</span>
               <button type="button" class="dlv-link" onClick={() => setRefusal(null)}>
-                Dismiss
+                {t("deliverables.dismiss")}
               </button>
             </p>
           </div>
@@ -2928,14 +2925,14 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             <WorkingAssetsStrip assets={shownAssets()} onPreview={openOther} />
             <Show when={props.deliverable.archived}>
               <div class="dlv-banner dlv-archived" role="status">
-                <span>Archived</span>
+                <span>{t("deliverables.bar.archived")}</span>
                 <span class="dlv-banner-actions">
                   <button type="button" class="dlv-btn" onClick={restore}>
-                    Restore
+                    {t("deliverables.bar.restore")}
                   </button>
                   <Show when={props.onUnpinSidebar}>
                     <button type="button" class="dlv-btn" onClick={() => props.onUnpinSidebar?.()}>
-                      Unpin from sidebar
+                      {t("deliverables.bar.unpinFromSidebar")}
                     </button>
                   </Show>
                 </span>
@@ -2960,7 +2957,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
               <p class="dlv-banner dlv-error dlv-refusal" role="alert">
                 <span>{refusal()}</span>
                 <button type="button" class="dlv-link" onClick={() => setRefusal(null)}>
-                  Dismiss
+                  {t("deliverables.dismiss")}
                 </button>
               </p>
             </Show>
@@ -2968,9 +2965,9 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             <Show when={saveState() !== "saving" ? held() : null}>
               {(h) => (
                 <p class="dlv-banner dlv-held" role="status">
-                  <span>{h().revision ? `Rev ${h().revision!.seq} is ready.` : "A newer version is ready."}</span>
+                  <span>{h().revision ? t("deliverables.rev.ready", { n: String(h().revision!.seq) }) : t("deliverables.rev.newerReady")}</span>
                   <button type="button" class="dlv-link" onClick={() => remount(h())}>
-                    Drop my edits and open it
+                    {t("deliverables.bar.dropMyEditsAndOpenIt")}
                   </button>
                 </p>
               )}

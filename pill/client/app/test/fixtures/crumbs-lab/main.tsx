@@ -46,8 +46,8 @@ function Lab() {
         <main class={q.get("bar") === "dlv" ? "dlv-page" : ""} style={{ width: width(), "box-sizing": "border-box" }}>
           <header id="lab-h" class="u-trail-h" style={{ padding: "8px 16px", ...(shape === "inline" ? { display: "flex", "align-items": "center", gap: "4px" } : {}) }}>
             <Crumbs trail={trail.drawn()} shape={shape} leaf={q.get("leaf") ?? undefined} />
-            <div class="u-trail-who" style={{ "min-width": "0", flex: "1 1 auto" }}>
-              <h1 id="lab-t" tabindex={-1} style={{ margin: "0", font: "var(--u-t-title)", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }} aria-current={trail.drawn().length ? "page" : undefined}>
+            <div class="u-trail-who" style={shape === "inline" ? { "min-width": "0", flex: "1 1 auto" } : {}}>
+              <h1 id="lab-t" tabindex={-1} style={{ margin: "0", font: "var(--u-t-title)", overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap" }}>
                 {title()}
               </h1>
             </div>

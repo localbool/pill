@@ -11,10 +11,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" });
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 const flat = (f) => code(read(f)).replace(/\s+/g, "");
 const has = (f, c, why) => assert.ok(flat(f).includes(c.replace(/\s+/g, "")), `${f}: ${why ?? c}`);
@@ -326,8 +327,8 @@ describe("the wiring (source)", () => {
     for (const x of ["putOps(renameNoteOps(opsNow, temp, real));", "if (untrack(selectedNote) === temp) setSelectedNote(real);", "setGone((g) => new Set([...g, real]))", "settleOp(key);", "putOps(opsNow.filter((o) => o.key !== key && (o.kind === \"add\" || o.note !== temp)));"]) assert.ok(add(x) > 0, x);
     // In flight: a follow-up command waits for the hub's name (as pageNotes.ts::notesLanded waits for its notes).
     // Never an `opt:dnt:` id to the hub: one taken unnamed (or never added here) rejects in plain words.
-    assert.match(s, /const landedId = \(id: string\): Promise<string \| null> => \{\s*const real = named\.get\(id\);\s*if \(real\) return Promise\.resolve\(real\);\s*if \(!isOptimisticNote\(id\)\) return Promise\.resolve\(id\);\s*return adding\.get\(id\) \?\? Promise\.reject\(new Error\(NOTE_UNNAMED\)\);\s*\};/);
-    has(surf, "() => named.get(temp) ?? Promise.reject(new Error(NOTE_UNNAMED)),");
+    assert.match(s, /const landedId = \(id: string\): Promise<string \| null> => \{\s*const real = named\.get\(id\);\s*if \(real\) return Promise\.resolve\(real\);\s*if \(!isOptimisticNote\(id\)\) return Promise\.resolve\(id\);\s*return adding\.get\(id\) \?\? Promise\.reject\(new Error\(noteUnnamed\(\)\)\);\s*\};/);
+    has(surf, "() => named.get(temp) ?? Promise.reject(new Error(noteUnnamed())),");
     assert.doesNotMatch(s, /adding\.delete\(/, "kept once landed: a later change still reads how its add ended");
     const edit = at("editDraft");
     assert.ok(edit("drawOp(") < edit("landedId(n.id)") && edit("landedId(n.id)") < edit("run({ ...plan, args: { ...plan.args, note: id } }, send)"));
@@ -361,12 +362,12 @@ describe("the wiring (source)", () => {
     assert.ok(at(landed) < at("await Promise.allSettled([...writing])"));
     // A draft taken unnamed stays in Ready to send: its sent patch dropped; with nothing else, said, never silent.
     assert.ok(at("for (const k of stay) dropOp(k);") > at(landed));
-    assert.ok(at("if (unnamed.size) refuse(new Error(`Not every draft was sent. ${NOTE_UNNAMED}`));") > at("await send(batch.command"));
+    assert.ok(at("if (unnamed.size) refuse(new Error(`Not every draft was sent. ${noteUnnamed()}`));") > at("await send(batch.command"));
     assert.ok(at("await Promise.allSettled([...writing])") < at("await send(batch.command"), "edits and discards land before the batch");
     assert.match(body, /const rollback = \(\) => \{\s*for \(const k of keys\) dropOp\(k\);\s*letGo\(\);\s*if \(edits\) setSentEditsTo\(editsWere\);\s*\};/);
     // Whatever throws once the replies are taken (the plan, the drawing, a wait, the hub): they wait again and all that
     // was drawn is taken back, in one `finally` over all of it.
-    assert.match(body, /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(NOTE_UNNAMED\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
+    assert.match(body, /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(noteUnnamed\(\)\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
     const tries = at("try {");
     assert.ok(at("takeBatchReplies(") < tries && tries < at("const sendable = planSendUpdates("), "nothing that can throw is outside it");
     assert.match(body, /if \(taken && batch\?\.ok\) \{\s*letGo\(\);\s*for \(const k of keys\) settleOp\(k\);/);

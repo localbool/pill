@@ -164,8 +164,9 @@ test("S11: the address names the range and a change replaces it; Settings has it
   assert.match(usage, /const PRICES = "#\/settings\/models\/prices";/);
   assert.match(usage, /const GENERAL = "#\/settings\/general";/);
   assert.match(usage, /<Page\s+title="Usage"\s+layout="wide"/);
-  // None of its own: only `rootBack`'s, which a pop-out alone has (phone-root-back.test.mjs).
-  assert.deepEqual(usage.match(/\bback=\S+/g), ["back={rootBack()}"]);
+  // A root: its trail is a pop-out's alone (phone-root-back.test.mjs).
+  assert.doesNotMatch(usage, /\bback=/);
+  assert.match(usage, /trail=\{<ScreenTrail \/>\}/);
   assert.doesNotMatch(usage, /setDrawer|aria-label="Back"/);
   assert.match(usage, /label="Share card"/);
   assert.match(usage, /import "\.\.\/design\/usage2\.css";/);

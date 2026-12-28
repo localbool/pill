@@ -85,7 +85,7 @@
 //! [`HubFrame::Integration`]: pill_proto::wire::HubFrame::Integration
 //! [`NodeFrame::IntegrationAnswer`]: pill_proto::wire::NodeFrame::IntegrationAnswer
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -603,6 +603,26 @@ fn remove_written_folder(path: &Path, root: &Path, aside: &mut Option<PathBuf>) 
     #[cfg(not(windows))]
     let _ = (root, aside);
     removed
+}
+
+/// Each folder moved aside by a profile's wipes that then failed: said by the
+/// wipe that ends it ([`Runner::profile_wipe`]).
+type MovedAside = HashMap<(PathBuf, String, String), Vec<PathBuf>>;
+
+fn moved_aside() -> std::sync::MutexGuard<'static, MovedAside> {
+    static MOVED: std::sync::LazyLock<std::sync::Mutex<MovedAside>> = std::sync::LazyLock::new(Default::default);
+    MOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A wipe that also could not remove what `also` says.
+fn also_left(wiped: IntegrationResult, also: Option<String>) -> IntegrationResult {
+    match wiped {
+        IntegrationResult::ProfileWiped { removed_secrets, removed_profile_dir, left } => {
+            let left = [left, also].into_iter().flatten().reduce(|one, other| format!("{one}; {other}"));
+            IntegrationResult::ProfileWiped { removed_secrets, removed_profile_dir, left }
+        }
+        other => other,
+    }
 }
 
 /// The integrations whose `--output-file` holds a card's number, written
@@ -1243,8 +1263,14 @@ impl Runner {
     /// directly in the integration's profiles), never through a link; the
     /// integration's shared folder is never touched. Says what was there; or,
     /// where a run left something in the folder that this user may not delete,
-    /// that it is kept, and where ([`Runner::wiped`]).
+    /// where that is, beside it ([`Runner::wiped`]).
     fn profile_wipe(&self, integration: &str, profile: &str) -> Result<IntegrationResult, String> {
+        self.profile_wipe_by(integration, profile, remove_written_folder)
+    }
+
+    /// [`Runner::profile_wipe`], its folder deleted by `remove`
+    /// ([`remove_written_folder`]).
+    fn profile_wipe_by(&self, integration: &str, profile: &str, remove: impl FnOnce(&Path, &Path, &mut Option<PathBuf>) -> std::io::Result<()>) -> Result<IntegrationResult, String> {
         let file = self.secrets_file(integration, profile)?;
         let mut removed_secrets = match std::fs::symlink_metadata(&file) {
             Ok(meta) if meta.is_dir() => return Err("the profile's secrets are not a plain file".into()),
@@ -1282,7 +1308,7 @@ impl Runner {
         // leaves the rest as it is, for the removal to be asked for again.
         remote_browser::end_profile(&self.data, integration, profile, &dir)?;
         let profiles = self.data.join(DIR).join(PROFILES).join(integration_ok(integration)?);
-        let mut aside = None;
+        let whose = (self.data.clone(), integration.to_owned(), profile.to_owned());
         let removed_profile_dir = match std::fs::symlink_metadata(&dir) {
             Ok(meta) if meta.file_type().is_symlink() => {
                 // A link where the folder was: the link goes, never what it names.
@@ -1290,7 +1316,19 @@ impl Runner {
                 true
             }
             Ok(meta) if meta.is_dir() && dir.parent() == Some(profiles.as_path()) => {
-                if let Err(err) = remove_written_folder(&dir, &self.data.join(DIR), &mut aside) {
+                let mut aside = None;
+                let removed = remove(&dir, &self.data.join(DIR), &mut aside);
+                // Kept until the wipe is whole, whatever of it fails from here
+                // on: by the time it is asked for again there is nothing under
+                // its name to tell it by.
+                if let Some(aside) = &aside {
+                    let mut moved = moved_aside();
+                    let all = moved.entry(whose.clone()).or_default();
+                    if !all.contains(aside) {
+                        all.push(aside.clone());
+                    }
+                }
+                if let Err(err) = removed {
                     let kept = aside.map(|aside| format!("; part of it was moved to {}", aside.display())).unwrap_or_default();
                     return Err(self.redact(&format!("the profile's folder could not be removed: {err}{kept}")));
                 }
@@ -1306,18 +1344,33 @@ impl Runner {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(format!("the note of the profile's sign-in files could not be removed: {err}")),
             _ => {}
         }
-        self.wiped(removed_secrets, removed_profile_dir, aside.as_deref())
+        let mut aside = moved_aside().remove(&whose).unwrap_or_default();
+        // One deleted since, as each start tries to, is left nowhere.
+        aside.retain(|aside| !matches!(std::fs::symlink_metadata(aside), Err(err) if err.kind() == std::io::ErrorKind::NotFound));
+        Ok(self.wiped(removed_secrets, removed_profile_dir, &aside))
     }
 
-    /// What a wipe came to. Never "wiped" while part of the profile, which may
-    /// be its sign-in files, is still on this machine, in the folder `aside`:
-    /// that is a refusal that says what is gone, what is not, and where it is.
-    fn wiped(&self, removed_secrets: bool, removed_profile_dir: bool, aside: Option<&Path>) -> Result<IntegrationResult, String> {
-        let Some(aside) = aside else { return Ok(IntegrationResult::ProfileWiped { removed_secrets, removed_profile_dir }) };
-        Err(self.redact(&format!(
-            "the profile was removed, but part of its folder could not be deleted, as a program that ran in it shut this user out: it was moved to {}, and may hold the profile's sign-in files. Deleting it is tried again at each start; if it stays, an administrator has to delete it",
-            aside.display()
-        )))
+    /// What a wipe came to: nothing is under the profile's name any more. Where
+    /// part of it, which may be its sign-in files, is still on this machine, in
+    /// each folder of `aside`, that and where it is are said with it: never a
+    /// refusal, or a new profile of that name would wait on it for good.
+    fn wiped(&self, removed_secrets: bool, removed_profile_dir: bool, aside: &[PathBuf]) -> IntegrationResult {
+        let left = (!aside.is_empty()).then(|| {
+            self.redact(&format!(
+                "part of its folder could not be deleted, as a program that ran in it shut this user out: it was moved to {}, and may hold the profile's sign-in files. Deleting it is tried again at each start; if it stays, an administrator has to delete it",
+                aside.iter().map(|aside| aside.display().to_string()).collect::<Vec<_>>().join(" and ")
+            ))
+        });
+        IntegrationResult::ProfileWiped { removed_secrets, removed_profile_dir, left }
+    }
+
+    /// [`Runner::profile_wipe`], where what it could not delete is no less a
+    /// failure than what it could not remove.
+    fn profile_wipe_whole(&self, integration: &str, profile: &str) -> Result<(), String> {
+        match self.profile_wipe(integration, profile)? {
+            IntegrationResult::ProfileWiped { left: Some(left), .. } => Err(format!("the profile was removed, but {left}")),
+            _ => Ok(()),
+        }
     }
 
     /// Which of a profile's secrets this machine keeps (a value, not
@@ -2420,7 +2473,7 @@ impl Runner {
                 // ([`local_signin`]), said on the disk to be never put back
                 // before any of the profile is touched.
                 let result = local_signin::forget(self, &integration_id, &profile)
-                    .and_then(|left| self.profile_wipe(&integration_id, &profile).and_then(|wiped| left.map_or(Ok(wiped), Err)))
+                    .and_then(|left| self.profile_wipe(&integration_id, &profile).map(|wiped| also_left(wiped, left)))
                     .unwrap_or_else(|why| refused(&why));
                 // However it ended: its MCP servers may start again.
                 if let Some(change) = change {
@@ -16931,11 +16984,11 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         std::fs::create_dir_all(&shared).unwrap();
         std::fs::write(shared.join("daemon.json"), "{}").unwrap();
         let wipe = |profile: &str| IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: profile.into() };
-        assert_eq!(runner.answer(wipe("work")).await, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true });
+        assert_eq!(runner.answer(wipe("work")).await, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None });
         assert!(!runner.secrets_file("example", "work").unwrap().exists() && !work.exists());
         assert!(shared.join("daemon.json").exists(), "the shared folder is never touched");
         assert!(other.exists() && runner.secrets_file("example", "other").unwrap().exists(), "another profile is never touched");
-        assert_eq!(runner.answer(wipe("work")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false }, "gone already");
+        assert_eq!(runner.answer(wipe("work")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false, left: None }, "gone already");
         // A new profile of the same slug finds nothing of the old one's.
         let mut run = spec("ex-tool", &[]);
         run.secret_envs = vec!["EX_TOKEN".into()];
@@ -16947,24 +17000,78 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         std::fs::write(outside.join("keep"), "x").unwrap();
         let linked = runner.profile_dir("example", "linked").unwrap();
         std::os::unix::fs::symlink(&outside, &linked).unwrap();
-        assert_eq!(runner.answer(wipe("linked")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true });
+        assert_eq!(runner.answer(wipe("linked")).await, IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None });
         assert!(outside.join("keep").exists());
         assert!(matches!(runner.answer(wipe("../x")).await, IntegrationResult::Refused { .. }));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Residual `#58458` M3: a wipe that had to keep part of the profile's
-    /// folder never answers that the profile is wiped; it says where that is,
-    /// without this machine's own folders.
+    /// folder says that it is, and where, without this machine's own folders.
     #[test]
     fn a_wipe_that_kept_something_says_so_and_where() {
         let dir = scratch("wipe-kept");
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
-        assert_eq!(runner.wiped(true, true, None), Ok(IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true }));
+        assert_eq!(runner.wiped(true, true, &[]), IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None });
         let kept = runner.data.join(DIR).join("left-behind").join("0123abcd");
-        let why = runner.wiped(true, true, Some(&kept)).unwrap_err();
+        let IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: Some(why) } = runner.wiped(true, true, std::slice::from_ref(&kept)) else { panic!("it is gone from under its name, and something is left") };
         assert!(why.contains("<pill data>") && why.contains("left-behind") && why.contains("0123abcd"), "{why}");
         assert!(why.contains("administrator") && !why.contains(&*runner.data.to_string_lossy()), "{why}");
+        // Moved aside by a wipe that then failed: said by the one that ends it,
+        // once, and only while it is there.
+        let aside = |profile: &str| moved_aside().insert((runner.data.clone(), "example".into(), profile.into()), vec![kept.clone()]);
+        let left = |profile: &str| match runner.profile_wipe("example", profile).unwrap() {
+            IntegrationResult::ProfileWiped { left, .. } => left,
+            other => panic!("{other:?}"),
+        };
+        aside("gone");
+        assert_eq!(left("gone"), None);
+        std::fs::create_dir_all(&kept).unwrap();
+        aside("work");
+        assert!(left("work").is_some_and(|left| left.contains("0123abcd")));
+        assert_eq!(left("work"), None);
+        aside("work");
+        assert!(runner.profile_wipe_whole("example", "work").unwrap_err().contains("0123abcd"));
+        assert_eq!(runner.profile_wipe_whole("example", "work"), Ok(()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Part of a profile's folder moved aside by a wipe that failed at a later
+    /// step, and another part by the next try: the wipe that ends it says where
+    /// both are, once.
+    #[test]
+    fn what_every_failed_wipe_moved_aside_is_said_by_the_one_that_ends_it() {
+        let dir = scratch("wipe-aside");
+        let runner = runner(&dir, "ex-tool", "#!/bin/sh\n");
+        let folder = runner.profile_dir("example", "work").unwrap();
+        // A folder in the place of its note, which no file's removal takes.
+        let note = runner.secrets_file("example", "work").unwrap().with_extension("json.home");
+        std::fs::create_dir_all(&note).unwrap();
+        let wipe = |part: &str, fails: bool| {
+            let part = part.to_owned();
+            std::fs::create_dir_all(&folder).unwrap();
+            runner.profile_wipe_by("example", "work", move |path, root, aside| {
+                let to = root.join("left-behind").join(part);
+                std::fs::create_dir_all(&to)?;
+                *aside = Some(to);
+                if fails {
+                    return Err(std::io::Error::other("in use"));
+                }
+                std::fs::remove_dir_all(path)
+            })
+        };
+        assert!(wipe("part-1", false).unwrap_err().contains("note of the profile's sign-in files"));
+        assert!(!folder.exists(), "the premise: nothing is left to tell it by");
+        assert!(wipe("part-2", true).unwrap_err().contains("part-2"));
+        assert!(wipe("part-2", false).is_err());
+        std::fs::remove_dir(&note).unwrap();
+        let left = || match runner.profile_wipe("example", "work").unwrap() {
+            IntegrationResult::ProfileWiped { left, .. } => left,
+            other => panic!("{other:?}"),
+        };
+        let said = left().expect("both are there still");
+        assert!(said.contains("part-1") && said.matches("part-2").count() == 1, "{said}");
+        assert_eq!(left(), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -17182,7 +17289,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         std::fs::create_dir(folder.join("work.json.legacy.folder")).unwrap();
         std::fs::write(folder.join("work.json.legacy.folder").join("inside"), "x").unwrap();
 
-        assert_eq!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true });
+        assert_eq!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None });
         for gone in ["work.json", "work.json.legacy", "work.json.legacy.0123abcd", "work.json.legacy.link"] {
             assert!(std::fs::symlink_metadata(folder.join(gone)).is_err(), "{gone} goes with the profile");
         }
@@ -17195,7 +17302,7 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
 
         // Only old secrets left: they alone are what was removed.
         plant("solo.json.legacy");
-        assert_eq!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "solo".into() }).await, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false });
+        assert_eq!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "solo".into() }).await, IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false, left: None });
         // A secrets folder that is a link is never looked in.
         let other_secrets = runner.secrets_file("linked", "work").unwrap();
         let real = dir.join("real-secrets");

@@ -1,17 +1,18 @@
-// What `thread-header-back-align.test.mjs` and `thread-header-back-align-shots.mjs` share (itm_01MAFH6DS4TW91V7GZ0ZMC9SND,
-// waves/active #52545; the owner's iPad: Back sat 4px above New discussion and its place's pill): the views, how a
-// view and a screen are opened, the seed, and the probe that measures a head in the page.
+// What `thread-header-back-align.test.mjs` and `thread-header-back-align-shots.mjs` share: the views, how a view and a
+// screen are opened, the seed, and the probe that measures a thread's head in the page (first itm_01MAFH6DS4TW91V7GZ0ZMC9SND,
+// waves/active #52545, when Back stood there; now the trail, wiki ux/structured-breadcrumbs, "visual spec" 4).
 //
-// A head is measured as the eye reads it: the middle of Back's box against the middle of the title's first line (its
-// words' line box: the words' top plus half their line height, so a wrap or a 44px press cannot move it), the middle
-// of New discussion's place pill, of Home's New thread, of the head's own buttons at its end (Find, Lineage, More) and
-// of the sync's calm words, put up by hand (`SYNCING`). With them, how far under the title's words the line below it
-// starts (the same with a mouse and a finger, one line and two), and a finger's 44px on the title.
+// A head is measured as the eye reads it: the middle of a crumb's box, of the title's first line (its words' line box:
+// the words' top plus half their line height, so a wrap or a 44px press cannot move it), of New discussion's place pill,
+// of Home's New thread, of the head's own buttons at its end (Find, Lineage, More) and of the sync's calm words, put up
+// by hand (`SYNCING`). A thread's and a run's trail is a row over the title: with a mouse a row of its own, the buttons
+// on the title's first line; under a finger the buttons are on the trail's row and the title has the next one whole.
+// New discussion's trail is on its title's own row. With them, how far under the trail's row the title starts and under
+// the title's words the line below it, and a finger's 44px on the title.
 //
 // Off the phone a calm New discussion or New thread (`data-calm`, design/new-start.css) is one composition in the middle
-// of the pane, two lines instead of one: the title and its place pill on theirs, over the composer; the
-// sync's words in the pane's top corner, on its top line. Each is held to its own line, and neither screen has a Back off
-// the phone (#53300).
+// of the pane, two lines instead of one: the title and its place pill on theirs, over the composer; the trail and the
+// sync's words in the pane's top corners, on its top line. Each is held to its own line.
 
 import { PHONE_MAX } from "./browser.mjs";
 import { newThread, told } from "./deliverables-inline-seed.mjs";
@@ -20,7 +21,7 @@ import { cmd } from "./deliverables-seed.mjs";
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A middle within this of Back's is on its line (the spec's 1px). */
+/** A middle within this of its line's is on it (the spec's 1px). */
 export const TOLERANCE = 1.0;
 /** A finger's target, and what a fork's link reaches over its own line (`.sub .lk`). */
 export const TAP = 44;
@@ -58,7 +59,7 @@ export async function seed(app) {
 }
 
 /** The screens a head is measured on: `go` the places stepped through (the last one measured), `ready` its head; `split`
- * a thread opened beside it, whose own head (the second pane's, with no Back) is the one measured. */
+ * a thread opened beside it, whose own head (the second pane's) is the one measured. */
 export function screens(s) {
   const list = { project: s.project, screen: { kind: "none" } };
   return [
@@ -95,7 +96,7 @@ export async function setView(app, view) {
   await app.send("Emulation.setDeviceMetricsOverride", { width: view.width, height: view.height, deviceScaleFactor: 2, mobile: view.width <= PHONE_MAX });
 }
 
-/** The page again in `mode`, the sidebar folded away off the phone (so a desktop's and an iPad's Back shows). */
+/** The page again in `mode`, the sidebar folded away off the phone (so a desktop's and an iPad's trail shows). */
 export async function reload(app, view, mode) {
   await app.run(`(localStorage.setItem("pill.theme", ${J(mode)}), localStorage.setItem("pill.sidebar.collapsed.v1", "1"), true)`);
   await app.send("Page.reload", { ignoreCache: false });
@@ -137,19 +138,19 @@ export async function syncWords(app, on) {
 }
 
 /**
- * The head's measures: each thing's middle (y) and its delta from Back's. With no Back in the head, from the title's
- * (Home; New discussion and New thread off the phone) or, in a second pane, from More's.
- * `calm`: a fresh screen composed in the middle of its pane, off the phone; there the place pill is measured from the
- * title, all else from the pane's top line (`CORNER`), and a Back is a fault.
- * `second`: the second pane's head. `{ kind, phone, coarse, calm, dir, head, bk, from, title, under, press, link,
- * out: [{ what, from, mid, delta }], missing: [] }`; `under` is how far below the title's words the next line's box starts.
+ * The head's measures: each thing's middle (y) and its delta from the line it stands on: the trail's under a finger and
+ * on a title's own row, else the title's first line. `calm`: a fresh screen composed in the middle of its pane, off the
+ * phone; there the place pill is measured from the title, all else from the pane's top line (`CORNER`).
+ * `second`: the second pane's head. `{ kind, phone, coarse, calm, dir, head, trail, from, title, over, under, press, link,
+ * out: [{ what, from, mid, delta }], missing: [] }`; `over` is how far under the trail's row the title's words start (a
+ * trail over the title alone), `under` how far below them the next line's box does.
  */
 export const probe = (second = false) => `(() => {
   const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
   const r1 = (n) => Math.round(n * 100) / 100;
   const mid = (el) => { const b = el.getBoundingClientRect(); return b.top + b.height / 2; };
   /** The first line's middle of an element's words: their top plus half their line height. */
-  const line1 = (el) => { const b = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || b.height; return { mid: b.top + Math.min(lh, b.height) / 2, bottom: b.bottom, lines: Math.max(1, Math.round(b.height / lh)) }; };
+  const line1 = (el) => { const b = el.getBoundingClientRect(); const lh = parseFloat(getComputedStyle(el).lineHeight) || b.height; return { mid: b.top + Math.min(lh, b.height) / 2, top: b.top, bottom: b.bottom, lines: Math.max(1, Math.round(b.height / lh)) }; };
   const pane = [...document.querySelectorAll('.app.r27>.th')].find((p) => shown(p) && shown(p.querySelector(':scope>.thh')) && (p.dataset.splitRole === 'secondary') === ${second});
   if (!pane) return { missing: ['no thread pane with a head'] };
   const head = pane.querySelector(':scope>.thh');
@@ -158,31 +159,32 @@ export const probe = (second = false) => `(() => {
   const kind = head.classList.contains('th-run') ? 'run' : pane.classList.contains('fresh') ? 'fresh' : pane.classList.contains('home-th') ? 'home' : 'thread';
   const calm = kind === 'fresh' && !phone && pane.hasAttribute('data-calm');
   const missing = [];
-  const bk = head.querySelector(':scope>.ib.bk');
+  const crumbs = [...head.querySelectorAll(':scope>.u-cr .u-cr-a')].filter(shown);
+  const cr = crumbs[crumbs.length - 1];
+  const stacked = head.dataset.trail === 'stacked';
   const tx = head.querySelector(kind === 'run' ? '#th-run-title .th-title-tx' : kind === 'thread' ? '${second ? "#th-title-split" : "#th-title"} .th-title-tx' : kind === 'fresh' ? '#nt-t' : '#ht-t');
   if (!tx) return { kind, missing: ['no title'] };
   const t = line1(tx);
-  const more = head.querySelector(':scope>[aria-label=More]');
-  // Back in the head but not drawn is a fault; only a head that has none is measured from something else.
-  let from = 'Back', base = null;
-  if (calm) {
-    if (bk) missing.push('a Back on a calm screen');
-    (from = 'the top line', base = pane.getBoundingClientRect().top + ${CORNER} + (parseFloat(getComputedStyle(head).getPropertyValue('--u-tap')) || 32) / 2);
-  } else if (bk) shown(bk) ? (base = mid(bk)) : missing.push('Back is not shown');
-  else if (kind === 'home' || (kind === 'fresh' && !phone)) (from = 'the title', base = t.mid);
-  else if (${second} && shown(more)) (from = 'More', base = mid(more));
-  else missing.push('no Back');
+  let from = 'the title', base = t.mid;
+  if (calm) (from = 'the top line', base = pane.getBoundingClientRect().top + ${CORNER} + (parseFloat(getComputedStyle(head).getPropertyValue('--u-tap')) || 32) / 2);
+  else if (cr && (!stacked || phone || coarse)) (from = 'the trail', base = mid(cr));
+  // The sidebar is folded away (reload): a thread, a run and a phone's New discussion say what they stand under.
+  // (Two panes name the threads above alone: each one's bar says the project.)
+  if (!cr && document.querySelectorAll('.app.r27>.th.pane').length < 2 && (kind === 'thread' || kind === 'run')) missing.push('no trail');
   const out = [];
+  if (stacked && !cr) missing.push('no crumb in the trail');
   const put = (what, m, of = from, at = base) => out.push({ what, from: of, mid: r1(m), delta: at === null ? null : r1(m - at) });
-  if (from !== 'the title' && !calm) put('title', t.mid);
+  // On the title's own row the title is on the trail's line; over it, a row below.
+  if (from === 'the trail' && !stacked) put('title', t.mid);
+  if (calm && cr) put('trail', mid(cr));
   if (kind === 'fresh') { const p = head.querySelector('.ntp-pill'); shown(p) ? (calm ? put('pill', mid(p), 'the title', t.mid) : put('pill', mid(p))) : missing.push('no place pill'); }
   if (kind === 'home') { const b = head.querySelector(':scope>.btn'); shown(b) ? put('new-thread', mid(b)) : missing.push('no New thread'); }
-  for (const b of head.querySelectorAll(':scope>.ib:not(.bk), :scope>* >.ib:not(.bk), :scope>.te-ab, :scope>.tf-open, :scope>[aria-label=More]')) if (shown(b)) put('button:' + (b.getAttribute('aria-label') || b.className), mid(b));
+  for (const b of head.querySelectorAll(':scope>.ib, :scope>* >.ib, :scope>.te-ab, :scope>.tf-open, :scope>[aria-label=More]')) if (shown(b)) put('button:' + (b.getAttribute('aria-label') || b.className), mid(b));
   if (coarse && (kind === 'thread' || kind === 'run') && !out.some((o) => o.what.startsWith('button:Find'))) missing.push('no Find');
   const sy = head.querySelector(':scope>.sy-st');
   // Under a live session's pill in a calm screen's corner, the sync's words are a line (their own height) further down.
-  const stacked = calm && shown(head.querySelector(':scope>.scp-at>.scp'));
-  if (shown(sy)) put('sync', mid(sy) - (stacked ? parseFloat(getComputedStyle(sy).lineHeight) : 0));
+  const under = calm && shown(head.querySelector(':scope>.scp-at>.scp'));
+  if (shown(sy)) put('sync', mid(sy) - (under ? parseFloat(getComputedStyle(sy).lineHeight) : 0));
   const next = kind === 'thread' || kind === 'run' ? [...head.querySelectorAll('.who>.sub')].find(shown) : null;
   // The title's press: its box, and whether a finger on its first and last pixel lands on it.
   const btn = kind === 'thread' ? tx.closest('button.th-title-btn') : null;
@@ -202,9 +204,10 @@ export const probe = (second = false) => `(() => {
     calm,
     dir: getComputedStyle(head).direction,
     head: { top: r1(hb.top), height: r1(hb.height), align: getComputedStyle(head).alignItems },
-    bk: shown(bk) ? { mid: r1(mid(bk)), h: r1(bk.getBoundingClientRect().height) } : null,
+    trail: cr ? { mid: r1(mid(cr)), h: r1(cr.getBoundingClientRect().height), words: crumbs.map((c) => c.getAttribute('aria-label') || c.textContent.trim()) } : null,
     from,
     title: { mid: r1(t.mid), lines: t.lines },
+    over: cr && stacked ? r1(t.top - cr.getBoundingClientRect().bottom) : null,
     under: next ? r1(next.getBoundingClientRect().top - t.bottom) : null,
     press,
     link,
@@ -270,6 +273,8 @@ export function offs(m, s, { synced = false } = {}) {
   const bad = [...(m.missing ?? [])];
   for (const r of m.out ?? []) if (r.delta !== null && Math.abs(r.delta) > TOLERANCE) bad.push(`${r.what} ${r.delta > 0 ? "+" : ""}${r.delta}px from ${r.from}`);
   if (synced && !(m.out ?? []).some((r) => r.what === "sync")) bad.push("the sync's words are not in the head");
+  // A trail over the title: 4px of air under a finger's row; with a mouse the row's 2px and what the head gives its title.
+  if (m.over !== null && m.over !== undefined && (m.over < -0.5 || m.over > 8)) bad.push(`the title starts ${m.over}px under the trail's row`);
   // The line under the title starts right under its words, on every frame; under a link's title, clear of the link.
   if (!m.link && m.under !== null && m.under !== undefined && Math.abs(m.under) > TOLERANCE) bad.push(`the line under the title starts ${m.under}px below its words`);
   if ((m.kind === "thread" || m.kind === "run") && m.under === null) bad.push("no line under the title");

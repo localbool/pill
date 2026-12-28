@@ -100,7 +100,9 @@
 //!   keeping that the gateway's was entered, or a new gateway started
 //!   before it was (`gateway_entered`): the hub
 //!   then watches a gateway it finds on the new program, or starts fresh,
-//!   until it says hello, and a rollback stops it.
+//!   until it says hello, and a rollback stops it. A new gateway started so
+//!   early that the watchdog never heard of it is known to the next hub by
+//!   the hub's own note of it (`gateway.program`).
 //!
 //!   One that listens elsewhere than the hub now has it listen is stopped
 //!   and started again at once, on probation or not.
@@ -3668,9 +3670,11 @@ impl Watchdog {
                         // (the old gateway exited while it was held, or none
                         // ran): from this answer on, a rollback stops it, and
                         // the hub a reload starts watches it. A hub that ends
-                        // before it is asked here leaves it unknown: a
-                        // reload's hub takes that gateway as it is, and after
-                        // a rollback the old hub finds it on another program
+                        // before it is asked here leaves it unknown here: a
+                        // reload's hub knows that gateway by what the one
+                        // before wrote down (`gateway.program`) and says
+                        // `starting` until it says hello, and after a
+                        // rollback the old hub finds it on another program
                         // file, and replaces it itself.
                         if said.as_ref().is_some_and(|h| matches!(GatewayUpgrade::of(h), GatewayUpgrade::Starting | GatewayUpgrade::Degraded)) {
                             self.gateway_replaced.store(true, Ordering::SeqCst);
@@ -3801,11 +3805,18 @@ impl Watchdog {
     /// Before a start on probation: one left in the gateway's stage (a
     /// reload, or a watchdog started again, while it was in it) begins with
     /// the hub's again, so the hub now starting holds the gateway as it is
-    /// until it is through. What would be put back is kept as it was.
+    /// until it is through. What would be put back is kept as it was. One
+    /// that does not say a new gateway was started (`gateway_entered`),
+    /// where this watchdog knows it was, is written again too: writing that
+    /// down failed as the last run ended, and the hub now starting reads it.
     fn hub_stage_again(&self, pending: &Pending) {
         let on_disk: Option<Pending> = fs::read(self.pending_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        if on_disk.is_some_and(|p| p.stage == Stage::Gateway) {
+        let Some(on_disk) = on_disk else { return };
+        let in_gateways = on_disk.stage == Stage::Gateway;
+        if in_gateways {
             eprintln!("pill-watchdog: {} was on its gateway's probation; it starts again with the hub's", pending.to);
+        }
+        if in_gateways || (pending.gateway_entered && !on_disk.gateway_entered) {
             self.keep_pending(&Pending { stage: Stage::Hub, ..pending.clone() });
         }
     }
@@ -3968,8 +3979,9 @@ impl Watchdog {
             self.roll_back(&pending, &why);
         }
         if pending.gateway_entered {
-            // As after any rollback that entered the gateway's stage: the
-            // old hub starts its own old gateway.
+            // As after any rollback that entered the gateway's stage, or
+            // whose hub had started a new gateway in its own: the old hub
+            // starts its own old gateway.
             self.stop_gateway();
         }
         (pending.bundled && !pending.reloaded).then_some(EXIT_ROLLED_BACK)
@@ -4236,9 +4248,10 @@ impl Watchdog {
 
     /// No hub runs: the clients' address answers the holding page (phase
     /// `rolled_back`) until a reload (true) or a stop (false). The gateway
-    /// stays up as it was, unless the rollback was in the gateway's stage:
-    /// then the one from the new program was stopped, and none runs until
-    /// a hub starts one. `why` is said once that is so.
+    /// stays up as it was, unless the rolled back update had started a new
+    /// one (`gateway_entered`: in the gateway's stage, or already in the
+    /// hub's own): then that one was stopped, and none runs until a hub
+    /// starts one. `why` is said once that is so.
     fn hold_until_reload(&self, why: &str) -> bool {
         self.serving.store(true, Ordering::SeqCst);
         {
@@ -4466,8 +4479,9 @@ impl Watchdog {
                         // that starts next starts its own, from the program
                         // put back. On a failure in the hub's own stage,
                         // only where `/healthz` said `starting` or `degraded`
-                        // there, or the gateway's stage was entered before a
-                        // reload or a restart; else it is left as it was.
+                        // there, in this run or one before a reload or a
+                        // restart, or the gateway's stage was entered before
+                        // one; else it is left as it was.
                         eprintln!("pill-watchdog: stopping the gateway started on probation");
                         self.stop_gateway();
                     }

@@ -18,13 +18,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(here, "../src/deliverables/office");
 const WASM = resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm");
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const SRC = (f) => readFileSync(resolve(OFFICE, f), "utf8");
+const SRC = (f) => asEnglish(readFileSync(resolve(OFFICE, f), "utf8"), { tr: "" });
 
 const [W, JR, S, O, D, F] = await loadMany([
   "deliverables/office/wasmClient",

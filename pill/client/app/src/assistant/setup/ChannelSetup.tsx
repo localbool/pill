@@ -46,7 +46,11 @@ import { ConnectStep } from "./ConnectStep";
 import type { ConnectCtl } from "./ConnectStep";
 import { DonePane } from "./DonePane";
 import { HelloStep } from "./HelloStep";
-import { Step } from "./Step";
+import { BackAStep, Step, StepBack } from "./Step";
+import { PhoneFoot } from "../../kit/PhoneFoot";
+import { climb, type Crumb } from "../../shell/breadcrumbs";
+import { ScreenTrail } from "../../shell/ScreenTrail";
+import { shownPlace } from "../../shell/shownPlace";
 import {
   PAIR_GAP_MS,
   checkCommand,
@@ -268,15 +272,27 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     toast({ text: t("assistant.set.incomplete"), subtitle: t("assistant.set.isSaved", { channel: madeName(s) }), action: { label: t("assistant.set.resume"), run: () => toSetup(channel) } });
   }
 
+  /**
+   * The screen a crumb asked for other than the Assistant's channels (a pop-out's first), while the wizard asks whether it
+   * may be left; let go where the member stays.
+   */
+  let bound: Crumb | null = null;
+  function out(channel?: string | null): void {
+    const c = bound;
+    bound = null;
+    if (c) climb(c);
+    else toLines(channel);
+  }
+
   /** Out of the wizard. A channel that was made and not finished stays, to finish from its row. */
   function leave() {
     const s = cur;
     if (s.open === "done") {
       if (s.channel) toast(t("assistant.set.savedName", { channel: madeName(s) }));
-      return toLines(s.channel);
+      return out(s.channel);
     }
     leftUnfinished(s);
-    toLines();
+    out();
   }
 
   /** A command with no key in it: pairing, finishing setup, removing the channel. */
@@ -875,6 +891,21 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     return leaveSheet();
   });
 
+  // A crumb leaves as Cancel, Finish later and Done do, so what was typed or half made is asked about and said the same way.
+  const up = () => (!ready() ? out() : cur.open === "done" ? dispatch({ t: "done" }) : dispatch({ t: "leave" }));
+  const leaveBy = (c: Crumb) => {
+    if (c.run) return c.run();
+    bound = c.to?.screen.kind === "assistant" ? null : c;
+    up();
+  };
+  // The phone's step before the one shown: none on the first, whose way out is the trail, nor once it is done.
+  const [feet, setFeet] = createSignal(0, { ownedWrite: true });
+  const stepBack = createMemo(() => {
+    const s = st();
+    if (!phone() || !ready() || attaching() || s.open === "done" || (s.open === "choose" && !s.service)) return null;
+    return () => dispatch(phoneBack(cur));
+  });
+
   const own = () => st().line ?? pairedOwn() ?? checked()?.own_address?.address ?? null;
 
   const chooseBody = () => <ChooseStep state={st()} entries={entries() ?? []} dispatch={dispatch} onAttach={openAttach} onCreate={createPlugin} onRemoveFolded={removeFolded} />;
@@ -916,9 +947,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
         layout="reading"
         title={attaching() ? WORDS.attachPlugin : phone() && ready() ? phoneTitle(st(), entries() ?? [], st().channel ?? "") : WORDS.title}
         sub={attaching() ? undefined : phone() && ready() ? phoneStep(st()) || undefined : undefined}
-        back={attaching() ? () => closeAttach() : phone() ? () => (ready() ? dispatch(phoneBack(cur)) : toLines()) : undefined}
-        backLabel={attaching() ? WORDS.title : undefined}
-        deskBack={attaching()}
+        trail={<ScreenTrail here={() => (attaching() ? [{ to: shownPlace(), key: "setup", run: closeAttach, label: WORDS.title }] : [])} onGo={leaveBy} />}
         tools={
           <Show when={!attaching()}>
             <Show
@@ -953,6 +982,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
             <Skeleton lines={4} />
           </Match>
           <Match when={phone()}>
+            <StepBack value={{ to: stepBack, foots: (by) => setFeet((n) => n + by) }}>
             <div class="uw-screen" data-open={st().open}>
               <Switch>
                 <Match when={st().open === "choose"}>{chooseBody()}</Match>
@@ -960,7 +990,14 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
                 <Match when={st().open === "hello"}>{helloBody()}</Match>
                 <Match when={st().open === "done"}>{doneBody()}</Match>
               </Switch>
+              {/* A step with no action of its own (a service's providers, listed) still has its way back. */}
+              <Show when={stepBack() && !feet()}>
+                <PhoneFoot label={t("assistant.set.steps")} class="uw-foot">
+                  <BackAStep />
+                </PhoneFoot>
+              </Show>
             </div>
+            </StepBack>
           </Match>
           <Match when={true}>
             <div class="uw-steps">
@@ -988,7 +1025,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
             safe={w().keep}
             danger={st().confirm?.kind === "cancel"}
             onOk={() => dispatch({ t: "confirm" })}
-            onCancel={() => dispatch({ t: "keep" })}
+            onCancel={() => ((bound = null), dispatch({ t: "keep" }))}
           />
         )}
       </Show>

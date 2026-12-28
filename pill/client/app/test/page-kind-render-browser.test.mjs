@@ -1266,8 +1266,9 @@ const surfaceAt = `(() => {
     checked: tools.filter((x) => x.getAttribute('aria-checked') === 'true').map(named),
     off: tools.filter((x) => x.disabled || x.getAttribute('aria-disabled') === 'true').map(named),
     full: b(t.querySelector('.dla-page-full')), lastAct: b(barActs[barActs.length - 1]), title: b(title),
-    // The bar's own first mark: its first button's glyph (the sidebar's toggle, Back's arrow), or the file's name.
-    lead: b([...bar.querySelectorAll('.dlv-bar-slot[data-slot=left] > button > svg, .dlv-bar-slot[data-slot=left] > .dlv-title')].find((e) => e.getBoundingClientRect().width > 0)),
+    // The bar's own first mark: its first button's glyph (the sidebar's toggle), its trail as drawn (the press
+    // reaches 12px back over the gutter on a phone), or the file's name.
+    lead: b([...bar.querySelectorAll('.dlv-bar-slot[data-slot=left] > button > svg, .dlv-bar-slot[data-slot=left] > nav.u-cr .u-cr-g, .dlv-bar-slot[data-slot=left] > .dlv-title')].find((e) => e.getBoundingClientRect().width > 0)),
     over: t.scrollWidth > t.clientWidth + 1 || (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.scrollWidth ?? 0) > (t.closest('.dlv-tool-row, .dlv-bottom, .dlv-bar-slot')?.clientWidth ?? 0) + 1,
     ownRow: dlv.querySelectorAll('.dla-html .dla-tools').length,
     // Soft and flat here too: each track a pill, its parts and Full screen pills, none ringed.
@@ -1345,7 +1346,7 @@ test("a hub web page in the Deliverable Surface runs its own script in Preview, 
       if (finger) assert.ok(at.boxes.every((x) => x.w >= 44 && x.h >= 44), `${name}: 44px to press: ${J(at.boxes)}`);
       if (at.where !== "bar") {
         // One line on the bar's own two edges: the first track starts under the bar's first mark (the sidebar toggle's
-        // glyph on a tablet, Back's arrow on a phone), and Full screen ends under the bar's last action.
+        // glyph on a tablet, its trail on a phone), and Full screen ends under the bar's last action.
         assert.ok(Math.abs(at.tracks[0].l - at.lead.l) <= 1.5, `${name}: the tools start under the bar's first mark: ${J([at.tracks[0], at.lead])}`);
         assert.ok(Math.abs(at.full.r - at.lastAct.r) <= 1.5 && Math.abs(at.full.l - at.lastAct.l) <= 1.5, `${name}: Full screen stands under the bar's last action: ${J([at.full, at.lastAct])}`);
       } else {

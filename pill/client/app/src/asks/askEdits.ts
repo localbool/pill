@@ -10,7 +10,7 @@
 // routine's programs: only what `ProposalPatch` names.
 
 import type { Row } from "@pill/sync";
-import { refusalWords } from "./refusal";
+import { refusalWords } from "./refusalWords";
 import { pickedSpeed, speedWord } from "../kit/modelPick";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";

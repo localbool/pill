@@ -10,10 +10,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(here, "../src/deliverables/office");
-const SRC = (f) => readFileSync(resolve(OFFICE, f), "utf8");
+const SRC = (f) => saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, f), "utf8"), { tr: "" }));
 const [D] = await loadMany(["deliverables/office/docModel"]);
 
 const MOST = 16_777_216;

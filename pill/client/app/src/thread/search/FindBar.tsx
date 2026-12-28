@@ -38,14 +38,20 @@ function tellHost(host: HTMLElement): void {
   if (!bars?.size) {
     host.removeAttribute("data-tf-open");
     host.style.removeProperty("--tf-h");
+    host.style.removeProperty("--tf-at");
     return;
   }
-  const tallest = Math.max(0, ...[...bars.keys()].map((b) => b.getBoundingClientRect().height));
+  const shown = [...bars.keys()].map((b) => ({ b, h: b.getBoundingClientRect().height })).filter((x) => x.h > 0);
+  const tallest = Math.max(0, ...shown.map((x) => x.h));
   // Which bars are up, by their screen (`thread`, `run`): each screen's scroller keeps clear of its own bar only
   // (Review 2b M-b; search.css).
   host.setAttribute("data-tf-open", [...new Set(bars.values())].sort().join(" "));
   // Only a bar on screen says how tall it is: one hidden under a pushed screen keeps the last height told.
-  if (tallest > 0) host.style.setProperty("--tf-h", `${Math.ceil(tallest)}px`);
+  if (!shown.length) return;
+  host.style.setProperty("--tf-h", `${Math.ceil(tallest)}px`);
+  // Where the dock stands in the screen, under a head of any height: the phone's sheet of results starts below the bar.
+  const top = host.getBoundingClientRect().top;
+  host.style.setProperty("--tf-at", `${Math.ceil(Math.max(0, ...shown.map((x) => (x.b.closest(".tf-dock")?.getBoundingClientRect().top ?? top) - top)))}px`);
 }
 
 /**
@@ -68,6 +74,9 @@ function Measured(props: { children: JSX.Element }): JSX.Element {
       const h = host;
       ro = new ResizeObserver(() => tellHost(h));
       ro.observe(el);
+      // What stands over the dock (the head's lines, a strip under it) moves the bar and never resizes it: the messages
+      // under it give that room up. By their border box, as the room kept for the bar itself is their padding.
+      for (const m of h.querySelectorAll(":scope > .msgs")) ro.observe(m, { box: "border-box" });
     }
   });
   onCleanup(() => {

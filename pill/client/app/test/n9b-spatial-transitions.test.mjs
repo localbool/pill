@@ -380,7 +380,7 @@ test("route: each move is said synchronously, before its screen is set, and the 
   assert.match(r, /function putUp\(next: Place, step: number, at = cursor\): void \{[\s\S]*?navigated\(parse\(shown\), next, \{ step, at \}\);\s*show\(next\);\s*\}/, "a step, the browser's or the app's: said, then set");
   assert.match(r, /putUp\(next, was \+ step - on, on\);\s*uaTransition = false;\s*landed\(\);/, "the browser's lands with its screen");
   assert.match(r, /traversedAt = Date\.now\(\);\s*putUp\(parse\(to\), cursor \+ by - on, on\);\s*\}[\s\S]*?history\.go\(by\);/, "RC3: the app's own puts its screen up before the history is asked to step");
-  assert.match(r, /navigated\(place\(\), next, \{ back: true \}\);\s*show\(next\);/, "closeTo over a flow pops");
+  assert.match(r, /navigated\(place\(\), next, \{ back: true, at: on \}\);\s*show\(next\);/, "closeTo over a flow pops");
   assert.match(r, /if \(\(swiped \|\| drawn\) && dir === "pop"\) dir = "none";/, "a swipe's Back, or the browser's own, is not played twice");
   assert.match(r, /isRoot\(from\), toRoot: isRoot\(to\)/, "the dock's peers");
   assert.doesNotMatch(r, /setTimeout\([^)]*navigated/, "never delayed");

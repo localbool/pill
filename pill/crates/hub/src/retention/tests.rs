@@ -761,6 +761,28 @@ fn a_step_named_by_a_title_or_a_prefix_is_matched_by_the_call_it_carries() {
     assert!(!whole.matches("unknown", Some(&unknown("notes: tool_run", ran("gws")))), "a title that ends as it does");
     // A Code Mode step's own arguments, by an id of a node from before.
     assert!(whole.matches("pill:tool_run", Some(&ran("gws"))));
+    // Pill's own server's, by the name a harness gives it: by what it was
+    // given, in its envelope or not, and however deep. Another server's tool
+    // of that name is its own.
+    for tool in ["tool_run", "call_tool"] {
+        for given in [ran("gws"), json!({ "name": "integration_exec", "args": ran("gws") }), json!({ "name": "mcp__gws__search", "args": {} })] {
+            let kept = json!({ "kind": "mcp", "server": "pill", "tool": tool, "input": given });
+            let id = format!("mcp__pill__{tool}");
+            assert!(whole.matches(&id, Some(&given)) && whole.matches(&id, Some(&kept)), "{id}: {given}");
+            for other in ["slack", "pill_cua"] {
+                assert!(!whole.matches(&format!("mcp__{other}__{tool}"), Some(&given)), "{other}: {given}");
+            }
+        }
+        for given in [ran("github"), json!({ "name": "item_file", "args": { "title": "gws" } })] {
+            assert!(!whole.matches(&format!("mcp__pill__{tool}"), Some(&given)), "{given}");
+        }
+        assert!(!whole.matches(&format!("mcp__pill__{tool}"), None));
+    }
+    // Nor by arguments of its own that read as a call's envelope.
+    let own = json!({ "kind": "mcp", "server": "gws", "tool": "search", "input": {} });
+    assert!(!whole.matches("mcp__slack__call_tool", Some(&own)));
+    assert!(whole.matches("mcp__pill__integration_exec", Some(&of("gws"))) && !whole.matches("mcp__pill__integration_exec", Some(&of("github"))));
+    assert!(!whole.matches("mcp__pill__item_file", Some(&of("gws"))), "no call of it, whatever it was given");
     // A server's own tool, run through `tool_run` by either of its names.
     for (tool, taken) in [("mcp:gws:search", true), ("mcp__gws__search", true), ("mcp:github:search", false), ("mcp__github__search", false)] {
         let run = json!({ "name": tool, "args": { "q": "x" } });
@@ -835,6 +857,9 @@ fn a_call_that_names_nothing_it_called_is_told_from_one_that_does() {
         ("integration_exec", json!({ "name": "integration_exec", "args": {} })),
         ("integration_exec", json!({ "name": "integration_exec", "args": { "integration": r } })),
         ("integration_exec", json!({ "name": r, "args": { "integration": "gws" } })),
+        // The same through a `tool_run` that ran it so.
+        ("pill: tool_run", run(json!({ "name": "integration_exec", "args": { "name": "integration_exec", "args": { "integration": r } } }))),
+        ("tool_run", json!({ "name": "integration_exec", "args": { "name": "integration_exec", "integration": "gws", "args": {} } })),
     ];
     let entry = entry("gws", &[], bound());
     let gws = Matcher::new(&entry, None, true, &Catalog::of([entry.clone()]));
@@ -856,6 +881,11 @@ fn a_call_that_names_nothing_it_called_is_told_from_one_that_does() {
         ("slack: tool_run", json!({ "kind": "mcp", "server": "slack", "tool": "tool_run", "input": { "name": "integration_exec" } })),
         ("mcp:slack:integration_exec", json!({})),
     ];
+    // Given what its `tool_run` was, under another: its purge reads it.
+    let twice = json!({ "name": "integration_exec", "args": { "name": "integration_exec", "args": given } });
+    for (tool, input) in [("pill: tool_run", run(twice.clone())), ("tool_run", twice)] {
+        assert!(!names_no_call(tool, &input) && gws.matches(tool, Some(&input)), "{tool}: {input}");
+    }
     for (tool, input) in says {
         assert!(!names_no_call(tool, &input), "{tool}: {input}");
         // An `integration_exec` that says is read so by its purge too.

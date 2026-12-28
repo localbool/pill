@@ -5,7 +5,7 @@
 export { watchFrame, phone, onAddressChange } from "./frame";
 export { Btn, IconBtn, Chip, Kbd, Spin } from "./Button";
 export type { BtnKind, ButtonBits } from "./Button";
-export { Page, backName } from "./Page";
+export { Page } from "./Page";
 export type { PageLayout, PageProps } from "./Page";
 export { Row, List, Sec, Panel, Facts, currentOf } from "./Row";
 export type { Current, Fact, RowProps } from "./Row";

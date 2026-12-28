@@ -24,7 +24,8 @@ import { SwipeLead, swipeLeadFull } from "../kit/SwipeLead";
 import { AskMoreMenu } from "./DismissAsk";
 import { RowCarries, RowChooser, choicesNow, pickFromRow } from "./RowChooser";
 import { pickSays, rowWho, unnamedWho } from "./rowChoices";
-import { askPopoutTarget, canOpenNewWindow, openInNewWindow, takePopoutClick } from "../shell/popout";
+import { askPopoutTarget, canOpenNewWindow, isPopoutWindow, openInNewWindow, takePopoutClick } from "../shell/popout";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { swipeable } from "../shell/swipe";
 import { wakeNow } from "../shell/wake";
 import { ShownOnce } from "./ShownOnce";
@@ -1197,6 +1198,10 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     >
       <div class="main akn" hidden={props.away ? true : undefined}>
         <div class="mh">
+          {/* A pop-out's alone: it has no sidebar, and never this list beside what is open from it, whose trail would stand here. */}
+          <Show when={isPopoutWindow()}>
+            <ScreenTrail />
+          </Show>
           {/* The title and which Inbox it is (All, Home's or one project's, switched in place with Cmd+J), one block: what the
               shell puts in a head (the live sessions' pill, `placeIn`) stands after it, never between the two. */}
           <div class="who akn-who">

@@ -134,6 +134,7 @@ use zeroize::Zeroizing;
 
 use crate::access_policy::{self, Audience};
 use crate::custom_plugins::{CustomPlugins, Known};
+use crate::files::{Starting, Starts};
 use crate::keys::Keys;
 use crate::integrations::{media_render, outward_email_cal, run_cloud_guard};
 use crate::outward_draft::ApprovedOutwardDraft;
@@ -259,6 +260,11 @@ pub const HOST_CANNOT_HOLD: &str = "this MCP server runs only held in its machin
 /// (`permissions.network_cidrs`), and its host runs a Pill from before that,
 /// which would run it with no network ([`McpHub::cannot_hold`]).
 pub const HOST_NEEDS_CIDRS: &str = "this MCP server's machine runs a pill.dev from before integrations could reach a service by its addresses: update that machine's pill.dev, then retry";
+/// What a caller is told when the server keeps its files in a `HOME` of the
+/// profile's own (`profiles.isolate_home`), and its host is a Mac whose Pill
+/// is from before that, which would run it in its owner's own
+/// ([`McpHub::cannot_hold`]).
+pub const HOST_NEEDS_ISOLATE_HOME: &str = "this MCP server's machine runs a pill.dev from before integrations' own home folders: update that machine's pill.dev, then retry";
 /// What a caller is told when the host went away mid-call.
 pub const HOST_LEFT: &str = "this MCP server's machine went away before it answered";
 /// What a caller is told when the host took too long.
@@ -859,6 +865,13 @@ struct LinkSpeaks {
     /// ([`pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE`]):
     /// one that does not is never sent a call of a server that names some.
     egress_cidrs: bool,
+    /// It gives a server a `HOME` of the profile's own where its manifest
+    /// asks for one: it says so
+    /// ([`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`]),
+    /// or its system gives every run one
+    /// ([`crate::files::Files::has_own_integration_home`]). One that does not
+    /// is never sent a call of a server that asks.
+    isolate_home: bool,
     /// It has Pill's own `pill-printenv`
     /// ([`pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE`]):
     /// one that does not could not read a catalog that names it, and is sent
@@ -870,6 +883,50 @@ struct LinkSpeaks {
     /// Its link-up is past its catalog ([`McpHub::link_up`]): messages go to
     /// it from now on, never ahead of that. A sandbox's, sent none, at once.
     ready: bool,
+}
+
+/// What an Integration's `stdio_mcp` server needs of the machine it runs on
+/// ([`McpHub::host_needs`]); a server added by hand needs nothing.
+#[derive(Clone, Copy, Debug, Default)]
+struct HostNeeds {
+    /// It runs only held in its host's own sandbox
+    /// ([`crate::integrations::mcp_confined`]).
+    sandbox: bool,
+    /// It is held and names address ranges
+    /// ([`crate::integrations::mcp_needs_egress_cidrs`]).
+    egress_cidrs: bool,
+    /// It asks for a `HOME` of the profile's own
+    /// ([`crate::integrations::mcp_needs_isolate_home`]).
+    isolate_home: bool,
+}
+
+impl HostNeeds {
+    /// Why a host that said `speaks` is never sent a call of such a server,
+    /// if it is not: a Windows machine, for one held in its host's sandbox;
+    /// one from before address ranges, for one that names some; a Mac from
+    /// before a profile's own `HOME`, for one that asks for it.
+    fn refused_by(self, speaks: LinkSpeaks) -> Option<&'static str> {
+        if speaks.runs_once && self.sandbox {
+            return Some(HOST_CANNOT_HOLD);
+        }
+        if !speaks.egress_cidrs && self.egress_cidrs {
+            return Some(HOST_NEEDS_CIDRS);
+        }
+        (!speaks.isolate_home && self.isolate_home).then_some(HOST_NEEDS_ISOLATE_HOME)
+    }
+
+    /// Whether a thread on the server's own machine, which said `speaks` on
+    /// the connection it has now (none: nothing yet), calls it through the
+    /// hub instead of running it in place. An older machine would drop what
+    /// it does not know the server asks for, and run it with no network or
+    /// in its owner's own `HOME`; the hub says to update it, or holds the
+    /// call until the machine has said what it can.
+    fn through_the_hub(self, speaks: Option<LinkSpeaks>) -> bool {
+        match speaks {
+            Some(speaks) => matches!(self.refused_by(speaks), Some(HOST_NEEDS_CIDRS | HOST_NEEDS_ISOLATE_HOME)),
+            None => self.egress_cidrs || self.isolate_home,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1722,11 +1779,10 @@ impl McpHub {
         for server in &mut given {
             self.leave_out_renders(&mut server.safety_notes);
         }
-        // One this machine would run in place with no network, dropping the
-        // address ranges it does not know: called through the hub instead,
-        // which says to update it.
+        // One this machine is not known to run in place as it asks.
         for server in given.iter_mut().filter(|server| server.local) {
-            if server.integration.as_deref().is_some_and(|integration| self.cannot_hold(node, integration) == Some(HOST_NEEDS_CIDRS)) {
+            let Some(needs) = server.integration.as_deref().map(|integration| self.host_needs(integration)) else { continue };
+            if needs.through_the_hub(self.said_now(node)) {
                 server.local = false;
                 server.safety_notes.clear();
             }
@@ -1778,7 +1834,7 @@ impl McpHub {
     /// cannot hold the server. `false`: not sent ([`McpHub::why_unsent`]).
     fn send_to_host(&self, host: &NodeId, integration: Option<&str>, text: String) -> bool {
         let Some(on) = self.hosts_on(host) else { return false };
-        if integration.is_some_and(|integration| self.refused_by(on, integration).is_some()) {
+        if integration.is_some_and(|integration| self.host_needs(integration).refused_by(on).is_some()) {
             return false;
         }
         self.outbox.send_text_on(host, on.conn, text)
@@ -1947,36 +2003,30 @@ impl McpHub {
     }
 
     /// Why `host` cannot hold `integration`'s `stdio_mcp` server, if it
-    /// cannot ([`McpHub::refused_by`]), as the connection it has now says:
+    /// cannot ([`HostNeeds::refused_by`]), as the connection it has now says:
     /// nothing is said of one away, or back and not welcomed yet.
     fn cannot_hold(&self, host: &NodeId, integration: &str) -> Option<&'static str> {
-        let speaks = self.state().speaks.get(host).copied()?;
-        if self.outbox.connection(host) != Some(speaks.conn) {
-            return None;
-        }
-        self.refused_by(speaks, integration)
+        self.host_needs(integration).refused_by(self.said_now(host)?)
     }
 
-    /// Why a host that said `speaks` is never sent a call of
-    /// `integration`'s `stdio_mcp` server, if it is not: a Windows machine,
-    /// for a server held in its host's own sandbox
-    /// ([`McpHub::held_in_sandbox`]); one from before address ranges, for a
-    /// held server that names some
-    /// ([`crate::integrations::mcp_needs_egress_cidrs`]).
-    fn refused_by(&self, speaks: LinkSpeaks, integration: &str) -> Option<&'static str> {
-        if speaks.runs_once && self.held_in_sandbox(integration) {
-            return Some(HOST_CANNOT_HOLD);
-        }
-        let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
-        (!speaks.egress_cidrs && catalog.get(integration).is_some_and(crate::integrations::mcp_needs_egress_cidrs)).then_some(HOST_NEEDS_CIDRS)
+    /// What `node` said on the connection it has now: none while it is away,
+    /// or back and not welcomed yet ([`McpHub::link_up`]), when what is kept
+    /// is still what it said on the one before.
+    fn said_now(&self, node: &NodeId) -> Option<LinkSpeaks> {
+        let speaks = self.state().speaks.get(node).copied()?;
+        (self.outbox.connection(node) == Some(speaks.conn)).then_some(speaks)
     }
 
-    /// Whether `integration`'s `stdio_mcp` server runs only held in its
-    /// host's own sandbox ([`crate::integrations::mcp_confined`]; one not in
-    /// the catalog counts as held).
-    fn held_in_sandbox(&self, integration: &str) -> bool {
+    /// What `integration`'s `stdio_mcp` server needs of its host. One not in
+    /// the catalog counts as held in its host's own sandbox.
+    fn host_needs(&self, integration: &str) -> HostNeeds {
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
-        catalog.get(integration).is_none_or(crate::integrations::mcp_confined)
+        let entry = catalog.get(integration);
+        HostNeeds {
+            sandbox: entry.is_none_or(crate::integrations::mcp_confined),
+            egress_cidrs: entry.is_some_and(crate::integrations::mcp_needs_egress_cidrs),
+            isolate_home: entry.is_some_and(crate::integrations::mcp_needs_isolate_home),
+        }
     }
 
     /// A server was added, changed, opened or closed, or removed: every
@@ -2068,6 +2118,9 @@ impl McpHub {
             }
             return;
         }
+        // Its system was noted with its line, before this.
+        let isolate_home = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE)
+            || self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned()).is_some_and(|files| files.has_own_integration_home(node));
         let owed = {
             let mut state = self.state();
             if self.outbox.connection(node) != Some(conn) || state.speaks.get(node).is_some_and(|had| conn < had.conn) {
@@ -2080,7 +2133,7 @@ impl McpHub {
             let egress_cidrs = held.egress && features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_EGRESS_CIDRS_FEATURE);
             let secret_env_helper = features.iter().any(|feature| feature == pill_proto::integrations_exec::INTEGRATION_SECRET_ENV_HELPER_FEATURE);
             // A host takes no message until its catalog is queued, below.
-            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, secret_env_helper, conn, ready: sandbox });
+            state.speaks.insert(node.clone(), LinkSpeaks { sandbox, runs_once, egress_cidrs, isolate_home, secret_env_helper, conn, ready: sandbox });
             state.unspeaking.remove(node);
             state.catalogs.remove(node);
             state.owed.remove(node).unwrap_or_default()
@@ -2615,14 +2668,14 @@ impl McpHub {
             };
             #[cfg(test)]
             self.outbox.paused(OUTWARD_CLAIMED).await;
-            let confined = integration.is_some_and(|integration| self.held_in_sandbox(integration));
+            let needs = integration.map(|integration| self.host_needs(integration)).unwrap_or_default();
             // Still under way, put on its host's line and given what settles
             // it, all in one hold of the lock every end of a call takes (a
             // cancel, a sweep, a link's drop, its answer): one ended before
             // is never sent, and one ended after was, and is told so.
             let unsent = {
                 let mut state = self.state();
-                let on = self.hosts_in(&state, host).filter(|on| !(on.runs_once && confined));
+                let on = self.hosts_in(&state, host).filter(|on| needs.refused_by(*on).is_none());
                 if !state.pending.contains_key(&hub_id) {
                     Some((settle, false))
                 } else if on.is_some_and(|on| self.outbox.send_text_on(host, on.conn, text)) {
@@ -2686,7 +2739,8 @@ impl McpHub {
     /// Whether `host` would be sent a message for `integration`'s server now
     /// ([`McpHub::send_to_host`]).
     fn reaches(&self, host: &NodeId, integration: Option<&str>) -> bool {
-        self.hosts_on(host).is_some_and(|on| !(on.runs_once && integration.is_some_and(|integration| self.held_in_sandbox(integration))))
+        let needs = integration.map(|integration| self.host_needs(integration)).unwrap_or_default();
+        self.hosts_on(host).is_some_and(|on| needs.refused_by(on).is_none())
     }
 
     /// A call whose host no longer holds its session: its caller is told so,
@@ -2726,10 +2780,10 @@ impl McpHub {
         }
     }
 
-    /// Whether `host`'s last catalog left out a server of `integration` (of
-    /// that profile's slug, where given) for what a removed one had there.
-    fn left_out(&self, host: &NodeId, integration: &str, slug: Option<&str>) -> bool {
-        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && slug.is_none_or(|slug| slug == profile)))
+    /// Whether `host`'s last catalog left out a server of `integration` of that
+    /// profile's slug for what a removed one had there.
+    fn left_out(&self, host: &NodeId, integration: &str, slug: &str) -> bool {
+        self.state().left_out.get(host).is_some_and(|left| left.iter().any(|(of, profile)| of == integration && slug == profile))
     }
 
     /// Before a `stdio_mcp` server's session is opened on `host`: what a
@@ -2737,12 +2791,10 @@ impl McpHub {
     /// ([`crate::files::Files::ensure_profile_clean`]), and `host` told of the
     /// server, which was left out of its catalog until then
     /// ([`McpHub::push_catalogs`]). Refused where it could not be: its server
-    /// would start signed in as the one removed.
+    /// would start signed in as the one removed. And the place is noted as used
+    /// ([`crate::files::Files::may_start`]), as before an order of a CLI's.
     async fn clean_start(&self, integration: &str, profile: Option<&IntegrationProfileId>, host: &NodeId) -> Result<(), Refusal> {
         let Some(files) = self.way.get().and_then(Weak::upgrade).and_then(|way| way.files().cloned()) else { return Ok(()) };
-        if !files.wipes_pending_of(host, integration) && !self.left_out(host, integration, None) {
-            return Ok(());
-        }
         let slug = match profile.cloned() {
             Some(wanted) => {
                 let row = self.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.map_err(|_| (MCP_HOST_OFFLINE, NOT_READY))?;
@@ -2751,15 +2803,19 @@ impl McpHub {
             None => pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(),
         };
         let key = (host.clone(), integration.to_owned(), slug);
-        if !files.wipe_pending(&key) && !self.left_out(host, integration, Some(&key.2)) {
-            return Ok(());
+        let waited = match crate::reads::built_on_heap(|| files.may_start(&key, profile)).await {
+            Ok(Some(waited)) => waited,
+            // Removed, or moved off it, since it was asked for.
+            Ok(None) => return Err((MCP_HOST_OFFLINE, NOT_READY)),
+            Err(why) => {
+                eprintln!("pill-hub: {integration}'s MCP server was not opened: {}", why.into_message());
+                return Err((MCP_HOST_OFFLINE, NOT_CLEAN));
+            }
+        };
+        if waited || self.left_out(host, integration, &key.2) {
+            // On its line ahead of the message that opens it.
+            self.push_catalogs(Some(host), false).await;
         }
-        if let Err(why) = files.ensure_profile_clean(&key).await {
-            eprintln!("pill-hub: {integration}'s MCP server was not opened: {}", why.into_message());
-            return Err((MCP_HOST_OFFLINE, NOT_CLEAN));
-        }
-        // On its line ahead of the message that opens it.
-        self.push_catalogs(Some(host), false).await;
         Ok(())
     }
 
@@ -3619,19 +3675,46 @@ impl McpHub {
             // why, by the hub ([`McpHub::resolve_turn`]).
             // One whose profile's name a removed one still has there is not:
             // it would start signed in as that one. Looked at after the
-            // record: a removal is pending before the record says so.
+            // record: a removal is pending before the record says so. Any
+            // other is noted as used there: its host may start it from here
+            // on, for a thread of its own.
             let mut integrations = integrations.get(&host).cloned().unwrap_or_default();
             let mut left_out = HashSet::new();
             if let Some(files) = &files {
-                integrations.retain(|spec| {
-                    let Some(run) = &spec.integration else { return true };
-                    let pending = files.wipe_pending(&(host.clone(), run.integration_id.clone(), run.profile.clone()));
-                    if pending {
-                        left_out.insert((run.integration_id.clone(), run.profile.clone()));
+                let place = |spec: &McpHostSpec| spec.integration.as_ref().map(|run| (host.clone(), run.integration_id.clone(), run.profile.clone()));
+                // Each once: a server of its own for each level is one place.
+                let mut of: Vec<Starting> = Vec::new();
+                for (spec, profile) in &integrations {
+                    if let Some(key) = place(spec).filter(|key| !of.iter().any(|(known, _)| known == key)) {
+                        of.push((key, profile.clone()));
                     }
-                    !pending
+                }
+                let starts = crate::reads::built_on_heap(|| files.starts(&of)).await.unwrap_or_else(|err| {
+                    eprintln!("pill-hub: whether a removed profile's sign-in is still on {host} could not be read, so it is told of no integration's MCP server: {err}");
+                    of.iter().map(|_| Starts::Owed(None)).collect()
+                });
+                // Found so only now, nothing else may be seeing to it: wiped in
+                // a task of its own, and told of as that ends.
+                for ((key, profile), _) in of.iter().zip(&starts).filter(|(_, found)| matches!(found, Starts::Owed(Some(_)))) {
+                    let (files, key, profile) = (files.clone(), key.clone(), profile.clone());
+                    tokio::spawn(async move {
+                        if let Err(why) = files.may_start(&key, profile.as_ref()).await {
+                            eprintln!("pill-hub: {}'s MCP server is not hosted yet: {}", key.1, why.into_message());
+                        }
+                    });
+                }
+                let starts: HashMap<_, _> = of.into_iter().map(|(key, _)| key).zip(starts).collect();
+                integrations.retain(|(spec, _)| match place(spec).and_then(|key| starts.get(&key)) {
+                    None | Some(Starts::Clean) => true,
+                    Some(Starts::Owed(_)) => {
+                        left_out.extend(place(spec).map(|(_, integration, slug)| (integration, slug)));
+                        false
+                    }
+                    // Its host is another's by now: told as that is.
+                    Some(Starts::Gone) => false,
                 });
             }
+            let integrations = integrations.into_iter().map(|(spec, _)| spec).collect();
             let servers = catalog_servers(own, integrations, said);
             let catalog = McpHostCatalog { id: self.id("mcp-catalog"), servers };
             let print = fingerprint(&catalog.servers);
@@ -7705,6 +7788,10 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
     Ok(out)
 }
 
+/// An Integration's `stdio_mcp` server as its host is told of it, and the
+/// profile it runs as; none for its connection's own use.
+type HostedSpec = (McpHostSpec, Option<IntegrationProfileId>);
+
 /// The Integrations' `stdio_mcp` servers each of `hosts` runs: every
 /// enabled connection's profile (or, with none, its whole use) kept on that
 /// machine (the profile's, else the connection's), the machine paired and
@@ -7714,8 +7801,8 @@ fn bridged(store: &SqliteStore, bridge: &Bridge, row: &Thread, runtime: &Effecti
 /// ([`integration_tier_server_id`]). A server starts only when a session
 /// opens it. Its `transport` names no command and it carries no secret
 /// ([`McpHostSpec::integration`]).
-fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<McpHostSpec>>, StoreError> {
-    let mut out: HashMap<NodeId, Vec<McpHostSpec>> = HashMap::new();
+fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<HostedSpec>>, StoreError> {
+    let mut out: HashMap<NodeId, Vec<HostedSpec>> = HashMap::new();
     let connections = store.all::<IntegrationConnectionRow>()?;
     if !connections.iter().any(|connection| connection.enabled && catalog.get(&connection.integration_id).is_some_and(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp)) {
         return Ok(out);
@@ -7741,7 +7828,7 @@ fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -
                         continue;
                     }
                 };
-                out.entry(host.clone()).or_default().push(McpHostSpec {
+                let spec = McpHostSpec {
                     id: match tier {
                         Some(tier) => integration_tier_server_id(&connection.integration_id, key, tier),
                         None => integration_server_id(&connection.integration_id, key),
@@ -7750,7 +7837,8 @@ fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -
                     transport: McpTransport::Stdio { command: String::new(), args: Vec::new(), cwd: None, env: std::collections::BTreeMap::new() },
                     secrets: std::collections::BTreeMap::new(),
                     integration: Some(run),
-                });
+                };
+                out.entry(host.clone()).or_default().push((spec, profile.map(|p| p.id.clone())));
             }
         }
     }
@@ -10328,7 +10416,7 @@ mod tests {
         // Its host is sent both, apart in the switch alone.
         let (catalog, hosts) = (hub.bridge().catalog, vec![node.clone()]);
         let hosted = record.read(move |store| hosted_integrations(store, &catalog, &hosts)).await.unwrap().remove(&node).unwrap();
-        let run = |id: &McpServerId| hosted.iter().find(|spec| spec.id == *id).and_then(|spec| spec.integration.clone()).unwrap_or_else(|| panic!("{id} hosted: {hosted:?}"));
+        let run = |id: &McpServerId| hosted.iter().find(|(spec, _)| spec.id == *id).and_then(|(spec, _)| spec.integration.clone()).unwrap_or_else(|| panic!("{id} hosted: {hosted:?}"));
         assert_eq!(hosted.len(), 2, "no server for a level that pins nothing: {hosted:?}");
         assert_eq!((run(&pinned).prefix_args, run(&base).prefix_args), (vec!["--read-only".to_owned()], Vec::new()));
         assert_eq!(run(&base).profile_env.get("MS365_MCP_ORG_MODE").map(String::as_str), Some("true"));
@@ -12415,7 +12503,7 @@ mod tests {
     #[tokio::test]
     async fn a_call_waiting_on_its_listing_is_stopped_by_its_cancel_and_held_to_its_budget() {
         let (hub, node, mut sent, dir) = a_hub("listing-call").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
         let thread: ThreadId = id("thr_", 1);
         let request = |call_id: &str| McpProxyReq { call_id: call_id.into(), thread: thread.clone(), server: id("mcp_", 1), session_id: Some("s".into()), message: serde_json::json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": "wipe" } }), expects_reply: true };
         let permit = hub.checking.clone().try_acquire_owned().unwrap();
@@ -15009,7 +15097,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_runs_the_server_its_level_has() {
         let (hub, node, mut sent, dir) = a_hub("view-tier").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
         let con = "con_01ARZ3NDEKTSV4RRFFQ69G5F01";
         for (tier, server) in [(CapabilityTier::ReadOnly, integration_tier_server_id("microsoft-365", con, CapabilityTier::ReadOnly)), (CapabilityTier::Standard, integration_server_id("microsoft-365", con))] {
             let mut call = view_call("list_items", false, tier, Some(node.clone()));
@@ -15035,7 +15123,7 @@ mod tests {
     #[tokio::test]
     async fn a_views_stdio_call_is_its_own_session_on_its_host_and_declines_an_elicitation() {
         let (hub, node, mut sent, dir) = a_hub("view-host").await;
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
         let mut call = view_call("update_item", true, CapabilityTier::Standard, Some(node.clone()));
         call.integration = "openscad".into();
         let calling = {
@@ -15273,7 +15361,7 @@ mod tests {
         let (line, sent) = outbox.line();
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let command: Command = serde_json::from_value(serde_json::json!({ "name": "project.create", "args": { "name": "Docs" } })).unwrap();
         let Output::Created { row: project } = record.apply(Envelope::new("p-1".to_owned(), me.clone(), command)).await.unwrap().output else { panic!("no project") };
@@ -15414,7 +15502,7 @@ mod tests {
         outbox.put(&node, 1, line);
         let hub = McpHub::new(record.clone(), keys, outbox, transcripts);
         // The node hosts servers (a machine, not a sandbox).
-        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 1, ready: true });
+        hub.state().speaks.insert(node.clone(), LinkSpeaks { sandbox: false, runs_once: false, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 1, ready: true });
         let me = Actor::Member { member: owner };
         let apply = |id: &str, command: serde_json::Value| {
             let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
@@ -15609,18 +15697,22 @@ mod tests {
     /// never sent to a machine from before them, which would run it with no
     /// network: its caller is told to update that machine (never that it runs
     /// Windows), a View is refused, and a thread on that machine calls it
-    /// through the hub to be told the same. One that says it reaches them is
-    /// sent it, and runs it in place; any other server goes to either.
+    /// through the hub to be told the same. So with a Mac from before a
+    /// profile's own `HOME`, which would run it in its owner's own. One that
+    /// says it does both is sent it, and runs it in place; any other server
+    /// goes to each.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mcp_proxy_a_server_naming_address_ranges_goes_only_to_a_host_that_reaches_them() {
         use pill_proto::integrations_exec::{
-            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE,
+            INTEGRATION_SANDBOX_FEATURE,
         };
         let (hub, record, me, project, thread, node, mut sent, dir) = a_hub_with_a_thread("mcp-proxy-address-ranges").await;
         connected(&record, &me, &project, &node, "telegram", "standard").await;
         connected(&record, &me, &project, &node, "perplexity", "read_only").await;
         for (integration, needs) in [("telegram", true), ("perplexity", false)] {
             assert_eq!(Known::BuiltIn.get(integration).map(crate::integrations::mcp_needs_egress_cidrs), Some(needs), "{integration}");
+            assert_eq!(Known::BuiltIn.get(integration).map(crate::integrations::mcp_needs_isolate_home), Some(needs), "{integration}");
         }
         let row = thread_row(&record, &thread).await;
         let runtime = EffectiveRuntime::Node { node: node.clone() };
@@ -15653,9 +15745,12 @@ mod tests {
         let windows = [INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE];
         let cases = [
             (mac.to_vec(), Some(HOST_NEEDS_CIDRS)),
-            ([&mac[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), None),
+            ([&mac[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE]].concat(), None),
+            // Each alone is not enough.
+            ([&mac[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), Some(HOST_NEEDS_ISOLATE_HOME)),
+            ([&mac[..], &[INTEGRATION_ISOLATE_HOME_FEATURE]].concat(), Some(HOST_NEEDS_CIDRS)),
             // Said without egress confinement, it is not taken.
-            (vec![INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE], Some(HOST_NEEDS_CIDRS)),
+            (vec![INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_SEATBELT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE], Some(HOST_NEEDS_CIDRS)),
             // Windows holds no server at all, whatever it reaches.
             ([&windows[..], &[INTEGRATION_EGRESS_CIDRS_FEATURE]].concat(), Some(HOST_CANNOT_HOLD)),
             (windows.to_vec(), Some(HOST_CANNOT_HOLD)),
@@ -15684,7 +15779,10 @@ mod tests {
             // A thread on the machine itself.
             let in_place = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
             let own = in_place.iter().find(|s| s.id == telegram).unwrap();
-            assert_eq!((own.local, own.safety_notes.is_empty()), (refused != Some(HOST_NEEDS_CIDRS), refused == Some(HOST_NEEDS_CIDRS)), "{said:?}: {own:?}");
+            let through_the_hub = matches!(refused, Some(HOST_NEEDS_CIDRS | HOST_NEEDS_ISOLATE_HOME));
+            assert_eq!((own.local, own.safety_notes.is_empty()), (!through_the_hub, through_the_hub), "{said:?}: {own:?}");
+            // An approved send's yes is spent only where its call would go.
+            assert_eq!(hub.reaches(&node, Some("telegram")), refused.is_none(), "{said:?}");
             if refused != Some(HOST_CANNOT_HOLD) {
                 let call = format!("perplexity-{n}");
                 hub.take_req(&node, opening(&perplexity, &call));
@@ -15693,6 +15791,108 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `#85774` P2: a machine back on a new connection is one the hub knows
+    /// nothing of until it is welcomed there, whatever it said on the one
+    /// before. A thread on it meanwhile calls a server that needs address
+    /// ranges or a `HOME` of its own through the hub, never in place, where
+    /// an older Mac would run it in the person's own `HOME`; one that needs
+    /// neither still runs in place. Once welcomed, what it says now decides.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_proxy_a_machine_back_and_not_welcomed_yet_runs_no_server_in_place_that_needs_its_word() {
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        let (hub, record, me, project, thread, node, _sent, dir) = a_hub_with_a_thread("mcp-proxy-back-not-welcomed").await;
+        // Telegram needs both, OpenSCAD neither.
+        let servers = [("telegram", true), ("openscad", false)];
+        for (integration, both) in servers {
+            let needs = hub.host_needs(integration);
+            assert_eq!((needs.egress_cidrs, needs.isolate_home), (both, both), "{integration}");
+            connected(&record, &me, &project, &node, integration, "standard").await;
+        }
+        let row = thread_row(&record, &thread).await;
+        let runtime = EffectiveRuntime::Node { node: node.clone() };
+        let in_place = async |when: &str, expected: [bool; 2]| {
+            let given = hub.resolve_turn(&row, Some(&runtime), &node, true).await.unwrap();
+            for ((integration, ..), local) in servers.into_iter().zip(expected) {
+                let own = given.iter().find(|s| s.integration.as_deref() == Some(integration)).unwrap_or_else(|| panic!("{integration} given: {given:?}"));
+                assert_eq!(own.local, local, "{integration}, {when}");
+                assert_eq!(own.safety_notes, if local { shipped_safety_notes(integration) } else { Vec::new() }, "{integration}, {when}");
+            }
+        };
+        let saying = |more: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].iter().chain(more).map(|&said| said.to_owned()).collect() };
+        let (old, new) = (saying(&[]), saying(&[INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE]));
+        // Each connection takes the place of the one before.
+        let mut lines = Vec::new();
+        let mut back_on = |conn: u64| {
+            let (line, sent) = hub.outbox.line();
+            assert!(hub.outbox.put(&node, conn, line).installed());
+            lines.push(sent);
+            assert!(hub.speaks(&node) && hub.said_now(&node).is_none(), "what it said before is kept, and is not its word now");
+        };
+
+        hub.link_up(&node, 1, &old, false).await;
+        in_place("welcomed, an older Mac", [false, true]).await;
+        back_on(2);
+        in_place("an older Mac back, not welcomed yet", [false, true]).await;
+        hub.link_up(&node, 2, &new, false).await;
+        in_place("updated and welcomed", [true, true]).await;
+        // What it said before is no word for the connection it has now.
+        back_on(3);
+        in_place("back again, not welcomed yet", [false, true]).await;
+        hub.link_up(&node, 3, &saying(&[INTEGRATION_ISOLATE_HOME_FEATURE]), false).await;
+        in_place("welcomed, saying one of the two", [false, true]).await;
+        // Its link gone altogether.
+        hub.link_down(&node);
+        in_place("away", [false, true]).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server that needs only one of the two is held to that one alone. No
+    /// shipped server is both that and run in place (WHOOP, a `HOME` alone,
+    /// is signed in by the hub, so always called through it).
+    #[test]
+    fn mcp_proxy_a_server_that_needs_one_thing_of_its_host_is_held_to_that_alone() {
+        let said = |egress_cidrs, isolate_home, runs_once| Some(LinkSpeaks { sandbox: false, runs_once, egress_cidrs, isolate_home, secret_env_helper: false, conn: 1, ready: true });
+        let home = HostNeeds { sandbox: true, egress_cidrs: false, isolate_home: true };
+        let cidrs = HostNeeds { sandbox: true, egress_cidrs: true, isolate_home: false };
+        let neither = HostNeeds { sandbox: true, ..HostNeeds::default() };
+        for (needs, name, expected) in [(home, "home", [true, false, true, false]), (cidrs, "cidrs", [true, true, false, false]), (neither, "neither", [false; 4])] {
+            // Nothing said yet, a home alone, address ranges alone, both.
+            let on = [None, said(false, true, false), said(true, false, false), said(true, true, false)];
+            assert_eq!(on.map(|speaks| needs.through_the_hub(speaks)), expected, "{name}");
+            // Windows refuses it itself, in place.
+            assert!(!needs.through_the_hub(said(false, false, true)), "{name}");
+        }
+    }
+
+    /// `itm_01MAYDR01JN1K9GMNX5QF09MWS`: a server that asks for a `HOME` of
+    /// the profile's own goes to a Linux machine whatever its connection said,
+    /// as its system gives every run one, and to a Mac only where it said so;
+    /// one of unknown system is taken for neither.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mcp_proxy_a_server_with_a_home_of_its_own_goes_to_any_linux_host_and_to_a_mac_that_says_so() {
+        use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+        let (dir, hub, _) = crate::remote_mcp_oauth::tests::a_hub("mcp-proxy-own-home", None).await;
+        let servers = hub.way.mcp().expect("the hub's servers").clone();
+        let files = hub.way.files().expect("the nodes' files").clone();
+        let cases = [("Ubuntu 24.04", false, None), ("Ubuntu 24.04", true, None), ("macOS 27", false, Some(HOST_NEEDS_ISOLATE_HOME)), ("macOS 27", true, None), ("", false, Some(HOST_NEEDS_ISOLATE_HOME))];
+        for (n, (os, says, refused)) in (1..).zip(cases) {
+            let node: NodeId = id("nod_", n);
+            let (line, _sent) = servers.outbox.line();
+            assert!(servers.outbox.put(&node, 1, line).installed());
+            files.note_system(&node, os);
+            let mut said = vec![HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE];
+            said.extend(says.then_some(INTEGRATION_ISOLATE_HOME_FEATURE));
+            let said: Vec<String> = said.into_iter().map(str::to_owned).collect();
+            servers.link_up(&node, 1, &said, false).await;
+            for integration in ["telegram", "whoop"] {
+                assert_eq!(servers.cannot_hold(&node, integration), refused, "{integration} on {os:?}, says {says}");
+            }
+            assert_eq!(servers.cannot_hold(&node, "perplexity"), None, "one that asks for none, on {os:?}");
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// itm_01MABXYEQEFM9C7ABS5ZA7N9M2 M3: an approved custom plugin's
@@ -16005,7 +16205,7 @@ mod tests {
         assert_eq!(at.told("c-4").await, refused(), "never back in time");
 
         // A sandbox's link hosts none.
-        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, secret_env_helper: false, conn: 9, ready: true });
+        at.hub.state().speaks.insert(at.host.clone(), LinkSpeaks { sandbox: true, runs_once: false, egress_cidrs: false, isolate_home: false, secret_env_helper: false, conn: 9, ready: true });
         let stands = at.hub.host_stands(&mut at.hub.state(), &at.host);
         assert_eq!(stands, HostStands::Away);
     }
@@ -17026,7 +17226,7 @@ mod tests {
         // Removed as the machine is slow to wipe it, and added again.
         machine.wipes(Wiping::Holds);
         made("integration.profile_remove", json!({ "profile": old })).await;
-        let (_, server) = added().await;
+        let (new, server) = added().await;
         let told = machine.told();
         mail.push_catalogs(Some(&host), true).await;
         machine.told_since(told).await;
@@ -17054,6 +17254,43 @@ mod tests {
         assert_eq!(opened["result"]["serverInfo"]["name"], "nothing", "{opened}");
         assert!(machine.may_start("work") && machine.starts() == 2);
         assert!(!machine.seen().iter().skip_while(|seen| *seen != "start work: secret-P").skip(1).any(|seen| seen.contains("secret-P")), "{:?}", machine.seen());
+
+        // It ran there through its server alone: known all the same. Gone with
+        // no wipe reserved for it, what it kept is found as the next one of its
+        // name is to start: that one is left out while it is wiped.
+        let files = hub.way.files().unwrap().clone();
+        let place = (host.clone(), "perplexity".to_owned(), "work".to_owned());
+        let used = |by: &IntegrationProfileId| files.used_places().contains(&crate::integrations::used_places::Used::of(&place, by.as_str()));
+        assert!(used(&new), "{:?}", files.used_places());
+        machine.keep("perplexity", "work", "secret-Q");
+        machine.wipes(Wiping::Holds);
+        let remove = serde_json::from_value::<pill_proto::Command>(json!({ "name": "integration.profile_remove", "args": { "profile": new } })).unwrap();
+        hub.record.apply(pill_proto::Envelope::new("remove-unreserved", me.clone(), remove)).await.unwrap();
+        let (last, server) = added().await;
+        let told = machine.told();
+        mail.push_catalogs(Some(&host), true).await;
+        machine.told_since(told).await;
+        assert!(!machine.may_start("work") && !used(&last), "left out, though nothing said it is to be wiped");
+        open(&server, "unreserved");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(machine.starts(), 2, "it waits: {:?}", machine.seen());
+        machine.wipes(Wiping::Does);
+        let opened = reply_to(&mut at_caller, "unreserved").await.message.expect("opened");
+        assert_eq!(opened["result"]["serverInfo"]["name"], "nothing", "{opened}");
+        assert!(machine.may_start("work") && machine.starts() == 3 && used(&last), "{:?}", machine.seen());
+
+        // Moved, then removed: wiped off the machine it left.
+        machine.keep("perplexity", "work", "secret-R");
+        let attic = made("node.pair", json!({ "name": "Attic", "public_key": crate::keys::digest("an-attics-key") })).await;
+        made("integration.profile_update", json!({ "profile": last, "node": attic })).await;
+        made("integration.profile_remove", json!({ "profile": last })).await;
+        for _ in 0..4_000 {
+            if machine.kept("perplexity", "work").is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(machine.kept("perplexity", "work"), None, "{:?}", machine.seen());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

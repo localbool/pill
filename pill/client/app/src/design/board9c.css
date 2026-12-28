@@ -1376,8 +1376,7 @@ segmented control hang by their own) */
      - 12, a page body (.pb, .ffr, .res): its cards' and rows' box edge, the line its first card or row starts on (a page
        body's own transcript starts its cards and words there too).
    A board whose body differs sets --pgx on its screen. The back button keeps its 44 box from the screen's edge (a full hit
-   area inside the screen) and holds its icon at its left, so the ink lands on the line; a back with its words (.bk) starts
-   its chevron there the same way. The title stands a fixed 32 after the chevron's ink, as in the sheet's header (ink 16,
+   area inside the screen) and holds its icon at its left, so the ink lands on the line. The title stands a fixed 32 after the chevron's ink, as in the sheet's header (ink 16,
    title 48): 48 over a transcript, 44 over cards, where the 44 box runs on under the header's 4 gap (margin-right -4) so
    the hit area stays whole. With no chevron the header's first part starts on the line.
    On the frame with no condition: what reads --pgx is a header's own parts and the line under it, there only with a
@@ -1388,9 +1387,8 @@ segmented control hang by their own) */
 /* the header itself, the same on every board (a board's own .pgh rule goes): a 50 row, the 44 controls in it, 6 at its right */
 .pgh{display:flex;align-items:center;gap:4px;min-height:50px;padding:6px 6px 0 0}
 .pgh>.ib:first-child{box-sizing:border-box;width:44px;min-width:44px;height:44px;margin-left:0;margin-right:calc(var(--pgx,16px) - 16px);padding:0 0 0 calc(var(--pgx,16px) - 5.4px);place-items:center start;justify-content:flex-start}
-.pgh>:is(.ib,.bk):first-child>svg{width:18px;height:18px}
-.pgh>.bk:first-child{margin-left:0;padding-left:calc(var(--pgx,16px) - 5.4px)}
-.pgh>:first-child:not(.ib,.bk){margin-left:var(--pgx,16px)}
+.pgh>.ib:first-child>svg{width:18px;height:18px}
+.pgh>:first-child:not(.ib){margin-left:var(--pgx,16px)}
 /* @end */
 
 /* @part type: round 41, S41 (owner's pick): a quiet type scale, set once in the tokens. Page and discussion headings step up

@@ -5844,6 +5844,11 @@ impl Runner {
                     left_at: self.clock.now(),
                     session_generation,
                 };
+                let left = left_again(self.left_slots.get(thread).and_then(|slots| slots.get(&from_slot)), left);
+                // The node is told the same: it resumes the slot only from the
+                // very piece it was left at.
+                payload.through_seq = left.through_seq;
+                payload.from_used_tokens = left.used_tokens;
                 self.transcripts.keep_left_slot(thread, Some(&from_slot), Some(left.clone()));
                 self.left_slots.entry(thread.clone()).or_default().insert(from_slot, left);
             }
@@ -8524,6 +8529,20 @@ fn apply_replayed_holds_work<E: std::fmt::Display>(cache: &mut HashMap<ThreadId,
     }
 }
 
+/// What a slot left (`left`) is kept as, where it may be kept already
+/// (`before`): it is let go of as a turn runs in it again
+/// ([`Runner::forget_left_slot`]), so one still kept, on the same node and in
+/// the same session, ran nothing since. That is a handoff stopped before its
+/// new harness wrote anything, and handed over again: the slot saw none of
+/// what came meanwhile, so it stays as it was first left, and a later resume
+/// of it is told all of that.
+fn left_again(before: Option<&crate::handoff::LeftSlot>, left: crate::handoff::LeftSlot) -> crate::handoff::LeftSlot {
+    match before {
+        Some(before) if before.node == left.node && before.session_generation == left.session_generation && before.through_seq < left.through_seq => before.clone(),
+        _ => left,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! What a carry-on says of the asks a cut withdrew
@@ -8535,6 +8554,25 @@ mod tests {
     //! And what is told of a turn that found nowhere to run
     //! ([`no_node_notice`]).
     use super::*;
+
+    /// A slot left again with nothing run in it since stays as it was first
+    /// left; left on another node, in another session, or no later than
+    /// before, it is as it is left now.
+    #[test]
+    fn a_slot_left_again_before_it_ran_stays_as_it_was_first_left() {
+        let node = |at: i64| -> NodeId { pill_proto::IdGen::new().id(at) };
+        let first = crate::handoff::LeftSlot { node: node(1), harness: "claude-code".into(), version: 1, through_seq: 4, used_tokens: Some(5_000), left_at: 1_000, session_generation: 3 };
+        let again = crate::handoff::LeftSlot { version: 2, through_seq: 9, used_tokens: Some(8_000), left_at: 2_000, ..first.clone() };
+        assert_eq!(left_again(None, again.clone()), again, "none kept: as it is left");
+        assert_eq!(left_again(Some(&first), again.clone()), first, "what came meanwhile, it never saw");
+        for now in [
+            crate::handoff::LeftSlot { node: node(2), ..again.clone() },
+            crate::handoff::LeftSlot { session_generation: 4, ..again.clone() },
+            crate::handoff::LeftSlot { through_seq: 4, ..again.clone() },
+        ] {
+            assert_eq!(left_again(Some(&first), now.clone()), now);
+        }
+    }
 
     /// One notice per message: keyed by the carry-on kept ahead of the
     /// queue, else by the queue's head, else by the turn's own wait; and

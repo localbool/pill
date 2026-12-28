@@ -37,7 +37,9 @@ const FILES = {
 let app, project, thread;
 const stop = new AbortController();
 before(async () => {
-  app = await openApp({ width: 1440, height: 900, hover: true, signal: stop.signal });
+  // A hub that lists no archives: a zip is then a file whose bytes come in before its surface can mount.
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "-deliverable_archive_browser" });
+  app = await openApp({ width: 1440, height: 900, hover: true, signal: stop.signal }).finally(() => delete process.env.PILL_DEMO_HUB_ENV);
   project = rows(app.hub, "project")[0]?.id ?? null;
   const title = "Files of any size";
   cmd(app.hub, "thread.create", { project, title, harness: "claude-code" });
@@ -255,17 +257,17 @@ test("P2-9: a long document of thousands of headings opens at once: no outline o
   assert.ok(held < 3000, `held the page ${held} ms`);
 });
 
-test("a file still coming in before its surface can mount has its name and its way back, and Cancel leaves both", async () => {
+test("a file still coming in before its surface can mount has its name and its way up, and Cancel leaves both", async () => {
   await open("relay");
   await app.run(`(__lg.holdAt = 5 * 1048576, true)`);
   await go({ kind: "deliverable", id: FILES.archive.id });
   const SHELL = ".dlv-state-shell";
   await app.until(`!!document.querySelector(${J(`${SHELL} .u-stream-track`)})`, 30_000);
-  const said = `({ title: document.querySelector(${J(`${SHELL} .dlv-title`)})?.textContent.trim(), back: !!document.querySelector(${J(`${SHELL} .dlv-back`)})?.getClientRects().length })`;
-  assert.deepEqual(await app.run(said), { title: "Backup.zip", back: true });
+  const said = `({ title: document.querySelector(${J(`${SHELL} .dlv-title`)})?.textContent.trim(), up: !!document.querySelector(${J(`${SHELL} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`)})?.getClientRects().length })`;
+  assert.deepEqual(await app.run(said), { title: "Backup.zip", up: true });
   await app.run(`(document.querySelector(${J(`${SHELL} [data-cancel]`)}).click(), true)`);
   await app.until(`document.querySelector(${J(`${SHELL} .dla-tile`)})?.innerText.replace(/\\s+/g, " ").includes("ZIP 9 MB")`, 5_000);
-  assert.deepEqual(await app.run(said), { title: "Backup.zip", back: true });
+  assert.deepEqual(await app.run(said), { title: "Backup.zip", up: true });
   await app.run(`(__lg.holdAt = 0, true)`);
 });
 

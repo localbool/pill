@@ -90,7 +90,7 @@ async function shot(app, name) {
 async function sidebar(app, s, phone) {
   await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "none" } })`);
   if (phone) {
-    const BACK = `document.querySelector('.main .pgh button[aria-label="Back"]')`;
+    const BACK = `document.querySelector('.main .u-cr .u-cr-it[data-parent]>.u-cr-a')`;
     await app.until(`!!document.querySelector('.app.side .col ol.ord > li.og') || !!${BACK}`, 20_000);
     await app.run(`(document.querySelector('.app.side') || ${BACK}.click(), true)`);
     await app.until(`!!document.querySelector('.app.side') && !!document.querySelector('.col ol.ord > li.og')`, 15_000);

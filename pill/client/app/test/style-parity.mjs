@@ -293,7 +293,7 @@ async function main() {
         await act?.(page);
         await page.evaluate("(document.documentElement.dir = 'rtl', true)");
         await sleep(300);
-        if (!(await page.evaluate(`[...document.querySelectorAll('svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"], [href="#bi-back"]))')].some((s) => getComputedStyle(s).scale !== 'none')`))) return "no mark turned";
+        if (!(await page.evaluate(`[...document.querySelectorAll('svg:has(> use:is([href="#i-chev"], [href="#i-back"], [href="#i-forward"], [href="#i-arrow-l"]))')].some((s) => getComputedStyle(s).scale !== 'none')`))) return "no mark turned";
       },
     ]),
     // The seeded threads: asks, helpers, cards, plans, failures.

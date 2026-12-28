@@ -82,11 +82,29 @@ html[data-mode="paper"] .dlv-bottom{--dlv-track:color-mix(in srgb,var(--u-text) 
 .dlv-bar .dlv-icon-btn:is(:active,[aria-expanded=true],[aria-pressed=true]){color:var(--u-text)}
 @media (hover:hover){.dlv-bar .dlv-icon-btn:hover{color:var(--u-text)}}
 .dlv-bar :is(.dlv-icon-btn,.dlv-btn)[aria-pressed=true]{background-color:var(--dlv-on);box-shadow:none}
-/* Back's arrow stands on the gutter, as the name under it would: the button reaches out by the room around its icon. */
-.dlv-back{margin-inline-start:calc((16px - var(--u-tap)) / 2)}
+/* The trail (kit/Crumbs.tsx): the parent and `…` at most, at every width, as the file comes first. Its first letter stands
+   on the gutter; the parent's name is cut at 160px (240 where the bar is a tablet's whole width or more, 96 on a phone) and
+   gives way before the file's, which keeps 72px and its extension. */
+.dlv-bar .u-cr{flex:0 1000 auto;max-width:50%;margin-inline-end:-4px}
+.dlv-bar .u-cr-l{max-width:160px}
+.dlv-bar .u-cr[data-firm]{flex:none;max-width:none}
+.dlv-bar .u-cr+.dlv-title{min-width:72px}
+/* Beside the Sidebar button, `…` keeps its target to itself (kit/crumbs.css: elsewhere it reaches back over the gutter). */
+.dlv-bar .dlv-sb-toggle~.u-cr .u-cr-fold{--u-cr-reach:0px}
+/* A phone's bar has one line for the name and what needs it most: the trail is drawn on the gutter, its 44px reaching back
+   over it, and nothing lies between it and the name. Beside Undo, Redo or a proposal the name takes what they leave. */
+@container dlv (max-width:560px){
+  .dlv-bar .u-cr-fold{--u-cr-reach:0px}
+  .dlv-bar .u-cr{margin-inline:-12px 0}
+  .dlv-bar .u-cr li:first-child .u-cr-a{box-sizing:border-box;padding-inline-start:12px}
+  .dlv-bar .u-cr+.dlv-title{min-width:0}
+}
+@container dlv (min-width:720px){.dlv-bar .u-cr-l{max-width:240px}}
+@media (hover:hover){.dlv-bar .u-cr-a:hover>.u-cr-g::before{background:var(--dlv-over)}}
+:is(.dlv,.dlv-state-shell)[data-placement=mobile] .dlv-bar .u-cr-l{max-width:96px}
 /* The name gives way first: the revision's pill never shrinks for it, so a short "Rev 2" is never cut to "Re…" in a
    Side Panel (#20466 m2). A long one ("Viewing rev 1, latest is 2", "Proposed rev 3") may take all of the slot but 8em
-   (the back button and a few letters of the name), and never less than half of it; past that it ellipsizes (it says
+   (the trail and a few letters of the name), and never less than half of it; past that it ellipsizes (it says
    itself whole in its title), so it never runs under the bar's right-hand controls on a phone. */
 .dlv-rev{flex:none;min-width:0;display:inline-block;box-sizing:border-box;max-width:max(50%,100% - 8em);height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-step);color:var(--u-text-2);font:var(--u-t-small);line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The state word is never cut: the name gives way (it ellipsizes, and says itself whole in its title). */
@@ -982,8 +1000,6 @@ html[data-u-at="phone"] .dlv-tray-foot .dlv-btn.is-primary{height:auto;min-heigh
   .dlv-btn,.dlv-tool,.dlv-tab,.dlv-icon-btn,.dlv-film,.dlv-note-head,.dlv-chip-x,.dlv-link,.dlv .seg [role=radio],.dlv .seg button{min-height:44px;min-width:44px}
   .dlv-bar .ic,:is(.dlv-tool,.dlv-btn,.dlv-icon-btn,.dlv-tab)>.ic{width:18px;height:18px}
   .dlv-tool.is-icon{width:44px}
-  /* A finger's Back is 44px wide whatever --u-tap says: its arrow (18px here) still stands on the gutter. */
-  .dlv-back{margin-inline-start:-13px}
   /* The tray's words, the sheet's handle and More's rows are pressed too (#19158 V2). */
   .dlv-tray-summary,.dlv-sheet-handle,.dlv-menu .mi{min-height:44px}
   /* A chip keeps the 28px pill a mouse sees, never a 44px blob (#38404). Its × is a 44 square laid inside the pill (as
@@ -1114,8 +1130,8 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 .dlv-rev-row>.ic{color:var(--u-text-2)}
 /* Back to latest points back along the line of reading: the other way in right to left. */
 .dlv-rev-back>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
-/* So do the bar's own Back and Compare's Previous and Next. */
-:is(.dlv-stepper>.dlv-tool,.dlv-back)>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
+/* So do Compare's Previous and Next. */
+.dlv-stepper>.dlv-tool>.ic:is([dir=rtl],[dir=rtl] *){transform:scaleX(-1)}
 .dlv-rev-check{display:inline-grid;place-items:center;flex:none;width:16px;height:16px}
 .dlv-rev-check:not([data-checked]) .ic{visibility:hidden}
 .dlv-rev-seq{flex:none;font-variant-numeric:tabular-nums}
@@ -1418,12 +1434,12 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar>.dlv-bar-slot[data-slot=center]{justify-content:flex-start;overscroll-behavior-x:contain}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar>.dlv-bar-slot[data-slot=center]>.dlv-tools{flex:none}
 /* An editor's strip, and a PDF's bar, scroll inside themselves: they take what the name and the actions leave. The name's
-   slot is as wide as what it holds, so none of it is ever under a tool: the name alone is cut, at a fifth of the bar
+   slot is as wide as what it holds, so none of it is ever under a tool: the name alone is cut, at 18% of the bar
    (less beside Edit Rev H) and never under 112px. */
 .dlv-bar-slot[data-slot=center]:has([data-strip],.pdfe-bar){display:flex}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]{flex:none;min-width:0}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=center]{flex:1 1 0}
-.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]>.dlv-title{max-width:max(112px,20cqi)}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]>.dlv-title{max-width:max(112px,18cqi)}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]:has(>.dlv-head-btn)>.dlv-title{max-width:max(112px,14cqi)}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]>.dlv-rev{max-width:none}
 .dlv-bar-slot [data-strip]{position:static;flex:1 1 auto;min-width:0;min-height:0;margin:0;padding:0;border:0}
@@ -1446,6 +1462,11 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 /* Whatever tools the bar holds (an editor's strip, a deck's few), the name keeps its room: the proposals' pill says
    Review alone, as in any narrow bar. */
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-pill-word{display:none}
+/* Its trail is `…` alone (or the one name above it): drawn on the gutter, its 44px reaching back over it, as a tool's face
+   is inside its target, so the name after it has that room. */
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .u-cr-fold{--u-cr-reach:0px}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .u-cr{margin-inline:-12px 0}
+.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .u-cr li:first-child .u-cr-a{box-sizing:border-box;padding-inline-start:12px}
 .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar .dlv-proposal-pill{justify-content:center;min-width:44px}
 /* So is Edit Rev H its glyph (its words are its name), and a word at rest (Read-only: `Rev 1 of 2` beside it
    says why) is only read out. Conflict and Save failed are drawn, unless the line under the bar says it:
@@ -1459,11 +1480,13 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 }
 /* On the smallest phones on their side a word that needs the member comes with Undo and Redo, and beside a proposal's pill
    it left the tools less than one button's room in a 640px bar. While it is there the buttons stand edge to edge, as a strip's do (each one's
-   face is 6px inside its target), and the name is held to 96px: two tools are always in sight, the rest a scroll away.
+   face is 6px inside its target), and the name, right after its trail's chevron, is held to 90px: two tools are always in sight, the rest a scroll away.
    What has no clear edge of its own keeps 8px instead: the word, and a file's only revision, a plain chip. */
 @container dlv (max-width:720px){
   .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot{gap:0}
-  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-title{max-width:96px}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.u-cr{margin-inline-start:-15px}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.u-cr li:first-child .u-cr-a{padding-inline:15px 0}
+  .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-title{max-width:90px}
   .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-title+.dlv-rev-btn{margin-inline-start:0}
   .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-rev:not(.dlv-rev-btn),.dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-rev:not(.dlv-rev-btn)+.dlv-proposal-pill{margin-inline-start:8px}
   .dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar):has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot[data-slot=left]>.dlv-save{margin-inline-start:8px}
@@ -1549,19 +1572,18 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 /* Two pills side by side are one height. */
 .dlv-bar .dlv-rev:not(.dlv-rev-btn):has(+.dlv-sig-btn){height:24px;line-height:24px}
 /* A narrow surface (a phone, a Side Panel, a small window): a name, a revision and a signature never share one line. Two:
-   Back, the name and the actions on the first; under the name's start, across the bar's whole width, what is true of the
+   The trail, the name and the actions on the first; from the bar's start, across its whole width, what is true of the
    file (the revision as plain words, the signature with its count, then proposals and a word that needs the member:
    Conflict, Save failed). The second line passes under the actions, so an Undo and a Redo that come with an edit take
    room from the name alone, never from a state. The name is as wide as its words and no wider, so a right-to-left one
-   starts where the second line does. `::after` ends the first line, `::before` indents the second past Back. The second
+   starts where the second line does. `::after` ends the first line, `::before` indents the second past the drag grip. The second
    line's targets reach up behind the name, which nothing presses; where one can be long enough to pass under an action
    it has its own full height instead (below), so a finger's 44px is never the button's above it. Only a file with a
    signature: every other keeps its one line. */
 @container dlv (max-width:599px){
   .dlv>.dlv-bar:has(.dlv-sig-btn){--_more:calc(var(--u-tap) - 32px);--_up:calc(4px + var(--_more));flex-wrap:wrap;align-content:center;gap:0;padding-block:max(0px,4px - var(--_more))}
   .dlv>.dlv-bar:has(.dlv-sig-btn)::after{content:"";order:3;flex:0 0 100%}
-  .dlv>.dlv-bar:has(.dlv-sig-btn)::before{content:"";order:4;flex:none;width:calc(var(--_back,0px) + var(--_grip,0px))}
-  .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-back){--_back:calc(30px + var(--_more) * 7 / 12)}
+  .dlv>.dlv-bar:has(.dlv-sig-btn)::before{content:"";order:4;flex:none;width:var(--_grip,0px)}
   /* What makes the second line long, or the actions wide: a way back to the head, proposals waiting, a provider's name, a
      revision that is more than `Rev N`, Delivered beside Version history, a live session, Undo and Redo. */
   .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-head-btn,.dlv-proposal-pill,.dlv-prov-badge,.dlv-rev[data-more],.dlv-rev-btn+.dlv-sig-btn[data-status=delivered],.dlv-bar-slot .dlv-tool-group,.dlv-studio-btn,.scp){--_up:0px}
@@ -1577,8 +1599,8 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-find-row{order:6}
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.scp-at+.dlv-bar-slot{margin-inline-start:auto}
   .dlv>.dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=center]:has(.dlv-tools>*,.dlv-find,.dlv-stepper)+.scp-at+.dlv-bar-slot{margin-inline-start:0}
-  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:where(.dlv-sb-toggle,.dlv-back,.dlv-drag-handle,.dlv-title,.dlv-prov-badge,.dlv-rev,.dlv-rev-menu,.dlv-sig-btn,.dlv-sig-pop,.dlv-proposal-pill,.dlv-head-btn,.dlv-save){order:4;margin-block-start:calc(-1 * var(--_up))}
-  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:is(.dlv-back,.dlv-drag-handle){order:0;position:relative;z-index:1;margin-block:0;margin-inline-end:6px}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:where(.dlv-sb-toggle,.u-cr,.dlv-drag-handle,.dlv-title,.dlv-prov-badge,.dlv-rev,.dlv-rev-menu,.dlv-sig-btn,.dlv-sig-pop,.dlv-proposal-pill,.dlv-head-btn,.dlv-save){order:4;margin-block-start:calc(-1 * var(--_up))}
+  .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>:is(.u-cr,.dlv-drag-handle){order:0;position:relative;z-index:1;margin-block:0;margin-inline-end:6px}
   .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]>.dlv-title{order:1;flex:1 1 0;max-width:max-content;margin:0}
   .dlv-bar:has(.dlv-sig-btn) .dlv-prov-badge{margin-inline-end:8px}
   .dlv-bar:has(.dlv-sig-btn) .dlv-rev{max-width:50%;margin-inline:0 8px}

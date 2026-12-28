@@ -85,21 +85,6 @@ test("UX-17: the rail's open button carries a bar at the rail's edge (a desktop,
   assert.match(readFileSync(resolve(SRC, "shell/sidebar-reorder.css"), "utf8"), /\.rail>button\.dpb::before/);
 });
 
-// ------------------------------------------------------------------ UX-45
-
-test("UX-45 wiki.css: a short trail part's press area is the tap's width too, reaching half a chevron each way", () => {
-  const css = flat(source("wiki/wiki.css"));
-  const { text: coarse } = atRuleHolding(css, "@media (pointer:coarse)", ".wk .wk-tl::before{");
-  assert.match(coarse, /\.wk \.wk-trail ol\{row-gap:calc\(var\(--u-tap\) - 24px\)\}/);
-  assert.match(coarse, /\.wk \.wk-tl\{position:relative;z-index:1;min-width:calc\(var\(--u-tap\) - 16px\)\}/);
-  assert.match(coarse, /\.wk \.wk-tl::before\{content:"";position:absolute;inset:calc\(\(24px - var\(--u-tap\)\) \/ 2\) -8px\}/);
-  // The first part reaches no chevron before it (the column's edge clips there): its box is 8 wider instead.
-  assert.match(coarse, /\.wk \.wk-tp:first-child>\.wk-tl\{min-width:calc\(var\(--u-tap\) - 8px\)\}/);
-  assert.match(coarse, /\.wk \.wk-tp:first-child>\.wk-tl::before\{left:0\}/);
-  // The chevron between two parts is 16 wide: two areas reaching 8 each meet over it and never cross.
-  assert.match(css, /\.wk \.wk-tc\{flex:none;width:14px;height:14px;margin-inline:1px;/);
-});
-
 // ------------------------------------------------------------------ the folded residuals
 
 test("Wave A m1: diffs' own bars come back in Chromium only; Firefox keeps Pierre's thin bar colours", () => {

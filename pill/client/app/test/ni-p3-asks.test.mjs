@@ -23,6 +23,7 @@ const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[
 const O = await load("asks/outwardDraft");
 const OL = await load("asks/outwardDraftLegacy");
 const P = await load("asks/preflightApproval");
+const PW = await load("asks/preflightRow");
 const L = await load("asks/secretLease");
 const Q = await load("asks/quick");
 const R = await load("asks/rowAnswer");
@@ -175,11 +176,11 @@ test("a ledger balances when its debits equal its credits, and says by how much 
 });
 
 test("a pre-flight row names what is reviewed, and a settled one what was decided", () => {
-  assert.equal(P.preflightRowWords({ category: "signature" }), "Review to sign");
-  assert.equal(P.preflightRowWords({ category: "finance" }), "Review payment");
-  assert.equal(P.preflightRowWords({ category: "deploy" }), "Review deploy");
-  assert.equal(P.preflightRowWords({ category: "pull_request" }), "Review pull request");
-  assert.equal(P.preflightRowWords({}), "Review change");
+  assert.equal(PW.preflightRowWords({ category: "signature" }), "Review to sign");
+  assert.equal(PW.preflightRowWords({ category: "finance" }), "Review payment");
+  assert.equal(PW.preflightRowWords({ category: "deploy" }), "Review deploy");
+  assert.equal(PW.preflightRowWords({ category: "pull_request" }), "Review pull request");
+  assert.equal(PW.preflightRowWords({}), "Review change");
   assert.deepEqual(P.preflightDone({ answer: { value: { kind: "no" } } }, { category: "finance" }), { word: "Declined", no: true });
   assert.deepEqual(P.preflightDone({ answer: { value: { kind: "yes" } } }, { category: "signature" }), { word: "Approved to sign", no: false });
 });

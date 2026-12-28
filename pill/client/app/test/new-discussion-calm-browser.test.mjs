@@ -86,7 +86,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
       const at = () => app.run(`${frames}.then(() => {
         const box = (e) => { if (!e || !e.getClientRects().length) return null; const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right }; };
         const th = document.querySelector('.app>.th.fresh');
-        return { pane: box(th), title: box(th.querySelector('.nt-who')), words: box(th.querySelector('.thh>.sy-st')), pill: box(th.querySelector('.thh .scp')), back: th.querySelectorAll('.thh>.ib.bk').length };
+        return { pane: box(th), title: box(th.querySelector('.nt-who')), words: box(th.querySelector('.thh>.sy-st')), pill: box(th.querySelector('.thh .scp')), trail: box(th.querySelector('.thh>.u-cr')) };
       })`);
       const apart = (a, b) => !a || !b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
       const sync = (p) => app.run(`window.__pill.showSync(${J(p)}).then(() => true)`);
@@ -109,7 +109,11 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["iP
             assert.ok(b.top >= m.pane.top && b.bottom <= m.pane.top + 110, `${where}: the ${k} at the pane's top ${J(m)}`);
             assert.ok(apart(b, m.title), `${where}: the ${k} over nothing ${J(m)}`);
           }
-          assert.equal(m.back, 0, `${where}: no Back of its own, the sidebar folded (#53300)`);
+          // The sidebar folded: what it stands under, at the pane's start on its top line, over nothing.
+          assert.ok(m.trail, `${where}: its trail ${J(m)}`);
+          const start = dir === "rtl" ? m.pane.right - m.trail.right : m.trail.left - m.pane.left;
+          assert.ok(start >= 8 && start <= 24 && m.trail.top >= m.pane.top && m.trail.bottom <= m.pane.top + 60, `${where}: the trail in the pane's corner ${J(m)}`);
+          for (const b of [m.title, m.words, m.pill]) assert.ok(apart(m.trail, b), `${where}: the trail over nothing ${J(m)}`);
           assert.ok(apart(m.words, m.pill), `${where}: the words clear of the pill ${J(m)}`);
         }
       }
@@ -158,7 +162,7 @@ for (const [name, width, height, finger] of [["desktop", 1440, 900, false], ["la
         const again = th.querySelector('.sy-off:not([hidden]) .sy-offb');
         const r = again?.getBoundingClientRect();
         const hit = r ? document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null;
-        return { pane: box(th), title: box(th.querySelector('.nt-who')), comp: box(th.querySelector('.cmp .comp')), pill: box(th.querySelector('.thh .scp')), back: box(th.querySelector('.thh>.ib.bk')), bar: box(th.querySelector('.sy-off:not([hidden])')), toast: box(document.querySelector('.u-toast-item')), pressed: !!hit && again.contains(hit), look: again ? (() => { const bar = getComputedStyle(th.querySelector('.sy-off:not([hidden])')), b = getComputedStyle(again), words = th.querySelector('.sy-off:not([hidden]) .sy-offw').getBoundingClientRect(); return { round: [bar.borderBottomLeftRadius, bar.borderBottomRightRadius, bar.borderTopLeftRadius], rule: bar.borderBottomWidth, words: words.left - th.querySelector('.sy-off:not([hidden])').getBoundingClientRect().left, again: th.querySelector('.sy-off:not([hidden])').getBoundingClientRect().right - r.right, fills: [bar.backgroundColor, b.backgroundColor] }; })() : null };
+        return { pane: box(th), title: box(th.querySelector('.nt-who')), comp: box(th.querySelector('.cmp .comp')), pill: box(th.querySelector('.thh .scp')), trail: box(th.querySelector('.thh>.u-cr')), bar: box(th.querySelector('.sy-off:not([hidden])')), toast: box(document.querySelector('.u-toast-item')), pressed: !!hit && again.contains(hit), look: again ? (() => { const bar = getComputedStyle(th.querySelector('.sy-off:not([hidden])')), b = getComputedStyle(again), words = th.querySelector('.sy-off:not([hidden]) .sy-offw').getBoundingClientRect(); return { round: [bar.borderBottomLeftRadius, bar.borderBottomRightRadius, bar.borderTopLeftRadius], rule: bar.borderBottomWidth, words: words.left - th.querySelector('.sy-off:not([hidden])').getBoundingClientRect().left, again: th.querySelector('.sy-off:not([hidden])').getBoundingClientRect().right - r.right, fills: [bar.backgroundColor, b.backgroundColor] }; })() : null };
       })`);
       const apart = (a, b) => !a || !b || a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5;
       // The sidebar beside it; then folded, the sessions' pill in the pane's corner and the pane as wide as the window.

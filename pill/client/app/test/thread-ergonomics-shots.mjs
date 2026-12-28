@@ -418,7 +418,7 @@ export const FACTS = `(() => {
     tile: (() => { const t = th?.querySelector('.cua-pv'); return t ? { ...r(t), form: t.dataset.form } : null; })(),
     button: r(th?.querySelector('.thh .te-ab')),
     buttonLabel: th?.querySelector('.thh .te-ab')?.getAttribute('aria-label') ?? null,
-    head: [...(th?.querySelectorAll('.thh > :is(button, [role=button]):not(.bk)') ?? [])].filter(visible).map((b) => ({ label: b.getAttribute('aria-label'), ...r(b) })),
+    head: [...(th?.querySelectorAll('.thh > :is(button, [role=button])') ?? [])].filter(visible).map((b) => ({ label: b.getAttribute('aria-label'), ...r(b) })),
     title: r(th?.querySelector('.thh .who')),
     midDot: text.includes('\\u00b7'),
     rawId: (text.match(/\\b(del|ask|att|thr|itm)_[0-9A-HJKMNP-TV-Z]{26}\\b/) ?? [null])[0],

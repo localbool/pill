@@ -992,9 +992,8 @@
 
 :where(.th .ask) .pgh,.pgh:where(.th .ask){display:flex;align-items:center;gap:4px;min-height:50px;padding:6px 6px 0 0}
 :where(.th .ask) .pgh>.ib:first-child,.pgh:where(.th .ask)>.ib:first-child,.pgh>.ib:first-child:where(.th .ask){box-sizing:border-box;width:44px;min-width:44px;height:44px;margin-left:0;margin-right:calc(var(--pgx,16px) - 16px);padding:0 0 0 calc(var(--pgx,16px) - 5.4px);place-items:center start;justify-content:flex-start}
-:where(.th .ask) svg:is(.pgh>:is(.ib,.bk):first-child>:where(svg)){width:18px;height:18px}
-:where(.th .ask) .pgh>.bk:first-child,.pgh:where(.th .ask)>.bk:first-child,.pgh>.bk:first-child:where(.th .ask){margin-left:0;padding-left:calc(var(--pgx,16px) - 5.4px)}
-:where(.th .ask) .pgh>:first-child:not(.ib,.bk),.pgh:where(.th .ask)>:first-child:not(.ib,.bk),.pgh>:first-child:not(.ib,.bk):where(.th .ask){margin-left:var(--pgx,16px)}
+:where(.th .ask) svg:is(.pgh>.ib:first-child>:where(svg)){width:18px;height:18px}
+:where(.th .ask) .pgh>:first-child:not(.ib),.pgh:where(.th .ask)>:first-child:not(.ib),.pgh>:first-child:not(.ib):where(.th .ask){margin-left:var(--pgx,16px)}
 
 :where(.th .ask) .hd>.rt,.hd:where(.th .ask)>.rt,.hd>.rt:where(.th .ask),:where(.th .ask) .hb-t,.hb-t:where(.th .ask){font:var(--u-t-small)}
 

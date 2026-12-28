@@ -3,7 +3,7 @@
 import type { Row } from "@pill/sync";
 import { activePartIds } from "./when";
 import { isLinkSpendPart } from "./spendApproval";
-import { isCardApprovalPart } from "./cardApproval";
+import { isCardApprovalPart } from "./cardApprovalKind";
 import { pluginAsked, primaryLabel } from "./native";
 import { isLockedSpendPart } from "./vaultLocked";
 import { initialOf, modelAnswer, modelAnswerWords, setupTicks } from "./askEdits";

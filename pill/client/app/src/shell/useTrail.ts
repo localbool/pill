@@ -9,11 +9,13 @@
 
 import { createEffect, createMemo, untrack, type Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
-import { canGoBackHistory, firstPlace, phone, type Place, type Under } from "../route";
+import { firstPlace, hashOf, phone, type Place, type Under } from "../route";
 import { link, the, threadsAbove, useRows } from "../sync";
 import { threadOrFetched } from "../paging";
 import { indexThread, lineageUp } from "../thread/lineage";
-import { aboveOf, hubNow, learnAbove, liveRows, nameCrumb, pinnedPage, trailDrawn, trailIn, trailOf, type Crumb, type Frame, type Rows } from "./breadcrumbs";
+import { useParked } from "../thread/parked";
+import { aboveOf, crumbAt, hubNow, isCrumbOf, learnAbove, liveRows, nameCrumb, pinnedPage, stepsHere, trailDrawn, trailIn, trailOf, trailThrough, type Above, type Crumb, type Frame, type Rows } from "./breadcrumbs";
+import { docked } from "./dock";
 import { inboxBeside } from "./inboxSplit";
 import { isPopoutWindow } from "./popoutDesktop";
 import { sidebarOff } from "./SidebarResize";
@@ -22,8 +24,17 @@ import { shownPlace, shownUnder } from "./shownPlace";
 export interface TrailOptions {
   /** What only the screen itself knows of what stands beside it (the Assistant's list, the wiki's tree, a split pane). */
   frame?: () => Partial<Frame>;
-  /** Another screen than the one shown (a split's second pane), under its default parent. */
-  at?: () => Place;
+  /** Another screen than the one shown (the list a task is open beside), under its default parent; null: the one shown. */
+  at?: () => Place | null | undefined;
+  /** A split's second pane: the way back to a pop-out's first screen is the other pane's. */
+  second?: boolean;
+  /**
+   * The steps between the address and what is drawn, for a screen opened in place with no address of its own (a routine's
+   * run, its form, a file attached to a new channel): root first, the shown address's own screen the first of them.
+   */
+  here?: () => readonly Above[];
+  /** A file open in place over the screen shown (Expanded or in Compare), by its name: that screen's trail, then the screen. */
+  over?: () => string;
 }
 
 export interface Trail {
@@ -32,6 +43,9 @@ export interface Trail {
   /** The same, or none while every one of them is on screen beside the pane: what the header draws. */
   drawn: Accessor<Crumb[]>;
 }
+
+/** The screen shown, as a trail names it: what a file open in place stands over. */
+export const shownScreenOf = (): Place => screenOf(shownPlace());
 
 /** Off a phone `/lineage` opens a panel beside its thread, and Compare is a way to see a file: neither is a screen of its own. */
 function screenOf(p: Place): Place {
@@ -122,38 +136,70 @@ function readOnce(m: MissingAbove): void {
 }
 
 export function useTrail(opts: TrailOptions = {}): Trail {
-  const at = createMemo(() => screenOf(opts.at?.() ?? shownPlace()), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const under = () => (opts.at ? null : shownUnder());
+  const samePlace = (a: Place | null, b: Place | null) => JSON.stringify(a) === JSON.stringify(b);
+  // In a thread's pane kept out of sight the screen shown is another's: the trail stays as it was, and nothing is read
+  // for it, until the pane is back.
+  const parked = useParked();
+  const other = createMemo(() => opts.at?.() ?? null, { equals: samePlace });
+  const at = createMemo<Place>((was) => (was && parked() ? was : screenOf(other() ?? shownPlace())), { equals: samePlace });
+  const under = () => (other() ? null : shownUnder());
   // Watched while a View is shown: whether it stands in the sidebar says where it lives.
   const pages = useRows("sidebar_page", () => (at().screen.kind === "view" ? { kind: "sidebar_page" } : null));
   const rows: Rows = { ...liveRows, pinned: (slug, project) => pages().some((r) => pinnedPage(r, slug, project)) };
+  /** The screen a pop-out was opened on, while another is shown. */
+  const backToFirst = (): Crumb | null => {
+    const first = firstPlace();
+    if (opts.second || !first || hashOf(first) === hashOf(at()) || hashOf(first) === hashOf(shownPlace())) return null;
+    const c = crumbAt(first, rows);
+    // The same screen seen another way (a file compared) is no way up from itself.
+    return isCrumbOf(c, at()) ? null : c;
+  };
   const frame = (): Frame => {
     const popout = isPopoutWindow();
     return {
       phone: phone(),
       ...(!phone() && !popout && !sidebarOff() ? { sidebar: shownPlace().project } : {}),
       inbox: inboxBeside(),
-      ...(popout ? { popout: { first: firstPlace() } } : {}),
+      ...(popout ? { popout: { first: firstPlace(), back: backToFirst() } } : {}),
       ...opts.frame?.(),
     };
   };
-  const all = createMemo(
-    () => {
-      // A screen says its own parent once it is drawn (`setUpPlace`), which moves the stack's tick alone.
-      canGoBackHistory();
-      return trailIn(trailOf(at(), under(), rows), frame());
+  /** With nothing above it in any case: the screen a pop-out was opened on, and on a phone one of Home's own with the dock under it. */
+  const top = (): boolean => {
+    if (opts.over) return false;
+    const first = isPopoutWindow() ? firstPlace() : null;
+    return (!!first && hashOf(first) === hashOf(at())) || (phone() && !isPopoutWindow() && !at().project && docked(at()));
+  };
+  const all = createMemo<Crumb[]>(
+    (was) => {
+      if (was && parked()) return was;
+      if (top() && !opts.here?.().length) return [];
+      const steps = opts.here?.() ?? [];
+      const above = opts.over ? trailThrough(at(), under(), rows, opts.over()) : trailOf(at(), under(), rows);
+      return trailIn(steps.length ? [...above, ...stepsHere(steps, rows)] : above, frame());
     },
     { equals: sameTrail },
   );
-  const drawn = createMemo(() => (trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
+  // A file open in place covers what stands beside the screen under it, so its trail is always there: a way out of one
+  // still opening, or that failed.
+  const drawn = createMemo<Crumb[]>((was) => (was && parked() ? was : opts.over || trailDrawn(all(), frame()) ? all() : []), { equals: sameTrail });
   // One read for each lineage, again only on a new line to the hub: one that failed is asked for then.
   const wanted = createMemo(
     () => {
-      const all = threadsMissing(at(), under(), rows);
+      const all = parked() ? [] : threadsMissing(at(), under(), rows);
       return { all, key: all.length ? JSON.stringify([hubNow(), link(), all]) : "" };
     },
     { equals: (a, b) => a.key === b.key },
   );
   createEffect(wanted, ({ all }) => untrack(() => all.forEach(readOnce)));
   return { all, drawn };
+}
+
+/** The screen right above the one shown: where a screen that could not be drawn leads, by name. */
+export const parentCrumb = (): Crumb | null => trailOf(shownScreenOf(), shownUnder(), liveRows).at(-1) ?? null;
+
+/** The thread right above the screen shown, if one is: a line that says "in ‹thread›" under its trail need not. */
+export function trailThread(): string | null {
+  const up = parentCrumb()?.to?.screen;
+  return up?.kind === "thread" ? up.id : null;
 }

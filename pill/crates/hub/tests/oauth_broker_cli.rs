@@ -318,26 +318,11 @@ impl World {
         handed
     }
 
-    /// The studio wipes a removed profile, and gives back what it was handed
-    /// for it, asked for apart (a machine away is asked again): in either
-    /// order.
+    /// The studio wipes a removed profile, what it was handed for it with the
+    /// rest: that is not asked for apart, for the slug may be another's after.
     async fn wipes(&mut self, slug: &str) {
-        let (mut wiped, mut cleared) = (false, false);
-        while !(wiped && cleared) {
-            let order = tokio::time::timeout(QUICK, self.studio.until("the studio's order", order_of)).await.expect("the studio is asked");
-            let result = match &order.op {
-                IntegrationOp::ProfileWipe { integration_id, profile } if integration_id == "quickbooks" && profile == slug && !wiped => {
-                    wiped = true;
-                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true }
-                }
-                IntegrationOp::ProfileSecretClear { profile, keys, .. } if profile == slug && *keys == [TOKEN_ENV, REALM_ENV] && !cleared => {
-                    cleared = true;
-                    IntegrationResult::SecretsCleared { cleared: keys.clone() }
-                }
-                other => panic!("{other:?}"),
-            };
-            self.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;
-        }
+        let order = self.answers(IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None }).await;
+        assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "quickbooks".into(), profile: slug.into() });
     }
 
     /// What the hub has noted machines hold: none once all is given back.
@@ -568,7 +553,7 @@ async fn a_profile_removed_as_its_sign_in_is_kept_leaves_nothing_behind() {
             let result = match &order.op {
                 IntegrationOp::ProfileSecretSet { .. } => panic!("a removed profile's machine is given nothing"),
                 IntegrationOp::ProfileSecretClear { .. } => IntegrationResult::SecretsCleared { cleared: Vec::new() },
-                IntegrationOp::ProfileWipe { .. } => IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true },
+                IntegrationOp::ProfileWipe { .. } => IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None },
                 other => panic!("{other:?}"),
             };
             w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result })).await;

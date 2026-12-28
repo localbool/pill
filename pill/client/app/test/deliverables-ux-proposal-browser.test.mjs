@@ -771,7 +771,7 @@ test("the stepper: a file two threads share keeps the reader's list, the keyboar
     await app.run(`(document.querySelector('.dlv-sibs [aria-label="Next file"]').focus(), true)`);
     await t.key("Enter");
     await app.until(`!!document.querySelector(".dlv-page [data-reader-trouble]")`, 60_000);
-    assert.deepEqual(await app.run(`({ said: (document.querySelector(".dlv-page").innerText.match(/Far\\.docx/g) ?? []).length, toggles: document.querySelectorAll(".dlv-page .dlv-sb-toggle").length, edge: document.documentElement.getAttribute("data-u-dlv-edge"), backs: document.querySelectorAll(".dlv-page :is(.dlv-back,.rt-back)").length, count: ${count} })`), { said: 1, toggles: 0, edge: null, backs: 1, count: "2 of 2" });
+    assert.deepEqual(await app.run(`({ said: (document.querySelector(".dlv-page").innerText.match(/Far\\.docx/g) ?? []).length, toggles: document.querySelectorAll(".dlv-page .dlv-sb-toggle").length, edge: document.documentElement.getAttribute("data-u-dlv-edge"), backs: document.querySelectorAll(".dlv-page :is(.dlv-bar .u-cr-it[data-parent]>.u-cr-a,.rt-back)").length, count: ${count} })`), { said: 1, toggles: 0, edge: null, backs: 1, count: "2 of 2" });
     await app.until(`${focus} === "Previous file"`, 5_000);
     await t.key("Enter");
     await on(near, "1 of 2");

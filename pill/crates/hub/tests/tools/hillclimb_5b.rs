@@ -100,6 +100,23 @@ fn what_is_read_as_null_is_shown_so() {
     assert!(hold(json!(null)).is_err());
 }
 
+/// Hill-Climb 7D: a long `short_desc` is the record's to cut, so no schema
+/// says a `maxLength` a harness that checks first (Pi's) would refuse the
+/// call by; nor is it required, so an update may leave it out.
+#[test]
+fn thread_register_leaves_a_long_short_desc_to_the_record() {
+    let raw = pill_proto::registry().into_iter().find(|spec| spec.name == "thread.register").expect("a command").args.clone();
+    let shown = [AssistantCaller::Worker { drafts_outward: false }, AssistantCaller::Hive, AssistantCaller::Work].map(|caller| find(&tools(&caller), "thread_register").input);
+    for schema in shown.iter().chain([&raw]) {
+        let field = &schema["properties"]["short_desc"];
+        assert_eq!(field["type"], json!("string"), "{schema}");
+        assert!(field.get("maxLength").is_none(), "{field}");
+        assert!(field["description"].as_str().is_some_and(|says| says.contains("180")), "its words still say its most: {field}");
+        let required = schema.get("required").and_then(Value::as_array).cloned().unwrap_or_default();
+        assert!(!required.contains(&json!("short_desc")), "{schema}");
+    }
+}
+
 /// Only the Hive (and who is above it) is shown `auto_dispatch`.
 #[test]
 fn a_worker_is_not_shown_what_only_its_hive_may_say() {

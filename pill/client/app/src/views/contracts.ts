@@ -38,6 +38,8 @@
 // Pure: the hub's read and its feed are handed in, so the tests drive it with no page.
 
 import type { ContractCallOpts } from "../sidebar-pages/types";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** One change of a slot as the member's devices hear it (`@pill/sync`'s `ViewContractChange`). */
 export interface ContractChange {
@@ -211,7 +213,7 @@ export function mutationFields(before: Loose | null, after: Loose): Array<{ fiel
 
 /** A write's effect, as the sheet's token says it. */
 export function effectWord(e: MutationEffect): string {
-  return e === "destructive" ? "Deletes data" : e === "external" ? "Reaches outside" : e === "sensitive" ? "Sensitive data" : e === "costly" ? "Costs money" : "Changes data";
+  return e === "destructive" ? t("views.change.deletesData") : e === "external" ? t("views.change.reachesOutside") : e === "sensitive" ? t("views.change.sensitiveData") : e === "costly" ? t("views.change.costsMoney") : t("views.change.changesData");
 }
 
 /** A slot's, an op's or a field's name as a person reads it: `due_date` → `Due date`, hidden characters gone. */
@@ -246,10 +248,10 @@ export function mutationSummary(c: MutationConfirm): { heading: string; headingF
     }
     if (headingField) break;
   }
-  if (!headingField) heading = humanLabel(c.op) || "Change";
+  if (!headingField) heading = humanLabel(c.op) || t("views.change.change");
   const rawId = c.after.id ?? c.before?.id;
   const id = typeof rawId === "string" || typeof rawId === "number" ? Array.from(String(rawId).replace(HIDDEN, "")).slice(0, 40).join("") : "";
-  const sub = [humanLabel(c.slot), ...(id ? [id] : []), ...(!c.before ? ["New"] : [])].filter(Boolean);
+  const sub = [humanLabel(c.slot), ...(id ? [id] : []), ...(!c.before ? [t("views.change.new")] : [])].filter(Boolean);
   return { heading, headingField, sub };
 }
 

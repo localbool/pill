@@ -44,13 +44,13 @@ const STUBS = {
     export const phone = () => false;
     export const place = () => globalThis.__other.place;
     export const previousPlace = () => null;
-    export const go = () => {}, goBack = () => {}, closeTo = () => {}, setUpPlace = () => {};`,
+    export const go = () => {}, goBack = () => {}, closeTo = () => {};`,
   "shell/shownPlace": `
     export const shownPlace = () => globalThis.__other.place;
     export const shownScreen = () => globalThis.__other.place.screen;
     export const shownPreviousPlace = () => null;`,
-  "shell/backLabel": `export const backLabelFor = () => "Back"; export const liveNames = {};`,
-  "shell/wideBack": `export const rootBack = () => null, wideBack = () => null, wideDetailBack = () => null;`,
+  "shell/ScreenTrail": `export const ScreenTrail = () => null;`,
+  "shell/viewport": `export const paneWidth = () => 0;`,
   "shell/popoutDesktop": `export const isPopoutWindow = () => false;`,
   "shell/listScroll": `export const keepListScroll = () => () => {};`,
   "shell/sendSaid": `export const sendSaid = () => {};`,

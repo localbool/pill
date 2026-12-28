@@ -115,7 +115,9 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
       assert.deepEqual(f.names, names, say);
       assert.equal(f.over, 0, `nothing past the window: ${say}`);
       for (const [i, b] of f.boxes.entries()) {
-        assert.ok(b.t >= f.row.t - 1 && b.b <= f.row.b + 1 && b.l >= f.title.r - 1 && b.r <= f.pane.r + 1, `${names[i]} beside the title, inside the page: ${say}`);
+        // Beside the title; on a phone on its trail's row, right over it.
+        const clear = at.includes("390") ? b.b <= f.title.t + 1 : b.l >= f.title.r - 1;
+        assert.ok(b.t >= f.row.t - 1 && b.b <= f.row.b + 1 && clear && b.r <= f.pane.r + 1, `${names[i]} beside the title, inside the page: ${say}`);
         if (i) assert.ok(b.l >= f.boxes[i - 1].r - 1, `${names[i]} after ${names[i - 1]}: ${say}`);
         if (finger) assert.ok(b.w >= 44 && b.h >= 44, `${names[i]} a finger's 44: ${say}`);
       }
@@ -294,11 +296,11 @@ test("on a phone where an ask or a notice came from never runs into what follows
       assert.ok(r.own && r.oneLine, `a line of its own, the rest on one line under it: ${say}`);
       for (const w of says) assert.ok(r.says.includes(w) || r.under.some((u) => u.includes(w)), `${w} is said: ${say}`);
     };
-    const BACK = (id) => `(() => { const b = ${VIEW(id)}?.querySelector(':scope > .pgh > .akv-bk'), r = b?.getBoundingClientRect(); return b && { name: b.getAttribute('aria-label'), w: r.width, h: r.height, shown: r.top >= 0 && r.left >= 0 && r.right <= innerWidth, dock: document.documentElement.dataset.uDock ?? 'on' }; })()`;
+    const BACK = (id) => `(() => { const b = ${VIEW(id)}?.querySelector(':scope > .pgh nav.u-cr .u-cr-it[data-parent]>.u-cr-a'), r = b?.getBoundingClientRect(); return b && { name: b.textContent.trim(), w: r.width, h: r.height, shown: r.top >= 0 && r.left >= 0 && r.right <= innerWidth, dock: document.documentElement.dataset.uDock ?? 'on' }; })()`;
     const backIsThere = async (id, at) => {
       const b = await app.run(BACK(id));
-      assert.ok(b?.shown && b.w >= 43.5 && b.h >= 43.5 && /^Back to /.test(b.name), `${at}: Back, a finger's 44px: ${J(b)}`);
-      assert.equal(b.dock, "off", `${at}: the dock is away, so Back is the way out`);
+      assert.ok(b?.shown && b.w >= 43.5 && b.h >= 43.5 && b.name === "Inbox", `${at}: up to the Inbox, a finger's 44px: ${J(b)}`);
+      assert.equal(b.dock, "off", `${at}: the dock is away, so its trail is the way out`);
     };
 
     for (const theme of ["dark", "light"])
@@ -355,7 +357,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
     await app.until(SETTLED, 5_000);
     assert.ok((await app.run(`window.__tx.splice(0)`)).some((c) => /u-tx-scrim/.test(c)), "it slid in over the list");
     await backIsThere(live, "a notice opened from the Inbox");
-    await app.run(`(${VIEW(live)}.querySelector(':scope > .pgh > .akv-bk').click(), true)`);
+    await app.run(`(${VIEW(live)}.querySelector(':scope > .pgh nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click(), true)`);
     await app.until(`location.hash === '#/inbox' && !!${FACE}`, 10_000);
     assert.equal(await app.run(`__pill.nav.transition()`), "pop", "Back takes it off again");
     await app.until(SETTLED, 5_000);
@@ -377,7 +379,7 @@ test("on a phone where an ask or a notice came from never runs into what follows
     await app.until(`!!${VIEW(none)}?.querySelector(':scope > .akv-nf')`, 30_000);
     await backIsThere(none, "a notice not found");
     await shot("notice-not-found-390-dark");
-    await app.run(`${VIEW(none)}.querySelector(':scope > .pgh > .akv-bk').click()`);
+    await app.run(`${VIEW(none)}.querySelector(':scope > .pgh nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!${VIEW(none)}`, 10_000);
 
     const errors = app.said.filter((s) => (s.level === "error" && !s.text.startsWith("[network]")) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));

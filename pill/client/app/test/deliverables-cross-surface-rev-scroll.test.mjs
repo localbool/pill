@@ -480,7 +480,7 @@ test("Version history beside the thread, on a pinned Deliverable, and a proposal
     await press(app, `${PANEL} .dlv-bar .dlv-expand`);
     await app.until(`/[?&]rev=1\\b/.test(location.hash) && /^Rev 1 of /.test(document.querySelector(${J(`${SURFACE} .dlv-rev-word`)})?.textContent ?? "")`, 20_000);
     // Back to the thread: the panel still at Rev 1; Back to latest there drops it.
-    await press(app, `${SURFACE} .dlv-bar .dlv-back`);
+    await press(app, `${SURFACE} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`);
     await app.until(`location.hash.includes(${J(w.thread)}) && /^Rev 1 of /.test(document.querySelector(${J(`${PANEL} .dlv-rev-word`)})?.textContent ?? "")`, 20_000);
     await pickRev(app, PANEL, "Back to latest");
     await app.until(`document.querySelector(${J(`${PANEL} .dlv-rev-word`)})?.textContent === "Rev ${next}"`, 15_000);
@@ -695,7 +695,7 @@ for (const d of [
       await press(app, `${PANEL} .dlv-bar .dlv-expand`, { touch: !!d.touch });
       await app.until(`location.hash.includes("/deliverable/") && !document.querySelector('.th .msgs')`, 20_000);
       await sleep(800);
-      await press(app, `${SURFACE} .dlv-bar .dlv-back`, { touch: !!d.touch });
+      await press(app, `${SURFACE} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`, { touch: !!d.touch });
       await app.until(`location.hash.includes(${J(id)}) && !!${MSGS} && ${MSGS}.querySelectorAll("[data-k]").length > 0`, 30_000);
       await app.until(`!!${MSGS}.querySelector(${J(`[data-k="${was.key}"]`)})`, 8_000).catch(() => {});
       // Past the moment the thread holds the turn read while the turns around it settle (READING_SETTLE_MS).

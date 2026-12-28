@@ -808,6 +808,53 @@ describe("Iter 3A PDF Acrobat parity in Chrome (a mouse)", { skip: RUN }, () => 
     }
   });
 
+  test("the words Revert took back, typed again before the engine has answered the first ones, are refused for themselves", async () => {
+    const h = await harness(FINE_FLAGS);
+    const { page } = h;
+    try {
+      // The engine can be made slow to hear: every request to it waits `__slow` ms.
+      await page.run(`(() => { const post = Worker.prototype.postMessage; window.__slow = 0; Worker.prototype.postMessage = function (...a) { if (window.__slow) setTimeout(() => post.apply(this, a), window.__slow); else post.apply(this, a); }; return true; })()`);
+      await openEditor(page, { placement: "fullpage", theme: "dark", fileUrl: "/f/form.pdf" });
+      await chooseTool(page, "Fill form");
+      await page.until(`document.querySelectorAll(".pdfe-overlay [data-field]").length === 6`);
+      const CITY = FIELD("applicant.city");
+      const REVERT = ".pdfe-said .dlv-btn";
+      const refused = `${CITY}.invalid && ${CITY}.shown === "東京" && ${NOTICE} === ${J(`City not saved. ${REFUSED}`)}`;
+      const inCity = `document.activeElement?.dataset.field === "applicant.city"`;
+      const enter = async () => {
+        await page.click(await centerOf(page, '.pdfe-overlay [data-field="applicant.city"]'));
+        await page.until(inCity);
+      };
+      const put = async (words) => {
+        await enter();
+        await retype(page, words);
+        await page.key("Enter");
+      };
+      await put("Tokyo");
+      await page.until(`${CITY}.shown === "Tokyo" && !document.querySelector(".pdfe-bar[data-busy]")`);
+      await put("東京");
+      await page.until(refused);
+
+      // The field left for Revert tries its words again, and Revert takes them back on their way.
+      await enter();
+      await page.run(`(window.__slow = 1500, document.querySelector(${J(REVERT)}).focus(), true)`);
+      await page.key("Enter");
+      await page.until(`${NOTICE} === null && ${inCity} && ${CITY}.shown === "Tokyo"`);
+      await retype(page, "東京");
+      await page.key("Enter");
+      assert.equal(await page.run(`!!document.querySelector(".pdfe-bar[data-busy]")`), true, "the first ones are still on their way");
+      await page.until(refused);
+
+      await page.run(`(window.__slow = 0, true)`);
+      await page.click(await centerOf(page, REVERT));
+      await page.until(`${NOTICE} === null`);
+      assert.deepEqual(await page.run(CITY), { shown: "Tokyo", invalid: false, title: "" });
+      assert.deepEqual(page.said, []);
+    } finally {
+      await h.close();
+    }
+  });
+
   test("Ink: a smooth path, Solid or Marker (40%), the chosen stroke restyled between them", async () => {
     const h = await harness();
     const { page } = h;

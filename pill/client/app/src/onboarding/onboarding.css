@@ -131,6 +131,8 @@
 
 .onb .onb-mm{display:flex;flex-direction:column;min-width:0;min-height:0;margin:6px 6px 6px 0;border-radius:8px;background:var(--ground);--onb-step:var(--control-g);--onb-surf:var(--ground)}
 .onb .onb-mh{display:flex;align-items:center;gap:8px;flex:none;height:48px;padding:0 12px 0 16px}
+.onb .onb-cr{display:inline-flex;flex:none;align-items:center;gap:4px;min-height:24px;margin-inline-end:-4px;padding:0;border:0;background:none;color:var(--text-2);font:500 13px/20px var(--onb-sans);cursor:pointer}
+.onb button.onb-cr:hover{color:var(--text)}
 .onb .onb-mh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 15px/20px var(--onb-sans)}
 .onb .onb-mb{flex:1;min-height:0;overflow:auto;padding:4px 16px 12px;scrollbar-width:thin;scrollbar-color:var(--line) transparent;overscroll-behavior:contain}
 .onb .onb-gh{display:flex;align-items:center;gap:8px;margin:14px 0 4px;font:var(--t-time);color:var(--text-2)}

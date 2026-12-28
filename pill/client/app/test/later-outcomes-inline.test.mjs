@@ -306,10 +306,10 @@ for (const mode of ["ink", "paper"]) {
     try {
       const s = seed(app);
       await at(app, { width: 390, height: 844, finger: true, mode });
-      // The project's own screen, then its Back: the drawer, the project's sidebar, over it.
+      // The project's own screen, then up by its trail: the drawer, the project's sidebar, over it.
       await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "none" } })`);
-      // A phone's project screen is its sidebar, the drawer: up already, or its screen's Back brings it.
-      const BACK = `document.querySelector('.main .pgh button[aria-label^="Back"]')`;
+      // A phone's project screen is its sidebar, the drawer: up already, or its screen's trail brings it.
+      const BACK = `document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a')`;
       await app.until(`!!document.querySelector('.app.side .col ol.ord > li.og') || !!${BACK}`, 20_000);
       await app.run(`(document.querySelector('.app.side') || ${BACK}.click(), true)`);
       await app.until(`!!document.querySelector('.app.side') && !!document.querySelector('.col ol.ord > li.og')`, 15_000);

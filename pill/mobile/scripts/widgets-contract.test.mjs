@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { MARKS, WIDGET_IMAGE_MAX_PX } from "./gen-widget-assets.mjs";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 
 const MOBILE = resolve(import.meta.dirname, "..");
@@ -185,7 +186,7 @@ test("the composer is left alone, and no link presses its mic: Dictate is a trus
   }
   // Nor in either app's widget code or link builders: no `dictate` widget link to build or accept.
   for (const f of [...swiftFiles(), ...kotlinFiles(), "ios/PillCore/Sources/PillCore/WidgetLink.swift", "android/app/src/main/java/dev/pill/app/DeepLink.kt"]) {
-    const code = swiftCode(read(f));
+    const code = (f.endsWith(".kt") ? kotlinCode : swiftCode)(read(f));
     assert.doesNotMatch(code, /WidgetLink\.dictate\b|\bdictateLink\b|"new",\s*"dictate"/, f);
     assert.doesNotMatch(read(f), /"pill:\/\/dictate\b/, f);
   }
@@ -236,7 +237,7 @@ test("Android: Dictate starts the non-exported WidgetDictateActivity, which keep
   assert.doesNotMatch(activity, /\/>\s*<intent-filter/);
   const rules = read("android/app/proguard-rules.pro").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
   assert.match(rules, /-keep class dev\.pill\.app\.widgets\.WidgetDictateActivity\b/);
-  const code = swiftCode(read(`${ANDROID_WIDGETS}/WidgetDictateActivity.kt`));
+  const code = kotlinCode(read(`${ANDROID_WIDGETS}/WidgetDictateActivity.kt`));
   assert.match(code, /DeepLink\.isSafeId\(it\)/);
   assert.match(code, /IntentHandoff\.dictate\(project,\s*System\.currentTimeMillis\(\)\)/);
   assert.match(code, /handoff\.save\(KeystoreVault\.get\(this\)\)/);
@@ -246,8 +247,8 @@ test("Android: Dictate starts the non-exported WidgetDictateActivity, which keep
   assert.match(code, /Intent\(Intent\.ACTION_VIEW,\s*Uri\.parse\(handoff\.link\(\)\)\)\s*\.setClass\(this,\s*MainActivity::class\.java\)/);
   for (const flag of ["FLAG_ACTIVITY_NEW_TASK", "FLAG_ACTIVITY_SINGLE_TOP", "FLAG_ACTIVITY_CLEAR_TOP"]) assert.match(code, new RegExp(flag));
   assert.match(code, /\bfinish\(\)/);
-  assert.match(swiftCode(read(`${ANDROID_WIDGETS}/WidgetUi.kt`)), /fun\s+openDictate\(context:\s*Context,\s*projectId:\s*String\?\):\s*Action\s*=\s*actionStartActivity\(WidgetDictateActivity\.intent\(context,\s*projectId\)\)/);
-  assert.match(swiftCode(read(`${ANDROID_WIDGETS}/QuickCaptureGlanceWidget.kt`)), /\.clickable\(openDictate\(context,\s*target\.projectId\)\)/);
+  assert.match(kotlinCode(read(`${ANDROID_WIDGETS}/WidgetUi.kt`)), /fun\s+openDictate\(context:\s*Context,\s*projectId:\s*String\?\):\s*Action\s*=\s*actionStartActivity\(WidgetDictateActivity\.intent\(context,\s*projectId\)\)/);
+  assert.match(kotlinCode(read(`${ANDROID_WIDGETS}/QuickCaptureGlanceWidget.kt`)), /\.clickable\(openDictate\(context,\s*target\.projectId\)\)/);
   // Pure: the JVM tests read it with no android.* at all.
   assert.doesNotMatch(read("android/app/src/main/java/dev/pill/app/IntentHandoff.kt"), /^import android\./m);
 });

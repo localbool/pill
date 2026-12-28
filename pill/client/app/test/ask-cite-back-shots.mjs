@@ -42,8 +42,7 @@ const MEASURE = `(() => {
     column,
     barAir: bar && main ? [main.top - bar.top, bar.bottom - main.bottom] : null,
     barIcon: bar ? ${BAR_ICON} : null,
-    back: box(document.querySelector('.main.akv .akv-bk')),
-    sideBack: box([document.querySelector('.app.r27 > .sh > .sh-back')].find((e) => e?.getClientRects().length)),
+    back: box([...document.querySelectorAll('.main.akv nav.u-cr .u-cr-it[data-parent]>.u-cr-a')].find((e) => e.getClientRects().length)),
     stepper: !!document.querySelector('.main.akv :is(.akv-sp, .rq-bar)'),
     menu: box(document.querySelector('.slm')),
     drawn: box(document.querySelector('.slm :is(.slb, .slc)')),
@@ -78,8 +77,8 @@ async function shootCite(at, words, check) {
   await app.run(typeInto(COMMENT, words));
   await shoot(`${at}-3-cite-comment`, check);
 }
-/** One Back with an ask open (#38479): the ask's own on a phone, the sidebar's elsewhere. */
-const oneBack = (d, m) => (!!m.back === (d.name === "phone") && !!m.sideBack === (d.name !== "phone") ? [] : [`not one Back: the ask's ${J(m.back)}, the sidebar's ${J(m.sideBack)}`]);
+/** The screen above an ask is named over it, on every frame. */
+const oneBack = (m) => (m.back ? [] : ["no way up over the ask"]);
 /** A finger's controls under 44. */
 const small = (d, m) => (d.finger ? m.controls.filter((c) => c[2] < 44 || c[3] < 44).map((c) => `a control under 44: ${J(c)}`) : []);
 const tried = (tag, fn) => fn().catch((e) => void missed.push(`${tag}: ${String(e?.message ?? e).slice(0, 300)}`));
@@ -108,7 +107,7 @@ try {
       await tried(at, async () => {
         await readInFull(mode, false);
         await app.until(select(`${view}.querySelector('.akv-b')`, IN_ASK, "nearest"), 10_000);
-        await shootCite(at, "Which week is cheaper, and does the venue still hold both if we answer on Thursday?", (m) => [...oneBack(d, m), ...small(d, m)]);
+        await shootCite(at, "Which week is cheaper, and does the venue still hold both if we answer on Thursday?", (m) => [...oneBack(m), ...small(d, m)]);
         await app.run(`document.querySelector('.slm form.slc').requestSubmit()`);
         await app.until(`!document.querySelector('.slm')`, 5_000);
         await shoot(`${at}-4-cited`);

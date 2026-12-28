@@ -1,29 +1,23 @@
-// Where a page or a sub-wiki sits (`Trail`), a row's ending marks (`Marks`), and a sub-wiki's own screen
-// (`SubWiki`), drawn to UNIFIED_SPEC 7.9 (slice Wiki 7; A5, A8, A19). A sub-wiki is a folder in a page's address and no
+// A row's ending marks (`Marks`) and a sub-wiki's own screen (`SubWiki`), drawn to UNIFIED_SPEC 7.9 (slice Wiki 7; A5, A8, A19). A sub-wiki is a folder in a page's address and no
 // record of its own: the client builds its name ("Reports and findings" for `reports-and-findings`) and counts (pages
 // at any depth, the overview page left out) from the slugs it holds.
 //
-// The trail: one link for each sub-wiki from the top down, a 16px chevron between them, each part 24px high; it wraps,
-// cuts a part only where it alone is wider than the column (its full name under the pointer), and past four parts
-// folds the middle ones into one "…" button that opens them as a menu. A page at the top has none; the phone draws
-// none (Back says it).
-//
-// The sub-wiki's screen: the trail, the name as the title, the overview page's summary and what it holds ("2 docs,
-// 1 sub-wiki"), then "Sub-wikis" (rows 48px: the name over what it holds and a chevron) and "Docs" (rows 48px: the
-// title over the summary, the marks at the end), then, under a 1px rule, the overview page's words. On the phone the
-// bar names it, so the body starts with the summary and no rule stands over the overview's words; rows are 56px.
+// The sub-wiki's screen (its trail over it is the wiki's, `Wiki.tsx`): the name as the title, the overview page's summary
+// and what it holds ("2 docs, 1 sub-wiki"), then "Sub-wikis" (rows 48px: the name over what it holds and a chevron) and
+// "Docs" (rows 48px: the title over the summary, the marks at the end), then, under a 1px rule, the overview page's
+// words. On the phone the bar names it, so the body starts with the summary and no rule stands over the overview's
+// words; rows are 56px.
 
 import { For, Show, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { Menu } from "../kit/Menu";
 import { go, hashOf } from "../route";
 import { projectOnly, wikiPlace } from "./scope";
 import type { WikiScope } from "./scope";
 import { Ic, now, str } from "../ui";
 import { WikiBody } from "./WikiBody";
 import { land } from "./WikiMove";
-import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, trailOf, withoutTitle } from "./words";
+import { FOLDER_INDEX, FRESHNESS_WORDS, PLAYBOOKS, folderIndex, freshness, holdsWords, isRules, listedPages, subName, withoutTitle } from "./words";
 import type { Folder, FolderFacts, Freshness } from "./words";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/wiki";
@@ -113,43 +107,6 @@ export function Marks(props: { page: Row; word?: boolean; rules?: boolean }): JS
   );
 }
 
-/** The trail above a page (`path` its slug) or a sub-wiki (its path): the sub-wikis it sits in, from the top down. */
-export function Trail(props: { scope: WikiScope; path: string }): JSX.Element {
-  const x = () => trailOf(props.path);
-  const Part = (p: { name: string; folder: string; first?: boolean }) => (
-    <li class="wk-tp">
-      <Show when={!p.first}>
-        <Ic i="i-chev" class="ic wk-tc" />
-      </Show>
-      <FolderLink scope={props.scope} folder={p.folder} class="wk-tl" title={p.name}>
-        <span class="wk-tt">{p.name}</span>
-      </FolderLink>
-    </li>
-  );
-  return (
-    <Show when={x().head.length}>
-      <nav class="wk-trail" aria-label={t("wiki.folder.above")}>
-        <ol>
-          <For each={x().head}>{(p, i) => <Part name={p.name} folder={p.folder} first={i() === 0} />}</For>
-          <Show when={x().folded.length}>
-            <li class="wk-tp">
-              <Ic i="i-chev" class="ic wk-tc" />
-              <Menu
-                label={t("wiki.folder.more", { n: x().folded.length })}
-                trigger={<span aria-hidden="true">…</span>}
-                triggerClass="wk-tl wk-tf"
-                items={x().folded.map((p) => ({ value: p.folder, label: p.name }))}
-                onSelect={(f) => go(wikiPlace(props.scope, { folder: f }))}
-              />
-            </li>
-          </Show>
-          <For each={x().tail}>{(p) => <Part name={p.name} folder={p.folder} />}</For>
-        </ol>
-      </nav>
-    </Show>
-  );
-}
-
 /** A page's row on a sub-wiki's screen: the title over the summary, its marks at the end. */
 function PageLine(props: { scope: WikiScope; page: Row; phone: boolean; onPick: (slug: string) => void }): JSX.Element {
   const slug = () => str(props.page.slug);
@@ -225,11 +182,10 @@ export function SubWiki(props: {
       }
     >
       <article class="wk-doc wk-ov" aria-labelledby="wk-ovt">
-        {/* The phone's bar holds the name and its Back the trail, so there the summary is the whole header. */}
+        {/* The phone's bar holds the name and the trail, so there the summary is the whole header. */}
         <Show when={!props.phone || summary()}>
           <header class="wk-dh">
             <Show when={!props.phone}>
-              <Trail scope={props.scope} path={props.path} />
               <PaneHead id="wk-ovt" onHead={props.onHead}>
                 {name()}
               </PaneHead>

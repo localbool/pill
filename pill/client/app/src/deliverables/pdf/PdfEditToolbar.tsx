@@ -12,6 +12,8 @@ import { PDF_EDIT_WORDS, refusedField, type PdfEditController, type PdfNotice } 
 import { INK_NIBS, PDF_COLORS, STAMP_WORDS, STROKE_WIDTHS, TOOL_GROUPS, TOOL_WORDS, cssOf, fieldLabel, hexOfRgb, nibOf, rgbOfHex, toolTip } from "./pdfEditModel";
 import { TEXT_SIZES, canMove, hasWords, objectWord, steppedSize, stylesFor } from "./pdfObjects";
 import type { PdfLiveOp } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t, t as tr } from "../../i18n/t";
 
 // The view's zoom menu and Thumbnails rail ride the same bar while editing; the view itself reads them from here.
 export { PdfRailToggle, PdfThumbRail, PdfZoomMenu, type ZoomPick } from "./PdfViewTools";
@@ -23,7 +25,7 @@ const same = (a: readonly number[], b: readonly number[]) => a.every((v, i) => M
 
 /** What can be done with the chosen mark, in one line. */
 function selectionHint(o: PdfLiveOp): string {
-  const parts = [canMove(o) ? "Drag to move" : "Stays on its words", ...(hasWords(o) ? ["double-click to edit"] : []), "arrows nudge", "Del deletes"];
+  const parts = [canMove(o) ? t("deliverables.hintLine.move") : t("deliverables.hintLine.onWords"), ...(hasWords(o) ? [t("deliverables.hintLine.edit")] : []), t("deliverables.hintLine.nudge"), t("deliverables.hintLine.delete")];
   return parts.join(" · ");
 }
 
@@ -116,9 +118,9 @@ function NoticeLine(props: { ctl: PdfEditController; notice: PdfNotice }) {
 }
 
 const ALIGNS = [
-  { v: 0, label: "Align left", icon: "i-al-l" },
-  { v: 1, label: "Align center", icon: "i-al-c" },
-  { v: 2, label: "Align right", icon: "i-al-r" },
+  { v: 0, get label() { return t("deliverables.sheet.alignLeft"); }, icon: "i-al-l" },
+  { v: 1, get label() { return t("deliverables.pdf.alignCenter"); }, icon: "i-al-c" },
+  { v: 2, get label() { return t("deliverables.sheet.alignRight"); }, icon: "i-al-r" },
 ] as const;
 
 /**
@@ -144,7 +146,7 @@ export function PdfChromeTools(props: { ctl: PdfEditController }) {
         when={host?.navMount?.() ?? null}
         keyed
         fallback={
-          <ChromeTools label="Edit" kept={edit()}>
+          <ChromeTools label={t("deliverables.edit")} kept={edit()}>
             {/* Under a narrow bar, while the editor is on, they lead its own bar instead (`PdfEditToolbar`): no row of the
                 surface's stacks over it. */}
             <Show when={(c.active() || c.dirty()) && !(c.active() && host?.toolsInRow?.())}>
@@ -174,7 +176,7 @@ export function PdfChromeTools(props: { ctl: PdfEditController }) {
 function PdfHistoryTools(props: { ctl: PdfEditController }) {
   const c = props.ctl;
   return (
-    <ToolGroup label="History">
+    <ToolGroup label={t("deliverables.edit.history")}>
       <IconTool icon="i-undo" label={PDF_EDIT_WORDS.undo} keys="Meta+Z Control+Z" disabled={!c.canEdit() || (c.state()?.staged ?? 0) === 0 || c.busy()} onClick={() => void c.undo()} />
       <IconTool icon="i-redo" label={PDF_EDIT_WORDS.redo} keys="Meta+Shift+Z Control+Y" disabled={!c.canEdit() || (c.state()?.redo ?? 0) === 0 || c.busy()} onClick={() => void c.redo()} />
     </ToolGroup>
@@ -226,7 +228,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
       if (!on) return;
       const frame = requestAnimationFrame(() => {
         const row = barEl?.closest(".dlv-bar-slot") ? barEl.querySelector<HTMLElement>(".pdfe-groups") : null;
-        const tool = row?.querySelector<HTMLElement>('[aria-label="Tools"] [aria-pressed="true"]');
+        const tool = row?.querySelector<HTMLElement>('[data-cluster="tools"] [aria-pressed="true"]');
         if (!row || !tool) return;
         const r = row.getBoundingClientRect(), t = tool.getBoundingClientRect();
         const clear = Math.max(0, Math.min(40, (r.width - t.width) / 2));
@@ -244,7 +246,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
         {/* A phone: the editor's bars dock at the foot, over the keys and the Steer bar (Iter 1.5 P2-4). */}
         <StripHome foot={phone()}>
         {/* Its drags (a row pulled along) are the editor's, never the phone's swipe back, at the foot too (shell/swipeBack.ts). */}
-        <div class="pdfe-bar" role="toolbar" aria-label="PDF editing tools" data-busy={c.busy() ? "" : undefined} data-no-swipe-back="" ref={(el) => (barEl = el)}>
+        <div class="pdfe-bar" role="toolbar" aria-label={t("deliverables.pdf.pdfEditingTools")} data-busy={c.busy() ? "" : undefined} data-no-swipe-back="" ref={(el) => (barEl = el)}>
           <ScrollRow class="pdfe-groups">
             {/* Under a narrow bar, and at a phone's foot, Undo and Redo lead this bar: never a row of the surface's stacked
                 over it. */}
@@ -254,14 +256,14 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
               </div>
               <span class="pdfe-sep" aria-hidden="true" />
             </Show>
-            <div class="pdfe-cluster" role="group" aria-label="Tools">
+            <div class="pdfe-cluster" data-cluster="tools" role="group" aria-label={t("deliverables.bar.tools")}>
               <For each={TOOL_GROUPS}>
                 {(g) => {
                   const t = () => (c.group() === g.id ? c.tool() : c.groupTool(g.id));
                   return (
                     <BarTool
                       label={g.label}
-                      tip={g.tools.length > 1 ? `${g.label}: ${TOOL_WORDS[t()].label}${TOOL_WORDS[t()].key ? ` (${TOOL_WORDS[t()].key})` : ""}` : toolTip(g.tools[0]!)}
+                      tip={g.tools.length > 1 ? tr("deliverables.list.is", { name: g.label, value: toolTip(t()) }) : toolTip(g.tools[0]!)}
                       icon={g.tools.length > 1 ? TOOL_WORDS[t()].icon : g.icon}
                       pressed={c.group() === g.id}
                       menu={g.tools.length > 1}
@@ -273,13 +275,13 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
               </For>
             </div>
             <span class="pdfe-sep pdfe-sep-apart" aria-hidden="true" />
-            <div class="pdfe-cluster pdfe-cluster-end" role="group" aria-label="Page">
-              <BarTool label="Delete selected" tip="Delete selected (Del)" icon="i-trash" disabled={!c.canEdit() || !(c.selectedObject() || c.selectedMark())} onClick={() => c.deleteSelected()} />
+            <div class="pdfe-cluster pdfe-cluster-end" role="group" aria-label={t("deliverables.page.one")}>
+              <BarTool label={t("deliverables.pdf.deleteSelected")} tip={t("deliverables.pdf.deleteSelectedKey")} icon="i-trash" disabled={!c.canEdit() || !(c.selectedObject() || c.selectedMark())} onClick={() => c.deleteSelected()} />
               <span class="pdfe-sep" aria-hidden="true" />
               <BarTool label={PDF_EDIT_WORDS.pages} icon="i-pages" pressed={c.organizer()} disabled={!c.canEdit()} onClick={() => c.setOrganizer(!c.organizer())} />
-              <BarTool label="Turn page left" icon="i-rotl" disabled={!c.canEdit()} onClick={() => c.turnPage(-90)} />
-              <BarTool label="Turn page right" icon="i-rotr" disabled={!c.canEdit()} onClick={() => c.turnPage(90)} />
-              <BarTool label="Add a blank page" tip="Add a blank page after this one" icon="i-page-add" disabled={!c.canEdit()} onClick={() => void c.addBlankPage()} />
+              <BarTool label={t("deliverables.pdf.turnPageLeft")} icon="i-rotl" disabled={!c.canEdit()} onClick={() => c.turnPage(-90)} />
+              <BarTool label={t("deliverables.pdf.turnPageRight")} icon="i-rotr" disabled={!c.canEdit()} onClick={() => c.turnPage(90)} />
+              <BarTool label={t("deliverables.pdf.addABlankPage")} tip={t("deliverables.pdf.addABlankPageAfterThis")} icon="i-page-add" disabled={!c.canEdit()} onClick={() => void c.addBlankPage()} />
             </div>
             {/* The page and the zoom ride this bar while editing (the view's own row steps aside): two bars at most over
                 the page, this one and the chosen tool's. */}
@@ -287,7 +289,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
               {(view) => (
                 <>
                   <span class="pdfe-sep" aria-hidden="true" />
-                  <div class="pdfe-cluster pdfe-view" role="group" aria-label="View">
+                  <div class="pdfe-cluster pdfe-view" role="group" aria-label={t("deliverables.viewWord")}>
                     {view()()}
                   </div>
                 </>
@@ -296,7 +298,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
           </ScrollRow>
           <Show when={showSub()}>
             {/* What the tool or the chosen mark does under a pointer is its tip, never a line of words in the bar. */}
-            <ScrollRow class="pdfe-sub" role="group" aria-label={sel() ? `${objectWord(sel()!.op)} style` : group().label} title={hint()}>
+            <ScrollRow class="pdfe-sub" role="group" aria-label={sel() ? t("deliverables.pdf.styleOf", { what: objectWord(sel()!.op) }) : group().label} title={hint()}>
               <Show when={!sel() && group().tools.length > 1}>
                 <div class="pdfe-seg">
                   <For each={group().tools}>
@@ -310,12 +312,12 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                 </div>
               </Show>
               <Show when={wants().text}>
-                <div class="pdfe-seg pdfe-size" role="group" aria-label="Font size">
-                  <button type="button" class="pdfe-chip" aria-label="Smaller text" title="Smaller text" disabled={st().size <= 6} onClick={() => c.setStyle({ size: steppedSize(st().size, false) })}>
+                <div class="pdfe-seg pdfe-size" role="group" aria-label={t("deliverables.ed.fontSize")}>
+                  <button type="button" class="pdfe-chip" aria-label={t("deliverables.pdf.smallerText")} title={t("deliverables.pdf.smallerText")} disabled={st().size <= 6} onClick={() => c.setStyle({ size: steppedSize(st().size, false) })}>
                     <Ic i="i-minus" class="pdfe-ic" />
                   </button>
                   <label class="pdfe-size-pick">
-                    <span class="pdfe-vh">Font size</span>
+                    <span class="pdfe-vh">{t("deliverables.ed.fontSize")}</span>
                     <select value={String(st().size)} onChange={(e) => c.setStyle({ size: Number((e.currentTarget as HTMLSelectElement).value) })}>
                       <Show when={!TEXT_SIZES.includes(st().size)}>
                         <option value={String(st().size)}>{st().size}</option>
@@ -323,14 +325,14 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                       <For each={TEXT_SIZES}>{(n) => <option value={String(n)}>{n}</option>}</For>
                     </select>
                     <span class="pdfe-unit" aria-hidden="true">
-                      pt
+                      {t("deliverables.pdf.pt")}
                     </span>
                   </label>
-                  <button type="button" class="pdfe-chip" aria-label="Larger text" title="Larger text" disabled={st().size >= 96} onClick={() => c.setStyle({ size: steppedSize(st().size, true) })}>
+                  <button type="button" class="pdfe-chip" aria-label={t("deliverables.pdf.largerText")} title={t("deliverables.pdf.largerText")} disabled={st().size >= 96} onClick={() => c.setStyle({ size: steppedSize(st().size, true) })}>
                     <Ic i="i-plus" class="pdfe-ic" />
                   </button>
                 </div>
-                <div class="pdfe-seg" role="radiogroup" aria-label="Alignment">
+                <div class="pdfe-seg" role="radiogroup" aria-label={t("deliverables.ed.alignment")}>
                   <For each={ALIGNS}>
                     {(a) => (
                       <button type="button" role="radio" class="pdfe-chip" aria-checked={st().align === a.v ? "true" : "false"} aria-label={a.label} title={a.label} onClick={() => c.setStyle({ align: a.v })}>
@@ -341,10 +343,10 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                 </div>
               </Show>
               <Show when={wants().width}>
-                <div class="pdfe-seg" role="radiogroup" aria-label="Stroke">
+                <div class="pdfe-seg" role="radiogroup" aria-label={t("deliverables.pdf.stroke")}>
                   <For each={STROKE_WIDTHS}>
                     {(w) => (
-                      <button type="button" role="radio" class="pdfe-chip pdfe-stroke" aria-checked={Math.abs(st().width - w) < 0.01 ? "true" : "false"} aria-label={`Stroke ${w} pt`} title={`Stroke ${w} pt`} onClick={() => c.setStyle({ width: w })}>
+                      <button type="button" role="radio" class="pdfe-chip pdfe-stroke" aria-checked={Math.abs(st().width - w) < 0.01 ? "true" : "false"} aria-label={t("deliverables.pdf.strokeOf", { n: String(w) })} title={t("deliverables.pdf.strokeOf", { n: String(w) })} onClick={() => c.setStyle({ width: w })}>
                         <svg class="pdfe-ic" viewBox="0 0 20 20" aria-hidden="true">
                           <path d="M3 10h14" style={{ "stroke-width": w + 0.5 }} />
                         </svg>
@@ -355,7 +357,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
               </Show>
               <Show when={wants().nib}>
                 {/* Acrobat's pen and highlighter pen: the same ink, opaque or at 40% (the page reads through a marker). */}
-                <div class="pdfe-seg" role="radiogroup" aria-label="Nib">
+                <div class="pdfe-seg" role="radiogroup" aria-label={t("deliverables.pdf.nib")}>
                   <For each={INK_NIBS}>
                     {(n) => (
                       <button type="button" role="radio" class="pdfe-chip" aria-checked={nibOf(st().opacity) === n.id ? "true" : "false"} aria-label={n.label} title={`${n.label} · ${Math.round(n.opacity * 100)}%`} onClick={() => c.setStyle({ opacity: n.opacity })}>
@@ -402,7 +404,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                 </div>
               </Show>
               <Show when={wants().color}>
-                <div class="pdfe-swatches" role="radiogroup" aria-label="Colour">
+                <div class="pdfe-swatches" role="radiogroup" aria-label={t("deliverables.sheet.colour")}>
                   <For each={PDF_COLORS}>
                     {(k) => (
                       <button
@@ -417,8 +419,8 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
                       />
                     )}
                   </For>
-                  <label class="pdfe-swatch pdfe-swatch-custom" title="Custom colour" data-checked={PDF_COLORS.some((k) => same(c.color(), k.rgb)) ? undefined : ""} style={{ "--pdfe-swatch": cssOf(c.color()) }}>
-                    <input type="color" class="pdfe-color" aria-label="Custom colour" value={hexOfRgb(c.color())} onInput={(e) => {
+                  <label class="pdfe-swatch pdfe-swatch-custom" title={t("deliverables.pdf.customColour")} data-checked={PDF_COLORS.some((k) => same(c.color(), k.rgb)) ? undefined : ""} style={{ "--pdfe-swatch": cssOf(c.color()) }}>
+                    <input type="color" class="pdfe-color" aria-label={t("deliverables.pdf.customColour")} value={hexOfRgb(c.color())} onInput={(e) => {
                       const rgb = rgbOfHex((e.currentTarget as HTMLInputElement).value);
                       if (rgb) c.setColor(rgb);
                     }} />
@@ -438,7 +440,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
               </Show>
               <Show when={!sel() && c.group() === "sign"}>
                 <button type="button" class="pdfe-chip" onClick={() => c.setPadOpen(true)}>
-                  {c.signature() ? "Change signature" : "Make a signature"}
+                  {c.signature() ? t("deliverables.pdf.changeSignature") : t("deliverables.pdf.makeASignature")}
                 </button>
               </Show>
             </ScrollRow>
@@ -462,7 +464,7 @@ export function PdfEditToolbar(props: { ctl: PdfEditController; view?: () => JSX
       </Show>
       <Show when={!c.conflict() && c.state()?.held}>
         <p class="dlv-notice pdfe-notice" role="status">
-          <span>Your unsaved edits couldn't be put back yet.</span>
+          <span>{t("deliverables.pdf.held")}</span>
           <span class="dlv-notice-actions">
             <button type="button" class="dlv-link" onClick={() => void c.retryHeld()}>
               {PDF_EDIT_WORDS.tryAgain}

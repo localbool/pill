@@ -488,10 +488,10 @@ test("in a real app: Arabic and Hebrew stand at the right, Latin at the left, in
             await app.until(`document.querySelectorAll(".dlv-menu .mi").length === 2`, 10_000);
             await settled();
             const m = await app.run(readouts([".dlv-step-pill [role=status]", ".dlv-menu .mi:nth-child(1)", ".dlv-menu .mi:nth-child(2)"]));
-            const turned = await app.run(`[...document.querySelectorAll(".dlv-stepper>.dlv-tool>.ic, .dlv-bar .dlv-back>.ic")].filter((e) => e.getClientRects().length > 0).map((e) => new DOMMatrix(getComputedStyle(e).transform).a)`);
+            const turned = await app.run(`[...document.querySelectorAll(".dlv-stepper>.dlv-tool>.ic")].filter((e) => e.getClientRects().length > 0).map((e) => new DOMMatrix(getComputedStyle(e).transform).a).concat([...document.querySelectorAll(".dlv-bar .u-cr-c")].filter((e) => e.getClientRects().length > 0).map((e) => (getComputedStyle(e).scale === "-1 1" ? -1 : 1)))`);
             const bad = wrongReadouts(m, dir);
             if (m[0].words !== "1 of 2") bad.push(`the stepper reads ${J(m[0].words)}`);
-            if (turned.length < 3 || turned.some((a) => a !== (dir === "rtl" ? -1 : 1))) bad.push(`Back, Previous and Next do not point along the app's reading: ${J(turned)}`);
+            if (turned.length < 3 || turned.some((a) => a !== (dir === "rtl" ? -1 : 1))) bad.push(`the trail's marks, Previous and Next do not point along the app's reading: ${J(turned)}`);
             return { m: { m, turned }, bad };
           });
           await key("Escape", "Escape", 27);
@@ -730,10 +730,10 @@ test("in a real app: Arabic and Hebrew stand at the right, Latin at the left, in
       for (const kind of ["xlsx", "pptx", "pdf"])
         await look(`back-${kind}-desktop-light-rtl`, async () => {
           await app.run(`__pill.go({ project: ${J(showcase.project)}, screen: ${J({ kind: "deliverable", id: showcase.files[kind].deliverable })} })`);
-          await app.until(`(document.querySelector(${J(`${MAIN} .dlv-title`)})?.textContent ?? "").length > 0 && !!document.querySelector(${J(`${MAIN} .dlv-back>.ic`)})`, 45_000);
+          await app.until(`(document.querySelector(${J(`${MAIN} .dlv-title`)})?.textContent ?? "").length > 0 && !!document.querySelector(${J(`${MAIN} .dlv-bar .u-cr-c`)})`, 45_000);
           await sleep(4_000);
-          const m = await app.run(`new DOMMatrix(getComputedStyle(document.querySelector(${J(`${MAIN} .dlv-back>.ic`)})).transform).a`);
-          return { m, bad: m === -1 ? [] : [`Back does not point back along a right-to-left app: ${m}`] };
+          const m = await app.run(`getComputedStyle(document.querySelector(${J(`${MAIN} .dlv-bar .u-cr-c`)})).scale === '-1 1' ? -1 : 1`);
+          return { m, bad: m === -1 ? [] : [`the trail's mark does not point along a right-to-left app: ${m}`] };
         });
     }
     assert.deepEqual(failures, [], `out of place:\n${failures.join("\n")}`);

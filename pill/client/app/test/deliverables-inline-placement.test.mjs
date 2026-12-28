@@ -485,10 +485,10 @@ describe("the wiring", () => {
     assert.match(thread, /<For each=\{placed\(\)\.all\.slice\(0, QUICK_MOST\)\} keyed=\{\(d\) => d\.id\}>/);
     assert.match(thread, /value=\{`deliverable:\$\{d\(\)\.id\}`\}/);
     assert.match(thread, /if \(v\.startsWith\("deliverable:"\)\) openDeliverable\(props\.id, v\.slice\("deliverable:"\.length\), layout\.host\);/);
-    const head = thread.slice(thread.indexOf('<header class="thh">'), thread.indexOf("</header>", thread.indexOf('<header class="thh">')));
+    const head = thread.slice(thread.indexOf('<header class="thh u-trail-h">'), thread.indexOf("</header>", thread.indexOf('<header class="thh u-trail-h">')));
     const menu = head.slice(head.indexOf("<Menu"));
     const before = head.slice(0, head.indexOf("<Menu"));
-    // Outside the More menu the head draws Back, the title, the Deliverables and files control (Wave N13, owner-approved,
+    // Outside the More menu the head draws its trail, the title, the Deliverables and files control (Wave N13, owner-approved,
     // shown only once the thread has any) and Lineage: no other button for files.
     const tools = before.slice(before.indexOf("</div>"));
     assert.doesNotMatch(tools, /<button/);

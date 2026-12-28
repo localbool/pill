@@ -16,10 +16,10 @@ import { climb, crumbsShown, isRootCrumb, roomOf, type Crumb, type Room } from "
 import { askPopoutTarget, deliverablePopoutTarget, takePopoutClick, threadPopoutTarget, type PopoutTarget } from "../shell/popout";
 import { useRow } from "../sync";
 import { Ic, ProjectIcon, str } from "../ui";
-import "../i18n/catalogs/en/panels";
 import { t } from "../i18n/t";
 import { phone } from "./frame";
 import { Menu } from "./Menu";
+import { markTitle } from "./trailTitle";
 import "./crumbs.css";
 
 export interface CrumbsProps {
@@ -31,8 +31,12 @@ export interface CrumbsProps {
   label?: string;
   /** The room there is, where the header knows better than its width (a file's bar). Left out: by the header's width. */
   room?: Room;
+  /** The bar holds tools and more beside its title: where only the parent would be named, `…` alone, whose list names every one. */
+  crowded?: boolean;
   /** Files' path bar: the folder shown is the last of the path, with no title after it. */
   leaf?: string;
+  /** What `…` opens in place of its own menu, where the screen has the whole path in a sheet already (Files on a phone). */
+  onMore?: () => void;
   /** What a press does in place of `climb`: a file open in place runs its close steps first (`leaveInPlace`). */
   onGo?: (to: Crumb) => void;
 }
@@ -65,15 +69,34 @@ function CrumbMark(props: { crumb: Crumb }): JSX.Element {
   );
 }
 
+/** A name this short is never cut. */
+const short = (c: Crumb): boolean => c.label.length < 6;
+
 const Chevron = (): JSX.Element => <Ic i="i-chev" class="u-ic u-cr-c" />;
 
 export function Crumbs(props: CrumbsProps): JSX.Element {
   const [nav, setNav] = createSignal<HTMLElement | null>(null, { ownedWrite: true });
   const [measured, setMeasured] = createSignal<Room>("wide", { ownedWrite: true });
   const shape = () => props.shape ?? "inline";
-  const room = (): Room => props.room ?? (phone() ? "tight" : measured());
+  const room = (): Room => {
+    const r = props.room ?? (phone() ? "tight" : measured());
+    return props.crowded && r === "tight" ? "one" : r;
+  };
   const drawn = createMemo(() => crumbsShown(props.trail, room()));
   const any = createMemo(() => props.trail.length > 0 || !!props.leaf);
+  // The least the row is drawn at, beside a title that would else be cut (crumbs.css): what each of its parts keeps there,
+  // a finger's 44px at least (`--u-cr-m`). A name never cut (`data-short`) is taken by its letters.
+  const least = createMemo(() => {
+    const { lead, folded, tail } = drawn();
+    const named = [...lead, ...tail].map((c, i) => {
+      const root = i === 0 && lead.length > 0 && isRootCrumb(c);
+      return short(c) ? 24 + c.label.length * 6 + (root ? 20 : 0) : root ? 72 : 48;
+    });
+    // (`…` first in the row has the rest of a finger's target over the gutter: `--u-cr-reach`.)
+    return [...named.map((px) => `max(${px}px, var(--u-cr-m, 0px))`), ...(folded ? [lead.length ? "max(36px, var(--u-cr-m, 0px))" : "36px"] : [])].join(" + ");
+  });
+  /** Nothing in it gives way (`…`, names never cut): the row keeps its width, and what stands beside it gives way. */
+  const firm = createMemo(() => !props.leaf && [...drawn().lead, ...drawn().tail].every(short));
 
   // The header it stands in says its shape for the sheets (`data-trail`), only while a trail is drawn, and its width in
   // steps: written when the step changes, so a drag of the sidebar's edge between two steps draws nothing again.
@@ -101,6 +124,23 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
     },
   );
 
+  // The title it leads to is the page the reader is on; in Files' path bar the last item is.
+  createEffect(
+    () => (any() && !props.leaf ? nav() : null),
+    (el) => (el ? markTitle(el) : undefined),
+  );
+
+  // The room it has, for the sheet of a header that puts something away for the title (unified.css).
+  createEffect(
+    () => [any() && shape() === "inline" ? nav() : null, room()] as const,
+    ([el, r]) => {
+      const header = el?.closest<HTMLElement>("header, [data-trail-host]");
+      if (!header) return undefined;
+      header.setAttribute("data-trail-room", r);
+      return () => header.removeAttribute("data-trail-room");
+    },
+  );
+
   const go = (c: Crumb) => (props.onGo ? props.onGo(c) : climb(c));
   const press = (e: MouseEvent, c: Crumb) => {
     const own = popoutOf(c);
@@ -117,8 +157,9 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
         <Show when={first && isRootCrumb(c())}>
           <CrumbMark crumb={c()} />
         </Show>
-        <span class="u-cr-l">
-          <bdi>{c().label}</bdi>
+        {/* Its own direction (never a `<bdi>` inside: the ellipsis is the box's, so a name cut is cut at its own end). */}
+        <span class="u-cr-l" dir="auto">
+          {c().label}
         </span>
       </span>
       <Chevron />
@@ -127,7 +168,7 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
   /** `at`: where it stands in the row: the first alone may carry its icon; the parent is cut last. */
   // A name people gave: one that ends in `(B)` names no key (`data-tip-keys=""`).
   const item = (c: () => Crumb, at: { first: boolean; parent: () => boolean }) => (
-    <li class="u-cr-it" data-parent={at.parent() ? "" : undefined} data-short={c().label.length < 6 ? "" : undefined}>
+    <li class="u-cr-it" data-parent={at.parent() ? "" : undefined} data-root={at.first && isRootCrumb(c()) ? "" : undefined} data-short={short(c()) ? "" : undefined}>
       <Show
         when={c().to}
         fallback={
@@ -144,20 +185,42 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
       </Show>
     </li>
   );
+  /** `…` as it is drawn, glyph to chevron: a finger's target starts over the gutter (crumbs.css), its menu on the glyph's line. */
+  const seen = {
+    getBoundingClientRect: () => {
+      const more = nav()?.querySelector(".u-cr-more");
+      if (!more) return new DOMRect();
+      const [box, g, c] = [more, more.firstElementChild!, more.lastElementChild!].map((e) => e.getBoundingClientRect()) as [DOMRect, DOMRect, DOMRect];
+      const left = Math.min(g.left, c.left);
+      return new DOMRect(left, box.top, Math.max(g.right, c.right) - left, box.height);
+    },
+  };
   const menu = createMemo(() => props.trail.map((c) => ({ value: c.key, label: c.label, lead: () => <span class="u-ic u-cr-lead"><CrumbMark crumb={c} /></span> })));
   return (
     <Show when={any()}>
-      <nav class="u-cr" aria-label={props.label ?? t("panels.kit.breadcrumb")} data-shape={shape()} data-room={room()} ref={(el: HTMLElement) => void setNav(() => el)}>
+      <nav class="u-cr" aria-label={props.label ?? t("common.kit.breadcrumb")} data-shape={shape()} data-room={room()} data-firm={firm() ? "" : undefined} style={{ "--u-cr-least": `calc(${least() || "0px"})` }} ref={(el: HTMLElement) => void setNav(() => el)}>
         <ol role="list">
           <For each={drawn().lead} keyed={false}>
             {(c, i) => item(c, { first: i === 0, parent: () => !drawn().folded && i === drawn().lead.length - 1 })}
           </For>
           <Show when={drawn().folded}>
             <li class="u-cr-it u-cr-fold">
+              <Show
+                when={!props.onMore}
+                fallback={
+                  <button type="button" class="u-cr-a u-cr-more" aria-label={t("common.kit.fullPath")} title={t("common.kit.fullPath")} aria-haspopup="dialog" onClick={() => props.onMore?.()}>
+                    <span class="u-cr-g" aria-hidden="true">
+                      …
+                    </span>
+                    <Chevron />
+                  </button>
+                }
+              >
               <Menu
-                label={t("panels.kit.fullPath")}
+                label={t("common.kit.fullPath")}
                 triggerClass="u-cr-a u-cr-more"
                 menuClass="u-cr-menu"
+                anchor={seen}
                 trigger={
                   <>
                     <span class="u-cr-g" aria-hidden="true">
@@ -172,6 +235,7 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
                   if (c) go(c);
                 }}
               />
+              </Show>
             </li>
           </Show>
           <For each={drawn().tail} keyed={false}>
@@ -180,8 +244,8 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
           <Show when={props.leaf}>
             {(leaf) => (
               <li class="u-cr-it u-cr-leaf">
-                <span class="u-cr-l" aria-current="page" title={leaf()}>
-                  <bdi>{leaf()}</bdi>
+                <span class="u-cr-l" dir="auto" aria-current="page" title={leaf()}>
+                  {leaf()}
                 </span>
               </li>
             )}

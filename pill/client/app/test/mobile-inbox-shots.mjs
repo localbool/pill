@@ -14,8 +14,8 @@
 //     5   Home Inbox as a root screen, with no Back
 //     6   a project with nothing in its Inbox: each tab empty, no action at the tabs' end
 //   A small phone 375x667: 1a, 2, 4, 5 and 6.
-//   A phone picture fails the run when the bar holds more than History's clock, a pushed bar's name, alone in it, is off its middle,
-//   or a tab's action is under 44px, off the tabs' line or up against the tabs.
+//   A phone picture fails the run when the bar holds more than History's clock, or a tab's action is under 44px, off the
+//   tabs' line or up against the tabs.
 //   Tablet 834x1194 (a finger) and desktop 1440x900 (a mouse), Ink and Paper: the Inbox as it was.
 //
 // CHROME=… node test/mobile-inbox-shots.mjs <folder>
@@ -122,7 +122,7 @@ const MEASURE = `(() => {
     hash: location.hash,
     phone: !!root,
     h1: document.querySelector('.main h1')?.textContent?.trim() ?? null,
-    back: !!document.querySelector('.main.mbi .u-bar-back'),
+    back: !!document.querySelector('.main.mbi .u-bar > .u-cr'),
     combined: !!document.querySelector('.main.mbi h1 .np'),
     tabs: root ? [...root.querySelectorAll('[role=tab]')].map((t) => ({ t: t.querySelector('.mbi-tab-w')?.textContent, n: t.querySelector('.mbi-tab-n')?.textContent, on: t.getAttribute('aria-selected'), s: r(t) })) : null,
     dock: dockN,
@@ -213,7 +213,7 @@ try {
         await tryStep(`${tag} root`, async () => {
           await app.send("Page.navigate", { url: "about:blank" });
           await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}#/inbox` });
-          await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === '${mode}' && !!document.querySelector('.main.mbi .mbi-r[data-ask-id]') && !document.querySelector('.main.mbi .u-bar-back')`, 30_000);
+          await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === '${mode}' && !!document.querySelector('.main.mbi .mbi-r[data-ask-id]') && !document.querySelector('.main.mbi .u-bar > .u-cr')`, 30_000);
         });
         await shot(`${tag}-5-root-inbox`);
       };
@@ -270,9 +270,8 @@ const broken = [];
 for (const [name, m] of Object.entries(measured)) {
   if (m?.error) broken.push(`${name}: ${m.error}`);
   if (!m?.head) continue;
-  const { tools, off, action } = m.head;
+  const { tools, action } = m.head;
   if (J(tools) !== J(["Inbox history"])) broken.push(`${name}: the bar holds ${J(tools)}`);
-  if (m.back && off !== null && Math.abs(off) > 1) broken.push(`${name}: the name is ${off}px off the bar's middle`);
   if (action && (action.s[0] < 44 || action.s[1] < 44 || action.gap < 8 || !action.inLine)) broken.push(`${name}: ${J(action)}`);
   if (m.overflow > 0) broken.push(`${name}: ${m.overflow}px sideways`);
 }

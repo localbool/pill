@@ -18,18 +18,23 @@ import { DeliverableView } from "./DeliverableView";
 import type { DeliverablePlacement } from "./adapterContract";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import { guardInPlace } from "./inPlaceLeave";
+import { isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { shownScreenOf } from "../shell/useTrail";
 import { noteCount } from "./noteSinkBridge";
 import { closeDeliverableOverlay, overlayOpen, overlayShown, type OverlayOpen } from "./overlayStore";
 import { giveFocusBack } from "../shell/focusBack";
 import { expandFrom, shrinkTarget, takeOrigin } from "../shell/spatialTransition";
 import { pullAway } from "../kit/pullAway";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 import "./DeliverableOverlay.css";
 
 export { openDeliverableOverlay, closeDeliverableOverlay } from "./overlayStore";
 export type { OverlayRequest, OverlayNav } from "./overlayStore";
 
 /** A count as a token: `0 notes`, `1 note`, `2 notes`. */
-export const notesToken = (n: number) => (n === 1 ? "1 note" : `${n} notes`);
+export const notesToken = (n: number) => t(n === 1 ? "deliverables.note.one" : "deliverables.note.many", { n: String(n) });
 
 /** A file's own name, as its target says it (a path's last part). */
 function targetName(t: OverlayOpen["target"]): string | null {
@@ -67,12 +72,13 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   let left = false;
   let leaving = false;
   const leave = async (done: boolean) => {
+    stayOver(shownScreenOf());
     if (leaving) return;
     leaving = true;
     try {
       if (check && !(await check())) return;
     } catch {
-      // A close step that failed keeps the file open, as the surface's own Back does.
+      // A close step that failed keeps the file open, as every other way out of it does.
       return;
     } finally {
       leaving = false;
@@ -93,8 +99,15 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
       closeDeliverableOverlay(o, { landed: true });
     }),
   );
-  /** The surface's own Back ran its close steps already. */
+  /** The surface ran its close steps already. */
   const back = () => closeDeliverableOverlay(o);
+  /** A crumb pressed: the screen under it is what it was opened from; any other leaves that screen with the file. */
+  const goUp = (c: Crumb) => {
+    const self = shownScreenOf();
+    if (isCrumbOf(c, self)) return void leave(false);
+    void leaveInPlace(c, { check: () => check, close: () => closeDeliverableOverlay(o, { landed: true }), self });
+  };
+  const trail = (room: () => Room) => <ScreenTrail over={() => label} room={room()} onGo={goUp} />;
   const step = (by: number, from?: "Previous" | "Next") => {
     if (!nav) return;
     steppedWith = from ?? null;
@@ -102,12 +115,13 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   };
   let root: HTMLDivElement | undefined;
   // What the overlay is called for a screen reader: its title, else the file's own name, else "File".
-  const label = o.title || targetName(o.target) || "File";
+  const label = o.title || targetName(o.target) || t("deliverables.file");
   // The button it was stepped with, taken as it is made: its foot is drawn once the file's surface is, so the button
   // takes focus as it comes, never looked for before it is there.
   const want = steppedWith;
   steppedWith = null;
   const focusAs = (name: "Previous" | "Next") => (el: HTMLButtonElement) => {
+    el.dataset.step = name;
     if (want !== name) return;
     let tries = 0;
     const go = () => {
@@ -145,7 +159,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   // gallery was stepped with one, else on the overlay, unless the file took it already.
   onSettled(() => {
     if (!root) return;
-    const btn = want ? root.querySelector<HTMLElement>(`.dlo-nav [aria-label="${want}"]`) : null;
+    const btn = want ? root.querySelector<HTMLElement>(`.dlo-nav [data-step="${want}"]`) : null;
     if (btn) btn.focus({ preventScroll: true });
     else if (!root.contains(document.activeElement)) root.focus({ preventScroll: true });
   });
@@ -179,13 +193,13 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   const count = createMemo(() => (sink ? noteCount(sink) : 0));
   // Always a foot of its own: Done goes back, never a steer bar sending from here (the opener's answer or draft does).
   const foot = (
-    <div class="dlo-foot" role="group" aria-label="File">
+    <div class="dlo-foot" role="group" aria-label={t("deliverables.file")}>
       <Show when={nav}>
         {(n) => (
           <span class="dlo-nav">
-            <IconBtn icon="i-arrow-l" label="Previous" ref={focusAs("Previous")} onClick={() => step(-1, "Previous")} />
-            <span class="dlo-tok num" aria-live="polite">{`${n().at + 1} of ${n().of}`}</span>
-            <IconBtn icon="i-go" label="Next" ref={focusAs("Next")} onClick={() => step(1, "Next")} />
+            <IconBtn icon="i-arrow-l" label={t("deliverables.overlay.previous")} ref={focusAs("Previous")} onClick={() => step(-1, "Previous")} />
+            <span class="dlo-tok num" aria-live="polite">{t("deliverables.place", { at: String(n().at + 1), of: String(n().of) })}</span>
+            <IconBtn icon="i-go" label={t("deliverables.overlay.next")} ref={focusAs("Next")} onClick={() => step(1, "Next")} />
           </span>
         )}
       </Show>
@@ -196,7 +210,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
       </Show>
       <span class="dlo-gap" />
       <Btn kind="pri" class="dlo-done" onClick={() => void leave(true)}>
-        Done
+        {t("deliverables.overlay.done")}
       </Btn>
     </div>
   );
@@ -219,7 +233,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
           onPickRevision={o.target.kind === "deliverable" ? (r, opts) => setPickedRev(opts?.latest && !namedRev ? null : r.id) : undefined}
           placement={placement()}
           context={o.context ?? "thread"}
-          backLabel={o.backLabel ?? "Back"}
+          trail={trail}
           onClose={back}
           closeCheck={(c) => (check = c)}
           saveCheck={(c) => (save = c)}

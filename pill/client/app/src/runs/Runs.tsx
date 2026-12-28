@@ -17,13 +17,13 @@ import { For, Show, createEffect, createMemo, createRoot, createSignal, onCleanu
 import type { JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
 import { isMachine } from "@pill/sync";
-import { go, goBack, openThread, phone, place } from "../route";
-import { shownPreviousPlace, shownScreen } from "../shell/shownPlace";
+import { go, openThread, phone, place } from "../route";
+import { shownScreen } from "../shell/shownPlace";
 import { onHubSwitch } from "../shell/hubSwitch";
 import type { Place } from "../route";
 import { hasFeature } from "../features";
-import { liveNames, placeLabel } from "../shell/backLabel";
-import { wideDetailBack } from "../shell/wideBack";
+import type { Above } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { uid, useAct } from "../settings/Form";
 import { useWorkspaceZone } from "../settings/workspaceZone";
 import { formatZone } from "../settings/zoneList";
@@ -81,7 +81,7 @@ import type { Names, PageNames } from "./words";
 import { KeyedFacts, PickRow, Section, Steps, asideId, hintId, invalid } from "./RoutineParts";
 import { ActSheets, actLines, changeable, useActs } from "./RoutineActs";
 import { RoutineList } from "./RoutineList";
-import { Ledger, RunScreen, useThreadOf } from "./RunLedger";
+import { Ledger, RunScreen, routineStep, useThreadOf } from "./RunLedger";
 import type { ThreadOf } from "./RunLedger";
 import { Days, Interval, Preview, Times } from "./SchedulePicker";
 import { bandNext, cadence, lands, standing, tally, tallyLabel, troubleFacts } from "./standing";
@@ -125,10 +125,8 @@ const listPlace = (): Place => ({ project: place().project, screen: { kind: "run
  * the list is right behind it, so Back never opens it again.
  */
 const toList = () => go(listPlace(), { replace: true });
-/** Where a routine's Back goes, by name: the screen it was opened from (a thread, Home), else "Routines". */
-const listWhere = () => placeLabel(shownPreviousPlace() ?? listPlace(), liveNames);
-/** A project's Routines, on a phone: pushed from the project's page, so Back goes there (or to where it was opened from). */
-const projectHome = (project: string | null = place().project): Place => ({ project, screen: { kind: "none" } });
+/** The form is drawn in place over the list, with no address of its own: the way back to it. */
+const listStep = (run: () => void): Above => ({ to: listPlace(), run });
 
 /** Where a program runs, from the form's picker value, in words with a capital: "Any Mac", "Sam's Mac Studio". */
 function runsOnWordsOf(v: string, scope: Row, n: Names): string {
@@ -440,7 +438,6 @@ export function Runs(props: { project?: string | null } = {}): JSX.Element {
                 duplicate={(from) => setForming({ from })}
                 everywhere={others().length ? everywhere() : null}
                 setEverywhere={setEverywhere}
-                home={projectHome(project())}
               />
             }
           >
@@ -488,12 +485,11 @@ function RoutinePage(props: { id: string; routines: Row[]; runs: Row[]; loaded: 
   const r = () => props.routines.find((x) => str(x.id) === props.id);
   const [runOpen, setRunOpen] = createSignal<string | null>(null);
   const [ledgerShown, setLedgerShown] = createSignal(LEDGER_PAGE);
-  const back = () => void goBack(listPlace());
   return (
     <Show
       when={r()}
       fallback={
-        <Page title="Routine" layout="wide" class="rt-pane" back={back} backLabel={listWhere()} deskBack={wideDetailBack()}>
+        <Page title="Routine" layout="wide" class="rt-pane" trail={<ScreenTrail />}>
           <Show when={!props.failed} fallback={<Fail text="This routine did not load. Check the connection and try again." onRetry={props.retry} />}>
             <Show when={props.loaded} fallback={<Skeleton lines={6} />}>
               <Empty icon="i-rout" title="Routine not found" text="It may have been removed." actions={<Btn onClick={toList}>Back to Routines</Btn>} />
@@ -510,7 +506,7 @@ function RoutinePage(props: { id: string; routines: Row[]; runs: Row[]; loaded: 
           <Show
             when={runOpen()}
             keyed
-            fallback={<RoutineView r={row()} runs={props.runs} names={props.names} back={back} edit={edit} duplicate={() => props.duplicate(row())} push={setRunOpen} shown={ledgerShown} setShown={setLedgerShown} threadOf={threadOf} />}
+            fallback={<RoutineView r={row()} runs={props.runs} names={props.names} edit={edit} duplicate={() => props.duplicate(row())} push={setRunOpen} shown={ledgerShown} setShown={setLedgerShown} threadOf={threadOf} />}
           >
             {(run) => <RunScreen r={row()} run={run} names={props.names} back={() => setRunOpen(null)} threadOf={threadOf} edit={changeable(row()) ? edit : undefined} again={again} />}
           </Show>
@@ -524,7 +520,6 @@ interface ViewProps {
   r: Row;
   runs: Row[];
   names: PageNames;
-  back: () => void;
   edit: (at?: string) => void;
   duplicate: () => void;
   push: (run: string) => void;
@@ -593,7 +588,7 @@ function RoutineView(props: ViewProps): JSX.Element {
   const used = () => setup().filter((s) => s.rows.length > 0);
   const unused = () => setup().filter((s) => !s.rows.length);
   return (
-    <Page title={str(props.r.name) || "Routine"} layout="wide" class="rt-pane rt-pg" back={props.back} backLabel={listWhere()} deskBack={wideDetailBack()}>
+    <Page title={str(props.r.name) || "Routine"} layout="wide" class="rt-pane rt-pg" trail={<ScreenTrail />}>
       <Show when={str(props.r.note).trim()}>
         <p class="rt-note">{str(props.r.note)}</p>
       </Show>
@@ -1076,6 +1071,17 @@ function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string
     props.done();
   };
   const leave = () => (keeps() && dirty() ? setLeaving(true) : finish());
+  // What the form is drawn over: the page of the routine it is about, which its trail then names, else the list. Left
+  // from the review step, it asks as the form does.
+  const shownId = untrack(() => {
+    const s = shownScreen();
+    return s.kind === "runs" ? (s.id ?? null) : null;
+  });
+  const up = () => {
+    setReviewing(false);
+    leave();
+  };
+  const over = (): Above => (base && shownId === str(base.id) ? routineStep(base, up) : listStep(up));
   onCleanup(() => {
     if (settled) return;
     if (hub !== keptFor) return;
@@ -1298,8 +1304,8 @@ function RoutineForm(props: { r?: Row; from?: Row; at?: string; project?: string
     </Show>
   );
   return (
-    <Show when={!reviewing()} fallback={<Review draft={d()} args={args()} note={note} project={project()} back={() => setReviewing(false)} done={finish} />}>
-      <Page title={r ? `Edit ${str(r.name) || "routine"}` : "New routine"} layout="reading" class="rt-pane rt-formpg" back={leave} backLabel={r ? str(r.name) || "Routine" : "Routines"} deskBack foot={<Show when={phone()} fallback={footBar()}><PhoneFoot label="Actions">{footBar()}</PhoneFoot></Show>}>
+    <Show when={!reviewing()} fallback={<Review draft={d()} args={args()} note={note} project={project()} over={over} back={() => setReviewing(false)} done={finish} />}>
+      <Page title={r ? (shownId === str(r.id) ? "Edit routine" : `Edit ${str(r.name) || "routine"}`) : "New routine"} layout="reading" class="rt-pane rt-formpg" trail={<ScreenTrail here={() => [over()]} />} foot={<Show when={phone()} fallback={footBar()}><PhoneFoot label="Actions">{footBar()}</PhoneFoot></Show>}>
         <div class="rt-form" ref={(el) => (form = el)}>
           <Show when={keeps() && restored()}>
             <div class="rt-kept" role="status">
@@ -1425,7 +1431,7 @@ function Says(props: { ctx: FormCtx; label: string; value: string; onInput: (v: 
  * (N4), for whoever wants to read them. "Approve and turn on" is on from the start (only off while it sends), and it is
  * what sends `routine.create`: a routine with programs cannot be made without passing here.
  */
-function Review(props: { draft: Draft; args: ReturnType<typeof draftArgs>; note: string; project: string | null; back: () => void; done: () => void }): JSX.Element {
+function Review(props: { draft: Draft; args: ReturnType<typeof draftArgs>; note: string; project: string | null; over: () => Above; back: () => void; done: () => void }): JSX.Element {
   const routine = createMemo<Row>(() => createArgs(props.args, props.project ? { kind: "project", project: props.project } : { kind: "workspace" }, props.note));
   const programs = createMemo(() => programsOf(routine() as Record<string, unknown>));
   const places = usePlaces(() => props.project);
@@ -1436,7 +1442,7 @@ function Review(props: { draft: Draft; args: ReturnType<typeof draftArgs>; note:
     if (ok) props.done();
   };
   return (
-    <Page title={`Review ${programs().length === 1 ? "the program" : "the programs"}`} sub={props.args.name} layout="reading" class="rt-pane rt-review" back={props.back} backLabel="New routine" deskBack>
+    <Page title={`Review ${programs().length === 1 ? "the program" : "the programs"}`} sub={props.args.name} layout="reading" class="rt-pane rt-review" trail={<ScreenTrail here={() => [props.over(), { to: null, key: "form", run: props.back, label: "New routine" }]} />}>
       <p class="rt-note">Runs on your machines as soon as the routine is on.</p>
       <ScriptCard routine={routine()} programs={programs()} places={places()} id="rt-review" />
       <div class="rt-foot rt-foot-flow">

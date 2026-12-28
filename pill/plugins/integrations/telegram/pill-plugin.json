@@ -117,6 +117,7 @@
   "profiles": {
     "multi_profile": true,
     "isolation": "xdg_env",
+    "isolate_home": true,
     "default_profile": "default"
   },
   "auth": {

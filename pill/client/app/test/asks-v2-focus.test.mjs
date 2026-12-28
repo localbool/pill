@@ -265,7 +265,7 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     assert.equal(await app.run(`${view(s.venue)}.querySelector('.ask-from .akp-n')?.textContent`), "Focus 1440");
     assert.equal(await app.run(`!!${view(s.venue)}.querySelector('.akv-sp')`), false, "opened from a thread, it is no step of the list");
     // The ask's own Back (a phone's), else the sidebar's one Back, beside which it draws none (#38479).
-    await app.run(`(${view(s.venue)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${view(s.venue)}.querySelector('.akv-x'))`);
     await app.until(`location.hash === ${J(`#/p/${s.project}/t/${s.thread}`)}`, 10_000);
 
     step("a row opens the ask in the column: its own address, the title holding the keyboard, the count of the list");
@@ -351,7 +351,7 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     await app.until(`!!${view(s.venue)}?.querySelector('.akb .btn.pri')`);
     // The way back put the stepper's place aside: opened from the list again, so the next follows.
     // Beside the sidebar's one Back, the ask draws none of its own (#38479).
-    await app.run(`(${view(s.venue)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${view(s.venue)}.querySelector('.akv-x'))`);
     await app.until(`!!${li(s.venue)} && !${view(s.venue)}`);
     await app.run(`${li(s.venue)}.querySelector('.ar').click()`);
     await app.until(`!!${view(s.venue)}?.querySelector('.akb .btn.pri')`);
@@ -775,7 +775,7 @@ for (const [width, height] of [
         // The story on one edge at every width: each label above its words.
         const oneCol = await app.run(`(() => { const r = ${view(s.venue)}.querySelector('.akl > .akl-r'); const dt = r.querySelector('dt').getBoundingClientRect(); const dd = r.querySelector('dd').getBoundingClientRect(); return dd.top >= dt.bottom - 1; })()`);
         assert.equal(oneCol, true, `${tag}: a label stands over its words`);
-        await app.run(`(${view(s.venue)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+        await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${view(s.venue)}.querySelector('.akv-x'))`);
         await app.until(`!!${li(s.venue)} && !${view(s.venue)}`, 10_000);
       }
     } finally {
@@ -880,7 +880,7 @@ test("Focus at 834 under a finger: the open ask's bar, read-back and stepper are
     await sleep(300);
     const look = await app.run(`(() => {
       const v = ${view(s.venue)};
-      const els = [...v.querySelectorAll('.akv-nav > .akv-bk, .akv-sp > .ib, .akv-acts > :is(.btn,.ib), .akv-acts .akd-more, .akb .akb-acts > :is(.btn,.lk), .akb .akb-rb > .akb-i')].filter((e) => e.getClientRects().length);
+      const els = [...v.querySelectorAll('.akv-nav .u-cr-a, .akv-sp > .ib, .akv-acts > :is(.btn,.ib), .akv-acts .akd-more, .akb .akb-acts > :is(.btn,.lk), .akb .akb-rb > .akb-i')].filter((e) => e.getClientRects().length);
       return els.map((e) => {
         e.scrollIntoView({ block: 'nearest' });
         const r = e.getBoundingClientRect();
@@ -889,9 +889,8 @@ test("Focus at 834 under a finger: the open ask's bar, read-back and stepper are
       });
     })()`);
     assert.ok(look.some((x) => /btn pri/.test(x.what)), `the bar's send button: ${J(look)}`);
-    // The head: the stepper, Open thread, Copy ID and More, each there; Back is the sidebar's (`.sh-back`), none of the
-    // ask's own beside it (#38479).
-    assert.ok(!look.some((x) => /akv-bk/.test(x.what)) && (await app.run(`!!document.querySelector('.app.r27 > .sh > .sh-back')`)), `one Back, the sidebar's: ${J(look)}`);
+    // The head: the trail (or Close beside the list), the stepper, Open thread, Copy ID and More, each there.
+    assert.ok(look.some((x) => /u-cr-a/.test(x.what)) || (await app.run(`!!${view(s.venue)}.querySelector('.akv-x')`)), `a way up: ${J(look)}`);
     for (const [name, re] of [["the stepper", /^ib:/], ["Open thread", /:Open thread/], ["Copy ID", /:Copy ask ID/], ["More", /akd-more/]]) assert.ok(look.some((x) => re.test(x.what)), `${name} in the head: ${J(look)}`);
     assert.deepEqual(look.filter((x) => x.w < 44 || x.h < 44 || !x.inside || !x.hit || x.cut), [], `under 44, out of the window, covered or cut: ${J(look)}`);
   } finally {
@@ -1513,8 +1512,8 @@ for (const [width, height] of [
         await press(`${li(s.handbook)}.querySelector(':scope > .ar')`);
         await app.until(`!!${view(s.handbook)}`, 15_000);
         assert.equal(await app.run(`__pillFocus.rowToFocus()`), s.handbook, `${tag}: the row to return to is kept while its ask is open`);
-        // The ask's own Back where it draws one; else the browser's Back (#38479 drops Back buttons the chrome repeats).
-        const back = `[...document.querySelectorAll('.main.akv :is(.akv-bk, .akv-x)')].find((b) => b.getClientRects().length > 0)`;
+        // Up to the list by the ask's trail, or its Close beside the list.
+        const back = `[...document.querySelectorAll('.main.akv :is(.akv-x, nav.u-cr .u-cr-it[data-parent]>.u-cr-a)')].find((b) => b.getClientRects().length > 0)`;
         await app.until(`!!${view(s.handbook)}?.querySelector('.akq, .akb')`, 10_000).catch(() => null);
         if (await app.run(`!!${back}`)) await press(back);
         else await app.run(`(history.back(), true)`);

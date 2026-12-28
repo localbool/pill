@@ -4502,12 +4502,13 @@ impl<'a> Placed<'a> {
     }
 
     /// What of this folder lies below `root` (empty: `root` itself), by
-    /// name with the data volume's other name taken off, or on Unix by
+    /// name (on Windows in any letter case, [`crate::vm::paths::below`]) with
+    /// the data volume's other name taken off, or on Unix by
     /// one of the folders above it being `root` on disk; `None` when it is
     /// not inside `root` at all.
     fn below(&self, root: &std::path::Path) -> Option<std::path::PathBuf> {
-        if let Ok(rest) = on_data_volume(self.path).strip_prefix(on_data_volume(root)) {
-            return Some(rest.to_path_buf());
+        if let Some(rest) = crate::vm::paths::below(&on_data_volume(self.path), &on_data_volume(root)) {
+            return Some(rest);
         }
         #[cfg(unix)]
         if let Some(theirs) = on_disk(root) {
@@ -4544,7 +4545,10 @@ fn on_disk(path: &std::path::Path) -> Option<(u64, u64)> {
 /// the home folder, the whole machine), and the system's own places for it
 /// (`/var/lib/pill-hub`, `/var/lib/pill`) where they are. And the folders
 /// integrations' short temporary ones are in ([`crate::integrations::short_parents`]),
-/// made yet or not: whoever made one first would choose what is in it.
+/// made yet or not: whoever made one first would choose what is in it. So too
+/// the one Isolated VMs' sockets are in on Windows
+/// ([`crate::vm::short_socket_parents`]), where who may write a socket's folder
+/// may run a command in any thread's VM.
 pub(crate) fn pill_data_roots(data: &std::path::Path, written: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     let mut add = |path: std::path::PathBuf| {
@@ -4589,7 +4593,7 @@ pub(crate) fn pill_data_roots(data: &std::path::Path, written: &std::path::Path)
     if let Some(user_hub) = install_user_hub().filter(|hub| hub.exists()) {
         add(user_hub);
     }
-    crate::integrations::short_parents().into_iter().for_each(&mut add);
+    crate::integrations::short_parents().into_iter().chain(crate::vm::short_socket_parents()).for_each(&mut add);
     roots
 }
 
@@ -6757,6 +6761,70 @@ pub fn project_of(store: &crate::store::Store, row: &ThreadRow) -> Option<Projec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The folder VMs' sockets are in on Windows is Pill's own data whether or
+    /// not it was made yet: no thread works in it, and no one makes, puts or
+    /// plants anything there through Pill.
+    #[test]
+    fn the_short_folder_of_vm_sockets_is_pills_own_data() {
+        use pill_proto::wire::WriteAuthority;
+        let deep = crate::vm::sockets::testing::Deep::new();
+        let (s, beside) = (deep.local.join("Pill").join("s"), deep.local.join("Pill").join("app"));
+        std::fs::create_dir_all(&beside).unwrap();
+        let state = crate::file_write::FileWriteState::with_budget(&deep.data, 1 << 20).unwrap();
+        let agent = WriteAuthority::Agent { allowed_threads: Vec::new(), roots: None, thread: None };
+        let sockets = crate::vm::sockets::Sockets::of(&deep.data);
+        for made in [false, true] {
+            if made {
+                sockets.make_for("vm-a", true).unwrap();
+            }
+            assert_eq!(s.exists(), made);
+            assert!(pill_data_roots(&deep.data, &deep.data).contains(&s), "made: {made}");
+            for (who, authority) in [("an agent", &agent), ("the member", &WriteAuthority::Member)] {
+                for path in [s.clone(), s.join("x"), sockets.exec(), sockets.guest("vm-a"), sockets.egress("vm-b")] {
+                    assert!(state.target_for(authority, &path.to_string_lossy()).is_err(), "{who}, made: {made}: {}", path.display());
+                }
+                assert!(state.target_for(authority, &beside.join("notes.txt").to_string_lossy()).is_ok(), "{who}: the folder beside it is no socket's");
+            }
+        }
+        for folder in [s, sockets.guest("vm-a").parent().unwrap().to_owned()] {
+            assert!(folder_refused(&folder, &deep.data).is_some_and(|why| why.contains("pill's own data")), "{}", folder.display());
+        }
+        assert_eq!(folder_refused(&beside, &deep.data), None);
+    }
+
+    /// As Windows compares names: a folder there under another letter case
+    /// (`install.ps1` makes `pill`) is the same one, itself or what a link
+    /// leads to.
+    #[test]
+    fn the_short_folder_of_vm_sockets_is_no_threads_in_any_letter_case() {
+        for (pill, s) in [("Pill", "S"), ("pill", "s"), ("PILL", "S")] {
+            let deep = crate::vm::sockets::testing::Deep::new();
+            let pill = deep.local.join(pill);
+            let (s, beside) = (pill.join(s), pill.join("app"));
+            for folder in [&s, &beside] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let refused = |folder: &std::path::Path| folder_refused_for(folder, &deep.data, None, &[]);
+            assert!(refused(&s).is_some_and(|why| why.contains("part of pill's own data")), "{}", s.display());
+            assert_eq!(refused(&beside), None, "{}", beside.display());
+            #[cfg(unix)]
+            {
+                let link = deep.at.join("link");
+                std::os::unix::fs::symlink(&pill, &link).unwrap();
+                assert!(refused(&link).is_some_and(|why| why.contains("a folder that holds pill's own data")), "{}", pill.display());
+            }
+        }
+    }
+
+    /// As Windows says where that is, with nothing of a test's in its place.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_the_folder_of_vm_sockets_is_always_among_pills_data() {
+        let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+        let data = std::env::temp_dir().join("pill-any-data");
+        assert!(pill_data_roots(&data, &data).contains(&local.join("Pill").join("s")));
+    }
 
     /// An order for a harness whose maker has no build for this system is
     /// answered as failed at once, under its own id and with why: Pill's own

@@ -24,11 +24,13 @@ import { Ic } from "../ui";
 import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
-import { nameDir } from "../hive/provenance";
+import { nameDir } from "../hive/nameDir";
 import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
 import { carriesOurs, pointerRefDrag, readRef } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";
 import { endViewDrag, refOfView, startViewDrag } from "./viewDrag";
+import "../i18n/catalogs/en/viewRows";
+import { t } from "../i18n/t";
 
 /**
  * The slot's rows, each an `<li>` of the sidebar's nav list. `views` is every View the device holds; the slot reads
@@ -56,7 +58,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
     const done = await reorderView(step);
     if (!done.ok) return void toast(done.why);
     const at = order().indexOf(v.id);
-    announce(`${titleOf(v)} moved to ${at + 1} of ${order().length}`);
+    announce(t("viewRows.slot.moved", { title: titleOf(v), at: String(at + 1), total: String(order().length) }));
     if (focusBack) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.col [data-view="${CSS.escape(v.id)}"]`)?.focus({ preventScroll: true }));
   };
 
@@ -198,7 +200,7 @@ export function SidebarSlot(props: { project: string | null; views: Accessor<Vie
             <Show when={viewBadges()}>
               <Ic i="i-layers" class="ic nvi" />
             </Show>
-            <span class="one" dir="ltr">{`All views (${slot().all})`}</span>
+            <span class="one" dir="ltr">{t("viewRows.slot.allCount", { n: String(slot().all) })}</span>
             <Show when={!viewBadges()}>
               <span class="vw-trail" aria-hidden="true">
                 <Ic i="i-layers" class="vw-ic" />

@@ -10,6 +10,9 @@
 
 import type { Row } from "@pill/sync";
 import { ICON_NAMES } from "../sidebar-pages/icons";
+import "../i18n/catalogs/en/viewRows";
+import { t } from "../i18n/t";
+import type { Say } from "../deliverables/inEnglish";
 
 /** The icons a View's row may wear: the kit's 24 strokes (`sidebar-pages/icons.ts`), the record's allowlist. */
 export const VIEW_ICON_DEFAULT = "layout-dashboard";
@@ -410,8 +413,8 @@ export function wikiDocBlocksPin(state: WikiDocState, wikiPage: string | null | 
  * A suggestion's quiet line (DraftViewCard): a pin of a Deliverable or a Wiki doc is a "Suggested pin" whether or not
  * it can still be pinned (an archived doc keeps its word, only Pin to sidebar goes); an agent's View a "Suggested view".
  */
-export function draftWord(v: PinKind): "Suggested pin" | "Suggested view" {
-  return isPin(v) ? "Suggested pin" : "Suggested view";
+export function draftWord(v: PinKind): string {
+  return isPin(v) ? t("viewRows.row.suggestedPin") : t("viewRows.row.suggestedView");
 }
 
 /** A synced row's stock lineage, held to its shape. */
@@ -487,7 +490,7 @@ export const shownTitle = (title: string): string => title.replace(HIDDEN, "").r
 export const viewName = (live: string | null | undefined, kept?: string | null): string => shownTitle(live ?? "") || shownTitle(kept ?? "");
 
 /** A row's words where its title is empty (a row from before a title was asked for). */
-export const titleOf = (v: Pick<ViewRow, "title"> & PinKind): string => shownTitle(v.title) || (isWikiPin(v) ? "Wiki doc" : v.deliverable ? "Deliverable" : "Untitled view");
+export const titleOf = (v: Pick<ViewRow, "title"> & PinKind, say: Say = t): string => shownTitle(v.title) || (isWikiPin(v) ? say("viewRows.row.wikiDoc") : v.deliverable ? say("viewRows.row.deliverable") : say("viewRows.row.untitledView"));
 
 /**
  * A pictograph the hub refuses in a title (`pill_proto::sidebar_page::is_emoji`, the same code points, kept equal by
@@ -541,9 +544,6 @@ export function pendingActions(v: Pick<ViewRow, "actions" | "approved">): ViewAc
 export const refreshable = (v: Pick<ViewRow, "actions">): ViewAction[] => v.actions.filter((a) => !!a.dataset);
 
 /** What a Refresh says when one of its actions waits for its machine to be back and the hub names no words for it. */
-export const REFRESH_WAITING = "Will refresh when the machine is back";
-export const REFRESH_FAILED = "Some data could not be refreshed. Try again.";
-export const REFRESHED = "Refreshed";
 
 /**
  * Runs Refresh: each of a View's actions with a dataset, in turn. Returns what its toast says, or `null` for none:
@@ -563,7 +563,7 @@ export async function runRefresh(
       const res = await deps.run(a.name);
       if (res && typeof res === "object" && (res as { state?: unknown }).state === "waiting") {
         const said = (res as { waiting?: unknown }).waiting;
-        waiting ||= typeof said === "string" && said.trim() ? said : REFRESH_WAITING;
+        waiting ||= typeof said === "string" && said.trim() ? said : t("viewRows.row.refreshWaiting");
       }
     } catch (e) {
       if (deps.notApproved(e)) {
@@ -572,39 +572,53 @@ export async function runRefresh(
       } else failed = true;
     }
   }
-  if (failed) return REFRESH_FAILED;
+  if (failed) return t("viewRows.row.refreshPart");
   if (waiting) return waiting;
   if (approval) return null;
-  return REFRESHED;
+  return t("viewRows.row.refreshed");
+}
+
+/** How long ago, in the unit it is said in; null for a time that is not known. */
+function ageOf(at: number, now: number): { unit: "now" | "minutes" | "hours" | "yesterday" | "days"; n: number } | null {
+  if (!at) return null;
+  const s = Math.max(0, (now - at) / 1000);
+  if (s < 60) return { unit: "now", n: 0 };
+  if (s < 3600) return { unit: "minutes", n: Math.round(s / 60) };
+  if (s < 86_400) return { unit: "hours", n: Math.round(s / 3600) };
+  const n = Math.round(s / 86_400);
+  return { unit: n === 1 ? "yesterday" : "days", n };
 }
 
 /** How long ago a View was edited, as an All views row says it: `Updated just now`, `Updated 3 min ago`, `Updated yesterday`. */
 export function freshnessOf(at: number, now: number): string {
-  if (!at) return "";
-  const s = Math.max(0, (now - at) / 1000);
-  if (s < 60) return "Updated just now";
-  if (s < 3600) return `Updated ${Math.round(s / 60)} min ago`;
-  if (s < 86_400) return `Updated ${Math.round(s / 3600)} h ago`;
-  const d = Math.round(s / 86_400);
-  return d === 1 ? "Updated yesterday" : `Updated ${d} days ago`;
+  const age = ageOf(at, now);
+  if (!age) return "";
+  const n = String(age.n);
+  if (age.unit === "now") return t("viewRows.edited.now");
+  if (age.unit === "yesterday") return t("viewRows.edited.yesterday");
+  return age.unit === "minutes" ? t("viewRows.edited.minutes", { n: String(n) }) : age.unit === "hours" ? t("viewRows.edited.hours", { n: String(n) }) : t("viewRows.edited.days", { n: String(n) });
 }
 
 /** When, in the same words as an All views row's freshness (History, About): `Just now`, `3 min ago`, `Yesterday`, `4 days ago`. */
 export function whenWords(at: number, now: number): string {
-  const f = freshnessOf(at, now).replace(/^Updated /, "");
-  return f ? f.charAt(0).toUpperCase() + f.slice(1) : "";
+  const age = ageOf(at, now);
+  if (!age) return "";
+  const n = String(age.n);
+  if (age.unit === "now") return t("viewRows.when.now");
+  if (age.unit === "yesterday") return t("viewRows.when.yesterday");
+  return age.unit === "minutes" ? t("viewRows.when.minutes", { n: String(n) }) : age.unit === "hours" ? t("viewRows.when.hours", { n: String(n) }) : t("viewRows.when.days", { n: String(n) });
 }
 
 /** A row's state as the `All views` ledger says it: nothing for one on the sidebar, `Hidden`, `Suggested`. */
 export function stateWord(v: Pick<ViewRow, "status">): string {
-  return v.status === "archived" ? "Hidden" : v.status === "draft" ? "Suggested" : "";
+  return v.status === "archived" ? t("viewRows.list.hidden") : v.status === "draft" ? t("viewRows.list.suggested") : "";
 }
 
 /** Where a View a picker offers is, said beside it: its project's name, or Home. */
-export const viewWhere = (v: Pick<ViewRow, "project">, projectName: ReadonlyMap<string, string>): string => (v.project ? (projectName.get(v.project) ?? "") : "Home");
+export const viewWhere = (v: Pick<ViewRow, "project">, projectName: ReadonlyMap<string, string>): string => (v.project ? (projectName.get(v.project) ?? "") : t("viewRows.home"));
 
 /** What a picker says of a View not pinned yet, apart from where it is, so a long project's name never hides it. */
-export const viewMark = (v: Pick<ViewRow, "status">): string | undefined => (v.status === "draft" ? "Suggested" : undefined);
+export const viewMark = (v: Pick<ViewRow, "status">): string | undefined => (v.status === "draft" ? t("viewRows.list.suggested") : undefined);
 
 /**
  * The Views a reference may name, of the synced rows given: never a pin (its Deliverable or Wiki doc is named itself) nor
@@ -618,7 +632,7 @@ export function citableViews(rows: readonly Row[], near: string | null, fits: (r
 }
 
 /** Its kind as the ledger says it, apart from its title. */
-export const kindWord = (v: PinKind): string => (isWikiPin(v) ? "Wiki doc" : v.deliverable ? "Deliverable" : "View");
+export const kindWord = (v: PinKind): string => (isWikiPin(v) ? t("viewRows.row.wikiDoc") : v.deliverable ? t("viewRows.row.deliverable") : t("viewRows.row.view"));
 
 /**
  * A title typed in Rename: one line, trimmed, at most 60 characters, never empty; null for no change. A change is to
@@ -637,9 +651,9 @@ export function renamedTitle(typed: string, was: string): string | null {
  * stays an emoji here.
  */
 export function renameOf(typed: string, was: string, icon: string | null): { why: string } | { send: { title?: string; icon?: string } | null } {
-  if (!shownTitle(typed)) return { why: "Give it a name." };
+  if (!shownTitle(typed)) return { why: t("viewRows.row.giveItAName") };
   const title = renamedTitle(typed, was);
-  if (title && TITLE_EMOJI.test(typed)) return { why: "No emoji in a name. Pick an icon instead." };
+  if (title && TITLE_EMOJI.test(typed)) return { why: t("viewRows.row.noEmojiInANamePick") };
   if (!title && !icon) return { send: null };
   return { send: { ...(title ? { title } : {}), ...(icon ? { icon } : {}) } };
 }
@@ -673,7 +687,7 @@ export function pageAttribution(raised: Loose, rows: readonly ViewRow[]): { titl
 }
 
 /** `via view "Habits"`, or `via a view` when the View is not known here. */
-export const viaWords = (title: string): string => (title ? `via view “${title}”` : "via a view");
+export const viaWords = (title: string): string => (title ? t("viewRows.row.via", { title }) : t("viewRows.row.viaOne"));
 
 // ---- All views: which rows the sidebar draws, and finding one ----
 
@@ -758,5 +772,5 @@ export function dataNow(sets: readonly ViewDataset[]): { state: DataState; at: n
 
 /** A data state in the app's words. */
 export function dataWord(state: DataState): string {
-  return state === "failed" ? "Refresh failed" : state === "stale" ? "Out of date" : state === "refreshing" ? "Refreshing" : state === "never-ran" ? "No data yet" : "Up to date";
+  return state === "failed" ? t("viewRows.row.refreshFailed") : state === "stale" ? t("viewRows.row.outOfDate") : state === "refreshing" ? t("viewRows.screen.refreshing") : state === "never-ran" ? t("viewRows.row.noDataYet") : t("viewRows.row.upToDate");
 }

@@ -442,7 +442,6 @@ function openMedia(m: Row, url: string | null, at: At, nav?: OverlayNav, told: M
     target,
     noteSink: sink,
     context: "ask",
-    backLabel: t("asks.pin.back"),
     title: name,
     ...(mime && mime !== "application/octet-stream" ? { mime } : {}),
     ...(nav ? { nav } : {}),

@@ -28,6 +28,8 @@ import { entryGlyph, entryLabel, entryMime, isSvg, planOf, savable } from "./ent
 import type { EntryPlan } from "./entryKind";
 import { folderOf, nameOf } from "./paths";
 import type { ArchiveOpening } from "./useArchive";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** How long the last file is held, or nothing is said, while the next is read. */
 export const HOLD_MS = 150;
@@ -155,7 +157,7 @@ export function EntryPane(props: {
           {(back) => (
             <button type="button" class="dla-tool dlva-contents" onClick={() => back()()}>
               <Glyph i="i-bullets" />
-              Contents
+              {t("deliverables.archive.contents")}
             </button>
           )}
         </Show>
@@ -177,9 +179,9 @@ export function EntryPane(props: {
           <bdi dir="ltr">{sizeWords(props.entry.size)}</bdi>
         </span>
         <Show when={saves()}>
-          <button type="button" class="dla-tool dlva-dl" aria-label="Download file" title="Download file" aria-disabled={saving() ? "true" : undefined} onClick={save}>
+          <button type="button" class="dla-tool dlva-dl" aria-label={t("deliverables.archive.downloadFile")} title={t("deliverables.archive.downloadFile")} aria-disabled={saving() ? "true" : undefined} onClick={save}>
             <Glyph i="i-dl" />
-            <span class="dlva-dl-w">Download file</span>
+            <span class="dlva-dl-w">{t("deliverables.archive.downloadFile")}</span>
           </button>
         </Show>
       </div>
@@ -187,7 +189,7 @@ export function EntryPane(props: {
       <div class="dlva-body">
         <Show when={shown().s === "reading"}>
           <div class="dlva-reading">
-            <StreamProgressBar progress={progress()} label={nameOf(props.entry.path)} delay={FIGURES_MS} fallback={<Bars n={3} label="Opening" />} compact />
+            <StreamProgressBar progress={progress()} label={nameOf(props.entry.path)} delay={FIGURES_MS} fallback={<Bars n={3} label={t("deliverables.pr.opening")} />} compact />
           </div>
         </Show>
         <Show when={view()} keyed>
@@ -200,7 +202,7 @@ export function EntryPane(props: {
         <Show when={card()} keyed>
           {(c) => (
             <Show when={c.why !== "dropped"} fallback={<DeliverableHostContext value={inner}><DroppedCard why={DROPPED.title} retry={retry} /></DeliverableHostContext>}>
-              <EntryCard entry={c.entry} why={c.why} save={savable(c.entry, c.why as ArchiveTrouble, props.saveMost) ? { label: "Download file", run: save, download: true, busy: saving } : null} whole={wholeAct(outer, "Download archive")} />
+              <EntryCard entry={c.entry} why={c.why} save={savable(c.entry, c.why as ArchiveTrouble, props.saveMost) ? { label: t("deliverables.archive.downloadFile"), run: save, download: true, busy: saving } : null} whole={wholeAct(outer, t("deliverables.archive.downloadArchive"))} />
             </Show>
           )}
         </Show>
@@ -221,20 +223,20 @@ function EntryCard(props: { entry: ArchiveEntry; why: Why; save: CardAct | null;
   const own = () => props.save ?? props.whole;
   switch (props.why) {
     case "encrypted":
-      return <Card icon="i-lock" line="Encrypted" tokens={[kind(), size()]} acts={[props.whole]} />;
+      return <Card icon="i-lock" line={t("deliverables.archive.encrypted")} tokens={[kind(), size()]} acts={[props.whole]} />;
     case "unsupported":
-      return <Card icon="i-box" line="Can’t extract this file" tokens={[props.entry.unsupported ?? kind(), size()]} acts={[props.whole]} />;
+      return <Card icon="i-box" line={t("deliverables.archive.cantExtractThisFile")} tokens={[props.entry.unsupported ?? kind(), size()]} acts={[props.whole]} />;
     case "nested":
-      return <Card icon="i-box" line="Nested archive" tokens={[kind(), size()]} acts={[own()]} />;
+      return <Card icon="i-box" line={t("deliverables.archive.nestedArchive")} tokens={[kind(), size()]} acts={[own()]} />;
     case "empty":
-      return <Card icon={entryGlyph(path())} line="Empty file" tokens={[size()]} />;
+      return <Card icon={entryGlyph(path())} line={t("deliverables.archive.emptyFile")} tokens={[size()]} />;
     case "none":
-      return <Card icon={entryGlyph(path())} line="No preview for this kind of file" tokens={[kind(), size()]} acts={[own()]} />;
+      return <Card icon={entryGlyph(path())} line={t("deliverables.open.noPreviewForThisKindOf")} tokens={[kind(), size()]} acts={[own()]} />;
     case "big":
     case "entry-too-large":
       return <Card icon={entryGlyph(path())} line={LIMIT_LINE["entry-too-large"]} tokens={[kind(), size()]} acts={[own()]} />;
     default:
-      return <Card icon="i-fault" line="Couldn’t read this file" tokens={[kind(), size()]} acts={[props.whole]} alert />;
+      return <Card icon="i-fault" line={t("deliverables.archive.couldntReadThisFile")} tokens={[kind(), size()]} acts={[props.whole]} alert />;
   }
 }
 
@@ -254,7 +256,7 @@ function EntryView(props: { view: DeliverableAdapterProps; entry: ArchiveEntry; 
   const revision = { ...(of.revision ?? { seq: 1, state: "committed" }), id, deliverable: id, sha256: "", byte_size: entry.size } as DeliverableRevisionRecord;
   const nothing = () => undefined;
   return (
-    <Loading fallback={<After ms={HOLD_MS}><div class="dlva-reading"><Bars n={3} label="Opening" /></div></After>}>
+    <Loading fallback={<After ms={HOLD_MS}><div class="dlva-reading"><Bars n={3} label={t("deliverables.pr.opening")} /></div></After>}>
       <View
         deliverable={deliverable}
         revision={revision}

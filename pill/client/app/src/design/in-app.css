@@ -101,14 +101,13 @@ html[data-mode="paper"] {
   height: 34px;
 }
 
-/* The phone's bar: Back, the assistant centred, the full thread at the end. The phone's frame owns the notch's room
-   (sidebar-ux.css): inside it --u-safe-t is 0 on this bar, so it keeps no second share; drawn outside the frame it
+/* The phone's bar: the trail, the assistant's name after it, the full thread at the end. The phone's frame owns the notch's
+   room (sidebar-ux.css): inside it --u-safe-t is 0 on this bar, so it keeps no second share; drawn outside the frame it
    still clears the status bar itself. */
 .phn .iac-h {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
   gap: 0;
   padding: calc(4px + var(--u-safe-t, 0px)) 4px 4px;
+  padding-inline-start: var(--u-gutter);
   min-height: calc(var(--u-bar) + var(--u-safe-t, 0px));
 }
 .phn .iac-h > .u-ib {
@@ -118,14 +117,10 @@ html[data-mode="paper"] {
 .iac-who.mid {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 8px;
 }
 .iac-who.mid h1 {
   font: 600 15px/20px var(--u-sans);
-}
-.iac-pad {
-  width: 44px;
 }
 
 /* ---- search ---- */

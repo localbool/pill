@@ -119,7 +119,7 @@ for (const v of VIEWS) {
         // On the phone, the sidebar is a drawer of its own: its Discussions, the setup discussion in them.
         if (view === "phone") {
           await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "none" } })`);
-          const BACK = `document.querySelector('.main .pgh button[aria-label="Back"]')`;
+          const BACK = `document.querySelector('.main .u-cr .u-cr-it[data-parent]>.u-cr-a')`;
           await app.until(`!!document.querySelector('.app.side') || !!${BACK}`, 20_000).catch(() => null);
           await app.run(`(document.querySelector('.app.side') || ${BACK}?.click(), true)`);
           const listed = await app.until(`!!document.querySelector('section[aria-label="Discussions"] li.trw[data-thread-id=${J(setup)}], section[aria-label="Working"] li.trw[data-thread-id=${J(setup)}]')`, 15_000).then(() => true, () => false);

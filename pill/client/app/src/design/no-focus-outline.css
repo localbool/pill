@@ -107,9 +107,9 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
      inside that border (a button with none has its own edge there), so 2px clear of the pill all round. Not where the ring
      is drawn inside (a bar, a sidebar, a field, a sheet's foot over the keyboard: below). */
   @media (pointer: coarse){
-    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,.u-bar-back,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*)){outline:none !important}
+    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*)){outline:none !important}
     :where(.btn,.u-btn):where(:focus-visible){position:relative}
-    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,.u-bar-back,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*))::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
+    :is(.btn,.u-btn):focus-visible:not(:where(.sh *,.col *,.thh *,.u-bar-tools *,:is(.us-step,.u-search,.fld,.srch,.um-secret-box) *,html[data-u-kb] .u-sheet-f>*))::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
     /* A model's and a place's chip cut what reaches past them (kit/model-picker.css): theirs is on the pill's own edge. */
     .u-btn:is(.u-mp-chip,.u-mp-place):focus-visible::after{inset:0}
   }
@@ -120,7 +120,8 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .bd .comp-bar>.sendc>:is(.ib.tn,.btn):focus-visible::after,.bd .comp>.comp-t>.vcb>.vcb-done.ib.tn:focus-visible::after{content:"";position:absolute;inset:-4px;border-radius:var(--u-r-pill,999px);outline:2px solid CanvasText !important;outline-offset:-2px;pointer-events:none}
   /* Brought into view with its ring's room, so the edge of what scrolls never cuts it. */
   :where(a[href],button,summary,select,input,[role]){scroll-margin:8px}
-  /* The face of a hidden input, or the row a control is spread over: the ring is the face's alone. */
+  /* The face of a hidden input, the row a control is spread over, or a crumb's words (its box starts at its first letter and
+     ends at the next one's): the ring is the face's alone. */
   .md input:focus-visible+span,
   .seg input:focus-visible+span,
   .op:has(:focus-visible),
@@ -132,16 +133,20 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .us-table tr:has(.us-table-b:focus-visible),
   .u-dock-new:focus-visible>i,
+  .u-cr-a:focus-visible>.u-cr-g,
   .bd .app.r27>.sb-pull:focus-visible>.sb-grip{outline:2px solid CanvasText !important}
-  .u-dock-new:focus-visible>i{outline-offset:2px}
+  .u-dock-new:focus-visible>i,
+  .u-cr-a:focus-visible>.u-cr-g{outline-offset:2px}
+  .u-cr-a:focus-visible>.u-cr-g{border-radius:var(--u-r-pill,999px)}
   .uw-attach .popt>input:focus-visible,
   .us-table-b.us-table-b:focus-visible,
   .u-dock-b.u-dock-new:focus-visible,
+  .u-cr-a:focus-visible,
   .bd .app.r27>.sb-pull:focus-visible{outline:none !important}
 
   /* A row as wide as its list, a tab in a strip that scrolls, a press inside a field's pill, and what stands against the
      sidebar's or a bar's own edge: inside its own edge, or the list, the strip, the pill's line or the window would cut it. */
-  :is(.row,.u-row,.us-row,.us-side-row,.wk-row,.wk-nn,.wk-shl,.wk-nc,.ait,.ia-card,.u-more-b,.u-dock-b,.nst-b,.sb-split,.u-bar-back):focus-visible,
+  :is(.row,.u-row,.us-row,.us-side-row,.wk-row,.wk-nn,.wk-shl,.wk-nc,.ait,.ia-card,.u-more-b,.u-dock-b,.nst-b,.sb-split):focus-visible,
   :is(.atabs,.rbk-tabs) [data-slot="tabs-tab"]:focus-visible,
   :is(.us-step,.u-search,.fld,.srch,.um-secret-box,.iac-field) button:focus-visible,
   :is(.sh,.col,.thh,.u-bar-tools,.tf-bar,.tf-jump) :is(button,a):focus-visible,

@@ -1601,18 +1601,22 @@ impl WayIn {
     /// checked ([`WayIn::check_spend_cards`]) on the heap, built here
     /// rather than in the frame of `WayIn::apply`, which awaits it; and its
     /// `vault_unlock` parts, each stamped with its item's kind
-    /// ([`WayIn::check_vault_unlock_parts`]).
+    /// ([`WayIn::check_vault_unlock_parts`]); and its `secret_lease` parts,
+    /// each one its target could take
+    /// ([`crate::integrations::vault_lease::check_targets`]).
     pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a mut Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
         Box::pin(async move {
             match &mut envelope.command {
                 Command::AskRaise(raise) => {
                     self.check_spend_cards(&envelope.actor, &raise.parts).await?;
-                    self.check_vault_unlock_parts(&envelope.actor, &mut raise.parts).await
+                    self.check_vault_unlock_parts(&envelope.actor, &mut raise.parts).await?;
+                    crate::integrations::vault_lease::check_targets(self, &raise.parts)
                 }
                 Command::AskUpdate(update) => {
                     for parts in [&mut update.add_parts, &mut update.replace_parts] {
                         self.check_spend_cards(&envelope.actor, parts).await?;
                         self.check_vault_unlock_parts(&envelope.actor, parts).await?;
+                        crate::integrations::vault_lease::check_targets(self, parts)?;
                     }
                     Ok(())
                 }
@@ -1765,11 +1769,22 @@ impl WayIn {
         if crate::way_in::hub_keeps_name(&self.keys, &name) || self.hub_keeps(&name) {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself: it goes with what it was kept for")));
         }
-        // A synced item (VS-1): owed to its two-way source as a delete,
-        // refused on a pull-only one.
-        if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
-            return done.map(|output| self.vault_done(output));
-        }
+        let _names = loop {
+            // A synced item (VS-1): owed to its two-way source as a delete,
+            // refused on a pull-only one.
+            if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
+                return done.map(|output| self.vault_done(output));
+            }
+            // One a source let go of, under a name a pull may take again:
+            // held until its policy is gone too, so a new item is never kept
+            // with what was granted of this one.
+            let Some(provider) = v::VaultProvider::of_name(&name) else { break Vec::new() };
+            let names = crate::vault_sync::names_held([provider].into()).await;
+            if !self.is_a_sources_item(&name).await? {
+                break names;
+            }
+            // Taken by a pull as this waited: a synced item after all.
+        };
         let gone = {
             let _writing = self.vault_writing().await?;
             self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?

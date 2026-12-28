@@ -21,10 +21,11 @@ import { ShownOnce } from "../asks/ShownOnce";
 import { stripAskContext } from "../asks/context";
 import { useModel } from "../model";
 import { entityOf, openEntity, titleNow } from "../attach/entities";
-import { back as goBackOne, go, go as goPlace, goBack, marks, onLeave, phone, place, previousPlace, replacePlace, settingsAt, setUpPlace } from "../route";
+import { go, go as goPlace, goBack, marks, onLeave, phone, place, replacePlace, settingsAt } from "../route";
 import { seedPane } from "../shell/viewport";
-import { backLabel, backLabelFor, liveNames, nameRun } from "../shell/backLabel";
-import { detailBack, wideBack } from "../shell/wideBack";
+import { isCrumbOf, leaveInPlace, stayOver, nameCrumb, sayAbove, type Crumb, type Room } from "../shell/breadcrumbs";
+import { shownScreenOf } from "../shell/useTrail";
+import { ScreenTrail, SecondPaneTrail } from "../shell/ScreenTrail";
 import { shownPlace, shownScreen } from "../shell/shownPlace";
 import { isThreadId } from "../ids";
 import { read as hubRead, link, send, status, the, useHealth, useRow, useRows, useRowsLoaded, useRowsOf, usePage, useThread, workingSetActive } from "../sync";
@@ -2285,7 +2286,7 @@ function runLineage(thread: string, row: Row | null | undefined, at: RunAt, stat
  * The run's screen inside the thread's pane: its bar and its flow. `address`: the run's own address on the route
  * (`/in/<address>`), the key its screen was drawn for.
  */
-function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt | null; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
+function RunView(props: { thread: string; address: string; row: Row | null | undefined; at: RunAt | null; split?: boolean; project: Row | undefined; control: JSX.Element; messageable?: boolean }): JSX.Element {
   /**
    * The run, or the last one while this screen goes: an edit of the message that started it takes it out of the thread's
    * turns before this screen is gone, and what is drawn here may still read it in that moment (never a read of nothing,
@@ -2416,60 +2417,6 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   const output = createMemo(() => (top() ? shownOutput(str(detail()?.output)) : ""));
   const [stepsOpen, setStepsOpen] = createSignal(false, { ownedWrite: true });
   const parentName = () => (top() ? str(props.row?.title) || "the thread" : held().path[held().path.length - 1]!.task || "Sub-agent");
-  /** The run above it, by its address (the card's own run by its address, a nested one by its id); null under the thread. */
-  const parentRun = (): string | null => {
-    const above = held().path[held().path.length - 1];
-    return top() ? null : held().path.length === 1 ? runAddress(held().block, null) : (above?.id ?? runAddress(held().block, null));
-  };
-  /** The run's parent: the thread, or the run above it. */
-  const parentPlace = () => parentIn(place().project, parentRun());
-  /** The parent in `project`: the run `up` above it, or the thread. */
-  const parentIn = (project: string | null, up: string | null): Place => ({ project, screen: { kind: "thread", id: props.thread, ...(up ? { run: up } : {}) } });
-  /** This run's own screen, the lineage beside it or not: none while another is shown (this one on its way out). */
-  const ownScreen = () => {
-    const s = shownScreen();
-    return s.kind === "thread" && s.id === props.thread && s.run === props.address ? s : null;
-  };
-  // Back to where the run was opened from (the Inbox, Search, the lineage, the thread), as the browser's Back does; with
-  // nothing behind it in this session (opened by its address), up to its parent, written over the run's own entry. The
-  // header's Back goes straight up even with `/lineage` in the address: this screen is drawn there only off the phone,
-  // where the lineage panel beside it is latched by `useThreadLayout` (`visit`), so stripping `/lineage` (`parentOf`)
-  // would change nothing on screen.
-  const back = () => void goBack(parentPlace());
-  // Every Back with nothing behind it (the header's, Cmd+[, a swipe, Android's) climbs straight up to the same parent: a
-  // nested run's is the run above it, never the thread its address alone would give (`parentOf`). `/lineage` in the
-  // address changes none of it: this screen is drawn with it only off the phone, where the lineage panel beside it is
-  // latched by `useThreadLayout` (`visit`), so stepping to the address without it would change nothing on screen. On the
-  // phone the lineage is a screen of its own (`LineageScreen`): this one is not drawn, says nothing, and `parentOf` takes
-  // Back to the run first. The parent run is named by its task for every Back's label (the sidebar's and
-  // `backLabel()`'s): its address names none the device's rows hold. Said again only when what it says changes, never
-  // on each sync of the thread's turns or row.
-  const upSaid = createMemo(
-    () => {
-      const s = ownScreen();
-      return s ? { project: shownPlace().project, lineage: !!s.lineage, run: parentRun(), name: parentName() } : null;
-    },
-    { equals: (a, b) => a === b || (!!a && !!b && a.project === b.project && a.lineage === b.lineage && a.run === b.run && a.name === b.name) },
-  );
-  createEffect(upSaid, (up) => {
-    if (!up) return;
-    const at: Place = { project: up.project, screen: { kind: "thread", id: props.thread, run: props.address, ...(up.lineage ? { lineage: true } : {}) } };
-    setUpPlace(parentIn(up.project, up.run), at);
-    const unname = up.run ? nameRun(props.thread, up.run, up.name) : undefined;
-    return () => {
-      setUpPlace(null, at);
-      unname?.();
-    };
-  });
-  /** Whether `p` is this run's parent run (opened from it): its Back names it by its task, as from its address. */
-  const isParentRun = (p: Place) => {
-    const up = parentRun();
-    return !!up && p.screen.kind === "thread" && p.screen.id === props.thread && !p.screen.lineage && p.screen.run === up;
-  };
-  const backSays = () => {
-    const prev = previousPlace();
-    return !prev || isParentRun(prev) ? `Back to ${parentName()}` : backLabelFor(prev, liveNames);
-  };
   const word = () => STATE[state()] ?? STATE.done!;
   const kids = createMemo(() => (run().children ?? []).filter((c) => !!c.id));
   const openKid = (id: string) => go({ project: str(props.row?.project) || null, screen: { kind: "thread", id: props.thread, run: id } });
@@ -2481,11 +2428,9 @@ function RunView(props: { thread: string; address: string; row: Row | null | und
   };
   return (
     <>
-      <header class="thh th-run">
-        <button type="button" class={{ ib: true, bk: true, "bk-on": detailBack() }} aria-label={backSays()} title={backSays()} onClick={back}>
-          <Ic i="i-back" />
-        </button>
-        <div class="who">
+      <header class="thh th-run u-trail-h">
+        <ScreenTrail shape="stacked" frame={() => ({ split: props.split })} />
+        <div class="who u-trail-who">
           <h1 id="th-run-title">
             <span class="th-title-btn" title={run().task || "Sub-agent"}>
               <span class="th-title-tx">{run().task || "Sub-agent"}</span>
@@ -3867,27 +3812,6 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const runParam = () => here()?.run ?? null;
   const lineageAddr = () => !!here()?.lineage;
   const withoutLineage = () => ({ project: routeProject(), screen: { kind: "thread" as const, id: props.id, ...(runParam() ? { run: runParam()! } : {}) } });
-  // Off the phone `/lineage` only opens the panel beside the thread for this visit (`useThreadLayout`'s `visit`, latched),
-  // so a Back with nothing behind it climbs straight up to the project or Home, as without it: stepping to the address
-  // without `/lineage` (`parentOf`) would change nothing on screen. The phone's lineage is a screen of its own and keeps
-  // `parentOf`; a run's screen says its own parent (`RunView`); the second pane never speaks for the address. Said again
-  // only when what it says changes, never on each sync.
-  const threadLineageUp = createMemo(
-    () => {
-      if (secondPane() || phone()) return null;
-      const { project, screen: s } = shownPlace();
-      return s.kind === "thread" && s.id === props.id && !!s.lineage && !s.run ? { project } : null;
-    },
-    { equals: (a, b) => a === b || (!!a && !!b && a.project === b.project) },
-  );
-  createEffect(threadLineageUp, (up) => {
-    if (!up) return;
-    const at: Place = { project: up.project, screen: { kind: "thread", id: props.id, lineage: true } };
-    setUpPlace({ project: up.project, screen: { kind: "none" } }, at);
-    return () => {
-      setUpPlace(null, at);
-    };
-  });
   // The file beside this thread, if any (11.2): it and the lineage share the one side region, never both.
   // The file kept beside this thread, as the store has it.
   const besideKept = () => besideOf(props.id);
@@ -3966,6 +3890,25 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   });
   // The run the address names; an address the thread does not hold opens the thread itself, once its turns are read.
   const runNow = createMemo(() => (runParam() ? runAt(turns(), runParam()!) : null));
+  // A run's screens above: each run it was started from, then the thread. Only its card holds the way (`path`), so it is
+  // said here, on a phone's Lineage over the run too, and each run is named by its task: no row of the device's holds one.
+  // Said again only when what it says changes, never on each sync of the turns.
+  const runWay = createMemo(
+    () => {
+      const at = runNow();
+      const run = runParam();
+      if (!at || !run) return null;
+      const address = (i: number) => (i === 0 ? runAddress(at.block, null) : (at.path[i]!.id ?? runAddress(at.block, null)));
+      return { project: shownPlace().project, run, task: at.run.task || "Sub-agent", up: at.path.map((r, i) => ({ run: address(i), task: r.task || "Sub-agent" })).reverse() };
+    },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
+  );
+  createEffect(runWay, (way) => {
+    if (!way) return;
+    const at = (run?: string): Place => ({ project: way.project, screen: { kind: "thread", id: props.id, ...(run ? { run } : {}) } });
+    for (const r of [{ run: way.run, task: way.task }, ...way.up]) nameCrumb(at(r.run), r.task);
+    return sayAbove(at(way.run), [...way.up.map((r) => ({ to: at(r.run) })), { to: at() }]);
+  });
   // A run older than the pieces read so far: older pages are read until it is found or the thread's start is reached
   // (Review 1, P2-4); only then does the address fall back to the thread.
   const runLook = createMemo(() => {
@@ -5857,28 +5800,22 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     >
       <Show when={phone() && lineageAddr()}>
         <LineageScreen
-          title={runNow()?.run.task || str(row()?.title) || "New thread"}
           lineage={shownLineage()}
-          onBack={() => goBack({ project: routeProject(), screen: withoutLineage().screen })}
           onShow={showFromLineageScreen}
         />
       </Show>
       <Show when={runNow() && !(phone() && lineageAddr()) ? runParam() : null} keyed>
         {/* Keyed by the run's address (M4): a child's screen starts afresh, its fold and its read its own. */}
-        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
+        {(address) => <RunView thread={props.id} address={address} row={row()} at={runNow()} split={!!props.split} project={m.projects().find((p) => p.id === row()?.project)} control={lineageControl(true)} messageable={messageable()} />}
       </Show>
       {/* Two panes side by side: this pane's bar (its focus cue and its tools) above its head. */}
       <Show when={props.split}>{(sp) => sp().bar() as JSX.Element}</Show>
-      <header class="thh">
-        {/* The app's one Back: where the thread was opened from, else its project's list (on a phone, the list and the
-            dock). A desktop or an iPad shows it only while the sidebar's own is not on screen. The
-            second of two panes has none: the first pane's is the app's. */}
-        <Show when={!secondPane()}>
-          <button type="button" class={{ ib: true, bk: true, "bk-on": wideBack() }} aria-label={backLabel()} title={backLabel()} onClick={() => void goBackOne()}>
-            <Ic i="i-back" />
-          </button>
+      <header class="thh u-trail-h">
+        {/* The screens above it, over its title. The second of two panes says the threads above its own, which open in it. */}
+        <Show when={!secondPane()} fallback={<SecondPaneTrail id={props.id} project={routeProject()} />}>
+          <ScreenTrail shape="stacked" frame={() => ({ split: !!props.split })} />
         </Show>
-        <div class="who">
+        <div class="who u-trail-who">
           <h1 id={titleId()} ref={(el) => (titleH = el)}>
             <Show
               when={naming()}
@@ -6800,10 +6737,22 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
           const backToPanel = () => (b().view === "expanded" && !phone() ? () => setBesideView(props.id, undefined) : undefined);
           /** Escape's way back, as the bar's: from Compare the close steps come first. */
           const collapse = async () => {
+            stayOver(shownScreenOf());
             const back = backToPanel();
             if (back) return back();
             if (await mayLeaveBeside(props.id)) toPanel();
           };
+          /** A crumb pressed over the thread: the thread is where the file came from (as Escape); any other leaves both. */
+          const goUp = async (c: Crumb) => {
+            const self = shownScreenOf();
+            const close = () => (!b().view || phone() ? void closeBeside(props.id) : toPanel());
+            if (!isCrumbOf(c, self)) return leaveInPlace(c, { check: () => () => mayLeaveBeside(props.id), close, self });
+            stayOver(self);
+            const same = backToPanel();
+            if (same) same();
+            else if (await mayLeaveBeside(props.id)) close();
+          };
+          const trail = (room: () => Room) => <ScreenTrail over={() => shownRecord()?.name ?? ""} room={room()} onGo={(c) => void goUp(c)} />;
           // Pin to sidebar from beside the thread (Sidebar Pages S4, Surface 5), as Expanded and Files offer it: a
           // Deliverable on its own project's sidebar (Home's for one of no project), once read so whether it is archived
           // is known; a machine's file on Home's. A page an agent made before the terms were locked is no Deliverable.
@@ -6835,7 +6784,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             if (at) void toggleFilePin(views, { node: at.node, path: at.path, name: at.path.split("/").pop() || at.path }, null, pinned);
           };
           return (
-            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => leaveBeside(props.id)} onCollapse={collapse}>
+            <FileFrame host={layout.host} phone={phone()} expanded={!!b().view && !phone()} onClose={() => (stayOver(shownScreenOf()), leaveBeside(props.id))} onCollapse={collapse}>
               {/* The app's one shared surface (sharedSurface.tsx): Expanded at its own address takes the same mount. */}
               <SharedSurface
                 // False once the file was closed (Close, Escape, the lineage): the shared surface lets it go at once.
@@ -6851,10 +6800,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
                 notesOpen={!!b().note}
                 placement={surfacePlacement()}
                 context="thread"
-                backLabel={b().view ? "Back to the thread" : undefined}
                 closeCheck={(c) => setBesideCheck(props.id, c)}
-                // Back from Expanded in place: the panel again, the file as it is.
-                onBack={backToPanel()}
+                trail={b().view || phone() ? trail : undefined}
                 // The surface ran its close steps already: Compare in place goes back to the panel, else the file goes.
                 onClose={() => {
                   if (!b().view || phone()) return closeBeside(props.id);

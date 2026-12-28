@@ -387,14 +387,14 @@ fn state_of(node: &Arc<Node>) -> Arc<FileState> {
 /// on a thread of its own (never on an answer's way): every few seconds it
 /// is made to match the roots the index holds, and a change seen marks its
 /// root (in a thread's folder, that thread alone) to be looked at again.
-/// A folder whose watch reported an error is watched anew and looked at
-/// again. A folder that cannot be watched is looked at on a timer instead. On
+/// A folder whose watch broke (it reported an error, or on Windows the folder
+/// was removed) is watched anew and looked at again. A folder that cannot be watched is looked at on a timer instead. On
 /// Linux there is no such watch: inotify wants one watch per folder, so
 /// the index looks again on its own, threads' folders each only when their
 /// folders' times changed.
 #[cfg(not(target_os = "linux"))]
 fn watch(index: QuickIndex) {
-    let broken = Arc::new(Broken::default());
+    let broken = Arc::new(Broken::new(cfg!(windows)));
     let (marking, breaking) = (index.clone(), broken.clone());
     let made = notify::recommended_watcher(move |event: notify::Result<notify::Event>| heard(&marking, &breaking, event));
     let mut watcher = match made {
@@ -416,22 +416,43 @@ fn watch(index: QuickIndex) {
     }
 }
 
-/// The folders whose watch reported an error since last asked; `None` for an
-/// error that named none, which may be any of them.
+/// The folders whose watch broke since last asked.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 #[derive(Default)]
-struct Broken(Mutex<BTreeSet<Option<PathBuf>>>);
+struct Broken {
+    /// Whether a watch ends when its folder is removed, even if the folder
+    /// comes back (Windows). FSEvents watches a path, whatever is there:
+    /// watching it again would only restart its stream for every folder.
+    ends_with_folder: bool,
+    noted: Mutex<Noted>,
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[derive(Default)]
+struct Noted {
+    /// The folders watched, as [`WatchedRoots::keep`] last left them: of all
+    /// that is removed, only these end a watch.
+    watched: BTreeSet<PathBuf>,
+    /// Named by an error; `None` for one that named none, which may be any.
+    failed: BTreeSet<Option<PathBuf>>,
+    /// Watched folders that were removed.
+    removed: BTreeSet<PathBuf>,
+}
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 impl Broken {
-    fn held(&self) -> std::sync::MutexGuard<'_, BTreeSet<Option<PathBuf>>> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn new(ends_with_folder: bool) -> Self {
+        Broken { ends_with_folder, ..Broken::default() }
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Noted> {
+        self.noted.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 /// What the watch of [`watch`] says, noted: a change marks its root, changes
-/// lost mark the roots they may be in, and an error is kept for
-/// [`WatchedRoots::keep`]. Built on every platform, so it is tested where the
+/// lost mark the roots they may be in, and an error, or the removal of a
+/// watched folder where that ends its watch, is kept for [`WatchedRoots::keep`]. Built on every platform, so it is tested where the
 /// tests run (Linux).
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 fn heard(index: &QuickIndex, broken: &Broken, event: notify::Result<notify::Event>) {
@@ -448,14 +469,19 @@ fn heard(index: &QuickIndex, broken: &Broken, event: notify::Result<notify::Even
             for path in &event.paths {
                 index.mark_dirty(path);
             }
+            if broken.ends_with_folder && matches!(event.kind, notify::EventKind::Remove(_)) {
+                let mut held = broken.held();
+                let Noted { watched, removed, .. } = &mut *held;
+                removed.extend(event.paths.into_iter().filter(|path| watched.contains(path)));
+            }
         }
         Err(err) => {
             tracing::warn!(error = %err, "Quick Go-To's watch reported an error: its folders are watched anew and looked at again");
             let mut held = broken.held();
             if err.paths.is_empty() {
-                held.insert(None);
+                held.failed.insert(None);
             }
-            held.extend(err.paths.into_iter().map(Some));
+            held.failed.extend(err.paths.into_iter().map(Some));
         }
     }
 }
@@ -468,19 +494,30 @@ struct WatchedRoots {
     /// Those whose watch broke and is not back: what changed meanwhile was
     /// not seen, so each is looked at again once it is.
     lost: Vec<PathBuf>,
+    /// Those that can't be watched for now: tried again each time, said once.
+    refused: BTreeSet<PathBuf>,
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 impl WatchedRoots {
     /// Makes the watch match the roots the index holds. A root whose watch
     /// broke is watched anew: Windows drops a watch it reported a fatal error
-    /// for, which would leave the root listed as watched with nothing heard.
+    /// for, and one whose folder was removed, which would leave the root listed
+    /// as watched with nothing heard.
     fn keep(&mut self, index: &QuickIndex, watcher: &mut impl notify::Watcher, broken: &Broken) {
         let wanted: Vec<PathBuf> = index.roots().into_iter().filter(|root| matches!(root.kind, RootKind::Place | RootKind::Threads)).map(|root| root.path).collect();
-        let broken = std::mem::take(&mut *broken.held());
-        let broke = |root: &PathBuf| broken.iter().any(|path| path.as_ref().is_none_or(|path| path.starts_with(root) || root.starts_with(path)));
+        let (failed, removed) = {
+            let mut held = broken.held();
+            (std::mem::take(&mut held.failed), std::mem::take(&mut held.removed))
+        };
+        // A folder removed took those in it with it, and left the ones it was in.
+        let broke = |root: &PathBuf| {
+            failed.iter().any(|path| path.as_ref().is_none_or(|path| path.starts_with(root) || root.starts_with(path)))
+                || removed.iter().any(|path| root.starts_with(path))
+        };
         let before = self.watched.clone();
         self.lost.retain(|root| wanted.contains(root));
+        self.refused.retain(|root| wanted.contains(root));
         self.watched.retain(|root| {
             let (kept, broke) = (wanted.contains(root), broke(root));
             if kept && !broke {
@@ -497,11 +534,20 @@ impl WatchedRoots {
             if self.watched.contains(new) {
                 continue;
             }
+            // Listed before it is watched, so a removal right after is noted.
+            broken.held().watched.insert(new.clone());
             match watcher.watch(new, notify::RecursiveMode::Recursive) {
-                Ok(()) => self.watched.push(new.clone()),
-                Err(err) => tracing::warn!(folder = %new.display(), error = %err, "a folder Quick Go-To indexes can't be watched: it is looked at again every few seconds instead"),
+                Ok(()) => {
+                    self.refused.remove(new);
+                    self.watched.push(new.clone());
+                }
+                Err(err) if self.refused.insert(new.clone()) => {
+                    tracing::warn!(folder = %new.display(), error = %err, "a folder Quick Go-To indexes can't be watched: it is looked at again every few seconds instead");
+                }
+                Err(err) => tracing::debug!(folder = %new.display(), error = %err, "a folder Quick Go-To indexes still can't be watched"),
             }
         }
+        broken.held().watched = self.watched.iter().cloned().collect();
         if self.watched != before {
             index.set_watched(self.watched.clone());
         }
@@ -2324,6 +2370,100 @@ mod goto_watch_tests {
         std::fs::write(two.join("nowhere-named.md"), "x").unwrap();
         heard(&setup.index, &broken, Ok(rescan()));
         setup.found_soon("nowhere-named.md");
-        assert!(broken.held().is_empty(), "a rescan breaks no watch");
+        assert!(broken.held().failed.is_empty() && broken.held().removed.is_empty(), "a rescan breaks no watch");
+    }
+
+    fn removed(path: &Path) -> notify::Result<notify::Event> {
+        Ok(notify::Event::new(notify::EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(path.to_owned()))
+    }
+
+    /// Windows drops the watch of a removed folder with a removal, not an
+    /// error: made again before anyone looked, it is watched anew.
+    #[test]
+    fn a_watched_folder_removed_and_made_again_is_watched_anew() {
+        let setup = Setup::new("removed");
+        let [one, two] = setup.places.clone();
+        let (mut watcher, mut roots, broken) = (Told::default(), WatchedRoots::default(), Broken::new(true));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        watcher.take();
+
+        // What is removed in a watched folder ends no watch.
+        heard(&setup.index, &broken, removed(&one.join("sub")));
+        assert!(broken.held().removed.is_empty());
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert!(watcher.take().is_empty());
+
+        std::fs::remove_dir_all(&one).unwrap();
+        heard(&setup.index, &broken, removed(&one));
+        std::fs::create_dir(&one).unwrap();
+        std::fs::write(one.join("made-again.md"), "x").unwrap();
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert_eq!(watcher.take(), [("unwatch", one.clone()), ("watch", one.clone())], "that one alone, not {}", two.display());
+        setup.found_soon("made-again.md");
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert!(watcher.take().is_empty(), "once");
+    }
+
+    /// Still gone, it is no longer said to be watched (so it is on its short
+    /// timer), and is tried once each time until it is back.
+    #[test]
+    fn a_watched_folder_that_stays_gone_is_not_said_to_be_watched() {
+        let setup = Setup::new("gone");
+        let [one, two] = setup.places.clone();
+        let (mut watcher, mut roots, broken) = (Told::default(), WatchedRoots::default(), Broken::new(true));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        watcher.take();
+        watcher.refuse = true;
+        heard(&setup.index, &broken, removed(&one));
+        for calls in [vec![("unwatch", one.clone()), ("watch", one.clone())], vec![("watch", one.clone())], vec![("watch", one.clone())]] {
+            roots.keep(&setup.index, &mut watcher, &broken);
+            assert_eq!(watcher.take(), calls);
+            assert_eq!(roots.watched.iter().collect::<Vec<_>>(), [&two]);
+            assert_eq!(broken.held().watched.iter().collect::<Vec<_>>(), [&two]);
+            assert_eq!((roots.lost.as_slice(), roots.refused.iter().collect::<Vec<_>>()), ([one.clone()].as_slice(), vec![&one]));
+        }
+        watcher.refuse = false;
+        std::fs::write(one.join("missed.md"), "x").unwrap();
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert_eq!((roots.watched.len(), roots.lost.len(), roots.refused.len()), (2, 0, 0));
+        setup.found_soon("missed.md");
+    }
+
+    /// The threads' folder in a project's: removing it leaves the project's
+    /// watch, and removing the project's folder ends both.
+    #[test]
+    fn a_removed_folder_ends_the_watches_in_it_alone() {
+        let mut setup = Setup::new("nested");
+        let outer = setup.places[0].clone();
+        let inner = outer.join("threads");
+        std::fs::create_dir(&inner).unwrap();
+        let threads = Arc::new(pill_files::recent::ThreadCache::new(inner.clone()));
+        setup.index = QuickIndex::with(setup.base.join("home"), Some(threads), Arc::new(Volumes::new()), Vec::new, 1_000);
+        setup.finds("");
+        assert!(setup.index.settle(Duration::from_secs(10)));
+        let (mut watcher, mut roots, broken) = (Told::default(), WatchedRoots::default(), Broken::new(true));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert!(roots.watched.contains(&inner) && roots.watched.contains(&outer), "{:?}", roots.watched);
+        watcher.take();
+        heard(&setup.index, &broken, removed(&inner));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert_eq!(watcher.take(), [("unwatch", inner.clone()), ("watch", inner.clone())]);
+        heard(&setup.index, &broken, removed(&outer));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert_eq!(watcher.take().iter().filter(|(call, _)| *call == "watch").count(), 2);
+    }
+
+    /// macOS watches the path, whatever is there: a removal there must not
+    /// restart its stream.
+    #[test]
+    fn a_removal_breaks_no_watch_that_outlives_its_folder() {
+        let setup = Setup::new("outlives");
+        let (mut watcher, mut roots, broken) = (Told::default(), WatchedRoots::default(), Broken::new(false));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        watcher.take();
+        heard(&setup.index, &broken, removed(&setup.places[0]));
+        roots.keep(&setup.index, &mut watcher, &broken);
+        assert!(watcher.take().is_empty());
+        assert_eq!(roots.watched.len(), 2);
     }
 }

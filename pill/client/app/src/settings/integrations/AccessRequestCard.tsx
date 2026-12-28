@@ -22,8 +22,9 @@ import { Btn, Toggle, toast } from "../../kit";
 import { Ic, cap } from "../../ui";
 import { ago } from "../../kit/say";
 import { goBack, hashOf, openThread, phone, previousPlace, settingsAt } from "../../route";
-import { backLabelFor, liveNames, placeLabel } from "../../shell/backLabel";
-import { wideDetailBack } from "../../shell/wideBack";
+import { climb, type Crumb } from "../../shell/breadcrumbs";
+import { ScreenTrail } from "../../shell/ScreenTrail";
+import { trailThread } from "../../shell/useTrail";
 import { useRow } from "../../sync";
 import { useModel } from "../../model";
 import { Options } from "../../asks/Options";
@@ -752,15 +753,11 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   // answers again, the one under the keyboard with them.
   const choices = createMemo(() => DECISIONS.map((d) => ({ id: d, label: answerWord(d, q.place()), consequence: answerSays(d, q.place(), q.row()?.requested_tier, q.who()) })), { equals: sameContent });
   const manage = () => grantedAt(q.entry(), q.profile(), decision());
-  /** Where Back lands: the screen the request was opened from (its thread's card, a search), else its Inbox. */
-  const backTo = () => previousPlace() ?? listPlace();
-  /** Back to where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
-  const back = () => {
-    const prev = previousPlace();
-    if (prev && hashOf(prev) !== hashOf(listPlace())) return void goBack(listPlace());
-    backToList();
+  /** A crumb pressed: the Inbox as its own ways out go back to it (its row takes the keyboard). */
+  const goUp = (c: Crumb) => {
+    if (c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
+    climb(c);
   };
-  const backName = () => backLabelFor(backTo(), liveNames);
   // ---- Beside the Inbox's list, or expanded from there to the full column (`askExpand.ts`), as an ask is ----
   let rootEl: HTMLDivElement | undefined;
   const expanded = () => isAskExpanded(props.id);
@@ -783,8 +780,10 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
     collapseExpandedAsk();
     keepFocus(".akv-exp");
   };
-  const close = () => {
-    collapseExpandedAsk();
+  /** Where Escape goes from the expanded request: where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
+  const back = () => {
+    const prev = previousPlace();
+    if (prev && hashOf(prev) !== hashOf(listPlace())) return void goBack(listPlace());
     backToList();
   };
   const onKey = (e: KeyboardEvent) => {
@@ -824,46 +823,35 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
       <Show
         when={phone()}
         fallback={
-          // Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479).
-          <Show
-            when={inboxBeside() || besideAgain()}
-            fallback={
-              <Show when={wideDetailBack()}>
-                <nav class="akv-nav" aria-label="Back">
-                  <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-                    <Ic i="i-back" class="ic s" />
-                    <span class="akv-bkw">{placeLabel(backTo(), liveNames)}</span>
+          <div class="akv-nav" data-trail-host>
+            {/* Beside the Inbox's list there is nothing to go up to: it closes. */}
+            <Show
+              when={!inboxBeside()}
+              fallback={
+                <>
+                  <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={() => backToList()}>
+                    <Ic i="i-x" />
                   </button>
-                </nav>
-              </Show>
-            }
-          >
-            <nav class="akv-nav" aria-label="Back">
-              <button type="button" class="ib akv-x" aria-label="Close" title="Close" onClick={close}>
-                <Ic i="i-x" />
-              </button>
-              <Show
-                when={expanded()}
-                fallback={
                   <button type="button" class="ib akv-exp" aria-label="Expand" title="Expand" onClick={expand}>
                     <Ic i="i-full" class="ic s" />
                   </button>
-                }
-              >
-                <button type="button" class="btn akv-col" aria-label="Show beside Inbox" title="Show beside Inbox (Esc)" onClick={showBeside}>
-                  <Ic i="i-beside" class="ic s" />
-                  <span class="akv-col-w">Show beside Inbox</span>
-                </button>
-              </Show>
-            </nav>
-          </Show>
+                </>
+              }
+            >
+              <ScreenTrail shape="stacked" onGo={goUp} />
+            </Show>
+            <Show when={besideAgain()}>
+              <button type="button" class="btn akv-col" aria-label="Show beside Inbox" title="Show beside Inbox (Esc)" onClick={showBeside}>
+                <Ic i="i-beside" class="ic s" />
+                <span class="akv-col-w">Show beside Inbox</span>
+              </button>
+            </Show>
+          </div>
         }
       >
-        <header class="pgh">
-          <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-            <Ic i="i-back" />
-          </button>
-          <h1 class="tt who one akv-t" tabindex="-1" title={q.row() ? q.title() : undefined}>
+        <header class="pgh u-trail-h">
+          <ScreenTrail shape="stacked" onGo={goUp} />
+          <h1 class="tt who one akv-t u-trail-who" tabindex="-1" title={q.row() ? q.title() : undefined}>
             <bdi>{q.row() ? q.title() : "Ask"}</bdi>
           </h1>
           {actions()}
@@ -874,8 +862,8 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
         fallback={
           <div class="akv-nf" hidden={!late()}>
             <p class="nil">Ask not found</p>
-            <button type="button" class="btn" onClick={back}>
-              {backName()}
+            <button type="button" class="btn" onClick={backToList}>
+              Back to Inbox
             </button>
           </div>
         }
@@ -898,7 +886,7 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                   </span>
                 </Show>
                 <ProjectTag project={q.projectId() || null} />
-                <span class="q akv-from">{[q.who(), str(q.thread()?.title) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ")}</span>
+                <span class="q akv-from">{[q.who(), str(q.thread()?.title) && trailThread() !== str(q.row()?.thread) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ")}</span>
               </div>
             </header>
             <div class="akv-b">

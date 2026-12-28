@@ -3901,8 +3901,10 @@ pub struct ThreadRegister {
     ///
     /// Longer is cut at a word, and the answer says so. Left out (or blank)
     /// after, the registered one stays.
+    // Its most is said in its words alone, never as `maxLength`: a harness
+    // that checks a call against the schema first (Pi's) would refuse what
+    // the record cuts.
     #[serde(default, deserialize_with = "null_as_default")]
-    #[schemars(length(max = 180))]
     pub short_desc: String,
     /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
     /// out, kept; `[]` clears (read-only work); a list replaces.
@@ -8875,7 +8877,7 @@ commands! {
     "integration.update" => IntegrationUpdate(IntegrationUpdate), Member, None, "Change a connected integration's machine, way in, vault lock or switch; only the owner sets whether threads elsewhere may reach it (`proxy_allowed`).";
     "integration.disconnect" => IntegrationDisconnect(IntegrationDisconnect), Member, None, "Disconnect an integration: its profiles, every place's access to it and every Allow once grant of it go with it, and its open access requests are answered no.";
     "integration.profile_add" => IntegrationProfileAdd(IntegrationProfileAdd), Member, None, "Add a named profile to a connected integration: account, machine keeping its sign-in (one per machine for a local tool like Docker), tier and, for a forge, clone mode. Slug is unique per integration. Signed-in profiles start unchecked and unused until `integration.profile_test` (Test connection in Settings) passes.";
-    "integration.profile_update" => IntegrationProfileUpdate(IntegrationProfileUpdate), Member, None, "Change a profile's name, slug, account, server, machine, tier or Git settings.";
+    "integration.profile_update" => IntegrationProfileUpdate(IntegrationProfileUpdate), Member, None, "Change a profile's name, slug, account, server, machine, tier or Git settings. A new slug signs it out on its machines, unless Pill keeps its sign-in.";
     "integration.profile_remove" => IntegrationProfileRemove(IntegrationProfileRemove), Member, None, "Remove a profile: every place's grant of it and every Allow once grant of it go with it.";
     "integration.set_access" => IntegrationSetAccess(IntegrationSetAccess), Member, None, "Set what one place (a project, or Personal & Home) may use of one integration, whole: named profiles, each at a tier never past its own, or with `all_profiles` every profile, those added later too, at one tier. Nothing given takes its access away.";
     "integration.revoke_once" => IntegrationRevokeOnce(IntegrationRevokeOnce), Member, None, "End an Allow once grant now.";
@@ -10799,7 +10801,10 @@ mod tests {
         assert_eq!(a.title, "T");
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
         assert!(spec.args.get("required").is_none(), "{}", spec.args);
-        assert_eq!(spec.args["properties"]["short_desc"]["maxLength"], 180, "{}", spec.args);
+        // Hill-Climb 7D: the record cuts a long `short_desc`, so the schema
+        // says no `maxLength` to refuse it by.
+        assert_eq!(spec.args["properties"]["short_desc"]["type"], "string", "{}", spec.args);
+        assert!(spec.args["properties"]["short_desc"].get("maxLength").is_none(), "{}", spec.args);
     }
 
     /// HM-11b follow-up: `thread.register`'s `focus_paths` left out (or

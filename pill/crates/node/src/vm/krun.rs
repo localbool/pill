@@ -132,7 +132,7 @@ impl MicroVmDriver for KrunDriver {
 
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
         let program = self.helper.path().ok_or_else(|| anyhow::anyhow!("{HELPER} is not installed next to pill-node"))?;
-        let socket = spec.instance.join("guest.sock");
+        let socket = spec.guest_socket.clone();
         socket_fits(&socket)?;
         let mut params = super::darwin::boot_params(spec, &socket);
         if let Some(format) = &spec.kernel_format {

@@ -165,10 +165,10 @@ try {
         }
         if (onPhone) {
           // On a phone the column is the drawer. A View opened by its address (no screen it was opened from) steps out to
-          // the drawer on Back, with the View still the place shown.
+          // the drawer as the member goes back (a swipe, Android's Back), with the View still the place shown.
           await app.run(`(location.replace(${J(`#/p/${encodeURIComponent(w.project)}/view/`)} + ${J(encodeURIComponent(last))}), true)`);
           if (!(await shown(".vw-screen"))) return `${last} did not open`;
-          await press("Back");
+          await app.run("(__pillRoute.back(), true)");
         }
         return (await shown(".col li.vw-li > button.vw-row[aria-current=page]", 8_000)) ? null : "the open View's row is not marked in the column";
       },

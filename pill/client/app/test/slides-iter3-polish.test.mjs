@@ -13,12 +13,13 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, inflateRawSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(here, "../src/deliverables/office");
 const WASM = resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm");
 const J = JSON.stringify;
-const SRC = (f) => readFileSync(resolve(OFFICE, f), "utf8");
+const SRC = (f) => asEnglish(readFileSync(resolve(OFFICE, f), "utf8"), { tr: "" });
 
 const [W, JR, S, O, D] = await loadMany(["deliverables/office/wasmClient", "deliverables/office/opJournal", "deliverables/office/editSession", "deliverables/office/officeOps", "deliverables/office/deckModel"]);
 

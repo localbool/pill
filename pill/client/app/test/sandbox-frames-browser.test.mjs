@@ -65,7 +65,9 @@ async function bundle() {
     configFile: false,
     logLevel: "silent",
     root: resolve(HERE, ".."),
-    build: { write: false, minify: true, target: "es2022", lib: { entry, formats: ["es"], fileName: "frames" } },
+    // One file, as the page below is served: the words these modules reach (`t`) fetch the Chinese catalogs as chunks of
+    // their own in the app, and none is wanted here.
+    build: { write: false, minify: true, target: "es2022", lib: { entry, formats: ["es"], fileName: "frames" }, rolldownOptions: { output: { codeSplitting: false } } },
   });
   const chunks = (Array.isArray(out) ? out[0] : out).output.filter((o) => o.type === "chunk");
   assert.equal(chunks.length, 1, "one chunk");

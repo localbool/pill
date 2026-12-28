@@ -13,7 +13,7 @@ import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { AreaDef, GoTo } from "./Settings";
 import { SettingsAt } from "./Settings";
-import { Ic } from "../ui";
+import { Crumbs } from "../kit/Crumbs";
 import { shared, titleOf } from "./shared";
 
 export type { AreaDef, GoTo };
@@ -51,12 +51,9 @@ export function HostedSettings(props: { start: string[]; home: string; areas: ()
   return (
     <div class="uap-host" data-area={path()[0]}>
       <Show when={away()}>
-        <button type="button" class="u-btn uap-home" onClick={() => go(props.home)}>
-          <Ic i="i-back" class="ic s" />
-          {homeName()}
-        </button>
+        <Crumbs trail={[{ key: "home", to: null, run: () => go(props.home), label: homeName(), icon: { kind: "sprite", i: "i-gear" }, pending: false }]} />
       </Show>
-      <SettingsAt path={path()} go={go} leave={() => props.close?.()} areas={props.areas()} />
+      <SettingsAt path={path()} go={go} areas={props.areas()} />
     </div>
   );
 }

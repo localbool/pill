@@ -207,10 +207,6 @@ html[data-u-kb] .bd .app.r27>.th>.desk[data-desk=new]~.cmp{--_cmp-desk:20px}
 html:not([data-u-kb=native],[data-u-kb-bar=native]) [popover][data-keyboard]>.u-menu.u-menu-sheet[data-driver=pointer]{max-height:min(86dvh,calc(100% - var(--_sheet-gap)),calc(var(--visual-viewport-height,100dvh) - var(--_sheet-gap)))}
 html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu.u-menu-sheet[data-driver=pointer]),html:is([data-u-kb=native],[data-u-kb-bar=native]) [popover]:has(>.u-menu.u-menu-sheet[data-driver=pointer]){--keyboard-inset:var(--kb,0px) !important}
 .bd .app.r27>.th>.cmp>.comp>*{flex:none}
-.th .bk{display:none}
-/* A desktop's or an iPad's contextual Back (#31374): a thread and a run's own page show the Back the phone always
-   shows only while the sidebar's own is not on screen (wideBack / detailBack, #38479). */
-.th .bk.bk-on{display:inline-grid}
 /* ui-sdk opens every menu, popover and picker in the browser's top layer, placed against its trigger (flipped and
    shifted to stay in the window). The browser's own [popover] look (CanvasText on Canvas, a solid border, padding,
    centred by margin) is not the boards': the boards' panel rules draw it, and it takes its words' colour from the frame */
@@ -369,7 +365,6 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
    drawn under the drawer across every row of its grid. */
 .bd .app.r27.phn.side>:is(.main,.th){display:none}
 .app.r27.phn:not(.side,[data-tx-peek=side],[data-swb-peek=side])>:is(.sh,.rail,.col){display:none}
-.app.r27.phn .th .bk{display:inline-grid}
 .bd .app.r27.phn .col .row{height:44px}
 /* A row with words grows with them (board9c.css: 44 with 12px above and below, a wrapped title 64): held to 44 its second
    line ran 20px out of the row, over the next one. */
@@ -473,7 +468,7 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
 .app.r27>.th>.cmp{padding-top:8px;background:var(--ground)}
 .comp textarea{scrollbar-width:none}
 .comp textarea::-webkit-scrollbar{display:none}
-/* Unified phone side gutter and back-chevron inset across screens.css and board9c.css */
+/* Unified phone side gutter across screens.css and board9c.css */
 .bd .app.r27.phn{--phx:16px;--pgx:var(--phx)}
 .bd .app.r27.phn:not(.side){padding:0}
 /* `margin-inline`: a board pane's 20px start margin (screens.css) taken back on the side it is on, either way it reads. */
@@ -485,8 +480,8 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .bd .app.r27.phn>.main>.sec.in{margin-inline:0}
 .bd .app.r27.phn>.main>.mb{padding-inline:0}
 .bd .app.r27.phn>.main>.pgh{--pgx:var(--phx);margin-inline:calc(var(--phx) * -1);padding:6px 6px 0 0}
-.bd .app.r27.phn>.main>.pgh>.ib:first-child,.bd .app.r27.phn>.th>.thh>.ib.bk:first-child,.bd .app.r27.phn .srp .pgh>.ib:first-child{box-sizing:border-box;width:44px;min-width:44px;height:44px;margin:0 calc(var(--phx) - 16px) 0 0;padding:0 0 0 calc(var(--phx) - 5.4px);place-items:center start;justify-content:flex-start}
-.bd .app.r27.phn>.main>.pgh>.ib:first-child>svg,.bd .app.r27.phn>.th>.thh>.ib.bk:first-child>svg,.bd .app.r27.phn .srp .pgh>.ib:first-child>svg{width:18px;height:18px}
+.bd .app.r27.phn>.main>.pgh>.ib:first-child,.bd .app.r27.phn .srp .pgh>.ib:first-child{box-sizing:border-box;width:44px;min-width:44px;height:44px;margin:0 calc(var(--phx) - 16px) 0 0;padding:0 0 0 calc(var(--phx) - 5.4px);place-items:center start;justify-content:flex-start}
+.bd .app.r27.phn>.main>.pgh>.ib:first-child>svg,.bd .app.r27.phn .srp .pgh>.ib:first-child>svg{width:18px;height:18px}
 /* The thread fills the frame's box, not the window: the frame's notch and dock padding stay inside --app-h, so the
    composer ends at the screen's foot rather than a notch's height below it. */
 .bd .app.r27.phn>.th{display:flex;flex-direction:column;height:100%;min-height:0;margin-inline:0;padding:0}
@@ -495,14 +490,13 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 .bd .app.r27>.th>.desk{z-index:1}
 /* the header never gives up height to a long transcript: a flex item with its own min-height loses the automatic
    one, so it shrank to 50 and its last line (the outcome) slid under the first message */
-.bd .app.r27.phn>.th>.thh{flex:none;align-items:flex-start;gap:4px;min-height:50px;padding:6px 6px 8px 0}
+.bd .app.r27.phn>.th>.thh{flex:none;align-items:flex-start;gap:4px;min-height:50px;padding-block:6px 8px;padding-inline:var(--phx) 6px}
 /* On a phone the transcript scrolls right up under the header (a file's card head, `Rev 1` and all, meets the state
    word): the header ends on the line drawn between ground and panels, never only the faint hairline, with room above it. */
 .bd .app.r27.phn>.th>.thh{padding-bottom:10px;border-bottom:1px solid var(--u-line,var(--line))}
-/* A thread's and a run's head, on every frame (owner, iPad: Back sat 4px above New discussion): Back, the title's first
-   line and the head's own buttons share one middle line. The head holds its buttons at its top; the title's first line
-   is laid on their middle, not the head's whole stack (a phone centred Back on title, crumbs and quiet line together,
-   8px and more under the title). A mouse's 32px buttons: the 26px line 3px down. A finger's 44px ones (a phone, an iPad):
+/* A thread's and a run's head, on every frame: the title's first line and the head's own buttons share one middle
+   line, under the trail where there is one (trail-heads.css). The head holds its buttons at its top; the title's first line
+   is laid on their middle, not the head's whole stack. A mouse's 32px buttons: the 26px line 3px down. A finger's 44px ones (a phone, an iPad):
    the title's own 44px press lays its first line there (inline-rename.css), so nothing pads it here (tablet-touch.css). */
 .bd .app.r27:not(.phn)>.th>.thh>.who{padding-top:3px}
 .bd .app.r27.phn>.th>.thh>.who{padding-top:0}
@@ -571,20 +565,10 @@ html[data-u-kb] .bd .app.r27.phn>.main:not(:where(.tm-host)):has(.u-phone-foot){
 /* Outcome: Find input, More menu, inline forms, phone spacing */
 .s10e .mh>.srch{order:1;flex:0 1 240px;margin-left:auto}
 .s10e .mh>.omb{order:2;flex:none}
-.s10e .mh>.pto,.s10e .mh>.cnt{flex-basis:100%;order:10}
+.s10e .mh>.cnt{flex-basis:100%;order:10}
 .s10e .srch input{font:var(--t-ui);background:transparent}
 .s10e .omf{margin:8px 0 12px}
-.s10e .pgh+.pto,.s10e .pgh+.cnt{margin-top:4px}
-.s10e .pto+.cnt{margin-top:6px}
-/* "Part of <parent>": the parent's name sits in the sentence as a text-height link (no 32px inline-flex box), so it
-   keeps the space before it and the label's baseline in every engine; a long name wraps on the link's own lines.
-   The line keeps the height the 32px (44px phone) button gave it, and the link's hit area fills that height. If the
-   line is ever laid out as a flex row (screens.css .lh>.q once did), it still gets a gap and a shared baseline. */
-.s10e .pto{padding-block:6px;column-gap:.25em;align-items:baseline;flex-wrap:wrap}
-.s10e .pto>.ln{position:relative;display:inline-block;max-width:100%;min-height:0;margin-left:.15em;vertical-align:baseline}
-.s10e .pto>.ln::before{content:"";position:absolute;inset:-6px -4px}
-.phn .s10e .pto{padding-block:12px}
-.phn .s10e .pto>.ln::before{inset:-12px -4px}
+.s10e .pgh+.cnt{margin-top:4px}
 .phn .s10e>.srch{margin:8px 0 12px}
 
 /* Project page & Project settings icon chip */
@@ -681,25 +665,6 @@ html[data-u-kb] .bd .hp.upop.pksh{padding-bottom:16px}
 @media (max-width:1199px) and (min-width:768px){
   .bd .app.r27{column-gap:20px}
 }
-
-/* A helper's lineage over its title: the threads it was started from, quiet, each a way back up (the header's own .lk).
-   One line that scrolls sideways, so crumbs never stack; the list's own padding holds each crumb's tall hit area
-   (margins take it back out of the layout), so no two hit areas meet and the scroller does not clip them. */
-/* Over the title it leans on, so the title (which taps to nothing) never takes a crumb's tap. */
-.lin{position:relative;z-index:1}
-.lin>ol{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;margin:-6px 0 -4px;padding:6px 0;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;list-style:none;color:var(--text-2);font:var(--t-ui)}
-.lin>ol::-webkit-scrollbar{display:none}
-.lin li{display:inline-flex;flex:none;align-items:center;gap:4px}
-.lin li>.ic{flex:none;opacity:.7}
-.lin .lk{display:inline-flex;align-items:center;gap:4px;max-width:24ch;min-width:0;min-height:0;margin:-6px 0;padding:6px 0;color:inherit}
-.lin .lk>.lt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-decoration:underline 1px transparent;text-underline-offset:3px;transition:text-decoration-color .12s ease-out}
-/* A crumb is a link back up: the first leads with an arrow, and each takes the text colour and an underline under the pointer. */
-
-.lin .lk:hover{color:var(--text)}
-.lin .lk:hover>.lt{text-decoration-color:currentColor}
-/* A phone's 44px: the header leaves 10px over the crumbs, so the rest of the tap area hangs below, over the title. */
-.phn .lin>ol{margin:-10px 0 -12px;padding:10px 0 14px}
-.phn .lin .lk{margin:-10px 0 -14px;padding:10px 0 14px}
 
 /* The composer's row two holds nothing when a project thread has no place to choose. */
 .comp-r:not(:has(*)){display:none}

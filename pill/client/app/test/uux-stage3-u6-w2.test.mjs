@@ -4,9 +4,9 @@
 //           sight; the list goes behind "Docs" under 720px of pane, "Edit" into "More" under 480px;
 //   Wiki 5  "On this doc" a 200px column in the margin from 1520px of pane, the reading column not moving; else a menu;
 //   Wiki 6  the phone: the list a root, a page a pushed screen with its title in the bar alone, "Edit" first under
-//           "More", "About this doc" at its end, Back one place at a time (ruling 51);
+//           "More", "About this doc" at its end, its trail in the bar (ruling 51);
 //   Wiki 7  sub-wikis: the tree, names and counts from the slugs, the list's order, nested ones closed unless on the
-//           way, the 12px step for four levels, search over pages and sub-wikis, the trail, and the move picker;
+//           way, the 12px step for four levels, search over pages and sub-wikis, and the move picker;
 //   Wiki 9  Hive Review: one control, choices sent as made with no Save, Start then "Started" and "Already running";
 //   and U6-W1's residuals R1 (the zero-weight chip exclusion), N3 and N4.
 // The pure parts (`wiki/words`, `wiki/wikiLinks`) are run; the rules are read from the stylesheet and the sources.
@@ -251,17 +251,17 @@ test("Review 1 P1-4 and N2: a hostile heading or title line is read in linear ti
 // ---- Wiki 6: the phone ----------------------------------------------------------------------------------------------
 
 test("Wiki 6: the list is a root, its name alone in the bar with Hive Review and New doc; no screen says its name twice", () => {
-  // A project's wiki is pushed from the project's page (spec #31374): Back to where it was opened from, then its name
-  // in the bar's voice, Hive Review and New doc.
-  assert.match(wiki, /aria-label=\{rootBackLabel\(\)\} title=\{rootBackLabel\(\)\} onClick=\{rootBack\}>[\s\S]{0,200}<ContactBack icon \/>[\s\S]{0,300}<h1 class="wk-pushn">\{isProject\(\) \? "Wiki" : wikiTitle\(\)\}<\/h1>[\s\S]{0,200}<HiveReviewButton project=\{id\(\)\} class="wk-btn wk-hive wk-quiet" \/>[\s\S]{0,300}aria-label="New doc"/);
+  // Its trail, then its name in the bar's voice, Hive Review and New doc.
+  assert.match(wiki, /<Trail shape="inline" \/>\s*<h1 class="wk-pushn">\s*Wiki[\s\S]{0,400}<HiveReviewButton project=\{id\(\)\} class="wk-btn wk-hive wk-quiet" \/>[\s\S]{0,300}aria-label="New doc"/);
   has(rule(".wk.wk-ph .wk-rootn"), "font", "var(--u-t-title)");
   has(rule(".wk.wk-ph .wk-pushn"), "font", "var(--u-t-bar)");
   has(rule(".wk.wk-ph .wk-pushn"), "text-overflow", "ellipsis");
   // A page's body does not say its title again on the phone: the bar's name carries the title and its focus.
-  assert.match(wiki, /<Show when=\{!props\.phone\}>\s*<Trail scope=\{props\.scope\} path=\{slug\(\)\} \/>\s*<PaneHead id="wk-dt"/);
+  assert.match(wiki, /<Show when=\{!props\.phone\}>\s*<PaneHead id="wk-dt"/);
   assert.match(wiki, /<h1 class="wk-pushn" id=\{making\(\) \? undefined : folder\(\) !== null \? "wk-ovt" : "wk-dt"\}/);
   // A sub-wiki's: the header holds the overview's summary alone there, and is left out where there is none.
-  assert.match(folderSrc, /<Show when=\{!props\.phone \|\| summary\(\)\}>\s*<header class="wk-dh">\s*<Show when=\{!props\.phone\}>\s*<Trail /);
+  assert.match(folderSrc, /<Show when=\{!props\.phone \|\| summary\(\)\}>\s*<header class="wk-dh">\s*<Show when=\{!props\.phone\}>\s*<PaneHead id="wk-ovt"/);
+  assert.doesNotMatch(folderSrc, /<Trail /, "its trail is the wiki's, over the reading column");
   // The search field is 44px on the phone.
   assert.match(flat, /\.wk\.wk-ph \.wk-search input,[^{]*\{height:44px\}/);
 });
@@ -280,15 +280,10 @@ test("Wiki 6: Edit is first under More on the phone (and in a pane too narrow fo
   assert.equal(W.placeWords("runbooks/recovery").shown, "Runbooks, Recovery");
 });
 
-test("Wiki 6: Back goes one step, and from a screen opened by its address to the sub-wiki it sits in, or the list", () => {
-  assert.match(wiki, /goBack\(wikiPlace\(props\.scope, u \? \{ folder: u \} : \{\}\)\)/);
-  assert.match(wiki, /if \(s\) return folderOf\(s\) \|\| null;/);
-  assert.match(wiki, /return f \? folderOf\(f\) \|\| null : null;/);
-  // Back stays an icon, named for where it goes ("Back to Runbooks"; K14's backLabel).
-  // M1: named for where it really goes: the screen it was opened from, else the place it sits in.
-  assert.match(wiki, /return backName\(up\(\) \? subName\(up\(\)!\) : "Wiki"\);/);
-  assert.match(wiki, /class="wk-ib wk-back" aria-label=\{backLabel\(\)\} title=\{backLabel\(\)\}/);
-  // The drawer's Back on the list is gone: the list is a root (the dock is under it).
+test("Wiki 6: a doc's trail holds the sub-wikis it sits in, then the list; the bar has no Back", () => {
+  assert.match(wiki, /<Trail shape="inline" \/>\s*<h1 class="wk-pushn" id=/);
+  assert.doesNotMatch(wiki, /wk-back|i-back/);
+  // The list is a root (the dock is under it).
   assert.doesNotMatch(wiki, /setDrawer/);
 });
 
@@ -432,16 +427,6 @@ test("Wiki 7: search over pages and sub-wikis keeps the typed text and folds a p
   assert.equal(W.searchWiki(deep, "drill").status, "1 doc, 1 sub-wiki");
   // The typed text is the list's own signal: opening a hit leaves it as typed.
   assert.doesNotMatch(wiki.slice(wiki.indexOf("const pick = "), wiki.indexOf("const toList")), /setQuery/);
-});
-
-test("Wiki 7: the trail: a link a sub-wiki from the top down, none for a top page, the middle folded past four parts", () => {
-  assert.deepEqual(W.trailOf("about"), { head: [], folded: [], tail: [] });
-  assert.deepEqual(W.trailOf("runbooks/recovery/restore-a-backup").head.map((p) => p.name), ["Runbooks", "Recovery"]);
-  assert.deepEqual(W.trailOf("runbooks/recovery").head.map((p) => p.folder), ["runbooks"], "a sub-wiki's trail stops above it");
-  const t = W.trailOf("a/b/c/d/e/page");
-  assert.deepEqual([t.head, t.folded, t.tail].map((x) => x.map((p) => p.name)), [["A"], ["B", "C"], ["D", "E"]]);
-  has(rule(".wk .wk-tl"), "height", "24px");
-  assert.match(folderSrc, /<Menu\s+label=\{`\$\{x\(\)\.folded\.length\} more sub-wikis`\}/);
 });
 
 test("Wiki 7: the sub-wiki's screen: Sub-wikis and Pages rows of 48px, the overview under a rule; More holds Move folder and Write an overview", () => {
@@ -697,7 +682,7 @@ test("Review 1 P1-3: re-picking the page on show (a same-address go) never reset
   assert.match(wiki, /const shownSlug = \(\) => slug\(\) \?\? \(folder\(\) === null && !phone\(\) && open\(\) \? str\(open\(\)!\.slug\) : null\);/);
 });
 
-test("Review 1 P2-1: under a finger every list, picker and sheet control is the tap height, the trail a 44px press area", () => {
+test("Review 1 P2-1: under a finger every list, picker and sheet control is the tap height", () => {
   has(rule(".wk .wk-row"), "min-height", "var(--u-row)");
   has(rule(".wk .wk-shl"), "min-height", "var(--u-row)");
   has(rule(".wk .wk-nr"), "min-height", "var(--u-row)");
@@ -708,9 +693,6 @@ test("Review 1 P2-1: under a finger every list, picker and sheet control is the 
   has(rule(".wkm .wkm-pl"), "min-height", "var(--u-row)");
   has(rule(".wkm .wk-btn"), "height", "var(--u-tap)");
   has(rule(".wkr .wk-btn"), "height", "var(--u-tap)");
-  const coarse = block("@media (pointer:coarse)");
-  has(rule(".wk .wk-tl::before", coarse), "inset", "calc((24px - var(--u-tap)) / 2) -8px");
-  has(rule(".wk .wk-tl", coarse), "min-width", "calc(var(--u-tap) - 16px)");
   // None of the rules this wave added writes a fixed 32px, 28px or 24px height.
   for (const sel of [".wk .wk-row", ".wk .wk-shl", ".wk .wk-nr", ".wk .wk-nn", ".wk .wk-nc", ".wk .wk-tocl", ".wkm .wkm-pl", ".wkm .wk-btn", ".wkr .wk-btn"]) {
     assert.doesNotMatch(rule(sel), /(min-)?height:(32|28|24)px/, sel);
@@ -756,9 +738,7 @@ test("Review 1 P2-4: a sub-wiki's overview opens its screen and keeps every acti
   assert.match(wiki, /<FlagForm scope=\{props\.scope\} slug=\{str\(ov\(\)\.slug\)\}/);
 });
 
-test("Review 1 minors: Back names where it goes, breakpoints floor, focus lands, dead code gone, picker words and places", () => {
-  // M1: Back says the screen it returns to.
-  assert.match(wiki, /const prev = shownPreviousPlace\(\);/);
+test("Review 1 minors: breakpoints floor, focus lands, dead code gone, picker words and places", () => {
   // M2: the pane's width is floored, as the CSS thresholds read it.
   assert.match(wiki, /setPaneW\(Math\.floor\(e\.contentRect\.width\)\)/);
   // M3: a sub-wiki opened lands on its name; the flag form gives the focus back.

@@ -1281,7 +1281,7 @@ export { paneWidth };
  * pane (`.main.akn`) and its list (`.akn-l`) are read the same way beside a sidebar (`ge600`, `ge900`, `le639.98`,
  * `le899.98`, `ge640`).
  */
-export const PANE_TOKENS = ["le460", "le520", "ge640", "lt212", "lt236", "lt252", "lt288", "ge600", "ge900", "le639.98", "le899.98", "le359.98"] as const;
+export const PANE_TOKENS = ["le460", "le520", "ge640", "lt212", "lt236", "ge600", "ge900", "le639.98", "le899.98", "le359.98"] as const;
 
 /** The tokens that hold at a content box `w` px wide, in `PANE_TOKENS` order, space separated. */
 export function paneTokens(w: number): string {

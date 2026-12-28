@@ -49,9 +49,11 @@ import { useDeliverableHost } from "../hostContext";
 import { reachTracker } from "./pinReach";
 import { TICKET_IDLE_MS, isTicketAddress, readRanOut, remintGuard, viewKey } from "./remint";
 import { mayDraw } from "./imageDraw";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** What a picture whose read broke off says. */
-const DIDNT_LOAD = "This picture didn’t load";
+const didntLoad = () => t("deliverables.image.notLoaded");
 
 /**
  * Where the picture stands. `lost`: an SVG whose read of a ticket's address failed as a ticket that ran out does (the
@@ -96,11 +98,11 @@ function usePictureSrc(props: DeliverableAdapterProps, address: () => string, ag
         .then((bytes) => {
           if (!live) return;
           if (!bytes) return setSvg({ s: "tile", size: b.bytes.byteLength, load: false });
-          if (!isSvgBytes(bytes)) return setSvg({ s: "no", why: "This file isn’t an SVG drawing" });
+          if (!isSvgBytes(bytes)) return setSvg({ s: "no", why: t("deliverables.image.thisFileIsntAnSvgDrawing") });
           // `fileUrl` makes an SVG's address `data:`, never `blob:`.
           setSvg({ s: "ok", src: fileUrl(bytes, SVG) });
         })
-        .catch(() => live && setSvg({ s: "no", why: "This SVG couldn’t be opened" }));
+        .catch(() => live && setSvg({ s: "no", why: t("deliverables.image.thisSvgCouldntBeOpened") }));
       return () => void (live = false);
     },
   );
@@ -120,7 +122,7 @@ function usePictureSrc(props: DeliverableAdapterProps, address: () => string, ag
   });
   const src = (): Src => {
     if (ranged()) return raster();
-    if (via() === "url") return url() ? { s: "ok", src: url() } : { s: "no", why: "This picture has no address to read" };
+    if (via() === "url") return url() ? { s: "ok", src: url() } : { s: "no", why: t("deliverables.image.thisPictureHasNoAddressTo") };
     return svg();
   };
   return {
@@ -664,21 +666,21 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
 
   return (
     <div class="dla dla-image" data-placement={props.placement}>
-      <div class="dla-tools" role="toolbar" aria-label="Picture tools">
+      <div class="dla-tools" role="toolbar" aria-label={t("deliverables.image.pictureTools")}>
         {/* The zoom is one capsule, its figure between its two steps; Fit and Actual size stand beside it. */}
-        <ToolGroup label="Zoom" stepper>
-          <Tool icon="i-zoom-out" label="Zoom out" disabled={idle()} onClick={() => zoomBy(0.8)} />
+        <ToolGroup label={t("deliverables.zoom.zoom")} stepper>
+          <Tool icon="i-zoom-out" label={t("deliverables.zoom.out")} disabled={idle()} onClick={() => zoomBy(0.8)} />
           <span class="dla-readout dla-zoom" aria-live="polite">
             <bdi dir="ltr">{idle() ? "—" : `${Math.round(zoom() * 100)}%`}</bdi>
           </span>
-          <Tool icon="i-zoom-in" label="Zoom in" disabled={idle()} onClick={() => zoomBy(1.25)} />
+          <Tool icon="i-zoom-in" label={t("deliverables.zoom.in")} disabled={idle()} onClick={() => zoomBy(1.25)} />
         </ToolGroup>
-        <ToolGroup label="Size">
-          <Tool icon="i-fit" label="Fit" pressed={!idle() && fitted()} disabled={idle()} onClick={fit} />
-          <Tool icon="i-actual" label="Actual size" disabled={idle()} onClick={actual} />
+        <ToolGroup label={t("deliverables.build.size")}>
+          <Tool icon="i-fit" label={t("deliverables.image.fit")} pressed={!idle() && fitted()} disabled={idle()} onClick={fit} />
+          <Tool icon="i-actual" label={t("deliverables.image.actualSize")} disabled={idle()} onClick={actual} />
         </ToolGroup>
         <ToolSep />
-        <Tool icon="i-checker" label="Checkerboard" pressed={checker()} disabled={idle()} onClick={() => setChecker((c) => !c)} />
+        <Tool icon="i-checker" label={t("deliverables.image.checkerboard")} pressed={checker()} disabled={idle()} onClick={() => setChecker((c) => !c)} />
         {/* Width × height, always in that order: a figure isolated left to right, never turned by a right-to-left app
             (the readout itself keeps the bar's direction, so its place at the bar's end does not move). */}
         <Show when={natural()}>
@@ -718,15 +720,15 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
         <Show
           when={!broken() && drawable()}
           fallback={
-            <Show when={!tile() && !(broken() && unread())} fallback={<FileTile kind={deliverableExt(props.deliverable).toUpperCase() || "Picture"} icon="i-image" size={tile()?.size ?? props.revision?.byte_size ?? null} inline={props.placement === "inline"} action={tile()?.load ? { label: "Load picture", run: retry } : undefined} />}>
+            <Show when={!tile() && !(broken() && unread())} fallback={<FileTile kind={deliverableExt(props.deliverable).toUpperCase() || t("deliverables.image.picture")} icon="i-image" size={tile()?.size ?? props.revision?.byte_size ?? null} inline={props.placement === "inline"} action={tile()?.load ? { label: t("deliverables.image.loadPicture"), run: retry } : undefined} />}>
             <Show
               when={broken() === "load" && drawable()}
-              fallback={<Notice title="This picture can’t be shown" detail={src().s === "no" ? (src() as { why: string }).why : "The file isn’t a picture this browser can draw"} />}
+              fallback={<Notice title={t("deliverables.image.thisPictureCantBeShown")} detail={src().s === "no" ? (src() as { why: string }).why : t("deliverables.image.theFileIsntAPictureThis")} />}
             >
               {/* The workbook's own card (`OfficeView`): Try again, then Download. In a thread's card the crop is inert and a
                   tap opens the file (which mints afresh): no button it could never press. */}
-              <Show when={props.placement !== "inline"} fallback={<Notice title={DIDNT_LOAD} detail={DROPPED.detail} />}>
-                <DroppedCard why={DIDNT_LOAD} retry={retry} />
+              <Show when={props.placement !== "inline"} fallback={<Notice title={didntLoad()} detail={DROPPED.detail} />}>
+                <DroppedCard why={didntLoad()} retry={retry} />
               </Show>
             </Show>
             </Show>
@@ -734,7 +736,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
         >
           <Show when={waiting()}>
             <Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} inline={props.placement === "inline"} wait={
-            <div class="dla-media-wait dla-img-wait" role="status" aria-label="Loading picture">
+            <div class="dla-media-wait dla-img-wait" role="status" aria-label={t("deliverables.image.loadingPicture")}>
               <span class="dla-media-wait-i" aria-hidden="true">
                 <Glyph i="i-img" />
               </span>
@@ -776,15 +778,15 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
                   {(w) => (
                     <>
                       <img class="dla-under" src={w().fileUrl} alt="" draggable="false" decoding="async" referrerpolicy="no-referrer" onError={() => props.onCompareViewLost?.()} style={{ "clip-path": `inset(0 ${100 - cut()}% 0 0)` }} />
-                      <span class="dla-cut-word" data-side="before" data-off={cut() < 14 ? "" : undefined}>{`Rev ${w().revision.seq}`}</span>
+                      <span class="dla-cut-word" data-side="before" data-off={cut() < 14 ? "" : undefined}>{t("deliverables.rev.is", { n: String(w().revision.seq) })}</span>
                       <span class="dla-cut-word" data-side="after" data-off={cut() > 86 ? "" : undefined}>
-                        {props.revision ? (props.revision.state === "proposed" ? `Proposed rev ${props.revision.seq}` : `Rev ${props.revision.seq}`) : "Current"}
+                        {props.revision ? (props.revision.state === "proposed" ? t("deliverables.rev.proposed", { n: String(props.revision.seq) }) : t("deliverables.rev.is", { n: String(props.revision.seq) })) : t("deliverables.bar.current")}
                       </span>
                       <div
                         class="dla-cut"
                         role="slider"
                         tabindex="0"
-                        aria-label={`Rev ${w().revision.seq} shown`}
+                        aria-label={t("deliverables.image.revShown", { n: String(w().revision.seq) })}
                         aria-valuemin="0"
                         aria-valuemax="100"
                         aria-valuenow={String(Math.round(cut()))}
@@ -819,7 +821,7 @@ function ImageView(props: DeliverableAdapterProps): JSX.Element {
                         data-selected={props.selectedNoteId === m.note.id ? "" : undefined}
                         data-resolved={m.note.status === "resolved" ? "" : undefined}
                         style={box(m.sel)}
-                        aria-label={`Note ${m.n}`}
+                        aria-label={t("deliverables.note.numbered", { n: String(m.n) })}
                         // A press on the painted number or box is the pin's; on its finger reach, the view's.
                         onPointerDown={(e) => reach.pin(e, m.note.id)}
                         // A drag from its reach that a finger's own slop still clicks is the view's drag, never the note.

@@ -17,8 +17,11 @@ import { useRow, useRows } from "../sync";
 import { fullTime } from "../times";
 import { Ic, now, str } from "../ui";
 import { dataWord, freshnessOf, pendingActions, titleOf, whenWords, type ViewAction, type ViewDataset, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import "../i18n/catalogs/en/viewRows";
+import { t } from "../i18n/t";
 
-const NO_DATA = dataWord("never-ran");
+const noData = () => dataWord("never-ran");
 
 /** What a machine reads, left to right on any page. */
 const Code = (props: { children: JSX.Element }): JSX.Element => (
@@ -32,27 +35,28 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
   const m = useModel();
   const nodes = useRows("node", () => ({ kind: "node" }));
   const thread = useRow("thread", () => props.view.created_by_thread);
-  const machine = (id: string) => str(nodes().find((n) => n.id === id)?.name) || "A machine";
-  const sidebar = () => (props.view.project ? str(m.projects().find((p) => p.id === props.view.project)?.name) || "A project" : "Home");
+  const machine = (id: string) => str(nodes().find((n) => n.id === id)?.name) || t("views.about.aMachine");
+  const sidebar = () => (props.view.project ? str(m.projects().find((p) => p.id === props.view.project)?.name) || t("views.about.aProject") : t("viewRows.home"));
   const waiting = createMemo(() => new Set(pendingActions(props.view).map((a) => a.name)));
   const datasets = createMemo(() => [...new Set(props.view.actions.map((a) => a.dataset).filter((d): d is string => !!d))]);
-  const state = (a: ViewAction) => (!a.target_node ? "No machine" : waiting().has(a.name) ? "Waits for approval" : "Approved");
-  const stands = (d: ViewDataset) => (d.waiting ? "Waits for its machine" : dataWord(d.state));
+  const approved = (a: ViewAction) => !!a.target_node && !waiting().has(a.name);
+  const state = (a: ViewAction) => (!a.target_node ? t("views.about.noMachine") : waiting().has(a.name) ? t("views.about.waitsForApproval") : t("views.about.approved"));
+  const stands = (d: ViewDataset) => (d.waiting ? t("views.about.waitsForItsMachine") : dataWord(d.state));
   /** When its data last came, never when a refresh failed; else that it has none, unless that is how it stands. */
-  const filled = (d: ViewDataset) => (d.at ? freshnessOf(d.at, now()) : stands(d) === NO_DATA ? "" : NO_DATA);
+  const filled = (d: ViewDataset) => (d.at ? freshnessOf(d.at, now()) : stands(d) === noData() ? "" : noData());
   const settled = (d: ViewDataset) => !d.waiting && (d.state === "fresh" || d.state === "refreshing");
   const facts = (): Fact[] => [
-    { k: "Sidebar", v: sidebar() },
-    { k: "Address", v: <Code>{props.view.slug}</Code> },
-    { k: "Version", v: <span class="num">{`v${props.view.version}`}</span> },
-    { k: "Last updated", v: <span title={fullTime(props.view.updated_at)}>{whenWords(props.view.updated_at, now())}</span> },
+    { k: t("views.about.sidebar"), v: sidebar() },
+    { k: t("views.about.address"), v: <Code>{props.view.slug}</Code> },
+    { k: t("views.about.version"), v: <span class="num">{`v${props.view.version}`}</span> },
+    { k: t("views.about.lastUpdated"), v: <span title={fullTime(props.view.updated_at)}>{whenWords(props.view.updated_at, now())}</span> },
     ...(props.view.created_by_thread
       ? [
           {
-            k: "Made in",
+            k: t("views.about.madeIn"),
             v: (
               <button type="button" class="vw-link" onClick={() => (props.onClose(), openThread(props.view.created_by_thread!, props.view.project))}>
-                {str(thread()?.title).trim() || "Its thread"}
+                {str(thread()?.title).trim() || t("views.about.itsThread")}
               </button>
             ),
           },
@@ -62,7 +66,7 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
       ? []
       : [
           {
-            k: "Data",
+            k: t("views.about.data"),
             v: datasets().length ? (
               <ul class="vw-names">
                 <For each={datasets()}>
@@ -74,22 +78,22 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
                 </For>
               </ul>
             ) : (
-              "None"
+              t("views.about.none")
             ),
           },
         ]),
   ];
-  const copyId = async () => toast((await copyText(props.view.id)) ? "Copied" : "Copying did not work. Select it and copy by hand.");
+  const copyId = async () => toast((await copyText(props.view.id)) ? t("views.copied") : t("views.copyFailed"));
   return (
-    <Sheet open={props.open} title="About this view" label={`About ${titleOf(props.view)}`} onClose={props.onClose} class="vw-sheet vw-about" foot={<Btn icon="i-copy" onClick={() => void copyId()}>Copy ID</Btn>}>
+    <Sheet open={props.open} title={t("views.about.aboutThisView")} label={t("views.about.titled", { title: titleOf(props.view) })} onClose={props.onClose} class="vw-sheet vw-about" foot={<Btn icon="i-copy" onClick={() => void copyId()}>{t("views.about.copyId")}</Btn>}>
       <div class="vw-set u-on-float">
-        <Facts facts={facts()} label="About this view" />
+        <Facts facts={facts()} label={t("views.about.aboutThisView")} />
       </div>
       <Show when={props.sets?.length}>
         <h3 class="vw-h3">
-          Data <span class="vw-n num">{props.sets?.length}</span>
+          {t("views.about.data")} <span class="vw-n num">{props.sets?.length}</span>
         </h3>
-        <ul class="vw-ledger vw-set u-on-float" aria-label="Data">
+        <ul class="vw-ledger vw-set u-on-float" aria-label={t("views.about.data")}>
           <For each={props.sets ?? []} keyed={(d) => d.name}>
             {(d) => (
               <li class="vw-lrow">
@@ -120,9 +124,9 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
       </Show>
       <Show when={props.view.actions.length}>
         <h3 class="vw-h3">
-          Actions <span class="vw-n num">{props.view.actions.length}</span>
+          {t("views.about.actions")} <span class="vw-n num">{props.view.actions.length}</span>
         </h3>
-        <ul class="vw-ledger vw-set u-on-float" aria-label="Actions">
+        <ul class="vw-ledger vw-set u-on-float" aria-label={t("views.about.actions")}>
           <For each={props.view.actions}>
             {(a) => (
               <li class="vw-lrow">
@@ -133,7 +137,7 @@ export function AboutSheet(props: { open: boolean; view: ViewRow; sets: readonly
                   <Show when={a.target_node}>{(id) => <span class="vw-ls">{machine(id())}</span>}</Show>
                 </span>
                 <span class="vw-le">
-                  <span class="u-chip" data-needs={state(a) === "Approved" ? undefined : ""}>
+                  <span class="u-chip" data-needs={approved(a) ? undefined : ""}>
                     {state(a)}
                   </span>
                 </span>

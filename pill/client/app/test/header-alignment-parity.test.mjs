@@ -1,15 +1,16 @@
 // Header alignment parity (waves/active #32652): on the desktop frame (`html[data-u-at="desk"]`: a desktop, an iPad)
 // every pane's bar holds the pane's own edges, as Settings' did first (#27874, settings-header-alignment.test.mjs):
-//   - a channel conversation's bar (`.s10k .ccbar`): Back 8px from the pane's start (inside its 1px rule), its box a
-//     real target (32 under a mouse, 44 under a finger), what follows it 4px after it (0 under a finger): a contact's
-//     name, a group's icon (its name 8px on), or the field renaming either; the tools ending 16px from the pane's end,
-//     with the contact column beside the transcript (`.ccw`) or without it; the transcript's column stays centred;
+//   - a channel conversation's bar (`.s10k .ccbar`): what it starts with 16px from the pane's start (inside its 1px
+//     rule), the screens above it where they are drawn (their boxes 24 high under a mouse, 44 under a finger) and right
+//     after them a contact's name, a group's icon (its name 8px on), or the field renaming either; the tools ending 16px
+//     from the pane's end, with the contact column beside the transcript (`.ccw`) or without it; the transcript's column
+//     stays centred;
 //   - every kit page's bar (`.u-page > .u-bar`), whatever its measure: a root page's name 16px from the pane's start
-//     (Routines' list, Channel setup, Usage), a pushed page's Back 8px from it (a routine, New routine), the tools
+//     (Routines' list, Channel setup, Usage), a pushed page's trail there and its name right after it, the tools
 //     ending 16px from the pane's end, the column under the bar centred on its measure;
 //   - the offline strip (`> .sy-off`), put up by hand under a conversation's bar and a kit page's: the pane's width,
 //     right under the bar, its words 16px from the pane's start, Try again ending 16px from its end.
-// The phone (`html[data-u-at="phone"]`) is as it was: Back on the screen's edge, the bar's top over the safe area.
+// The phone (`html[data-u-at="phone"]`) is held to the same edge: the trail or the name on the 16, the bar's top over the safe area.
 //
 // Read from the files first, then drawn in a headless Chrome against a real hub (target/release/pill-hub and the
 // stand-in node; CHROME set) at a wide desktop (1728x1080, a mouse), a desktop (1440x900, a mouse), the 13-inch iPad
@@ -47,14 +48,13 @@ const geometry = {};
 
 test("the rules: a conversation's bar on the pane's edges, every kit page's bar on the desktop frame, the phone untouched", () => {
   const c = code(source("design/chat.css"));
-  // The bar: 8px to Back, the gutter to the tools' end, whatever the contact column; Back to the name 4 (0 under a finger).
-  // Logical edges (M4): the start's 8 and the end's gutter follow the writing direction.
-  assert.match(c, /\.s10k \.ccbar\{--cc-back-gap:4px;[^}]*padding-block:0;padding-inline:8px var\(--u-gutter\);/);
-  assert.doesNotMatch(c, /\.s10k \.ccbar\{[^}]*padding:0 var\(--u-gutter\) 0 8px/);
-  assert.match(c, /@media \(pointer:coarse\)\{\.s10k \.ccbar\{--cc-back-gap:0px\}\}/);
-  assert.match(c, /\.s10k \.ccbar>\.ccback\{[^}]*margin-inline-end:calc\(var\(--cc-back-gap\) - 8px\)/);
-  // No Back of its own beside the sidebar's (#38479): the name (or a group's icon) starts on the gutter, logically.
-  assert.match(c, /\.s10k \.ccbar:not\(:has\(>\.ccback\)\)\{padding-inline-start:var\(--u-gutter\)\}/);
+  // The bar: the gutter at both ends, whatever the contact column, on logical edges (M4).
+  assert.match(c, /\.s10k \.ccbar\{display:flex;[^}]*gap:8px;[^}]*padding-block:0;padding-inline:var\(--u-gutter\);/);
+  assert.doesNotMatch(c, /--cc-back-gap|\.ccback/);
+  // The trail's last crumb gives the bar's own gap back: what follows stands where its box ends.
+  const heads = code(source("design/trail-heads.css"));
+  assert.match(heads, /\.ccbar[^{]*\)\[data-trail="inline"\] > \.u-cr \{\s*margin-inline-end: calc\(var\(--trail-gap, 0px\) \* -1\);\s*\}/);
+  assert.match(heads, /\.ccbar[^{]*\)\[data-trail="inline"\] \{\s*--trail-gap: 8px;\s*\}/);
   assert.match(c, /\.s10k \.ccwhy\.cctop\{padding:8px var\(--u-gutter\);/);
   assert.match(c, /\.s10k \.ccnone\{[^}]*padding:24px max\(var\(--u-gutter\),calc\(\(100% - var\(--u-read\)\) \/ 2\)\);/);
   // The contact column's width no longer reaches the bar (it lost to the frame's own rule, and was 0 where it counted).
@@ -63,9 +63,8 @@ test("the rules: a conversation's bar on the pane's edges, every kit page's bar 
   // The transcript's column and its foot stay on the reading measure.
   assert.match(c, /\.s10k \.cccol\{[^}]*max-width:var\(--u-read\);[^}]*margin-inline:auto\}/);
   assert.match(c, /\.s10k \.ccfoot\{[^}]*padding:8px max\(var\(--u-gutter\),calc\(\(100% - var\(--u-read\)\) \/ 2\)\);/);
-  // The phone's bar as it was, and Back's pull towards the name undone there.
-  assert.match(c, /html\[data-u-at="phone"\] \.s10k \.ccbar,\.phn \.s10k \.ccbar\{padding:calc\(4px \+ var\(--u-safe-t, 0px\)\) 0 4px;min-height:calc\(var\(--u-bar\) \+ var\(--u-safe-t, 0px\)\)\}/);
-  assert.match(c, /html\[data-u-at="phone"\] \.s10k \.ccbar>\.ccback,\.phn \.s10k \.ccbar>\.ccback\{margin-inline-start:0;margin-inline-end:0;/);
+  // The phone's bar: over the safe area, its start on the gutter, its last tool on the edge.
+  assert.match(c, /html\[data-u-at="phone"\] \.s10k \.ccbar,\.phn \.s10k \.ccbar\{padding:calc\(4px \+ var\(--u-safe-t, 0px\)\) 0 4px;padding-inline-start:var\(--u-gutter\);min-height:calc\(var\(--u-bar\) \+ var\(--u-safe-t, 0px\)\)\}/);
   const u = code(source("design/unified.css"));
   assert.match(u, /html\[data-u-at="desk"\] \.u-bar \{\s*padding-inline: var\(--u-gutter\);\s*\}/);
   assert.doesNotMatch(u, /:is\(\.us-page, \.pjp\) > \.u-bar/);
@@ -87,9 +86,9 @@ const CHAT_GEO = `(() => {
   const bar = pane?.querySelector('.ccbar');
   const t = bar?.querySelector('#cc-t') ?? bar?.querySelector('.ccrn');
   if (!t) return null;
-  const back = bar.querySelector(':scope > .ccback');
+  const crumbs = [...bar.querySelectorAll(':scope > .u-cr .u-cr-a')].filter(shown);
+  const last = crumbs[crumbs.length - 1];
   const icon = bar.querySelector(':scope > .ccg');
-  const after = [...bar.children].slice([...bar.children].indexOf(back) + 1).find(shown);
   const tools = [...bar.querySelectorAll('.cctools > *')].filter(shown);
   const P = R(pane), B = R(bar), T = R(t);
   const L = P.left + pane.clientLeft, E = L + pane.clientWidth;
@@ -110,7 +109,7 @@ const CHAT_GEO = `(() => {
     renaming: t.classList.contains('ccrn'),
     border: pane.clientLeft,
     titleL: r(T.left - L),
-    back: shown(back) ? { l: r(R(back).left - L), w: r(R(back).width), h: r(R(back).height), gap: shown(after) ? r(R(after).left - R(back).right) : null, next: after?.getAttribute("class") ?? null } : null,
+    trail: last ? { l: r(R(crumbs[0].querySelector('.u-cr-g')).left - L), w: r(Math.min(...crumbs.map((e) => R(e).width))), h: r(Math.min(...crumbs.map((e) => R(e).height))), gap: r((shown(icon) ? R(icon) : T).left - R(last).right) } : null,
     icon: shown(icon) ? { l: r(R(icon).left - L), toName: r(T.left - R(icon).right) } : null,
     toolsEnd: tools.length ? r(E - Math.max(...tools.map((e) => R(e).right))) : null,
     barPad: [getComputedStyle(bar).paddingLeft, getComputedStyle(bar).paddingRight, getComputedStyle(bar).paddingTop],
@@ -132,7 +131,8 @@ const PAGE_GEO = `(() => {
   const bar = page.querySelector(':scope > .u-bar');
   const t = bar?.querySelector('.u-bar-t');
   if (!t) return null;
-  const back = bar.querySelector(':scope > .u-bar-back');
+  const crumbs = [...bar.querySelectorAll(':scope > .u-cr .u-cr-a')].filter(shown);
+  const last = crumbs[crumbs.length - 1];
   const tools = [...bar.querySelectorAll('.u-bar-tools > *')].filter(shown);
   const body = page.querySelector(':scope > .u-body');
   const col = body?.querySelector(':scope > .u-col');
@@ -154,7 +154,7 @@ const PAGE_GEO = `(() => {
     cls: page.className,
     title: t.textContent.trim(),
     titleL: r(T.left - P.left),
-    back: shown(back) ? { l: r(R(back).left - P.left), w: r(R(back).width), h: r(R(back).height), gap: r(T.left - R(back).right) } : null,
+    trail: last ? { l: r(R(crumbs[0].querySelector('.u-cr-g')).left - P.left), w: r(Math.min(...crumbs.map((e) => R(e).width))), h: r(Math.min(...crumbs.map((e) => R(e).height))), gap: r(T.left - R(last).right) } : null,
     toolsEnd: tools.length ? r(P.right - Math.max(...tools.map((e) => R(e).right))) : null,
     inkMidToBar: r(ink.left + ink.width / 2 - (B.left + B.width / 2)),
     clipped: t.scrollWidth > t.clientWidth + 1,
@@ -179,21 +179,23 @@ const VIEWS = [
 
 const near = (a, b, tol = 1) => a !== null && a !== undefined && Math.abs(a - b) <= tol;
 
-/** The desktop frame's checks of a bar: root (the name on the 16 edge) or pushed (Back at 8, its box, its gap). */
+/** The trail's first mark on the 16 edge (a finger's `…` has the start of its target over the gutter), each of its boxes
+ *  `box` high, what follows it where the last one ends. */
+function trailOn(bad, at, g, box) {
+  if (!g.trail) return bad.push(`${at} no trail on a pushed page`);
+  if (!near(g.trail.l, 16)) bad.push(`${at} the trail ${g.trail.l} from the pane's edge, not 16`);
+  if (!near(g.trail.h, box) || (box === 44 && g.trail.w < 43.5)) bad.push(`${at} a crumb's box ${g.trail.w}x${g.trail.h}, not ${box} high`);
+  if (!near(g.trail.gap, 0)) bad.push(`${at} the trail to the name ${g.trail.gap}, not 0`);
+}
+
+/** The desktop frame's checks of a bar: root (the name on the 16 edge) or pushed (the trail there, its boxes, the name after it). */
 function deskBar(bad, at, g, kind, finger) {
   if (g.at !== "desk") bad.push(`${at} not the desktop frame: ${g.at}`);
   if (g.overflowX) bad.push(`${at} runs sideways`);
   if (kind === "root") {
-    if (g.back) bad.push(`${at} a Back on a root page: ${J(g.back)}`);
+    if (g.trail) bad.push(`${at} a trail where everything above is on screen: ${J(g.trail)}`);
     if (!near(g.titleL, 16)) bad.push(`${at} the name ${g.titleL} from the pane's edge, not 16`);
-  } else if (!g.back) bad.push(`${at} no Back on a pushed page`);
-  else {
-    const box = finger ? 44 : 32;
-    const gap = finger ? 0 : 4;
-    if (!near(g.back.l, 8)) bad.push(`${at} Back ${g.back.l} from the pane's edge, not 8`);
-    if (!near(g.back.w, box) || !near(g.back.h, box)) bad.push(`${at} Back's box ${g.back.w}x${g.back.h}, not ${box}`);
-    if (!near(g.back.gap, gap)) bad.push(`${at} Back to the name ${g.back.gap}, not ${gap}`);
-  }
+  } else trailOn(bad, at, g, finger ? 44 : 24);
   if (g.barPad[1] !== "16px") bad.push(`${at} the bar's end ${g.barPad[1]}, not 16px`);
   if (g.toolsEnd !== null && !near(g.toolsEnd, 16)) bad.push(`${at} the tools end ${g.toolsEnd} from the pane's end, not 16`);
   if (g.offPad && g.offPad.join(" ") !== "16px 16px") bad.push(`${at} the offline strip's edges: ${g.offPad}`);
@@ -205,13 +207,12 @@ function deskBar(bad, at, g, kind, finger) {
   }
 }
 
-/** The phone's own bar: a root screen's name on the 16 edge, a pushed one's Back on the edge, the safe area kept. */
+/** The phone's own bar: a root screen's name or a pushed one's trail on the 16 edge, the safe area kept. */
 function phoneBar(bad, at, g) {
   if (g.at !== "phone") bad.push(`${at} not the phone's frame: ${g.at}`);
   if (g.overflowX) bad.push(`${at} runs sideways`);
-  if (g.back) {
-    if (!near(g.back.l, 0) || g.back.w < 44 || g.back.h < 44) bad.push(`${at} Back off the edge or small: ${J(g.back)}`);
-  } else if (!near(g.titleL, 16)) bad.push(`${at} the name off the 16 edge: ${g.titleL}`);
+  if (g.trail) trailOn(bad, at, g, 44);
+  else if (!near(g.titleL, 16)) bad.push(`${at} the name off the 16 edge: ${g.titleL}`);
   if (parseFloat(g.barPad[2]) < 4) bad.push(`${at} the bar's top lost its safe area: ${g.barPad[2]}`);
 }
 
@@ -238,13 +239,12 @@ async function offlineStrip(app, bad, at, geo, key, keep) {
 }
 
 /**
- * A conversation's bar on the desktop frame, opened with a screen behind it and the sidebar beside it: its Back is the
- * sidebar's (`.sh-back`, #38479), so deskBar's root checks, the name (or a group's icon) on the gutter, and the
- * transcript's column.
+ * A conversation's bar on the desktop frame: deskBar's checks of a bar with screens above it (the Assistant, who it is
+ * with), the name or a group's icon right after them, and the transcript's column.
  */
 function deskChat(bad, at, g, finger, beside) {
   if (g.ccw !== beside) bad.push(`${at} the contact column ${g.ccw ? "beside" : "not beside"} the transcript, expected ${beside ? "beside" : "not"}`);
-  deskBar(bad, at, { ...g, offPad: null, measure: "760px", colSides: null, titleL: g.icon ? g.icon.l : g.titleL }, "root", finger);
+  deskBar(bad, at, { ...g, offPad: null, measure: "760px", colSides: null, titleL: g.icon ? g.icon.l : g.titleL }, "pushed", finger);
   if (g.barPad[0] !== "16px") bad.push(`${at} the bar's start ${g.barPad[0]}, not 16px`);
   if (g.colSides) {
     const [l, rt, cw] = g.colSides;
@@ -262,7 +262,7 @@ for (const { view, w, h, finger, beside } of VIEWS) {
       await app.until(`typeof __pill !== 'undefined' && !!__pill.the().status?.device`, 30_000);
       const noor = rows(app.hub, "contact").find((c) => c.name === "Noor");
       assert.ok(noor, "the demo's contact Noor");
-      // A group on iMessage, at its own id (M3): its bar draws the group's icon between Back and the name.
+      // A group on iMessage, at its own id (M3): its bar draws the group's icon before the name.
       cmd(app.hub, "contact.add", { name: "Weekend crew", addresses: [{ channel: "iMessage", address: "group:weekend", kind: "group_id" }] });
       const crew = rows(app.hub, "contact").find((c) => c.name === "Weekend crew");
       assert.ok(crew, "the group Weekend crew");
@@ -291,12 +291,12 @@ for (const { view, w, h, finger, beside } of VIEWS) {
         if (phone) phoneBar(bad, at("chat"), chat);
         else {
           deskChat(bad, at("chat"), chat, finger, beside);
-          // Inside the pane's own rule (M1): the name on 16 exactly, not 16 plus the border.
-          if (!near(chat.titleL, 16, 0.5)) bad.push(`${at("chat")} the name ${chat.titleL} from inside the pane's rule (border ${chat.border}), not 16`);
+          // Inside the pane's own rule (M1): the trail on 16 exactly, not 16 plus the border.
+          if (!near(chat.trail?.l, 16, 0.5)) bad.push(`${at("chat")} the trail ${chat.trail?.l} from inside the pane's rule (border ${chat.border}), not 16`);
           await offlineStrip(app, bad, at("chat-offline"), CHAT_GEO, `${view}-${look}-chat-offline`, keep);
         }
 
-        // A group's conversation (M3): the group's icon on the gutter (its Back the sidebar's, #38479), its name 8px after
+        // A group's conversation (M3): the group's icon after its trail, its name 8px after
         // the icon; renamed in place, the field takes the name's place and nothing before it moves.
         if (!phone) {
           await app.run(`__pill.go({ project: null, screen: { kind: "chat", channel: "iMessage", contact: ${J(crew.id)} } })`);
@@ -321,8 +321,7 @@ for (const { view, w, h, finger, beside } of VIEWS) {
           await app.until(`document.querySelector('.s10k .ccbar #cc-t')?.textContent === 'Weekend crew'`, 5_000);
         }
 
-        // Routines: the list (wide), a routine (reading; opened from the list with the sidebar beside it, its Back is the
-        // sidebar's, #38479) and New routine (reading, its own Back on the desktop frame too: a step of the screen's own).
+        // Routines: the list (wide), a routine and New routine (reading; steps of the screen's own, under Routines).
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "runs" } })`);
         await app.until(`!!document.querySelector('.main.rt-host .rt-listpg') && !!document.querySelector('.main .rl :is(.rt-row, a, button)')`, 20_000).catch((e) => assert.fail(`${at("routines")} not drawn: ${e.message}`));
         await wait(500);
@@ -340,7 +339,7 @@ for (const { view, w, h, finger, beside } of VIEWS) {
         await keep(at("routine"), `${view}-${look}-routine`, one);
         if (phone) phoneBar(bad, at("routine"), one);
         else {
-          deskBar(bad, at("routine"), one, "root", finger);
+          deskBar(bad, at("routine"), one, "pushed", finger);
           await offlineStrip(app, bad, at("routine-offline"), PAGE_GEO, `${view}-${look}-routine-offline`, keep);
         }
 
@@ -364,7 +363,7 @@ for (const { view, w, h, finger, beside } of VIEWS) {
         await keep(at("channel-setup"), `${view}-${look}-channel-setup`, setup);
         if (phone) phoneBar(bad, at("channel-setup"), setup);
         else {
-          deskBar(bad, at("channel-setup"), setup, "root", finger);
+          deskBar(bad, at("channel-setup"), setup, "pushed", finger);
           if (setup.layout !== "reading") bad.push(`${at("channel-setup")} not a reading page: ${setup.layout}`);
           if (setup.toolsEnd === null) bad.push(`${at("channel-setup")} no Cancel at the bar's end`);
         }
@@ -382,12 +381,11 @@ for (const { view, w, h, finger, beside } of VIEWS) {
           await offlineStrip(app, bad, at("usage-offline"), PAGE_GEO, `${view}-${look}-usage-offline`, keep);
         }
 
-        // One edge for every name with no Back before it on the desktop frame, whatever its measure: the root pages', and
-        // a conversation's and a routine's beside the sidebar's Back (#38479).
+        // One edge for every name with nothing before it on the desktop frame, whatever its measure: the root pages'.
         if (!phone) {
-          const names = [list.titleL, setup.titleL, usage.titleL, chat.titleL, one.titleL];
+          const names = [list.titleL, usage.titleL];
           const spread = (xs) => (xs.some((x) => typeof x !== "number") ? Infinity : Math.max(...xs) - Math.min(...xs));
-          if (spread(names) > 1) bad.push(`[${view} ${look}] the name jumps between pages with no Back of their own: ${J(names)}`);
+          if (spread(names) > 1) bad.push(`[${view} ${look}] the name jumps between pages with no trail: ${J(names)}`);
         }
       }
       assert.deepEqual(bad, [], bad.join("\n"));

@@ -14,11 +14,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
 const J = JSON.stringify;
-const src = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const src = (rel) => saidAtOnce(asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" }));
 
 const K = await load("asks/pageKind");
 

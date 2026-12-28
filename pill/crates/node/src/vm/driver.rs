@@ -40,6 +40,9 @@ pub struct BootSpec {
     pub id: String,
     /// The VM's own folder: `<node data>/vm/instances/<id>/`.
     pub instance: PathBuf,
+    /// Where a helper (`pill-vm-krun`, `pill-vm-darwin`) listens for the guest
+    /// agent. On Windows the confined VMM may write all of its folder.
+    pub guest_socket: PathBuf,
     pub kernel: PathBuf,
     /// How the kernel is packed, as the image says: `raw` (an arm64
     /// `Image`) or `elf` (an x86_64 `vmlinux`). Only libkrun asks.
@@ -71,6 +74,11 @@ pub struct NetSpec {
     pub tailnet: bool,
     /// The network process's log, in the VM's folder.
     pub log: PathBuf,
+    /// Where it listens for the VMM on Windows. None: `net.sock` beside `log`.
+    pub socket: Option<PathBuf>,
+    /// The egress proxy's socket, which it relays to. None:
+    /// `egress/proxy.sock` beside `log`.
+    pub egress_socket: Option<PathBuf>,
 }
 
 /// A locally administered, unicast address made from a VM's id: the same

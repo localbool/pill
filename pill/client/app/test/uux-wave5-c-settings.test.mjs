@@ -76,12 +76,12 @@ const updates = await loadTsx("settings/Updates", { "../ui": { str } });
 
 const area = await loadTsx("settings/areaPage", { "./shared": await loadTsx("settings/shared", {}, "ts") });
 
-test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws the page's name, Back and Not found", () => {
+test("U5-A's contract: every area is an AreaDef drawn by SettingsAt, which draws the page's name, trail and Not found", () => {
   for (const p of [["places", "nod_1", "computer-use"], ["skills", "deploy", "scripts/run.sh"]]) assert.deepEqual(area.parts(p.map(encodeURIComponent).join("/")), p);
   assert.deepEqual(area.parts("/places//hub/"), ["places", "hub"]);
   assert.deepEqual(area.parts("places/%E0%A4%A"), ["places", "%E0%A4%A"], "a broken escape is kept as typed");
   const a = source("settings/areaPage.tsx");
-  assert.match(a, /<SettingsAt path=\{path\(\)\} go=\{go\} leave=\{\(\) => props\.close\?\.\(\)\} areas=\{props\.areas\(\)\} \/>/, "the window hosts U5-A's own page");
+  assert.match(a, /<SettingsAt path=\{path\(\)\} go=\{go\} areas=\{props\.areas\(\)\} \/>/, "the window hosts U5-A's own page");
   assert.doesNotMatch(a, /function AreaPage|function Ledger|function LeadRow|function InfoRow|function NotFound/, "no second set of page parts");
   // The four areas, each one AreaDef; the window's tabs host them all (MCP servers live in Integrations).
   const defs = { "settings/Places.tsx": "placesArea", "settings/Integrations.tsx": "integrationsArea", "settings/Updates.tsx": "updatesArea", "settings/Skills.tsx": "skillsArea" };

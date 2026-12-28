@@ -16,10 +16,9 @@ import { Seg } from "../kit/Field";
 import { Search } from "../kit/Search";
 import { Empty, Skeleton } from "../kit/States";
 import { useModel } from "../model";
-import { back, go } from "../route";
-import { listBack } from "../shell/wideBack";
+import { go } from "../route";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
-import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { captureOrigin } from "../shell/spatialTransition";
 import { shortAgo } from "../shell/threadOrder";
 import { fullTime } from "../times";
@@ -38,6 +37,8 @@ import type { DeliverableDetail } from "./types";
 import { useNear } from "./library/near";
 import { SpecimenView } from "./library/Showcase";
 import { measureOf, type Specimen } from "./library/specimen";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 import "./library.css";
 
 /** The most one look reads of a hub that does not page the list, the most it gives. Past it is older, and said. */
@@ -89,7 +90,7 @@ function KindFilter(props: { kinds: typeof KINDS; value: Kind | "all"; onChange:
   );
   return (
     <div class="dlx-kw" data-scroll-x="" ref={setBox}>
-      <Seg label="Kind" class="dlx-k" value={props.value} options={[{ value: "all" as const, name: "All" }, ...props.kinds.map((k) => ({ value: k.kind, name: k.name }))]} onChange={props.onChange} />
+      <Seg label={t("deliverables.library.kind")} class="dlx-k" value={props.value} options={[{ value: "all" as const, name: t("deliverables.library.all") }, ...props.kinds.map((k) => ({ value: k.kind, name: k.name }))]} onChange={props.onChange} />
     </div>
   );
 }
@@ -302,7 +303,7 @@ function Tile(props: EntryProps): JSX.Element {
         </Show>
         <span class="dlx-plate">
           <Ic i={specimen()?.s.k === "code" ? "i-code" : props.d.glyph} class="ic" />
-          <span>{measure() || props.d.ext.toUpperCase() || "File"}</span>
+          <span>{measure() || props.d.ext.toUpperCase() || t("deliverables.file")}</span>
         </span>
       </div>
       <button
@@ -594,7 +595,7 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
     return base ? base.cut || (base.cursor ? base.items.length : 0) : 0;
   };
   const note = createMemo(() => partialNote(most(), narrowed(), shown().length > 0));
-  const none = () => note() || (behind() && !failed() ? "Searching" : "No match");
+  const none = () => note() || (behind() && !failed() ? t("deliverables.library.searching") : t("deliverables.library.noMatch"));
   const projects = createMemo(() => new Map(m.projects().map((p) => [str(p.id), p])));
   const open = (d: Delivered) => go({ project: d.project, screen: { kind: "deliverable", id: d.id, ...(d.page ? { page: true } : {}) } }, { via: "jump" });
   /** Its project, said only where the list holds every project's. */
@@ -613,10 +614,8 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
       <Page
         class="dlx"
         layout="wide"
-        title="Deliverables"
-        back={() => back()}
-        deskBack={listBack()}
-        backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
+        title={t("deliverables.library.deliverables")}
+        trail={<ScreenTrail />}
       >
         <Show when={whole() || failed()} fallback={<Skeleton lines={6} />}>
           <Show
@@ -624,22 +623,22 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
             fallback={
               <Empty
                 icon={failed() ? "i-warn" : "h-deliverable"}
-                title={failed() ? "Couldn't read the deliverables" : "Nothing delivered yet"}
-                text={failed() ? "The hub did not answer. It is asked again on its own." : "Files and documents delivered in threads are kept here."}
+                title={failed() ? t("deliverables.library.couldntReadTheDeliverables") : t("deliverables.library.nothingDeliveredYet")}
+                text={failed() ? t("deliverables.library.theHubDidNotAnswerIt") : t("deliverables.library.filesAndDocumentsDeliveredInThreads")}
               />
             }
           >
             <div class="dlx-tools" data-views={offered() ? "" : undefined}>
-              <Search label="Search deliverables" value={q()} onInput={type} class="dlx-q" />
+              <Search label={t("deliverables.library.searchDeliverables")} value={q()} onInput={type} class="dlx-q" />
               <Show when={kinds().length > 1 || kind() !== "all"}>
                 <KindFilter kinds={kinds()} value={kind()} onChange={setKind} />
               </Show>
               <Show when={offered()}>
-                <SegmentedControl class="u-seg dlx-vw" aria-label="Layout" value={view()} onValueChange={(v: string | null) => v && pickView(v as LibraryView)}>
-                  <SegmentedControlItem value="grid" aria-label="Grid" title="Grid">
+                <SegmentedControl class="u-seg dlx-vw" aria-label={t("deliverables.library.layout")} value={view()} onValueChange={(v: string | null) => v && pickView(v as LibraryView)}>
+                  <SegmentedControlItem value="grid" aria-label={t("deliverables.library.grid")} title={t("deliverables.library.grid")}>
                     <Ic i="i-overview" class="ic" />
                   </SegmentedControlItem>
-                  <SegmentedControlItem value="list" aria-label="List" title="List">
+                  <SegmentedControlItem value="list" aria-label={t("deliverables.library.list")} title={t("deliverables.library.list")}>
                     <Ic i="i-words" class="ic" />
                   </SegmentedControlItem>
                 </SegmentedControl>
@@ -647,7 +646,7 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
             </div>
             <Show when={failed()}>
               <p class="dlx-note" role="status">
-                Couldn't refresh this list
+                {t("deliverables.library.couldntRefreshThisList")}
               </p>
             </Show>
             <Show when={shown().length} fallback={<p class="nil">{none()}</p>}>
@@ -674,11 +673,11 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
             <Show when={list()?.cursor}>
               <div class="dlx-more">
                 <Btn aria-busy={older() === "busy" ? "true" : undefined} aria-disabled={older() === "busy" ? "true" : undefined} onClick={() => void more()}>
-                  Load more
+                  {t("deliverables.library.loadMore")}
                 </Btn>
                 <Show when={older() === "failed"}>
                   <span class="dlx-note" role="status">
-                    Couldn't load more
+                    {t("deliverables.library.couldntLoadMore")}
                   </span>
                 </Show>
               </div>

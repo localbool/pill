@@ -1,6 +1,8 @@
 // Draws capsules. One WebGL2 context for the page, however many stages: each stage is a plain 2D canvas the drawn
 // picture is copied to, so a stage costs nothing until it is asked to draw, and nothing again once it rests.
 
+import { activeLocale } from "../i18n/store";
+import { cjkTail } from "../viz/cjkFonts";
 import { FRAG, MAX_CAPS, VERT } from "./shader";
 import { axis, conj, intoLocal, lin, mul, rot } from "./math";
 import type { Q, V3 } from "./math";
@@ -184,9 +186,10 @@ function printed(g: GL, print: string, mid = false, strength = false): number {
 }
 /** The page's own face, at this size. */
 function face(pen: CanvasRenderingContext2D, size: number): void {
-  pen.font = `600 ${size}px "Instrument Sans", system-ui, sans-serif`;
+  const tail = cjkTail(activeLocale());
+  pen.font = `600 ${size}px "Instrument Sans", ${tail?.sans ?? "system-ui, sans-serif"}`;
   try {
-    (pen as unknown as { letterSpacing: string }).letterSpacing = `${-size * 0.02}px`;
+    (pen as unknown as { letterSpacing: string }).letterSpacing = tail ? "0px" : `${-size * 0.02}px`;
   } catch {}
 }
 function setRow(g: GL, row: number, words: string): void {

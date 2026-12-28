@@ -311,14 +311,8 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
   white-space: nowrap;
 }
 
-/* Health, opened from More in the same sheet: Back to More, then the panel the sidebar's mark opens at desktop width,
-   drawn in place (not as a popover) with its 44px Fix and Sign in again. */
-.u-more .u-more-back {
-  width: calc(100% + 24px);
-  min-height: 44px;
-  margin: 0 -12px 4px;
-  color: var(--u-text-2);
-}
+/* Health, opened from More in the same sheet: its trail before the sheet's title, then the panel the sidebar's mark opens
+   at desktop width, drawn in place (not as a popover) with its 44px Fix and Sign in again. */
 .u-more .u-more-hp {
   /* A button's fill (Sign in again) is --step: the step above the sheet, never the sheet's own colour. */
   --step: var(--u-control);
@@ -333,7 +327,7 @@ html[data-u-at="phone"] .u-more .u-sheet-b {
   background: none;
   box-shadow: none;
 }
-/* The panel's words start on the sheet's edge (16, the title's and Back's icon's); a row's state ends on its other
+/* The panel's words start on the sheet's edge (16, the title's); a row's state ends on its other
    edge, a Fix just before it (health.css). A row's name drops the boards' `.n` side padding too, so its words, not only
    its box, stand on that edge. */
 .u-more .u-more-hp.hp .hs > h3,

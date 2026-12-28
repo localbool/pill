@@ -10,7 +10,7 @@ import { createEffect, createMemo, createRoot, createSignal, runWithOwner, untra
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { read, status, the, useRow, useRows } from "../sync";
-import { act } from "../assistant/data";
+import { act } from "../assistant/act";
 import { announce } from "../shell/Announcer";
 import type { DictationHandle } from "../dictation/session";
 import { EMPTY_FEED, feedKey, inAppOn, isInAppChannel, laterMark, markWhenInUse, readFeed, refetchOn, unreadKey, unreadNow, withPending } from "./inApp";

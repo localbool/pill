@@ -16,7 +16,6 @@ export const outcomes = english("outcomes", {
   "lane.flagged": "{name} {n}, {flag}",
   "lane.showAll": "{lane}. Show every lane",
   "lane.showOne": "{lane}. Show only these",
-  "partOf": "Part of",
   "today": "today {time}",
   "proof.passed": "{name} passed",
   "proof.passedOn": "{name} passed on {version}",

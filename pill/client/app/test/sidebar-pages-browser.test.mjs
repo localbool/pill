@@ -74,14 +74,14 @@ assert.match(APP_CSP, /script-src 'self' 'wasm-unsafe-eval';/, "the app's policy
 const FRAME_HTML = readFileSync(resolve(HERE, "../public/sandbox/frame.html"), "utf8");
 /** Which of Playwright's browsers this runs in. */
 
-/** The app's build of the Sidebar Pages module, minified as it ships. */
+/** The app's build of the Sidebar Pages module, minified as it ships: in one file, the Chinese the app asks for late with it. */
 async function bundle() {
   const { build } = await import("vite");
   const out = await build({
     configFile: false,
     logLevel: "silent",
     root: resolve(HERE, ".."),
-    build: { write: false, minify: true, target: "es2022", lib: { entry: resolve(HERE, "../src/sidebar-pages/index.ts"), formats: ["es"], fileName: "sidebar-pages" } },
+    build: { write: false, minify: true, target: "es2022", lib: { entry: resolve(HERE, "../src/sidebar-pages/index.ts"), formats: ["es"], fileName: "sidebar-pages" }, rolldownOptions: { output: { codeSplitting: false } } },
   });
   const chunks = (Array.isArray(out) ? out[0] : out).output.filter((o) => o.type === "chunk");
   assert.equal(chunks.length, 1, "one chunk");

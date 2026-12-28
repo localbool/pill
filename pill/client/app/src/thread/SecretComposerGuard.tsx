@@ -7,7 +7,7 @@
 import { Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { looksSecret } from "../asks/secretGuard";
-import { LOOKS_IN_THREAD, SAY } from "../asks/secretWords";
+import { GUARD as SAY, LOOKS_IN_THREAD } from "../asks/secretGuardWords";
 import { announce } from "../shell/Announcer";
 import { onPark, useParked } from "./parked";
 import { withoutVaultChips } from "./composerModel";

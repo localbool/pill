@@ -560,16 +560,10 @@ for (const [label, width, height] of [
       assert.deepEqual(said.acts, ["Undo"], J(said));
       await shot(`${label}-${mode === "ink" ? "dark" : "light"}`);
       await hubSays(t.id, A.id);
-      // The phone's header Back is the app's one Back (#31374): a step back through the history, as the browser's.
-      const bk = `document.querySelector('.th header .bk')`;
-      if (phone) {
-        step("phone: the header's Back says where it goes and steps to Home, never to #/t/<id>");
-        assert.equal(await app.run(`${bk}?.getAttribute('aria-label')`), "Back to Home", "Back names where it goes");
-        await app.run(`${bk}.click()`);
-      } else {
-        step(`${label}: the browser's Back steps to Home, never to #/t/<id>`);
-        await app.run("history.back()");
-      }
+      // The phone's trail follows the thread to its new project; the browser's Back still goes where it was opened from.
+      if (phone) assert.equal(await app.run(`document.querySelector('.th header .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), A.name, "the trail names its new project");
+      step(`${label}: the browser's Back steps to Home, never to #/t/<id>`);
+      await app.run("history.back()");
       await app.until(`location.hash !== ${J(threadAt(A.id, t.id))}`, 5_000);
       await sleep(200);
       const back = await app.run("location.hash");

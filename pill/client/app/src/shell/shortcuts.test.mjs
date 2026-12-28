@@ -515,8 +515,8 @@ test("main.tsx loads the hover lift right after the coarse-pointer sheet", () =>
 
 /** The clear-edge buttons pointer-hover.css casts no shade from: the Inbox's 32px circles (Dismiss, Tick, More, Snooze), a
  *  code block's 32px Wrap and Copy (a markdown code header; Play's command block), a Settings count's 36px presses, and
- *  an outcome head's Back, Copy ID and More and an open task's Find (32px in a finger's 44px box, tablet-touch.css). */
-const CLEAR_EDGE = [".akno-x", ".apr", ".akd-more", ".akr .ra button", '[data-markdown="code-header"] button.u-wrap', '[data-markdown="code-header"] button.u-copy', ".cbhd .u-ib", ".us-step > .u-ib", ".mh.omh > .bk", ".mh.omh > .omc", ".mh.omh > .omb", ".mh.omh > .omb > .ib", ".tkd > .ih > .tf-open"];
+ *  an outcome head's Copy ID and More and an open task's Find (32px in a finger's 44px box, tablet-touch.css). */
+const CLEAR_EDGE = [".akno-x", ".apr", ".akd-more", ".akr .ra button", '[data-markdown="code-header"] button.u-wrap', '[data-markdown="code-header"] button.u-copy', ".cbhd .u-ib", ".us-step > .u-ib", ".mh.omh > .omc", ".mh.omh > .omb", ".mh.omh > .omb > .ib", ".tkd > .ih > .tf-open"];
 
 /** A selector list split at its top-level commas (never one inside `:is(…)`, `:not(…)` or `[…]`). */
 const splitTop = (list) => {
@@ -661,7 +661,7 @@ const shadeTargets = (css) => {
 };
 
 /** The classes the app writes on a button beside `ib` or `u-ib` (`class="ib bk"`, `outcomeId("ib omc tac")`, a template's
- *  `${…  "ib"} cpi`), each as a selector: a sheet may style the button by one of these alone (`.mh.omh>:is(.bk,.omc)`),
+ *  `${…  "ib"} cpi`), each as a selector: a sheet may style the button by one of these alone (`.mh.omh>:is(.omc,.omb)`),
  *  with no `.ib` for the scan to see. Read from every quoted string of `sources` that holds one of the two (`beside`). */
 const ibMates = (sources, beside = ["ib", "u-ib"]) => {
   const mates = new Set();
@@ -727,9 +727,9 @@ test("pointer-hover.css: every clipped-fill rule whose subject is a .u-ib, a .ib
   const src = fileURLToPath(new URL("../", import.meta.url));
   const walk = (d, ext = ".css") => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name), ext) : e.name.endsWith(ext) ? [join(d, e.name)] : []));
   const sheets = walk(src).map((f) => [relative(src, f), readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "")]);
-  // The buttons styled by a class of their own, never by `.ib` (an outcome head's `.bk` and `.omc`).
+  // The buttons styled by a class of their own, never by `.ib` (an outcome head's `.omc`).
   const mates = ibMates(walk(src, ".tsx").map((f) => readFileSync(f, "utf8")));
-  for (const m of [".bk", ".omc", ".omb", ".tf-open", ".cpi"]) assert.ok(mates.includes(m), `${m} read from the markup: ${mates.join(" ")}`);
+  for (const m of [".omc", ".omb", ".tf-open", ".cpi"]) assert.ok(mates.includes(m), `${m} read from the markup: ${mates.join(" ")}`);
   // Each off-head entry is a plain .ib's: its class never written beside a `u-ib`, which is shaded wherever it stands.
   const kit = ibMates(walk(src, ".tsx").map((f) => readFileSync(f, "utf8")), ["u-ib"]);
   assert.ok(kit.includes(".tf-open"), `a .u-ib's class is told apart: ${kit.join(" ")}`);
@@ -748,10 +748,10 @@ test("pointer-hover.css: every clipped-fill rule whose subject is a .u-ib, a .ib
     const offMates = offHead(byMate, OFF_HEAD_MATES);
     assert.deepEqual(offMates.bare, [], `${k ? "press" : "hover"}: clipped buttons, styled by a class beside their ib, pointer-hover.css still shades (add each to both shade exclusions)`);
     assert.deepEqual(offMates.stale, [], `${k ? "press" : "hover"}: OFF_HEAD_MATES lists rules the scan no longer finds (take them out)`);
-    for (const fam of [".mh.omh>.bk", ".mh.omh>.omc", ".tkd>.ih>.tf-open"]) assert.ok(byMate.found.some((f) => f.endsWith(fam)), `scan found ${fam}: ${byMate.found.join("; ")}`);
+    for (const fam of [".mh.omh>.omc", ".tkd>.ih>.tf-open"]) assert.ok(byMate.found.some((f) => f.endsWith(fam)), `scan found ${fam}: ${byMate.found.join("; ")}`);
     // Not spared, each is caught: the scan sees what it once missed.
-    const unspared = clippedTargets(sheets, mates, spared.filter((s) => !/\.(bk|omc|tf-open)$/.test(s))).bare;
-    for (const fam of [".mh.omh>.bk", ".mh.omh>.omc", ".tkd>.ih>.tf-open"]) assert.ok(unspared.some((f) => f.endsWith(fam)), `caught when nothing spares it: ${fam}`);
+    const unspared = clippedTargets(sheets, mates, spared.filter((s) => !/\.(omc|tf-open)$/.test(s))).bare;
+    for (const fam of [".mh.omh>.omc", ".tkd>.ih>.tf-open"]) assert.ok(unspared.some((f) => f.endsWith(fam)), `caught when nothing spares it: ${fam}`);
   }
 });
 
@@ -786,10 +786,10 @@ test("the clear-edge scan: a background shorthand's clip is seen, and an exclusi
     assert.ok(names(sel, ".ib") && !targets.filter((t) => t !== ".ib").some((t) => names(sel, t)), `OFF_HEAD ${at}: a .ib only`);
   }
   // A button styled by the class beside its `ib`: read from the markup in each way it is written, and nothing else is.
-  assert.deepEqual(ibMates(['<button class="ib bk" />', 'outcomeId("ib omc tac")', '<b class={`${props.class ?? "ib"} cpi`} />', "<b class={`u-ib tf-open${props.class ? ` ${props.class}` : \"\"}`} />", '<i class="lib bib" /><p class="who wr" />']).sort(), [".bk", ".cpi", ".omc", ".tac", ".tf-open"]);
-  const styled = ".x .mh.omh>:is(.bk,.omc){background-clip:padding-box}";
+  assert.deepEqual(ibMates(['<button class="ib xm" />', 'outcomeId("ib omc tac")', '<b class={`${props.class ?? "ib"} cpi`} />', "<b class={`u-ib tf-open${props.class ? ` ${props.class}` : \"\"}`} />", '<i class="lib bib" /><p class="who wr" />']).sort(), [".cpi", ".omc", ".tac", ".tf-open", ".xm"]);
+  const styled = ".x .mh.omh>:is(.xm,.omc){background-clip:padding-box}";
   assert.deepEqual(scan(styled).found, [], "by .ib alone it is not seen");
-  assert.deepEqual(clippedTargets([["probe.css", styled]], [".bk", ".omc"], [".mh.omh>.bk"]).bare, ["probe.css: .x .mh.omh>.omc"]);
+  assert.deepEqual(clippedTargets([["probe.css", styled]], [".xm", ".omc"], [".mh.omh>.xm"]).bare, ["probe.css: .x .mh.omh>.omc"]);
   // Not a shade target at all: not scanned.
   assert.deepEqual(scan(".cbhd .cbp{background-clip:padding-box}").found, []);
   assert.deepEqual(scan(".x>button{background-clip:padding-box}").found, []);

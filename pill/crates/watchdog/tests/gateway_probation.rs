@@ -40,6 +40,11 @@ MODE = "@MODE@"
 GW = "@GW@"
 DRAIN_S = float("@DRAIN_S@")
 if len(sys.argv) > 1 and sys.argv[1] == "self-check":
+    # What kept `pending.json` from being written is gone by the time the
+    # watchdog reads the version of the hub a reload starts.
+    blocked = os.path.join(os.path.dirname(os.environ["INSTALL"]), "data", "upgrade", "pending.json.tmp")
+    if os.path.isdir(blocked):
+        os.rmdir(blocked)
     print(json.dumps({"ok": True, "version": VERSION})); sys.exit(0)
 if len(sys.argv) > 1 and sys.argv[1] == "gateway":
     open(os.path.join(os.environ["PILL_HUB_DATA"], "gateway-stopped"), "a").write(VERSION + "\n"); sys.exit(0)
@@ -107,6 +112,9 @@ def gateway():
     # else takes it as it is, with nothing to replace.
     if GW == "early_found":
         return "none" if again and entered[0] is None else "starting"
+    # The same, and it says hello while the hub's own stage still fails.
+    if GW == "early_ready":
+        return "starting" if failed < 2 else "ready"
     now = stage()
     if now != seen[0]:
         seen[0] = now
@@ -134,6 +142,9 @@ starts = 0
 # A hub of this data folder failed at the end of its own probation before
 # this one: the modes that end in a reload fail the first only.
 again = os.path.exists(os.path.join(data, "said-503"))
+# The first hub of this data folder on `reloads_early`: it reloads long before
+# its own probation is over, never asked `/healthz`.
+early = MODE == "reloads_early" and not os.path.exists(os.path.join(data, "reloaded-early"))
 # How long `/healthz` says it drains before the pipe does.
 LAG_S = 1.2 if MODE == "hub_hup" else 0.3
 # Past the grace (as long as the probation, 0.6 s) by the time it returns.
@@ -156,6 +167,8 @@ while True:
             sys.exit(75)
     if MODE == "crash" and time.time() - started > 0.3:
         sys.exit(3)
+    if early and time.time() - started > 0.2:
+        open(os.path.join(data, "reloaded-early"), "w").close(); sys.exit(75)
     if MODE == "hub_exits" and failed:
         sys.exit(3)
     if MODE == "exit_gateway" and g == "starting":
@@ -192,8 +205,11 @@ while True:
             # The runner stalled at the end of the hub's own stage, for two
             # answers or for good, or in the gateway's: for a moment, or for
             # good.
-            own = MODE in ("hub_stalled", "hub_exits", "hub_dies", "hub_closes", "hub_stops") or MODE == "hub_grazed" and failed < 2 or MODE in ("hub_hup", "hub_restarts", "hub_drains") and not again
-            if own and failed == 1 and MODE in ("hub_dies", "hub_restarts"):
+            own = MODE in ("hub_stalled", "hub_exits", "hub_dies", "hub_closes", "hub_stops") or MODE == "hub_grazed" and failed < 2 or MODE in ("hub_hup", "hub_restarts", "hub_restarts_unwritten", "hub_drains") and not again
+            if own and failed == 1 and MODE == "hub_restarts_unwritten":
+                # `pending.json` cannot be written as this run ends.
+                os.mkdir(os.path.join(data, "upgrade", "pending.json.tmp"))
+            if own and failed == 1 and MODE in ("hub_dies", "hub_restarts", "hub_restarts_unwritten"):
                 die_asked(3 if MODE == "hub_dies" else 75, 1.0)
             if own and failed == 1 and MODE == "hub_closes":
                 # Its connection ends a moment before it does.
@@ -675,6 +691,63 @@ fn a_stop_in_the_hubs_own_stage_keeps_that_a_gateway_was_started_there() {
     let left: serde_json::Value = serde_json::from_str(&lane.read("upgrade/pending.json")).unwrap();
     assert_eq!((&left["stage"], &left["gateway_entered"]), (&serde_json::json!("hub"), &serde_json::json!(true)), "{left}\n{}", lane.log());
     assert_eq!(lane.read("gateway-stopped"), "", "{}", lane.log());
+}
+
+/// (b''') So it is when `pending.json` could not be written as that run
+/// ended: it is written again before the next hub starts, which reads it.
+#[test]
+fn a_gateway_started_there_is_written_down_again_when_that_failed_at_first() {
+    let lane = Lane::start("hub-restarts-unwritten", "hub_restarts_unwritten", "early_found", 0.3, &[]);
+    lane.ask_swap();
+    lane.rolled_back("did not say hello");
+    assert_eq!(lane.log().matches("pill-watchdog: pending.json: ").count(), 1, "the first write did not fail, or another did\n{}", lane.log());
+    assert_eq!(lane.read("entered-seen"), "False\nTrue\n", "{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
+}
+
+/// (b''') One that comes up while the hub's own stage still fails: the
+/// update is through, and that hub's exit later does not bring its
+/// `pending.json` back, by which a later start would put the old databases
+/// back.
+#[test]
+fn a_finished_update_is_not_pending_again_when_its_hub_exits() {
+    let lane = Lane::start("hub-grazed-early", "hub_grazed", "early_ready", 0.3, &[("PILL_WATCHDOG_PROBATION_MS", "2000")]);
+    lane.ask_swap();
+    let last = lane.last(Duration::from_secs(30));
+    assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
+    assert_eq!(lane.read("said-503"), "xx", "{}", lane.log());
+    let pending = lane.data.join("upgrade/pending.json");
+    assert!(!pending.exists(), "{}", lane.log());
+    let first = lane.read("hub.pid");
+    lane.signal_hub(libc::SIGKILL);
+    lane.until("the hub started again", Duration::from_secs(20), || !["", first.as_str()].contains(&lane.read("hub.pid").as_str()));
+    lane.wait_for("the new hub again", Duration::from_secs(20), |body| body == "hub 0.2.0");
+    assert!(!pending.exists(), "{}\n{}", lane.read("upgrade/pending.json"), lane.log());
+    // Nor did the hub that started find one.
+    assert_eq!(lane.read("entered-seen"), "False\n", "{}", lane.log());
+    assert_eq!(lane.read("record.db"), "migrated by 0.2.0");
+    assert_eq!(lane.read("gateway-stopped"), "");
+}
+
+/// (b''') One that reloads before `/healthz` was ever asked: the watchdog
+/// knows of no new gateway, and goes by what the next hub says. `starting`
+/// (it found one its record says never said hello) is watched, and rolled
+/// back with that gateway stopped; `none` passes, and nothing is stopped.
+#[test]
+fn a_reload_before_healthz_is_asked_leaves_the_gateway_to_what_the_next_hub_says() {
+    for (gw, through) in [("early", false), ("none", true)] {
+        let lane = Lane::start(&format!("reloads-early-{gw}"), "reloads_early", gw, 0.3, &[("PILL_WATCHDOG_PROBATION_MS", "2000")]);
+        lane.ask_swap();
+        if through {
+            let last = lane.last(Duration::from_secs(30));
+            assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
+        } else {
+            lane.rolled_back("did not say hello");
+        }
+        assert!(lane.log().contains("reloaded on probation"), "{gw}\n{}", lane.log());
+        assert_eq!(lane.read("entered-seen"), "False\nFalse\n", "{gw}\n{}", lane.log());
+        assert_eq!(lane.read("gateway-stopped"), if through { "" } else { "0.1.0\n" }, "{gw}");
+    }
 }
 
 /// (c) A hub that fails its own probation never moves it on: its gateway is

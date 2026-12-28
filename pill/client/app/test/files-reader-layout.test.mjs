@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { upFrom } from "./crumbs-up.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -204,9 +205,9 @@ test("on a phone, the reader's Back gives the row the focus, and the reader draw
     const app = await filesAt(t, dir, "notes.log", { width: 390, height: 844 });
     try {
       await enterReader(app, "phone");
-      await app.until(`(() => { const b = document.querySelector('.main.fx .dlv-back'); return !!b && b.getClientRects().length > 0; })()`, 15_000);
+      await app.until(`(() => { const b = document.querySelector('.main.fx .dlv-bar nav.u-cr .u-cr-a'); return !!b && b.getClientRects().length > 0; })()`, 15_000);
       assert.equal(await app.run(`!!document.querySelector('.main.fx :is(.dlv-steer-foot, .dlv-steer, .dlv-steer-input)')`), false, "no Steer field");
-      await app.run(`document.querySelector('.main.fx .dlv-back').click(), true`);
+      await upFrom(app, ".main.fx .dlv-bar");
       await backOnRow(app, "phone, Back");
     } finally {
       await app.close();

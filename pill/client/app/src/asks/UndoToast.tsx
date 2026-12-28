@@ -17,7 +17,7 @@ import { send } from "../sync";
 import { go, place } from "../route";
 import { dismissToast, isToastOpen, toast } from "../kit/Toast";
 import type { ToastAction } from "../kit/Toast";
-import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusal";
+import { NO_CONNECTION, faultKindOf, takeBackWords } from "./refusalWords";
 import { currentToast, dropToast, movedAll, showToast, toastText, watchToastHold } from "./focusQueue";
 import type { Taken, Toast } from "./focusQueue";
 import { planAskToast, recallableTaken } from "./askToast";

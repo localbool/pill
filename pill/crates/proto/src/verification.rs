@@ -126,12 +126,12 @@ pub fn google_verification_url(link: &str) -> Option<&str> {
 pub const VERIFICATION_PATH: &str = "/v3/signin/continue";
 
 /// Where Google may send a person on once they are verified (the address's
-/// `continue=`): its own pages, none that anyone may write or that send on.
-/// Never [`VERIFICATION_HOST`] itself, whose other paths do.
-const FINISH_HOSTS: [&str; 6] = [
+/// `continue=`, and the `followup=` it reads beside it): its own pages, none
+/// that anyone may write (`gemini.google.com` serves shared chats) or that
+/// send on. Never [`VERIFICATION_HOST`] itself, whose other paths do.
+const FINISH_HOSTS: [&str; 5] = [
     "developers.google.com",
     "cloud.google.com",
-    "gemini.google.com",
     "codeassist.google.com",
     "antigravity.google.com",
     "antigravity.google",
@@ -155,9 +155,14 @@ pub fn google_verification_action_url(link: &str) -> Option<&str> {
     if path[path.find('/')?..] != *VERIFICATION_PATH {
         return None;
     }
+    // `;` parts parameters to some that read them and to others is a value's
+    // own (`…=https://ours;@theirs/`): written so, none is known to say what
+    // it seems to.
+    if query.contains(';') {
+        return None;
+    }
     let mut token = false;
-    // `;` parted parameters once, and still does to some that read them.
-    for said in query.split(['&', ';']) {
+    for said in query.split('&') {
         let (name, value) = said.split_once('=').unwrap_or((said, ""));
         let name = percent_decoded(name)?;
         if name == "plt" {
@@ -165,7 +170,7 @@ pub fn google_verification_action_url(link: &str) -> Option<&str> {
                 return None;
             }
             token = true;
-        } else if name.eq_ignore_ascii_case("continue") {
+        } else if name.eq_ignore_ascii_case("continue") || name.eq_ignore_ascii_case("followup") {
             let to = percent_decoded(value)?;
             let host = https_host(&to)?;
             if !FINISH_HOSTS.iter().any(|own| host.eq_ignore_ascii_case(own)) {
@@ -268,9 +273,14 @@ mod tests {
         for good in [
             "?plt=AKeyQ&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser",
             "?plt=AKeyQ",
-            "?authuser&plt=AKeyQ#a",
+            "?authuser&plt=AKeyQ#a;b",
             "?continue=https%3A%2F%2Fcloud.google.com%2Fx%3Fa%3Db&plt=AKeyQ",
-            "?plt=a&continue=HTTPS://Gemini.Google.com:443",
+            "?plt=a&continue=HTTPS://Cloud.Google.com:443",
+            "?plt=a&followup=https://developers.google.com/x",
+            "?plt=a&continue=https://developers.google.com/x&followup=https%3A%2F%2Fcloud.google.com%2Fx",
+            "?plt=a&FollowUp=https://antigravity.google/x&followup=https://codeassist.google.com/x",
+            // Another name, whatever it says.
+            "?plt=a&xfollowup=https://sites.google.com/view/x",
             "?plt=a&continue=https://codeassist.google.com/x",
             "?plt=a&continue=https://antigravity.google.com?x",
             "?plt=a&continue=https://antigravity.google/x",
@@ -315,6 +325,9 @@ mod tests {
             "/v3/signin/continue?plt=",
             "/v3/signin/continue?plt=&continue=https://developers.google.com/x",
             "/v3/signin/continue?plt=x&plt=",
+            "/v3/signin/continue?plt=x;",
+            "/v3/signin/continue?plt=x;continue=https://developers.google.com/x",
+            "/v3/signin/continue?plt=x&continue=https://developers.google.com/x;y",
             "/v3/signin/continue?xplt=x",
             "/v3/signin/continue?x=plt=x",
             "/v3/signin/continue?continue=https://developers.google.com/x",
@@ -333,6 +346,7 @@ mod tests {
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
             "https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth",
             "https://sites.google.com/view/phish",
+            "https://gemini.google.com/share/x",
             "https%3a%2f%2fsites.google.com%2fview%2fphish",
             "https://script.google.com/macros/s/x/exec",
             "https://docs.google.com/forms/x",
@@ -345,6 +359,13 @@ mod tests {
             "https://me@developers.google.com/",
             "https://developers.google.com:8443/",
             "https://evil.example%5C@developers.google.com/",
+            // Ours up to the `;`, and a name before another's host after it.
+            "https://developers.google.com;@evil.example/x",
+            "https://developers.google.com;@sites.google.com/view/phish",
+            "https://developers.google.com;@gemini.google.com/share/x",
+            "https://developers.google.com:443;@accounts.google.com/o/oauth2/v2/auth",
+            "https://developers.google.com;.evil.example/x",
+            "https://developers.google.com%3B@evil.example/x",
             "https://developers.google.com%00.evil.example/",
             "https://developers.google.com/%0d%0ax",
             "https://developers.google.com/%C3%A9",
@@ -360,6 +381,14 @@ mod tests {
                 format!("plt=x;continue={to}"),
                 format!("plt=x&%63ontinue={to}"),
                 format!("plt=x&Continue={to}"),
+                format!("plt=x&followup={to}"),
+                format!("followup={to}&plt=x"),
+                format!("plt=x&continue=https://developers.google.com/&followup={to}"),
+                format!("plt=x&followup={to}&continue=https://developers.google.com/"),
+                format!("plt=x&followup=https://developers.google.com/&followup={to}"),
+                format!("plt=x;followup={to}"),
+                format!("plt=x&%66ollowup={to}"),
+                format!("plt=x&FollowUp={to}"),
             ] {
                 let link = format!("{PAGE}?{said}");
                 assert_eq!(google_verification_action_url(&link), None, "{link}");

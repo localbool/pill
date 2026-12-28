@@ -98,7 +98,7 @@ test("Routines' pane holds its page: the list, a routine and the New routine for
         const change = await app.run(PANE("rt-host"));
         assert.ok(fills(change), `${at} edit: the page fills the pane, only its body scrolls ${J(change)}`);
         focused(change, "edit");
-        assert.ok(await app.run(`(() => { const b = document.querySelector('.main.rt-host .rt-formpg .u-bar-back'); b?.click(); return !!b; })()`), `${at} edit: no Back`);
+        assert.ok(await app.run(`(() => { const b = document.querySelector('.main.rt-host .rt-formpg .u-cr-it[data-parent]>.u-cr-a'); b?.click(); return !!b; })()`), `${at} edit: no trail`);
         await app.until(`!!document.querySelector('.main.rt-host .rt-pg')`, 10_000);
         await app.until(DOCK_UP, 10_000);
         docked(await app.run(PANE("rt-host")), "routine after Edit");
@@ -128,7 +128,7 @@ test("Routines' pane holds its page: the list, a routine and the New routine for
       } else if (shots) await app.shot(`${shots}/routines-${w}-${mode}-form.png`);
       if (phone) {
         // The phone's form has no Cancel: its bar's Back closes it, and the dock is back on the list.
-        assert.ok(await app.run(`(() => { const b = document.querySelector('.main.rt-host .rt-formpg .u-bar-back'); b?.click(); return !!b; })()`), `${at} form: no Back`);
+        assert.ok(await app.run(`(() => { const b = document.querySelector('.main.rt-host .rt-formpg .u-cr-it[data-parent]>.u-cr-a'); b?.click(); return !!b; })()`), `${at} form: no Back`);
         await app.until(`!!document.querySelector('.main.rt-host .rt-listpg')`, 10_000);
         await app.until(DOCK_UP, 10_000);
         docked(await app.run(PANE("rt-host")), "list after the form");

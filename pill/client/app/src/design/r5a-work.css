@@ -62,7 +62,7 @@
 /* Queue as a flat Unified UX ledger (Wave G): Running and Queued are open sections on the ground, never filled
    rounded cards. Each has one h2 (desktop and phone alike) in the second colour over the one hairline, its count
    beside it in tabular figures; its groups and rows sit flush on .main's content edge, the page title's start edge
-   (.mh's h1 is flush there, screens.css), and on a phone under the Back glyph of the header pulled out over it.
+   (.mh's h1 is flush there, screens.css); on a phone the header's trail starts there too, over the title.
    Divided by hairlines only, with the kit's section spacing between the two (.main's 12px gap and 16px: 28px, as
    .u-sec). Held to .q-sec, so no other .s10h screen's .sec changes. */
 .s10h .q-sec{min-width:0;padding:0;border:0;border-radius:0;background:none;text-align:start}
@@ -96,11 +96,10 @@
 
 /* The outcome's header, wide: its title in a column of its own beside its controls, wrapping there, the controls on
    its first line (32 high, the title's first line too: 26 and 3 above and below). The task's own header is the same. */
-/* Its tracks: Back, the title, the sessions' pill, Find, Copy ID, More, the sync's words (sync.css): each declared, so
+/* Its tracks: an empty one (the rules below number the columns from it), the title, the sessions' pill, Find, Copy ID, More, the sync's words (sync.css): each declared, so
    a row across the header (Find on a narrow pane, the counts) spans to the words' end too, never stops short of it. */
 .s10e .mh.omh{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto auto auto auto;align-items:start;gap:8px 0}
 .s10e .mh.omh>*{grid-row:1}
-.s10e .mh.omh>.bk{grid-column:1;margin-right:4px}
 .s10e .mh.omh>h1.tt{grid-column:2;display:block;padding:3px 0;white-space:pre-line;text-wrap:pretty}
 /* The sessions' pill (the sidebar put away, SessionChromePill.tsx): a column of its own on the first line, between the
    title and the controls, 8px before Find (its mount draws no box: the capsule is the grid's own item). A cap in px:
@@ -113,7 +112,7 @@
 .s10e .mh.omh>.srch{grid-column:4;width:clamp(160px,32cqi,240px);margin:0 0 0 12px}
 .s10e .mh.omh>.omc{grid-column:5;margin-left:4px}
 .s10e .mh.omh>.omb{grid-column:6;margin-left:4px}
-.s10e .mh.omh>:is(.pto,.cnt){grid-row:auto;grid-column:1/-1}
+.s10e .mh.omh>.cnt{grid-row:auto;grid-column:1/-1}
 /* Beside a task (no Find): the pill 8px from Copy ID (its 4 and the button's 4), as everywhere else. */
 .s10e .mh.lh.omh>.scp-at>.scp{margin-inline-end:4px}
 @container mn (width < 480px){

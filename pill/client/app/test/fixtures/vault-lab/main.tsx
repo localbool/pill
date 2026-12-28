@@ -36,6 +36,7 @@ import { render } from "@solidjs/web";
 import { For, Show, createSignal } from "solid-js";
 import "virtual:vault-lab-css";
 import sprite from "../../../src/design/sprite.svg?raw";
+import { LabTrail } from "../labTrail";
 import { SecretForm } from "../../../src/secret-form/SecretForm";
 import type { SecretFormState } from "../../../src/secret-form/SecretForm";
 import { SecretPart } from "../../../src/asks/SecretPart";
@@ -339,24 +340,19 @@ const Shell = (p: { children: unknown }) => (
   </div>
 );
 
-/** An ask's page in Inbox: back, title, context, then the part as its own section. */
+/** An ask's page in Inbox: its trail, title, context, then the part as its own section. */
 const InboxPage = (p: { title: string; context: string; q: string; children: unknown }) => (
   <div class="main nar akv" data-ask="lab" style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
     <Show when={phone}>
-      <header class="pgh">
-        <button type="button" class="ib akv-bk" aria-label="Back">
-          <Ic i="i-back" />
-        </button>
-        <h1 class="tt who one akv-t">{p.title}</h1>
+      <header class="pgh u-trail-h" data-trail="stacked">
+        <LabTrail />
+        <h1 class="tt who one akv-t u-trail-who">{p.title}</h1>
       </header>
     </Show>
     <Show when={!phone}>
-      <nav class="akv-nav" aria-label="Back">
-        <button type="button" class="lk akv-bk">
-          <Ic i="i-back" class="ic s" />
-          Inbox
-        </button>
-      </nav>
+      <div class="akv-nav" data-trail="stacked">
+        <LabTrail />
+      </div>
     </Show>
     <article class="akv-a" aria-labelledby="lab-h">
       <header class="akv-h">
@@ -509,7 +505,7 @@ function VaultSurface() {
   (globalThis as { __vaultIndex?: () => unknown }).__vaultIndex = () => vaultArea.index?.() ?? [];
   return (
     <div class={{ main: true, "us-main": true, mm: phone }} style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
-      <Page title={vaultTitle(parts())} layout="wide" class="us-page" titleId="us-t" back={up() || phone ? () => {} : undefined} backLabel="Vault" deskBack={up()}>
+      <Page title={vaultTitle(parts())} layout="wide" class="us-page" titleId="us-t" trail={<Show when={up()}><LabTrail label="Vault" /></Show>}>
         <VaultArea path={parts()} go={(a, p) => (globalThis as { __vault: { went: unknown[] } }).__vault.went.push([a, p])} />
       </Page>
     </div>

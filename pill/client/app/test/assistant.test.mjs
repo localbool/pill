@@ -26,10 +26,8 @@ const J = JSON.stringify;
 const step = (what) => console.log(`step: ${what}`);
 const asId = (prefix, n) => `${prefix}_01JDAS${String(n).padStart(20, "0")}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-/** The bar's Back, named for where it goes ("Back to Requests", `backLabelFor`), so matched on its first word. */
-const BACK = `.asx .amh .ib[aria-label^="Back"]`;
-/** The sidebar's one Back (desktop and iPad): with it beside what is open, the bar has no Back of its own (#38479). */
-const SH_BACK = `.app.r27 > .sh > .sh-back`;
+/** The way up from what is open on its own: the bar's crumb to the Assistant's list. */
+const BACK = `.asx .amh nav.u-cr .u-cr-it[data-parent]>.u-cr-a`;
 
 // ------------------------------------------------------------------ the rules, on their own
 
@@ -1881,8 +1879,7 @@ test("the Assistant on a phone: the list, then what it opens, and Back", async (
     assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth`), true, "nothing wider than the screen");
     const small = await app.run(`[...document.querySelectorAll('.asx button, .asx select, .asx input:not([type=radio]):not([type=checkbox]), .asx [role=switch]')].filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.height < 44 && !e.closest('.acapl'); }).map((e) => e.getAttribute('aria-label') || e.textContent.trim()).slice(0, 5)`);
     assert.deepEqual(small, [], "44px targets");
-    // Named for the list it was opened from (#31374), so the absence checks below match the same button.
-    assert.equal(await app.run(`document.querySelector(${J(BACK)})?.getAttribute('aria-label')`), "Back to Requests");
+    assert.equal(await app.run(`document.querySelector(${J(BACK)})?.textContent.trim()`), "Assistant");
     await app.run(`document.querySelector(${J(BACK)}).click()`);
     await app.until(`getComputedStyle(document.querySelector('.asx .alp')).display !== 'none' && !document.querySelector('.asx.adet')`);
     // Pre-approve's Close is a phone's 44px target too.
@@ -1956,13 +1953,11 @@ test("the Assistant at an iPad's width beside the sidebar: the list, then what i
         await go(app, tab, sel);
         assert.deepEqual(await app.run(sideways), [], `${tab}/${sel}`);
       }
-      // Back goes where the page was opened from (#31374): opened from the list's row, Back is to the list. Beside the
-      // sidebar it is the sidebar's one Back, never a second in the bar (#38479).
+      // What is open on its own stands under the list it was opened from: its trail goes back to it.
       await go(app, "requests");
       await app.run(`document.querySelector('.asx .alp .ait[data-id="${asId("arq", 1)}"]').click()`);
       await app.until(`!!document.querySelector('.asx.astk.adet') && document.querySelector('.asx .adh h2')?.textContent === '+44 7700 900418'`);
-      assert.equal(await app.run(`!!document.querySelector(${J(BACK)})`), false, "no Back in the bar beside the sidebar's");
-      await app.run(`document.querySelector(${J(SH_BACK)}).click()`);
+      await app.run(`document.querySelector(${J(BACK)}).click()`);
       await app.until(`${shown(".asx .alp")} && !document.querySelector('.asx.adet')`);
 
       step(`${mode} 1440: side by side again, the first one open and marked`);
@@ -2040,7 +2035,7 @@ test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Ba
       await app.until(`${FOCUSED} === 'h2:+44 7700 900418'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
 
       step(`${mode} 834: the sidebar's Back by keyboard returns to the list, focus on the row it came from (#38479)`);
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`);
       await app.until(`${FOCUSED} === ${J("row:" + req)}`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
@@ -2050,7 +2045,7 @@ test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Ba
       await enter();
       await app.until(`!!document.querySelector('.asx.astk.adet') && !!document.querySelector('.asx .adp .adh h2')`);
       await app.until(`${FOCUSED}.startsWith('h2:')`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`);
       await app.until(`${FOCUSED} === 'row:new-senders'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
@@ -2075,7 +2070,7 @@ test("the Assistant at an iPad's 834 by keyboard: a row opens to its heading, Ba
       assert.equal(await focusOn(`.asx .alp .chrow[data-id="line:Telegram"]`), true);
       await enter();
       await app.until(`${FOCUSED} === 'h2:Telegram'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`);
       await app.until(`${FOCUSED} === 'row:line:Telegram'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
@@ -2124,33 +2119,6 @@ for (const [width, height] of [[834, 1112], [390, 844]]) {
   });
 }
 
-test("the Assistant at an iPad's 834 as the session's first screen: the sidebar's Back, gone with its own press, still returns focus to the row", async (t) => {
-  const app = await openApp({ width: 834, height: 1112, signal: t.signal });
-  try {
-    await fresh(app, { width: 834, height: 1112, tab: "requests" });
-    // The list written over the session's one entry: nothing is behind it, so Back to it takes the sidebar's Back out.
-    for (let i = 0; i < 8 && (await app.run(`__pillRoute.canGoBackHistory()`)); i++) {
-      await app.run(`document.querySelector(${J(SH_BACK)}).click()`);
-      await sleep(250);
-    }
-    await app.run(`__pill.go({ project: null, screen: { kind: "assistant", tab: "requests" } }, { replace: true })`);
-    const row = `.asx .alp .ait[data-id="${asId("arq", 1)}"]`;
-    await app.until(`!!document.querySelector(${J(row)}) && !document.querySelector(${J(SH_BACK)})`);
-    await app.run(`document.querySelector(${J(row)}).click()`);
-    await app.until(`!!document.querySelector('.asx.astk.adet') && !!document.querySelector(${J(SH_BACK)})`);
-    await sleep(200);
-    await app.run(`document.querySelector(${J(SH_BACK)}).focus()`);
-    await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
-    await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
-    await app.until(`!document.querySelector('.asx.adet') && !document.querySelector(${J(SH_BACK)})`);
-    await app.until(`${FOCUSED} === ${J("row:" + asId("arq", 1))}`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
-    await sleep(200);
-    assert.equal(await app.run(FOCUSED), "row:" + asId("arq", 1), "and stays there");
-  } finally {
-    await app.close();
-  }
-});
-
 test("the Assistant at an iPad's 834: Back whose step through the history lands late still returns focus to its row", async (t) => {
   const app = await openApp({ width: 834, height: 1112, signal: t.signal });
   const enter = async () => {
@@ -2183,7 +2151,7 @@ test("the Assistant at an iPad's 834: Back whose step through the history lands 
       return true;
     })()`);
     try {
-      assert.equal(await focusOn(SH_BACK), true);
+      assert.equal(await focusOn(BACK), true);
       await app.run(`window.__focusLog = []`);
       await enter();
       await app.until(`!document.querySelector('.asx.adet')`, 5_000);
@@ -2603,8 +2571,8 @@ test("the first visit, before any channel: what Pill-E is and the way to a first
         await app.run(`document.querySelector('.asx .uw .uw-leave').click()`);
       } else {
         // A pushed screen on the phone: Back from the first step is the way out.
-        await app.until(`!!document.querySelector('.asx .uw .u-bar-back')`, 15_000);
-        await app.run(`document.querySelector('.asx .uw .u-bar-back').click()`);
+        await app.until(`!!document.querySelector('.asx .uw .u-cr-it[data-parent]>.u-cr-a')`, 15_000);
+        await app.run(`document.querySelector('.asx .uw .u-cr-it[data-parent]>.u-cr-a').click()`);
       }
       await app.until(`!document.querySelector('.asx .uw') && location.hash.endsWith('/assistant/lines')`);
       // The first channel in: the walkthrough gives way to Channels & routines, whatever tab the address had.
@@ -2834,8 +2802,8 @@ test("Add a channel's Attach a plugin: the form in the wizard's place, Back and 
 
     step("Attach a plugin: the form in the wizard's place, its title, Back to Add a channel on the desktop, no Cancel tool");
     await openForm();
-    assert.equal(await app.run(`${WZ}.querySelector('.u-bar-back')?.getAttribute('aria-label')`), "Back to Add a channel");
-    assert.ok(await app.run(`(() => { const b = ${WZ}.querySelector('.u-bar-back'); const r = b?.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0 && getComputedStyle(b).visibility !== 'hidden'; })()`), "Back shows on the desktop");
+    assert.equal(await app.run(`${WZ}.querySelector('.u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), "Add a channel");
+    assert.ok(await app.run(`(() => { const b = ${WZ}.querySelector('.u-cr-it[data-parent]>.u-cr-a'); const r = b?.getBoundingClientRect(); return !!r && r.width > 0 && r.height > 0 && getComputedStyle(b).visibility !== 'hidden'; })()`), "its trail shows on the desktop");
     assert.equal(await app.run(`!!${WZ}.querySelector('.uw-leave')`), false, "no Cancel tool over the form");
     assert.equal(await app.run(`!!${WZ}.querySelector('.uw-steps')`), false, "the steps give way to the form");
 
@@ -2844,7 +2812,7 @@ test("Add a channel's Attach a plugin: the form in the wizard's place, Back and 
     await app.until(`!${FORM} && ${WZ}.querySelector('.u-bar-t')?.textContent === 'Add a channel'`);
     await app.until(`document.activeElement === ${ROW}`, 5_000);
     await openForm();
-    await app.run(`${WZ}.querySelector('.u-bar-back').click()`);
+    await app.run(`${WZ}.querySelector('.u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!${FORM} && ${WZ}.querySelector('.u-bar-t')?.textContent === 'Add a channel'`);
     await app.until(`document.activeElement === ${ROW}`, 5_000);
 

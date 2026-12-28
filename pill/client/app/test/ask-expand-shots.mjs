@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { HUB, cmd, rows } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
+import { upFrom } from "./crumbs-up.mjs";
 
 const argv = process.argv.slice(2);
 const OUT = argv.includes("--out") ? argv[argv.indexOf("--out") + 1] : "/tmp/ask-expand-shots";
@@ -116,7 +117,7 @@ async function frame(f, mode) {
 
 const FACTS = `(() => {
   const vis = (e) => !!e && getComputedStyle(e).display !== 'none' && e.getClientRects().length > 0;
-  const mine = [...document.querySelectorAll('.akv-nav .akv-x, .akv-nav .akv-bk, .pgh > .akv-bk, .akv-exp, .akv-col, .ask-exp, .rq-bar button, .akv-acts :is(a, button)')].filter(vis);
+  const mine = [...document.querySelectorAll('.akv-nav .akv-x, .akv-nav .u-cr-a, .pgh .u-cr-a, .akv-exp, .akv-col, .ask-exp, .rq-bar button, .akv-acts :is(a, button)')].filter(vis);
   const v = [...document.querySelectorAll('.main.akv[data-ask]')].find(vis);
   const kh = v?.querySelector('.akv-nav > .akv-end > .rq-kh');
   const line = vis(kh) ? kh.getBoundingClientRect() : null;
@@ -127,12 +128,12 @@ const FACTS = `(() => {
     overflow: document.documentElement.scrollWidth > innerWidth + 1,
     middot: [...document.querySelectorAll('.rq-bar, .rq-kh')].filter(vis).some((e) => e.textContent.includes('\\u00b7')),
     controls: mine.map((b) => { const r = b.getBoundingClientRect(); return { is: b.getAttribute('aria-label') ?? b.textContent.trim(), w: Math.round(r.width), h: Math.round(r.height), l: Math.round(r.left), r: Math.round(r.right), bar: !!b.closest('.pgh') }; }),
-    outs: v ? [...v.querySelectorAll('.akv-x, .akv-bk, .akv-col, .rq-exit')].filter(vis).map((b) => b.classList.contains('akv-bk') ? 'Back' : b.getAttribute('aria-label') ?? b.textContent.trim()) : [],
+    outs: v ? [...v.querySelectorAll('nav.u-cr, .akv-x, .akv-col, .rq-exit')].filter(vis).map((b) => b.matches('nav') ? 'Trail' : b.getAttribute('aria-label') ?? b.textContent.trim()) : [],
     acts: v ? [...v.querySelectorAll('.akv-acts :is(a, button)')].filter(vis).map((b) => ['ask-src', 'akv-sz', 'cpi', 'akd-more'].find((c) => b.classList.contains(c)) ?? b.className) : [],
     lines: v ? [...v.querySelectorAll('.akv-m > .akv-acts, .akv-m > .akv-sp')].filter(vis).length : 0,
     title: v ? (([t]) => t ? { y: Math.round(t.getBoundingClientRect().top * 10) / 10, w: Math.round(t.getBoundingClientRect().width), cut: t.scrollWidth > t.clientWidth } : null)([...v.querySelectorAll('.akv-t')].filter(vis)) : null,
     words: v ? ([...v.querySelectorAll('.akv-nav > .sy-st')].find(vis)?.textContent.trim() ?? null) : null,
-    row: v ? [...v.querySelectorAll('.akv-nav > .sy-st')].filter(vis).map((w) => { const b = v.querySelector('.akv-nav > .rq-bar button, .akv-nav > .akv-bk')?.getBoundingClientRect(), r = w.getBoundingClientRect(); return { cut: w.scrollWidth > w.clientWidth, gap: b ? Math.round(Math.max(r.left - b.right, b.left - r.right) * 10) / 10 : null }; })[0] ?? null : null,
+    row: v ? [...v.querySelectorAll('.akv-nav > .sy-st')].filter(vis).map((w) => { const b = v.querySelector('.akv-nav > .akv-col, .akv-nav > .rq-bar button, .akv-nav > nav.u-cr')?.getBoundingClientRect(), r = w.getBoundingClientRect(); return { cut: w.scrollWidth > w.clientWidth, gap: b ? Math.round(Math.max(r.left - b.right, b.left - r.right) * 10) / 10 : null }; })[0] ?? null : null,
     cut: hints.filter((h) => h.r.left < line.left - 0.5 || h.r.right > line.right + 0.5 || h.r.bottom > line.bottom + 0.5).map((h) => h.t),
     expanded: !!v?.hasAttribute('data-single-expand'), beside: !!document.querySelector('.app.ib-on'),
     column: v ? Math.round(v.querySelector('.akv-h').getBoundingClientRect().width) : null,
@@ -215,17 +216,17 @@ for (const f of FRAMES) {
         await app.run(`(${view(w.ask)}.querySelectorAll('label.aop-o > input')[1].click(), true)`);
         const at = await shot("beside", f, theme, { controls: ["Expand"], outs: ["Close"], acts: ACTS(f), beside: true, keys: false });
         await expand(w.ask);
-        const on = await shot("expanded", f, theme, { outs: ["Close", "Show beside Inbox"], acts: ACTS(f), expanded: true, keys: true });
+        const on = await shot("expanded", f, theme, { outs: ["Trail", "Show beside Inbox"], acts: ACTS(f), expanded: true, keys: true });
         if (at.title?.y !== on.title?.y) manifest.failures.push(`${tag}: the title moves on Expand, ${at.title?.y} to ${on.title?.y}`);
         if (!f.finger) {
           await app.run(`(document.documentElement.dir = 'rtl', true)`);
-          await shot("expanded-rtl", f, theme, { outs: ["Close", "Show beside Inbox"], acts: ACTS(f), expanded: true, keys: true });
+          await shot("expanded-rtl", f, theme, { outs: ["Trail", "Show beside Inbox"], acts: ACTS(f), expanded: true, keys: true });
           const turned = await app.run(`getComputedStyle(${view(w.ask)}.querySelector('.akv-col svg')).scale + ' ' + getComputedStyle(${view(w.ask)}.querySelector('.akv-col svg')).transform`);
           if (turned !== "-1 1 none") manifest.failures.push(`${tag}: right to left, Show beside Inbox's mark is turned ${turned}`);
           await app.run(`(document.documentElement.removeAttribute('dir'), true)`);
           await fold(true);
           await sync({ phase: "history", initial: false, rows: 3460, totalRows: 10175 });
-          const said = await shot("expanded-sync", f, theme, { outs: ["Close", "Show beside Inbox"], acts: ACTS(f), expanded: true, keys: true });
+          const said = await shot("expanded-sync", f, theme, { outs: ["Trail", "Show beside Inbox"], acts: ACTS(f), expanded: true, keys: true });
           if (!/Syncing/.test(said.words ?? "")) manifest.failures.push(`${tag}: no sync words beside the keys`);
           if (said.title?.y !== at.title?.y) manifest.failures.push(`${tag}: the title moves beside the sync's words, ${at.title?.y} to ${said.title?.y}`);
           await sync(null);
@@ -238,7 +239,7 @@ for (const f of FRAMES) {
         await open(`.main.akn li[data-request-id="${req}"]`, req);
         await shot("access-beside", f, theme, { controls: ["Close", "Expand"], beside: true });
         await expand(req);
-        await shot("access-expanded", f, theme, { outs: ["Close", "Show beside Inbox"], expanded: true });
+        await shot("access-expanded", f, theme, { outs: ["Trail", "Show beside Inbox"], expanded: true });
       }
       await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "thread", id: ${J(w.thread)} } })`);
       const CARD = `[...document.querySelectorAll('.th article.ask')].find((c) => c.getAttribute('aria-label') === 'Pick the release day')`;
@@ -253,7 +254,7 @@ for (const f of FRAMES) {
         await app.until(`!!${view(w.ask)}?.hasAttribute('data-single-expand') && !!${view(w.ask)}.querySelector('.akb')`, 20_000);
         await sleep(400);
       };
-      const out = f.name === "phone" ? ["Back"] : ["Exit"];
+      const out = ["Trail"];
       await fromCard();
       await shot("from-card", f, theme, { outs: out, acts: ACTS(f), expanded: true, keys: true });
       const MENU = `[...document.querySelectorAll('[role="menu"]')].some((m) => m.getClientRects().length)`;
@@ -265,7 +266,7 @@ for (const f of FRAMES) {
       await shot("snooze", f, theme, { expanded: true });
       await press("Escape", "Escape", 27);
       await app.until(`!${MENU}`, 5_000);
-      await app.run(`${view(w.ask)}.querySelector(${J(f.name === "phone" ? ".pgh > .akv-bk" : ".rq-exit")}).click()`);
+      await upFrom(app, `.main.akv[data-ask="${w.ask}"]`);
       await app.until(`!document.querySelector('.main.akv') && !!${CARD}?.querySelector('.ask-exp')`, 20_000);
       if (f.name === "phone") {
         const id = raiseLong(w.thread);
@@ -274,12 +275,12 @@ for (const f of FRAMES) {
         await app.run(`${LONG}.querySelector('.ask-exp').click()`);
         await app.until(`!!${view(id)}?.hasAttribute('data-single-expand') && !!${view(id)}.querySelector('.akb')`, 20_000);
         await sleep(400);
-        const long = await shot("long-title", f, theme, { outs: ["Back"], acts: ACTS(f), expanded: true });
+        const long = await shot("long-title", f, theme, { outs: ["Trail"], acts: ACTS(f), expanded: true });
         if (!long.title?.cut) manifest.failures.push(`${tag}: the long title is not cut`);
       } else if (f.name !== "ipad-landscape") {
         await fold(true);
         await fromCard();
-        await shot("from-card-folded", f, theme, { outs: ["Back"], acts: ACTS(f), expanded: true, keys: true });
+        await shot("from-card-folded", f, theme, { outs: ["Trail"], acts: ACTS(f), expanded: true, keys: true });
         await fold(false);
       }
     } catch (e) {
