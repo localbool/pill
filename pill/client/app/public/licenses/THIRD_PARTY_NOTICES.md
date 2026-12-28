@@ -403,10 +403,10 @@ license and copyright notice are retained at
 ## Mermaid in the pill.dev web client
 
 The pill.dev web client (`pill/client/app`) bundles [Mermaid](https://github.com/mermaid-js/mermaid)
-13.0.0 (MIT), pinned in `pill/client/app/package-lock.json`, to draw
-```` ```mermaid ```` diagrams on wiki pages and in documents. Mermaid's own standalone
-bundle (`mermaid/dist/mermaid.min.js`), unmodified, is carried as text in one
-chunk of its own, loaded from the app's own files only when a page has a
+13.0.0 (MIT), pinned in `pill/client/app/package-lock.json`,
+to draw ```` ```mermaid ```` diagrams on wiki pages and in documents. Mermaid's
+own standalone bundle (`mermaid/dist/mermaid.min.js`), unmodified, is carried
+as text in one chunk of its own, loaded from the app's own files only when a page has a
 diagram, and run only inside a hidden sandboxed frame with
 `sandbox="allow-scripts"` and no same-origin, so it has an opaque origin and no
 reach into the app, and with a Content-Security-Policy of its own that allows

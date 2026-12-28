@@ -7,6 +7,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import vm from "node:vm";
 import { load } from "./ts.mjs";
 
 const L = await load("wiki/wikiLinks");
@@ -733,7 +734,11 @@ test("diagram frame: its own policy blocks every load and runs only its own nonc
   assert.match(bridge, /addEventListener\("beforeunload", leave\)/);
   assert.doesNotMatch(bridge, /say\(\{ token, t: "drawn"/, "a drawing never goes back on the window");
   assert.notEqual(F.framePage(bundle, "t0k", F.frameToken()), page, "a nonce of each frame's own");
-  assert.match(page, /globalThis\["mermaid"\]/);
+  // Mermaid's script, as the page holds it, sets the `mermaid` the bridge draws with.
+  const realm = vm.createContext({ setTimeout, clearTimeout, TextEncoder, TextDecoder, URL, performance, queueMicrotask, structuredClone });
+  const first = page.indexOf(`<script nonce="${nonce}">`) + `<script nonce="${nonce}">`.length;
+  vm.runInContext(page.slice(first, page.indexOf("</script>", first)), realm);
+  for (const f of ["initialize", "render"]) assert.equal(typeof realm.mermaid?.[f], "function", f);
   assert.doesNotMatch(page, /sourceMappingURL/);
 
   // Messages: only with the frame's token, of a known kind; an SVG too long is no drawing.
