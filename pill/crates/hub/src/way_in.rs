@@ -6253,14 +6253,14 @@ impl WayIn {
             // A job not started yet taken out of the queue is stopped by
             // the record (`queue_cancel`): as a stop, its wait for a
             // sandbox slot is let go and those waiting on its end wake.
-            // Noted first: no rollback has it queued again.
+            // Noted before this is answered: no rollback has it queued again.
             Command::QueueCancel(pill_proto::command::OnQueued { who: pill_proto::Runner::Job { job } })
                 if applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded && event.row == pill_proto::RowRef::new(pill_proto::RowKind::Job, job.as_str())) =>
             {
                 if let Some(jobs) = self.files.get().and_then(|f| f.jobs()) {
-                    built_on_heap(|| jobs.stopped_unstarted(job)).await;
                     jobs.stop(job);
                     jobs.notify_ended(job);
+                    built_on_heap(|| jobs.stopped_unstarted(job)).await;
                 }
             }
             // A sandbox job waiting for a slot said to run next: first in
@@ -6278,15 +6278,13 @@ impl WayIn {
             }
             Command::JobStop(on) if matches!(applied.output, pill_proto::Output::Done) => {
                 if let Some(jobs) = self.files.get().and_then(|f| f.jobs()) {
-                    // One still queued is ended by the stop itself: noted, as
-                    // above, and those waiting on it wake now (`op_wait`).
-                    let unstarted = applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded);
-                    if unstarted {
-                        built_on_heap(|| jobs.stopped_unstarted(&on.job)).await;
-                    }
                     jobs.stop(&on.job);
-                    if unstarted {
+                    // One still queued is ended by the stop itself: those
+                    // waiting on it wake now (`op_wait`), and it is noted,
+                    // as above.
+                    if applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded) {
                         jobs.notify_ended(&on.job);
+                        built_on_heap(|| jobs.stopped_unstarted(&on.job)).await;
                     }
                 }
             }
