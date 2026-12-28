@@ -21,7 +21,8 @@
 //! What a pull does to each item ([`reconcile`]): a new one is kept; one
 //! changed upstream only is written over; one changed here only (a pending
 //! write-back) is kept; one changed on both sides becomes a conflict, never
-//! clobbering either; one gone upstream (from a complete listing) is
+//! clobbering either; one whose provenance here cannot be read is left as it
+//! is, and told (`store_failed`); one gone upstream (from a complete listing) is
 //! tombstoned at once, unusable, and let go with its policy after
 //! [`v::VAULT_TOMBSTONE_GRACE_MS`]. One in a vault the source's credential
 //! opens no more is not gone: it is left as it is and the source halts
@@ -627,6 +628,8 @@ pub(crate) struct Reconciled {
     /// Items are kept of a vault the pull did not list ([`in_lost_vault`]):
     /// each left as it was.
     pub missing_vault: bool,
+    /// Items kept whose provenance could not be read: each left as it was.
+    pub unread: u32,
 }
 
 /// The name a new item is kept under: its namespaced name, told apart by
@@ -845,7 +848,16 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
             done.added += 1;
             continue;
         };
-        let prov = keys.provenance(&name).unwrap_or_default();
+        // Not read, never "as synced": an edit made here may be owed, and
+        // upstream's version would be written over it.
+        let prov = match keys.try_provenance(&name) {
+            Ok(prov) => prov.unwrap_or_default(),
+            Err(why) => {
+                eprintln!("pill-hub: what source `{}` synced as `{name}` could not be read, and is left as it is: {why}", source.id);
+                done.unread += 1;
+                continue;
+            }
+        };
         // Deleted here, its delete owed upstream: left as it is until the
         // write-back runs.
         if prov.tombstoned() && prov.sync_state == SyncState::Pending {
@@ -996,9 +1008,38 @@ pub(crate) fn counts(keys: &Keys, source_id: &str) -> (u32, u32, u32, u32) {
     let items = keys.synced_items(source_id);
     let live = items.iter().filter(|(_, prov)| !prov.tombstoned()).count() as u32;
     let conflicts = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Conflict).count() as u32;
-    let failed = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Failed).count() as u32;
-    let pending = keys.writebacks(source_id).len() as u32;
-    (live, conflicts, pending, failed)
+    let failed: HashSet<&str> = items.iter().filter(|(_, prov)| prov.sync_state == SyncState::Failed).map(|(name, _)| name.as_str()).collect();
+    let owed = keys.writebacks(source_id);
+    // Given up on, its item not marked so: it could not be read then.
+    let unmarked = owed.iter().filter(|queued| !failed.contains(queued.name.as_str()) && given_up(keys, queued)).count();
+    (live, conflicts, owed.len() as u32, (failed.len() + unmarked) as u32)
+}
+
+/// Whether a write-back owed was given up on: its item is marked failed, or
+/// its tries are used up and the item could not be marked, as it could not be
+/// read. One in conflict is the owner's to settle instead.
+fn given_up(keys: &Keys, queued: &QueuedWriteback) -> bool {
+    let tried_out = queued.attempts >= WRITEBACK_TRIES_MOST;
+    match keys.try_provenance(&queued.name) {
+        Ok(Some(prov)) => prov.sync_state == SyncState::Failed || (tried_out && prov.sync_state == SyncState::Pending),
+        Ok(None) => false,
+        Err(_) => tried_out,
+    }
+}
+
+/// Marks failed each item whose write-back was given up on while it could not
+/// be read, now that it is: the owner may then let its change go
+/// (`vault.conflict_resolve`), as any other's. Under the source's run, which
+/// the caller holds.
+fn mark_given_up(keys: &Keys, source_id: &str) {
+    for queued in keys.writebacks(source_id).iter().filter(|queued| queued.attempts >= WRITEBACK_TRIES_MOST) {
+        if let Ok(Some(mut prov)) = keys.try_provenance(&queued.name) {
+            if prov.sync_state == SyncState::Pending {
+                prov.sync_state = SyncState::Failed;
+                let _ = keys.set_provenance(&queued.name, &prov);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------- the hub's part
@@ -1752,6 +1793,7 @@ impl WayIn {
                 return report;
             }
         };
+        mark_given_up(&self.keys, &source.id);
         let now = self.clock.now();
         let pulls = matches!(mode, v::SyncRunMode::Pull | v::SyncRunMode::Both);
         // Never to a manager that writes nothing back, whose node may be an
@@ -1762,6 +1804,8 @@ impl WayIn {
         }
         let pushes = matches!(mode, v::SyncRunMode::Push | v::SyncRunMode::Both) && source.direction == SyncDirection::TwoWay && writes_back;
         let mut ran_on: Option<Ran> = None;
+        // The pull ran, but for items kept here that could not be read.
+        let mut unread = false;
         if pulls {
             match self.pull_items(source, &opened).await {
                 Ok(pulled) => {
@@ -1775,6 +1819,7 @@ impl WayIn {
                                 self.clear_policy_as_owner(name).await;
                             }
                             let (guarded, missing_vault) = (done.guarded, done.missing_vault);
+                            unread = done.unread > 0 && !missing_vault && !guarded;
                             report.reconciled = done;
                             let node = match pulled.ran {
                                 Ran::Node(node) => Some(node),
@@ -1799,6 +1844,8 @@ impl WayIn {
                                 } else if guarded {
                                     status.last_error_code = Some("mass_tombstone_guard".into());
                                     status.last_error_at = Some(now);
+                                } else if unread {
+                                    told_or_cleared(status, Some(STORE_FAILED.into()), now);
                                 } else {
                                     told_or_cleared(status, unwritten, now);
                                 }
@@ -1811,6 +1858,8 @@ impl WayIn {
                                 report.error = Some(SHARE_NOT_FOUND.into());
                             } else if guarded {
                                 report.error = Some("mass_tombstone_guard".into());
+                            } else if unread {
+                                report.error = Some(STORE_FAILED.into());
                             }
                         }
                         Err(error) => {
@@ -1833,7 +1882,8 @@ impl WayIn {
                 }
             }
         }
-        if pushes && report.error.as_deref().is_none_or(|code| code == "mass_tombstone_guard") {
+        // One item not read holds back no other's write-back.
+        if pushes && (unread || report.error.as_deref().is_none_or(|code| code == "mass_tombstone_guard")) {
             self.push_writebacks(source, &Pushing { opened: &opened, ran: ran_on, asked, key }, &mut report).await;
         }
         report
@@ -2128,6 +2178,9 @@ impl WayIn {
                         pushes.push(push);
                     }
                     Ok(None) => {}
+                    // Given up on already: read or not, it waits for the
+                    // owner's own sync.
+                    Err(_) if queued.attempts >= WRITEBACK_TRIES_MOST && !pushing.asked => {}
                     // Not read here, never "nothing to send": kept owed, its
                     // try counted and backed off from as a refusal's is.
                     Err(why) => {
@@ -2637,8 +2690,7 @@ impl BatchTime {
 /// Why a write-back of the source's was given up on, the newest queued's,
 /// where one is: what its status says while any is failed.
 fn failed_writeback_code(keys: &Keys, source_id: &str) -> Option<String> {
-    let failed = |name: &str| keys.provenance(name).is_some_and(|prov| prov.sync_state == SyncState::Failed);
-    keys.writebacks(source_id).into_iter().rev().filter(|queued| failed(&queued.name)).find_map(|queued| queued.last_error)
+    keys.writebacks(source_id).into_iter().rev().filter(|queued| given_up(keys, queued)).find_map(|queued| queued.last_error)
 }
 
 /// Whether `status` tells an error a write-back may have met: not one that is
@@ -2649,9 +2701,12 @@ fn may_be_writebacks(status: &VaultSourceStatus) -> bool {
 
 /// Whether the error `status` tells is a write-back's, of those a write-back
 /// was refused with (`told`: [`told_by_writebacks`]): while its last pull
-/// failed too, no other is taken for one.
+/// failed too, no other is taken for one; nor is [`STORE_FAILED`] ever, which
+/// a pull that ran tells of an item it could not read.
 fn writeback_told(status: &VaultSourceStatus, told: &BTreeSet<String>) -> bool {
-    may_be_writebacks(status) && (status.consecutive_failures == 0 || status.last_error_code.as_ref().is_some_and(|code| told.contains(code)))
+    let code = status.last_error_code.as_deref();
+    let of_pull = status.consecutive_failures > 0 || code == Some(STORE_FAILED);
+    may_be_writebacks(status) && (!of_pull || code.is_some_and(|code| told.contains(code)))
 }
 
 /// What the source's write-backs were last refused with: each still owed, and
