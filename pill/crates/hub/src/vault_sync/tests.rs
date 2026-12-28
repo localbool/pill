@@ -1076,6 +1076,62 @@ async fn a_vault_key_changed_under_a_run_drops_nothing_it_owes() {
     assert!(keys.provenance(&name).is_none() && keys.secret_for_upkeep(&name, Some(&new)).unwrap().unwrap().contains("local-edit"));
 }
 
+/// SEC-7A Review 2: what `keys.db` fails to read of a write-back owed (its
+/// value, what is noted of it, where it came from) is never "nothing to
+/// send": it stays owed, its tries counted and backed off from, and goes once
+/// it is read again. Another of the same source goes meanwhile. One whose
+/// login is gone has nothing to send, and alone is let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_that_cannot_be_read_stays_owed() {
+    let h = Hub::start("unread-writeback").await;
+    let (id, names) = synced_vault(&h, "Unread", &["One", "Two"]).await;
+    let keys = &h.hub.way.keys;
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    // Each a column holding what it never does, and the row it is in.
+    for (n, (table, column)) in [("secret", "value"), ("secret_meta", "kind"), ("secret_meta", "read_only")].into_iter().enumerate() {
+        for name in &names {
+            edit(&h, name, &format!("local-{n}")).await.unwrap();
+        }
+        let was: rusqlite::types::Value = db.query_row(&format!("SELECT {column} FROM {table} WHERE name = ?1"), [&names[0]], |row| row.get(0)).unwrap();
+        let put = |value: &rusqlite::types::Value| assert_eq!(db.execute(&format!("UPDATE {table} SET {column} = ?2 WHERE name = ?1"), rusqlite::params![names[0], value]).unwrap(), 1);
+        put(&rusqlite::types::Value::Blob(vec![0xff; 40]));
+
+        assert_eq!(sync(&h, &id, "push").await["pushed"], 1, "{column}: the other goes");
+        assert_eq!(owed(&h, &id), [(names[0].clone(), 1)], "{column}: still owed");
+        let now = status(&h, &id).await;
+        assert_eq!((now.halted, now.last_error_code.as_deref()), (false, Some(STORE_FAILED)), "{column}: {now:?}");
+        // Backed off from, never tried at each tick.
+        h.hub.way.vault_sync_tick().await;
+        assert_eq!(owed(&h, &id), [(names[0].clone(), 1)], "{column}");
+
+        put(&was);
+        h.clock.advance(v::retry_backoff_ms(1));
+        h.hub.way.vault_sync_tick().await;
+        assert_eq!(owed(&h, &id), [], "{column}: sent once it is read");
+        assert_eq!((keys.provenance(&names[0]).unwrap().sync_state, status(&h, &id).await.last_error_code), (SyncState::Synced, None), "{column}");
+        assert_eq!(upstream_password("Unread", "One"), format!("local-{n}"));
+    }
+
+    // Unread to its last try: failed, still owed, and the owner's sync sends it.
+    edit(&h, &names[0], "local-last").await.unwrap();
+    let was: Vec<u8> = db.query_row("SELECT value FROM secret WHERE name = ?1", [&names[0]], |row| row.get(0)).unwrap();
+    db.execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![names[0], vec![0xffu8; 40]]).unwrap();
+    for _ in 0..WRITEBACK_TRIES_MOST {
+        sync(&h, &id, "push").await;
+    }
+    assert_eq!((owed(&h, &id), status(&h, &id).await.failed_writebacks), (vec![(names[0].clone(), WRITEBACK_TRIES_MOST)], 1));
+    db.execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![names[0], was]).unwrap();
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    assert_eq!((owed(&h, &id), upstream_password("Unread", "One").as_str()), (vec![], "local-last"));
+
+    // Its login gone from here: nothing to send, so it is owed no longer.
+    keys.drop_secret(&names[0]).unwrap();
+    keys.queue_writeback(&id, &names[0], "upsert", None, h.hub.way.clock.now()).unwrap();
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 0);
+    assert_eq!(owed(&h, &id), []);
+}
+
 // ---------------------------------------------------------------- VS-4R1
 
 /// A two-way 1Password source on the hub of the vault `vault` alone, holding

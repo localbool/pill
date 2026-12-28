@@ -125,6 +125,11 @@ pub(super) fn drop_locked_history(conn: &Connection) -> Result<usize, String> {
 /// whatever columns a later hub adds.
 type Row = Vec<(String, rusqlite::types::Value)>;
 
+/// Whether a row was sealed to the vault's key.
+fn row_locked(row: &Row) -> bool {
+    row.iter().any(|(column, value)| column == "vault_sealed" && !matches!(value, rusqlite::types::Value::Integer(0)))
+}
+
 /// `table`'s rows of the secret `name`, whole.
 fn rows_of(conn: &Connection, table: &str, name: &str) -> Result<Vec<Row>, String> {
     let mut stmt = conn.prepare(&format!("SELECT * FROM {table} WHERE name = ?1")).map_err(failed)?;
@@ -167,6 +172,12 @@ impl Before {
 
     pub(crate) fn written(&self) -> u64 {
         self.written
+    }
+
+    /// Whether the secret written over was locked by the Vault password: put
+    /// back only while the vault's key is the one it is sealed to.
+    pub(crate) fn locked(&self) -> bool {
+        self.secret.iter().any(row_locked)
     }
 
     /// Takes in what another write of the same change made over this one's:
@@ -482,8 +493,7 @@ impl Keys {
         // The password turned off, or on anew, in between: what was sealed
         // to a key that is gone opens no more, so it is not put back.
         let vpk = vpk_of(&tx)?;
-        let locked = |row: &Row| row.iter().any(|(column, value)| column == "vault_sealed" && !matches!(value, rusqlite::types::Value::Integer(0)));
-        let gone = |row: &Row| locked(row) && vpk != before.vpk;
+        let gone = |row: &Row| row_locked(row) && vpk != before.vpk;
         if before.secret.iter().any(gone) {
             return Err(LOCK_CHANGED.into());
         }
@@ -494,7 +504,7 @@ impl Keys {
         let history: Vec<Row> = before.history.iter().filter_map(|row| if gone(row) { since.iter().find(|now| version_of(now) == version_of(row)).cloned() } else { Some(row.clone()) }).collect();
         // Read before it is written over: whether it is locked now says
         // whether what goes back is.
-        let open = !before.secret.iter().any(locked);
+        let open = !before.locked();
         put_rows(&tx, "hub_secret", name, &before.hubs)?;
         let value = match before.secret.first() {
             Some(row) if open => {

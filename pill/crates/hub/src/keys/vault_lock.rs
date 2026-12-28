@@ -1515,6 +1515,7 @@ mod tests {
         keys.put_typed_secret("A", "one", 1, None, &typed(SecretKind::ApiKey), false).unwrap();
         let (_, vsk, ..) = lock(&keys, &[]);
         let before = keys.put_typed_secret_over("A", "two", 2, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
+        assert!(before.locked());
         assert!(keys.undo_write("A", &before).unwrap());
         assert_eq!(keys.open_vault_secret("A", &vsk).unwrap().unwrap(), (Zeroizing::new("one".to_owned()), 1));
         assert_eq!(keys.put_typed_secret("A", "three", 3, None, &typed(SecretKind::ApiKey), false).unwrap(), Some(3), "the next is newer than any before");
@@ -1660,6 +1661,7 @@ mod tests {
         assert_eq!(keys.secret("A").unwrap().0, "four");
         // One read while there is no lock is no locked row: put back as ever.
         let held = keys.put_typed_secret_over("A", "five", 41, None, &typed(SecretKind::ApiKey), false, None).unwrap().unwrap();
+        assert!(!held.locked());
         assert!(keys.undo_write("A", &held).unwrap());
         assert_eq!(keys.secret("A").unwrap().0, "four");
     }
