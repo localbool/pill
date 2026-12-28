@@ -3931,6 +3931,10 @@ fn one_left_in_a_vm_stays_there_as_the_top_of_its_line_is_set_to_anothers() {
         lab.asks_again(middle, helps);
         assert_eq!(lab.row(helps).turn_placed_in_vm, left, "{}", what("marked as it was"));
         lab.runs_in_vm_on(helps, &mac, &what("itself"));
+        // One it only starts now is held to that VM, which its line is set to.
+        let starts = lab.helper_of(middle);
+        lab.runs_in_vm_on(&starts, &studio, &what("one its parent starts"));
+        lab.archives(&starts);
         lab.asks_again(helps, under);
         lab.runs_in_vm_on(under, &mac, &what("what it asked for"));
         lab.on_mac(middle, false);
