@@ -307,6 +307,7 @@ const CD = await loadTsx(
     "solid-js": { ...named("Show", "For"), createSignal },
     "../../kit": named("Confirm", "Menu", "Seg"),
     "../DetailParts": named("LActs", "LRow", "LRows", "LSection"),
+    "../Form": { ...named("LWords"), uid: (base) => `${base}-1` },
     "./parts": { Scopes: "Scopes", permissionsFor: (way, l) => way?.permissions?.[l] ?? [] },
     "./launch": { openSetup: (a) => opened.push(a) },
     "./api": { integrationRows: () => ({ policies: () => [], profiles: () => [] }), profileUpdate: async (a) => (written.push(a), { ok: true }) },
@@ -356,7 +357,7 @@ test("a profile kept under the one level offered says it cannot be used, and its
   let at = draw();
   assert.equal(at.seg, undefined, "no choice of one");
   assert.equal(at.level.value, undefined, "never a level as if it were in use");
-  assert.equal(at.level.line, "Read-only is no longer offered. Agents cannot use this profile until you raise it.");
+  assert.equal(at.level.line, "Agents cannot use this profile until you raise it.");
   assert.equal(at.level.end.tag, "button");
   assert.deepEqual(at.level.end.kids, ["Raise to Standard"]);
   assert.equal(at.confirm.open, false);
@@ -378,6 +379,83 @@ test("a profile kept under the one level offered says it cannot be used, and its
   again().confirm.onCancel();
   assert.equal(again().confirm.open, false);
   assert.deepEqual([opened, written], [[], []]);
+});
+
+test("a profile kept under every one of several levels offered says so beside the choice, and either level raises it through the confirm", async () => {
+  for (const entry of ["opentofu", "quarto"]) {
+    const drawn = canDo(entry, "read_only")();
+    assert.equal(drawn.level, undefined, `${entry}: the choice, not a row of one level`);
+    assert.equal(drawn.seg.props.line, "Agents cannot use this profile until you choose a level.", entry);
+    assert.equal(drawn.seg.props.value, "read_only", `${entry}: neither choice is taken`);
+    assert.deepEqual(drawn.seg.props.options, [{ value: "standard", name: "Standard" }, { value: "admin", name: "Admin" }], entry);
+    assert.deepEqual(drawn.says, [], `${entry}: it lets agents do nothing`);
+    for (const [to, word] of [["standard", "Standard"], ["admin", "Admin"]]) {
+      const draw = canDo(entry, "read_only");
+      const ask = async () => {
+        await draw().seg.props.onChange(to);
+        const { confirm } = draw();
+        assert.deepEqual([confirm.open, confirm.title], [true, `Raise Work to ${word}?`], `${entry}: asked first`);
+        assert.deepEqual([opened, written], [[], []], `${entry}: nothing signed in or written yet`);
+        return confirm;
+      };
+      // Called off: nothing is sent, and the choice still stands where it was.
+      (await ask()).onCancel();
+      assert.deepEqual([draw().confirm.open, draw().seg.props.value, opened, written], [false, "read_only", [], []], entry);
+      (await ask()).onOk();
+      assert.equal(draw().confirm.open, false);
+      const [{ onDone, ...asked }] = opened;
+      assert.deepEqual(asked, { integration: shipped(entry).id, again: "ipf_1", level: to });
+      assert.deepEqual(written, [], `${entry}: the level waits for the sign-in`);
+      onDone();
+      assert.deepEqual(written, [{ profile: "ipf_1", capability_tier: to }]);
+    }
+  }
+});
+
+test("several levels offered, and the profile kept at one of them or above them all: no notice", () => {
+  for (const [entry, tier] of [["opentofu", "standard"], ["opentofu", "admin"], ["opentofu", undefined], ["github", "read_only"], ["github", "standard"], ["github", "admin"], ["linear", "admin"]]) {
+    const at = canDo(entry, tier)();
+    assert.equal(at.seg.props.line, undefined, `${entry} at ${tier}`);
+    assert.ok(at.says.length, `${entry} at ${tier}: what it lets agents do`);
+  }
+});
+
+test("on the phone a row's choice goes under its words: its end takes the row's whole width, not the kit's share of it", () => {
+  const end = source("design/integrations.css").match(/html\[data-u-at="phone"\] \.us-row\.um-int-segrow > \.us-row-e \{([^}]*)\}/)?.[1] ?? "";
+  // Held to `--u-row-e-cap` (72% on a phone's settings page) its full-width basis is cut to that, so it never wraps and the words get what is left.
+  assert.match(end, /flex: 1 1 100%;/);
+  assert.match(end, /max-width: none;/);
+});
+
+test("a row's line describes its choice to a screen reader; with no line, the choice points at nothing", () => {
+  const row = (line) => {
+    cells = [];
+    cell = 0;
+    const all = shown(CD.__SegRow({ name: "Level", line, value: "read_only", options: [], onChange: () => {} }));
+    return { words: all.find((n) => n.tag === "LWords").props, seg: all.find((n) => n.tag === "Seg").props };
+  };
+  const said = row("Agents cannot use this profile until you choose a level.");
+  assert.ok(said.words.lineId);
+  assert.equal(said.seg.describedBy, said.words.lineId, "the id the line is drawn with");
+  assert.equal(row(undefined).seg.describedBy, undefined);
+  assert.match(source("settings/Form.tsx"), /<span class=\{props\.lineFault \? "us-row-s fault" : "us-row-s"\} id=\{props\.lineId\}>/);
+  assert.match(source("kit/Field.tsx"), /aria-label=\{props\.label\}\s+aria-describedby=\{props\.describedBy\}/);
+});
+
+test("with none of its choices taken a row's choice is in the ink of what can be pressed, not all in the quieter one", () => {
+  // The row says so itself: a `:has()` on the choice would be tested again on every node the app adds (css-has-perf).
+  const none = (value) => {
+    cells = [];
+    cell = 0;
+    const options = [{ value: "standard", name: "Standard" }, { value: "admin", name: "Admin" }];
+    return shown(CD.__SegRow({ name: "Level", value, options, onChange: () => {} })).find((n) => n.props?.class === "us-row um-int-segrow").props["data-none"];
+  };
+  assert.equal(none("read_only"), "", "kept at one not offered");
+  for (const kept of ["standard", "admin"]) assert.equal(none(kept), undefined, kept);
+  const css = source("design/integrations.css");
+  assert.match(css, /\.us-row\.um-int-segrow\[data-none\] > \.us-row-e > \.u-seg > button \{\s*color: var\(--u-text\);/);
+  // The kit's hover is that same ink, so a mouse is answered with a tone instead; a finger's tap leaves none behind.
+  assert.match(css, /@media \(hover: hover\) \{\s*\.us-row\.um-int-segrow\[data-none\] > \.us-row-e > \.u-seg > button:hover[^{]*\{\s*background-color: color-mix\(in srgb, var\(--u-text\) 10%, var\(--u-step\)\);/);
 });
 
 test("a profile at or above the one level offered is told its level, with nothing to press", () => {

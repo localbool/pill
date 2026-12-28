@@ -894,7 +894,7 @@ function Frame(props: FrameProps): JSX.Element {
   /** The raise is what the sheet asks now: a machine that is gone, or a way no longer offered, is said first. */
   const needsRaise = () => !raiseSettled() && !nowhere() && !gone() && !wayGone;
   /** Why it asks, as the profile's page says it, and of whom: the sheet opens from the integration's page too. */
-  const raiseWhy = [`${levelWord(keptLevel)} is no longer offered. Agents cannot use `, again?.name ?? "", " until you raise it."] as const;
+  const raiseWhy = ["Agents cannot use ", again?.name ?? "", " until you raise it."] as const;
 
   // ---------------------------------------------------------------- what the sheet holds
   const [stage, setStage] = createSignal<Stage>("idle", { ownedWrite: true });
