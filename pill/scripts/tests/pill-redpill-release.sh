@@ -1573,11 +1573,14 @@ says "  ... naming it" "$tmp/err" "gave pill-v0.1.1-redpill.2-macos-x86_64.tar.g
 says_not "  ... nothing signed" "$log" "pill-release sign"
 
 # A macOS build beside --dist's files, signed by an older pill-release: all of
-# it is kept, Windows' sums too, for a run that builds nothing.
-windist "$tmp/windist"
+# it is kept, Windows' sums too, for a run that builds nothing. --dist's web
+# app is this commit's, as the macOS build's is.
+rm -rf "$tmp/headdist"; cp -R "$dist" "$tmp/headdist"; mkdist "$tmp/headdist" 0.1.1-redpill.2 linux-x86_64 "$appv"
+dist="$tmp/headdist" windist "$tmp/windist"
 keepargs=(--version 0.1.1-redpill.2 --changelog "$feed" --key "$key" --allow-dirty --dry-run --include-windows)
 exits "--dist with a macOS build whose manifest leaves a file out" 1 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp" -- \
   "${keepargs[@]}" --dist "$tmp/windist" --app-dist "$appd" --include-macos
+says "  ... for that reason" "$tmp/err" "leaves out pill-web-ui-v0.1.1-redpill.2.zip"
 kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
 for f in linux-x86_64.tar.gz macos-aarch64.tar.gz windows-x86_64.tar.gz windows-x86_64.sums; do holds "  ... keeps the $f" test -f "$kept/dist/pill-v0.1.1-redpill.2-$f"; done
 exits "  ... which a run that builds nothing takes" 0 run "${keepargs[@]}" --dist "$kept/dist"

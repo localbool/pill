@@ -281,7 +281,7 @@ sha2="$(printf 'fedcba9876543210%.0s' 1 2 3 4)"
 by_sha() { "$bash_bin" "$render" --sha256-x86_64 "$sha" --sha256-aarch64 "$sha2" "$@"; }
 check "renders" by_sha --version 1.2.3 --out-dir "$tmp/aur/pill-bin"
 pb="$tmp/aur/pill-bin/PKGBUILD" si="$tmp/aur/pill-bin/.SRCINFO"
-[ "$(ls -A "$tmp/aur/pill-bin" | sort | tr '\n' ' ')" = ".SRCINFO PKGBUILD pill-bin.install " ] && ok "  ... the three files, nothing beside them" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
+[ "$(ls -A "$tmp/aur/pill-bin" | LC_ALL=C sort | tr '\n' ' ')" = ".SRCINFO PKGBUILD pill-bin.install " ] && ok "  ... the three files, nothing beside them" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
 [ "$(ls -lA "$tmp/aur/pill-bin" | grep -c '^-rw-r--r--')" = 3 ] && ok "  ... readable by all" || bad "  ... $(ls -lA "$tmp/aur/pill-bin")"
 holds "  ... pill-bin.install as it is" cmp "$pill/packaging/aur/pill-bin.install" "$tmp/aur/pill-bin/pill-bin.install"
 holds "  ... no placeholder left" [ -z "$(grep '@[A-Z0-9_]*@' "$pb" "$si")" ]
