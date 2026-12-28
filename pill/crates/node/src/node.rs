@@ -2240,7 +2240,7 @@ pub(crate) mod test_node {
             std::fs::create_dir_all(at.join("tmp")).unwrap();
             std::fs::write(at.join("overlay.img"), b"").unwrap();
             let meta = json!({ "id": id, "key": thread.as_str(), "compartment": null, "label": "a", "folder": self.work(), "started_at": 1, "driver": null });
-            std::fs::write(at.join("vm.json"), meta.to_string()).unwrap();
+            crate::vm::image::write_meta(&self.data(), id, meta.to_string().as_bytes()).unwrap();
         }
     }
 
@@ -3955,7 +3955,7 @@ mod tests {
             std::fs::create_dir_all(instance.join("tmp")).unwrap();
             std::fs::write(instance.join("overlay.img"), b"").unwrap();
             let meta = json!({ "id": "vm-1", "key": key, "compartment": null, "label": "a", "folder": dir.join("work"), "started_at": 1, "driver": null });
-            std::fs::write(instance.join("vm.json"), meta.to_string()).unwrap();
+            crate::vm::image::write_meta(&dir, "vm-1", meta.to_string().as_bytes()).unwrap();
             let config = Config {
                 data: dir.clone(),
                 hub: "ws://127.0.0.1:9".into(),

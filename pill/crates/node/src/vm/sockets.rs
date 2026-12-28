@@ -196,8 +196,9 @@ impl Sockets {
     }
 
     /// Takes away what is left of VMs that are no more, as a node ended before
-    /// it had: every VM's folder here whose own is not in the node's data. The
-    /// ids of those that would not go yet. What has no VM's name
+    /// it had: every VM's folder here whose own is not in the node's data, or of
+    /// which nothing is kept there ([`super::image::meta_path`]: its own would not
+    /// go yet). The ids of those that would not go yet. What has no VM's name
     /// (`desktop.ini`) is not one's, and stays.
     pub fn sweep(&self) -> Vec<String> {
         let Some(short) = self.standing() else { return Vec::new() };
@@ -210,9 +211,10 @@ impl Sockets {
             }
             for entry in std::fs::read_dir(&role).into_iter().flatten().flatten() {
                 let name = entry.file_name();
+                let Some(id) = name.to_str().filter(|name| only_a_name(name).is_ok()) else { continue };
                 // One that cannot be looked at may well be there.
-                let no_vm = std::fs::symlink_metadata(instances.join(&name)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
-                if let (true, Some(id)) = (no_vm, name.to_str().filter(|name| only_a_name(name).is_ok())) {
+                let none_at = |path: PathBuf| std::fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+                if none_at(instances.join(id)) || none_at(super::image::meta_path(&self.data, id)) {
                     orphans.insert(id.to_owned());
                 }
             }
@@ -623,14 +625,19 @@ mod tests {
         let deep = Deep::new();
         let sockets = Sockets::of(&deep.data);
         assert_eq!(sockets.sweep(), Vec::<String>::new(), "nothing made yet");
-        std::fs::create_dir_all(super::super::image::instances_dir(&deep.data).join("vm-lives")).unwrap();
-        for id in ["vm-lives", "vm-gone", "vm-half"] {
+        // The folder of `vm-held` is there still, and nothing is kept of it any
+        // more: it would not go whole as its VM was removed.
+        for id in ["vm-lives", "vm-held"] {
+            std::fs::create_dir_all(super::super::image::instances_dir(&deep.data).join(id)).unwrap();
+        }
+        super::super::image::write_meta(&deep.data, "vm-lives", b"{}").unwrap();
+        for id in ["vm-lives", "vm-gone", "vm-half", "vm-held"] {
             sockets.make_for(id, true).unwrap();
         }
         std::fs::remove_dir(sockets.guest("vm-half").parent().unwrap()).unwrap();
         std::fs::write(sockets.exec(), b"").unwrap();
         assert_eq!(sockets.sweep(), Vec::<String>::new());
-        for (id, there) in [("vm-lives", true), ("vm-gone", false), ("vm-half", false)] {
+        for (id, there) in [("vm-lives", true), ("vm-gone", false), ("vm-half", false), ("vm-held", false)] {
             assert!(all(&sockets, id)[1..].iter().all(|socket| socket.parent().unwrap().exists() == there), "{id}");
         }
         assert!(sockets.exec().exists());
@@ -887,7 +894,7 @@ mod manager_tests {
         }
         let lives = image::instances_dir(&deep.data).join("vm-lives");
         std::fs::create_dir_all(&lives).unwrap();
-        std::fs::write(lives.join("vm.json"), format!(r#"{{"id":"vm-lives","key":"{KEY}","folder":"/x","started_at":0}}"#)).unwrap();
+        image::write_meta(&deep.data, "vm-lives", format!(r#"{{"id":"vm-lives","key":"{KEY}","folder":"/x","started_at":0}}"#).as_bytes()).unwrap();
         let vm = manager(&deep.data, Arc::default());
         let there = |id: &str| sockets.net(id).parent().unwrap().exists();
         assert!(there("vm-lives") && !there("vm-gone"));
@@ -898,15 +905,15 @@ mod manager_tests {
         assert!(there("vm-lives") && !there("vm-gone") && vm.unremoved.lock().unwrap().is_empty());
     }
 
-    /// A VMM may write its VM's folder, what says whose it is included: the next
-    /// node gives it no other VM's sockets for that.
+    /// A VM is the one what is kept of it is named by, whatever that says: the
+    /// next node gives it no other VM's sockets.
     #[test]
-    fn a_vm_has_the_id_of_its_folder_whatever_is_written_in_it() {
+    fn a_vm_has_the_id_it_is_kept_under_whatever_is_written_there() {
         let deep = Deep::new();
         for (id, says) in [("vm-a", "vm-b"), ("vm-b", "vm-b")] {
             let at = image::instances_dir(&deep.data).join(id);
             std::fs::create_dir_all(&at).unwrap();
-            std::fs::write(at.join("vm.json"), format!(r#"{{"id":"{says}","key":"thr_{id}","folder":"/x","started_at":0}}"#)).unwrap();
+            image::write_meta(&deep.data, id, format!(r#"{{"id":"{says}","key":"thr_{id}","folder":"/x","started_at":0}}"#).as_bytes()).unwrap();
         }
         let vm = manager(&deep.data, Arc::default());
         assert_eq!(["thr_vm-a", "thr_vm-b"].map(|key| vm.id_for(key).unwrap()), ["vm-a", "vm-b"]);
@@ -924,6 +931,7 @@ mod manager_tests {
             std::fs::create_dir_all(instances.join(name)).unwrap();
             std::fs::write(instances.join(name).join("vm.json"), format!(r#"{{"id":"vm-b","key":"thr_{n}","folder":"/x","started_at":0}}"#)).unwrap();
         }
+        image::write_meta(&deep.data, "vm-b", br#"{"id":"vm-b","key":"thr_2","folder":"/x","started_at":0}"#).unwrap();
         let vm = manager(&deep.data, Arc::default());
         assert_eq!(["thr_0", "thr_1", "thr_2"].map(|key| vm.id_for(key)), [None, None, Some("vm-b".to_owned())]);
         assert!(odd.iter().all(|name| instances.join(name).join("vm.json").exists()), "left as they are");

@@ -158,9 +158,9 @@ EOF
             Sockets::beside(&self.node.data, Some(&self.local))
         }
 
-        /// The one VM there is, by its folder.
+        /// The one VM there is, by its folder and what the node keeps of it.
         fn vm(&self) -> Option<String> {
-            let mut all: Vec<String> = std::fs::read_dir(image::instances_dir(&self.node.data)).ok()?.flatten().filter(|dir| dir.path().join("vm.json").exists()).map(|dir| dir.file_name().to_string_lossy().into_owned()).collect();
+            let mut all: Vec<String> = std::fs::read_dir(image::instances_dir(&self.node.data)).ok()?.flatten().map(|dir| dir.file_name().to_string_lossy().into_owned()).filter(|id| image::meta_path(&self.node.data, id).exists()).collect();
             assert!(all.len() < 2, "{all:?}");
             all.pop()
         }

@@ -1064,7 +1064,7 @@ fn the_nodes_mcp_servers_reach_claude_code_by_its_run_alone_and_never_in_an_isol
     std::fs::create_dir_all(instance.join("tmp")).unwrap();
     std::fs::write(instance.join("overlay.img"), b"").unwrap();
     let meta = serde_json::json!({ "id": "vm-1", "key": isolated.as_str(), "compartment": null, "label": "a", "folder": fixture.work, "started_at": 1, "driver": null });
-    std::fs::write(instance.join("vm.json"), meta.to_string()).unwrap();
+    pill_node::vm::image::write_meta(&fixture.data, "vm-1", meta.to_string().as_bytes()).unwrap();
     // Whose image has Claude Code, and its launcher made as a node starts.
     let built = fixture.root.join("built-image");
     std::fs::create_dir_all(&built).unwrap();
