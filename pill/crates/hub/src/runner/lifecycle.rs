@@ -1707,9 +1707,12 @@ impl Runner {
     /// turn's own, which the hub stopped or refused before its node ended it:
     /// that refusal ends with it. Any other's lifts none, nor does it one of
     /// a turn begun since ([`crate::tokens::Tokens::lift_refusal`]): the run
-    /// again of a turn cut there keeps its own.
+    /// again of a turn cut there keeps its own. Nor any while the record runs
+    /// a turn: the last one's was let go of as that turn was let in, so one
+    /// that stands is that turn's, though its node has not begun it and the
+    /// refusal still counts from the last turn's start.
     fn lift_last_turns_refusal(&self, row: &Thread, seq: u64, of: Option<&TurnId>) {
-        if of.is_some() && row.last_turn.as_ref().map(|last| &last.turn) == of {
+        if row.state != ThreadState::Running && of.is_some() && row.last_turn.as_ref().map(|last| &last.turn) == of {
             self.tokens.lift_refusal(&row.id, seq);
         }
     }
