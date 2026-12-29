@@ -2395,7 +2395,7 @@ pub fn sign_in_keys(store: &SqliteStore, command: &Command) -> Result<Vec<String
 
 /// [`let_go`], of sign-ins nobody revokes: whether all that was kept is gone.
 pub fn forget_sign_ins(way: &WayIn, keys: &[String]) -> bool {
-    let_go(way, keys).all
+    let_go(way, keys, false).all
 }
 
 /// [`let_go`], of the sign-ins of profiles and connections the record has
@@ -2405,14 +2405,14 @@ pub fn forget_sign_ins(way: &WayIn, keys: &[String]) -> bool {
 /// keep again for a moment, or the key store may not let go; nor by one of a
 /// profile removed before them, there still.
 pub(crate) fn let_go_removed(way: &WayIn, keys: &[String]) {
-    let (gone, past) = let_go_past(way, keys);
+    let (gone, past) = let_go_past(way, keys, false);
     revoke_past_removed(way, gone, past);
 }
 
 /// [`let_go_removed`]'s first half: what was let go, its caller's to revoke
 /// at once, and what it is revoked past.
-fn let_go_past(way: &WayIn, keys: &[String]) -> (Vec<RemoteMcpTokens>, crate::integrations::oauth_broker::PassedOver) {
-    let LetGo { gone, mut past, .. } = let_go(way, keys);
+fn let_go_past(way: &WayIn, keys: &[String], late: bool) -> (Vec<RemoteMcpTokens>, crate::integrations::oauth_broker::PassedOver) {
+    let LetGo { gone, mut past, .. } = let_go(way, keys, late);
     past.removed(keys);
     #[cfg(test)]
     tests::at_once(way, tests::Seam::Gone);
@@ -2437,8 +2437,8 @@ pub(crate) fn revoke_past_removed(way: &WayIn, gone: Vec<RemoteMcpTokens>, past:
 }
 
 /// [`revoke_past_removed`]; `late`: long after what let them go was asked
-/// for, so none is that could end a sign-in kept now
-/// ([`oauth_broker::ends_no_other`](crate::integrations::oauth_broker::ends_no_other)).
+/// for, so none is that could end a sign-in kept by then
+/// ([`oauth_broker::spawn_revokes`](crate::integrations::oauth_broker::spawn_revokes)).
 fn revoke_past(way: &WayIn, mut gone: Vec<RemoteMcpTokens>, mut past: crate::integrations::oauth_broker::PassedOver, late: bool) -> Option<tokio::task::JoinHandle<()>> {
     use crate::integrations::oauth_broker;
     gone.retain(oauth_broker::is_revoked);
@@ -2446,15 +2446,12 @@ fn revoke_past(way: &WayIn, mut gone: Vec<RemoteMcpTokens>, mut past: crate::int
         return None;
     }
     let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade) else {
-        oauth_broker::spawn_revokes_past(way, gone, past);
+        oauth_broker::spawn_revokes(way, gone, past, late);
         return None;
     };
     Some(tokio::spawn(async move {
         past.and(removed_profiles_past(&way).await);
-        if late {
-            gone.retain(|tokens| oauth_broker::ends_no_other(&way, tokens, &past));
-        }
-        oauth_broker::spawn_revokes_past(&way, gone, past);
+        oauth_broker::spawn_revokes(&way, gone, past, late);
     }))
 }
 
@@ -2497,10 +2494,16 @@ pub(crate) fn own_sign_ins(way: &WayIn) -> Result<Vec<(String, u64)>, String> {
 }
 
 /// Those of `keys` ([`default_keys`]) no one is left to use: their
-/// integration has neither a connection nor a profile. An integration's own
-/// sign-in is used through its connection alone (a turn's servers, a
-/// trigger's poll, a View), so one there still was left by what removed it
-/// ([`sign_in_keys`]), and the next connection would be signed in by it.
+/// integration has neither a connection nor a profile, and was disconnected
+/// once. An integration's own sign-in is used through its connection alone (a
+/// turn's servers, a trigger's poll, a View), so one there still was left by
+/// what removed it ([`sign_in_keys`]), and the next connection would be signed
+/// in by it.
+///
+/// One whose integration never had a connection was left by nothing: it is
+/// signed in first and connected after ([`start`]), and waits for that, however
+/// often the hub starts meanwhile. One signed in anew once its integration was
+/// disconnected, and not connected again yet, is not known from the one left.
 ///
 /// One whose connection stands is live, though its last profile is gone: it
 /// is not known from one signed in to since. An error where the record does
@@ -2514,7 +2517,7 @@ async fn stranded_of(way: &WayIn, keys: Vec<String>) -> Result<Vec<String>, Stri
         let mut stranded = Vec::new();
         for key in keys {
             let Some(integration) = default_of(&key) else { continue };
-            if !connections.iter().any(|connection| connection.integration_id == integration) && store.integration_profiles_of(integration)?.is_empty() {
+            if !connections.iter().any(|connection| connection.integration_id == integration) && store.integration_profiles_of(integration)?.is_empty() && store.integration_was_disconnected(integration)? {
                 stranded.push(key);
             }
         }
@@ -2546,7 +2549,8 @@ async fn stranded_sign_ins(way: &WayIn) -> Result<Vec<(String, RemoteMcpTokens)>
 /// `let_go_soon` and `settle_gone`).
 ///
 /// Only a profile the record had and has no more: one it never had is not
-/// known to be anyone's or no one's, and is told as any other. Nothing is
+/// known to be anyone's or no one's, and is told as any other; and so is the
+/// own sign-in of an integration never connected yet. Nothing is
 /// passed over where the key store or the record does not read (of either
 /// kind, where what tells that kind does not). The keys are
 /// read first, and a removed profile never comes back, so none is taken for
@@ -2639,7 +2643,7 @@ pub(crate) async fn sweep_removed_profiles(way: &WayIn, own: Result<Vec<(String,
 
 /// [`let_go_removed`], by a start of the hub ([`sweep_removed_profiles`]).
 fn let_go_late(way: &WayIn, keys: &[String]) {
-    let (gone, past) = let_go_past(way, keys);
+    let (gone, past) = let_go_past(way, keys, true);
     revoke_past(way, gone, past, true);
 }
 
@@ -2665,7 +2669,10 @@ struct LetGo {
 /// that does not read is let go and not told; one that could not be let go is
 /// told all the same, as nothing is to use it any more, and keeps neither
 /// itself nor another from being revoked ([`LetGo::past`]).
-fn let_go(way: &WayIn, keys: &[String]) -> LetGo {
+///
+/// `late`: by a start of the hub, so what `let_go_soon` still finds is revoked
+/// as [`let_go_late`] has it.
+fn let_go(way: &WayIn, keys: &[String], late: bool) -> LetGo {
     #[cfg(test)]
     tests::at_once(way, tests::Seam::Forget);
     let store = RemoteMcpTokenStore::new(way.keys.clone());
@@ -2696,7 +2703,7 @@ fn let_go(way: &WayIn, keys: &[String]) -> LetGo {
         mcp.refresh_soon();
     }
     for key in keys {
-        crate::integrations::oauth_pkce::let_go_soon(way, key);
+        crate::integrations::oauth_pkce::let_go_soon(way, key, late);
     }
     LetGo { gone, past, all }
 }
@@ -5551,7 +5558,7 @@ pub(crate) mod tests {
 
     /// [`oauth_broker::revoke`], with nothing passed over.
     async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&oauth_broker::KeptTo>, tries: &[Duration]) -> Result<(), String> {
-        oauth_broker::revoke(way, tokens, there, &PassedOver::default(), tries).await
+        oauth_broker::revoke(way, tokens, there, &PassedOver::default(), tries, false).await
     }
 
     /// A refused lowering keeps a sign-in again as its profile is removed, or
@@ -5701,7 +5708,7 @@ pub(crate) mod tests {
             assert_eq!(raw.execute("UPDATE secret SET value = substr(value, 1, 20) WHERE name = ?1", [&keys[0]]).unwrap(), 1);
             raw.execute_batch(&never_let_go(&keys[1])).unwrap();
 
-            let LetGo { gone, past, all } = let_go(way, &keys);
+            let LetGo { gone, past, all } = let_go(way, &keys, false);
             assert_eq!(gone.iter().map(|tokens| tokens.access_token.as_str()).collect::<Vec<_>>(), ["at-stuck", "at-good"]);
             assert!(!all, "one is kept still");
             assert_eq!(keys.iter().map(|key| store.holds(key)).collect::<Vec<_>>(), [false, true, false, false]);
@@ -5748,7 +5755,7 @@ pub(crate) mod tests {
             way.remote_mcp_oauth.set_transport(vendor.clone());
             let there = oauth_broker::kept_to(way, &old, &past);
             assert_eq!(there, Some(Default::default()), "{name}");
-            let said = oauth_broker::revoke(way, &old, there.as_ref(), &past, &[Duration::ZERO; 2]).await;
+            let said = oauth_broker::revoke(way, &old, there.as_ref(), &past, &[Duration::ZERO; 2], false).await;
             assert_eq!(said.is_ok(), tries == 2, "{name}: {said:?}");
             assert_eq!(*vendor.forms.lock().unwrap(), vec![both("old"); tries].concat(), "{name}");
 
@@ -5802,9 +5809,9 @@ pub(crate) mod tests {
         if !connections.iter().any(|row| row.integration_id == integration) {
             commands.insert(0, json!({ "name": "integration.connect", "args": { "integration_id": integration } }));
         }
-        for (n, command) in commands.into_iter().enumerate() {
+        for command in commands {
             let me = Actor::Member { member: member.clone() };
-            record.apply(pill_proto::Envelope::new(format!("another-{integration}-{n}"), me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap();
+            record.apply(pill_proto::Envelope::new(way.command_id("another", integration), me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap();
         }
         let row = record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == integration && row.slug == "home").unwrap();
         crate::remote_mcp::token_key(integration, Some(row.id.as_str()))
@@ -5830,6 +5837,36 @@ pub(crate) mod tests {
         way.record.apply(pill_proto::Envelope::new(format!("disconnect-{connection}"), me, serde_json::from_value::<Command>(disconnect).unwrap())).await.unwrap();
     }
 
+    /// `integration` connected, a profile of it added, and disconnected again:
+    /// whatever is kept under its own key was left there.
+    pub(crate) async fn connected_before(way: &WayIn, member: &MemberId, integration: &str) {
+        another_profile(way, member, integration).await;
+        disconnected_alone(way, member, integration).await;
+    }
+
+    /// What happens as the hub started next at a data folder is about to let
+    /// anything in ([`listens`]).
+    type AsItListens = (PathBuf, Box<dyn FnOnce(&WayIn) + Send>);
+
+    static AS_IT_LISTENS: Mutex<Vec<AsItListens>> = Mutex::new(Vec::new());
+
+    /// `what` happens as the hub started next at `data` is about to listen, as
+    /// what comes in first would have it.
+    pub(crate) fn as_it_listens(data: &std::path::Path, what: impl FnOnce(&WayIn) + Send + 'static) {
+        AS_IT_LISTENS.lock().unwrap().push((data.to_owned(), Box::new(what)));
+    }
+
+    /// A hub starting has read all it reads before it listens.
+    pub(crate) fn listens(way: &WayIn) {
+        let next = {
+            let mut waiting = AS_IT_LISTENS.lock().unwrap();
+            waiting.iter().position(|(data, _)| *data == way.data).map(|at| waiting.remove(at).1)
+        };
+        if let Some(what) = next {
+            what(way);
+        }
+    }
+
     /// `sql`, straight to the key store at `path`.
     pub(crate) fn in_keys(path: &std::path::Path, sql: &str) {
         let raw = rusqlite::Connection::open(path).unwrap();
@@ -5842,7 +5879,7 @@ pub(crate) mod tests {
     const UNTOLD: [(&str, &str, &str); 2] = [("away", "ALTER TABLE secret RENAME TO secret_away", "ALTER TABLE secret_away RENAME TO secret"), ("version", "UPDATE secret SET version = 'x' || version", "UPDATE secret SET version = CAST(substr(version, 2) AS INTEGER)")];
 
     /// What keeps the secret under `key` from being let go from then on.
-    fn never_let_go(key: &str) -> String {
+    pub(crate) fn never_let_go(key: &str) -> String {
         format!("CREATE TRIGGER stuck BEFORE DELETE ON secret WHEN OLD.name = '{key}' BEGIN SELECT RAISE(ABORT, 'stuck'); END")
     }
 
@@ -6129,7 +6166,7 @@ pub(crate) mod tests {
             assert!(set_aside(way, &store, &keeping.key).is_err(), "{name}");
             let said = keeping.change("lower", json!({ "capability_tier": "read_only" }), None).await;
             assert!(matches!(&said, Err(Rejected::Failed { error }) if error.contains("its level was not lowered")), "{name}: {said:?}");
-            let LetGo { gone, all, .. } = let_go(way, std::slice::from_ref(&keeping.key));
+            let LetGo { gone, all, .. } = let_go(way, std::slice::from_ref(&keeping.key), false);
             assert!(gone.is_empty() && !all, "{name}: not known to be gone");
             in_keys(&keys_path, mend);
 
@@ -6379,6 +6416,33 @@ pub(crate) mod tests {
         }
     }
 
+    /// Signed in under an integration's own key and not connected yet, which
+    /// comes after: no start of the hub takes it for one a disconnected
+    /// integration left, however many come before it is connected. One that
+    /// was left goes at the first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_whose_integration_was_never_connected_outlives_every_start() {
+        let (dir, hub, actor) = a_hub("swept-never-connected", None).await;
+        let Actor::Member { member } = &actor else { unreachable!() };
+        let keys = ["better-stack", "splunk"].map(|integration| crate::remote_mcp::token_key(integration, None));
+        connected_before(&hub.way, member, "splunk").await;
+        for key in &keys {
+            // Its server names nowhere to revoke it: nothing is called.
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(key, &registered_before(TAIL), 1).unwrap();
+        }
+        let versions = |hub: &crate::Hub| keys.each_ref().map(|key| hub.keys.try_secret_version(key).unwrap());
+        assert_eq!(versions(&hub), [Some(1); 2]);
+        hub.settle().await;
+        hub.stop().await;
+        for start in ["the first start", "the next"] {
+            let hub = crate::Hub::start(crate::Config::at(&dir), Arc::new(crate::ManualClock::at(1_900_000_000_000))).await.unwrap();
+            soon(hub.settle(), start).await;
+            assert_eq!(versions(&hub), [Some(1), None], "{start}");
+            hub.stop().await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Signed in anew under an integration's own key once the hub is up, or
     /// connected again, or both, before a start looks at what was left there:
     /// never taken for the one left, though its sign-in comes before its
@@ -6392,6 +6456,7 @@ pub(crate) mod tests {
             way.remote_mcp_oauth.set_transport(Arc::new(Revokes::default()));
             let key = crate::remote_mcp::token_key("better-stack", None);
             store.save(&key, &revocable("left", AS_KEPT), 1).unwrap();
+            connected_before(&way, member, "better-stack").await;
             // The turn a finish keeps it in.
             let finishing = way.remote_mcp_oauth.level_turn(&key).lock_owned().await;
             let sweeping = tokio::spawn({
@@ -6417,7 +6482,8 @@ pub(crate) mod tests {
     }
 
     /// Passed over as a removed profile's is: the very sign-in a disconnected
-    /// integration left under its own key, and never one signed in to since.
+    /// integration left under its own key, and never one signed in to since,
+    /// nor one whose integration was never connected yet.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_sign_in_a_disconnected_integration_left_is_passed_over() {
         let keeping = Keeping::new("stranded-past", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
@@ -6425,6 +6491,9 @@ pub(crate) mod tests {
         let key = crate::remote_mcp::token_key("better-stack", None);
         let old = revocable("old", AS_KEPT);
         store.save(&key, &revocable("left", AS_KEPT), 1).unwrap();
+        let past = removed_profiles_past(way).await;
+        assert_eq!(oauth_broker::kept_to(way, &old, &past).unwrap().len(), 1, "never connected: to be yet");
+        connected_before(way, &keeping.flow.member, "better-stack").await;
         let past = removed_profiles_past(way).await;
         assert_eq!(oauth_broker::kept_to(way, &old, &past).unwrap().len(), 0, "no one's");
         store.save(&key, &revocable("new", AS_KEPT), 1).unwrap();
@@ -6527,6 +6596,38 @@ pub(crate) mod tests {
             let command = if how == "removed" { json!({ "name": "integration.profile_remove", "args": { "profile": id } }) } else { json!({ "name": "integration.disconnect", "args": { "connection": connection } }) };
             caller_gone(&hub.way, member, Seam::Made, serde_json::from_value(command).unwrap()).await;
             soon(async { while body().await != pill_proto::REDACTED_RECORD_TEXT || credentials.holds(google_workspace::ID) { tokio::time::sleep(Duration::from_millis(20)).await } }, how).await;
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The same of an integration a deliverable provider stands for that bounds
+    /// nothing Pill keeps: its provider's hold on the account goes with it, and
+    /// with one profile, that one's alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_removal_whose_caller_goes_lets_go_of_what_is_synced_where_nothing_else_is_bound() {
+        use crate::deliverable_providers::{google_workspace, hub_credentials, provider_of_integration, MemoryCredentials, ProviderCallCtx, ProviderCredentials as _, ProviderToken};
+        // The provider's other name, which no entry that bounds anything has.
+        const UNBOUND: &str = hub_credentials::GOOGLE_WORKSPACE_MANIFEST;
+        for how in ["removed", "disconnected"] {
+            let (dir, hub, actor) = a_hub(&format!("synced-caller-gone-{how}"), None).await;
+            let Actor::Member { member } = &actor else { unreachable!() };
+            let key = another_profile(&hub.way, member, UNBOUND).await;
+            let (_, id) = oauth_pkce::of_key(&key).unwrap();
+            assert!(crate::retention::bound_entry(&hub.way, UNBOUND).is_none() && provider_of_integration(UNBOUND) == Some(google_workspace::ID), "the premise");
+            let credentials = MemoryCredentials::new();
+            for account in [id.as_str(), "another"] {
+                credentials.set(google_workspace::ID, Some(account), ProviderToken::new("ya29.test", false));
+            }
+            hub.way.deliverable_providers().registry().register(Arc::new(google_workspace::GoogleWorkspaceProvider::new(Hangs, credentials.clone())));
+            let held = async |account: &str| credentials.token(google_workspace::ID, &ProviderCallCtx { actor: None, project: None, account: Some(account.to_owned()) }).await.is_ok();
+            assert!(held(id.as_str()).await && held("another").await, "{how}");
+
+            let connection = hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().into_iter().find(|row| row.integration_id == UNBOUND).unwrap().id;
+            let command = if how == "removed" { json!({ "name": "integration.profile_remove", "args": { "profile": id } }) } else { json!({ "name": "integration.disconnect", "args": { "connection": connection } }) };
+            caller_gone(&hub.way, member, Seam::Made, serde_json::from_value(command).unwrap()).await;
+            soon(async { while held(id.as_str()).await { tokio::time::sleep(Duration::from_millis(20)).await } }, how).await;
+            assert_eq!(held("another").await, how == "removed", "{how}: another account's");
             hub.stop().await;
             let _ = std::fs::remove_dir_all(dir);
         }

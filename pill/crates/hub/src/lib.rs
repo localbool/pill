@@ -2356,6 +2356,8 @@ impl Hub {
         // node start. Nothing awaited from here to healthy waits on anything
         // outside this process but the node's own start.
         stages.enter(phase::Phase::Binding { part: "nodes" });
+        #[cfg(test)]
+        remote_mcp_oauth::tests::listens(&way);
         let missing_at = config.nodes.parse::<SocketAddr>().ok().filter(|_| nodes_missing);
         let node_address = if shadow {
             SocketAddr::from(([127, 0, 0, 1], 0))
@@ -2492,9 +2494,18 @@ impl Hub {
         // disconnected integrations left (below), what a machine was handed of
         // one that moved or was let go
         // ([`integrations::oauth_pkce::refresh_all`]), and a retention purge
-        // that was kept on disk by then ([`retention::on_disconnect`]). A purge
-        // not begun yet, of retained data or of synced documents, is not found
-        // again: best effort.
+        // that was kept on disk by then ([`retention::on_disconnect`]). Not
+        // found again, best effort:
+        //
+        // - a purge not begun yet, of retained data or of synced documents;
+        // - a sign-in a lowering has out of the key store until the record
+        //   answers, in memory alone ([`remote_mcp_oauth::narrow`]): lost where
+        //   the lowering is cut short in between, whether or not it was made,
+        //   so never put back nor revoked, and the profile signs in again;
+        // - that a hosted profile's server moved: its sign-in, for the server
+        //   it left, is never sent to the new one, but the profile is not
+        //   marked signed out ([`remote_mcp_oauth::signed_out_by_move`]) until
+        //   its next check.
         if runs_here {
             tasks.push(sweeps.spawn(left_finished, {
                 let way = way.clone();
@@ -4540,6 +4551,45 @@ mod relined_startup_tests {
             move |store| store.find::<pill_proto::Thread>(photo.as_str())
         });
         assert_eq!(row.await.unwrap().unwrap().rev, marked);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod own_sign_ins_startup_tests {
+    use super::*;
+    use crate::remote_mcp::{token_key, RemoteMcpTokenStore, RemoteMcpTokens};
+    use crate::remote_mcp_oauth::tests::{a_hub, as_it_listens, connected_before, revocable, soon, AS_KEPT};
+
+    /// The integrations' own sign-ins are read before the hub lets anything
+    /// in: one made as soon as it does, under a key a disconnected integration
+    /// left one under, is not among those left, which the start lets go of. Read
+    /// any later, it would be taken for that one, and go with it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_in_made_as_the_hub_listens_is_never_taken_for_one_left() {
+        let (dir, hub, actor) = a_hub("own-sign-ins-first", None).await;
+        let pill_proto::Actor::Member { member } = &actor else { unreachable!() };
+        // Its server names nowhere to revoke it: nothing is called.
+        let kept = |name: &str| RemoteMcpTokens { revocation_endpoint: None, ..revocable(name, AS_KEPT) };
+        let [again, left] = ["better-stack", "splunk"].map(|integration| token_key(integration, None));
+        for (integration, key) in [("better-stack", &again), ("splunk", &left)] {
+            connected_before(&hub.way, member, integration).await;
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(key, &kept("left"), 1).unwrap();
+        }
+        hub.settle().await;
+        hub.stop().await;
+
+        as_it_listens(&dir, {
+            let (key, new) = (again.clone(), kept("new"));
+            move |way| {
+                RemoteMcpTokenStore::new(way.keys.clone()).save(&key, &new, 1).unwrap();
+            }
+        });
+        let hub = Hub::start(Config::at(&dir), Arc::new(ManualClock::at(1_900_000_000_000))).await.unwrap();
+        soon(hub.settle(), "its start").await;
+        let access = |key: &str| RemoteMcpTokenStore::new(hub.keys.clone()).load(key).map(|(kept, _)| kept.access_token);
+        assert_eq!((access(&again).as_deref(), access(&left)), (Some("at-new"), None));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
