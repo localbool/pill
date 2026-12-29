@@ -871,7 +871,13 @@ impl Notifications {
     /// those a clear or a revocation, read off the record as the copy was
     /// made, could not take from `keys.db`.
     async fn let_go_as_it_thaws(&self) {
-        let owed: Vec<DeviceId> = self.owed().iter().cloned().collect();
+        // Read in the registrations' turn: one refused just before the thaw
+        // is owed only once its own turn is over, and no later thaw comes
+        // for it.
+        let owed = {
+            let _held = self.reg_lock.lock().await;
+            self.owed().clone()
+        };
         for device in owed {
             let _held = self.reg_lock.lock().await;
             // Registered again since: that stands.
@@ -988,11 +994,21 @@ impl Notifications {
         // The device's last word is that it wants pushes, even where a
         // move's copy refuses this too: no unregistration from before it is
         // carried out after it.
-        self.owed().remove(device);
+        let was_owed = self.owed().remove(device);
         let now = self.now();
         // Until the record holds it, or it is let go again: a move copies
         // neither one without the other.
-        let writing = self.keys.writing().await.map_err(|refused| crate::secret_intake::said(&refused))?;
+        let writing = match self.keys.writing().await {
+            Ok(writing) => writing,
+            Err(refused) => {
+                // Half let go already, its row in `keys.db` gone: there is no
+                // registration left to keep, and the record's row still goes.
+                if was_owed && self.keys.push_device_ids().is_ok_and(|kept| kept.iter().all(|(id, _, _)| id != device)) {
+                    self.owed().insert(device.clone());
+                }
+                return Err(crate::secret_intake::said(&refused));
+            }
+        };
         let key_id = self.keys.put_device_push(device, member, register.provider, environment, topic, token, &public_key, now)?;
         #[cfg(test)]
         {

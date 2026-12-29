@@ -686,6 +686,30 @@ async fn a_refused_unregistration_never_takes_a_later_registration() {
     }
 }
 
+/// An unregistration refused just before the copy is called off is owed only
+/// after the thaw is heard: what is owed is read once its turn is over.
+#[tokio::test]
+async fn an_unregistration_refused_just_before_the_thaw_is_not_missed() {
+    let w = World::new("owed-late").await;
+    w.keys.moves_with(&w.record);
+    w.register().await;
+    // As `let_go` stands, refused and yet to say so.
+    let turn = w.notifications.reg_lock.lock().await;
+    w.copying().await;
+    let refused = w.keys.writing().await.err().expect("the premise: refused as it is copied");
+    w.called_off().await;
+    let thawing = tokio::spawn({
+        let notifications = w.notifications.clone();
+        async move { notifications.let_go_as_it_thaws().await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    w.notifications.not_let_go(&dev(), &refused);
+    drop(turn);
+    tokio::time::timeout(Duration::from_secs(5), thawing).await.expect("it ends").unwrap();
+    assert!(w.notifications.owed().is_empty());
+    assert_eq!(w.registered().await, (false, false));
+}
+
 /// What a registration the hub refuses for itself (another member's device,
 /// a token no provider gives) says is no word of the device's: an
 /// unregistration owed stays owed. So does one a second copy refuses.
@@ -723,6 +747,9 @@ async fn a_registration_half_let_go_as_a_copy_began_goes_whole_once_it_is_called
         w.record.freeze(true).await;
         w.notifications.clear_record(&dev()).await;
     }
+    // Refused too, a registration leaves nothing to keep: the rest still goes.
+    w.keys.closed_for_copy().await;
+    assert!(w.notifications.register(&w.owner, &dev(), apns_registration()).await.is_err());
     w.called_off().await;
     assert_eq!(w.registered().await, (false, true), "the premise: half let go");
     w.notifications.let_go_as_it_thaws().await;

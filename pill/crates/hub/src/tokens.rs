@@ -888,7 +888,8 @@ impl Tokens {
         // Held until the row is dropped: a token made meanwhile would lose
         // its own.
         let dropped = self.keys.drop_token(thread);
-        if dropped.is_err() {
+        if let Err(why) = &dropped {
+            eprintln!("pill-hub: the token taken from thread {thread} is not dropped from disk yet: {why}");
             self.undropped().insert(thread.clone());
         }
         drop(by_thread);
@@ -910,16 +911,29 @@ impl Tokens {
         }
     }
 
-    /// One `keys.db` refuses again waits for the next thaw.
+    /// One `keys.db` refuses again waits for the next thaw. The threads are
+    /// read with `by_thread` held, so one [`Tokens::forget`] was refused just
+    /// before the thaw is among them; then each is dropped in a turn of its
+    /// own, so whoever asks for a token waits for one write at most.
     fn drop_undropped(&self) {
-        let _by_thread = self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.undropped().retain(|thread| match self.keys.drop_token(thread) {
-            Ok(()) => false,
-            Err(why) => {
-                eprintln!("pill-hub: the token taken from thread {thread} is still not dropped from disk: {why}");
-                true
+        let by_thread = || self.by_thread.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let threads = {
+            let _by_thread = by_thread();
+            self.undropped().clone()
+        };
+        for thread in threads {
+            let _by_thread = by_thread();
+            // A token made for it since stands.
+            if !self.undropped().contains(&thread) {
+                continue;
             }
-        });
+            match self.keys.drop_token(&thread) {
+                Ok(()) => {
+                    self.undropped().remove(&thread);
+                }
+                Err(why) => eprintln!("pill-hub: the token taken from thread {thread} is still not dropped from disk: {why}"),
+            }
+        }
     }
 
     /// The thread's row changed, or what reaches it: keep what the gateway
@@ -2430,6 +2444,28 @@ mod tests {
         let again = reloaded(&dir);
         assert_eq!((again.thread_of(&new), again.thread_of(&old)), (Some(remade), None), "the new one is kept");
         assert!(!again.has(&gone));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A token taken away as the copy is called off is owed only once
+    /// [`Tokens::forget`] lets the tokens go: the retry waits for it.
+    #[test]
+    fn a_drop_refused_just_before_the_thaw_is_not_missed() {
+        let (tokens, dir) = tokens("undropped-late");
+        let (thread, token) = seated(&tokens, ThreadState::Warm);
+        // As `forget` stands, refused and yet to say so.
+        let mut by_thread = tokens.by_thread.write().unwrap();
+        by_thread.remove(&thread);
+        tokens.by_token.write().unwrap().remove(&token);
+        std::thread::scope(|scope| {
+            let retry = scope.spawn(|| tokens.drop_undropped());
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!retry.is_finished(), "it waits its turn");
+            tokens.undropped().insert(thread.clone());
+            drop(by_thread);
+        });
+        assert!(tokens.undropped().is_empty());
+        assert!(tokens.keys.tokens().unwrap().is_empty(), "dropped from disk");
         let _ = std::fs::remove_dir_all(dir);
     }
 
