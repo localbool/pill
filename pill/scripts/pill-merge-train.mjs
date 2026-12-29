@@ -1405,6 +1405,9 @@ export const FRAME_TEST = Object.freeze({ test: "test/iframe-permissions.test.mj
  * plans those crates too. Any `.rs` or `Cargo.toml` change, or a file in that
  * table, also plans the table's drift guard (COMPILED_IN_GUARD), so the
  * branch that adds an include from outside its crate is the one it stops.
+ * A file outside pill/mobile that its static checks read (MOBILE_OUTSIDE_READS)
+ * plans the checks that read it, not all of them; and a change to those checks
+ * plans that table's drift guard (MOBILE_READS_GUARD).
  * A client script that says `iframe` plans its package's test of every frame
  * (FRAME_TEST), beside the tests that name the script.
  * A file another crate's tests read at run time (RUNTIME_READS: a
@@ -1496,13 +1499,20 @@ export function planVerification(files, fs, plan = {}) {
     const cmd = ["test", "test:vectors"].filter((s) => scripts[s]).map((s) => (s === "test" ? "npm test" : `npm run ${s}`)).join(" && ");
     const forceCi = files.includes(`${MOBILE_PKG}/package.json`) || files.includes(`${MOBILE_PKG}/package-lock.json`);
     if (cmd) add({ name: `${MOBILE_PKG}: static checks`, cwd: MOBILE_PKG, cmd, pkg: MOBILE_PKG, forceCi, prepPkgs: [MOBILE_PKG], keys: [`mobile:${MOBILE_PKG}`] });
-  } else if (files.some((f) => NATIVE_I18N.by.test(f)) && fs.exists(`${MOBILE_PKG}/${NATIVE_I18N.test}`)) {
-    // The desktop's Chinese alone: the one check of pill/mobile's that reads it. It imports nothing installed.
-    add({ name: `${MOBILE_PKG}: the desktop's Chinese as the phones say it`, cwd: MOBILE_PKG, cmd: `node --test ${sh(NATIVE_I18N.test)}`, keys: [`mobile:${MOBILE_PKG}`] });
+  } else {
+    if (files.some((f) => NATIVE_I18N.by.test(f)) && fs.exists(`${MOBILE_PKG}/${NATIVE_I18N.test}`)) {
+      // The desktop's Chinese alone: the one check of pill/mobile's that reads all of it. It imports nothing installed.
+      add({ name: `${MOBILE_PKG}: the desktop's Chinese as the phones say it`, cwd: MOBILE_PKG, cmd: `node --test ${sh(NATIVE_I18N.test)}`, keys: [`mobile:${MOBILE_PKG}`] });
+    }
+    // A file outside it that its checks read (MOBILE_OUTSIDE_READS): those checks alone, not the minutes all of them take.
+    const readers = mobileReadersOf(files).filter((t) => fs.exists(`${MOBILE_PKG}/${t}`));
+    if (readers.length > 0 && fs.exists(`${MOBILE_PKG}/package.json`)) {
+      add({ name: `${MOBILE_PKG}: checks that read what changed (${readers.length})`, cwd: MOBILE_PKG, cmd: `node --test ${readers.map(sh).join(" ")}`, pkg: MOBILE_PKG, forceCi: false, prepPkgs: [MOBILE_PKG], keys: [`mobile:${MOBILE_PKG}`] });
+    }
   }
 
   // The native bridge as both apps and the web app have it, and the web app in an app older than it: a change to the web
-  // app's side alone, or to what reads it, breaks them too, and plans no static check of pill/mobile's.
+  // app's side alone, or to what reads it, breaks them too, and plans at most the checks of pill/mobile's that name it.
   const oldApp = fs.exists(`${MOBILE_OLD_APP.pkg}/${MOBILE_OLD_APP.test}`) && files.some((f) => MOBILE_OLD_APP.by.test(f));
   if (oldApp) {
     const { pkg, test } = MOBILE_OLD_APP;
@@ -1554,6 +1564,12 @@ export function planVerification(files, fs, plan = {}) {
     if (files.some((f) => /\.rs$|(^|\/)Cargo\.toml$/.test(f) || compiledInBy(f).length > 0 || runtimeReadersOf(f).length > 0)) {
       add({ name: "pill/scripts: compiled-in drift guard", cwd: ".", cmd: `node --test --test-name-pattern=${sh(COMPILED_IN_GUARD.pattern)} ${sh(COMPILED_IN_GUARD.test)}`, keys: ["scripts:compiled-in"] });
     }
+  }
+
+  // MOBILE_OUTSIDE_READS' drift guard, likewise: the branch whose mobile check starts to read a file outside
+  // pill/mobile is the one it stops.
+  if (!steps.some((s) => s.keys.includes("scripts:node")) && fs.exists(MOBILE_READS_GUARD.test) && files.some((f) => /^pill\/mobile\/(?:scripts|fdroid)\/[^/]+\.(?:mjs|sh)$/.test(f))) {
+    add({ name: "pill/scripts: mobile reads drift guard", cwd: ".", cmd: `node --test --test-name-pattern=${sh(MOBILE_READS_GUARD.pattern)} ${sh(MOBILE_READS_GUARD.test)}`, keys: ["scripts:mobile-reads"] });
   }
 
   // pill-deploy's own suite: the macOS signing/TCC guards (ad hoc refusal,
@@ -2056,6 +2072,110 @@ export function mobileTestReads(file, fs) {
 }
 
 /**
+ * What pill/mobile's static checks (`scripts/<name>.test.mjs`) read outside it: `[name, paths]`, a path ending in `/` a
+ * folder. A change to one plans the checks that read it (planVerification), on every lane. Not all of them, and not the
+ * whole of `pill/client/app/src/`: they take three minutes, nearly all of it store-hardening's builds, and the rest a
+ * second or two each but ota-compat-guard (some 20 s). The drift guard (MOBILE_READS_GUARD) keeps it whole; what it
+ * leaves out on purpose is in MOBILE_READS_NOT_PLANNED.
+ */
+export const MOBILE_OUTSIDE_READS = Object.freeze([
+  ["clipboard-contract", ["pill/client/app/src/platform/native.ts"]],
+  ["file-save-contract", ["pill/client/app/src/files/download.ts", "pill/client/app/src/platform/native.ts"]],
+  ["oauth-capture-contract", [
+    "pill/client/app/public/.well-known/apple-app-site-association",
+    "pill/client/app/public/.well-known/assetlinks.json",
+    "pill/client/app/src/platform/native.ts",
+    "pill/desktop/src/oauth_capture.rs",
+  ]],
+  // It also walks the web app's and client/sync's sources, through the guard it tests: MOBILE_OTA_COMPAT's own step runs
+  // that on a change to any of them. These it reads by name.
+  ["ota-compat-guard", [
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    "pill/client/app/src/files/relayStream.ts",
+    "pill/client/app/src/platform/native.ts",
+    "pill/scripts/check-mobile-ota-compat.mjs",
+    "pill/scripts/pill-merge-train.mjs",
+    "pill/scripts/pill-redpill-release",
+  ]],
+  ["ota-contract", ["pill/client/app/src/shell/mobileOta.ts", "pill/client/sync/src/client.ts", "pill/crates/release/keys/", "pill/scripts/tests/pack-web-ui.sh"]],
+  ["quick-reply-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/quickReply.ts", "pill/desktop/src/notify.rs", "pill/desktop/src/notify/macos.rs"]],
+  ["selection-menu-contract", ["pill/client/app/src/platform/native.ts", "pill/client/app/src/platform/types.ts"]],
+  ["share-intents-contract", [
+    "pill/client/app/src/chat/InAppChat.tsx",
+    "pill/client/app/src/design/pill-dev-mascot-small.svg",
+    "pill/client/app/src/design/sprite.svg",
+    "pill/client/app/src/dictation/VoiceButton.tsx",
+    "pill/client/app/src/platform/bridgeRuntime.ts",
+    "pill/client/app/src/platform/deepLink.ts",
+    "pill/client/app/src/platform/native.ts",
+    "pill/client/app/src/platform/shareHandoff.ts",
+    "pill/client/app/src/platform/types.ts",
+    "pill/client/app/src/shell/BridgeRuntime.tsx",
+    "pill/client/app/src/thread/Composer.tsx",
+    "pill/client/app/src/thread/RichEditor.tsx",
+    "pill/client/app/src/ui.tsx",
+  ]],
+  ["store-hardening", [
+    ".github/workflows/deploy-app-pages.yml",
+    ".github/workflows/mirror.yml",
+    "THIRD_PARTY_NOTICES.md",
+    // The F-Droid repository's page (fdroid/render-site.mjs, scripts/publish-fdroid-repo.sh), which it has made.
+    "assets/brand/pill-dev-lockup-on-dark.svg",
+    "assets/brand/pill-dev-lockup-on-light.svg",
+    "pill/client/app/public/fonts/InstrumentSans-latin.woff2",
+    "pill/client/app/public/fonts/JetBrainsMono-latin.woff2",
+    "pill/client/app/public/icon-512.png",
+    "pill/client/app/src/qr.ts",
+    "fastlane/metadata/android/en-US/",
+    "pill/client/app/public/licenses/",
+    "pill/client/app/src/settings/licenses/Licenses.tsx",
+    "pill/client/app/src/settings/licenses/catalog.ts",
+    "pill/client/app/src/settings/licenses/notices.ts",
+    "pill/crates/release/keys/",
+    "pill/scripts/check-mobile-ota-compat.mjs",
+  ]],
+  ["sync-web", ["pill/crates/release/keys/redpill-root.json", "pill/crates/release/keys/root.json"]],
+  ["transport-rules", ["pill/desktop/Info.plist"]],
+  ["widgets-contract", [
+    "pill/client/app/src/design/pill-dev-mascot-small.svg",
+    "pill/client/app/src/design/sprite.svg",
+    "pill/client/app/src/platform/bridgeRuntime.ts",
+    "pill/client/app/src/platform/deepLink.ts",
+    "pill/client/app/src/platform/platform.test.mjs",
+    "pill/client/app/src/platform/types.ts",
+    "pill/client/app/src/shell/BridgeRuntime.tsx",
+    "pill/client/app/src/shell/link.ts",
+    "pill/client/app/src/shell/widgetLaunch.ts",
+    "pill/client/app/src/shell/widgetSync.ts",
+    "pill/client/app/src/thread/Composer.tsx",
+    "pill/client/app/src/ui.tsx",
+  ]],
+]);
+
+/**
+ * What the drift guard finds a mobile check naming outside pill/mobile that a change to does not plan it for:
+ * `[name, path ("*": any), why]`. (native-i18n's are NATIVE_I18N's.)
+ */
+export const MOBILE_READS_NOT_PLANNED = Object.freeze([
+  ["sprite-glyph", "*", "the brand icon gate runs it, on a change to any file it reads (touchesBrandIcons)"],
+  ["store-hardening", "pill/client/app/src/platform/native.ts", "one line, that it names no Google notices: not worth three minutes of every bridge change; CI has it"],
+  ["store-hardening", "pill/client/app/index.html", "never read: the F-Droid repository's own index.html has the name"],
+  ["store-hardening", "pill/client/app/secrets/index.html", "never read, likewise"],
+  ["store-hardening", "pill/scripts/check-brand-icons.mjs", "never read: the test writes a stand-in"],
+]);
+
+/** The merge train's test of MOBILE_OUTSIDE_READS against the tree, and the name pattern that runs it alone. */
+export const MOBILE_READS_GUARD = Object.freeze({ test: "pill/scripts/tests/pill-merge-train.test.mjs", pattern: "mobile reads drift guard" });
+
+/** The mobile checks that read one of `files` from outside pill/mobile (MOBILE_OUTSIDE_READS), package-relative, in its order. */
+export function mobileReadersOf(files) {
+  return MOBILE_OUTSIDE_READS
+    .filter(([, paths]) => files.some((f) => paths.some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p))))
+    .map(([name]) => `scripts/${name}.test.mjs`);
+}
+
+/**
  * Whether pill/agent-skill's check reads `file`: anything in the package but Markdown other than SKILL.md, which is
  * bundled into pill-agent.mjs; and client/sync's sources, which are too, with the tsconfig.json and package.json
  * esbuild and tsc read for them (a compiler option there changes the built file).
@@ -2511,15 +2631,15 @@ export function reverifyKeys(steps) {
  * reverifyKeys they share, or the drift guard's own (`scripts:compiled-in`)
  * when one side runs the guard for its Rust and the other edits what it
  * checks against (`scripts:node`: COMPILED_IN_ELSEWHERE, RUNTIME_READS, the
- * guard's test).
+ * guard's test); likewise the mobile reads' guard (`scripts:mobile-reads`).
  */
 export function reverifyOverlap(a, b) {
   const shared = sharedKey(reverifyKeys(a), reverifyKeys(b));
   if (shared) return shared;
   const ka = stepKeys(a);
   const kb = stepKeys(b);
-  const cross = (x, y) => x.has("scripts:compiled-in") && y.has("scripts:node");
-  return cross(ka, kb) || cross(kb, ka) ? "scripts:compiled-in" : null;
+  const cross = (guard) => (ka.has(guard) && kb.has("scripts:node")) || (kb.has(guard) && ka.has("scripts:node"));
+  return ["scripts:compiled-in", "scripts:mobile-reads"].find(cross) ?? null;
 }
 
 /** The nearest crate holding `file`: its package name and the workspace manifest cargo is run against. */

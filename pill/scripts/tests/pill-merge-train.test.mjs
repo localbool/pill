@@ -134,6 +134,10 @@ import {
   COMPILED_IN_GUARD,
   compiledInBy,
   FRAME_TEST,
+  MOBILE_OUTSIDE_READS,
+  MOBILE_READS_GUARD,
+  MOBILE_READS_NOT_PLANNED,
+  mobileReadersOf,
   isEntryPoint,
   parseJsonc,
   pickTransport,
@@ -909,6 +913,132 @@ test("planVerification: the desktop's Chinese alone runs the phones' check of it
   assert.ok(reads.length >= 2 && reads.every((f) => NATIVE_I18N.by.test(f)), reads.join());
   for (const [, from] of real.matchAll(/^import .* from "([^"]+)";$/gm)) assert.match(from, /^(?:node:|\.)/, from);
 });
+
+test("planVerification: a file outside pill/mobile that its checks read runs those checks, on every lane, and never beside all of them", () => {
+  const names = MOBILE_OUTSIDE_READS.map(([name]) => `scripts/${name}.test.mjs`);
+  const tree = { [`${MOBILE_PKG}/package.json`]: JSON.stringify({ scripts: { test: "node --test 'scripts/*.test.mjs'" } }), ...Object.fromEntries(names.map((n) => [`${MOBILE_PKG}/${n}`, ""])) };
+  const fs = fakeFs(tree);
+  const ours = (files, at = fs, plan = {}) => planVerification(files, at, plan).filter((s) => s.keys?.includes(`mobile:${MOBILE_PKG}`));
+  const step = (...tests) => ({
+    name: `pill/mobile: checks that read what changed (${tests.length})`, cwd: "pill/mobile", cmd: `node --test ${tests.map((n) => `scripts/${n}.test.mjs`).join(" ")}`,
+    pkg: "pill/mobile", forceCi: false, prepPkgs: ["pill/mobile"], keys: ["mobile:pill/mobile"],
+  });
+  for (const [file, ...tests] of [
+    ["pill/desktop/src/oauth_capture.rs", "oauth-capture-contract"],
+    ["pill/desktop/src/notify.rs", "quick-reply-contract"],
+    ["pill/desktop/src/notify/macos.rs", "quick-reply-contract"],
+    ["pill/desktop/Info.plist", "transport-rules"],
+    ["pill/client/app/src/platform/quickReply.ts", "quick-reply-contract"],
+    ["pill/client/app/src/files/download.ts", "file-save-contract"],
+    ["pill/client/app/src/thread/RichEditor.tsx", "share-intents-contract"],
+    ["pill/client/app/src/platform/native.ts", "clipboard-contract", "file-save-contract", "oauth-capture-contract", "ota-compat-guard", "quick-reply-contract", "selection-menu-contract", "share-intents-contract"],
+    ["pill/crates/release/keys/root.json", "ota-contract", "store-hardening", "sync-web"],
+    ["pill/client/app/public/licenses/NOTICE", "store-hardening"],
+  ]) for (const lane of [undefined, "A", "B", "C", "C-leaf"]) assert.deepEqual(ours([file], fs, { lane }), [step(...tests)], `${file} (lane ${lane})`);
+  assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/desktop/src/notify.rs"]), [step("quick-reply-contract", "transport-rules")], "one step for them all");
+  assert.deepEqual(ours(["pill/desktop/Info.plist", "pill/mobile/capacitor.config.ts"]).map((s) => s.name), ["pill/mobile: static checks"], "all of them have it");
+  // Beside the desktop's Chinese, whose own step has the other check of the page.
+  assert.deepEqual(ours(["pill/desktop/src/oauth_capture.rs"], fakeFs({ ...tree, [`${MOBILE_PKG}/${NATIVE_I18N.test}`]: "" })).map((s) => s.cmd), ["node --test scripts/native-i18n.test.mjs", "node --test scripts/oauth-capture-contract.test.mjs"]);
+  // The rest of the web client and the desktop plan none: a path is exact, a folder what is in it.
+  for (const file of ["pill/client/app/src/thread/blocks.ts", "pill/client/app/src/platform/native.tsx", "pill/desktop/src/main.rs", "pill/desktop/src/notify/linux.rs", "pill/crates/release/keys.rs", "docs/pill/desktop/Info.plist"]) {
+    assert.deepEqual(mobileReadersOf([file]), [], file);
+    assert.deepEqual(ours([file]), [], file);
+  }
+  assert.deepEqual(ours(["pill/desktop/Info.plist"], fakeFs({ [`${MOBILE_PKG}/package.json`]: "{}" })), [], "a tree without the check");
+  assert.deepEqual(ours(["pill/desktop/Info.plist"], fakeFs({ [`${MOBILE_PKG}/scripts/transport-rules.test.mjs`]: "" })), [], "a tree without the package");
+});
+
+test("planVerification: a change to a mobile check plans MOBILE_READS_GUARD on its own, and an edit to its table overlaps it", () => {
+  const fs = fakeFs({ [MOBILE_READS_GUARD.test]: "" });
+  const guard = (files) => planVerification(files, fs).filter((s) => s.keys.includes("scripts:mobile-reads"));
+  const want = { name: "pill/scripts: mobile reads drift guard", cwd: ".", cmd: "node --test --test-name-pattern='mobile reads drift guard' pill/scripts/tests/pill-merge-train.test.mjs", keys: ["scripts:mobile-reads"] };
+  for (const file of ["pill/mobile/scripts/new.test.mjs", "pill/mobile/scripts/sync-web.mjs", "pill/mobile/scripts/publish-fdroid-repo.sh", "pill/mobile/fdroid/render-site.mjs"]) assert.deepEqual(guard([file]), [want], file);
+  for (const file of ["pill/mobile/ios/App/App/MainViewController.swift", "pill/mobile/scripts/gen-icons.py", "pill/client/app/src/ui.tsx"]) assert.deepEqual(guard([file]), [], file);
+  assert.deepEqual(guard(["pill/mobile/scripts/new.test.mjs", "pill/scripts/pill-merge-train.mjs"]), [], "in the scripts' node tests already");
+  assert.deepEqual(planVerification(["pill/mobile/scripts/new.test.mjs"], fakeFs({})), [], "a tree without the guard");
+  const check = planVerification(["pill/mobile/scripts/new.test.mjs"], fs);
+  const table = planVerification(["pill/scripts/pill-merge-train.mjs"], fs);
+  assert.equal(reverifyOverlap(check, table), "scripts:mobile-reads");
+  assert.equal(reverifyOverlap(table, check), "scripts:mobile-reads");
+  // As COMPILED_IN_GUARD's: the pattern runs the guard and nothing else (matching nothing, it would pass).
+  const titles = [...readFileSync(fileURLToPath(import.meta.url), "utf8").matchAll(/^test\(\s*("(?:[^"\\\n]|\\.)*")\s*,/gm)].map((m) => JSON.parse(m[1]));
+  assert.equal(titles.filter((t) => new RegExp(MOBILE_READS_GUARD.pattern).test(t)).length, 1);
+  assert.ok(!new RegExp(MOBILE_READS_GUARD.pattern).test(GUARD_TITLE));
+});
+
+test("mobile reads drift guard: every file outside pill/mobile its static checks name is in MOBILE_OUTSIDE_READS, or left out by name", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+  if (!existsSync(join(root, MOBILE_PKG, "package.json"))) return; // not run from a pill checkout
+  const tree = treeFs(root);
+  const dir = `${MOBILE_PKG}/scripts`;
+  const found = new Map(readdirSync(join(root, dir)).filter((n) => n.endsWith(".test.mjs")).map((n) => [n.slice(0, -".test.mjs".length), mobileOutsideReads(`${dir}/${n}`, root)]));
+  const total = [...found.values()].reduce((n, reads) => n + reads.size, 0);
+  assert.ok(found.size > 15 && total > 50, `${found.size} checks name ${total} files outside pill/mobile: is it reading the tree?`);
+
+  const covers = (path, file) => (path.endsWith("/") ? file.startsWith(path) : file === path);
+  const planned = new Map(MOBILE_OUTSIDE_READS);
+  const leftOut = (name, file) => MOBILE_READS_NOT_PLANNED.some(([n, path]) => n === name && (path === "*" || path === file));
+  const missing = [...found].flatMap(([name, reads]) => [...reads]
+    .filter((f) => !(planned.get(name) ?? []).some((p) => covers(p, f)) && !leftOut(name, f) && !(NATIVE_I18N.test === `scripts/${name}.test.mjs` && NATIVE_I18N.by.test(f)))
+    .map((f) => `${name} -> ${f}`));
+  assert.deepEqual(missing, [], "add these to MOBILE_OUTSIDE_READS (or, not worth planning, MOBILE_READS_NOT_PLANNED) in pill-merge-train.mjs");
+
+  // No stale entry: each check is there once, each path in the tree, and still named: by the check, or for what it runs
+  // or walks (no literal this scan resolves) by its last part in the check or in the F-Droid page's scripts.
+  assert.equal(planned.size, MOBILE_OUTSIDE_READS.length, "one entry per check");
+  for (const [name, paths] of MOBILE_OUTSIDE_READS) {
+    assert.ok(found.has(name), `${name}.test.mjs is in the tree`);
+    assert.equal(new Set(paths).size, paths.length, `${name}: one of each path`);
+    const said = [`${dir}/${name}.test.mjs`, ...(name === "store-hardening" ? [`${MOBILE_PKG}/fdroid/render-site.mjs`, `${dir}/publish-fdroid-repo.sh`] : [])].map((f) => readFileSync(join(root, f), "utf8")).join("\n");
+    for (const path of paths) {
+      assert.ok(!path.startsWith(`${MOBILE_PKG}/`) && existsSync(join(root, path)), `${path} is in the tree, outside pill/mobile`);
+      assert.ok([...found.get(name)].some((f) => covers(path, f)) || said.includes(path.replace(/\/$/, "").split("/").at(-1)), `${name} still reads ${path}`);
+    }
+  }
+  for (const [name, path, why] of MOBILE_READS_NOT_PLANNED) {
+    assert.ok(path === "*" ? found.get(name)?.size > 0 : found.get(name)?.has(path), `${name} still names ${path}`);
+    assert.ok(why.length > 10, path);
+  }
+  // sprite-glyph is the brand icon gate's: it runs it, and is planned for every file the check reads.
+  assert.ok(tree.readText("pill/scripts/check-brand-icons.mjs").includes("pill/mobile/scripts/sprite-glyph.test.mjs"));
+  for (const f of found.get("sprite-glyph")) assert.ok(touchesBrandIcons([f], tree), f);
+});
+
+// The files outside pill/mobile that a mobile check names, with the modules of pill/mobile's it imports: every string
+// that is, from the package or its scripts/, a `../` path to a file; or, under a folder such a path names (and any folder
+// named under that), a file. A template counts up to its first `${`, as a folder. Not a file pill/mobile has too, nor what
+// is built (dist, node_modules). A path worked out, or read by a program the check runs, is not seen.
+function mobileOutsideReads(test, root) {
+  const at = (p) => lstatSync(join(root, p), { throwIfNoEntry: false });
+  const inside = (p) => p === MOBILE_PKG || p.startsWith(`${MOBILE_PKG}/`);
+  const skipped = (p) => inside(p) || /(^|\/)(node_modules|dist)(\/|$)/.test(p);
+  const modules = [];
+  const enter = (file) => {
+    if (modules.some((m) => m.file === file)) return;
+    const text = readFileSync(join(root, file), "utf8");
+    modules.push({ file, text });
+    for (const [, from] of text.matchAll(/^import [^;]*? from "(\.\/[^"]+)";$/gm)) enter(normPath(`${dirname(file)}/${from}`));
+  };
+  enter(test);
+  const out = new Set();
+  for (const { file, text } of modules) {
+    const said = new Set([...text.matchAll(/"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g)]
+      .map((m) => m[1] ?? m[2] ?? m[3])
+      .map((s) => (s.includes("${") ? s.slice(0, s.indexOf("${")).replace(/[^/]*$/, "") : s))
+      .filter((s) => /^[\w./@-]+$/.test(s) && !s.startsWith("/")));
+    const folders = new Set();
+    const take = (path) => {
+      if (skipped(path) || folders.has(path) || out.has(path)) return;
+      const stat = path === "" ? null : at(path);
+      if (path === "" || stat?.isDirectory()) folders.add(path);
+      else if (stat?.isFile()) out.add(path);
+    };
+    for (const s of said) if (/^\.\.(\/|$)/.test(s)) for (const from of [MOBILE_PKG, dirname(file)]) take(normPath(`${from}/${s}`));
+    // A Set's own iteration takes in the folders added on the way.
+    for (const folder of folders) for (const s of said) if (!/^\.\.?(\/|$)/.test(s) && !at(`${MOBILE_PKG}/${s}`)) take(normPath(`${folder}/${s}`));
+  }
+  return out;
+}
 
 test("planVerification: any pill/mobile change but Markdown no check reads runs the mobile shell's static checks, as CI does (#26759 P3-4)", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
