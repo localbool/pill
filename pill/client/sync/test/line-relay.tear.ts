@@ -40,6 +40,7 @@ import { Pacer, RECEIPT_FROM, relayCost } from "../src/pace.js";
 import type { Turn } from "../src/pace.js";
 import { relayRoute } from "../src/routes.js";
 import { encode } from "../src/wire.js";
+import { saidOf } from "./said.js";
 
 const BUG = "nudge-revives-stopped";
 const PRIMARY = "wss://hub.example.com/";
@@ -69,7 +70,16 @@ class NudgeRevivesStopped extends Line {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+
+/** `n` characters that deflate to little less, so a padded command costs the relay about its padding. */
+function noise(n: number): string {
+  let out = "";
+  for (let i = 0, x = n; i < n; i++) {
+    x = (Math.imul(x, 1_103_515_245) + 12_345) >>> 0;
+    out += String.fromCharCode(0x23 + ((x >>> 16) % 57));
+  }
+  return out;
+}
 
 function message(frame: object): ArrayBuffer {
   const body = encoder.encode(JSON.stringify(frame));
@@ -140,8 +150,8 @@ class FakeSocket {
 
   send(data: Uint8Array): void {
     if (this.readyState !== 1) throw new Error("not open");
-    if (data[1] !== 0) return;
-    const frame = JSON.parse(decoder.decode(data.subarray(2))) as ClientFrame;
+    const frame = saidOf(data);
+    if (!frame) return;
     if (frame.t === "hello") this.hello = true;
     else if (frame.t === "cmd") this.cmds.push(frame.id);
     else if (frame.t === "ping") {
@@ -379,7 +389,7 @@ const lineHost = host<App, Act, Reply, Snap>({
         return null;
       case "cmd": {
         const id = `k${app.next++}`;
-        const cmd: Cmd = { id, bytes: encode({ t: "cmd", id, name: "message.send", args: { text: "x".repeat(a.pad) } }) };
+        const cmd: Cmd = { id, bytes: encode({ t: "cmd", id, name: "message.send", args: { text: noise(a.pad) } }) };
         app.commands.push(cmd);
         if (app.line.open) {
           offer(app, cmd);

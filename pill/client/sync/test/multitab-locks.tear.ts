@@ -49,6 +49,7 @@ import type { Locks } from "../src/engine.js";
 import { VERSION, WORKING_SET_FEATURE } from "../src/frames.js";
 import type { Change, ClientFrame, Row } from "../src/frames.js";
 import type { ToPage } from "../src/protocol.js";
+import { saidOf } from "./said.js";
 
 const BUG = "no-lock";
 const URL_ = "wss://hub.example.com/";
@@ -156,7 +157,6 @@ class TabDisk extends IdbDisk {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 function message(frame: object): ArrayBuffer {
   const body = encoder.encode(JSON.stringify(frame));
@@ -230,8 +230,8 @@ class FakeSocket {
 
   send(data: Uint8Array): void {
     if (this.readyState !== 1 || !this.conn) throw new Error("not open");
-    if (data[1] !== 0) return;
-    serve(this.hub, this.conn, JSON.parse(decoder.decode(data.subarray(2))) as ClientFrame);
+    const frame = saidOf(data);
+    if (frame) serve(this.hub, this.conn, frame);
   }
 
   deliver(): void {

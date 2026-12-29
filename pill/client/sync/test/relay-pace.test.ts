@@ -15,14 +15,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { DICTATION_CHUNK_MOST } from "../src/dictation.js";
-import { FLAG_DEFLATE, VERSION } from "../src/frames.js";
+import { VERSION } from "../src/frames.js";
 import type { Have } from "../src/frames.js";
 import type { Disk, First, Waiting } from "../src/disk.js";
 import { startLocal } from "../src/local.js";
 import { RELAY_MESSAGE_MOST, TOO_LARGE_FOR_RELAY } from "../src/pace.js";
 import { Sealer, sealMessage } from "../src/pill_link/tunnel.js";
-import { inflate } from "../src/wire.js";
 import { until } from "./hub.js";
+import { saidOf } from "./said.js";
 import { sleep } from "./util.js";
 
 const KiB = 1024;
@@ -54,7 +54,6 @@ function relayHub(opts: { transcribeMs?: number; readMs?: Record<string, number>
     /** The line's socket now, to drop. */
     drop: null as null | (() => void),
   };
-  const decoder = new TextDecoder();
   const frame = (body: object) => {
     const json = new TextEncoder().encode(JSON.stringify(body));
     const out = new Uint8Array(json.length + 2);
@@ -84,7 +83,7 @@ function relayHub(opts: { transcribeMs?: number; readMs?: Record<string, number>
     }
     send(data: Uint8Array) {
       if (this.readyState !== 1) throw new Error("closed");
-      const said = JSON.parse(decoder.decode(data[1] === FLAG_DEFLATE ? inflate(data.subarray(2)) : data.subarray(2))) as Said;
+      const said = saidOf(data) as unknown as Said;
       if (said.t === "hello") {
         setTimeout(() => this.say({ t: "welcome", member: "m", rev: 0, batch_ms: 10, screenful: 10, warm_most: 1, version: VERSION }), 0);
         return;

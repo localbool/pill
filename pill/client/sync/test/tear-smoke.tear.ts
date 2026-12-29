@@ -6,7 +6,10 @@
 //   - relay-bound: what is in flight never passes what one message may cost the relay (`messageMost`), or the relay
 //     would close the line.
 //   - no-stall: a frame never waits while nothing is in flight (it would wait for an answer that can never come).
-//   - fifo: frames go on the line in the order they were offered.
+//   - fifo: small frames go on the line in the order they were offered, and so do the rest; none of the rest passes a
+//     small one offered before it.
+//   - no-starve: what passes a large frame that waits first costs at most the reserve (`MESSAGE_MOST - MOST`), and
+//     what is left of the small one that reaches it.
 //   - conservation: every frame offered (and not refused) has gone, waits, or was given back by a new line.
 //   - too-large: a frame is refused exactly when it costs more than one message may.
 //
@@ -51,6 +54,8 @@ interface Snap {
   messageMost: number;
   /** Keys in the order they went on the line (offer said "go", or the pacer sent them as room came). */
   sent: string[];
+  /** What each frame offered costs, by its number. */
+  costs: number[];
   /** Keys given back by a new line. */
   returned: string[];
   /** How many offers the pacer took (not refused). */
@@ -63,6 +68,7 @@ interface App {
   pacer: Pacer<string>;
   next: number;
   sent: string[];
+  costs: number[];
   returned: string[];
   accepted: number;
   receipt: number | null;
@@ -70,7 +76,7 @@ interface App {
 
 const pacerHost = host<App, Act, Reply, Snap>({
   open(ctx) {
-    const app: App = { pacer: null as unknown as Pacer<string>, next: 0, sent: [], returned: [], accepted: 0, receipt: null };
+    const app: App = { pacer: null as unknown as Pacer<string>, next: 0, sent: [], costs: [], returned: [], accepted: 0, receipt: null };
     const go = (turn: Turn<string>) => {
       app.sent.push(turn.key);
       return true;
@@ -83,6 +89,7 @@ const pacerHost = host<App, Act, Reply, Snap>({
     switch (a.op) {
       case "offer": {
         const key = `f${app.next++}`;
+        app.costs.push(a.cost);
         const result = app.pacer.offer(key, a.cost, key);
         if (result !== "too_large") app.accepted += 1;
         if (result === "go") app.sent.push(key);
@@ -109,6 +116,7 @@ const pacerHost = host<App, Act, Reply, Snap>({
     waiting: app.pacer.waiting,
     messageMost: app.pacer.messageMost,
     sent: [...app.sent],
+    costs: [...app.costs],
     returned: [...app.returned],
     accepted: app.accepted,
     receiptOut: app.receipt !== null,
@@ -119,7 +127,7 @@ const indexOf = (key: string) => Number(key.slice(1));
 
 export default test<Act, undefined, { pacer: typeof pacerHost }>({
   id: "pacer-relay-budget",
-  description: "The relay pacer keeps in-flight bytes under the relay's bound, in order, and never strands a frame",
+  description: "The relay pacer keeps in-flight bytes under the relay's bound, each lane in order, and never strands a frame",
   maxSteps: 14,
   bug: BUG,
   hosts: { pacer: pacerHost },
@@ -150,12 +158,24 @@ export default test<Act, undefined, { pacer: typeof pacerHost }>({
     const s = w.snapshots.pacer;
     assert(s.inFlight <= s.messageMost, "relay-bound", `${s.inFlight} in flight, past ${s.messageMost}`);
     assert(!(s.waiting > 0 && s.inFlight === 0), "no-stall", `${s.waiting} frame(s) wait with nothing in flight`);
-    const order = s.sent.map(indexOf);
-    assert(
-      order.every((n, i) => i === 0 || n > order[i - 1]!),
-      "fifo",
-      `frames went out of order: ${s.sent.join(", ")}`,
-    );
+    /** The last small frame that went, the last large one, and the small ones gone since it. */
+    let small = -1;
+    let large = -1;
+    let since: number[] = [];
+    for (const n of s.sent.map(indexOf)) {
+      const said = `frames went out of order: ${s.sent.join(", ")}`;
+      if (s.costs[n]! <= SMALL) {
+        assert(n > small && n > large, "fifo", said);
+        small = n;
+        since.push(n);
+        continue;
+      }
+      assert(n > large, "fifo", said);
+      const passed = since.filter((m) => m > n).reduce((sum, m) => sum + s.costs[m]!, 0);
+      assert(passed < MESSAGE_MOST - MOST + SMALL, "no-starve", `small frames costing ${passed} passed f${n}: ${s.sent.join(", ")}`);
+      large = n;
+      since = [];
+    }
     expect(s.sent.length + s.waiting + s.returned.length, "conservation").toEqual(s.accepted);
     w.collect(s.waiting > 0 ? "a frame waited" : "none waiting");
   },
