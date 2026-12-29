@@ -124,7 +124,14 @@ export function reachScroller(name: () => string, on: () => boolean, marked?: (s
  * below a long line set in past every line's own start (`hangOf`), so no part of it reads as a line, or a label, beside
  * it. Should a line ever not wrap, it scrolls: never cut with no way to it. */
 let listSheet: CSSStyleSheet | undefined;
-const LIST = "[data-code]{overflow:auto hidden;scrollbar-gutter:auto;padding-block:10px}[data-line]{padding-inline:calc(14px + var(--_hang)) 14px;text-indent:calc(-1*var(--_hang))}[data-word]{display:inline-block;vertical-align:top;max-width:100%;text-indent:0;overflow-wrap:anywhere}[data-word=flows],[data-word=anywhere]{display:inline}[data-word=anywhere]{word-break:break-all}";
+const LIST = "[data-code]{overflow:auto hidden;scrollbar-gutter:auto;padding-block:10px}[data-line]{padding-inline:calc(14px + var(--_hang)) 14px;text-indent:calc(-1*var(--_hang))}[data-word]{display:inline-block;vertical-align:top;max-width:100%;text-indent:0;overflow-wrap:anywhere}[data-word=flows],[data-word=anywhere]{display:inline}[data-word=anywhere]{word-break:break-all}[data-word=anywhere] [data-word]{word-break:break-word}";
+
+/** The mark's side, and its gap after the word: both within the 14px a row keeps clear at its end. */
+const MARK = 9, MARK_GAP = 2;
+/** Where a row breaks inside a word (`markBreaks`): the turn of the app's own Wrap sign. Drawn over the line by a
+ * pseudo-element, so it takes no room and moves no word, and is in nothing that is selected, copied or read out. */
+const TURN = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 2.5h5.75a2.75 2.75 0 0 1 0 5.5H2.5M4.75 5.5 2.25 8l2.5 2.5'/%3E%3C/svg%3E\")";
+const BREAKS = `[data-breaks]::after{content:"";position:absolute;inset:0;pointer-events:none;forced-color-adjust:none;background:currentColor;opacity:.7;mask-image:var(--_turns);mask-position:var(--_breaks);mask-size:${MARK}px ${MARK}px;mask-repeat:no-repeat}`;
 
 /** How wide words are, in characters: a tab is 2. */
 const widthOf = (words: string): number => words.replaceAll("\t", "  ").length;
@@ -153,50 +160,138 @@ export function firstWord(line: string, hang: number): Kept {
   return /^[^\s/-]{0,32}[/-]/.test(line.trimStart()) ? "flows" : "anywhere";
 }
 
+/** A name and its value (`NAME=value`), as Settings knows one (PluginRuns.tsx, `setting`): what stands before the value. */
+const NAMED = /^[A-Za-z_]\w*=(?=.)/;
+
+/** A line's words and the spaces between: each word with how it is kept and, of a `NAME=value`, where its value starts
+ * in it and how that is kept. */
+type Part = [part: string, kept?: Kept, value?: [at: number, kept: Kept]];
+
 /**
- * A line's `texts` in their words and the spaces between, each word with how it is kept. One that starts no further in
- * than the hang is in the line's flow, as its first is: it has as much room there as on any row below, so it is whole if
- * it fits one, and a longer one starts beside the word before it. Boxed (`""`), it would wrap there within its box, the
- * word before it down by the box's last row: `rm /a/long/old.csv` read as `rm old.csv`. Further in, a box too long for
- * the rest of its row starts the next.
+ * A `line` in its words and the spaces between, each word with how it is kept. One that starts no further in than the
+ * hang is in the line's flow, as its first is: it has as much room there as on any row below, so it is whole if it fits
+ * one. A longer one starts beside the word before it where it has a slash or a hyphen early enough to break after, else
+ * on the next row. Boxed (`""`), it would wrap there within its box, the word before it down by the box's last row:
+ * `rm /a/long/old.csv` read as `rm old.csv`. Further in, a box too long for the rest of its row starts the next. The
+ * value of a `NAME=value` is kept by the same rule, so the two part after the `=` before either breaks inside.
  */
-export function wordsKept(texts: string[], hang: number): [part: string, kept?: Kept][][] {
+export function wordsKept(line: string, hang: number): Part[] {
   let at = 0;
-  let first = firstWord(texts.join(""), hang);
-  return texts.map((text) =>
-    text.split(/(\s+)/).filter(Boolean).map((part) => {
-      const starts = at;
-      at += widthOf(part);
-      if (!part.trim()) return [part];
-      const kept = first || (starts <= hang ? "flows" : "");
-      first = "";
-      return [part, kept];
-    }),
-  );
+  let first = firstWord(line, hang);
+  return line.split(/(\s+)/).filter(Boolean).map((part): Part => {
+    const starts = at;
+    at += widthOf(part);
+    if (!part.trim()) return [part];
+    const keptAt = (column: number): Kept => (column <= hang ? "flows" : "");
+    const kept = first || keptAt(starts);
+    first = "";
+    const name = NAMED.exec(part)?.[0].length;
+    return name ? [part, kept, [name, keptAt(starts + name)]] : [part, kept];
+  });
 }
 
 /** Each word of the lines in `root` whole on its line, as Settings says a command (PluginRuns.tsx, `worded`): `--output`
  * never splits after its dashes, where `--` alone means something else. One longer than a line breaks inside, after a
- * slash where it has one (an address, a path), as `slashed` there. */
+ * slash where it has one (an address, a path), as `slashed` there. A word is one however many colours it is drawn in. */
 function wholeWords(root: ShadowRoot, hang: number): void {
-  for (const line of root.querySelectorAll("[data-line]")) {
+  for (const line of root.querySelectorAll<HTMLElement>("[data-line]")) {
     if (line.querySelector("[data-word]")) continue;
     const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
     const found: Text[] = [];
     while (texts.nextNode()) found.push(texts.currentNode as Text);
-    const parts = wordsKept(found.map((text) => text.data), hang);
-    for (const [i, text] of found.entries()) {
-      text.replaceWith(
-        ...parts[i]!.map(([part, kept]) => {
-          if (kept === undefined) return part;
-          const word = document.createElement("span");
-          word.dataset.word = kept;
-          for (const piece of part.split(/(?<=\/)(?!\/)/)) word.append(piece, document.createElement("wbr"));
-          return word;
-        }),
-      );
-    }
+    let from = 0;
+    /** The line's next `n` characters, each run of them in the colours it had. */
+    const take = (n: number): Node[] => {
+      const out: Node[] = [];
+      while (n > 0 && found.length) {
+        const text = found[0]!, run = text.data.slice(from, from + n);
+        n -= run.length;
+        from += run.length;
+        let drawn: Node = document.createTextNode(run);
+        for (let e = text.parentElement; e && e !== line; e = e.parentElement) {
+          const colours = e.cloneNode(false);
+          colours.appendChild(drawn);
+          drawn = colours;
+        }
+        if (run) out.push(drawn);
+        if (from >= text.data.length) {
+          found.shift();
+          from = 0;
+        }
+      }
+      return out;
+    };
+    const boxed = (kept: Kept): HTMLElement => {
+      const word = document.createElement("span");
+      word.dataset.word = kept;
+      return word;
+    };
+    const parts = wordsKept(found.map((text) => text.data).join(""), hang).flatMap(([part, kept, value]): Node[] => {
+      if (kept === undefined) return take(part.length);
+      const word = boxed(kept);
+      let into = word;
+      if (value) {
+        into = boxed(value[1]);
+        word.append(...take(value[0]), document.createElement("wbr"), into);
+      }
+      for (const piece of part.slice(value?.[0] ?? 0).split(/(?<=\/)(?!\/)/)) into.append(...take(piece.length), document.createElement("wbr"));
+      return [word];
+    });
+    line.replaceChildren(...parts);
   }
+}
+
+/**
+ * Marks each row of `root`'s lines that ends inside a word, so it never reads as one that ends at a space:
+ * `rm /a/archive/old.csv` and `rm /a/archive/ old.csv`, which clears the folder too, wrap to the same rows. Read from
+ * where the words are drawn, whatever broke them.
+ */
+function markBreaks(root: ShadowRoot): void {
+  const marks = [...root.querySelectorAll<HTMLElement>("[data-line]")].map((line): [HTMLElement, string[]] => {
+    const at: string[] = [];
+    if (line.offsetHeight <= parseFloat(getComputedStyle(line).lineHeight) * 1.5) return [line, at];
+    const box = line.getBoundingClientRect(), scale = box.width / line.offsetWidth || 1;
+    for (const word of line.querySelectorAll(":scope > [data-word]")) {
+      const texts = document.createTreeWalker(word, NodeFilter.SHOW_TEXT), range = document.createRange();
+      let row: DOMRect | undefined;
+      while (texts.nextNode()) {
+        range.selectNodeContents(texts.currentNode);
+        for (const rect of range.getClientRects()) {
+          if (!rect.width) continue;
+          const below = !!row && rect.top >= row.top + row.height / 2;
+          if (row && below) at.push(`${(row.right - box.left) / scale + MARK_GAP}px ${(row.top + row.height / 2 - box.top) / scale - MARK / 2}px`);
+          if (!row || below || rect.right > row.right) row = rect;
+        }
+      }
+    }
+    return [line, at];
+  });
+  for (const [line, at] of marks) {
+    line.toggleAttribute("data-breaks", at.length > 0);
+    line.style.setProperty("--_breaks", at.join(","));
+    line.style.setProperty("--_turns", at.map(() => TURN).join(","));
+  }
+}
+
+/** Keeps `markBreaks` true of the lines in a root as they wrap anew: told before each paint their size has changed for,
+ * and as a font comes in. `watch` after every render, whose lines may be new ones. */
+function breaksMarked(): { watch(root: ShadowRoot): void; stop(): void } {
+  let root: ShadowRoot | undefined;
+  const again = () => root && markBreaks(root);
+  const sized = new ResizeObserver(again);
+  const stop = () => {
+    sized.disconnect();
+    document.fonts.removeEventListener("loadingdone", again);
+  };
+  return {
+    watch(at) {
+      stop();
+      root = at;
+      for (const code of at.querySelectorAll("[data-code]")) sized.observe(code);
+      document.fonts.addEventListener("loadingdone", again);
+    },
+    stop,
+  };
 }
 
 /** A file's text, to read: its line numbers and highlighting (by its name's type). Code scrolls sideways, or wraps where
@@ -219,6 +314,7 @@ export function Code(props: { name: string; text: string; label?: string; overfl
   const { ref, drawn } = useDrawn(
     (d, posted) => {
       setInner(false);
+      const breaks = breaksMarked();
       return new d.File({
         ...codeOptions(),
         themeType: themeType(),
@@ -231,13 +327,15 @@ export function Code(props: { name: string; text: string; label?: string; overfl
           if (props.list && root && phase !== "unmount") {
             listSheet ??= (() => {
               const s = new CSSStyleSheet();
-              s.replaceSync(LIST);
+              s.replaceSync(LIST + BREAKS);
               return s;
             })();
             if (!root.adoptedStyleSheets.includes(listSheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, listSheet];
             wholeWords(root, hangOf(props.text));
+            breaks.watch(root);
           }
-          if (phase !== "unmount") posted();
+          if (phase === "unmount") breaks.stop();
+          else posted();
         },
       });
     },

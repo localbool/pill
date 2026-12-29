@@ -1612,15 +1612,20 @@ test("a plugin's ask goes on below a long line past where any of its lines start
   assert.equal(firstWord(`${" ".repeat(40)}--output`, 16), "", "less room on its first row than below: kept whole, or `--` stands alone");
   assert.ok(["a", `${" ".repeat(14)}b`].every((line) => firstWord(line, hangOf(`a\n${" ".repeat(14)}b`))), "every line up to the most does");
   // So does any word that starts no further in than that, or a short word before it is drawn under its first row.
-  const kept = (line, hang = 4) => wordsKept([line].flat(), hang).flat().filter(([, k]) => k !== undefined).map(([, k]) => k);
+  const kept = (line, hang = 4) => wordsKept(line, hang).filter(([, k]) => k !== undefined).map(([, k]) => k);
   const path = "/Users/sam/projects/harbor/reports/archive/old.csv";
   assert.deepEqual(kept(`rm ${path} --verbose`), ["anywhere", "flows", ""], "a short command's long path, not what follows it");
   assert.deepEqual([kept(`ssh ${path}`), kept(`curl ${path}`), kept(`echo --flag ${path}`)], [["anywhere", "flows"], ["anywhere", ""], ["anywhere", "", ""]], "at the hang, and one past it");
   assert.deepEqual([kept(`rm\t${path}`), kept(`cat\t${path}`), kept(`\trm ${path}`, 5)], [["anywhere", "flows"], ["anywhere", ""], ["anywhere", "flows"]], "a tab is 2");
   assert.deepEqual(kept(`  rm ${path}`, 4), ["anywhere", ""], "counted from the line's edge, not its first word");
-  assert.deepEqual(kept(["rm", ` ${path}`, " -v"]), ["anywhere", "flows", ""], "and on through a line drawn in several pieces");
   assert.deepEqual(kept(`${" ".repeat(40)}rm ${path}`, 16), ["", ""], "none, of a line that starts past it");
-  assert.equal(wordsKept([`rm  ${path}\t-v`], 4)[0].map(([part]) => part).join(""), `rm  ${path}\t-v`, "its words as they were");
+  assert.equal(wordsKept(`rm  ${path}\t-v`, 4).map(([part]) => part).join(""), `rm  ${path}\t-v`, "its words as they were");
+  // A `NAME=value` parts after its `=` (Settings' `setting`), its value kept by the same rule: in the flow at the hang, boxed past it.
+  const values = (line, hang = 4) => wordsKept(line, hang).filter(([part]) => part.trim()).map(([part, , value]) => (value ? [part.slice(0, value[0]), value[1]] : null));
+  assert.deepEqual(values("TIDE_REPORTS=off"), [["TIDE_REPORTS=", ""]]);
+  assert.deepEqual(values("A=off"), [["A=", "flows"]], "at the hang, with as much room as any row below");
+  assert.deepEqual(values("env A=off HOST=api.example.com/a=b ls"), [null, ["A=", ""], ["HOST=", ""], null], "each of several, at its first `=` alone");
+  assert.deepEqual(values(`EMPTY= --output=x https://a.example/?q=1 {"a":"b=c"} 2=3`), [null, null, null, null, null], "nothing to part, or no name");
 });
 
 test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports, in its technical details", async () => {

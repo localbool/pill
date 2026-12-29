@@ -66,6 +66,11 @@ type At = {
   watch?: () => unknown;
 };
 
+/** What the record names a command it asks to run, and a connection's probe (`native_ask_blocks.rs`): neither is a file's. */
+const COMMANDS = new Set(["command.sh", "probe.sh"]);
+/** Whether a block's code is no file's, so it is read whole, wrapped: what an answer runs never goes on past its side unseen. */
+const readWhole = (block: Row): boolean => !str(block.path) || COMMANDS.has(str(block.path));
+
 const sinkOf = (at: At): Sink | null => (at.live && at.part ? { kind: "ask", ask: at.ask, part: at.part } : null);
 
 const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((b) => b && typeof b === "object") as Row[]) : []);
@@ -212,7 +217,7 @@ function Block(props: { block: Row; at: At }): JSX.Element {
       </Match>
       <Match when={k() === "code" && str(b().text)}>
         <Titled title={b().title} caption={b().caption} class="rbk-code" label={t("asks.pn.code")}>
-          <Code name={str(b().path) || "code.txt"} text={str(b().text)} label={str(b().title) || t("asks.pn.code")} overflow={str(b().path) ? "scroll" : "wrap"} list={!str(b().path)} />
+          <Code name={str(b().path) || "code.txt"} text={str(b().text)} label={str(b().title) || t("asks.pn.code")} overflow={readWhole(b()) ? "wrap" : "scroll"} list={readWhole(b())} />
         </Titled>
       </Match>
       <Match when={k() === "page" && str(b().page)}>
