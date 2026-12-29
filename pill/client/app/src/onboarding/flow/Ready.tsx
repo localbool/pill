@@ -22,7 +22,7 @@ const AFTER_MS = 1150;
 export function Ready(props: { s: Setup; take: Take; /** Past sessions are a step of this guide. */ memory: boolean; /** This Mac's permissions are a step of this guide. */ mac: boolean }): JSX.Element {
   const s = props.s;
   const runs = () => s.ready().map((h) => harnessName(str(h.name)));
-  const others = () => s.others().map((d) => str(d.name) || t("onboarding.aDevice"));
+  const phones = () => s.phones().map((d) => str(d.name) || t("onboarding.aDevice"));
   const home = { project: null, screen: { kind: "none" } } as const;
   const allowed = () => allowedWords(s.mac.rows());
   // Found only after its step was passed by: offered here, but never coming in under the person.
@@ -35,7 +35,7 @@ export function Ready(props: { s: Setup; take: Take; /** Past sessions are a ste
       { id: "runs", k: t("onboarding.ready.runsOn"), v: and(runs()), to: "harnesses", none: t("onboarding.step.connect"), aria: runs().length ? t("onboarding.ready.changeRunsOn") : t("onboarding.check.harness") },
       ...(props.memory || late ? [{ id: "memory", k: t("common.memory"), v: past(), to: "memory" as const, none: t("onboarding.memory.import"), some: whole() ? "" : t("onboarding.ready.importMore"), aria: past() ? t("onboarding.ready.importMoreLabel") : t("onboarding.ready.importLabel") }] : []),
       ...(props.mac ? ([{ id: "mac", k: t("onboarding.ready.mac"), v: allowed(), to: "permissions" as const, none: t("common.allow"), aria: allowed() ? t("onboarding.ready.changeMac") : t("onboarding.ready.allowMac") }]) : []),
-      { id: "phone", k: t("onboarding.step.phone"), v: and(others()), to: "devices", none: t("common.add"), aria: others().length ? t("onboarding.ready.changeDevices") : t("onboarding.ready.addPhone") },
+      { id: "phone", k: t("onboarding.step.phone"), v: and(phones()), to: "devices", none: t("common.add"), aria: phones().length ? t("onboarding.ready.changeDevices") : t("onboarding.ready.addPhone") },
     ];
   return (
     <Pane

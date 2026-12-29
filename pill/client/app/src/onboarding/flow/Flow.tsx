@@ -140,7 +140,7 @@ export function Flow(): JSX.Element {
   const facts = createMemo(() => ({
     name: (draft() ?? s.name()).trim(),
     ready: s.ready().length > 0,
-    paired: s.others().length > 0,
+    paired: s.phones().length > 0,
     inviting: via.canPair(),
     agent: agentRows(s).filter((r) => r.done).length / 4,
     allowed: inGuide("permissions") === true ? allowedOf(s.mac.rows()).on : -1,

@@ -69,6 +69,7 @@ export function useHere(s: Setup): JoinHost & { used: Accessor<boolean> } {
   const routines = useRows("routine", () => ({ kind: "routine", where: { state: "on" } }));
   const channels = useRows("channel", () => ({ kind: "channel" }));
   const plugins = useRows("plugin", () => ({ kind: "plugin" }));
+  // Every other device, never the phones alone (`s.phones`): stopping the Pill on this computer cuts off them all.
   const others = createMemo(() => (devices.loaded() ? s.others() : undefined));
   const used = createMemo(() => inUse({ ready: hub.setup().ready, threads: threads()?.length, projects: projects()?.length, others: others()?.length }));
   // One that is off or still being set up stops nothing.

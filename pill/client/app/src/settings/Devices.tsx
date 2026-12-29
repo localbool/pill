@@ -15,6 +15,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid
 import { deviceNodeOffered, hasFeature } from "../features";
 import { useModel } from "../model";
 import { qrSvg } from "../qr";
+import { isMobileDevice } from "../home/pair";
 import { asked, read, send, status, useRow, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { LWords, Why, uid, useAct } from "./Form";
@@ -352,12 +353,12 @@ function useJoined() {
 /** Paired: the device seated where its code stood, its name and what it is, and the way to the next one. */
 function Joined(props: { device: Row; onAnother: () => void }): JSX.Element {
   let words: HTMLDivElement | undefined;
-  const phoneLike = /ios|ipados|android|iphone|ipad/i.test(str(props.device.os));
+  const mobile = isMobileDevice(props.device);
   return (
     <div class="ppr ppj">
       <div class="ppj-c">
         <Seal class="lg" words={() => [...(words?.children ?? [])]}>
-          <Show when={phoneLike} fallback={<Ic i="i-laptop" class="ic" />}>
+          <Show when={mobile} fallback={<Ic i="i-laptop" class="ic" />}>
             <Ic i="i-phone" />
           </Show>
         </Seal>

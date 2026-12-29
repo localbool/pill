@@ -9,6 +9,7 @@ import { useModel } from "../model";
 import { ASSISTANT_NAME, harnessName, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { installedHarnesses, known, squash } from "../home/installedHarnesses";
+import { isMobileDevice } from "../home/pair";
 import { hadSignIn, harnessOfAccount, harnessSourcesTaken, isMultiSource, severalAuths, signInOf, signedIn, sourcesNow } from "../settings/harnessAuth";
 import type { HarnessSources } from "../settings/harnessAuth";
 import { useSettings } from "../settings/Settings";
@@ -110,8 +111,10 @@ export interface Setup {
   /** The devices signed in now, this one first. */
   devices: Accessor<Row[]>;
   self: Accessor<string>;
-  /** Devices besides this one, by name. */
+  /** Devices besides this one, computers and phones alike. */
   others: Accessor<Row[]>;
+  /** The phones and tablets, this one with them where it is one: what the Phone step is about. */
+  phones: Accessor<Row[]>;
   /** Devices waiting on a member's approval now. */
   waiting: Accessor<Row[]>;
   done: Accessor<Done>;
@@ -478,6 +481,7 @@ export function useSetup(): Setup {
     return [...shown.filter((d) => d.id === self()), ...shown.filter((d) => d.id !== self())];
   });
   const others = createMemo(() => devices().filter((d) => d.id !== self()));
+  const phones = createMemo(() => devices().filter((d) => isMobileDevice(d)));
   const now = useSecond();
   const waiting = createMemo(() => (((ws()?.pairing_requests as Row[] | undefined) ?? []) as Row[]).filter((r) => r.state === "waiting" && Number(r.expires_at) > now()));
   const name = () => str(ws()?.assistant_name) || ASSISTANT_NAME;
@@ -487,7 +491,7 @@ export function useSetup(): Setup {
   const named = () => progress().nameDone || (!!str(ws()?.assistant_name).trim() && str(ws()?.assistant_name).trim() !== ASSISTANT_NAME);
   const done = createMemo<Done>(() => {
     const p = progress();
-    return { how: p.tourDone, assistant: named(), harnesses: ready().length > 0, devices: others().length > 0, ready: false };
+    return { how: p.tourDone, assistant: named(), harnesses: ready().length > 0, devices: phones().length > 0, ready: false };
   });
   const cli = (): HubCli | null => {
     const c = hub()?.cli as Row | undefined;
@@ -521,6 +525,7 @@ export function useSetup(): Setup {
     devices,
     self,
     others,
+    phones,
     waiting,
     done,
     named,

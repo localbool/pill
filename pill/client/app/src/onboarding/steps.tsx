@@ -359,7 +359,8 @@ export function ReadyStep(props: { s: Setup }): JSX.Element {
   const named = () => s.named();
   const harnesses = () => s.ready().map((h) => harnessName(str(h.name)));
   const others = () => s.others().map((d) => str(d.name) || t("onboarding.aDevice"));
-  const all = () => (REVIEW && sampleReady()) || (named() && harnesses().length > 0 && others().length > 0);
+  const phones = () => s.phones().length > 0;
+  const all = () => (REVIEW && sampleReady()) || (named() && harnesses().length > 0 && phones());
   const relayOn = () => s.conn().relayOn;
   const Row = (r: { k: string; v: string; to: "assistant" | "harnesses" | "devices"; text: string; aria: string }) => (
     <div>
@@ -408,7 +409,7 @@ export function ReadyStep(props: { s: Setup }): JSX.Element {
         <dl class="onb-kv">
           <Row k={t("common.assistant")} v={s.name()} to="assistant" text={t("common.rename")} aria={t("onboarding.ready.renameLabel")} />
           <Row k={t("common.harnesses")} v={and(harnesses()) || t("onboarding.ready.noneYet")} to="harnesses" text={harnesses().length ? t("common.change") : t("onboarding.step.connect")} aria={harnesses().length ? t("onboarding.ready.changeHarnesses") : t("onboarding.check.harness")} />
-          <Row k={t("onboarding.step.devices")} v={and([t("onboarding.phone.thisComputer"), ...others()])} to="devices" text={others().length ? t("common.change") : t("onboarding.ready.addPhone")} aria={others().length ? t("onboarding.ready.changeDevices") : t("onboarding.ready.addPhone")} />
+          <Row k={t("onboarding.step.devices")} v={and([t("onboarding.phone.thisComputer"), ...others()])} to="devices" text={phones() ? t("common.change") : t("onboarding.ready.addPhone")} aria={phones() ? t("onboarding.ready.changeDevices") : t("onboarding.ready.addPhone")} />
           <Row k="pill.link" v={relayOn() ? s.relay().word : t("onboarding.ready.off")} to="devices" text={relayOn() ? t("common.change") : t("onboarding.ready.turnOn")} aria={relayOn() ? t("onboarding.ready.changeRelay") : t("onboarding.move.relayOn")} />
           <Show when={appearanceOffered() === true}>
             <div>

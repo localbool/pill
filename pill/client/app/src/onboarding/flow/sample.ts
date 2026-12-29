@@ -202,7 +202,7 @@ export function sampled(s: Setup): Setup {
     signInHarnesses: () => s.signInHarnesses().filter((h) => !signed(h)),
     mac: sampleMacSetup(),
     memory: sampleMemorySetup(),
-    done: () => ({ ...s.done(), harnesses: ready().length > 0, devices: s.others().length > 0 }),
+    done: () => ({ ...s.done(), harnesses: ready().length > 0, devices: s.phones().length > 0 }),
   };
 }
 export { samplePaired };

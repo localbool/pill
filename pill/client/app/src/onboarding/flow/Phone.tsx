@@ -26,11 +26,11 @@ export function Phone(props: { s: Setup }): JSX.Element {
   const s = props.s;
   const w = useVia(s);
   const [ways, setWays] = createSignal(false, { ownedWrite: true });
-  const paired = () => s.others().length > 0;
+  const paired = () => s.phones().length > 0;
   const turnOn = useAct(untrack(() => t("onboarding.phone.notTurnedOn")), (r) => hubWords(r, t("onboarding.phone.notTurnedOn")));
   const shown = createMemo((): Via | null => (w.canPair() ? w.via() : null));
   // One that comes in while its code is on screen is said where the code was (`PairBox`), so not again under it.
-  const before = new Set(untrack(s.others).map((d) => str(d.id)));
+  const before = new Set(untrack(s.phones).map((d) => str(d.id)));
   const relaySaid = () => keyless() || (w.via() === "relay" && s.conn().relayOn && s.relay().tone !== "ok");
   const keyless = () => !s.conn().relayKeyed && !s.conn().relayOn;
   const moveOff = () => turnOn.busy() || (w.move() === "relay-on" && !s.conn().relayKeyed);
@@ -106,10 +106,10 @@ export function Phone(props: { s: Setup }): JSX.Element {
       </Show>
       <Show when={paired()}>
         <div class="ofl-list ofl-devs">
-          <For each={s.others()}>
+          <For each={s.phones()}>
             {(d: Row) => (
               <div class="onb-dev" data-device={str(d.id)} data-new={before.has(str(d.id)) ? undefined : ""}>
-                <DeviceIcon os={str(d.os)} />
+                <DeviceIcon device={d} />
                 <span>{str(d.name) || t("onboarding.aDevice")}</span>
                 <small>{str(d.os)}</small>
               </div>

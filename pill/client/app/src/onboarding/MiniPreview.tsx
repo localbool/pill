@@ -697,7 +697,7 @@ function VModels(props: { s: Setup }): JSX.Element {
 /** The device being paired, as the workspace says: waiting to be let in, paired, or showing where to scan. */
 function PhoneFrame(props: { s: Setup; canPair: boolean; move: PairMove }): JSX.Element {
   const s = props.s;
-  const last = (): Row | undefined => s.others()[s.others().length - 1];
+  const last = (): Row | undefined => s.phones()[s.phones().length - 1];
   return (
     <div class="onb-phone" role="group" aria-label={t("onboarding.mini.pairing")}>
       <Switch
@@ -764,7 +764,7 @@ function Desk(props: { tour: boolean; beat: number; s: Setup }): JSX.Element {
 
 export function Side(props: { step: OnboardingStep; beat: number; s: Setup; canPair: boolean; move: PairMove }): JSX.Element {
   const isTour = () => props.step === "welcome" || props.step === "how";
-  const devices = () => props.step === "devices" || (props.step === "agent" && (props.s.waiting().length > 0 || props.s.conn().relayReady) && props.s.others().length === 0);
+  const devices = () => props.step === "devices" || (props.step === "agent" && (props.s.waiting().length > 0 || props.s.conn().relayReady) && props.s.phones().length === 0);
   const view = (): JSX.Element => {
     if (isTour()) {
       if (props.step === "how" && props.beat === 1) return <VMemory />;

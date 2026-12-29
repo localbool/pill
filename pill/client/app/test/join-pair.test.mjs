@@ -158,6 +158,46 @@ test("a second link while the first waits: the first is given up and its approva
   assert.deepEqual(seen.out.map((o) => o[1]), ["dev_1"]);
 });
 
+// As each says of itself: [what it is, user agent, fingers, os, client].
+const SAFARI = "AppleWebKit/605.1.15 (KHTML, like Gecko)";
+const CHROME = "AppleWebKit/537.36 (KHTML, like Gecko)";
+const SCREENS = [
+  ["an iPhone", `Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X) ${SAFARI} Version/27.0 Mobile/15E148 Safari/604.1`, 5, "iOS 27", "Safari"],
+  ["the app on an iPhone", `Mozilla/5.0 (iPhone; CPU iPhone OS 26_2 like Mac OS X) ${SAFARI} Mobile/15E148`, 5, "iOS 26", ""],
+  ["an iPod", `Mozilla/5.0 (iPod touch; CPU iPhone OS 15_8 like Mac OS X) ${SAFARI} Version/15.6 Mobile/15E148 Safari/604.1`, 5, "iOS 15", "Safari"],
+  ["an iPad that says it is one", `Mozilla/5.0 (iPad; CPU OS 27_1 like Mac OS X) ${SAFARI} Version/27.0 Mobile/15E148 Safari/604.1`, 5, "iPadOS 27", "Safari"],
+  ["an iPad that says it is a Mac", `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${SAFARI} Version/27.0 Safari/605.1.15`, 5, "iPadOS", "Safari"],
+  ["an Android phone", `Mozilla/5.0 (Linux; Android 17; Pixel 11) ${CHROME} Chrome/159.0.0.0 Mobile Safari/537.36`, 5, "Android 17", "Chrome"],
+  ["an Android tablet", `Mozilla/5.0 (Linux; Android 16; SM-X910) ${CHROME} Chrome/159.0.0.0 Safari/537.36`, 10, "Android 16", "Chrome"],
+  ["a Mac", `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${SAFARI} Version/27.0 Safari/605.1.15`, 0, "macOS", "Safari"],
+  ["Chrome on a Mac", `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ${CHROME} Chrome/159.0.0.0 Safari/537.36`, 0, "macOS", "Chrome"],
+  ["Windows", `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${CHROME} Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0`, 0, "Windows", "Edge"],
+  ["Windows with a touch screen", `Mozilla/5.0 (Windows NT 10.0; Win64; x64) ${CHROME} Chrome/159.0.0.0 Safari/537.36`, 10, "Windows", "Chrome"],
+  ["a Chromebook with a touch screen", `Mozilla/5.0 (X11; CrOS x86_64 16000.0.0) ${CHROME} Chrome/159.0.0.0 Safari/537.36`, 10, "ChromeOS", "Chrome"],
+  ["Linux", `Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0`, 0, "Linux", "Firefox"],
+  ["nothing known", "", 0, "", ""],
+];
+test("a screen says what it runs as it pairs, an iPad that calls itself a Mac too, and only a phone or a tablet is taken for one", () => {
+  for (const [what, ua, touch, os, client] of SCREENS) {
+    assert.deepEqual(P.deviceAbout(ua, touch), { os, client }, what);
+    assert.equal(P.isMobileDevice(P.deviceAbout(ua, touch)), /^(iOS|iPadOS|Android)/.test(os), what);
+    // What it is called and what it runs never disagree.
+    assert.equal(P.isMobileDevice({ os: "", name: P.deviceName(ua, touch) }), P.isMobileDevice({ os }), `${what}, by its name`);
+  }
+});
+
+test("a phone or a tablet is told by the system it said, whatever it is called; by its name only where it said none", () => {
+  const is = (os, name) => P.isMobileDevice({ os, name });
+  for (const os of ["iOS", "iOS 27", "ios", "iPadOS", "iPadOS 27", "Android", "Android 17", "iPhone OS", " iOS 27 "]) assert.equal(is(os, "Mac"), true, os);
+  // A computer named after a phone is a computer.
+  for (const os of ["macOS", "macOS 27", "Windows", "Linux", "ChromeOS", "visionOS", "Axios"]) assert.equal(is(os, "Maya's iPhone"), false, os);
+  for (const os of ["", "  ", undefined, null, 27]) {
+    for (const name of ["iPhone", "Maya's iPhone", "iPad", "iPod", "Android phone", "Android tablet", "Android"]) assert.equal(is(os, name), true, `${os}, ${name}`);
+    for (const name of ["Mac", "Browser", "This browser", "A screen", "Chrome on Linux", "Chrome on Windows", "", undefined, null]) assert.equal(is(os, name), false, `${os}, ${name}`);
+  }
+  for (const none of [null, undefined, {}]) assert.equal(P.isMobileDevice(none), false);
+});
+
 test("the screen going gives it up as Cancel does", async () => {
   reset();
   const held = lineOf();

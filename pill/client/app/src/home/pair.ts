@@ -149,24 +149,39 @@ export async function ask(address: string, bare = false, signal?: AbortSignal, l
   return { url, token: typeof c.token === "string" ? c.token : "" };
 }
 
-/** This screen's system and browser, as the member approving it sees them: `iOS 26`, `Android 17`, `macOS`; `Safari`. */
-export function deviceAbout(ua = navigator.userAgent): { os: string; client: string } {
+/** This screen's system and browser, as the member approving it sees them: `iOS 26`, `iPadOS`, `Android 17`, `macOS`;
+ *  `Safari`. An iPad's browser says it is a Mac's: the fingers it takes tell it apart, and it says no version then. */
+export function deviceAbout(ua = navigator.userAgent, touch = navigator.maxTouchPoints ?? 0): { os: string; client: string } {
   const v = (re: RegExp) => (ua.match(re)?.[1] ?? "").replace(/_/g, ".").split(".")[0];
-  const os = /iPhone|iPad/.test(ua)
-    ? `iOS ${v(/OS (\d+)[_.]/)}`.trim()
-    : /Android/.test(ua)
-      ? `Android ${v(/Android (\d+)/)}`.trim()
-      : /Macintosh|Mac OS X/.test(ua)
-        ? "macOS"
-        : /Windows/.test(ua)
-          ? "Windows"
-          : /CrOS/.test(ua)
-            ? "ChromeOS"
-            : /Linux/.test(ua)
-              ? "Linux"
-              : "";
+  const os = /iPad/.test(ua)
+    ? `iPadOS ${v(/OS (\d+)[_.]/)}`.trim()
+    : /iPhone|iPod/.test(ua)
+      ? `iOS ${v(/OS (\d+)[_.]/)}`.trim()
+      : /Macintosh|Mac OS X/.test(ua) && touch > 1
+        ? "iPadOS"
+        : /Android/.test(ua)
+          ? `Android ${v(/Android (\d+)/)}`.trim()
+          : /Macintosh|Mac OS X/.test(ua)
+            ? "macOS"
+            : /Windows/.test(ua)
+              ? "Windows"
+              : /CrOS/.test(ua)
+                ? "ChromeOS"
+                : /Linux/.test(ua)
+                  ? "Linux"
+                  : "";
   const client = /Edg\//.test(ua) ? "Edge" : /Firefox\/|FxiOS/.test(ua) ? "Firefox" : /Chrome\/|CriOS/.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "";
   return { os, client };
+}
+
+/**
+ * Whether a paired device is a phone or a tablet, by the system it said as it paired: a computer never is, whatever it
+ * was named. One that said none (paired by hand, or long ago) goes by its name.
+ */
+export function isMobileDevice(device: { os?: unknown; name?: unknown } | null | undefined): boolean {
+  const word = (x: unknown) => (typeof x === "string" ? x.trim() : "");
+  const os = word(device?.os);
+  return os ? /\b(ios|ipados|android|iphone|ipad|ipod)\b/i.test(os) : /\b(iphone|ipad|ipod|android(?:\s+(?:phone|tablet))?)\b/i.test(word(device?.name));
 }
 
 /**

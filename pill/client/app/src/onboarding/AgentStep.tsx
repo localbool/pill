@@ -58,7 +58,7 @@ export function AgentStep(props: { s: Setup }): JSX.Element {
       named: s.named(),
       relayOn: s.conn().relayOn,
       relayReady: s.conn().relayReady,
-      paired: s.others().map((d) => str(d.name) || t("onboarding.aDevice")),
+      paired: s.phones().map((d) => str(d.name) || t("onboarding.aDevice")),
       pairWaiting: s.waiting().length > 0,
     }),
   );

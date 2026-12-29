@@ -9,6 +9,7 @@ import type { Row } from "@pill/sync";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { isMobileDevice } from "../home/pair";
 import { focusAdrift } from "../shell/focusBack";
 import { str } from "../ui";
 import { useAct } from "../settings/Form";
@@ -26,8 +27,8 @@ import { t } from "../i18n/t";
 import "../i18n/catalogs/en/onboarding";
 
 /** A device's icon: a phone or a tablet as a phone, anything else as a computer. */
-export function DeviceIcon(props: { os: string }): JSX.Element {
-  return <Show when={/ios|ipados|android|iphone|ipad/i.test(props.os)} fallback={<I i="i-laptop" />}>
+export function DeviceIcon(props: { device: Row }): JSX.Element {
+  return <Show when={isMobileDevice(props.device)} fallback={<I i="i-laptop" />}>
     <I i="i-phone" />
   </Show>;
 }
@@ -101,7 +102,7 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
   const w = useVia(s);
   const [ways, setWays] = createSignal(false, { ownedWrite: true });
   const relayWay = () => w.via() === "relay";
-  const paired = () => s.others().length > 0;
+  const paired = () => s.phones().length > 0;
   const turnOn = useAct(untrack(() => t("onboarding.phone.notTurnedOn")), (r) => hubWords(r, t("onboarding.phone.notTurnedOn")));
   const shown = createMemo((): Via | null => (w.canPair() ? w.via() : null));
   const way = () => WAYS.find((x) => x[0] === w.via()) ?? WAYS[0];
@@ -243,7 +244,7 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
         <For each={s.others()}>
           {(d: Row) => (
             <div class="onb-dev" data-device={str(d.id)}>
-              <DeviceIcon os={str(d.os)} />
+              <DeviceIcon device={d} />
               <span>{str(d.name) || t("onboarding.aDevice")}</span>
               <small>{str(d.os)}</small>
             </div>
