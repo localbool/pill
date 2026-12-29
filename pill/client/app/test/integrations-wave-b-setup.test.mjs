@@ -1401,12 +1401,11 @@ test("Ruling 40: cancel takes off the tool the sheet added, naming its profile; 
 });
 
 /**
- * The pairing's own body with no page (`loadTsx`), taken through Continue, Copy link, the browser that answers paired
- * once it has the link (one paired before it is an earlier setup's: `leftBehind`) and a test that passes, up to
- * Connect. The sheet is a stand-in whose `finish` waits for `ends` (the owner's Off on its way). `pick`: Your Browser's
- * sheet, with Chrome and Edge to choose from, Edge's extension there too.
+ * The pairing's own body with no page (`loadTsx`), taken through Continue, its rows drawn. The sheet is a stand-in whose
+ * `finish` waits for `ends` (the owner's Off on its way). `refuse`: why the machine's steps are refused, by the step.
+ * `pick`: Your Browser's sheet, with Chrome and Edge to choose from, Edge's extension there too.
  */
-async function pairedUpToConnect({ again, pick } = {}) {
+async function pairingRows({ again, pick, refuse = {}, words = (r, w) => r || w } = {}) {
   const sent = [];
   let parts;
   let ends;
@@ -1435,6 +1434,7 @@ async function pairedUpToConnect({ again, pick } = {}) {
     pairPoll: async () => ({ ok: true, output: { browsers: listed.map((b) => ({ ...b })) } }),
     pairStep: async (_, step, extra) => {
       sent.push([step, extra]);
+      if (step in refuse) return { ok: false, reason: refuse[step] };
       if (step === "start") pairs(`${extra.browser}-1`, true);
       if (step === "revoke") pairs(extra.browser_id, false);
       return { ok: true };
@@ -1443,10 +1443,10 @@ async function pairedUpToConnect({ again, pick } = {}) {
     noteTested: () => {},
     dropPairLink: () => {},
   };
-  // The rows are drawn once, before Continue, so "Copy link" is pressed through its own handler.
+  // The rows are drawn once, before Continue, so "Open Chrome Web Store" and "Copy link" are pressed through their own handlers.
   const patch = (src) => {
     assert.equal(src.split("\n  x.use({").length, 2, "the body hands its parts over once");
-    return src.replace("\n  x.use({", "\n  x.copyLink = newLink;\n  x.use({");
+    return src.replace("\n  x.use({", "\n  Object.assign(x, { openStore, copyLink: newLink, rowWhy });\n  x.use({");
   };
   const M = await loadTsx(`${DIR}/ExtensionPairSetup`, { ...real, "solid-js": signals, "./api": api, "./SetupSheet": { freeName: (n) => n } }, { patch });
   const x = {
@@ -1468,7 +1468,7 @@ async function pairedUpToConnect({ again, pick } = {}) {
     say: () => {},
     every: (_, f) => (look = f),
     whileInstalling: (_name, work) => work(),
-    words: (r, w) => r || w,
+    words,
     connection: async () => ({ id: "icn_1" }),
     profile: async () => (kept.some((p) => p.id === "ipr_1") || kept.push({ id: "ipr_1", name: "Chrome", fields: {} }), { id: "ipr_1" }),
     takeBack: async () => void sent.push(["takeBack"]),
@@ -1484,6 +1484,15 @@ async function pairedUpToConnect({ again, pick } = {}) {
   await rest();
   parts.act().on();
   await rest();
+  return { x, kept, parts, sent, rest, look: () => look(), stage: () => stage, ends: () => ends, restore: () => Object.assign(globalThis, page) };
+}
+
+/**
+ * Those rows, on through Copy link, the browser that answers paired once it has the link (one paired before it is an
+ * earlier setup's: `leftBehind`) and a test that passes, up to Connect.
+ */
+async function pairedUpToConnect({ again, pick } = {}) {
+  const { x, kept, parts, sent, rest, look, stage, ends, restore } = await pairingRows({ again, pick });
   assert.equal(parts.act().label, "Connect");
   assert.equal(parts.act().disabled, true, "not paired until the link is copied");
   await x.copyLink();
@@ -1493,10 +1502,47 @@ async function pairedUpToConnect({ again, pick } = {}) {
   sent.length = 0;
   parts.act().on();
   await rest();
-  assert.equal(typeof ends, "function", "Connect reached the sheet's finish, still on its way");
+  assert.equal(typeof ends(), "function", "Connect reached the sheet's finish, still on its way");
   sent.length = 0;
-  return { x, kept, look: () => look(), parts, sent, rest, stage: () => stage, ends: () => ends(), restore: () => Object.assign(globalThis, page) };
+  return { x, kept, look, parts, sent, rest, stage, ends: () => ends()(), restore };
 }
+
+test("a pairing step that failed says which one and to try again; where to open Pill only where the hub said so (Ruling 44)", async () => {
+  const { failureCopy } = await load(`${DIR}/failureCopy`);
+  /** What the rows say once each step was refused with `reason`, in the sheet's own words (`failureCopy`). */
+  const said = async (reason) => {
+    const s = await pairingRows({ refuse: { open_store: reason, start: reason }, words: (r, w) => failureCopy(r, w, "hub").summary });
+    try {
+      await s.x.openStore();
+      const store = s.x.rowWhy();
+      await s.x.copyLink();
+      return [store, s.x.rowWhy()];
+    } finally {
+      s.restore();
+    }
+  };
+  const FAILED = ["Chrome Web Store could not be opened. Try again.", "The link could not be made. Try again."];
+  const AWAY = "Open Pill on Studio to connect its Chrome.";
+  // Nothing the app can word: the matrix's own refusal, a browser's id, no reason at all.
+  const DNS = "Error: getaddrinfo ENOTFOUND registry.npmjs.org\n    at GetAddrInfoReqWrap.onlookupall [as oncomplete] (node:dns:120:26)";
+  for (const reason of [DNS, "opera_gx did not open the store page", ""]) assert.deepEqual(await said(reason), FAILED, reason);
+  // Plain words are said as they are.
+  assert.deepEqual(await said("chrome did not open the store page"), Array(2).fill("Chrome did not open the store page"));
+  // Not at the machine: the hub's sentence as it is, and the sheet's own where a machine's name keeps that from being
+  // plain words (`studio.local`), or the machine's own refusal came through.
+  assert.deepEqual(await said("Open Pill on Studio to connect its browser."), Array(2).fill("Open Pill on Studio to connect its browser"));
+  for (const reason of ["Open Pill on studio.local to connect its browser.", "Open Pill on mac_studio to connect its browser.", "not_on_host: open Pill on this machine to set up its browser"])
+    assert.deepEqual(await said(reason), [AWAY, AWAY], reason);
+});
+
+test("the hub's and the machine's words for a screen that is not on it are the ones the rows know", () => {
+  const rust = (rel) => readFileSync(new URL(`../../../crates/${rel}`, import.meta.url), "utf8");
+  const hub = /fn not_on_host\(machine: &str\) -> String \{\s*format!\("([^"]+)"\)/.exec(rust("hub/src/integrations.rs"))?.[1];
+  const node = /pub const NOT_ON_HOST: &str = "([^"]+)";/.exec(rust("node/src/integrations.rs"))?.[1];
+  assert.ok(hub && node, "both are still written there");
+  for (const words of [hub.replace("{machine}", "Mac Studio"), node]) assert.equal(X.refusedElsewhere(words), true, words);
+  for (const words of ["", "getaddrinfo ENOTFOUND open.example", "chrome did not open the store page", "the machine did not answer"]) assert.equal(X.refusedElsewhere(words), false, words);
+});
 /** The browser this sheet paired is unpaired first, then its pairing called off. */
 const CALLED_OFF = [
   ["revoke", { browser_id: "chrome-1", profile: "ipr_1" }],

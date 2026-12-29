@@ -60,6 +60,13 @@ export const awaySays = (machine: string, browser: string): string => t("setting
  */
 export const appSays = (machine: string, browser: string): string => t("settingsInline.extensionPairSetup.pairPillsDesktopApp", { browser, machine });
 
+/**
+ * Whether the hub turned a step away because this screen is not on the machine (Ruling 44: its own sentence, or the
+ * machine's `not_on_host`). Of a step's failures only that one is said as where to finish: the rows are drawn at the
+ * machine alone, so any other is said as the step that did not work.
+ */
+export const refusedElsewhere = (reason: string): boolean => /^\s*(?:not_on_host\b|open pill on .+ to connect its browser\b)/i.test(reason);
+
 /** The fields a paired browser's profile keeps, and only those (Track 1's `BOUND_BROWSER_FIELDS`). */
 export function boundFields(b: { browser_id?: string; app?: string; name?: string }): Record<string, string> {
   return { ...(b.browser_id ? { browser_id: b.browser_id } : {}), ...(b.app ? { browser_app: b.app } : {}), ...(b.name ? { browser_name: b.name } : {}) };
@@ -467,7 +474,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     setBusy("open");
     const a = await pairStep(e.id, "open_store", { browser: s.browser, ...named() }).finally(() => setBusy(""));
     if (!x.live(gen)) return;
-    if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
+    if (!a.ok) return void setRowWhy(x.words(a.reason, refusedElsewhere(a.reason) ? elsewhere() : t("settingsInline.extensionPairSetup.storeCouldNotOpened", { label: s.label })));
     setOpened(true);
     step(t("settingsInline.extensionPairSetup.waiting", { name: name() }));
   };
@@ -488,7 +495,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     linked = true;
     const a = await pairStep(e.id, "start", { ...(s ? { browser: s.browser } : {}), ...(replacing ? { replace_browser_id: replacing } : {}), ...named() }).finally(() => setBusy(""));
     if (!x.live(gen)) return;
-    if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
+    if (!a.ok) return void setRowWhy(x.words(a.reason, refusedElsewhere(a.reason) ? elsewhere() : t("settingsInline.extensionPairSetup.linkCouldNotMade")));
     setUntil(a.expiresAt ?? Date.now() + ttl * 1000);
     setOver(false);
     const mins = t(Math.round(ttl / 60) === 1 ? "settingsInline.detail.minutes.one" : "settingsInline.detail.minutes.many", { n: Math.round(ttl / 60) });
