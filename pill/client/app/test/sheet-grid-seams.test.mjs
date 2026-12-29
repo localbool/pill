@@ -318,10 +318,11 @@ const allSides = (s, px, at) => {
  * The ring round the cells from `a` to `b` (each its first cell, a merge's too), read along each side from corner to corner:
  * its accent and the white line inside it, a pixel missing by name. A side lies on the gridline, or wholly inside it where
  * the file has a border or the heads stand (`data-ring`), or 1px further in: 2px either way. The fill handle's corner is left
- * out; both run on whole where the active cell's own ring meets them.
+ * out, up to the handle's own edge where it stands further in (a frozen cell's, by touch); both run on whole where the
+ * active cell's own ring meets them.
  */
 async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]) {
-  const { A, B, port, rings, rtl } = await p.run(`(() => { const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; const w = ${WRAP}, W = box(w); return { A: box(${TD(a)}), B: box(${TD(b)}), port: { ...W, r: W.l + w.clientWidth, b: W.t + w.clientHeight }, rings: [${TD(a)}, ${TD(b)}].map((e) => e.querySelector('.dlv-sel')?.dataset.ring ?? ''), rtl: getComputedStyle(w).direction === 'rtl' }; })()`);
+  const { A, B, H, port, rings, rtl } = await p.run(`(() => { const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; const w = ${WRAP}, W = box(w); const h = ${TD(b)}.querySelector('.dlv-fill-handle'); return { A: box(${TD(a)}), B: box(${TD(b)}), H: h && box(h), port: { ...W, r: W.l + w.clientWidth, b: W.t + w.clientHeight }, rings: [${TD(a)}, ${TD(b)}].map((e) => e.querySelector('.dlv-sel')?.dataset.ring ?? ''), rtl: getComputedStyle(w).direction === 'rtl' }; })()`);
   const f = await p.run(FRAME);
   const img = await picture(p, f);
   // Right to left the range starts at its right, and ends, with the fill handle, at its left.
@@ -337,7 +338,9 @@ async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]
     const down = side === "left" || side === "right", sign = side === "top" || side === "left" ? 1 : -1;
     const seen = down ? edge[side] > port.l && edge[side] < port.r - 4 : edge[side] > port.t && edge[side] < port.b - 4;
     if (!seen) continue;
-    const [from, to] = down ? [A.t + 4, Math.min(B.b - 12, port.b - 4)] : [Math.max(west.l + (rtl ? 12 : 4), port.l + 4), Math.min(east.r - (rtl ? 4 : 12), port.r - 4)];
+    const foot = Math.min(B.b - 12, H ? Math.floor(H.t) : Infinity), end = rtl ? Math.max(west.l + 12, H ? Math.ceil(H.r) : 0) : Math.min(east.r - 12, H ? Math.floor(H.l) : Infinity);
+    const [from, to] = down ? [A.t + 4, Math.min(foot, port.b - 4)] : rtl ? [Math.max(end, port.l + 4), Math.min(east.r - 4, port.r - 4)] : [Math.max(west.l + 4, port.l + 4), Math.min(end, port.r - 4)];
+    assert.ok(to > from, `${at}: some of the ring's ${side} to read: ${from} to ${to}`);
     const off = inside(side, "m") ? 1 : inside(side) ? 0 : -1;
     for (const [what, ink, depths] of [["accent", ACCENT, [off + 0.5, off + 1.5]], ["white", WHITE, [off + 2.5]]])
       for (const d of depths) {
