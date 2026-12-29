@@ -2530,6 +2530,7 @@ html[data-u-at="phone"] .u-code pre,
   background: none;
   color: inherit;
   font: var(--u-t-ui);
+  text-overflow: ellipsis;
   outline: 0;
   appearance: none;
 }
@@ -2539,6 +2540,7 @@ html[data-u-at="phone"] .u-code pre,
 }
 .u-search-in::placeholder {
   color: var(--u-text-2);
+  text-overflow: ellipsis;
   opacity: 1;
 }
 .u-search:has(.u-search-in:focus-visible) {
