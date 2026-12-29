@@ -175,9 +175,11 @@ test("pointer-driver sheets keep parity with the keys: the library's own reading
     picker,
     /html:not\(\[data-u-kb="native"\], \[data-u-kb-bar="native"\]\) \[popover\]\[data-keyboard\]:not\(\[style\*="--keyboard-inset: 0px"\]\) > \.u-mp\.u-mp-sheet\[data-driver="pointer"\],\s*html:not\(\[data-u-kb="native"\], \[data-u-kb-bar="native"\]\) \[popover\]\[data-keyboard\]:not\(\[style\*="--keyboard-inset: 0px"\]\) > \.u-mp\[data-presentation="sheet"\]\[data-driver="pointer"\] \{\s*height: min\(\s*86dvh,\s*calc\(100% - var\(--_sheet-gap\)\),\s*calc\(var\(--visual-viewport-height, 100dvh\) - var\(--_sheet-gap\)\),\s*calc\(var\(--u-mp-h\) \+ 64px \+ max\(12px, var\(--u-safe-b\)\)\)\s*\);\s*\}/,
   );
-  // The scroll-snap driver's sheet is left as it was: its base height, and no rule of these names it.
+  // The scroll-snap driver's sheet is left as it was: its base height, and no rule of these names it. The one that does
+  // keeps a drag in the picker's list, and sets nothing else.
   assert.match(picker, /height: min\(86dvh, calc\(var\(--app-h, 100dvh\) - var\(--_sheet-gap\)\), calc\(var\(--u-mp-h\) \+ 64px \+ max\(12px, var\(--u-safe-b\)\)\)\);/);
-  assert.doesNotMatch(picker, /data-driver="scroll-snap"/);
+  const named = [...picker.matchAll(/([^{}]*)\{([^{}]*)\}/g)].filter((r) => r[1].includes('data-driver="scroll-snap"')).map((r) => r[2].trim());
+  assert.deepEqual(named, ["overscroll-behavior: contain !important;"]);
   // The shell: the native app's keys marked as its bar is, its hosts the shell's whatever the library marks, and the
   // pointer driver's spring for a host of the shell's finished as it starts (once, let go of in two frames).
   assert.match(viewport, /const want = up \? \(native \? "native" : ""\) : undefined;\s*if \(want === root\.dataset\.uKb\) return;/);
