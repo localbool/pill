@@ -920,6 +920,16 @@ impl Sight {
     pub(super) fn of_thread(ctx: &Ctx, row: &Thread) -> R<Sight> {
         Ok(Sight { reaching: super::reach::reaching(ctx, row)?, contact: row.contact_conversation(), node: row.node.clone() })
     }
+
+    /// What the thread a [`Viewer`](super::sight::Viewer) stands for sees
+    /// by, whoever sends the command: an ask read again on the member's yes
+    /// is read as the thread that asked. None for work with no thread (a
+    /// routine's own, a project's), which is told of no machine and no
+    /// sandbox provider, as [`machine_seen`] tells anyone but a thread, the
+    /// member and the hub.
+    pub(super) fn of_viewer(viewer: &super::sight::Viewer) -> Option<Sight> {
+        viewer.asker.as_ref().map(|row| Sight { reaching: viewer.mine.clone(), contact: row.contact_conversation(), node: row.node.clone() })
+    }
 }
 
 /// The sight of the thread a command is from; none for anyone else.
@@ -1130,6 +1140,12 @@ pub(super) fn seen(ctx: &Ctx, mine: &Reaching, contact: bool, kind: RowKind, id:
         // conversation.
         RowKind::Skill | RowKind::McpServer if contact => Ok(false),
         RowKind::Skill | RowKind::McpServer => Ok(serde_json::from_value::<AccessPolicy>(row["access"].clone()).is_ok_and(|policy| policy.audience_allows(mine))),
+        // Told of across open projects, on purpose, unlike a machine
+        // ([`machine_told`]): open work may name and ask about a place kept
+        // for another open project (`reach.set`, `Viewer::place_seen`), and
+        // reads list it so. A place named as its machine is therefore says
+        // that name to open work; one kept for a sealed compartment is named
+        // to nobody outside it, either way.
         RowKind::Place | RowKind::Connection | RowKind::GitAccount => {
             let Ok(reach) = serde_json::from_value::<Reach>(row["reach"].clone()) else {
                 return Ok(true);

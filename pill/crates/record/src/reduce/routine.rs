@@ -500,7 +500,9 @@ fn check_role(ctx: &Ctx, project: Option<&Project>, role: &RoleId, wall: Option<
 /// routine is outside, or one that serves only a sealed compartment's work
 /// when the routine is outside it, never runs its script: to a thread it is
 /// as if not there; the member is told why. A node of a provider's sandbox
-/// is no machine to pin a script to.
+/// is no machine to pin a script to, nor is one revoked: a thread is told of
+/// neither (`plain::machine_seen`), so to one they are not there either, never
+/// refused by name.
 fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn) -> R<()> {
     let work = super::reach::of_work(ctx, project.map(|p| &p.id))?;
     let refuse = |row: RowRef, name: &str| -> R<()> {
@@ -530,7 +532,8 @@ fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn)
                 .into_iter()
                 .filter(|p| p.node.as_ref() == Some(node) && p.kind.takes_threads())
                 .any(|p| work.covers(&p.reach));
-            if !serves {
+            let hidden = matches!(ctx.actor, Actor::Thread { .. }) && (row.revoked || row.sandbox.is_some());
+            if !serves || hidden {
                 return refuse(ctx::row_ref(&row), &row.name);
             }
             if row.revoked {
@@ -767,52 +770,53 @@ fn place_named_for(ctx: &Ctx, sight: &Sight, place: &PlaceId) -> R<String> {
 /// What a machine that is not named reads as: its kind alone.
 const A_NODE: &str = "a node";
 
-/// Whether a thread sees a node: through a place of it that takes threads
-/// and that the thread sees.
-fn node_seen(ctx: &Ctx, viewer: &Viewer, node: &NodeId) -> R<bool> {
-    for place in ctx.list::<Place>("1", &[])?.into_iter().filter(|p| p.node.as_ref() == Some(node) && p.kind.takes_threads()) {
-        if viewer.sees_target(ctx, &ReachTarget::Place { place: place.id })? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+/// A machine's name (or, `isolated`, that of the one an Isolated VM is on),
+/// trimmed, as the asker may read it. The member and the hub read any; a
+/// thread only one it is told of (`plain::machine_name`): never one kept for
+/// other work, open or sealed, one revoked nor a provider's sandbox, and none
+/// in a contact's conversation. An Isolated VM's is told by the VM's own
+/// reach where it has one, an Agent-Managed server's by its project alone.
+/// One the asker is not told of, one that is gone and one with no name are
+/// all only "a node", so what is said never holds its id.
+///
+/// By `sight` alone, never by who sends the command (`ctx.actor`): what a
+/// thread asked reads the same when the member answers it.
+fn machine_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId, isolated: bool) -> R<String> {
+    let name = match sight {
+        Sight::All => ctx.get::<Node>(node.as_str())?.map(|row| row.name.trim().to_owned()).filter(|name| !name.is_empty()),
+        Sight::Only(viewer) => match super::plain::Sight::of_viewer(viewer) {
+            Some(mine) => super::plain::machine_name(ctx, node.as_str(), isolated, Some(&mine))?,
+            None => None,
+        },
+        Sight::None => None,
+    };
+    Ok(name.unwrap_or_else(|| A_NODE.to_owned()))
 }
 
-/// A machine's name as the asker may read it ([`named_for`]), `seen` as it
-/// is named: one that is gone, and one with no name, is only "a node",
-/// whoever reads it, so what is said never holds its id.
-fn machine_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId, seen: impl FnOnce(&Viewer, &Node) -> R<bool>) -> R<String> {
-    if ctx.get::<Node>(node.as_str())?.is_none_or(|row| row.name.trim().is_empty()) {
-        return Ok(A_NODE.to_owned());
-    }
-    named_for(ctx, sight, node.as_str(), A_NODE, seen, |n| n.name)
-}
-
-/// A node's name as the asker may read it ([`machine_named_for`]): seen
-/// through a place of it ([`node_seen`]).
+/// A node's name as the asker may read it ([`machine_named_for`]).
 fn node_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId) -> R<String> {
-    machine_named_for(ctx, sight, node, |viewer, _| node_seen(ctx, viewer, node))
+    machine_named_for(ctx, sight, node, false)
 }
 
 /// The name of the machine an Isolated VM is on, as the asker may read it
-/// ([`machine_named_for`]): seen by the VM's own reach where the member set
-/// one, which may be wider or narrower than its machine's, else as its
-/// machine is.
+/// ([`machine_named_for`]).
 fn vm_node_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId) -> R<String> {
-    machine_named_for(ctx, sight, node, |viewer, row| {
-        Ok(viewer.sees_target(ctx, &ReachTarget::NodeVm { node: node.clone() })? && (row.vm_reach.is_some() || node_seen(ctx, viewer, node)?))
-    })
+    machine_named_for(ctx, sight, node, true)
 }
 
 /// A sandbox provider's name as the asker may read it
 /// (`plain::sandbox_provider_name`: a thread only of one that covers its
 /// work): one it is not told of, one gone and one with no name is only "a
-/// provider".
+/// provider". By `sight` alone, as [`machine_named_for`].
 fn provider_named_for(ctx: &Ctx, sight: &Sight, provider: &SandboxProviderId) -> R<String> {
-    let mine = super::plain::sight_of(ctx)?;
-    // Held to a sight, but by no thread whose work can be weighed: told of
-    // none.
-    let named = if mine.is_some() || matches!(sight, Sight::All) { super::plain::sandbox_provider_name(ctx, provider.as_str(), mine.as_ref())? } else { None };
+    let named = match sight {
+        Sight::All => super::plain::sandbox_provider_name(ctx, provider.as_str(), None)?,
+        Sight::Only(viewer) => match super::plain::Sight::of_viewer(viewer) {
+            Some(mine) => super::plain::sandbox_provider_name(ctx, provider.as_str(), Some(&mine))?,
+            None => None,
+        },
+        Sight::None => None,
+    };
     Ok(named.unwrap_or_else(|| "a provider".to_owned()))
 }
 
@@ -7929,6 +7933,167 @@ mod tests {
         assert_eq!(diff(&mut w, node(&tower), node(&studio)), Some((line("on a node"), line("on Studio"))));
         assert_eq!(diff(&mut w, node(&tower), None), Some((line("on a node"), line("where new threads start"))));
         assert_eq!(diff(&mut w, node(&tower), node(&tower)), None);
+    }
+
+    /// Where a routine's programs and its threads run, in an ask about it: a
+    /// machine is named, trimmed, only to a thread told of it (or of its
+    /// Isolated VM), as everywhere else an ask names one; one kept for
+    /// another open project, revoked, a provider's sandbox, with no name or
+    /// not there reads "a node" alike, as does each to a contact's
+    /// conversation. An Agent-Managed server is named to its own project's
+    /// threads though it has no place. Read again on the member's yes, as the
+    /// thread that asked, each reads as it did.
+    #[test]
+    fn a_routines_machines_are_named_as_the_thread_asking_is_told_of_them_whoever_sends_it() {
+        use super::super::plain::fleet::{self, Fleet, MISSING};
+
+        let Fleet { mut store, member, askers, machines, blank, .. } = Fleet::new();
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                for machine in &machines {
+                    let mut row: Node = ctx.need(machine.id.as_str())?;
+                    row.name = format!("  {} ", machine.name);
+                    ctx.put(&mut row)?;
+                }
+                let server = &machines.iter().find(|m| m.name == "Rented server").unwrap().id;
+                assert!(ctx.list::<Place>("1", &[])?.iter().all(|p| p.node.as_ref() != Some(server)), "the premise: no place");
+                // As a program's place, and as its threads' target.
+                let said = |ctx: &Ctx, sight: &Sight, node: &NodeId| -> R<[String; 3]> {
+                    Ok([
+                        runs_on_words(ctx, sight, &RoutineRunsOn::Node { node: node.clone() })?,
+                        target_named_for(ctx, sight, &ExecTarget::Node { node: node.clone() })?,
+                        target_named_for(ctx, sight, &ExecTarget::Vm { node: node.clone() })?,
+                    ])
+                };
+                let words = |name: Option<&str>, vm: Option<&str>| {
+                    let (name, vm) = (name.unwrap_or(A_NODE), vm.unwrap_or(A_NODE));
+                    [format!("on {name}"), format!("on {name}"), format!("in the Isolated VM on {vm}")]
+                };
+                let nameless = [blank.clone(), MISSING.parse().unwrap()];
+                for asker in &askers {
+                    let who = asker.name;
+                    // As the thread sends it, and as the member and the hub
+                    // answer it.
+                    for by in [&asker.actor, &member, &Actor::Hub] {
+                        ctx.actor = by.clone();
+                        let sight = Sight::asker(ctx, asker.actor.thread())?;
+                        for machine in &machines {
+                            let expected = words(machine.told(false, who).then_some(machine.name), machine.told(true, who).then_some(machine.name));
+                            assert_eq!(said(ctx, &sight, &machine.id)?, expected, "{who}, sent by {by:?}: {}", machine.name);
+                        }
+                        for id in &nameless {
+                            assert_eq!(said(ctx, &sight, id)?, words(None, None), "{who}, sent by {by:?}: {id}");
+                        }
+                    }
+                }
+                // The member reads each by its name; a caller the record does
+                // not have, and a routine's own work, none, whoever sends it.
+                let work = Sight::Only(Box::new(Viewer::work(ctx, askers[0].project.as_ref())?));
+                for by in [&askers[0].actor, &member] {
+                    ctx.actor = by.clone();
+                    for machine in &machines {
+                        assert_eq!(said(ctx, &Sight::All, &machine.id)?, words(Some(machine.name), Some(machine.name)));
+                        assert_eq!(said(ctx, &Sight::None, &machine.id)?, words(None, None));
+                        assert_eq!(said(ctx, &work, &machine.id)?, words(None, None));
+                    }
+                    for id in &nameless {
+                        assert_eq!(said(ctx, &Sight::All, id)?, words(None, None));
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A routine as an ask shows it (`now_text`), its machines and its
+    /// sandbox provider among it, reads the same to the thread that asked
+    /// whoever sends the command, so the member's yes finds it unchanged;
+    /// what is kept from the thread is in neither.
+    #[test]
+    fn a_routine_reads_as_the_thread_that_asked_reads_it_when_the_member_answers() {
+        use super::super::plain::fleet::Fleet;
+
+        let mut fleet = Fleet::new();
+        for (plugin, name, project) in [("/opt/ours", "Launch lab", "Launch"), ("/opt/theirs", "Office lab", "Office")] {
+            fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": plugin, "name": name, "fields": {} }));
+            let id = fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().find(|p| p.name == name).unwrap().id;
+            let reach = Reach { projects: ProjectReach::Only { projects: vec![fleet.project(project)] }, ..Reach::nowhere() };
+            fleet.member_sends("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": reach, "force": true }));
+        }
+        let providers: Vec<SandboxProviderId> = fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers.into_iter().map(|p| p.id).collect();
+        let (office, office_mac) = (fleet.project("Office"), fleet.machine("Office mac"));
+        let id = fleet.made(
+            "routine.create",
+            json!({
+                "scope": { "kind": "project", "project": office },
+                "name": "Sweep",
+                "when": { "kind": "every", "interval": 3_600_000 },
+                "does": { "kind": "script", "script": { "kind": "argv", "program": "sweep" }, "runs_on": { "kind": "node", "node": office_mac } },
+            }),
+        );
+        let (launch, office, member) = (fleet.asker("Launch"), fleet.asker("Office"), fleet.member.clone());
+        fleet
+            .store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                let mut row: Routine = ctx.need(&id)?;
+                for target in [ExecTarget::SandboxChain { providers: providers.clone() }, ExecTarget::Node { node: office_mac.clone() }, ExecTarget::Vm { node: office_mac.clone() }] {
+                    row.settings.target = Some(target);
+                    let mut read = |by: &Actor, asker: &Actor| -> R<String> {
+                        ctx.actor = by.clone();
+                        let sight = Sight::asker(ctx, asker.thread())?;
+                        now_text(ctx, &sight, &row)
+                    };
+                    for (asker, theirs, others) in [(&launch, "Launch lab", ["Office lab", "Office mac"].as_slice()), (&office, "Office lab", &["Launch lab"])] {
+                        let asked = read(asker, asker)?;
+                        assert_eq!(read(&member, asker)?, asked, "on the member's yes");
+                        assert_eq!(read(&Actor::Hub, asker)?, asked);
+                        assert!(others.iter().all(|name| !asked.contains(name)), "{asked}");
+                        if matches!(row.settings.target, Some(ExecTarget::SandboxChain { .. })) {
+                            assert!(asked.contains(theirs) && asked.contains("a provider"), "{asked}");
+                        }
+                    }
+                    assert!(read(&office, &office)?.contains("runs on Office mac"));
+                    assert!(read(&launch, &launch)?.contains("runs on a node"));
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A program pinned to a machine that is revoked, or that is a provider's
+    /// sandbox, is refused to a thread as one pinned to a machine that is not
+    /// there; the member is told why, by name.
+    #[test]
+    fn a_program_is_refused_a_machine_by_name_only_to_the_member() {
+        use super::super::plain::fleet::{self, Fleet, MISSING};
+
+        let fleet = Fleet::new();
+        let (launch, project) = (fleet.asker("Launch"), fleet.project("Launch"));
+        let ids = ["Retired", "Cloud link", "Office mac", "Tower A"].map(|name| fleet.machine(name).to_string());
+        let studio = fleet.machine("Studio");
+        let Fleet { mut store, member, askers, machines, blank, .. } = fleet;
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let project: Project = ctx.need(project.as_str())?;
+                let answer = |ctx: &Ctx, id: &str| match runs_on_serves(ctx, Some(&project), &RoutineRunsOn::Node { node: id.parse().unwrap() }) {
+                    Ok(()) => None,
+                    Err(Stop::No(why)) => Some(why),
+                    Err(_) => panic!("the store reads"),
+                };
+                ctx.actor = launch.clone();
+                for id in ids.iter().map(String::as_str).chain([MISSING]) {
+                    assert_eq!(answer(ctx, id), Some(Rejected::NotFound { row: RowRef::new(RowKind::Node, id) }));
+                }
+                assert_eq!(answer(ctx, studio.as_str()), None);
+                ctx.actor = member.clone();
+                assert!(answer(ctx, &ids[0]).unwrap().to_string().contains("Retired is revoked"));
+                assert!(answer(ctx, &ids[1]).unwrap().to_string().contains("Cloud link is a provider's sandbox"));
+                assert!(answer(ctx, &ids[2]).unwrap().to_string().contains("Office mac does not serve this routine's work"));
+                Ok(())
+            })
+            .unwrap();
     }
 
     /// Review 1 M1: the reducer holds a sealed connection to `NotFound`

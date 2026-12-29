@@ -25,7 +25,7 @@ use pill_proto::*;
 use serde_json::json;
 
 use super::{created, named};
-use crate::ctx::{self, conflict, invalid, Ctx, R};
+use crate::ctx::{self, conflict, invalid, no, Ctx, R};
 
 // ------------------------------------------------------------- reading
 
@@ -122,6 +122,9 @@ pub(crate) fn reach_of(ctx: &Ctx, target: &ReachTarget) -> R<(String, Reach)> {
             let ws: Workspace = ctx.need(WORKSPACE_KEY)?;
             match ws.sandbox_providers.into_iter().find(|p| &p.id == provider) {
                 Some(p) => (p.name, p.reach.unwrap_or_else(Reach::everywhere)),
+                // To a thread, refused as one kept from it is
+                // (`setting::reach_seen`), so neither tells the other apart.
+                None if matches!(ctx.actor, Actor::Thread { .. }) => return no(Rejected::NotFound { row: target.row() }),
                 None => return invalid("no such sandbox provider"),
             }
         }
@@ -129,8 +132,15 @@ pub(crate) fn reach_of(ctx: &Ctx, target: &ReachTarget) -> R<(String, Reach)> {
 }
 
 /// A machine whose Isolated VM a reach is set on: never revoked, never a
-/// provider's sandbox (which has no VM of its own).
+/// provider's sandbox (which has no VM of its own). To a thread, one whose
+/// VM it is not told of (`plain::machine_seen`) is not there: said before
+/// anything else of it, as what is refused below names it.
+/// `setting::machines_seen` refuses a thread's command so first; this holds
+/// whatever reads a VM's reach for one.
 fn vm_node(ctx: &Ctx, node: &NodeId) -> R<Node> {
+    if matches!(ctx.actor, Actor::Thread { .. }) && super::plain::machine_seen(ctx, node.as_str(), true, super::plain::sight_of(ctx)?.as_ref())?.is_none() {
+        return no(Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) });
+    }
     let row: Node = ctx.need(node.as_str())?;
     if row.revoked {
         return invalid(format!("{} is revoked", row.name));
@@ -1404,4 +1414,83 @@ pub(crate) fn places_reach(ctx: &Ctx, project: &ProjectId, places: &[PlaceSwitch
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::plain::fleet::{self, Fleet, MISSING};
+    use super::*;
+    use crate::ctx::Stop;
+
+    fn refused<T>(out: R<T>) -> Option<Rejected> {
+        match out {
+            Ok(_) => None,
+            Err(Stop::No(why)) => Some(why),
+            Err(_) => panic!("the store reads"),
+        }
+    }
+
+    /// The reach of an Isolated VM is read, by itself and with no check in
+    /// front of it, only for a thread told of the VM: every other machine
+    /// (revoked, a provider's sandbox, another project's Agent-Managed
+    /// server, one kept for other work) is refused as one that is not there,
+    /// by its id alone. The member, the hub and a thread told of it are told
+    /// why.
+    #[test]
+    fn an_isolated_vms_reach_is_refused_by_name_only_to_whoever_is_told_of_it() {
+        let Fleet { mut store, member, askers, machines, blank, .. } = Fleet::new();
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let why = |name: &str| match name {
+                    "Retired" => Some("Retired is revoked"),
+                    "Cloud link" => Some("Cloud link is a provider's sandbox: it has no Isolated VM of its own"),
+                    "Rented server" => Some("Rented server is an Agent-Managed server: it runs no Isolated VM for Pill"),
+                    _ => None,
+                };
+                let everyone = askers.iter().map(|a| (a.name, &a.actor)).chain([("the member", &member), ("the hub", &Actor::Hub)]);
+                for (who, actor) in everyone {
+                    ctx.actor = actor.clone();
+                    for (name, id) in machines.iter().map(|m| (m.name, m.id.as_str())).chain([("one not there", MISSING)]) {
+                        let target = ReachTarget::NodeVm { node: id.parse().unwrap() };
+                        let there = id != MISSING;
+                        let told = there && (!matches!(actor, Actor::Thread { .. }) || machines.iter().any(|m| m.name == name && m.told(true, who)));
+                        let expected = if told { why(name).map(|why| Rejected::Invalid { reason: why.into() }) } else { Some(Rejected::NotFound { row: RowRef::new(RowKind::Node, id) }) };
+                        assert_eq!(refused(reach_of(ctx, &target)), expected, "{who}: {name}, read");
+                        assert_eq!(refused(own_reach(ctx, &target)), expected, "{who}: {name}, its own");
+                        let kept = ctx.get::<Node>(id)?.and_then(|node| node.vm_reach);
+                        assert_eq!(refused(put_own_reach(ctx, &target, kept)), expected, "{who}: {name}, set");
+                    }
+                }
+                // Office alone is told why of its own server.
+                assert!(machines.iter().any(|m| m.name == "Rented server" && m.told(true, "Office")), "the premise");
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// A sandbox provider that is not there and one kept from the thread are
+    /// refused alike; the member is told there is none.
+    #[test]
+    fn a_sandbox_provider_kept_from_a_thread_is_refused_as_one_that_is_not_there() {
+        let mut fleet = Fleet::new();
+        fleet.member_sends("sandbox_provider.add", json!({ "kind": "custom", "plugin": "/opt/kept", "name": "Client lab", "fields": {} }));
+        let kept = fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().sandbox_providers[0].id.clone();
+        let only = |name: &str| Reach { projects: ProjectReach::Only { projects: vec![fleet.project(name)] }, ..Reach::nowhere() };
+        let (reach, wanted) = (only("Client A"), only("Launch"));
+        let set = |id: &str, reach: &Reach| json!({ "target": { "kind": "sandbox_provider", "provider": id }, "reach": reach, "force": true });
+        fleet.member_sends("reach.set", set(kept.as_str(), &reach));
+        let gone = "sbx_01JD0000000000000000000099";
+        let (launch, member) = (fleet.asker("Launch"), fleet.member.clone());
+        for on_his_word in [false, true] {
+            if on_his_word {
+                fleet.his_turn(&launch, "Sort the providers out");
+            }
+            for id in [kept.as_str(), gone] {
+                let why = fleet.send(&launch, "reach.set", set(id, &wanted)).unwrap_err();
+                assert_eq!(why, Rejected::NotFound { row: RowRef::new(RowKind::Workspace, WORKSPACE_KEY) }, "{id}, on his word {on_his_word}");
+            }
+        }
+        assert_eq!(fleet.send(&member, "reach.set", set(gone, &wanted)).unwrap_err(), Rejected::Invalid { reason: "no such sandbox provider".into() });
+    }
 }

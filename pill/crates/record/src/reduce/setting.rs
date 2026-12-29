@@ -4339,7 +4339,62 @@ fn machines_seen(ctx: &Ctx, row: &Thread, command: &Command) -> R<()> {
             return no(Rejected::NotFound { row: missing });
         }
     }
+    // Only of a machine the thread is told of, whose name the refusal says.
+    if let Command::NodeVmStop(a) = command {
+        return vm_to_stop_seen(ctx, row, a);
+    }
     Ok(())
+}
+
+/// Refuses `row` the stop of an Isolated VM it does not see
+/// ([`active_vm_seen`]) as one of a VM that is not there, in the words the
+/// member's own stop of such a one is refused with
+/// (`targets::node_vm_stop`): nothing tells the two apart, the member is
+/// never asked to stop what his ask could not name to him, and none is
+/// stopped on his direct word. Part of [`machines_seen`], so it is weighed
+/// wherever that is, and again on his yes: one sealed off since is left
+/// running.
+fn vm_to_stop_seen(ctx: &Ctx, row: &Thread, a: &NodeVmStop) -> R<()> {
+    let node: Node = ctx.need(a.node.as_str())?;
+    if active_vm_of(ctx, row, &node, &a.vm)?.is_none() {
+        return invalid(format!("{} has no VM by that id: it may have stopped already", node.name));
+    }
+    Ok(())
+}
+
+/// The VM `node` runs by the id `vm`, where `row`'s thread sees it.
+fn active_vm_of<'a>(ctx: &Ctx, row: &Thread, node: &'a Node, vm: &str) -> R<Option<&'a pill_proto::vm::ActiveVm>> {
+    let Some(found) = node.microvm.iter().flat_map(|report| report.active.iter()).find(|active| active.id == vm.trim()) else {
+        return Ok(None);
+    };
+    Ok(active_vm_seen(ctx, &Viewer::thread(ctx, row)?, found)?.then_some(found))
+}
+
+/// Whether the thread `viewer` stands for sees a VM a machine runs: by the
+/// thread it runs (itself, or one it sees: [`Viewer::sees_other`]) and by the
+/// compartment it was made in (a sealed one only from wholly inside it, an
+/// open one only from wholly open work, as `plain::seen` has it), each that
+/// it names. A machine open to all runs VMs of both sides of a wall, and a
+/// VM's label is its thread's title. One that names neither is nobody's to
+/// see but the member's, as is one whose thread or compartment is gone; and a
+/// contact's conversation sees none.
+fn active_vm_seen(ctx: &Ctx, viewer: &Viewer, vm: &pill_proto::vm::ActiveVm) -> R<bool> {
+    if viewer.asker.as_ref().is_none_or(Thread::contact_conversation) || (vm.thread.is_none() && vm.compartment.is_none()) {
+        return Ok(false);
+    }
+    if let Some(compartment) = &vm.compartment {
+        let seen = match ctx.get::<Compartment>(compartment.as_str())? {
+            Some(row) => wall_of(&viewer.mine) == if row.sealed { Wall::Sealed(row.id) } else { Wall::Open },
+            None => false,
+        };
+        if !seen {
+            return Ok(false);
+        }
+    }
+    match &vm.thread {
+        Some(thread) => viewer.sees_thread_id(ctx, thread),
+        None => Ok(true),
+    }
 }
 
 /// [`machines_seen`], of the folders a `project.set_sent` binds to a machine:
@@ -5749,13 +5804,13 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 (title, spotlight_text(&had, a, home), spotlight_text(&want, a, home))
             }
             Command::NodeVmStop(a) => {
-                let (name, row) = machine_shown(ctx, &a.node)?;
-                let label = row
-                    .as_ref()
-                    .and_then(|n| n.microvm.as_ref())
-                    .and_then(|r| r.active.iter().find(|vm| vm.id == a.vm.trim()))
-                    .map(|vm| vm.label.trim().to_owned())
-                    .filter(|l| !l.is_empty());
+                let (name, machine) = machine_shown(ctx, &a.node)?;
+                // Its label is its thread's title: said only of a VM the
+                // thread asking sees.
+                let label = match &machine {
+                    Some(node) => active_vm_of(ctx, row, node, &a.vm)?.map(|vm| vm.label.trim().to_owned()).filter(|l| !l.is_empty()),
+                    None => None,
+                };
                 let title = match label {
                     Some(label) => format!("Stop the VM for {label} on {name}"),
                     None => format!("Stop a VM on {name}"),
@@ -9793,6 +9848,191 @@ mod tests {
             assert!(!note.contains("Wide"), "{note}");
             assert_eq!(fleet.store.find::<Node>(wide.as_str()).unwrap().unwrap().vm_reach, Some(left), "kept for {kept_for:?}");
         }
+    }
+
+    /// The VMs `on` says it runs now: each by its id, its thread and its
+    /// compartment, and labelled as `<id>'s work`.
+    fn running(fleet: &mut super::super::plain::fleet::Fleet, on: &NodeId, vms: &[(&str, Option<&ThreadId>, Option<&CompartmentId>)]) {
+        let active: Vec<Value> = vms.iter().map(|(id, thread, compartment)| json!({ "id": id, "label": format!("{id}'s work"), "started_at": 0, "thread_id": thread, "compartment": compartment })).collect();
+        fleet.send(&Actor::Hub, "hub.node_vm_reported", json!({ "node": on, "report": { "available": true, "driver": "virtualization_framework", "active_vms": active } })).unwrap();
+        let row = fleet.store.find::<Node>(on.as_str()).unwrap().unwrap();
+        assert_eq!(row.microvm.map_or(0, |report| report.active.len()), vms.len(), "the premise: it runs them");
+    }
+
+    /// How many VMs were asked to stop, by the record's events.
+    fn stops(fleet: &mut super::super::plain::fleet::Fleet) -> i64 {
+        fleet
+            .store
+            .read_as(Actor::Hub, 1_000, |ctx| Ok(ctx.conn.query_row("SELECT count(*) FROM events WHERE kind = ?", [EventKind::NodeVmStopAsked.as_str()], |row| row.get(0))?))
+            .unwrap()
+    }
+
+    /// On a machine open to all, a thread stops, or asks to stop, only the
+    /// VMs whose work it sees. Any other (across a sealed wall by its thread
+    /// or its compartment, of a thread or a compartment that is gone, or of
+    /// nobody it can tell) is refused as a VM that is not there is, in the
+    /// member's own words for one, on his direct word as on any turn, with
+    /// nothing stopped or asked and nothing said of it. The member stops any.
+    #[test]
+    fn a_vm_whose_work_a_thread_does_not_see_is_neither_stopped_nor_asked_about() {
+        use super::super::plain::fleet::{command, Fleet, MISSING};
+
+        const GONE: &str = "vm-gone";
+        for (who, on, seen) in [
+            ("Launch", "Studio", ["vm-launch", "vm-office", "vm-open"].as_slice()),
+            ("Client A", "Tower A", ["vm-a", "vm-a-thread", "vm-a-side"].as_slice()),
+        ] {
+            for on_his_word in [false, true] {
+                let at = format!("{who}, on his word {on_his_word}");
+                let mut fleet = Fleet::new();
+                let open: CompartmentId = fleet.made("compartment.create", json!({ "name": "Shared", "sealed": false })).parse().unwrap();
+                let side = |fleet: &Fleet, name: &str| fleet.store.find::<Project>(fleet.project(name).as_str()).unwrap().unwrap().compartment.expect("a compartment");
+                let (a, b) = (side(&fleet, "Client A"), side(&fleet, "Client B"));
+                let of = |fleet: &Fleet, name: &str| fleet.asker(name).thread().unwrap().clone();
+                let (launch, office, client_a, client_b) = (of(&fleet, "Launch"), of(&fleet, "Office"), of(&fleet, "Client A"), of(&fleet, "Client B"));
+                let (no_thread, no_side) = (ThreadId::parse("thr_01JD0000000000000000000099").unwrap(), CompartmentId::parse("cmp_01JD0000000000000000000099").unwrap());
+                let vms = [
+                    ("vm-launch", Some(&launch), None),
+                    ("vm-office", Some(&office), None),
+                    ("vm-open", Some(&office), Some(&open)),
+                    ("vm-a", Some(&client_a), Some(&a)),
+                    ("vm-a-thread", Some(&client_a), None),
+                    ("vm-a-side", None, Some(&a)),
+                    ("vm-b", Some(&client_b), Some(&b)),
+                    // Each side a wall apart from the other: seen from neither.
+                    ("vm-mixed", Some(&launch), Some(&a)),
+                    ("vm-mixed-too", Some(&client_a), Some(&open)),
+                    ("vm-nobodys", None, None),
+                    ("vm-lost-thread", Some(&no_thread), None),
+                    ("vm-lost-side", Some(&launch), Some(&no_side)),
+                    ("vm-lost-side-too", Some(&client_a), Some(&no_side)),
+                ];
+                let machine = fleet.machine(on);
+                running(&mut fleet, &machine, &vms);
+                let asker = fleet.asker(who);
+                let thread = asker.thread().unwrap().clone();
+                if on_his_word {
+                    fleet.his_turn(&asker, "Stop what is running there");
+                }
+                let not_there = Rejected::Invalid { reason: format!("{on} has no VM by that id: it may have stopped already") };
+                let member = fleet.member.clone();
+                assert_eq!(fleet.send(&member, "node.vm_stop", json!({ "node": machine, "vm": GONE })).unwrap_err(), not_there, "{at}: the member's own words");
+
+                let asks = fleet.store.all::<Ask>().unwrap();
+                for vm in vms.iter().map(|(id, ..)| *id).filter(|id| !seen.contains(id)).chain([GONE]) {
+                    let sent = command("node.vm_stop", json!({ "node": machine, "vm": vm }));
+                    assert_eq!(fleet.send(&asker, "node.vm_stop", json!({ "node": machine, "vm": format!(" {vm} ") })).unwrap_err(), not_there, "{at}: {vm}");
+                    fleet
+                        .store
+                        .in_test_ctx(asker.clone(), |ctx| {
+                            let row: Thread = ctx.need(thread.as_str())?;
+                            let mine = crate::reduce::reach::reaching(ctx, &row)?;
+                            let refused = |out: Option<Stop>, by: &str| match out {
+                                Some(Stop::No(why)) => assert_eq!(why, not_there, "{at}: {vm}, {by}"),
+                                _ => panic!("{at}: {vm}, {by}: not refused"),
+                            };
+                            assert!(would_apply_directly(ctx, &row, &sent)?.is_none(), "{at}: {vm}: the hub acts on it");
+                            refused(guard(ctx, &sent).err(), "before anything");
+                            refused(by_thread(ctx, &sent).err(), "applied or asked");
+                            refused(bundle_checked(ctx, &row, &mine, &sent).err(), "in a bundle");
+                            refused(asked_rows_seen(ctx, &row, &sent).err(), "on the yes");
+                            // Nor would its ask say whose it is.
+                            let (title, part) = asked_part(ctx, &row, &sent, None, None, None, false)?;
+                            assert_eq!(title, format!("Stop a VM on {on}"), "{at}: {vm}");
+                            assert!(!format!("{part:?}").contains("'s work"), "{at}: {vm}: {part:?}");
+                            Ok(())
+                        })
+                        .unwrap();
+                }
+                // A machine it is not told of is refused as before, and first.
+                for hidden in [fleet.machine("Tower B").as_str(), MISSING] {
+                    let why = fleet.send(&asker, "node.vm_stop", json!({ "node": hidden, "vm": "vm-b" })).unwrap_err();
+                    assert_eq!(why, Rejected::NotFound { row: RowRef::new(RowKind::Node, hidden) }, "{at}");
+                }
+                assert!(fleet.store.all::<Ask>().unwrap() == asks && stops(&mut fleet) == 0, "{at}: asked, or stopped");
+
+                // Those it sees: stopped on his word from open work, else
+                // asked by whose they are.
+                let made = on_his_word && who == "Launch";
+                for vm in seen {
+                    match fleet.send(&asker, "node.vm_stop", json!({ "node": machine, "vm": vm })).unwrap() {
+                        Output::Raised { ask } => {
+                            assert!(!made, "{at}: {vm}: asked");
+                            assert_eq!(ask.title, format!("Stop the VM for {vm}'s work on {on}"));
+                        }
+                        other => assert!(made, "{at}: {vm}: not asked: {other:?}"),
+                    }
+                }
+                let before = if made { seen.len() as i64 } else { 0 };
+                assert_eq!(stops(&mut fleet), before, "{at}");
+                for (vm, ..) in &vms {
+                    fleet.member_sends("node.vm_stop", json!({ "node": machine, "vm": vm }));
+                }
+                assert_eq!(stops(&mut fleet), before + vms.len() as i64, "{at}: the member stops any");
+            }
+        }
+    }
+
+    /// A contact's conversation sees no VM, its own included; and one of the
+    /// assistant's conversations held from a thread of work is held here too,
+    /// its VM's label being its title.
+    #[test]
+    fn a_contacts_vm_is_seen_by_no_thread() {
+        use super::super::plain::fleet::{self, Fleet};
+
+        let Fleet { mut store, askers, machines, blank, .. } = Fleet::new();
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                let thread = |name: &str| askers.iter().find(|a| a.name == name).unwrap().actor.thread().unwrap().clone();
+                let guest = thread("a contact");
+                let vm = |of: &ThreadId| -> pill_proto::vm::ActiveVm { serde_json::from_value(json!({ "id": "vm-1", "label": "Maya", "started_at": 0, "thread_id": of })).unwrap() };
+                for (who, of, seen) in [("a contact", &guest, false), ("a contact", &thread("Launch"), false), ("Launch", &guest, false), ("Launch", &thread("Launch"), true), ("Launch", &thread("Office"), true)] {
+                    let viewer = Viewer::thread(ctx, &ctx.need::<Thread>(thread(who).as_str())?)?;
+                    assert_eq!(active_vm_seen(ctx, &viewer, &vm(of))?, seen, "{who}: {of}");
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The member's yes stops the VM only while the thread that asked still
+    /// sees whose it is: one run for sealed work since, one whose project was
+    /// sealed since, and one that has stopped are left alone alike, the ask
+    /// withdrawn, with nothing of whose it is said.
+    #[test]
+    fn a_yes_stops_a_vm_only_while_the_thread_that_asked_sees_it() {
+        use super::super::plain::fleet::Fleet;
+
+        let mut said = Vec::new();
+        for since in ["nothing", "its thread", "its project", "stopped"] {
+            let mut fleet = Fleet::new();
+            let (launch, studio) = (fleet.asker("Launch"), fleet.machine("Studio"));
+            let [office, sealed] = ["Office", "Client A"].map(|name| fleet.asker(name).thread().unwrap().clone());
+            running(&mut fleet, &studio, &[("vm-1", Some(&office), None)]);
+            let ask = raised(&mut fleet, &launch, "node.vm_stop", json!({ "node": studio, "vm": "vm-1" }));
+            assert_eq!(ask.title, "Stop the VM for vm-1's work on Studio");
+            match since {
+                "its thread" => running(&mut fleet, &studio, &[("vm-1", Some(&sealed), None)]),
+                "its project" => {
+                    let compartment = fleet.made("compartment.create", json!({ "name": "Later", "sealed": true }));
+                    fleet.member_sends("project.set_compartment", json!({ "project": fleet.project("Office"), "compartment": compartment }));
+                }
+                "stopped" => running(&mut fleet, &studio, &[]),
+                _ => {}
+            }
+            let ask = said_yes_to(&mut fleet, &ask);
+            let kept = since != "nothing";
+            assert_eq!(ask.state, if kept { AskState::Withdrawn } else { AskState::Answered }, "{since}");
+            assert_eq!(stops(&mut fleet), i64::from(!kept), "{since}");
+            if kept {
+                let note = ask.withdrawn.as_ref().map(|w| w.note.clone()).unwrap_or_default();
+                let told: Vec<String> = fleet.store.find::<Thread>(launch.thread().unwrap().as_str()).unwrap().unwrap().queued.into_iter().map(|m| m.text).collect();
+                assert!(!note.contains("'s work") && !told.is_empty() && told.iter().all(|text| !text.contains("'s work")), "{since}: {note} {told:?}");
+                said.push((note, told));
+            }
+        }
+        assert!(said.windows(2).all(|two| two[0] == two[1]), "each reads as one that has stopped: {said:?}");
     }
 
     /// The settings a thread may send that name a machine and weigh it by
