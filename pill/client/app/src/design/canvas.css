@@ -365,7 +365,8 @@
 .trb{overflow:auto;min-height:0}
 .trj+.trj{border-top:1px solid var(--line)}
 .trc{display:flex;gap:8px;margin:0;padding:8px 12px 0;font:500 12.5px/19px var(--pd-mono);color:var(--text)}
-.trc::before{content:"$";color:var(--text-2)}
+/* the prompt is a mark, as the line's own is (.trp): seen, never read out or copied with the command */
+.trc>span{color:var(--text-2);-webkit-user-select:none;user-select:none}
 .trj .jo{background:transparent}
 .trj .jos{border-top:0}
 .tri{display:flex;align-items:center;gap:8px;padding:4px 6px 4px 12px;border-top:1px solid var(--line)}
@@ -373,6 +374,18 @@
 .tri:focus-within{outline:2px solid var(--text);outline-offset:-2px}
 .trp{font:600 13px/20px var(--pd-mono);color:var(--text-2)}
 .trwy{margin:0;padding:0 12px 8px}
+/* A finger: an output's foot, the drawer's head and its command line are each the 44px their buttons take, and what is
+   painted stays 32, as on a code block's head (.cbhd). An icon's disc is held by padding, never a clear border, which
+   High Contrast would draw; a word's pill by the clear edge forms.css leaves clear there. The field is as tall as its
+   line. The command sheet's foot, whose reason wraps, keeps its own room above and below (thread-unified.css). */
+@media (pointer:coarse){
+  .jo.cpt>.jos,.trh,.tri{min-height:44px;padding-block:0}
+  .trh,.tri{padding-inline-end:0}
+  .jos{padding-inline-end:2px}
+  :is(.jos>.joa,.trh>.tra,.term>.tri)>.ib{width:44px;height:44px;padding:6px;background-clip:content-box;outline-offset:-4px}
+  :is(.jos>.joa,.trh>.tra)>.btn{height:44px;border-block:6px solid transparent;border-radius:16px/22px;background-clip:padding-box}
+  .tri>input{align-self:stretch}
+}
 
 /* ------------------------------------------------------------ references and comments on a message */
 .acs{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px;padding:0;list-style:none;min-width:0}

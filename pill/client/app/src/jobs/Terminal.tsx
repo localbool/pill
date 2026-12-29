@@ -85,7 +85,7 @@ export function Terminal(props: { thread: string }): JSX.Element {
           {(j) => (
             <div class="trj">
               <p class="trc">
-                <span aria-hidden="true">$ </span>
+                <span aria-hidden="true">$</span>
                 <code>{str(j().command)}</code>
               </p>
               <Output job={str(j().id)} compact />
