@@ -360,12 +360,22 @@ pub const THREAD: &str = "PILL_THREAD";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Started {
     pub pid: i32,
+    /// What started it. This node, for one that a coalition worker started
+    /// for it ([`is_worker_of`]).
     pub parent: Option<i32>,
     /// When it started, in seconds since 1970.
     pub started_s: u64,
     /// Its command line.
     pub command: String,
     pub exe: Option<std::path::PathBuf>,
+}
+
+/// Whether a command line is that of a coalition worker of the node `node`
+/// ([`crate::coalition`]): on macOS the node has one start each harness, so
+/// the harness is the worker's child, and the worker is launchd's.
+fn is_worker_of(words: &[std::ffi::OsString], node: u32) -> bool {
+    words.get(1).is_some_and(|word| word == crate::coalition::WORKER_ARG)
+        && words.windows(2).any(|pair| pair[0] == "--parent-pid" && pair[1].to_str().and_then(|pid| pid.parse().ok()) == Some(node))
 }
 
 /// Every process that carries a thread's mark.
@@ -377,6 +387,8 @@ pub fn of_thread(thread: &str) -> Vec<Started> {
         ProcessesToUpdate::All,
         ProcessRefreshKind::new().with_environ(UpdateKind::Always).with_cmd(UpdateKind::Always).with_exe(UpdateKind::Always),
     );
+    let node = std::process::id();
+    let started_by = |parent: sysinfo::Pid| if system.process(parent).is_some_and(|parent| is_worker_of(parent.cmd(), node)) { node } else { parent.as_u32() };
     let mut found = Vec::new();
     for (pid, process) in system.processes() {
         if process.thread_kind().is_some() || !process.environ().iter().any(|var| var.to_string_lossy() == wanted) {
@@ -386,7 +398,7 @@ pub fn of_thread(thread: &str) -> Vec<Started> {
         let command = if words.is_empty() { process.name().to_string_lossy().into_owned() } else { words.join(" ") };
         found.push(Started {
             pid: pid.as_u32() as i32,
-            parent: process.parent().map(|parent| parent.as_u32() as i32),
+            parent: process.parent().map(|parent| started_by(parent) as i32),
             started_s: process.start_time(),
             command,
             exe: process.exe().map(std::path::Path::to_path_buf),
@@ -417,22 +429,24 @@ fn is_inner_runtime(process: &Started) -> bool {
 /// The harness is what the engine started (a child of this node), the runtime
 /// it runs its session in ([`INNER_RUNTIMES`], a child of the harness: ended,
 /// the harness is left without its session) and the
-/// tool servers the harness started for the node (children of the harness
-/// that run the node's own executable, or a command the node carries as a
-/// tool server). What that runtime starts, the turn's commands, is no part of
-/// it. Whatever else carries the thread's mark and began no
+/// tool servers either started for the node (children of the harness or of
+/// that runtime that run the node's own executable, or a command the node
+/// carries as a tool server: ended, the harness is left without its tools).
+/// What else that runtime starts, the turn's commands, is no part of it.
+/// Whatever else carries the thread's mark and began no
 /// earlier than the turn was started in the turn. A harness already warm
 /// when the turn began is older than the turn, and so is all it had running.
 pub fn left_by_turn(all: &[Started], node: i32, turn_started_s: u64, own_exe: Option<&std::path::Path>, servers: &[String]) -> Vec<Started> {
     let harnesses: Vec<i32> = all.iter().filter(|process| process.parent == Some(node)).map(|process| process.pid).collect();
+    let runs_a_session = |process: &Started| process.parent.is_some_and(|parent| harnesses.contains(&parent)) && is_inner_runtime(process);
+    let runtimes: Vec<i32> = all.iter().filter(|process| runs_a_session(process)).map(|process| process.pid).collect();
     let serves_tools = |process: &Started| {
-        process.parent.is_some_and(|parent| harnesses.contains(&parent))
+        process.parent.is_some_and(|parent| harnesses.contains(&parent) || runtimes.contains(&parent))
             && (own_exe.is_some_and(|own| process.exe.as_deref() == Some(own))
                 || servers.iter().any(|server| !server.is_empty() && process.command.starts_with(server.as_str())))
     };
-    let runs_a_session = |process: &Started| process.parent.is_some_and(|parent| harnesses.contains(&parent)) && is_inner_runtime(process);
     all.iter()
-        .filter(|process| process.started_s >= turn_started_s && !harnesses.contains(&process.pid) && !serves_tools(process) && !runs_a_session(process))
+        .filter(|process| process.started_s >= turn_started_s && !harnesses.contains(&process.pid) && !runtimes.contains(&process.pid) && !serves_tools(process))
         .cloned()
         .collect()
 }
@@ -910,9 +924,14 @@ mod tests {
             started(16, 10, 100, "/opt/agy/localharness_external --port 0", "/opt/agy/localharness_external"),
             started(17, 16, 104, "sh -c build", "/bin/sh"),
             started(18, 17, 104, "build", "/bin/build"),
+            // The tool servers that runtime started for the node, and the
+            // node's own executable run by a command of the turn's.
+            started(19, 16, 100, "/opt/node tools", "/opt/node"),
+            started(20, 16, 100, "/opt/carried-server --stdio", "/opt/carried-server"),
+            started(21, 17, 104, "/opt/node tools", "/opt/node"),
         ];
         let left: Vec<i32> = left_by_turn(&cold, 1, 100, Some(own), &servers).iter().map(|process| process.pid).collect();
-        assert_eq!(left, [13, 14, 15, 17, 18]);
+        assert_eq!(left, [13, 14, 15, 17, 18, 21]);
 
         // It is told by its program, wherever the system says it: never by
         // words of a command, nor where a command of the turn's started it.
@@ -944,6 +963,17 @@ mod tests {
         let nested = [started(10, 1, 100, "harness", "/opt/harness"), started(30, 10, 101, "sh", "/bin/sh"), started(31, 30, 101, "/opt/node x", "/opt/node")];
         let left: Vec<i32> = left_by_turn(&nested, 1, 100, Some(own), &servers).iter().map(|process| process.pid).collect();
         assert_eq!(left, [30, 31]);
+    }
+
+    /// A worker is told by its subcommand and the node it says it works for.
+    #[test]
+    fn a_coalition_worker_is_told_by_its_command_line() {
+        let is = |line: &str| is_worker_of(&line.split(' ').map(Into::into).collect::<Vec<_>>(), 54);
+        assert!(is("/opt/pill-node coalition-worker --socket /d/w0.sock --token-file /d/w0.token --parent-pid 54 --nofile 10240"));
+        assert!(!is("/opt/pill-node coalition-worker --socket /d/w0.sock --token-file /d/w0.token --parent-pid 541"), "another node's");
+        assert!(!is("/opt/pill-node coalition-worker --socket /d/w0.sock --token-file /d/w0.token"), "no node named");
+        assert!(!is("/bin/echo pill-node coalition-worker --parent-pid 54"), "only words of a command");
+        assert!(!is("/opt/pill-node tools") && !is_worker_of(&[], 54));
     }
 
     /// HC-R2 C4: a harness killed mid-turn leaves a command it started
