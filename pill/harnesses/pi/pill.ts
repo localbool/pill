@@ -327,9 +327,71 @@ export function modelCaps(id: string, registry?: Record<string, PartialModelCaps
   return { reasoning, input, contextWindow, maxTokens };
 }
 
+/** What Pi is told of how a Claude model thinks: the parts of its `compat`, and of its `thinkingLevelMap`, that say so. */
+export interface ClaudeThinking {
+  compat: { forceAdaptiveThinking: true; supportsTemperature?: false };
+  thinkingLevelMap: Partial<Record<"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max", string | null>>;
+}
+
+/** The families of Claude models whose thinking is known by their version. */
+const CLAUDE_LINES = ["opus", "sonnet", "haiku", "fable", "mythos"];
+
+/**
+ * The version an id that says `latest` in place of one is read as (`~anthropic/claude-opus-latest`): such a name moves
+ * on to each new model, and every one of these since 4.7 refuses a budget of tokens.
+ */
+const CLAUDE_LATEST: [number, number] = [5, 6];
+
+/**
+ * The family and version in a Claude model's id, however its provider writes it: `claude-opus-5-6`,
+ * `anthropic/claude-opus-5.6:thinking`, `us.anthropic.claude-opus-5-5-v1:0`, `claude-opus-5-5@20261001`,
+ * `claude-opus-5-6[1m]`, `claude-3-5-sonnet-20241022`. A date is no version, nor is Bedrock's `v1`. An Opus, Sonnet or
+ * Haiku that is `latest` and has no version of its own is `CLAUDE_LATEST`. Nothing for an id that is not a Claude
+ * model's own, one that only has the name inside it (`qwen-claude-4.7-opus-distill`) included. The gateway reads
+ * names the same way (`format/messages.rs`, `Claude::of`): change both.
+ */
+export function parseClaude(id: string): { family?: string; version?: [number, number] } | undefined {
+  const name = /(?:^|[/.:~])claude[-_.]([^/:@[]*)/.exec(id.trim().toLowerCase())?.[1];
+  if (name === undefined) return undefined;
+  const words = name.split(/[^a-z0-9]+/);
+  const family = words.find((word) => CLAUDE_LINES.includes(word));
+  const at = words.findIndex((word) => /^\d{1,2}$/.test(word));
+  if (at < 0) {
+    const latest = words.includes("latest") && (family === "opus" || family === "sonnet" || family === "haiku");
+    return { family, version: latest ? CLAUDE_LATEST : undefined };
+  }
+  const minor = words[at + 1] ?? "";
+  return { family, version: [Number(words[at]), /^\d{1,2}$/.test(minor) ? Number(minor) : 0] };
+}
+
+/**
+ * How the Claude model of this id is asked to think over the Messages API, where that is by effort (`adaptive`) and not
+ * by a budget of tokens: a budget is what Pi sends a model it is told nothing of, and Claude 4.7 and later refuse it
+ * (400, "This model requires adaptive thinking"). Nothing for a model that takes a budget (Claude 4.5 and earlier,
+ * Mythos Preview), and for one that is not Claude. `off: null`: the model cannot be told not to think, so Pi leaves
+ * thinking out rather than say `disabled`. Never `supportsMidConvoEffort`: what Pi sends for it is Anthropic's own
+ * beta, which another provider of the same format may refuse.
+ */
+export function claudeThinking(id: string): ClaudeThinking | undefined {
+  const claude = parseClaude(id);
+  if (!claude) return undefined;
+  const { family } = claude;
+  if (family === "mythos" && !claude.version) return undefined;
+  const [major, minor] = claude.version ?? [0, 0];
+  const from = (a: number, b: number) => major > a || (major === a && minor >= b);
+  const levels = { minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
+  if (family === "fable" || family === "mythos" || from(6, 0) || ((family === "opus" || family === "sonnet") && from(5, 5))) {
+    return { compat: { forceAdaptiveThinking: true, supportsTemperature: false }, thinkingLevelMap: { off: null, ...levels } };
+  }
+  if (family && from(4, 7)) return { compat: { forceAdaptiveThinking: true, supportsTemperature: false }, thinkingLevelMap: levels };
+  if ((family === "opus" || family === "sonnet") && from(4, 6)) return { compat: { forceAdaptiveThinking: true }, thinkingLevelMap: { max: "max" } };
+  return undefined;
+}
+
 /**
  * The `pill` provider's registration, or null where the run is not on the gateway (its own account, or no token). Each
- * model's caps are `modelCaps` of `registry`, `live` or kept ([`GatewayCaps`]).
+ * model's caps are `modelCaps` of `registry`, `live` or kept ([`GatewayCaps`]); a Claude model on the Messages API is
+ * registered with how it thinks too (`claudeThinking`).
  */
 export function providerConfig(env: Env, registry?: Record<string, PartialModelCaps>, live = true) {
   const address = env.PILL_MODELS_AT?.trim();
@@ -348,6 +410,7 @@ export function providerConfig(env: Env, registry?: Record<string, PartialModelC
       id,
       name: id,
       ...modelCaps(id, registry, live),
+      ...(api === "anthropic-messages" ? claudeThinking(id) : undefined),
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     })),
   };

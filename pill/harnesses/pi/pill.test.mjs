@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
-import pill, { BASH_TIMEOUT_S, SHELL_TIMEOUT_RANGE_S, CAPS_CACHE_FILE, CAPS_CACHE_MAX_AGE_MS, CAPS_WAIT_MS, DEFAULT_CAPS, FALLBACK_CAPS, MODEL_FORMATS, PROVIDER, THREAD_TOOLS, UNKNOWN_CAPS, ToolLine, apiFor, bashTimeoutSeconds, bridged, fetchGatewayCaps, gatewayCaps, modelCaps, modelIds, parseModelCapsEntry, providerConfig, readCachedCaps, registerThreadTools, shellTimeoutNote, withoutUpperBounds, withDefaultTimeout, withShellTimeoutNote, writeCachedCaps } from "./pill.ts";
+import pill, { BASH_TIMEOUT_S, SHELL_TIMEOUT_RANGE_S, CAPS_CACHE_FILE, CAPS_CACHE_MAX_AGE_MS, CAPS_WAIT_MS, DEFAULT_CAPS, FALLBACK_CAPS, MODEL_FORMATS, PROVIDER, THREAD_TOOLS, UNKNOWN_CAPS, ToolLine, apiFor, bashTimeoutSeconds, bridged, claudeThinking, fetchGatewayCaps, gatewayCaps, modelCaps, modelIds, parseClaude, parseModelCapsEntry, providerConfig, readCachedCaps, registerThreadTools, shellTimeoutNote, withoutUpperBounds, withDefaultTimeout, withShellTimeoutNote, writeCachedCaps } from "./pill.ts";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -198,6 +198,70 @@ test("the pill provider comes from the run's environment, its key read when a re
   assert.equal(providerConfig({ ...env, PILL_MODELS_AT: "" }), null);
   assert.equal(providerConfig({ ...env, PILL_MODEL_KEY: undefined }), null);
   assert.equal(providerConfig({ ...env, PILL_MODEL: "", PILL_API_MODELS: "" }), null);
+});
+
+test("a Claude model's family and version are read however its provider writes its id", () => {
+  for (const [id, family, version] of [
+    ["claude-opus-5-6", "opus", [5, 6]],
+    ["anthropic/claude-opus-5.6", "opus", [5, 6]],
+    ["~Anthropic/Claude-Opus-5.6:thinking", "opus", [5, 6]],
+    ["claude-sonnet-5-6[1m]", "sonnet", [5, 6]],
+    ["us.anthropic.claude-opus-5-5-v1:0", "opus", [5, 5]],
+    ["arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-haiku-5-5-v1:0", "haiku", [5, 5]],
+    ["publishers/anthropic/models/claude-opus-5@20261001", "opus", [5, 0]],
+    ["claude-opus-5-20260101", "opus", [5, 0]],
+    ["claude-3-5-sonnet-20241022", "sonnet", [3, 5]],
+    ["anthropic/claude-4.7-opus-20260416", "opus", [4, 7]],
+    ["~anthropic/claude-opus-latest", "opus", [5, 6]],
+    ["~anthropic/claude-sonnet-latest", "sonnet", [5, 6]],
+    ["~anthropic/claude-haiku-latest", "haiku", [5, 6]],
+    ["claude-opus-latest", "opus", [5, 6]],
+    ["claude-sonnet-latest", "sonnet", [5, 6]],
+    ["claude-haiku-latest", "haiku", [5, 6]],
+    // A version of its own is the one it is.
+    ["claude-3-5-sonnet-latest", "sonnet", [3, 5]],
+    ["claude-opus-4-7-latest", "opus", [4, 7]],
+    ["claude-opus", "opus", undefined],
+    ["claude-mythos-latest", "mythos", undefined],
+    ["claude-latest", undefined, undefined],
+    ["claude-fable", "fable", undefined],
+    ["claude-mythos-preview", "mythos", undefined],
+    ["anthropic.claude-v2:1", undefined, undefined],
+  ]) {
+    const read = parseClaude(id);
+    assert.deepEqual([read?.family, read?.version], [family, version], id);
+  }
+  for (const id of ["gpt-6-sol", "glm-5", "house-large", "qwen-claude-4.7-opus-distill", "notclaude-opus-5-6", "claude", ""]) assert.equal(parseClaude(id), undefined, id);
+});
+
+test("a Claude model that thinks by effort is registered so on the Messages API, and no other model is", () => {
+  const levels = { minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
+  const always = { compat: { forceAdaptiveThinking: true, supportsTemperature: false }, thinkingLevelMap: { off: null, ...levels } };
+  const mayStop = { compat: { forceAdaptiveThinking: true, supportsTemperature: false }, thinkingLevelMap: levels };
+  const either = { compat: { forceAdaptiveThinking: true }, thinkingLevelMap: { max: "max" } };
+  const wanted = [
+    [always, ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-6[1m]", "anthropic/claude-opus-5.6:beta", "us.anthropic.claude-opus-5-5-v1:0", "claude-sonnet-5-5@20261001", "claude-fable-5-2", "claude-fable", "claude-mythos-5", "claude-opus-6", "claude-haiku-6", "~anthropic/claude-opus-latest", "~anthropic/claude-sonnet-latest", "claude-opus-latest", "claude-sonnet-latest"]],
+    [mayStop, ["claude-opus-4-7", "anthropic/claude-opus-4.8", "claude-opus-5", "claude-sonnet-5", "claude-opus-5-20260101", "claude-haiku-5-5", "anthropic/claude-haiku-5.5", "~anthropic/claude-haiku-latest", "claude-haiku-latest"]],
+    [either, ["claude-opus-4-6", "anthropic/claude-sonnet-4.6"]],
+    [undefined, ["claude-sonnet-4-5", "claude-sonnet-4-5-20250929", "claude-opus-4-20250514", "claude-3-5-sonnet-20241022", "claude-3-5-sonnet-latest", "claude-instant-1", "anthropic.claude-v2:1", "claude-mythos-preview", "gpt-6-sol", "glm-5", "house-large", "qwen-claude-4.7-opus-distill"]],
+  ];
+  for (const [thinking, ids] of wanted) {
+    for (const id of ids) {
+      assert.deepEqual(claudeThinking(id), thinking, id);
+      const on = (format) => providerConfig({ PILL_MODELS_AT: "http://g", PILL_MODEL_KEY: "k", PILL_MODEL: id, PILL_MODEL_FORMAT: format }, {}).models[0];
+      for (const format of ["messages", undefined]) {
+        const model = on(format);
+        assert.deepEqual(model.compat, thinking?.compat, id);
+        assert.deepEqual(model.thinkingLevelMap, thinking?.thinkingLevelMap, id);
+        assert.equal("compat" in model, thinking !== undefined, id);
+      }
+      // The other formats say how a model thinks in their own way.
+      for (const format of ["responses", "chat"]) {
+        assert.ok(!("compat" in on(format)) && !("thinkingLevelMap" in on(format)), `${id} in ${format}`);
+      }
+    }
+  }
+  assert.ok(!JSON.stringify(wanted.flatMap(([, ids]) => ids.map(claudeThinking))).includes("supportsMidConvoEffort"));
 });
 
 test("the four thread tools are registered from the node's tool server, and a call goes there with the thread's key", async () => {

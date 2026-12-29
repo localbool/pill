@@ -277,6 +277,34 @@ fn a_server_error_goes_to_another_healthy_account_and_nothing_is_learned() {
     }
 }
 
+/// One name, a model that takes adaptive thinking alone at the first account
+/// and one that takes a budget at the second: each is asked its own way, the
+/// second as the caller asked.
+#[test]
+fn a_thinking_budget_changed_for_one_account_goes_to_the_next_as_it_came() {
+    let a = Standin::start(|_, _| vec![Step::Whole(503, json(), br#"{"error":"overloaded"}"#.to_vec())]);
+    let b = Standin::start(|_, _| messages_whole());
+    let named = |name: &str, at: &Standin, there: &str| {
+        let mut account = account(name, "messages", at.addr);
+        account.models = [("house-large".to_string(), there.to_string())].into();
+        account
+    };
+    let world = World::start(vec![named("a", &a, "anthropic/claude-opus-5.6"), named("b", &b, "claude-sonnet-4-5")], |_| {});
+    let bearer = format!("Bearer {}", world.thread(1));
+    let body = r#"{"model":"house-large","max_tokens":32000,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[]}"#;
+    let headers = [("authorization", bearer.as_str()), ("anthropic-beta", "interleaved-thinking-2025-05-14")];
+    let reply = run(ask(world.addr, "POST", "/v1/messages", &headers, body.as_bytes()));
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    let (first, second) = (&a.seen()[0], &b.seen()[0]);
+    assert_eq!(
+        String::from_utf8_lossy(&first.body),
+        r#"{"model":"anthropic/claude-opus-5.6","max_tokens":32000,"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"messages":[]}"#
+    );
+    assert_eq!(first.header("anthropic-beta"), None);
+    assert_eq!(String::from_utf8_lossy(&second.body), body.replace("house-large", "claude-sonnet-4-5"));
+    assert_eq!(second.header("anthropic-beta"), Some("interleaved-thinking-2025-05-14"));
+}
+
 #[test]
 fn a_streamed_request_whose_provider_fails_goes_to_another_account_too() {
     let a = Standin::start(|_, _| vec![Step::Whole(503, json(), br#"{"error":"overloaded"}"#.to_vec())]);

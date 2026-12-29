@@ -252,6 +252,47 @@ fn a_side_request_of_a_format_goes_the_same_way() {
     assert!(!world.records(1)[0].streamed);
 }
 
+/// A caller that does not know its model takes adaptive thinking alone asks
+/// for a budget: made what the model takes, by its name at the account, on
+/// both paths of the format, the beta that went with the budget gone.
+#[test]
+fn a_thinking_budget_goes_out_as_the_model_there_takes_it() {
+    let provider = Standin::start(|_, _| messages_whole());
+    let named = |there: &str| {
+        let mut a = account("a", "messages", provider.addr);
+        a.models = BTreeMap::from([("house-large".to_string(), there.to_string())]);
+        a
+    };
+    let body = r#"{"model":"house-large","max_tokens":32000,"temperature":1,"thinking":{"type":"enabled","budget_tokens":16000,"display":"summarized"},"tools":[{"name":"t","input_schema":{"type":"object","properties":{"b":{},"a":{}}}}],"messages":[{"role":"user","content":"hi"}]}"#;
+    let betas = "interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14";
+    let mut asked = 0;
+    for there in ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6", "claude-opus-4-7", "claude-opus-4-6", "claude-mythos-preview", "glm-5"] {
+        let world = World::start(vec![named(there)], |_| {});
+        let bearer = format!("Bearer {}", world.thread(1));
+        for path in ["/v1/messages", "/v1/messages/count_tokens"] {
+            let headers = [("authorization", bearer.as_str()), ("content-type", "application/json"), ("anthropic-beta", betas)];
+            let reply = run(ask(world.addr, "POST", path, &headers, body.as_bytes()));
+            assert_eq!(reply.status, 200, "{there} {path}: {}", reply.text());
+            let seen = &provider.seen()[asked];
+            asked += 1;
+            let renamed = body.replace("house-large", there);
+            let (want, beta) = if ["claude-opus-4-6", "claude-mythos-preview", "glm-5"].contains(&there) {
+                (renamed, betas)
+            } else {
+                let want = renamed.replace(r#""temperature":1,"#, "").replace(
+                    r#"{"type":"enabled","budget_tokens":16000,"display":"summarized"}"#,
+                    r#"{"display":"summarized","type":"adaptive"},"output_config":{"effort":"high"}"#,
+                );
+                (want, "fine-grained-tool-streaming-2025-05-14")
+            };
+            assert_eq!(seen.path, path);
+            assert_eq!(String::from_utf8_lossy(&seen.body), want, "{there} {path}");
+            assert_eq!(seen.header("content-length"), Some(want.len().to_string().as_str()), "{there} {path}");
+            assert_eq!(seen.header("anthropic-beta"), Some(beta), "{there} {path}");
+        }
+    }
+}
+
 /// Codex's standalone web search (`POST /v1/alpha/search`): a side
 /// request of the `responses` format, sent on to a `responses` account
 /// alone with the model renamed and the key put in, answered whole.

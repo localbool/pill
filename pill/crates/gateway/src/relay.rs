@@ -2240,8 +2240,9 @@ async fn send(
         Err(error) => return Sent::NoCredential(error),
     };
 
-    // The two things that change: the model's name where the account calls
-    // it something else, and the key. Every other byte goes on as it came.
+    // What changes: the model's name where the account calls it something
+    // else, the key, and thinking asked for in a way the model there
+    // refuses. Every other byte goes on as it came.
     let there = account
         .models
         .get(&peek.model)
@@ -2253,8 +2254,20 @@ async fn send(
             Bytes::from(format::with_model(part, peek, there))
         }
     };
+    let mut converted = false;
     let out = match asked {
-        Asked::Whole(bytes) => Outgoing::Whole(Some(renamed(bytes))),
+        Asked::Whole(bytes) => {
+            let mut out = renamed(bytes);
+            // By the model's name there: another account may serve the same
+            // request with a model that thinks another way.
+            if format.name() == "messages" {
+                if let Some(thinking) = format::messages::normalize_thinking(&out, there) {
+                    converted = thinking.converted;
+                    out = Bytes::from(thinking.body);
+                }
+            }
+            Outgoing::Whole(Some(out))
+        }
         Asked::Passing {
             first,
             rest,
@@ -2316,6 +2329,9 @@ async fn send(
         for name in known.token_headers() {
             headers.remove(*name);
         }
+    }
+    if converted {
+        format::messages::drop_interleaved_beta(&mut headers);
     }
     // Asked for as it is, so the sizes in the answer can be read.
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));

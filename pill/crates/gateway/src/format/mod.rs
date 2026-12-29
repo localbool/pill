@@ -12,7 +12,10 @@
 //! The gateway changes two things in a request and no more: the key, and
 //! the model's name where the account calls it something else. The body is
 //! never parsed and written out again: [`Reading`] finds where the model's
-//! name sits, as the body arrives, and only those bytes are replaced.
+//! name sits, as the body arrives, and only those bytes are replaced. Where
+//! a provider would refuse a request for how it is asked, or not say what it
+//! used, a format may change those few bytes too
+//! ([`messages::normalize_thinking`], [`chat::with_usage`]).
 
 pub mod chat;
 pub mod gemini;

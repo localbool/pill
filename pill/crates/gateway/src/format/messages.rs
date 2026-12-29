@@ -1,8 +1,11 @@
 //! The format whose model requests are posted to `/v1/messages`.
 
-use hyper::http::{HeaderMap, Method};
+use std::ops::Range;
+
+use hyper::http::{HeaderMap, HeaderValue, Method};
 use serde_json::{json, Map, Value};
 
+use super::top::{Top, What};
 use super::{bearer, blank_at, header_token, Format, PeekEvent, Route};
 use crate::error::{Fault, Origin, Refusal};
 use crate::hub::{KeyIn, Sizes};
@@ -257,9 +260,439 @@ impl Format for Messages {
     }
 }
 
+// ----------------------------------------------------------------- thinking
+
+/// The header that names the betas a request asks for, by commas.
+const BETA_HEADER: &str = "anthropic-beta";
+/// The beta that goes with thinking by a budget of tokens. Adaptive
+/// thinking has what it gave, and no use for it.
+const INTERLEAVED_BETA: &str = "interleaved-thinking-2025-05-14";
+
+/// The families of Claude models whose thinking is known by their version.
+const FAMILIES: [&str; 5] = ["opus", "sonnet", "haiku", "fable", "mythos"];
+
+/// The version an id that says `latest` in place of one is read as
+/// (`~anthropic/claude-opus-latest`): such a name moves on to each new
+/// model, and every one of these since 4.7 refuses a budget of tokens.
+const LATEST: (u8, u8) = (5, 6);
+
+/// A Claude model, as its id names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Claude {
+    family: Option<&'static str>,
+    version: Option<(u8, u8)>,
+}
+
+impl Claude {
+    /// Reads a model's id however its provider writes it: `claude-opus-5-6`,
+    /// `anthropic/claude-opus-5.6:thinking`,
+    /// `us.anthropic.claude-opus-5-5-v1:0`, `claude-opus-5-5@20261001`,
+    /// `claude-opus-5-6[1m]`, `claude-3-5-sonnet-20241022`. A date is no
+    /// version, nor is Bedrock's `v1`. An Opus, Sonnet or Haiku that is
+    /// `latest` and has no version of its own is [`LATEST`]. None for an id
+    /// that is not a Claude model's own, one that only has the name inside
+    /// it (`qwen-claude-4.7-opus-distill`) included. Pi's extension reads
+    /// names the same way (`harnesses/pi/pill.ts`, `parseClaude`): change
+    /// both.
+    fn of(id: &str) -> Option<Claude> {
+        let id = id.trim().to_ascii_lowercase();
+        let name = id.match_indices("claude").find_map(|(at, word)| {
+            let own = at == 0 || matches!(id.as_bytes()[at - 1], b'/' | b'.' | b':' | b'~');
+            let rest = &id[at + word.len()..];
+            (own && rest.starts_with(['-', '_', '.'])).then_some(rest)
+        })?;
+        let name = name.split(['/', ':', '@', '[']).next().unwrap_or_default();
+        let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
+        let number = |word: &&str| (word.len() <= 2).then(|| word.parse::<u8>().ok()).flatten();
+        let family = words.iter().find_map(|word| FAMILIES.into_iter().find(|family| family == word));
+        let version = words
+            .iter()
+            .position(|word| number(word).is_some())
+            .and_then(|at| Some((number(&words[at])?, words.get(at + 1).and_then(number).unwrap_or(0))))
+            .or_else(|| (words.contains(&"latest") && matches!(family, Some("opus" | "sonnet" | "haiku"))).then_some(LATEST));
+        Some(Claude { family, version })
+    }
+
+    fn from(self, major: u8, minor: u8) -> bool {
+        self.version.is_some_and(|version| version >= (major, minor))
+    }
+
+    /// Whether it refuses thinking by a budget of tokens (400, "This model
+    /// requires adaptive thinking"): Claude 4.7 and later, every Fable, and
+    /// every Mythos but the Preview, which has no version.
+    fn adaptive_only(self) -> bool {
+        match self.family {
+            Some("fable") => true,
+            Some("mythos") => self.version.is_some(),
+            Some(_) => self.from(4, 7),
+            None => self.from(6, 0),
+        }
+    }
+
+    /// Whether it refuses to be told not to think, at the effort asked for:
+    /// some never may be, some only at the highest efforts.
+    fn refuses_disabled(self, effort: Option<&str>) -> bool {
+        match self.family {
+            Some("fable" | "mythos") => true,
+            _ if self.from(6, 0) => true,
+            Some("opus") => self.from(5, 5) || (self.from(5, 0) && past_high(effort)),
+            Some("sonnet") => self.from(5, 5),
+            Some("haiku") => self.from(5, 0) && past_high(effort),
+            _ => false,
+        }
+    }
+
+    /// Whether it refuses to think only before its tools: all but Sonnet
+    /// 5.5, and that one too at the highest efforts.
+    fn refuses_between_tools(self, effort: Option<&str>) -> bool {
+        self.family != Some("sonnet") || self.version != Some((5, 5)) || past_high(effort)
+    }
+}
+
+fn past_high(effort: Option<&str>) -> bool {
+    matches!(effort, Some("xhigh" | "max"))
+}
+
+/// A request whose `thinking` was made what its model takes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Thinking {
+    pub body: Vec<u8>,
+    /// It asked for thinking by a budget, and now asks for adaptive
+    /// thinking: the beta that went with the budget is to go too
+    /// ([`drop_interleaved_beta`]).
+    pub converted: bool,
+}
+
+/// A request to a model that takes adaptive thinking alone, its `thinking`
+/// made what the model takes (`model` is its name at the account): a budget
+/// of tokens becomes the effort nearest it, unless the request says its
+/// effort, and what the model refuses to be told (`disabled`,
+/// `between_tools`) is left out. A caller that does not know the model asks
+/// it the older way, and every one of its requests would be refused.
+///
+/// None where nothing is to be done: another model, a request that says
+/// nothing of thinking or says what the model takes, a kind of thinking not
+/// known here, a body that cannot be followed. Only the bytes of `thinking`,
+/// `output_config` and `temperature` change: the tools and the messages go
+/// on as they came, so a prompt the provider has cached is still that prompt.
+pub fn normalize_thinking(body: &[u8], model: &str) -> Option<Thinking> {
+    const KEY: &[u8] = b"\"thinking\"";
+    let claude = Claude::of(model).filter(|claude| claude.adaptive_only())?;
+    if !body.windows(KEY.len()).any(|part| part == KEY) {
+        return None;
+    }
+    let mut top = Top::new(&["thinking", "output_config", "temperature"]);
+    top.feed(body);
+    // A key that came twice is the provider's to refuse or to read.
+    if !top.ended() || top.trailing() || (0..3).any(|key| top.times(key) > 1) {
+        return None;
+    }
+    let (mut thinking, thinking_at) = object_at(body, top.found(0).filter(|found| found.what == What::Nested)?.at.start)?;
+    let config = match top.found(1) {
+        Some(found) if found.what == What::Nested => Some(object_at(body, found.at.start)?),
+        _ => None,
+    };
+    let effort = config.as_ref().and_then(|(config, _)| config.get("effort")).and_then(Value::as_str);
+
+    // What to put in place of which bytes: no two of them overlap.
+    let mut edits: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
+    let kind = thinking.get("type").and_then(Value::as_str)?.to_owned();
+    let converted = kind == "enabled";
+    match kind.as_str() {
+        "enabled" | "adaptive" => {
+            let budget = thinking.remove("budget_tokens");
+            if !converted && budget.is_none() {
+                return None;
+            }
+            thinking.insert("type".into(), "adaptive".into());
+            let mut put = serde_json::to_vec(&thinking).ok()?;
+            if converted {
+                let effort = match budget.as_ref().and_then(Value::as_u64).unwrap_or(4096) {
+                    0..=4096 => "low",
+                    4097..=12_000 => "medium",
+                    _ => "high",
+                };
+                match (&config, top.found(1)) {
+                    (Some((config, _)), _) if config.contains_key("effort") => {}
+                    (Some((config, at)), _) => {
+                        let comma = if config.is_empty() { "" } else { "," };
+                        edits.push((at.start + 1..at.start + 1, format!("\"effort\":\"{effort}\"{comma}").into_bytes()));
+                    }
+                    (None, Some(found)) if found.raw == b"null" => {
+                        edits.push((span(&found.at)?, format!("{{\"effort\":\"{effort}\"}}").into_bytes()));
+                    }
+                    // Not an object: the provider's to refuse.
+                    (None, Some(_)) => {}
+                    (None, None) => put.extend_from_slice(format!(",\"output_config\":{{\"effort\":\"{effort}\"}}").as_bytes()),
+                }
+            }
+            edits.push((thinking_at, put));
+            // Adaptive thinking takes no temperature.
+            if let Some(found) = top.found(2).filter(|found| found.what != What::Nested) {
+                edits.push((member(body, span(&found.at)?)?, Vec::new()));
+            }
+        }
+        "disabled" if claude.refuses_disabled(effort) => edits.push((member(body, thinking_at)?, Vec::new())),
+        "between_tools" if claude.refuses_between_tools(effort) => edits.push((member(body, thinking_at)?, Vec::new())),
+        _ => return None,
+    }
+
+    edits.sort_by_key(|(at, _)| at.start);
+    let mut out = Vec::with_capacity(body.len() + 64);
+    let mut from = 0;
+    for (at, put) in edits {
+        out.extend_from_slice(body.get(from..at.start)?);
+        out.extend_from_slice(&put);
+        from = at.end;
+    }
+    out.extend_from_slice(body.get(from..)?);
+    Some(Thinking { body: out, converted })
+}
+
+fn span(at: &Range<u64>) -> Option<Range<usize>> {
+    Some(usize::try_from(at.start).ok()?..usize::try_from(at.end).ok()?)
+}
+
+/// The object that begins at `from`, and the bytes it takes.
+fn object_at(body: &[u8], from: u64) -> Option<(Map<String, Value>, Range<usize>)> {
+    let from = usize::try_from(from).ok()?;
+    let mut values = serde_json::Deserializer::from_slice(body.get(from..)?).into_iter::<Map<String, Value>>();
+    let object = values.next()?.ok()?;
+    Some((object, from..from + values.byte_offset()))
+}
+
+/// The bytes to take out of an object for the member whose value is at
+/// `value` to be gone: its key, its value, and one comma beside them.
+fn member(body: &[u8], value: Range<usize>) -> Option<Range<usize>> {
+    let before = |end: usize| body.get(..end)?.iter().rposition(|b| !b.is_ascii_whitespace());
+    let colon = before(value.start)?;
+    // None of the keys asked for has a quote in it, escaped or not.
+    let key_end = before(colon)?;
+    let key = body[..key_end].iter().rposition(|b| *b == b'"')?;
+    let previous = before(key)?;
+    if body[previous] == b',' {
+        return Some(previous..value.end);
+    }
+    let next = value.end + body.get(value.end..)?.iter().position(|b| !b.is_ascii_whitespace())?;
+    Some(key..if body[next] == b',' { next + 1 } else { value.end })
+}
+
+/// Takes the beta that goes with thinking by a budget out of a request's
+/// headers. Every other beta is still asked for.
+pub fn drop_interleaved_beta(headers: &mut HeaderMap) {
+    let asks = |value: &HeaderValue| value.to_str().is_ok_and(|text| text.split(',').any(|beta| beta.trim() == INTERLEAVED_BETA));
+    if !headers.get_all(BETA_HEADER).iter().any(asks) {
+        return;
+    }
+    let kept: Vec<HeaderValue> = headers
+        .get_all(BETA_HEADER)
+        .iter()
+        .filter_map(|value| {
+            if !asks(value) {
+                return Some(value.clone());
+            }
+            let left: Vec<&str> = value.to_str().ok()?.split(',').map(str::trim).filter(|beta| !beta.is_empty() && *beta != INTERLEAVED_BETA).collect();
+            (!left.is_empty()).then(|| HeaderValue::from_str(&left.join(",")).ok()).flatten()
+        })
+        .collect();
+    headers.remove(BETA_HEADER);
+    for value in kept {
+        headers.append(BETA_HEADER, value);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a request to `model` goes out as, and whether it was converted.
+    fn normal(model: &str, body: &str) -> Option<(String, bool)> {
+        normalize_thinking(body.as_bytes(), model).map(|out| {
+            serde_json::from_slice::<Value>(&out.body).expect("still JSON");
+            (String::from_utf8(out.body).unwrap(), out.converted)
+        })
+    }
+
+    #[test]
+    fn a_claude_models_family_and_version_are_read_however_its_provider_writes_it() {
+        for (id, family, version) in [
+            ("claude-opus-5-6", Some("opus"), Some((5, 6))),
+            ("anthropic/claude-opus-5.6", Some("opus"), Some((5, 6))),
+            ("~Anthropic/Claude-Opus-5.6:thinking", Some("opus"), Some((5, 6))),
+            ("claude-sonnet-5-6[1m]", Some("sonnet"), Some((5, 6))),
+            ("us.anthropic.claude-opus-5-5-v1:0", Some("opus"), Some((5, 5))),
+            ("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-haiku-5-5-v1:0", Some("haiku"), Some((5, 5))),
+            ("publishers/anthropic/models/claude-opus-5@20261001", Some("opus"), Some((5, 0))),
+            ("claude-opus-5-20260101", Some("opus"), Some((5, 0))),
+            ("claude-3-5-sonnet-20241022", Some("sonnet"), Some((3, 5))),
+            ("anthropic/claude-4.7-opus-20260416", Some("opus"), Some((4, 7))),
+            ("~anthropic/claude-opus-latest", Some("opus"), Some((5, 6))),
+            ("~anthropic/claude-sonnet-latest", Some("sonnet"), Some((5, 6))),
+            ("~anthropic/claude-haiku-latest", Some("haiku"), Some((5, 6))),
+            ("claude-opus-latest", Some("opus"), Some((5, 6))),
+            ("claude-sonnet-latest", Some("sonnet"), Some((5, 6))),
+            ("claude-haiku-latest", Some("haiku"), Some((5, 6))),
+            // A version of its own is the one it is.
+            ("claude-3-5-sonnet-latest", Some("sonnet"), Some((3, 5))),
+            ("claude-opus-4-7-latest", Some("opus"), Some((4, 7))),
+            ("claude-opus", Some("opus"), None),
+            ("claude-mythos-latest", Some("mythos"), None),
+            ("claude-latest", None, None),
+            ("claude-fable", Some("fable"), None),
+            ("claude-mythos-preview", Some("mythos"), None),
+            ("anthropic.claude-v2:1", None, None),
+        ] {
+            assert_eq!(Claude::of(id), Some(Claude { family, version }), "{id}");
+        }
+        for id in ["gpt-6-sol", "glm-5", "house-large", "qwen-claude-4.7-opus-distill", "notclaude-opus-5-6", "claude", ""] {
+            assert_eq!(Claude::of(id), None, "{id}");
+        }
+    }
+
+    #[test]
+    fn a_budget_becomes_adaptive_thinking_only_for_a_model_that_takes_nothing_else() {
+        let body = r#"{"model":"m","thinking":{"type":"enabled","budget_tokens":16000},"messages":[]}"#;
+        for model in [
+            "anthropic/claude-opus-5.6",
+            "anthropic/claude-sonnet-5.6",
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-opus-5",
+            "claude-sonnet-5",
+            "claude-haiku-5-5",
+            "claude-fable-5-2",
+            "claude-fable",
+            "claude-mythos-5",
+            "claude-opus-6",
+            "us.anthropic.claude-opus-5-5-v1:0",
+            "~anthropic/claude-opus-latest",
+            "~anthropic/claude-sonnet-latest",
+            "~anthropic/claude-haiku-latest",
+            "claude-opus-latest",
+            "claude-sonnet-latest",
+            "claude-haiku-latest",
+        ] {
+            let want = r#"{"model":"m","thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"messages":[]}"#;
+            assert_eq!(normal(model, body), Some((want.into(), true)), "{model}");
+        }
+        for model in ["claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-4-5-20250929", "claude-3-5-sonnet-20241022", "claude-3-5-sonnet-latest", "claude-instant-1", "claude-mythos-preview", "gpt-6-sol", "glm-5", "house-large", "qwen-claude-4.7-opus-distill"] {
+            assert_eq!(normal(model, body), None, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_budget_becomes_the_effort_nearest_it_unless_the_request_says_its_own() {
+        for (budget, effort) in [("1024", "low"), ("4096", "low"), ("4097", "medium"), ("12000", "medium"), ("12001", "high"), ("64000", "high"), ("null", "low")] {
+            let (out, _) = normal("claude-opus-5-6", &format!(r#"{{"thinking":{{"type":"enabled","budget_tokens":{budget}}}}}"#)).unwrap();
+            assert_eq!(out, format!(r#"{{"thinking":{{"type":"adaptive"}},"output_config":{{"effort":"{effort}"}}}}"#), "{budget}");
+        }
+        for (body, want) in [
+            // No budget at all.
+            (r#"{"thinking":{"type":"enabled"}}"#, r#"{"thinking":{"type":"adaptive"},"output_config":{"effort":"low"}}"#),
+            // Its own effort, and what else it says of the output, as they came.
+            (
+                r#"{"output_config":{"effort":"max"},"thinking":{"type":"enabled","budget_tokens":2000}}"#,
+                r#"{"output_config":{"effort":"max"},"thinking":{"type":"adaptive"}}"#,
+            ),
+            (
+                r#"{"thinking":{"type":"enabled","budget_tokens":9000}, "output_config": { "format":{"z":1,"a":2}}}"#,
+                r#"{"thinking":{"type":"adaptive"}, "output_config": {"effort":"medium", "format":{"z":1,"a":2}}}"#,
+            ),
+            (r#"{"output_config":{},"thinking":{"type":"enabled"}}"#, r#"{"output_config":{"effort":"low"},"thinking":{"type":"adaptive"}}"#),
+            (r#"{"output_config":null,"thinking":{"type":"enabled"}}"#, r#"{"output_config":{"effort":"low"},"thinking":{"type":"adaptive"}}"#),
+        ] {
+            assert_eq!(normal("claude-opus-5-6", body), Some((want.into(), true)), "{body}");
+        }
+    }
+
+    /// The rest of the request is the provider's cached prompt: byte for
+    /// byte as it came, its keys in their own order.
+    #[test]
+    fn only_the_thinking_the_effort_and_the_temperature_change() {
+        let rest = r#""tools":[{"name":"z","input_schema":{"type":"object","properties":{"b":{},"a":{"const":1.10}}}}], "messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":"s"}]}]"#;
+        let body = format!(r#"{{ "temperature" : 1 , "model":"m", {rest}, "thinking": {{"type":"enabled","budget_tokens":16000,"display":"summarized","block_binding":{{"x":1}}}} }}"#);
+        let want = format!(r#"{{  "model":"m", {rest}, "thinking": {{"block_binding":{{"x":1}},"display":"summarized","type":"adaptive"}},"output_config":{{"effort":"high"}} }}"#);
+        assert_eq!(normal("claude-opus-5-6", &body), Some((want, true)));
+        // The temperature wherever it stands.
+        for (body, want) in [
+            (r#"{"thinking":{"type":"adaptive","budget_tokens":1},"temperature":0.5}"#, r#"{"thinking":{"type":"adaptive"}}"#),
+            (r#"{"thinking":{"type":"adaptive","budget_tokens":1} , "temperature":0.5, "stream":true}"#, r#"{"thinking":{"type":"adaptive"} , "stream":true}"#),
+            (r#"{"temperature":0.5,"thinking":{"type":"adaptive","budget_tokens":1}}"#, r#"{"thinking":{"type":"adaptive"}}"#),
+        ] {
+            assert_eq!(normal("claude-opus-5-6", body), Some((want.into(), false)), "{body}");
+        }
+    }
+
+    #[test]
+    fn what_a_model_refuses_to_be_told_is_left_out_at_the_efforts_it_refuses_it() {
+        let told = |model: &str, kind: &str, effort: Option<&str>| {
+            let config = effort.map(|effort| format!(r#","output_config":{{"effort":"{effort}"}}"#)).unwrap_or_default();
+            let body = format!(r#"{{"model":"m","thinking":{{"type":"{kind}"}}{config},"stream":true}}"#);
+            let out = normal(model, &body);
+            if let Some(out) = &out {
+                assert_eq!(*out, (format!(r#"{{"model":"m"{config},"stream":true}}"#), false), "{model} {kind} {effort:?}");
+            }
+            out.is_none()
+        };
+        for model in ["claude-opus-5-5", "anthropic/claude-opus-5.6", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-opus-6", "claude-haiku-6", "claude-fable-5", "claude-mythos-5", "~anthropic/claude-opus-latest", "~anthropic/claude-sonnet-latest", "claude-opus-latest", "claude-sonnet-latest"] {
+            assert!(!told(model, "disabled", None), "{model}");
+            assert!(!told(model, "disabled", Some("low")), "{model}");
+        }
+        for model in ["claude-opus-5", "claude-haiku-5-5", "~anthropic/claude-haiku-latest", "claude-haiku-latest"] {
+            assert!(told(model, "disabled", None) && told(model, "disabled", Some("high")), "{model}");
+            assert!(!told(model, "disabled", Some("xhigh")) && !told(model, "disabled", Some("max")), "{model}");
+        }
+        for model in ["claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5"] {
+            assert!(told(model, "disabled", None) && told(model, "disabled", Some("max")), "{model}");
+        }
+        assert!(told("claude-sonnet-5-5", "between_tools", None) && told("claude-sonnet-5-5", "between_tools", Some("high")));
+        assert!(!told("claude-sonnet-5-5", "between_tools", Some("xhigh")));
+        for model in ["claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5", "claude-opus-4-7"] {
+            assert!(!told(model, "between_tools", None), "{model}");
+        }
+        // The only member there is.
+        assert_eq!(normal("claude-opus-5-6", r#"{ "thinking" : {"type":"disabled"} }"#), Some(("{  }".into(), false)));
+    }
+
+    #[test]
+    fn a_request_that_says_what_the_model_takes_or_cannot_be_followed_is_left_alone() {
+        for body in [
+            r#"{"model":"m","messages":[]}"#,
+            r#"{"thinking":{"type":"adaptive","display":"summarized"},"temperature":1}"#,
+            r#"{"thinking":{"type":"some_new_kind","budget_tokens":5}}"#,
+            r#"{"thinking":{"budget_tokens":5}}"#,
+            r#"{"thinking":null}"#,
+            r#"{"thinking":"enabled"}"#,
+            r#"{"thinking":["enabled"]}"#,
+            // Thinking said before, not asked for.
+            r#"{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]}]}"#,
+            // Twice, cut short, more than one document, not an object.
+            r#"{"thinking":{"type":"enabled"},"thinking":{"type":"enabled"}}"#,
+            r#"{"thinking":{"type":"enabled"}"#,
+            r#"{"thinking":{"type":"enabled"}} {}"#,
+            r#"["thinking"]"#,
+        ] {
+            assert_eq!(normalize_thinking(body.as_bytes(), "claude-opus-5-6"), None, "{body}");
+        }
+    }
+
+    #[test]
+    fn the_beta_of_a_budget_is_dropped_and_every_other_kept() {
+        let after = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                headers.append(BETA_HEADER, value.parse().unwrap());
+            }
+            drop_interleaved_beta(&mut headers);
+            headers.get_all(BETA_HEADER).iter().map(|value| value.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(after(&["interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14"]), ["fine-grained-tool-streaming-2025-05-14"]);
+        assert_eq!(after(&["a-1 , interleaved-thinking-2025-05-14, b-2"]), ["a-1,b-2"]);
+        assert!(after(&["interleaved-thinking-2025-05-14"]).is_empty());
+        assert_eq!(after(&["a-1, b-2", "interleaved-thinking-2025-05-14", "c-3"]), ["a-1, b-2", "c-3"]);
+        assert_eq!(after(&["a-1, b-2"]), ["a-1, b-2"]);
+        assert!(after(&[]).is_empty());
+    }
 
     #[test]
     fn its_paths() {
