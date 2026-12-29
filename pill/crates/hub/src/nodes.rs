@@ -360,6 +360,9 @@ struct Inner {
     /// Connected built-ins kept at their pinned versions: told when a
     /// machine (never a sandbox's) comes back, so its installs are checked.
     integration_reconciler: std::sync::OnceLock<std::sync::Weak<crate::integrations::reconcile::IntegrationReconciler>>,
+    /// The Agent-Managed nodes' tunnels: told when a machine joined with a
+    /// token.
+    agent_nodes: std::sync::OnceLock<std::sync::Weak<crate::agent_managed_nodes::AgentNodes>>,
     /// How often a reader held up on a frame pings its node ([`STALLED_PING`]),
     /// in milliseconds: shorter in tests.
     stalled_ping_ms: AtomicU64,
@@ -1925,6 +1928,7 @@ impl Nodes {
                 write_timeout_ms: AtomicU64::new(whole_ms(WRITE_TIMEOUT)),
                 page_actions: std::sync::OnceLock::new(),
                 integration_reconciler: std::sync::OnceLock::new(),
+                agent_nodes: std::sync::OnceLock::new(),
                 stalled_ping_ms: AtomicU64::new(whole_ms(STALLED_PING)),
                 open_actions: Mutex::default(),
                 noting: Mutex::default(),
@@ -2036,6 +2040,12 @@ impl Nodes {
     /// weakly: the leader's follow owns it, and a demotion ends it.
     pub(crate) fn set_integration_reconciler(&self, reconciler: &Arc<crate::integrations::reconcile::IntegrationReconciler>) {
         let _ = self.inner.integration_reconciler.set(Arc::downgrade(reconciler));
+    }
+
+    /// The Agent-Managed nodes' tunnels, told when a machine joins with a
+    /// token ([`crate::agent_managed_nodes::AgentNodes::node_joined`]).
+    pub(crate) fn set_agent_nodes(&self, agent_nodes: &Arc<crate::agent_managed_nodes::AgentNodes>) {
+        let _ = self.inner.agent_nodes.set(Arc::downgrade(agent_nodes));
     }
 
     /// Whether `node` is connected now, and on a line that runs Sidebar
@@ -2995,7 +3005,12 @@ impl Inner {
                 // whether the join let it in is the record's to say.
                 let _ = crate::mirror(record, &self.keys).await;
                 match crate::node_in_record(record, &hello.node, &hello.key).await {
-                    Ok(Admit::Yes { .. }) => Ok(()),
+                    Ok(Admit::Yes { .. }) => {
+                        if let Some(agent_nodes) = self.agent_nodes.get().and_then(std::sync::Weak::upgrade) {
+                            agent_nodes.node_joined();
+                        }
+                        Ok(())
+                    }
                     Ok(other) => Err(other.reason().to_owned()),
                     Err(why) => Err(format!("{CHECK_AGAIN} ({why})")),
                 }

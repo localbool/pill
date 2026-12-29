@@ -1140,6 +1140,7 @@ impl Hub {
         integrations::sync_catalog_lazy(&record, || way.custom_plugins.for_agents(), &keys).await;
 
         nodes.let_join(record.clone());
+        nodes.set_agent_nodes(&places.agent_nodes);
         nodes.seed_seen(&record).await;
         let _ = places.nodes.set(nodes.clone());
 

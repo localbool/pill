@@ -1446,6 +1446,10 @@ struct TunnelState {
     /// The gateway running now is about to be told to stop: whatever it
     /// says of where it listens is no longer heard ([`Listens::going`]).
     going: bool,
+    /// Not before then is a gateway without its loopback listener started
+    /// again for it ([`LoopbackAgain::at`], once one was tried): it stands
+    /// though one has it meanwhile, since the next to lose it waits as long.
+    loopback_retry_at: Option<Instant>,
     /// Told each time the gateway says where it listens.
     observers: Vec<OnTunnel>,
     /// Told each time the gateway is moved to another address.
@@ -1483,6 +1487,7 @@ impl Listens {
                 status: tunnel_status_of(address, tunnel, &BoundListeners::default()),
                 failed_optional: Vec::new(),
                 going: false,
+                loopback_retry_at: None,
                 observers: Vec::new(),
                 address_observers: Vec::new(),
                 tunnel_observers: Vec::new(),
@@ -1549,6 +1554,12 @@ impl Listens {
     fn lacks_loopback(&self) -> bool {
         let state = self.state();
         on_one_ip(state.address) && !state.going && state.tunnel.is_none_or(|at| state.failed_optional.iter().any(|failed| failed.addr == at))
+    }
+
+    /// Whether one was tried so lately that the next is held back still,
+    /// needed or not ([`lost_loopback`]).
+    fn loopback_held_back(&self) -> bool {
+        self.state().loopback_retry_at.is_some_and(|at| Instant::now() < at)
     }
 
     /// Whether anything needs the loopback listener now. Asked with none of
@@ -2454,10 +2465,12 @@ impl Kept {
 
     /// Whether the gateway runs without its loopback listener only because
     /// nothing needs it now ([`lost_loopback`]): it is started again for one
-    /// once something does. Asks what [`Kept::loopback_needed_when`] was
-    /// given, with none of the keeper's state locked.
+    /// as soon as something does. Not while one tried lately holds the next
+    /// back, which something that needs it would wait out. Asks what
+    /// [`Kept::loopback_needed_when`] was given, with none of the keeper's
+    /// state locked.
     pub(crate) fn loopback_deferred_until_needed(&self) -> bool {
-        self.listens.lacks_loopback() && !self.listens.needs_loopback()
+        self.listens.lacks_loopback() && !self.listens.loopback_held_back() && !self.listens.needs_loopback()
     }
 
     /// The gateway is to be at `address`, and on loopback at `tunnel`, from
@@ -3094,6 +3107,7 @@ async fn lost_loopback(listens: &Listens, process: &Mutex<Process>, pending: &Pa
             continue;
         }
         again.tried();
+        listens.state().loopback_retry_at = Some(again.at);
         match listen(SocketAddr::new(crate::gateway_tunnel::loopback_of(address.ip()), 0)) {
             Ok(_) => return,
             Err(err) => eprintln!("pill-hub: WARNING: the gateway runs without a loopback listener for cloud sandboxes, and no loopback port could be had ({err}): it is looked for again in {} s", again.at.saturating_duration_since(Instant::now()).as_secs()),
@@ -5286,6 +5300,112 @@ mod tests {
             drop(other);
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway started again for a loopback listener that could not have
+    /// one either is not said to wait only for a need while the next start
+    /// for one is held back: something that needs it would wait that out.
+    /// It is said again once that is over.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_loopback_listener_held_back_after_a_try_is_not_said_to_wait_for_a_need() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+
+        let root = scratch("aux-held-back");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let p = free_port();
+        let (own, aux) = (at(&format!("100.64.0.10:{p}")), at(&format!("127.0.0.1:{p}")));
+        let needed = Arc::new(AtomicBool::new(false));
+        let kept = Kept::start(keeping_on(&program, &data, &own.to_string()), empty_feed(&data)).unwrap();
+        kept.loopback_needed_when({
+            let needed = needed.clone();
+            move || needed.load(Ordering::SeqCst)
+        });
+        let up = |starts: u64| kept.view().starts == starts && kept.view().pid.is_some_and(|pid| is_ours(pid, &data.join(SETUP_FILE)));
+        until("no gateway was started", || up(1)).await;
+        let other = bind_once_let_go(aux);
+        let settings = LinkSettings { path: data.join(LINK_SOCKET), ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+        let link = tokio::task::spawn_blocking(move || GatewayLink::connect(settings)).await.unwrap().expect("the link is made");
+        let lost = |tunnel: SocketAddr| link.set_listeners(vec![own], vec![FailedListener { addr: tunnel, error: "Address already in use".into() }]);
+        lost(aux);
+        until("the hub never heard it", || kept.view().failed_optional.len() == 1).await;
+        assert!(kept.loopback_deferred_until_needed(), "none was tried yet: it waits only for a need");
+
+        // Needed: started again for one, which it cannot have either.
+        needed.store(true, Ordering::SeqCst);
+        kept.loopback_may_be_needed();
+        until_within(20, "it was not started again once its loopback listener was needed", || up(2)).await;
+        let new = kept.tunnel_address().expect("another loopback port");
+        lost(new);
+        until("the hub never heard it", || kept.view().failed_optional.iter().any(|failed| failed.addr == new)).await;
+
+        // Needed no more, the next start for one a minute away.
+        needed.store(false, Ordering::SeqCst);
+        assert!(kept.listens.lacks_loopback() && !kept.listens.needs_loopback());
+        assert!(kept.listens.state().loopback_retry_at.is_some_and(|at| at > Instant::now()), "nothing holds the next start back");
+        assert!(!kept.loopback_deferred_until_needed(), "said to wait only for a need while the next start is held back");
+        // That over, only a need is waited for.
+        kept.listens.state().loopback_retry_at = Some(Instant::now());
+        assert!(kept.loopback_deferred_until_needed(), "not said to wait for a need once nothing else holds it back");
+        needed.store(true, Ordering::SeqCst);
+        assert!(!kept.loopback_deferred_until_needed(), "said to wait for a need there is");
+
+        tokio::task::spawn_blocking(move || link.stop()).await.unwrap();
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An address of this machine's own that is neither loopback nor a
+    /// wildcard, where it has one it can bind: the one it would reach
+    /// 192.0.2.1 (for documentation) from. Nothing is sent.
+    fn own_ip() -> Option<std::net::IpAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (on_one_ip(SocketAddr::new(ip, 0)) && std::net::TcpListener::bind((ip, 0)).is_ok()).then_some(ip)
+    }
+
+    /// The gateway's own port, the hub's to choose, is waited for as long
+    /// as any taken one is where the gateway is started again for its
+    /// loopback port, which alone is left at the first look: the gateway
+    /// just stopped may hold its own a while yet. On loopback, where every
+    /// machine has the port to look at, and on an IP of the machine's own
+    /// with a loopback port beside it, where it has one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_gateways_own_port_is_waited_for_when_it_is_started_again_for_its_loopback_port() {
+        for ip in [Some(std::net::IpAddr::from([127, 0, 0, 1])), own_ip()].into_iter().flatten() {
+            let dir = scratch("own-port-waited");
+            let p = free_port();
+            let (own, aux) = (SocketAddr::new(ip, p), at(&format!("127.0.0.1:{p}")));
+            // A minute, where it is waited for at all.
+            let port_retry = PortRetry { looks: 600, every: Duration::from_millis(100) };
+            let keeping = Keeping { port_retry, ..keeping_on(Path::new("unused"), &dir, &format!("{ip}:0")) };
+            assert!(keeping.picks_port());
+            let listens = Arc::new(Listens::new(own, Some(aux), true));
+            let brief = bind_once_let_go(own);
+            let other = on_one_ip(own).then(|| bind_once_let_go(aux));
+
+            let leaving = tokio::spawn({
+                let (listens, setup) = (listens.clone(), dir.join(SETUP_FILE));
+                async move { leave_taken_port(&keeping, &setup, &listens, None, ONE_LOOK).await }
+            });
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert!(!leaving.is_finished(), "{own}: the gateway's own port was given up at the first look");
+            assert_eq!(listens.address(), own);
+            drop(brief);
+            tokio::time::timeout(Duration::from_secs(20), leaving).await.expect("it went on being waited for once let go of").unwrap();
+            assert_eq!(listens.address(), own, "moved off a port it could have");
+            assert!(!dir.join(ADDRESS_FILE).exists(), "{own}: another port was kept");
+            let tunnel = listens.state().tunnel;
+            match &other {
+                Some(_) => assert!(tunnel.is_some_and(|at| at.ip().is_loopback() && at != aux), "{own}: the loopback port it could not have was not left: {tunnel:?}"),
+                None => assert_eq!(tunnel, Some(own)),
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[cfg(unix)]
