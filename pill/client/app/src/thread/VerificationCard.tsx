@@ -67,7 +67,7 @@ export default function VerificationCard(props: {
   const link = () => (account() ? links()[account()]?.link : undefined);
   const capture = createMemo(() => accountCapture(account(), link()));
   const ended = () => !starting() && capture().phase === "ended";
-  holdSignIn({ account, signingIn, stop: () => setSigningIn(false), step, dismissed: () => !!done().dismissed, pooled, ended, parked: useParked() });
+  holdSignIn({ account, signingIn, starting, stop: () => setSigningIn(false), step, dismissed: () => !!done().dismissed, pooled, ended, parked: useParked() });
   const finishInSettings = () => go(settingsAt("models", "provider", account()));
   const reconnect = async () => {
     const name = account();

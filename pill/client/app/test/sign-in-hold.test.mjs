@@ -1,6 +1,6 @@
 // A thread's verification card holds its account's sign-in (thread/signInHold.ts, settings/accountCapture.ts `holdAccount`)
 // only while it shows one under way: never once dismissed, signed in again, turned away or on a pool's account, and not
-// again as its pane is gone back to after any of those.
+// again as its pane is gone back to after any of those. Until its start is answered, through them all.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,7 +25,7 @@ function card() {
   const [signingIn, setSigningIn] = createSignal(false, { ownedWrite: true });
   const sets = {};
   const reads = {};
-  for (const [key, first] of Object.entries({ account: NAME, reconnected: false, dismissed: false, pooled: false, ended: false, parked: false })) [reads[key], sets[key]] = createSignal(first);
+  for (const [key, first] of Object.entries({ account: NAME, starting: false, reconnected: false, dismissed: false, pooled: false, ended: false, parked: false })) [reads[key], sets[key]] = createSignal(first);
   const dispose = createRoot((d) => {
     H.holdSignIn({ ...reads, signingIn, stop: () => setSigningIn(false), step: () => V.verifyStep({ href: true, opened: true, signingIn: signingIn(), reconnected: reads.reconnected() }) });
     return d;
@@ -75,6 +75,27 @@ test("over, the account is let go of and never held again by going back to the t
   }
 });
 
+test("until its start is answered it is held whatever becomes of the card: its link, on its way, goes to no Settings", () => {
+  for (const how of ["reconnected", "dismissed", "pooled", "parked"]) {
+    const c = card();
+    c.put("starting", true);
+    c.press();
+    c.put(how, true);
+    assert.equal(held(), true, `${how}: its link has not come`);
+    c.put("starting", false);
+    assert.equal(held(), false, `${how}: answered`);
+    c.dispose();
+  }
+  const c = card();
+  c.put("starting", true);
+  c.press();
+  c.put("starting", false);
+  assert.equal(held(), true, "answered, and still under way");
+  c.put("starting", true);
+  c.dispose();
+  assert.equal(held(), false, "gone with the card");
+});
+
 test("not started, turned away or on a pool's account, nothing is held, gone back to or not; tried again, it is", () => {
   const c = card();
   c.press();
@@ -93,6 +114,6 @@ test("not started, turned away or on a pool's account, nothing is held, gone bac
   // `startSignIn` said why it did not start: the card's own word for it (`setSigningIn(false)`), as `stop` is.
   const src = readFileSync(new URL("../src/thread/VerificationCard.tsx", import.meta.url), "utf8");
   assert.match(src, /if \(!said\) return;\s*setSigningIn\(false\);\s*setWhy\(said\);/);
-  assert.match(src, /holdSignIn\(\{ account, signingIn, stop: \(\) => setSigningIn\(false\), step, dismissed: \(\) => !!done\(\)\.dismissed, pooled, ended, parked: useParked\(\) \}\);/);
+  assert.match(src, /holdSignIn\(\{ account, signingIn, starting, stop: \(\) => setSigningIn\(false\), step, dismissed: \(\) => !!done\(\)\.dismissed, pooled, ended, parked: useParked\(\) \}\);/);
   assert.doesNotMatch(src, /holdAccount/, "held in the one place");
 });
