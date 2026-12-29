@@ -14,7 +14,9 @@
 //! removed, and is no harness a thread may be given ([`Layers::ready`]).
 //!
 //! Nothing here is ever run on the machine, and no guest can write it: the
-//! VM's helper holds the share to reading.
+//! VM's helper holds the share to reading, and no file of a build may be written
+//! by its owner either (`0555`), which holds a file server that was talked into
+//! trying (`linux`). A build is only ever replaced or removed whole.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -363,7 +365,7 @@ fn put(to: &Path, place: &str, from: &mut dyn Read, left: &mut u64) -> Result<()
 }
 
 /// Whether the build in `folder` is `pin`'s, whole and no more, and the guest
-/// may run it; made runnable there if only that is missing.
+/// may run it; made runnable there, and nobody's to write, if only that is missing.
 fn whole(folder: &Path, pin: &GuestPin) -> Result<(), String> {
     let got = tree_sum(folder).map_err(|err| err.to_string())?;
     if got != pin.tree_sha256 {
@@ -376,13 +378,22 @@ fn whole(folder: &Path, pin: &GuestPin) -> Result<(), String> {
     for at in &entered {
         guest_mode::set_folder(at).map_err(|err| format!("{} could not be opened to the guest: {err}", at.display()))?;
     }
+    let mut writable = 0;
     for (name, path, _) in files {
-        if !guest_mode::runs(&path) {
-            guest_mode::set(&path).map_err(|err| format!("{name} could not be marked as a program for the guest: {err}"))?;
-            if !guest_mode::runs(&path) {
-                return Err(format!("{name} is no program to the guest: this disk does not keep that"));
-            }
+        if guest_mode::is_set(&path) {
+            continue;
         }
+        let set = guest_mode::set(&path);
+        if !guest_mode::runs(&path) {
+            return Err(match set {
+                Err(err) => format!("{name} could not be marked as a program for the guest: {err}"),
+                Ok(()) => format!("{name} is no program to the guest: this disk does not keep that"),
+            });
+        }
+        writable += usize::from(!guest_mode::is_set(&path));
+    }
+    if writable > 0 {
+        tracing::warn!(folder = %folder.display(), writable, "files of a harness for isolated threads stay writable on this disk: only the VM's file server holds them to reading");
     }
     if folder.join("bin").join(&pin.program).is_file() { Ok(()) } else { Err(format!("it holds no bin/{}", pin.program)) }
 }
@@ -490,8 +501,16 @@ mod guest_mode {
         open(path).and_then(|file| file.metadata()).is_ok_and(|meta| meta.permissions().mode() & 0o555 == 0o555)
     }
 
+    /// Everyone's to read and run, and nobody's to write, their owner included.
+    const MODE: u32 = 0o555;
+
+    /// Whether it is just as [`set`] leaves it. An earlier node's is `0755`.
+    pub fn is_set(path: &Path) -> bool {
+        open(path).and_then(|file| file.metadata()).is_ok_and(|meta| meta.permissions().mode() & 0o7777 == MODE)
+    }
+
     pub fn set(path: &Path) -> std::io::Result<()> {
-        open(path)?.set_permissions(std::fs::Permissions::from_mode(0o755))
+        open(path)?.set_permissions(std::fs::Permissions::from_mode(MODE))
     }
 
     /// Lets the guest's user into the folder at `path`, whoever that is there:
@@ -591,6 +610,10 @@ mod guest_mode {
 
     pub fn runs(path: &Path) -> bool {
         stored(path).is_ok_and(|mode| mode == Some(MODE))
+    }
+
+    pub fn is_set(path: &Path) -> bool {
+        runs(path)
     }
 
     /// A folder is entered there as it is.
@@ -740,7 +763,7 @@ mod tests {
         assert_eq!(layers.guest_path(&pins).unwrap(), format!("/opt/pill/harness/{}/bin", folder_name(&pin)));
         assert_eq!(files(&folder).unwrap().into_iter().map(|(name, ..)| name).collect::<Vec<_>>(), ["bin/agent", "tools/rg"]);
         for (_, file, _) in files(&folder).unwrap() {
-            assert!(guest_mode::runs(&file), "{}", file.display());
+            assert!(guest_mode::runs(&file) && guest_mode::is_set(&file), "{}", file.display());
         }
         // Whoever the guest's user is, it gets to them.
         #[cfg(unix)]
@@ -864,7 +887,11 @@ mod tests {
         type Change = fn(&Path);
         let changes: [(&str, Change); 4] = [
             ("gone", |folder| std::fs::remove_dir_all(folder).unwrap()),
-            ("changed", |folder| std::fs::write(folder.join("bin").join("agent"), "another program").unwrap()),
+            ("changed", |folder| {
+                let agent = folder.join("bin").join("agent");
+                std::fs::remove_file(&agent).unwrap();
+                std::fs::write(agent, "another program").unwrap();
+            }),
             ("more", |folder| std::fs::write(folder.join("bin").join("more"), "x").unwrap()),
             ("less", |folder| std::fs::remove_file(folder.join("tools").join("rg")).unwrap()),
         ];
@@ -911,6 +938,38 @@ mod tests {
         assert!(files(&elsewhere).is_err() && files(&root(&data)).is_err());
         std::fs::remove_file(root(&data)).unwrap();
         assert_eq!(shared(&data).unwrap(), super::super::paths::resolved(&root(&data)));
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// No file of a build is its owner's to write: one an earlier node left so is
+    /// made as they are now as this one starts, and is the same build. It is still
+    /// replaced by a new fetch, and swept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_builds_files_are_nobodys_to_write_and_it_is_still_replaced_and_swept() {
+        use std::os::unix::fs::PermissionsExt;
+        let at = scratch();
+        let data = at.join("data");
+        let (archive, mut pin) = packed(&at, PACKED);
+        pin.archives[0].url = serve(std::fs::read(&archive).unwrap()).await;
+        let pins = [pin.clone()];
+        fetch(&data, &pin).await.unwrap();
+        let folder = root(&data).join(folder_name(&pin));
+        let modes = || files(&folder).unwrap().into_iter().map(|(_, _, meta)| meta.permissions().mode() & 0o777).collect::<Vec<_>>();
+        assert_eq!(modes(), [0o555, 0o555]);
+        for (_, file, _) in files(&folder).unwrap() {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let layers = Layers::default();
+        assert_eq!(layers.check(&data, &pins), 0);
+        assert_eq!((layers.ready(&pins), modes()), (vec![&pin], vec![0o555, 0o555]));
+        // Seen as the same after, and not read through again.
+        assert_eq!(layers.ready.lock().unwrap()[&folder_name(&pin)], seen(&folder).unwrap());
+        fetch(&data, &pin).await.unwrap();
+        assert_eq!(modes(), [0o555, 0o555]);
+        assert_eq!(std::fs::read_dir(staging(&data)).unwrap().count(), 0, "the one before it is gone");
+        sweep(&data, &[]);
+        assert!(!folder.exists());
         let _ = std::fs::remove_dir_all(&at);
     }
 

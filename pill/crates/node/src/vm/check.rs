@@ -137,6 +137,12 @@ pub struct Switched {
 }
 
 impl Switched {
+    /// What `driver` is known not to do, as it showed: no problem of this build's.
+    fn limit(&self, driver: VmDriverKind) -> Option<String> {
+        let takes = if driver == VmDriverKind::CloudHypervisor { format!(" (with shared folders that takes {})", super::linux::saves_with()) } else { String::new() };
+        (self.can_save == Some(false)).then(|| format!("the VM's state is not saved as it sleeps{takes}: each wake is a cold boot, and what was in its memory is lost"))
+    }
+
     /// What of it was not as it should be.
     fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -563,6 +569,7 @@ async fn check(data: &Path, options: &Options) -> anyhow::Result<Report> {
         match switch(&manager, key, &id, &folder).await {
             Ok(switched) => {
                 report.problems.extend(switched.problems());
+                report.limits.extend(switched.limit(probe.driver));
                 report.switched = Some(switched);
             }
             Err(why) => report.problems.push(format!("switching its network: {why}")),
@@ -981,7 +988,13 @@ mod tests {
         let said = cold.problems();
         assert!(said.len() == 1 && said[0].contains("booted cold as it woke (120938 ms)"), "{said:?}");
         // One that is never saved wakes so by design.
-        assert_eq!(Switched { can_save: Some(false), ..cold }.problems(), Vec::<String>::new());
+        let never = Switched { can_save: Some(false), ..cold };
+        assert_eq!(never.problems(), Vec::<String>::new());
+        // And it is said, with what it takes where another version would do it.
+        let said = [VmDriverKind::CloudHypervisor, VmDriverKind::Libkrun].map(|driver| never.limit(driver).unwrap());
+        assert!(said.iter().all(|said| said.contains("each wake is a cold boot")), "{said:?}");
+        assert_eq!(said.map(|said| said.contains("cloud-hypervisor 52.0 and virtiofsd 1.14, or later")), [true, false]);
+        assert_eq!(good.limit(VmDriverKind::CloudHypervisor), None);
         // Nor is one with no network to turn off booted again for it.
         assert_eq!(Switched { had_network: false, kept_tmp: true, ..good.clone() }.problems(), Vec::<String>::new());
         let wrong = Switched { restored_kept_tmp: Some(false), slept: "Running".into(), kept_tmp: true, interfaces: "eth0 lo".into(), ..good };

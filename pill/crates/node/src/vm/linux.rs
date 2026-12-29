@@ -39,6 +39,12 @@
 //! nor move `tmp` or `state` away; that is looked at all the same whenever a VMM has
 //! run ([`super::driver::nothing_swapped`]), before a file server is given `tmp`.
 //!
+//! `--readonly` is virtiofsd's own look at what the guest asks, not a mount: a state
+//! a VMM gives it to load has files opened as the state says, `O_TRUNC` too, and a
+//! VMM may give one at any time. So the harnesses, which every VM here runs, are
+//! files their owner may not write either (`layer`), served without the capability
+//! to pass that over ([`held_to_modes`]).
+//!
 //! What stays open: a socket named by a path can be connected to (Landlock does
 //! not hold that before Linux 7.1). Where the node's user may use Docker's socket,
 //! or has a systemd of its own, that is as good as the user's own rights: the VMM is
@@ -213,6 +219,8 @@ pub struct LinuxDriver {
     /// How long a restored guest has to answer before the VM is taken for
     /// wedged and booted cold instead.
     restore_probe: std::time::Duration,
+    /// How long each program has to say its version.
+    version_within: std::time::Duration,
 }
 
 #[cfg(unix)]
@@ -231,6 +239,11 @@ fn virtiofsd() -> Option<PathBuf> {
 /// is only as good as an agent that answers after it.
 pub const RESTORE_PROBE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a program has to say its version: far longer than one takes on a
+/// machine that is not starved.
+#[cfg(unix)]
+const VERSION_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
 #[cfg(unix)]
 impl LinuxDriver {
     /// The node's: cloud-hypervisor and virtiofsd looked for again on each
@@ -248,12 +261,19 @@ impl LinuxDriver {
     /// A machine whose VMM and file server are wherever `vmm` and
     /// `virtiofsd` find them, each time they are asked.
     pub fn searching(kvm: PathBuf, vmm: Locate, virtiofsd: Locate) -> Self {
-        Self { kvm, vmm, virtiofsd, restore_probe: RESTORE_PROBE }
+        Self { kvm, vmm, virtiofsd, restore_probe: RESTORE_PROBE, version_within: VERSION_WITHIN }
     }
 
     /// For tests: how long a restored guest has to answer.
     pub fn with_restore_probe(mut self, within: std::time::Duration) -> Self {
         self.restore_probe = within;
+        self
+    }
+
+    /// For tests: how long a program has to say its version.
+    #[cfg(test)]
+    fn with_version_within(mut self, within: std::time::Duration) -> Self {
+        self.version_within = within;
         self
     }
 }
@@ -397,18 +417,20 @@ impl MicroVmDriver for LinuxDriver {
             socket_fits(path)?;
             clear(path);
         }
-        let version_now = version(sealed(&vmm, &self.kvm, spec)?).await?;
         let folders = !spec.shares.is_empty();
-        let can_save = !folders || keeps_folders(version_now, version(told_nothing(&fsd)).await?);
+        // One saved by a node that did not look at what its file servers kept is
+        // never tried (the module says why).
+        let kept = spec.has_state() && (!folders || spec.state.join(FOLDERS).exists());
+        let version_now = version(sealed(&vmm, &self.kvm, spec)?, self.version_within, kept).await?;
+        let can_save = !folders || keeps_folders(version_now, version(told_nothing(&fsd), self.version_within, kept).await?);
         let up = |child: Child, daemons: Vec<Child>, restored: bool| {
             Box::new(LinuxVm { child: Mutex::new(Some(child)), daemons: Mutex::new(daemons), api: api.clone(), vsock: vsock.clone(), state: spec.state.clone(), memory_mb: spec.memory_mb, restored, folders, can_save, instance: spec.instance.clone() })
         };
         if !spec.has_state() {
             // What a save cut short left is no state: never restored from.
             super::driver::discard_partial_state(&spec.state);
-        } else if folders && !(can_save && spec.state.join(FOLDERS).exists()) {
-            // Saved by a node that did not look at what its file servers kept, or
-            // with ones there no longer are: never tried (the module says why).
+        } else if !(kept && can_save) {
+            // Nor one saved with programs there no longer are.
             tracing::info!(vm = %spec.id, "a VM's saved state does not hold what it knew of its shared folders: it boots cold");
             super::driver::clear_state(&spec.state);
         }
@@ -503,19 +525,32 @@ const FOLDERS: &str = "folders";
 /// version is not known.
 #[cfg(unix)]
 fn keeps_folders(vmm: Option<(u32, u32)>, fsd: Option<(u32, u32)>) -> bool {
-    vmm.is_some_and(|version| version >= (52, 0)) && fsd.is_some_and(|version| version >= (1, 14))
+    vmm.is_some_and(|version| version >= KEEPS_FOLDERS.0) && fsd.is_some_and(|version| version >= KEEPS_FOLDERS.1)
+}
+
+/// The first cloud-hypervisor and virtiofsd that do.
+const KEEPS_FOLDERS: ((u32, u32), (u32, u32)) = ((52, 0), (1, 14));
+
+/// What it takes for a VM with shared folders to be saved, for whoever runs a
+/// machine that has less.
+pub fn saves_with() -> String {
+    let ((ch, ch_minor), (fsd, fsd_minor)) = KEEPS_FOLDERS;
+    format!("cloud-hypervisor {ch}.{ch_minor} and virtiofsd {fsd}.{fsd_minor}, or later")
 }
 
 /// What version the program `cmd` starts is, by its own word. Asked at each boot:
 /// another may be installed while the node runs. One that cannot be started is an
-/// error, and nothing ran: a state saved is kept.
+/// error, and nothing ran: a state saved is kept. So is one that does not answer
+/// `within` that long where there is a state to restore (`kept`), which a machine
+/// short of time for a moment is no reason to throw away.
 #[cfg(unix)]
-async fn version(mut cmd: Command) -> anyhow::Result<Option<(u32, u32)>> {
+async fn version(mut cmd: Command, within: std::time::Duration, kept: bool) -> anyhow::Result<Option<(u32, u32)>> {
     let program = cmd.as_std().get_program().to_owned();
     let asked = cmd.arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true).output();
-    let said = match tokio::time::timeout(std::time::Duration::from_secs(10), asked).await {
+    let said = match tokio::time::timeout(within, asked).await {
         Ok(Err(err)) => return Err(super::driver::NothingRan(format!("{} could not be started: {err}", program.display())).into()),
         Ok(Ok(said)) => version_in(&String::from_utf8_lossy(&said.stdout)),
+        Err(_) if kept => return Err(super::driver::NothingRan(format!("{} did not say its version within {} s: the VM's saved state is kept for the next wake", program.display(), within.as_secs())).into()),
         Err(_) => None,
     };
     if said.is_none() {
@@ -535,6 +570,20 @@ fn version_in(said: &str) -> Option<(u32, u32)> {
 #[cfg(unix)]
 fn vmm_log(spec: &BootSpec) -> std::io::Result<std::fs::File> {
     super::driver::open_log(&spec.instance.join("vmm.log"))
+}
+
+/// Has a virtiofsd of this process's user (`uid`, `gid`) do no more to a file than
+/// its mode lets its owner: it has no `CAP_DAC_OVERRIDE`. It gives up capabilities
+/// only as root, which one started by a user is in its own namespace only where
+/// that says so; else it keeps them all, and takes no notice of `--modcaps`. The
+/// guest then sees what is this user's as root's.
+#[cfg(unix)]
+fn held_to_modes(uid: u32, gid: u32) -> Vec<String> {
+    let mut args = vec!["--modcaps=-dac_override".to_owned()];
+    if uid != 0 {
+        args.extend([format!("--uid-map=:0:{uid}:1:"), format!("--gid-map=:0:{gid}:1:")]);
+    }
+    args
 }
 
 /// One virtiofsd per shared folder, each up (its socket there) before the
@@ -562,6 +611,12 @@ async fn start_daemons(fsd: &Path, spec: &BootSpec, saved: bool) -> anyhow::Resu
         cmd.arg(format!("--socket-path={}", sock.display())).arg(format!("--shared-dir={}", share.path.display())).arg("--cache=never").arg("--sandbox=namespace");
         if share.read_only {
             cmd.arg("--readonly");
+        }
+        // Not of any other share: its files may be of modes, or of an owner, that
+        // this user reads by that capability alone.
+        if share.tag == super::layer::TAG {
+            // SAFETY: both only read this process's ids.
+            cmd.args(held_to_modes(unsafe { libc::geteuid() }, unsafe { libc::getegid() }));
         }
         if saved {
             cmd.arg("--migration-verify-handles");
@@ -789,6 +844,28 @@ impl LinuxVm {
     }
 }
 
+/// What becomes of the `state` a save wrote, or did not (`saved`): marked where the
+/// VM has shared `folders` and it holds what is known of them; gone where the save
+/// failed. `ended`: the VMM was seen to end. One that was not may yet write there,
+/// so its state gets no mark, without which it is not restored.
+#[cfg(unix)]
+fn settle(saved: anyhow::Result<()>, state: &Path, folders: bool, ended: bool) -> anyhow::Result<()> {
+    let saved = saved.and_then(|()| {
+        if folders && ended {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(state.join(FOLDERS))?;
+        }
+        Ok(())
+    });
+    if saved.is_err() {
+        if ended {
+            super::driver::clear_state(state);
+        } else {
+            super::driver::discard_state(state);
+        }
+    }
+    saved
+}
+
 #[cfg(unix)]
 #[async_trait::async_trait]
 impl Running for LinuxVm {
@@ -822,21 +899,7 @@ impl Running for LinuxVm {
         }
         .await;
         let ended = self.end().await;
-        let saved = saved.and_then(|()| {
-            // Not under a VMM that may yet write there: its state is not restored.
-            if self.folders && ended {
-                std::fs::OpenOptions::new().write(true).create_new(true).open(self.state.join(FOLDERS))?;
-            }
-            Ok(())
-        });
-        if saved.is_err() {
-            if ended {
-                super::driver::clear_state(&self.state);
-            } else {
-                super::driver::discard_state(&self.state);
-            }
-        }
-        saved
+        settle(saved, &self.state, self.folders, ended)
     }
 
     async fn stop(self: Box<Self>) -> anyhow::Result<()> {
@@ -1467,6 +1530,93 @@ exec sleep 3600
         assert!(spec.has_state());
         assert_eq!(state_files(&spec), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No word from either program is no word of its version: with a state to
+    /// restore the wake fails and the state is there for the next one; with none
+    /// the VM boots, and is not saved.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_state_outlives_a_file_server_that_is_not_there_and_a_program_too_slow_to_say_its_version() {
+        let Some((dir, driver, spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        let slow = |name: &str| {
+            let at = dir.join(format!("slow-{name}"));
+            script(&at, &format!("#!/bin/sh\n[ \"$1\" = --probe-only ] && exit\nfor arg; do [ \"$arg\" = --version ] && exec sleep 60; done\nexec {} \"$@\"\n", dir.join(name).display()));
+            Some(at)
+        };
+        let with = |vmm: Option<PathBuf>, server: Option<PathBuf>| LinuxDriver::with(dir.join("kvm"), vmm, server).with_version_within(std::time::Duration::from_millis(500));
+        let (ch, fsd) = (Some(dir.join("ch")), Some(dir.join("fsd")));
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        let before = state_files(&spec);
+        std::fs::write(spec.instance.join("fake-calls"), "").unwrap();
+        for (what, broken) in [("no file server", with(ch.clone(), Some(dir.join("no-such-fsd")))), ("a slow file server", with(ch.clone(), slow("fsd")))] {
+            let err = broken.boot(&spec).await.err().unwrap_or_else(|| panic!("{what}: booted"));
+            assert!(err.is::<super::super::driver::NothingRan>(), "{what}: {err:#}");
+            assert!(calls(&spec).is_empty(), "{what}: {:?}", calls(&spec));
+            assert!(spec.has_state(), "{what}");
+            assert_eq!(state_files(&spec), before, "{what}");
+        }
+        let running = driver.boot(&spec).await.unwrap();
+        assert!(running.restored(), "as good as it was");
+        sleep_saved(running, &spec).await;
+        // One that is never tried is not waited for.
+        std::fs::remove_file(spec.state.join(FOLDERS)).unwrap();
+        for what in ["a state no longer used", "no state"] {
+            let running = with(ch.clone(), slow("fsd")).boot(&spec).await.unwrap_or_else(|err| panic!("{what}: {err:#}"));
+            assert!(!running.restored() && !running.can_save(), "{what}");
+            running.stop().await.unwrap();
+            assert!(state_files(&spec).is_empty(), "{what}");
+        }
+        // And the VMM as the file server.
+        sleep_saved(driver.boot(&spec).await.unwrap(), &spec).await;
+        let err = with(slow("ch"), fsd).boot(&spec).await.err().expect("no word from the VMM");
+        assert!(err.is::<super::super::driver::NothingRan>() && spec.has_state(), "{err:#}");
+        assert_eq!(state_files(&spec), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The harnesses' file server, and no other, is held to their modes; as root in
+    /// its own namespace where it is a user's, or it would not be.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_harnesses_are_served_without_the_right_to_pass_over_their_modes() {
+        assert_eq!(held_to_modes(0, 0), ["--modcaps=-dac_override"]);
+        assert_eq!(held_to_modes(1000, 100), ["--modcaps=-dac_override", "--uid-map=:0:1000:1:", "--gid-map=:0:100:1:"]);
+        let Some((dir, driver, mut spec)) = fake_world() else {
+            eprintln!("SKIPPED: python3 or Landlock is not here: the fake cloud-hypervisor cannot run");
+            return;
+        };
+        for (tag, held) in [("work1", false), (super::super::layer::TAG, true)] {
+            // The last one started is the one whose arguments are kept.
+            spec.shares.push(super::super::driver::Share { tag: tag.into(), path: dir.join("share"), read_only: true });
+            driver.boot(&spec).await.unwrap().stop().await.unwrap();
+            let args = std::fs::read_to_string(spec.instance.join("fsd-args")).unwrap();
+            assert!(args.lines().any(|arg| arg == "--readonly"), "{tag}: {args}");
+            assert_eq!(args.lines().any(|arg| arg == "--modcaps=-dac_override"), held, "{tag}: {args}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A VMM that was not seen to end may yet write its state: it gets no mark of
+    /// what it holds, and a wake does not restore it.
+    #[cfg(unix)]
+    #[test]
+    fn a_state_is_marked_only_once_its_vmm_has_ended() {
+        let state = std::env::temp_dir().join(format!("pill-settle-{}", uuid::Uuid::new_v4().simple())).join("state");
+        for (folders, ended, marked) in [(true, true, true), (true, false, false), (false, true, false)] {
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::write(state.join("state.json"), "whole").unwrap();
+            settle(Ok(()), &state, folders, ended).unwrap();
+            assert_eq!(state.join(FOLDERS).exists(), marked, "folders {folders}, ended {ended}");
+            assert!(state.join("state.json").exists());
+            // One that failed leaves nothing of it, whatever became of its VMM.
+            assert!(settle(Err(anyhow::anyhow!("no")), &state, folders, ended).is_err());
+            assert_eq!(std::fs::read_dir(&state).unwrap().count(), 0, "folders {folders}, ended {ended}");
+        }
+        let _ = std::fs::remove_dir_all(state.parent().unwrap());
     }
 
     /// A VM with a shared folder is saved, its file servers told to hold each file
