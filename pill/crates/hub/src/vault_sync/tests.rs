@@ -5358,8 +5358,9 @@ async fn the_socket_writes_over_no_item_a_source_has() {
     assert!(refused.contains("locked by the Vault password"), "{refused}");
 }
 
-/// #87083 B: the socket's write of a manager's name waits for who holds its
-/// names, and goes by what they left there.
+/// #87083 B: the socket's write of a manager's name has its names until it is
+/// written, so no pull takes one between; and waits for who holds them, going
+/// by what they left there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_sockets_write_waits_for_the_names() {
     let h = Hub::start("socket-put-waits").await;
@@ -5368,6 +5369,19 @@ async fn the_sockets_write_waits_for_the_names() {
     let name = &names[0];
     let prov = keys.provenance(name).unwrap();
     h.owner("vault.source_delete", json!({ "id": gone, "keep_items": true })).await.unwrap();
+
+    // Held up at the vault, right before it writes.
+    let copying = keys.vault_rekey.write().await;
+    let putting = put_on_the_socket(&h, name, "socket-first");
+    at_the_names(&h, 1).await;
+    let next = tokio::time::timeout(std::time::Duration::from_millis(500), names_held(keys, [VaultProvider::OnePassword].into())).await;
+    assert!(next.is_err(), "the names are held until it is written");
+    assert!(!putting.is_finished() && keys.try_secret_raw(name).unwrap().unwrap().0.contains("upstream"), "the premise: not written yet");
+    drop(copying);
+    putting.await.unwrap().expect("the owner's own");
+    assert_eq!(keys.try_secret_raw(name).unwrap().unwrap().0, "socket-first");
+
+    // The other way round.
     let held = names_held(keys, [VaultProvider::OnePassword].into()).await;
     let putting = put_on_the_socket(&h, name, "socket-value");
     at_the_names(&h, 2).await;
@@ -5376,7 +5390,7 @@ async fn the_sockets_write_waits_for_the_names() {
     drop(held);
     let refused = putting.await.unwrap().expect_err("a source has it by then");
     assert!(refused.contains("in a password manager's namespace"), "{refused}");
-    assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("upstream"));
+    assert_eq!(keys.try_secret_raw(name).unwrap().unwrap().0, "socket-first", "as it was");
 }
 
 /// #87032 M2: a password manager's own key is never put nor dropped by its
