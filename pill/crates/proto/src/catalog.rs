@@ -629,15 +629,28 @@ impl Catalog {
     /// ([`CatalogModel::learned_hidden`]) is the member's from then.
     ///
     /// Never past [`CATALOG_MOST`] models named by hand: one that would be
-    /// one more is not added, and one kept only for its refusal stays so.
+    /// one more is not added, and one kept only for its refusal stays so
+    /// ([`Self::follow_keeping`] says whether any was left so).
     pub fn follow(&mut self, models: &BTreeMap<String, String>, format: &str) {
-        self.models.retain(|name, m| models.contains_key(name) || m.source == ModelSource::Discovered || !m.enabled);
+        self.follow_keeping(models, format, &BTreeSet::new());
+    }
+
+    /// [`Self::follow`], with one named by hand in `keep` (a harness turned
+    /// it on for itself) that `models` leaves out kept, off, never gone: it
+    /// counts among those named by hand before any is added. Whether each of
+    /// `models` had room: false where one was left out, or left refused, for
+    /// want of it ([`CATALOG_MOST`]). A catalog already past the bound that
+    /// takes on no more has room for what it has.
+    pub fn follow_keeping(&mut self, models: &BTreeMap<String, String>, format: &str, keep: &BTreeSet<String>) -> bool {
+        self.models.retain(|name, m| models.contains_key(name) || keep.contains(name) || m.source == ModelSource::Discovered || !m.enabled);
         let mut custom = self.custom_count();
+        let mut fit = true;
         for (name, m) in self.models.iter_mut() {
             match models.get(name) {
                 Some(id) => {
                     if m.source == ModelSource::Custom && m.learned_hidden {
                         if custom >= CATALOG_MOST {
+                            fit = false;
                             continue;
                         }
                         custom += 1;
@@ -656,6 +669,7 @@ impl Catalog {
         for (name, id) in models {
             if !self.models.contains_key(name) {
                 if custom >= CATALOG_MOST {
+                    fit = false;
                     continue;
                 }
                 custom += 1;
@@ -663,6 +677,7 @@ impl Catalog {
                 self.models.insert(name.clone(), entry(&id, ModelSource::Custom, true, None, format));
             }
         }
+        fit
     }
 
     /// What was found, merged. A subscription's (`subscription`): a model
@@ -696,10 +711,12 @@ impl Catalog {
     /// [`Self::merge_counted`], with the models found before that are in use
     /// taking the [`DISCOVERED_MOST`] places first, wherever they are listed
     /// now: one in `keep` (a harness turned it on for itself), one whose caps
-    /// a member set and, of a provider's, one that is on. A subscription's
-    /// are on unless turned off, so being on alone says nothing of its use
-    /// there, and would leave no place for one newly listed. One no longer
-    /// listed is gone, in use or not.
+    /// a member set and one switched from how it is found: a provider's that
+    /// is on, a subscription's that is off (by a member, or refused), which
+    /// would be on again if it went and came back. A subscription's are on
+    /// as they are found, so being on alone says nothing of its use there,
+    /// and would leave no place for one newly listed. One no longer listed
+    /// is gone, in use or not.
     pub fn merge_counted_keeping(&mut self, found: &[FoundModel], subscription: bool, format: &str, keep: &BTreeSet<String>) -> MergeStats {
         if found.is_empty() {
             return MergeStats::default();
@@ -724,7 +741,7 @@ impl Catalog {
             let here = self.models.get(name);
             if !subscription && here.is_some_and(|m| m.source == ModelSource::Custom && !m.learned_hidden) {
                 by_hand.push((name, f, id));
-            } else if here.is_some_and(|m| m.source == ModelSource::Discovered && ((!subscription && m.enabled) || m.caps_set || keep.contains(name))) {
+            } else if here.is_some_and(|m| m.source == ModelSource::Discovered && ((m.enabled != subscription) || m.caps_set || keep.contains(name))) {
                 preferred.push((name, f, id));
             } else if regular.len() < DISCOVERED_MOST {
                 regular.push((name, f, id));
@@ -2007,6 +2024,33 @@ mod tests {
         assert!(!c.models.contains_key("model-0999"), "on, and listed past the places left");
     }
 
+    /// A subscription's model turned off, or refused, stays off wherever it
+    /// is listed: gone past the bound, it would be on again once it was back.
+    #[test]
+    fn a_subscriptions_models_turned_off_stay_off_when_listed_past_the_bound() {
+        let mut c = Catalog::default();
+        let all = listing(DISCOVERED_MOST);
+        c.merge(&all, true, "responses");
+        c.models.get_mut("model-0998").unwrap().enabled = false;
+        assert!(c.refuse("model-0999", REFUSED_BY_PLAN));
+        let new: Vec<FoundModel> = (0..100).map(|i| found(&format!("new-{i:04}"))).collect();
+        let longer: Vec<FoundModel> = new.iter().chain(&all).cloned().collect();
+        let off = |c: &Catalog| ["model-0998", "model-0999"].map(|name| (c.models[name].source, c.models[name].enabled, c.models[name].refused.clone()));
+        let was = off(&c);
+        assert_eq!(was, [(ModelSource::Discovered, false, None), (ModelSource::Discovered, false, Some(REFUSED_BY_PLAN.to_owned()))]);
+        for _ in 0..2 {
+            assert_eq!(c.merge_counted(&longer, true, "responses"), MergeStats { kept: DISCOVERED_MOST, listed: DISCOVERED_MOST + 100 });
+            assert_eq!(off(&c), was);
+            assert!(new.iter().all(|f| c.models[&f.name].enabled), "each new one is taken, on");
+            assert!(!c.models.contains_key("model-0997"), "on, and listed past the places left");
+            assert_eq!(c.discovered_count(), DISCOVERED_MOST);
+        }
+        // Listed within the bound again: off all the same.
+        assert_eq!(c.merge_counted(&all, true, "responses"), MergeStats { kept: DISCOVERED_MOST, listed: DISCOVERED_MOST });
+        assert_eq!(off(&c), was);
+        assert!(c.models["model-0997"].enabled);
+    }
+
     /// A catalog that kept `terra` only for its refusal, with `by_hand`
     /// models named by hand, off.
     fn learned_beside(by_hand: usize) -> Catalog {
@@ -2053,6 +2097,52 @@ mod tests {
         let m = &c.models["terra"];
         assert!(m.enabled && m.refused.is_none() && !m.learned_hidden, "{m:?}");
         assert!(!c.models.contains_key("by-hand-000") && !c.models.contains_key("extra"));
+        assert_eq!(c.custom_count(), CATALOG_MOST);
+    }
+
+    #[test]
+    fn following_models_says_whether_each_had_room() {
+        let named = |names: &[&str]| -> BTreeMap<String, String> { names.iter().map(|n| ((*n).to_owned(), String::new())).collect() };
+        let none = BTreeSet::new();
+        let full = learned_beside(CATALOG_MOST);
+        for one in ["terra", "extra"] {
+            let mut c = full.clone();
+            assert!(!c.follow_keeping(&named(&[one]), "responses", &none), "no room for {one}");
+            assert_eq!(c, full);
+            // One named by hand that was on is let go of: room for it.
+            c.models.get_mut("by-hand-000").unwrap().enabled = true;
+            assert!(c.follow_keeping(&named(&[one]), "responses", &none));
+            assert!(c.models[one].enabled && !c.models[one].learned_hidden && !c.models.contains_key("by-hand-000"));
+            assert_eq!(c.custom_count(), CATALOG_MOST);
+        }
+        // Past the bound from before there was one: what it has is kept or
+        // let go of, and only one more is refused.
+        let mut c = learned_beside(CATALOG_MOST + 2);
+        assert!(c.follow_keeping(&named(&["by-hand-000", "by-hand-001"]), "responses", &none));
+        assert_eq!(c.custom_count(), CATALOG_MOST + 2);
+        assert!(c.follow_keeping(&named(&["by-hand-000"]), "responses", &none));
+        assert_eq!((c.custom_count(), c.models.contains_key("by-hand-001")), (CATALOG_MOST + 1, false));
+        assert!(!c.follow_keeping(&named(&["by-hand-000", "extra"]), "responses", &none));
+        assert_eq!(c.custom_count(), CATALOG_MOST + 1);
+    }
+
+    /// One a harness turned on for itself stays, off, when the member's list
+    /// leaves it out, and its place is not given to another.
+    #[test]
+    fn following_models_counts_the_ones_kept_before_adding_any() {
+        let mut c = learned_beside(CATALOG_MOST);
+        c.models.get_mut("by-hand-000").unwrap().enabled = true;
+        let keep = BTreeSet::from(["by-hand-000".to_owned(), "never-there".to_owned()]);
+        let extra: BTreeMap<String, String> = [("extra".to_owned(), String::new())].into();
+        assert!(!c.follow_keeping(&extra, "responses", &keep));
+        assert!(!c.models["by-hand-000"].enabled);
+        assert!(!c.models.contains_key("extra") && !c.models.contains_key("never-there"));
+        assert_eq!(c.custom_count(), CATALOG_MOST);
+        // One fewer: both.
+        c.models.remove("by-hand-001");
+        c.models.get_mut("by-hand-000").unwrap().enabled = true;
+        assert!(c.follow_keeping(&extra, "responses", &keep));
+        assert!(!c.models["by-hand-000"].enabled && c.models["extra"].enabled);
         assert_eq!(c.custom_count(), CATALOG_MOST);
     }
 

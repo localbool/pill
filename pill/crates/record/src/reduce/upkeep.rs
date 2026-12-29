@@ -148,16 +148,14 @@ pub(crate) fn apply_account_update(ctx: &mut Ctx, a: &AccountUpdate) -> R<Output
             if catalog.models.is_empty() {
                 catalog = pill_proto::catalog::Catalog { discovery: catalog.discovery.take(), ..Default::default() };
             }
-            catalog.follow(&members, &row.format);
             // One named by hand that the member's list leaves out is gone
             // from the catalog, unless a harness turned it on for itself:
-            // then it stays, off, as theirs to keep.
-            for (model, entry) in &row.catalog.models {
-                if wanted.contains_key(model) && !catalog.models.contains_key(model) {
-                    let mut kept = entry.clone();
-                    kept.enabled = false;
-                    catalog.models.insert(model.clone(), kept);
-                }
+            // then it stays, off, as theirs to keep, and counts among those
+            // named by hand. One more of those than there may be is refused,
+            // with nothing of the change kept.
+            let keep: BTreeSet<String> = wanted.keys().cloned().collect();
+            if !catalog.follow_keeping(&members, &row.format, &keep) {
+                return invalid(format!("an account has at most {} custom models", pill_proto::catalog::CATALOG_MOST));
             }
         }
         // What it serves: the member's list, and what each harness on it

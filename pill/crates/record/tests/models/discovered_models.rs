@@ -761,6 +761,59 @@ fn a_provider_past_the_bound_still_takes_models_named_by_hand() {
     w.ok(w.member(), account_set("Huge", "by-hand-005", true));
 }
 
+/// The provider's `models` set, as `api_provider.update` or, the same,
+/// `account.update`.
+fn models_set(name: &str, models: &[&str]) -> [Command; 2] {
+    let models: BTreeMap<String, String> = models.iter().map(|m| ((*m).to_owned(), String::new())).collect();
+    [
+        Command::ApiProviderUpdate(ApiProviderUpdate { name: name.into(), label: None, base_url: None, wire: None, models: Some(models.clone()), harnesses: None, verify: false, credential: None, key: None, secret_ref: None }),
+        Command::AccountUpdate(AccountUpdate { account: name.into(), plan: None, format: None, address: None, credential: None, models: Some(models), billed_by_use: None }),
+    ]
+}
+
+/// A provider's own list of models naming one more by hand than there may
+/// be is refused, and nothing changes; so is one put in the place of a model
+/// a harness turned on for itself, which stays.
+#[test]
+fn a_providers_models_never_name_more_by_hand_than_there_may_be() {
+    use pill_proto::catalog::CATALOG_MOST;
+    let mut w = World::new();
+    every_harness(&mut w);
+    w.ok(w.member(), api_provider("Router", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &[]));
+    for n in 0..CATALOG_MOST {
+        w.ok(w.member(), account_set("Router", &format!("by-hand-{n:03}"), false));
+    }
+    let too_many = Rejected::Invalid { reason: "an account has at most 400 custom models".into() };
+    let was = account(&w, "Router");
+    assert_eq!((was.catalog.custom_count(), was.models.len()), (CATALOG_MOST, 0));
+    for set in models_set("Router", &["one-more"]) {
+        assert_eq!(w.refused(w.member(), set), too_many);
+        assert_eq!(account(&w, "Router"), was);
+    }
+
+    // On for every harness, and for OpenCode by its own choice.
+    w.ok(w.member(), account_set("Router", "by-hand-000", true));
+    w.ok(w.member(), harness_set("opencode", &["by-hand-000"]));
+    let chosen = |w: &World| w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().routing.harness_models["opencode"].values().any(|models| models.get("by-hand-000") == Some(&true));
+    assert!(chosen(&w));
+    let was = account(&w, "Router");
+    assert!(was.catalog.models["by-hand-000"].enabled);
+    for set in models_set("Router", &["one-more"]) {
+        assert_eq!(w.refused(w.member(), set), too_many, "OpenCode's keeps its place");
+        assert_eq!(account(&w, "Router"), was);
+    }
+
+    // Room for one: it is added, and OpenCode's stays, off for the rest.
+    w.ok(w.member(), Command::AccountRemoveModel(AccountRemoveModel { account: "Router".into(), model: "by-hand-001".into() }));
+    let [set, _] = models_set("Router", &["one-more"]);
+    w.ok(w.member(), set);
+    let now = account(&w, "Router");
+    assert_eq!(now.models.keys().map(String::as_str).collect::<Vec<_>>(), ["by-hand-000", "one-more"]);
+    assert!(!now.catalog.models["by-hand-000"].enabled && now.catalog.models["one-more"].enabled);
+    assert_eq!(now.catalog.custom_count(), CATALOG_MOST);
+    assert!(chosen(&w));
+}
+
 /// `list` with each of `last` moved to the end, past the bound.
 fn put_last(list: &[FoundModel], last: &[&str]) -> Vec<FoundModel> {
     let is_last = |f: &&FoundModel| last.contains(&f.name.as_str());

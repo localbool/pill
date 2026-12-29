@@ -780,3 +780,35 @@ fn a_harness_never_makes_refusals_a_members_past_as_many_as_there_may_be() {
     assert!(both.iter().all(|m| chosen["codex"]["account"][*m] && !catalog.models[*m].learned_hidden && catalog.models[*m].refused.is_none()), "{chosen:?}");
     assert_eq!(catalog.custom_count(), CATALOG_MOST);
 }
+
+/// The same, by the account's own list of models: one more named by hand,
+/// or a refusal made the member's, is refused, and nothing of it is kept.
+#[test]
+fn an_accounts_models_never_name_more_by_hand_than_there_may_be() {
+    use pill_proto::catalog::CATALOG_MOST;
+    let mut w = world();
+    learned_beside(&mut w, &["gpt-6.1-terra"], CATALOG_MOST);
+    let too_many = Rejected::Invalid { reason: "an account has at most 400 custom models".into() };
+    let update = |models: BTreeMap<String, String>| {
+        Command::AccountUpdate(AccountUpdate { account: "Codex".into(), plan: Some("Pro".into()), format: None, address: None, credential: None, models: Some(models), billed_by_use: None })
+    };
+    let was = account(&w, "Codex");
+    assert!(was.catalog.models["gpt-6.1-terra"].refused.is_some());
+    for one_more in ["gpt-6.1-terra", "one-more"] {
+        let mut models = was.models.clone();
+        models.insert(one_more.into(), String::new());
+        assert_eq!(w.refused(w.member(), update(models)), too_many, "{one_more}");
+        assert_eq!(account(&w, "Codex"), was, "{one_more}: the plan asked with it is not kept either");
+        assert!(w.store.find::<Model>("one-more").unwrap().is_none());
+    }
+    // In place of one that was on: there is room.
+    let mut models = was.models.clone();
+    models.remove("by-hand-000");
+    models.insert("gpt-6.1-terra".into(), String::new());
+    w.ok(w.member(), update(models));
+    let now = account(&w, "Codex");
+    let entry = &now.catalog.models["gpt-6.1-terra"];
+    assert!(entry.enabled && entry.refused.is_none() && !entry.learned_hidden, "{entry:?}");
+    assert!(now.models.contains_key("gpt-6.1-terra") && !now.catalog.models.contains_key("by-hand-000"));
+    assert_eq!((now.catalog.custom_count(), now.plan.as_str()), (CATALOG_MOST, "Pro"));
+}
