@@ -9916,8 +9916,9 @@ mod outward_reach_tests {
     const NOW: Millis = 1_800_000_000_000;
 
     /// An outward action is told to who may write it: a project's thread its
-    /// own project's alone, one outside projects those it sees, the member and
-    /// the hub each, and a thread that is not there none.
+    /// own project's alone, one outside projects those it sees, none of a sealed
+    /// one's, the member and the hub each, and a contact's conversation or a
+    /// thread that is not there none.
     #[test]
     fn an_outward_action_is_touched_only_where_it_may_be_written() {
         let mut store = SqliteStore::in_memory().unwrap();
@@ -9934,7 +9935,7 @@ mod outward_reach_tests {
         };
         send(&mut store, &member, "harness.add", json!({ "name": "a-harness", "version": "1" }));
         let mut threads = Vec::new();
-        for project in [Some("A"), Some("B"), None] {
+        for project in [Some("A"), Some("B"), None, Some("Sealed"), None] {
             let project = project.map(|name| made(send(&mut store, &member, "project.create", json!({ "name": name }))));
             let id = made(send(&mut store, &member, "thread.create", json!({ "title": "Buy", "harness": "a-harness", "project": project })));
             threads.push(Actor::Thread { thread: id.parse().unwrap() });
@@ -9946,9 +9947,25 @@ mod outward_reach_tests {
                 other => panic!("{other:?}"),
             })
             .collect();
+        // The fourth's project is sealed now, and the fifth a contact's.
+        let sealed = made(send(&mut store, &member, "compartment.create", json!({ "name": "Apart", "sealed": true })));
+        send(&mut store, &member, "project.set_compartment", json!({ "project": actions[3].project, "compartment": sealed }));
+        let Actor::Thread { thread: contacts } = &threads[4] else { panic!("{:?}", threads[4]) };
+        let tag = json!({ "session_context": "message_assistant", "contact_id": "ctc_01ARZ3NDEKTSV4RRFFQ69G5FA1", "contact_name": "Noor", "contact_tier": "trusted", "line": "iMessage" });
+        store.conn.execute("UPDATE r_thread SET body = json_set(body, '$.assistant', json(?2)) WHERE id = ?1", [contacts.as_str(), &tag.to_string()]).unwrap();
+        assert!(store.find::<Thread>(contacts.as_str()).unwrap().unwrap().assistant.is_some(), "the premise: a contact's");
         let gone = Actor::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap() };
-        for (who, touches) in [(&threads[0], [true, false, false]), (&threads[1], [false, true, false]), (&threads[2], [true, true, true]), (&member, [true; 3]), (&Actor::Hub, [true; 3]), (&gone, [false; 3])] {
-            assert_eq!([0, 1, 2].map(|n: usize| store.outward_may_touch(who, &actions[n]).unwrap()), touches, "{who:?}");
+        for (who, touches) in [
+            (&threads[0], [true, false, false, false, false]),
+            (&threads[1], [false, true, false, false, false]),
+            (&threads[2], [true, true, true, false, true]),
+            (&threads[3], [false, false, false, true, false]),
+            (&threads[4], [false; 5]),
+            (&member, [true; 5]),
+            (&Actor::Hub, [true; 5]),
+            (&gone, [false; 5]),
+        ] {
+            assert_eq!([0, 1, 2, 3, 4].map(|n: usize| store.outward_may_touch(who, &actions[n]).unwrap()), touches, "{who:?}");
         }
     }
 }

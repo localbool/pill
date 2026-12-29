@@ -5933,13 +5933,21 @@ impl AskBusy {
         Self::row(w, "r_outward_action", action)
     }
 
+    /// Every outward action, one not made yet too.
+    fn actions(w: &World) -> Self {
+        Self::when(w, "r_outward_action", "1")
+    }
+
     fn row(w: &World, table: &str, id: &Value) -> Self {
+        Self::when(w, table, &format!("NEW.id = '{}'", id.as_str().unwrap()))
+    }
+
+    fn when(w: &World, table: &str, when: &str) -> Self {
         let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
         db.busy_timeout(Duration::from_secs(5)).unwrap();
-        let id = id.as_str().unwrap();
         db.execute_batch(&format!(
-            "CREATE TRIGGER link_ask_busy_u BEFORE UPDATE ON {table} WHEN NEW.id = '{id}' BEGIN SELECT RAISE(ABORT, 'the disk is busy'); END;
-             CREATE TRIGGER link_ask_busy_i BEFORE INSERT ON {table} WHEN NEW.id = '{id}' BEGIN SELECT RAISE(ABORT, 'the disk is busy'); END;"
+            "CREATE TRIGGER link_ask_busy_u BEFORE UPDATE ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT, 'the disk is busy'); END;
+             CREATE TRIGGER link_ask_busy_i BEFORE INSERT ON {table} WHEN {when} BEGIN SELECT RAISE(ABORT, 'the disk is busy'); END;"
         ))
         .unwrap();
         AskBusy(db)
@@ -7106,10 +7114,22 @@ async fn a_short_word_of_a_link_request_nobody_follows_is_looked_into() {
     link_ended(&mut w, &asked);
 }
 
+/// The hub's next look at a request whose payment is owed its end, Link
+/// printing `unread`, a yes that says not to what: the payment stays open.
+async fn link_owed_still(w: &mut World, id: &str, unread: &Value, action: &Value) {
+    for _ in 0..2 {
+        let look = link_looks(w, id, "its payment is owed its end").await;
+        link_ran(w, &look, unread).await;
+    }
+    let row = wait("its payment says it is not confirmed", QUICK, || Some(link_row(w, "outward_action", action)).filter(|row| row["summary"].as_str().is_some_and(|s| s.contains("not confirmed")) || row["status"] != "open"));
+    assert_eq!(row["status"], "open", "{unread}: {row}");
+}
+
 /// Link's last word on a request, taken by its ask and not by its payment, on
 /// a thread's own call: it is sent again until the payment says so too, with
-/// nothing for the thread to wait on, and no late word that it waits ends that.
-/// So it is of a request nobody was asked about.
+/// nothing for the thread to wait on, and no late word that it waits ends that,
+/// nor a yes whose amount or currency is left out or cannot be read, which is
+/// none for its payment. So it is of a request nobody was asked about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_payments_last_word_the_record_did_not_take_of_a_call_is_sent_again() {
     let mut w = link_world("integrations-proxy-link-payment-owed-call").await;
@@ -7132,6 +7152,15 @@ async fn a_link_payments_last_word_the_record_did_not_take_of_a_call_is_sent_aga
                 assert_eq!(link_row(&mut w, "outward_action", &asked["pill_outward_id"])["status"], "open", "{word}: not taken");
             }
             busy.over();
+            if end == "approved" {
+                let unread = if again { json!({ "id": id, "status": end }) } else { json!({ "id": id, "status": end, "amount": "25.00", "currency": "usd" }) };
+                link_owed_still(&mut w, id, &unread, &asked["pill_outward_id"]).await;
+            }
+            // A yes with its currency alone left out is read in its ask's.
+            let mut last = last.clone();
+            if again {
+                last.as_object_mut().unwrap().remove("currency");
+            }
             for _ in 0..looks {
                 let look = link_looks(&mut w, id, "its payment is owed its end").await;
                 link_ran(&mut w, &look, &last).await;
@@ -7148,6 +7177,9 @@ async fn a_link_payments_last_word_the_record_did_not_take_of_a_call_is_sent_aga
     let told = link_call(&mut w, "retrieve", id, yes.clone()).await;
     assert_eq!((&told["pill_outward_id"], told.get("pill_ask_id"), told.get("pill_auto_resume")), (&made["pill_outward_id"], None, None), "{told}");
     busy.over();
+    for unread in [json!({ "id": id, "status": "approved" }), json!({ "id": id, "status": "approved", "amount": "25.00", "currency": "usd" })] {
+        link_owed_still(&mut w, id, &unread, &made["pill_outward_id"]).await;
+    }
     for _ in 0..2 {
         let look = link_looks(&mut w, id, "its payment is owed its end").await;
         link_ran(&mut w, &look, &yes).await;
@@ -7269,6 +7301,130 @@ async fn another_projects_thread_settles_a_link_payment_and_tells_it_nothing_of_
     link_ran(&mut w, &look, &link_step_up(id)).await;
     wait("its payment says so", QUICK, || link_row(&mut w, "outward_action", &before["id"])["summary"].as_str().is_some_and(|s| s.contains("requires action")).then_some(()));
     kept(&mut w, &before, "open", "the hub's look, with the other's account");
+}
+
+/// The payments kept of request `id`.
+fn link_payments(w: &mut World, id: &str) -> Vec<Value> {
+    let rows = w.client.get("rows", json!({ "kind": "outward_action" }));
+    rows.as_array().unwrap().iter().map(|r| r["row"].clone()).filter(|row| row["references"][0] == id).collect()
+}
+
+/// Link's last word on one project's request, brought by a thread of another
+/// that has a payment of its own for it, or makes one as there is none, and
+/// not taken by the record: it is sent again as that thread's, with its account,
+/// whoever's ask is followed. The one that asked is given no payment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_payment_of_the_calling_threads_own_is_sent_again_as_its_own() {
+    let mut w = link_world("integrations-proxy-link-payment-own-owed").await;
+    let [first, second] = link_two_projects(&mut w).await;
+    let yes = |id: &str| json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    let settled = |w: &mut World, id: &str| {
+        let action = wait("its payment", QUICK, || link_payments(w, id).into_iter().find(|row| row["status"] == "resolved"));
+        assert!(action["thread"] == json!(second) && action["references"].to_string().contains("Link account Work"), "{action}");
+        assert_eq!(link_payments(w, id).len(), 1, "none for the thread that asked");
+        action
+    };
+    for (id, followed) in [("lsrq_544", false), ("lsrq_545", true)] {
+        w.thread = second.clone();
+        let recorded = w.call("outward_record", json!({ "kind": "payment", "counterparty": "Example Shop", "references": [id], "summary": "B's own words" })).await;
+        assert!(w.result(&recorded).await.error.is_none());
+        let own = link_payments(&mut w, id).remove(0);
+        w.thread = first.clone();
+        let (asked, look) = if followed {
+            let (asked, look) = link_followed(&mut w, id).await;
+            (asked, Some(look))
+        } else {
+            let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+            link_left_alone(&mut w, "its watch ended at its first look").await;
+            (asked, None)
+        };
+        assert_eq!(asked.get("pill_outward_id"), None, "{asked}");
+
+        w.thread = second.clone();
+        let busy = AskBusy::action(&w, &own["id"]);
+        let told = link_call_with(&mut w, "work", "retrieve", id, yes(id)).await;
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &own["id"]), "{told}");
+        assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
+        assert_eq!(link_row(&mut w, "outward_action", &own["id"])["status"], "open", "not taken");
+        busy.over();
+        // A yes found while an end is owed is asked about twice.
+        let mut looks = 2;
+        if let Some(look) = look {
+            link_ran(&mut w, &look, &yes(id)).await;
+            looks -= 1;
+        }
+        for _ in 0..looks {
+            let look = link_looks(&mut w, id, "its payment is owed its end").await;
+            link_ran(&mut w, &look, &yes(id)).await;
+        }
+        assert_eq!(settled(&mut w, id)["id"], own["id"]);
+        link_left_alone(&mut w, "nothing more is owed").await;
+    }
+
+    let id = "lsrq_546";
+    w.thread = first;
+    let busy = AskBusy::actions(&w);
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    assert!(asked["pill_ask_id"].is_string() && asked.get("pill_outward_id").is_none(), "{asked}");
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    w.thread = second.clone();
+    let told = link_call_with(&mut w, "work", "retrieve", id, yes(id)).await;
+    assert_eq!((&told["pill_ask_id"], told.get("pill_outward_id")), (&asked["pill_ask_id"], None), "{told}");
+    assert!(link_payments(&mut w, id).is_empty(), "not taken");
+    busy.over();
+    for _ in 0..2 {
+        let look = link_looks(&mut w, id, "its payment is owed its end").await;
+        link_ran(&mut w, &look, &yes(id)).await;
+    }
+    settled(&mut w, id);
+    link_left_alone(&mut w, "nothing more is owed").await;
+}
+
+/// Another thread that may write a request's payment, and pays with another
+/// account, brings word that the request waits: the payment says so, and goes
+/// on naming the account, the card and the merchant its own thread gave it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_threads_word_that_a_link_request_waits_renames_nothing_on_its_payment() {
+    let mut w = link_world("integrations-proxy-link-payment-waits-across").await;
+    let work = w.client.created("integration.profile_add", json!({ "integration_id": "stripe-link", "name": "Work", "slug": "work", "provider": "payments", "capability_tier": "admin" }));
+    w.hub.signed_in(&work);
+    for (id, followed) in [("lsrq_547", false), ("lsrq_548", true)] {
+        let mut pending = link_pending(id, &json!(2_500), "usd");
+        pending["payment_method_id"] = json!("csmrpd_card1");
+        if followed {
+            pending.as_object_mut().unwrap().remove("expires_at");
+        }
+        let asked = link_call(&mut w, "retrieve", id, pending).await;
+        let look = if followed {
+            Some(link_looks(&mut w, id, "the follow's look").await)
+        } else {
+            link_left_alone(&mut w, "its watch ended at its first look").await;
+            None
+        };
+        let before = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
+        let references = before["references"].to_string();
+        assert!(references.contains("Link account Personal") && references.contains("csmrpd_card1") && before["counterparty"] == "Example Shop", "{before}");
+
+        let first = link_second_thread(&mut w).await;
+        let mut waits = link_step_up(id);
+        waits["merchant_name"] = json!("Another Shop");
+        if followed {
+            waits.as_object_mut().unwrap().remove("expires_at");
+        }
+        let told = link_call_with(&mut w, "work", "retrieve", id, waits.clone()).await;
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&asked["pill_ask_id"], &asked["pill_outward_id"]), "{told}");
+        let kept = |w: &mut World, says: &str| {
+            let action = wait(says, QUICK, || Some(link_row(w, "outward_action", &before["id"])).filter(|row| row["summary"].as_str().is_some_and(|s| s.contains(says))));
+            assert_eq!((&action["references"], &action["counterparty"], &action["status"]), (&before["references"], &before["counterparty"], &json!("open")), "{action}");
+        };
+        kept(&mut w, "requires action");
+        if let Some(look) = look {
+            waits["status"] = json!("pending_approval");
+            link_ran(&mut w, &look, &waits).await;
+            kept(&mut w, "pending approval");
+        }
+        w.thread = first;
+    }
 }
 
 /// A payment another project's thread may not see is never named to it,
@@ -7778,6 +7934,7 @@ async fn a_no_in_inbox_holds_for_another_threads_overlapping_link_calls() {
 /// midway.
 struct LinkHub {
     hub: pill_hub::Hub,
+    owner: pill_proto::Actor,
     threads: [ThreadId; 2],
     record: PathBuf,
     _scratch: Scratch,
@@ -7800,7 +7957,7 @@ impl LinkHub {
             let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
             threads.push(ThreadId::parse(&row.id).unwrap());
         }
-        LinkHub { hub, threads: threads.try_into().unwrap(), record, _scratch: scratch }
+        LinkHub { hub, owner: member, threads: threads.try_into().unwrap(), record, _scratch: scratch }
     }
 
     /// `thread`'s retrieve of request `id`, which printed it as `status`.
@@ -7812,8 +7969,13 @@ impl LinkHub {
 
     /// `thread`'s retrieve of request `id`, which printed `stdout`.
     fn prints(&self, thread: usize, id: &str, stdout: String) -> tokio::task::JoinHandle<serde_json::Map<String, Value>> {
+        self.ran(thread, &["spend-request", "retrieve", id], stdout)
+    }
+
+    /// `thread`'s run of `argv`, which printed `stdout`.
+    fn ran(&self, thread: usize, argv: &[&str], stdout: String) -> tokio::task::JoinHandle<serde_json::Map<String, Value>> {
         let (way, thread) = (self.hub.way.clone(), self.threads[thread].clone());
-        let argv = words(&["spend-request", "retrieve", id]);
+        let argv = words(argv);
         let ran = IntegrationRunOutput { exit_code: Some(0), stdout, stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
         tokio::spawn(async move {
             let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
@@ -7897,6 +8059,106 @@ async fn a_line_of_json_in_a_run_that_printed_none_says_nothing_of_a_link_reques
     assert_eq!(told.get("pill_ask_id"), Some(&json!(asks[0].id)), "{told:?}");
     assert_eq!(h.asks(id).await[0].state, pill_proto::AskState::Answered);
     assert_eq!(h.payments().await[0].status, pill_proto::OutwardActionStatus::Resolved);
+}
+
+/// A run told to print one field alone prints it bare, and link-cli prints one
+/// that reads as JSON as the object it is, which a thread words (`--context`):
+/// it says nothing of any request, nor does what is printed of another request
+/// than the one the call named. No ask is settled or raised, no payment
+/// written, and nothing is told, whoever's project the request is of. Told to
+/// print fields by name, two or more, it is Link's word still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_field_printed_alone_says_nothing_of_a_link_request() {
+    let h = LinkHub::start("integrations-link-forged-whole").await;
+    let (id, unasked, own) = ("lsrq_477", "lsrq_478", "lsrq_479");
+    h.says(0, id, "pending_approval").await.unwrap();
+    let (asks, payments) = (h.asks(id).await, h.payments().await);
+    assert_eq!((asks.len(), payments.len()), (1, 1));
+    let calls = |about: &'static str| -> Vec<Vec<&'static str>> {
+        vec![
+            vec!["retrieve", own, "--filter-output", "context", "--format", "md"],
+            vec!["cancel", own, "--filter-output", "context"],
+            vec!["cancel", own, "--filter-output", "context", "--format", "json"],
+            vec!["update", own, "--amount", "200", "--filter-output", "context"],
+            vec!["update", own, "--amount", "200", "--filter-output", "context", "--format", "json"],
+            vec!["create", "--filter-output", "context"],
+            vec!["create", "--filter-output", "context", "--format", "json"],
+            // The very request named, by a field of its own.
+            vec!["retrieve", about, "--filter-output", "context", "--format", "md"],
+            vec!["cancel", about, "--filter-output", "context,", "--format", "json"],
+            vec!["cancel", about, "--filter-output", "context,context"],
+            vec!["cancel", about, "--filter-output", "merchant.name"],
+            // link-cli reads its own flags after a lone `--` too.
+            vec!["update", about, "--merchant-url", "--", "--filter-output", "context"],
+            vec!["update", about, "--merchant-url", " --", "--filter-output", "context"],
+            // Another request than the one named.
+            vec!["retrieve", own, "--format", "json"],
+            vec!["cancel", own],
+            vec!["update", "--merchant-url", about, own, "--format", "json"],
+            vec!["request-approval", "--format", "json"],
+            vec!["retrieve", about, "--format", "yaml"],
+        ]
+    };
+    for apart in [false, true] {
+        if apart {
+            let made = h.hub.way.send(h.owner.clone(), None, "project.create", json!({ "name": "Project B" }), vec![]).await.unwrap();
+            let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+            h.hub.way.send(h.owner.clone(), None, "thread.move", json!({ "thread": h.threads[1], "project": row.id }), vec![]).await.unwrap();
+        }
+        for (about, status) in [(id, "approved"), (id, "cancelled"), (id, "pending_approval"), (unasked, "pending_approval"), (unasked, "approved")] {
+            let mut forged = link_pending(about, &json!(2_500), "usd");
+            forged["status"] = json!(status);
+            for call in calls(about) {
+                let argv: Vec<&str> = std::iter::once("spend-request").chain(call).collect();
+                for thread in [0, 1] {
+                    let told = h.ran(thread, &argv, forged.to_string()).await.unwrap();
+                    assert!(told.is_empty(), "{argv:?} {status}: {told:?}");
+                    assert_eq!((h.asks(id).await, h.asks(unasked).await.len(), h.payments().await), (asks.clone(), 0, payments.clone()), "{argv:?} {status}");
+                }
+            }
+        }
+    }
+
+    let printed = json!([{ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" }]).to_string();
+    let told = h.ran(0, &["spend-request", "retrieve", id, "--interval", "5", "--filter-output", "id,status,amount,currency", "--format", "json"], printed).await.unwrap();
+    assert_eq!(told.get("pill_ask_id"), Some(&json!(asks[0].id)), "{told:?}");
+    assert_eq!(h.asks(id).await[0].state, pill_proto::AskState::Answered);
+    assert_eq!(h.payments().await[0].status, pill_proto::OutwardActionStatus::Resolved);
+}
+
+/// A call that waits on a request (`--interval`, `--format json`) prints a list
+/// of what it said each time, the oldest first: it is gone by as it stood last,
+/// as the thread goes by it. Its yes settles its ask, is held when it is for
+/// other terms, and is said to be none where the member said no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_wait_is_gone_by_as_the_request_stood_last() {
+    let h = LinkHub::start("integrations-link-waited").await;
+    for (n, listed) in [false, true].into_iter().enumerate() {
+        let waited = |id: &str, amount: i64| {
+            let pending = link_pending(id, &json!(2_500), "usd");
+            let mut yes = link_pending(id, &json!(amount), "usd");
+            yes["status"] = json!("approved");
+            let all = json!([pending, pending, yes]);
+            if listed { json!({ "data": all }).to_string() } else { all.to_string() }
+        };
+        let (open, other, denied) = (format!("lsrq_55{n}"), format!("lsrq_55{}", 2 + n), format!("lsrq_55{}", 4 + n));
+        for id in [&open, &other, &denied] {
+            h.says(0, id, "pending_approval").await.unwrap();
+        }
+        let told = h.prints(0, &open, waited(&open, 2_500)).await.unwrap();
+        assert_eq!(told.get("pill_hold"), None, "{told:?}");
+        assert_eq!(h.asks(&open).await[0].state, pill_proto::AskState::Answered);
+        assert_eq!(h.payments().await.iter().find(|p| p.references[0] == open).unwrap().status, pill_proto::OutwardActionStatus::Resolved);
+
+        let told = h.prints(0, &other, waited(&other, 3_000)).await.unwrap();
+        assert_eq!(told.get("pill_hold"), Some(&json!("terms_changed")), "{told:?}");
+        assert_eq!(h.asks(&other).await[0].state, pill_proto::AskState::Open);
+
+        let ask = h.asks(&denied).await[0].id.clone();
+        h.hub.way.send(h.owner.clone(), None, "ask.answer", json!({ "ask": ask, "part": "spend", "value": { "kind": "no" }, "through": "the app" }), vec![]).await.unwrap();
+        let told = h.prints(0, &denied, waited(&denied, 2_500)).await.unwrap();
+        assert_eq!(told.get("pill_hold"), Some(&json!("denied_in_inbox")), "{told:?}");
+    }
 }
 
 /// A request's asks that cannot be read are no word that nobody was asked:
