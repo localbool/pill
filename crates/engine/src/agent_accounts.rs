@@ -1728,9 +1728,11 @@ impl AgentAccounts {
         match target {
             // Written only where the Keychain says it holds none, so `was` is
             // the file's, though the Keychain didn't answer when it was read.
+            // With none, the Keychain was tried first, and may have made the
+            // item though it said it had not.
             ClaudeCredsTarget::File => match &was.0 {
                 Some(was) => write_claude_creds_file(&claude.store, was),
-                None => remove_if_exists(&claude.store.creds_file()),
+                None => self.remove_claude_credentials(claude).await,
             },
             #[cfg(target_os = "macos")]
             ClaudeCredsTarget::Keychain => {
@@ -3499,15 +3501,17 @@ impl AgentAccounts {
 
     /// Undo [`Self::write_claude_credentials`] where it found no login: what it
     /// made in the Keychain goes, and any file, though the Keychain refuses.
-    #[cfg(target_os = "macos")]
     async fn remove_claude_credentials(
         &self,
         LockedClaude { store, .. }: &LockedClaude,
     ) -> Result<(), EngineError> {
+        #[cfg(target_os = "macos")]
         let item = match &store.keychain_service {
             Some(service) => keychain::delete_credentials(service).await,
             None => Ok(()),
         };
+        #[cfg(not(target_os = "macos"))]
+        let item = Ok(());
         let file = remove_if_exists(&store.creds_file());
         item.and(file)
     }
@@ -4279,7 +4283,11 @@ mod keychain {
             (Some(0 | ITEM_NOT_FOUND), ..) => Ok(()),
             (_, _, stderr) => Err(EngineError::Other(format!(
                 "Keychain delete failed: {}",
-                stderr.trim()
+                if stderr.trim().is_empty() {
+                    "unknown error"
+                } else {
+                    stderr.trim()
+                }
             ))),
         }
     }
@@ -5844,8 +5852,9 @@ mod tests {
     /// A stand-in for `security`, whose one item is in `item`, by what is in
     /// its dir besides: `silent` (its lookup fails, or never ends where that
     /// says `hang`), `denied` (the secret isn't shown), `readonly` (nothing is
-    /// added or deleted), `mutes` (it is `silent` once something is added).
-    /// Every verb it is given is in `verbs`.
+    /// added or deleted, for what that says), `mutes` (it is `silent` once
+    /// something is added), `late` (what is added is said not to be). Every
+    /// verb it is given is in `verbs`.
     #[cfg(target_os = "macos")]
     struct FakeKeychain {
         dir: tempfile::TempDir,
@@ -5873,9 +5882,9 @@ mod tests {
                        [ \"$last\" = -w ] || exit 0\n\
                        [ ! -f denied ] && cat item; exit ;;\n\
                      esac\n\
-                     [ ! -f readonly ] || {{ echo refused >&2; exit 1; }}\n\
+                     [ ! -f readonly ] || {{ cat readonly >&2; exit 1; }}\n\
                      case \"$verb\" in\n\
-                     add-generic-password) printf %s \"$last\" > item; [ ! -f mutes ] || : > silent; exit 0 ;;\n\
+                     add-generic-password) printf %s \"$last\" > item; [ ! -f mutes ] || : > silent; [ ! -f late ]; exit ;;\n\
                      delete-generic-password) rm item || exit 44; exit ;;\n\
                      esac\nexit 1\n",
                     dir.path().display()
@@ -5997,10 +6006,32 @@ mod tests {
             assert_eq!((&was.0, was.1.is_some()), (&before, true));
             fake.unset("silent");
             // So that with no file there it is not the Keychain's either.
-            fake.set("readonly", "");
+            fake.set("readonly", "refused");
             fake.replace_in_vain(&was, &keychain_login("new")).await;
             assert_eq!(fake.held(), [None, before]);
         }
+    }
+
+    /// A Keychain that made the item though it said it had not is left without
+    /// it, as is the file that was written in its place.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_login_the_keychain_took_after_all_is_taken_away_too() {
+        let fake = FakeKeychain::new().await;
+        fake.set("late", "");
+        let store = fake.config.claude_store();
+        let was = fake.accounts.read_claude_credentials(&store).await;
+        assert_eq!(was, (None, None));
+        let new = keychain_login("new");
+        let claude = fake.accounts.lock_claude().await.unwrap();
+        let written = fake.accounts.write_claude_credentials(&claude, &new).await;
+        assert!(matches!(written, Ok(ClaudeCredsTarget::File)));
+        assert_eq!(fake.held(), [Some(new.clone()), Some(new.clone())]);
+        drop(claude);
+        fake.unset("item");
+        std::fs::remove_file(fake.config.claude_creds_file()).unwrap();
+        fake.replace_in_vain(&was, &new).await;
+        assert_eq!(fake.held(), [None, None]);
     }
 
     /// A login replaced in the Keychain is put back there though it no longer
@@ -6029,11 +6060,15 @@ mod tests {
         let login = keychain_login("new");
         fake.set("item", &login);
         fake.write_file(&login);
-        fake.set("readonly", "");
-        let refused = fake.accounts.remove_claude_credentials(&claude).await;
-        let err = refused.unwrap_err().to_string();
-        assert!(err.contains("Keychain delete failed: refused"), "{err}");
-        assert_eq!(fake.held(), [Some(login.clone()), None]);
+        for (says, told) in [("refused", "refused"), ("", "unknown error")] {
+            fake.set("readonly", says);
+            fake.write_file(&login);
+            let refused = fake.accounts.remove_claude_credentials(&claude).await;
+            let err = refused.unwrap_err().to_string();
+            let told = format!("Keychain delete failed: {told}");
+            assert!(err.contains(&told), "{err}");
+            assert_eq!(fake.held(), [Some(login.clone()), None]);
+        }
         fake.unset("readonly");
         fake.write_file(&login);
         fake.accounts

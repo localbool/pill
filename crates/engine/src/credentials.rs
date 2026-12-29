@@ -36,10 +36,11 @@
 //!   token) is left alone; (3) else an `anthropic-key` grant (the user's own
 //!   API key) becomes `ANTHROPIC_API_KEY`; else the run fails with Claude's
 //!   own not-logged-in error. A native login the grant displaces is backed up
-//!   (`{data_dir}/cloud/claude-native-credentials.json`) and restored when the
-//!   grant goes away. The dir a grant was written in is remembered
+//!   with the dir it was in (`{data_dir}/cloud/claude-native-credentials.json`)
+//!   and restored there, and nowhere else, when the grant goes away. Each dir a
+//!   grant was written in is remembered until it is out of there again
 //!   (`{data_dir}/cloud/claude-credentials-dir`): settings changed while the
-//!   engine was down may name another, and it is taken out of the first too.
+//!   engine was down may name another.
 //! - **GitHub**: a `github` grant — a one-hour GitHub App installation token
 //!   for the session repository (the user's own GitHub token never leaves the
 //!   vault; the vault keeps a session on the login it started with, and a grant
@@ -65,7 +66,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use zeron_harness::claude::refresh_lock::{LoginStore, same_dir};
@@ -1154,29 +1155,98 @@ fn claude_native_backup(config: &BrokerConfig) -> PathBuf {
         .join("claude-native-credentials.json")
 }
 
-/// Names the dir [`write_managed_claude`] last wrote a login in.
+/// A native login that a grant displaced, and the dir it goes back to.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct DisplacedLogin {
+    dir: PathBuf,
+    login: Value,
+}
+
+/// What [`claude_native_backup`] holds: one login a dir. An engine before kept
+/// one alone and not whose, which is the dir's it wrote in: the first there is
+/// a record of, else the one of now.
+fn displaced_claude_logins(config: &BrokerConfig) -> Vec<DisplacedLogin> {
+    match read_json(&claude_native_backup(config)) {
+        Some(login @ Value::Object(_)) => {
+            let first = recorded_claude_dirs(config).into_iter().next();
+            let dir = first.unwrap_or_else(|| config.claude_config_dir.clone());
+            vec![DisplacedLogin { dir, login }]
+        }
+        Some(logins) => serde_json::from_value(logins).unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+fn displaced_claude_login(config: &BrokerConfig, dir: &Path) -> Option<Value> {
+    let mut logins = displaced_claude_logins(config).into_iter();
+    logins
+        .find(|displaced| same_dir(&displaced.dir, dir))
+        .map(|displaced| displaced.login)
+}
+
+/// Keep `login` as what a grant displaced in `dir`, or nothing as that; what
+/// is kept of other dirs stays.
+fn keep_displaced_claude_login(
+    config: &BrokerConfig,
+    dir: &Path,
+    login: Option<Value>,
+) -> Result<(), crate::EngineError> {
+    let before = displaced_claude_logins(config);
+    let mut logins = before.clone();
+    logins.retain(|displaced| !same_dir(&displaced.dir, dir));
+    logins.extend(login.map(|login| DisplacedLogin {
+        dir: dir.to_owned(),
+        login,
+    }));
+    if logins == before {
+        return Ok(());
+    }
+    let file = claude_native_backup(config);
+    if logins.is_empty() {
+        return Ok(std::fs::remove_file(file)?);
+    }
+    let bytes =
+        serde_json::to_vec(&logins).map_err(|err| crate::EngineError::Other(err.to_string()))?;
+    write_private_atomic(&file, &bytes)
+}
+
+/// [`keep_displaced_claude_login`] of nothing. Returns whether none is kept.
+fn forget_displaced_claude_login(config: &BrokerConfig, dir: &Path) -> bool {
+    let forgotten = keep_displaced_claude_login(config, dir, None);
+    if let Err(err) = &forgotten {
+        tracing::warn!(error = %err,
+            "credentials: can't remove the backup of a native Claude login that is no longer needed");
+    }
+    forgotten.is_ok()
+}
+
+/// Names the dirs [`write_managed_claude`] wrote a login in that may be there
+/// still.
 fn claude_dir_marker(config: &BrokerConfig) -> PathBuf {
     config.data_dir.join("cloud").join("claude-credentials-dir")
 }
 
-fn recorded_claude_dir(config: &BrokerConfig) -> Option<PathBuf> {
-    serde_json::from_slice(&std::fs::read(claude_dir_marker(config)).ok()?).ok()
+/// What [`claude_dir_marker`] says: a list, or one dir alone.
+fn recorded_claude_dirs(config: &BrokerConfig) -> Vec<PathBuf> {
+    match read_json(&claude_dir_marker(config)) {
+        Some(Value::String(dir)) => vec![dir.into()],
+        Some(dirs) => serde_json::from_value(dirs).unwrap_or_default(),
+        None => Vec::new(),
+    }
 }
 
-/// The dir an earlier engine wrote a login in, where Claude Code has since
-/// been told of another.
-fn earlier_claude_dir(config: &BrokerConfig) -> Option<PathBuf> {
-    recorded_claude_dir(config).filter(|dir| !same_dir(dir, &config.claude_config_dir))
-}
-
-fn record_claude_dir(config: &BrokerConfig) {
-    let dir = &config.claude_config_dir;
-    if recorded_claude_dir(config).as_ref() == Some(dir) {
+fn record_claude_dirs(config: &BrokerConfig, dirs: &[PathBuf]) {
+    if recorded_claude_dirs(config) == dirs {
         return;
     }
-    let recorded = serde_json::to_vec(dir)
-        .map_err(|err| crate::EngineError::Other(err.to_string()))
-        .and_then(|bytes| write_private_atomic(&claude_dir_marker(config), &bytes));
+    let marker = claude_dir_marker(config);
+    let recorded = if dirs.is_empty() {
+        std::fs::remove_file(marker).map_err(crate::EngineError::from)
+    } else {
+        serde_json::to_vec(dirs)
+            .map_err(|err| crate::EngineError::Other(err.to_string()))
+            .and_then(|bytes| write_private_atomic(&marker, &bytes))
+    };
     if let Err(err) = recorded {
         tracing::warn!(error = %err,
             "credentials: can't record where the vault Claude login is; it stays there if Claude \
@@ -1186,13 +1256,13 @@ fn record_claude_dir(config: &BrokerConfig) {
 
 /// Write the grant as `claudeAiOauth` (empty refresh token), preserving
 /// sibling keys; back up a native login it displaces, and take a grant out of
-/// the dir an earlier engine wrote one in. Returns whether the file now holds
+/// any other dir an engine wrote one in. Returns whether the file now holds
 /// the grant.
 fn write_managed_claude(config: &BrokerConfig, grant: &Grant) -> bool {
-    let backup = claude_native_backup(config);
-    // One that can't be taken out stays recorded, and the backup its own.
-    let left_behind =
-        earlier_claude_dir(config).is_some_and(|dir| !clear_managed_claude_in(&dir, Some(&backup)));
+    let own = &config.claude_config_dir;
+    // One that can't be taken out stays recorded, and what it displaced kept.
+    let mut dirs = recorded_claude_dirs(config);
+    dirs.retain(|dir| !same_dir(dir, own) && !clear_managed_claude_in(config, dir));
     let path = claude_credentials_file(config);
     let mut value = match read_json_guarded(&path) {
         Ok(value) => value.unwrap_or_else(|| json!({})),
@@ -1205,45 +1275,37 @@ fn write_managed_claude(config: &BrokerConfig, grant: &Grant) -> bool {
     let Some(map) = value.as_object_mut() else {
         return false;
     };
+    let native = map
+        .get("claudeAiOauth")
+        .filter(|oauth| is_native_claude_oauth(oauth));
+    let displaces = native.is_some();
+    // An earlier grant's stays what it was. With no login there the user has
+    // signed out since, and none goes back.
+    let displaced = match native {
+        Some(native) => Some(native.clone()),
+        None if holds_managed_claude(map) => displaced_claude_login(config, own),
+        None => None,
+    };
+    if let Err(err) = keep_displaced_claude_login(config, own, displaced) {
+        tracing::warn!(error = %err,
+            "credentials: cannot back up the native Claude login; leaving this folder's login as it is");
+        return false;
+    }
+    if displaces {
+        tracing::warn!(
+            "credentials: a vault Claude grant replaces this sandbox's own Claude \
+             login; the native login was backed up and returns if the grant goes away"
+        );
+    }
+    // Ahead of the login, so that one is never there unrecorded.
+    dirs.push(own.clone());
+    record_claude_dirs(config, &dirs);
     let desired = claude_oauth_json(grant);
     if map.get("claudeAiOauth") == Some(&desired) {
-        if !left_behind {
-            record_claude_dir(config);
-        }
         return true;
     }
-    if let Some(native) = map.get("claudeAiOauth")
-        && is_native_claude_oauth(native)
-    {
-        if left_behind {
-            tracing::warn!(
-                "credentials: a vault Claude login in the folder used before can't be removed; \
-                 leaving this one's native login in place"
-            );
-            return false;
-        }
-        // Over an older one, if any: no vault login is left that displaced it.
-        match serde_json::to_vec(native)
-            .map_err(|err| crate::EngineError::Other(err.to_string()))
-            .and_then(|bytes| write_private_atomic(&backup, &bytes))
-        {
-            Ok(()) => tracing::warn!(
-                "credentials: a vault Claude grant replaces this sandbox's own Claude \
-                 login; the native login was backed up and returns if the grant goes away"
-            ),
-            Err(err) => {
-                tracing::warn!(error = %err,
-                    "credentials: cannot back up the native Claude login; leaving it in place");
-                return false;
-            }
-        }
-    }
     map.insert("claudeAiOauth".into(), desired);
-    // Ahead of the login, so that one is never there unrecorded.
-    if !left_behind {
-        record_claude_dir(config);
-    }
-    let written = private_dir(&config.claude_config_dir)
+    let written = private_dir(own)
         .map_err(crate::EngineError::from)
         .and_then(|()| {
             serde_json::to_vec_pretty(&value)
@@ -1261,6 +1323,10 @@ fn write_managed_claude(config: &BrokerConfig, grant: &Grant) -> bool {
         }
         Err(err) => {
             tracing::warn!(error = %err, "credentials: failed to write the Claude login");
+            // It is there still: nothing was displaced.
+            if displaces {
+                forget_displaced_claude_login(config, own);
+            }
             false
         }
     }
@@ -1268,39 +1334,41 @@ fn write_managed_claude(config: &BrokerConfig, grant: &Grant) -> bool {
 
 /// Drop a vault-managed `claudeAiOauth` (empty refresh token), restoring a
 /// backed-up native login if one was displaced; a native login is untouched.
-/// So in the dir Claude Code keeps its sign-in in, and in the one an earlier
-/// engine wrote a grant in, whose the backup then is.
+/// So in the dir Claude Code keeps its sign-in in, and in every other an
+/// engine wrote a grant in. One it can't be taken out of stays recorded.
 fn clear_managed_claude(config: &BrokerConfig) {
-    let backup = claude_native_backup(config);
-    let earlier = earlier_claude_dir(config);
-    let own = clear_managed_claude_in(
-        &config.claude_config_dir,
-        earlier.is_none().then_some(&*backup),
-    );
-    if earlier.map_or(own, |dir| clear_managed_claude_in(&dir, Some(&backup))) {
-        let _ = std::fs::remove_file(claude_dir_marker(config));
+    let own = &config.claude_config_dir;
+    let mut dirs = recorded_claude_dirs(config);
+    if own.exists() && !dirs.iter().any(|dir| same_dir(dir, own)) {
+        dirs.push(own.clone());
     }
+    let left: Vec<_> = dirs
+        .into_iter()
+        .filter(|dir| !clear_managed_claude_in(config, dir))
+        .collect();
+    record_claude_dirs(config, &left);
 }
 
-/// [`clear_managed_claude`] in `dir`, whose login `backup` is, if any. Returns
-/// whether no vault login is left there, as far as can be seen.
-fn clear_managed_claude_in(dir: &Path, backup: Option<&Path>) -> bool {
+/// [`clear_managed_claude`] in `dir`. Returns whether nothing is left to be
+/// done there: neither a vault login, as far as can be seen, nor the backup of
+/// a native one.
+fn clear_managed_claude_in(config: &BrokerConfig, dir: &Path) -> bool {
     let path = dir.join(".credentials.json");
     let mut value = match read_json_guarded(&path) {
         Ok(Some(value)) => value,
-        Ok(None) => return true,
+        // A dir that is away (a disk not mounted) may come back with its login.
+        Ok(None) if !dir.exists() => return false,
+        Ok(None) => json!({}),
         Err(()) => return false,
     };
     let Some(map) = value.as_object_mut() else {
         return false;
     };
-    let managed = map
-        .get("claudeAiOauth")
-        .is_some_and(|oauth| oauth.is_object() && !is_native_claude_oauth(oauth));
-    if !managed {
-        return true;
+    // The user has signed in anew since, or out: what was displaced is nobody's.
+    if !holds_managed_claude(map) {
+        return forget_displaced_claude_login(config, dir);
     }
-    match backup.and_then(read_json) {
+    match displaced_claude_login(config, dir) {
         Some(native) => {
             map.insert("claudeAiOauth".into(), native);
         }
@@ -1313,11 +1381,8 @@ fn clear_managed_claude_in(dir: &Path, backup: Option<&Path>) -> bool {
         .and_then(|bytes| write_private_atomic(&path, &bytes));
     match result {
         Ok(()) => {
-            if let Some(backup) = backup {
-                let _ = std::fs::remove_file(backup);
-            }
             tracing::info!("credentials: removed the vault Claude login");
-            true
+            forget_displaced_claude_login(config, dir)
         }
         Err(err) => {
             tracing::warn!(error = %err, "credentials: failed to clear the Claude login");
@@ -1347,6 +1412,13 @@ pub fn discard_managed_credentials(config: &BrokerConfig) {
         let _ = std::fs::remove_file(&hosts);
     }
     clear_managed_claude(config);
+    // Whatever is kept still, of a dir that can't be cleared now, was the
+    // other device's.
+    if let Err(err) = std::fs::remove_file(claude_native_backup(config))
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %err, "credentials: failed to remove the backup of a native Claude login");
+    }
 }
 
 /// `claudeAiOauth` for a vault grant. `refreshToken` is present and EMPTY:
@@ -1366,6 +1438,13 @@ fn is_native_claude_oauth(oauth: &Value) -> bool {
     oauth["refreshToken"]
         .as_str()
         .is_some_and(|token| !token.trim().is_empty())
+}
+
+/// Whether a credentials file's `claudeAiOauth` is a login, and no native one.
+fn holds_managed_claude(credentials: &serde_json::Map<String, Value>) -> bool {
+    credentials
+        .get("claudeAiOauth")
+        .is_some_and(|oauth| oauth.is_object() && !is_native_claude_oauth(oauth))
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -1844,8 +1923,12 @@ mod tests {
                 if then == "written" {
                     let held = file(&next).unwrap();
                     assert_eq!(held["claudeAiOauth"]["accessToken"], "new", "{case}");
-                    let recorded = recorded_claude_dir(&next);
-                    assert_eq!(recorded.as_ref(), Some(&next.claude_config_dir), "{case}");
+                    let recorded = recorded_claude_dirs(&next);
+                    assert_eq!(
+                        recorded,
+                        std::slice::from_ref(&next.claude_config_dir),
+                        "{case}"
+                    );
                     clear_managed_claude(&next);
                 }
                 assert_eq!(file(&next).as_ref(), Some(&theirs), "{case}");
@@ -1863,58 +1946,246 @@ mod tests {
     fn a_native_login_made_since_is_left_where_an_earlier_engine_wrote() {
         let tmp = tempfile::tempdir().unwrap();
         let [first, next] = ["a", "b"].map(|dir| broker_config(tmp.path(), dir));
-        let login = |token: &str| json!({ "claudeAiOauth": { "accessToken": token, "refreshToken": token } });
-        let file = |config: &BrokerConfig| read_json(&claude_credentials_file(config));
-        let hold = |config: &BrokerConfig, login: &Value| {
-            std::fs::create_dir_all(&config.claude_config_dir).unwrap();
-            std::fs::write(claude_credentials_file(config), login.to_string()).unwrap();
-        };
-        hold(&first, &login("old"));
+        hold_login(&first, Some(&native_login("old")));
         assert!(write_managed_claude(&first, &grant("vault")));
-        hold(&first, &login("since"));
-        hold(&next, &login("b"));
+        hold_login(&first, Some(&native_login("since")));
+        hold_login(&next, Some(&native_login("b")));
         assert!(write_managed_claude(&next, &grant("new")));
-        assert_eq!(file(&first), Some(login("since")));
+        assert_eq!(held_login(&first), Some(native_login("since")));
         clear_managed_claude(&next);
         assert_eq!(
-            (file(&first), file(&next)),
-            (Some(login("since")), Some(login("b")))
+            (held_login(&first), held_login(&next)),
+            (Some(native_login("since")), Some(native_login("b")))
         );
         assert!(!claude_dir_marker(&next).exists());
     }
 
-    /// While the login an earlier engine wrote can't be taken out, it stays
-    /// recorded and what it displaced stays its own: a native login in the
-    /// dir of now is not displaced too, and nothing else is put in its place.
-    #[test]
-    fn an_earlier_dir_that_cannot_be_cleared_stays_recorded() {
-        let tmp = tempfile::tempdir().unwrap();
-        let [first, next] = ["a", "b"].map(|dir| broker_config(tmp.path(), dir));
-        let login = |token: &str| json!({ "claudeAiOauth": { "accessToken": token, "refreshToken": token } });
-        for (config, token) in [(&first, "a"), (&next, "b")] {
-            std::fs::create_dir(&config.claude_config_dir).unwrap();
-            std::fs::write(claude_credentials_file(config), login(token).to_string()).unwrap();
-        }
-        assert!(write_managed_claude(&first, &grant("vault")));
-        let (at, next_at) = (
-            claude_credentials_file(&first),
-            claude_credentials_file(&next),
-        );
-        let vaults = std::fs::read(&at).unwrap();
-        std::fs::write(&at, "{").unwrap();
-        assert!(!write_managed_claude(&next, &grant("new")));
-        assert_eq!(read_json(&next_at), Some(login("b")));
-        // With no native login there it is written, and cleared as its own.
-        std::fs::remove_file(&next_at).unwrap();
-        assert!(write_managed_claude(&next, &grant("new")));
-        clear_managed_claude(&next);
-        assert_eq!(read_json(&next_at), Some(json!({})));
-        assert_eq!(recorded_claude_dir(&next), Some(first.claude_config_dir));
+    fn native_login(token: &str) -> Value {
+        json!({ "claudeAiOauth": { "accessToken": token, "refreshToken": token } })
+    }
 
-        std::fs::write(&at, vaults).unwrap();
-        clear_managed_claude(&next);
-        assert_eq!(read_json(&at), Some(login("a")));
-        assert!(!claude_dir_marker(&next).exists());
+    /// Has the credentials file of `config` hold `login`, or be none.
+    fn hold_login(config: &BrokerConfig, login: Option<&Value>) {
+        let file = claude_credentials_file(config);
+        std::fs::create_dir_all(&config.claude_config_dir).unwrap();
+        match login {
+            Some(login) => std::fs::write(file, login.to_string()).unwrap(),
+            None => std::fs::remove_file(file).unwrap(),
+        }
+    }
+
+    fn held_login(config: &BrokerConfig) -> Option<Value> {
+        read_json(&claude_credentials_file(config))
+    }
+
+    /// A native login that a vault's displaced in one dir goes to no other:
+    /// neither one the user has replaced or signed out of since, nor by the
+    /// backup of an engine that didn't say whose it was.
+    #[test]
+    fn a_displaced_login_never_goes_to_another_dir() {
+        for since in [Some(native_login("since")), Some(json!({})), None] {
+            for then in ["cleared", "discarded", "cleared first"] {
+                for earlier_format in [false, true] {
+                    let tmp = tempfile::tempdir().unwrap();
+                    let [first, next] = ["a", "b"].map(|dir| broker_config(tmp.path(), dir));
+                    let case =
+                        format!("since: {since:?}, {then}, earlier format: {earlier_format}");
+                    hold_login(&first, Some(&native_login("old")));
+                    assert!(write_managed_claude(&first, &grant("vault")), "{case}");
+                    if earlier_format {
+                        let raw = native_login("old")["claudeAiOauth"].to_string();
+                        std::fs::write(claude_native_backup(&first), raw).unwrap();
+                        let dir = serde_json::to_vec(&first.claude_config_dir).unwrap();
+                        std::fs::write(claude_dir_marker(&first), dir).unwrap();
+                    }
+                    hold_login(&first, since.as_ref());
+                    if then == "cleared first" {
+                        clear_managed_claude(&next);
+                        assert!(!claude_native_backup(&next).exists(), "{case}");
+                    }
+                    assert!(write_managed_claude(&next, &grant("new")), "{case}");
+                    assert!(!claude_native_backup(&next).exists(), "{case}");
+                    match then {
+                        "discarded" => discard_managed_credentials(&next),
+                        _ => clear_managed_claude(&next),
+                    }
+                    assert_eq!(held_login(&next), Some(json!({})), "{case}");
+                    assert_eq!(held_login(&first), since, "{case}");
+                    assert!(!claude_native_backup(&next).exists(), "{case}");
+                    assert!(!claude_dir_marker(&next).exists(), "{case}");
+                }
+            }
+        }
+    }
+
+    /// A user who signs out while a vault login is there is not signed in
+    /// again by the login it displaced, once the next grant goes.
+    #[test]
+    fn a_login_signed_out_of_is_not_put_back() {
+        for signed_out in [Some(json!({})), None] {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = broker_config(tmp.path(), "a");
+            hold_login(&config, Some(&native_login("old")));
+            assert!(write_managed_claude(&config, &grant("vault")));
+            // The next grant of the same login keeps what the first displaced.
+            assert!(write_managed_claude(&config, &grant("renewed")));
+            assert!(claude_native_backup(&config).exists());
+            hold_login(&config, signed_out.as_ref());
+            assert!(write_managed_claude(&config, &grant("new")));
+            assert!(!claude_native_backup(&config).exists());
+            clear_managed_claude(&config);
+            assert_eq!(held_login(&config), Some(json!({})));
+        }
+    }
+
+    /// An engine before kept what it displaced without its dir, and recorded
+    /// none: it goes back where its grant is.
+    #[test]
+    fn a_login_an_earlier_engine_displaced_is_put_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = broker_config(tmp.path(), "a");
+        for renewed in [false, true] {
+            hold_login(
+                &config,
+                Some(&json!({ "claudeAiOauth": claude_oauth_json(&grant("vault")) })),
+            );
+            let raw = native_login("old")["claudeAiOauth"].to_string();
+            write_private_atomic(&claude_native_backup(&config), raw.as_bytes()).unwrap();
+            assert!(!renewed || write_managed_claude(&config, &grant("new")));
+            clear_managed_claude(&config);
+            assert_eq!(held_login(&config), Some(native_login("old")), "{renewed}");
+            assert!(!claude_native_backup(&config).exists(), "{renewed}");
+        }
+    }
+
+    /// A native login whose place a grant then can't take is not kept twice.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_that_was_not_displaced_is_not_backed_up() {
+        let tmp = tempfile::tempdir().unwrap();
+        // So deep that the file can be read, and the longer name it is written
+        // by first can't be made: by no user, root neither.
+        let deep = libc::PATH_MAX as usize - 1 - "/.credentials.json".len();
+        let mut dir = tmp.path().to_owned();
+        while dir.as_os_str().len() + 1 < deep {
+            let left = deep - dir.as_os_str().len() - 1;
+            dir.push("d".repeat(left.min(200)));
+        }
+        let config = BrokerConfig {
+            claude_config_dir: dir,
+            ..broker_config(tmp.path(), "a")
+        };
+        hold_login(&config, Some(&native_login("own")));
+        assert!(!write_managed_claude(&config, &grant("vault")));
+        assert_eq!(held_login(&config), Some(native_login("own")));
+        assert!(!claude_native_backup(&config).exists());
+    }
+
+    /// While the login an earlier engine wrote can't be taken out, its dir
+    /// stays recorded, beside the one of now, and what it displaced is kept:
+    /// each is cleared once it can be, whichever is first.
+    #[test]
+    fn each_dir_that_cannot_be_cleared_stays_recorded() {
+        for displaced in [true, false] {
+            for first_back in [true, false] {
+                let tmp = tempfile::tempdir().unwrap();
+                let [first, next, last] = ["a", "b", "c"].map(|dir| broker_config(tmp.path(), dir));
+                let case = format!("displaced: {displaced}, first back: {first_back}");
+                let was = |token: &str| {
+                    if displaced {
+                        native_login(token)
+                    } else {
+                        json!({})
+                    }
+                };
+                let [a, b] = [&first, &next].map(|config| config.claude_config_dir.clone());
+                hold_login(&first, Some(&was("a")));
+                hold_login(&next, Some(&was("b")));
+                assert!(write_managed_claude(&first, &grant("vault")), "{case}");
+                let vaults = held_login(&first).unwrap();
+                std::fs::write(claude_credentials_file(&first), "{").unwrap();
+                assert!(write_managed_claude(&next, &grant("new")), "{case}");
+                assert!(write_managed_claude(&next, &grant("new")), "{case}");
+                assert_eq!(
+                    recorded_claude_dirs(&next),
+                    [a.clone(), b.clone()],
+                    "{case}"
+                );
+                let news = held_login(&next).unwrap();
+                std::fs::write(claude_credentials_file(&next), "{").unwrap();
+                clear_managed_claude(&last);
+                assert_eq!(
+                    recorded_claude_dirs(&last),
+                    [a.clone(), b.clone()],
+                    "{case}"
+                );
+
+                let mut back = [(&first, &vaults, "a", &a), (&next, &news, "b", &b)];
+                if !first_back {
+                    back.reverse();
+                }
+                let [(one, ones, its, _), (other, others, the_others, left)] = back;
+                hold_login(one, Some(ones));
+                clear_managed_claude(&last);
+                assert_eq!(held_login(one), Some(was(its)), "{case}");
+                assert_eq!(
+                    recorded_claude_dirs(&last),
+                    std::slice::from_ref(left),
+                    "{case}"
+                );
+                hold_login(other, Some(others));
+                clear_managed_claude(&last);
+                assert_eq!(held_login(other), Some(was(the_others)), "{case}");
+                assert_eq!(held_login(one), Some(was(its)), "{case}");
+                assert!(!claude_dir_marker(&last).exists(), "{case}");
+                assert!(!claude_native_backup(&last).exists(), "{case}");
+            }
+        }
+    }
+
+    /// A dir that is away is not a clean one: its vault login is taken out
+    /// and its own put back when it is there again. A discarded identity
+    /// keeps no login of it meanwhile.
+    #[test]
+    fn a_dir_that_is_away_gets_its_login_back() {
+        for discarded in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let [first, next] = ["a", "b"].map(|dir| broker_config(tmp.path(), dir));
+            hold_login(&first, Some(&native_login("a")));
+            hold_login(&next, Some(&native_login("b")));
+            assert!(write_managed_claude(&first, &grant("vault")));
+            let away = tmp.path().join("away");
+            std::fs::rename(&first.claude_config_dir, &away).unwrap();
+            assert!(write_managed_claude(&next, &grant("new")));
+            if discarded {
+                discard_managed_credentials(&next);
+                assert!(!claude_native_backup(&next).exists());
+            } else {
+                clear_managed_claude(&next);
+            }
+            assert_eq!(held_login(&next), Some(native_login("b")));
+            assert!(!first.claude_config_dir.exists());
+            std::fs::rename(&away, &first.claude_config_dir).unwrap();
+            clear_managed_claude(&next);
+            let back = if discarded {
+                json!({})
+            } else {
+                native_login("a")
+            };
+            assert_eq!(held_login(&first), Some(back), "{discarded}");
+            assert!(!claude_dir_marker(&next).exists());
+            assert!(!claude_native_backup(&next).exists());
+        }
+    }
+
+    /// A device with no Claude Code login at all has nothing recorded.
+    #[test]
+    fn a_device_without_a_login_has_nothing_recorded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = broker_config(tmp.path(), "a");
+        clear_managed_claude(&config);
+        discard_managed_credentials(&config);
+        assert!(!claude_dir_marker(&config).exists() && !config.claude_config_dir.exists());
     }
 
     /// One dir told of by another path is no other: its login isn't taken out
@@ -1927,7 +2198,6 @@ mod tests {
         let grant = grant("vault");
         assert!(write_managed_claude(&first, &grant));
         std::os::unix::fs::symlink(&first.claude_config_dir, &next.claude_config_dir).unwrap();
-        assert_eq!(earlier_claude_dir(&next), None);
         // A file written anew is another one.
         let written = |config: &BrokerConfig| {
             let file = std::fs::metadata(claude_credentials_file(config)).unwrap();
@@ -1936,7 +2206,7 @@ mod tests {
         let before = written(&first);
         assert!(write_managed_claude(&next, &grant));
         assert_eq!(written(&first), before, "not written again");
-        assert_eq!(recorded_claude_dir(&next), Some(next.claude_config_dir));
+        assert_eq!(recorded_claude_dirs(&next), [next.claude_config_dir]);
     }
 
     #[tokio::test]

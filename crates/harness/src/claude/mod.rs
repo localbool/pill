@@ -2093,25 +2093,43 @@ fn has_managed_unwrapped_helper() -> bool {
     !managed_helpers(managed_folder()).is_empty() || macos_mdm_profile_present()
 }
 
-/// Says [`helpers_warning`] in the log, of a launch with `signing` whose home names
-/// `headers` as its [`HEADERS_HELPER`], or none. An empty profile is told of whichever way signs
-/// the host in: it is what is pinned that is gone by, as a pair of keys may be the CLI's to sign
-/// by where [`aws_sign_in`] has a profile (one half the home's, the other the process's).
+/// Whether anything on this host says that it uses AWS: a provider there that is on, one of AWS'
+/// files, though it can't be read, or a variable that says whose account signs.
+fn uses_aws(managed: &std::collections::BTreeMap<String, String>, home: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> bool {
+    let has = |name: &str| managed.get(name).cloned().unwrap_or_else(|| own_env(home, env, name));
+    let mut names = AWS_KEYS_ENV.into_iter().chain([AWS_PROFILE_ENV, MACHINE_ADDRESS_ENV]).chain(WEB_IDENTITY_ENV).chain(CONTAINER_ENV).chain([CONTAINER_PATH_ENV]);
+    let absent = |why: std::io::Error| matches!(why.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
+    let there = |at: &str| at != NO_FILE && std::fs::metadata(at).map_or_else(|why| !absent(why), |_| true);
+    is_at_aws(has) || names.any(|name| !has(name).trim().is_empty()) || launch_aws_files(managed, home, env).iter().any(|(_, at)| there(at))
+}
+
+/// Says [`warning_of_helpers`] in the log.
 fn warn_of_helpers(managed: &std::collections::BTreeMap<String, String>, home: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>, headers: &str, signing: &[(&'static str, String)]) {
     if signing.is_empty() {
         return;
     }
-    let theirs = managed_helpers(managed_folder());
-    // An administrator's goes over it.
-    let homes: &[&str] = if headers.trim().is_empty() || theirs.contains(&HEADERS_HELPER) { &[] } else { &[HEADERS_HELPER] };
-    let profiles = macos_mdm_profile_present();
-    if theirs.is_empty() && !profiles && homes.is_empty() {
-        return;
-    }
-    let unread = !unread_aws_files(managed, home, env).is_empty();
-    if let Some(warning) = helpers_warning(managed, &theirs, profiles, homes, signing, aws_tools_sign_in(managed, home, env), unread) {
+    if let Some(warning) = warning_of_helpers(&managed_helpers(managed_folder()), macos_mdm_profile_present(), managed, home, env, headers, signing) {
         tracing::warn!(target: "zeron_harness::claude", "{warning}");
     }
+}
+
+/// [`helpers_warning`] of a launch with `signing` whose home names `headers` as its
+/// [`HEADERS_HELPER`], or none, where an administrator's settings name `theirs`, and a management
+/// profile may name others (`profiles`). An empty profile is told of whichever way signs
+/// the host in: it is what is pinned that is gone by, as a pair of keys may be the CLI's to sign
+/// by where [`aws_sign_in`] has a profile (one half the home's, the other the process's).
+///
+/// Nothing is said of a management profile alone on a host that has nothing of AWS'
+/// ([`uses_aws`]): most say no helper, and it would be told so on every launch. So neither is one
+/// that only its machine's role signs in (a Mac at EC2) and that says so nowhere.
+fn warning_of_helpers(theirs: &[&str], profiles: bool, managed: &std::collections::BTreeMap<String, String>, home: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>, headers: &str, signing: &[(&'static str, String)]) -> Option<String> {
+    // An administrator's goes over it.
+    let homes: &[&str] = if headers.trim().is_empty() || theirs.contains(&HEADERS_HELPER) { &[] } else { &[HEADERS_HELPER] };
+    if theirs.is_empty() && homes.is_empty() && !(profiles && uses_aws(managed, home, env)) {
+        return None;
+    }
+    let unread = !unread_aws_files(managed, home, env).is_empty();
+    helpers_warning(managed, theirs, profiles, homes, signing, aws_tools_sign_in(managed, home, env), unread)
 }
 
 /// The home's `helper`, run by `script` ([`helper_script`]): by name, as it may be where no
@@ -10203,6 +10221,59 @@ mod access_tests {
             let told: Vec<_> = said.iter().filter(|line| line.contains(HEADERS_HELPER)).map(|line| line.split_once("by `env ").unwrap().1.split_once(" aws ...`").unwrap().0).collect();
             assert_eq!(told, want.map(|want| want.join(" ")).into_iter().collect::<Vec<_>>(), "{host}");
         }
+    }
+
+    /// A management profile alone, which may name no helper at all, is spoken of only on a host
+    /// that uses AWS, and there where a helper would go wrong. One that is named always is.
+    #[cfg(unix)]
+    #[test]
+    fn a_management_profile_alone_is_told_of_only_where_aws_is_used() {
+        let nothing = std::collections::BTreeMap::new();
+        let default = "[default]\naws_access_key_id = x\naws_secret_access_key = s\n";
+        let region = "[default]\nregion = us-east-1\n";
+        let web = [(WEB_IDENTITY_ENV[0], "arn:own"), (WEB_IDENTITY_ENV[1], "/own/token")];
+        // What each host has of AWS', its config among it, and whether a helper goes wrong there.
+        for (host, config, given, uses, wrong) in [
+            ("nothing", None, &[][..], false, true),
+            ("blank names", None, &[(AWS_PROFILE_ENV, ""), (CONTAINER_ENV[0], " ")], false, true),
+            ("files that are said to be none", None, &[(AWS_FILES_ENV[0], NO_FILE), (AWS_FILES_ENV[1], NO_FILE)], false, true),
+            ("no home", None, &[("HOME", NO_FILE)], false, true),
+            ("a config of a region alone", Some(region), &[], true, true),
+            ("an empty config", Some(""), &[], true, true),
+            ("a file that cannot be read", None, &[(AWS_FILES_ENV[1], "/")], true, true),
+            ("a profile that is not there", None, &[(AWS_PROFILE_ENV, "gone")], true, true),
+            ("half a web identity", None, &web[..1], true, true),
+            ("a machine's address", None, &[(MACHINE_ADDRESS_ENV, "http://own")], true, true),
+            ("a provider that is on", None, &[("CLAUDE_CODE_USE_BEDROCK", "1")], true, true),
+            ("its default profile", Some(default), &[], true, false),
+            ("a pair of keys", None, &PAIR, true, false),
+            ("a web identity", None, &web, true, false),
+            ("a container", None, &[(CONTAINER_ENV[0], "http://own")], true, false),
+        ] {
+            let folder = tempfile::tempdir().unwrap();
+            if let Some(config) = config {
+                std::fs::create_dir(folder.path().join(".aws")).unwrap();
+                std::fs::write(folder.path().join(".aws/config"), config).unwrap();
+            }
+            let mut env = signed_in_chat(folder.path(), &[&[("HOME", folder.path().to_str().unwrap())], given].concat()).env;
+            env.get_mut(crate::SCRUB_ENV).unwrap().push_str(&format!("\n{}\n{CONTAINER_PATH_ENV}", CONTAINER_ENV.join("\n")));
+            assert_eq!(uses_aws(&nothing, &nothing, &env), uses, "{host}");
+            let signing = given_back_env(true, &nothing, &nothing, &env);
+            assert!(!signing.is_empty(), "{host}");
+            let told = |theirs: &[&str], profiles: bool, headers: &str| warning_of_helpers(theirs, profiles, &nothing, &nothing, &env, headers, &signing);
+            let alone = told(&[], true, "");
+            assert_eq!(alone.is_some(), uses && wrong, "{host}: {alone:?}");
+            assert!(alone.is_none_or(|said| said.contains("management profile")), "{host}");
+            assert_eq!(told(&[], false, ""), None, "{host}");
+            for profiles in [false, true] {
+                assert_eq!(told(&["awsCredentialExport"], profiles, "").is_some(), wrong, "{host}");
+                assert_eq!(told(&[], profiles, "x").is_some(), wrong, "{host}");
+            }
+        }
+        // By an administrator's word, or the home's, as by its process'.
+        let env = signed_in_chat(std::path::Path::new("/none"), &[("HOME", "/none")]).env;
+        let named = [(AWS_PROFILE_ENV.to_owned(), "x".to_owned())].into();
+        assert!(uses_aws(&named, &nothing, &env) && uses_aws(&nothing, &named, &env));
     }
 
     /// The log speaks of the home's `customHeadersHelper` once a launch where what is pinned
