@@ -803,6 +803,7 @@ fn the_owners_assistant_never_answers_a_hosted_servers_confirmation() {
     let approve = ask::REMOTE_MCP_ELICIT_PART;
     for (who, thread) in [("its own", &assistant), ("its helper's", &helper), ("a project thread's", &worker)] {
         let ask = elicitation(&mut w, thread);
+        assert_eq!(w.ask(&ask).for_hive, None, "{who}: never raised to a Hive, the assistant's own helper's neither");
         for (part, value) in [(approve, AnswerValue::Yes), (approve, always()), (approve, AnswerValue::No), ("f1", words("2")), ("f2", words("Thanks"))] {
             for through in ["web", "push", "assistant", ""] {
                 refuses(&mut w, answer_part(&ask, part, &value, through), &format!("{who}, `{part}` through `{through}`"));
@@ -854,29 +855,45 @@ fn an_always_to_a_hosted_servers_confirmation_is_one_yes() {
     assert_eq!(w.store.all::<Rule>().unwrap().len(), rules, "no standing approval");
 }
 
-/// An ask a thread raised is no elicitation, though it names its approval
-/// alike: the owner's assistant is invited to answer it and may, and an
-/// `always` to it is weighed as one, never taken as a yes.
+/// An ask a thread raised is no elicitation, though it is the owner's and
+/// names its approval alike: his assistant is invited to answer it and may,
+/// and an `always` to it is weighed as one, never taken as a yes. Whichever
+/// way the assistant answers, it is never read as the owner's own word.
 #[test]
 fn a_threads_own_ask_named_as_a_confirmation_is_none() {
     let mut w = World::new();
     let assistant = imessage(&mut w);
     let helper = helper_of(&mut w, &assistant, "Look up hours");
     let approve = ask::REMOTE_MCP_ELICIT_PART;
-    let ask = raised(&mut w, &helper, json!([approval_named_alike()]));
+    let owners = |w: &mut World| {
+        let mut raise = raise_of(&helper, json!([approval_named_alike()]));
+        raise.to = Some(w.owner.clone());
+        made(&w.ok(World::agent(&helper), Command::AskRaise(raise)))
+    };
+    let alone = owners(&mut w);
     assert!(told_text(&w, &assistant).contains("`ask_answer`"), "{}", told_text(&w, &assistant));
-    w.ok(World::agent(&assistant), answer_part(&ask, approve, &AnswerValue::Yes, "web"));
-    let given = w.ask(&ask).parts[0].answer.clone().unwrap();
-    assert_eq!((given.value, given.through.as_str()), (AnswerValue::Yes, "assistant"));
-
-    let several = raised(&mut w, &helper, json!([approval_named_alike()]));
+    w.ok(World::agent(&assistant), answer_part(&alone, approve, &AnswerValue::Yes, "web"));
+    let several = owners(&mut w);
     w.ok(World::agent(&assistant), answer_parts(&several, &[(approve, AnswerValue::Yes)]));
-    assert_eq!(w.ask(&several).state, AskState::Answered);
+    for ask in [&alone, &several] {
+        let given = w.ask(ask).parts[0].answer.clone().unwrap();
+        assert_eq!((&given.value, given.through.as_str()), (&AnswerValue::Yes, "assistant"));
+        assert_eq!(pill_record::ask_answer_members_own(&given), None);
+    }
 
-    let standing = raised(&mut w, &helper, json!([approval_named_alike()]));
+    let standing = owners(&mut w);
     let refused = w.refused(w.member(), answer_part(&standing, approve, &always(), "web"));
     assert!(refused.to_string().contains("`always` is for a gate, and this ask names none"), "{refused:?}");
     assert!(w.ask(&standing).parts[0].answer.is_none(), "not taken as a yes");
+
+    // Raised to the assistant as its helper's Hive, it answers as that Hive,
+    // through what it says: the thread kept beside it tells it from the owner.
+    let to_hive = raised(&mut w, &helper, json!([approval_named_alike()]));
+    assert_eq!(w.ask(&to_hive).for_hive.as_ref(), Some(&assistant));
+    w.ok(World::agent(&assistant), answer_part(&to_hive, approve, &AnswerValue::Yes, "web"));
+    let given = w.ask(&to_hive).parts[0].answer.clone().unwrap();
+    assert_eq!((given.hive.as_ref(), given.through.as_str()), (Some(&assistant), "web"));
+    assert_eq!(pill_record::ask_answer_members_own(&given), None);
 }
 
 /// Told of a hosted server's confirmation on its helper, the owner's
