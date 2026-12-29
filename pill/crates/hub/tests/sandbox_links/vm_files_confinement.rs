@@ -933,6 +933,69 @@ async fn a_thread_refused_as_it_is_let_go_of_the_queue_is_made_no_token() {
     }
 }
 
+/// `keys.db` keeps no new token, as when its disk is full, until told otherwise.
+fn no_tokens_made(data: &std::path::Path, none: bool) {
+    let raw = rusqlite::Connection::open(data.join("keys.db")).unwrap();
+    raw.busy_timeout(Duration::from_secs(5)).unwrap();
+    raw.execute_batch(if none { "CREATE TRIGGER full BEFORE INSERT ON token BEGIN SELECT RAISE(ABORT, 'the disk is full'); END" } else { "DROP TRIGGER full" }).unwrap();
+}
+
+/// A helper let go of the queue whose token cannot be made is refused, its node
+/// told why, its turn over, and nothing is noted of it: one that never ran is
+/// made on no machine and sent to no VM, and one left in the VM is still noted as
+/// sent there, though it would have run on the machine. Given leave once a token
+/// can be made, each is noted as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_let_go_of_the_queue_whose_token_cannot_be_made_is_left_as_it_was() {
+    for left_in_vm in [false, true] {
+        let mut w = world(&format!("vm-no-token-made-{left_in_vm}")).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let on_mac = format!("node:{mac}");
+        let helper = if left_in_vm {
+            let helper = ran_at(&mut w, "vm", Some(&project)).await;
+            w.member.done("thread.set_target", json!({ "thread": helper, "target": on_mac }));
+            w.hub.tokens.forget(&helper).unwrap();
+            helper
+        } else {
+            w.member.harness("a-harness");
+            ThreadId::parse(&w.member.created("thread.create", json!({ "project": project, "title": "Never ran", "harness": "a-harness", "target": on_mac }))).unwrap()
+        };
+        let parent = running_at(&mut w, "node", Some(&project)).await;
+        helps_from_now(&w, &helper, &parent).await;
+        // Asked for from the VM, by its machine's word, it would be noted as sent
+        // there; asked for outside it, one left there as sent to none.
+        let says = Some(!left_in_vm);
+        // Made there, on which machine, and in which one's VM.
+        let noted = |w: &World| {
+            let view = w.hub.transcripts.view(&helper).unwrap_or_default();
+            (view.created, view.node, view.sent_to_vm.map(|node| *node))
+        };
+        let before = noted(&w);
+        if left_in_vm {
+            assert_eq!(before.2.as_ref(), Some(&mac), "the premise: sent to the VM there");
+        } else {
+            assert_eq!(before, (false, None, None), "the premise: it never ran");
+        }
+
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_saying(&mut w, &parent, &helper, says).await, None, "{left_in_vm}: it waits");
+        assert_eq!((noted(&w), w.hub.tokens.has(&helper)), (before.clone(), false), "{left_in_vm}: while it waits");
+        no_tokens_made(&w.data, true);
+        w.member.done("project.resume", json!({ "project": project }));
+        let answer = leave_of(&mut w, &helper).await;
+        assert!(matches!(&answer, Some(Err(why)) if why.contains("could not make its token") && why.contains("the disk is full")), "{left_in_vm}: {answer:?}");
+        row_until(&w.hub, &helper, "its turn over", |row| row.state != pill_proto::ThreadState::Running).await;
+        w.hub.settle().await;
+        assert_eq!((noted(&w), w.hub.tokens.has(&helper)), (before, false), "{left_in_vm}: as it was");
+
+        no_tokens_made(&w.data, false);
+        assert_eq!(asks_saying(&mut w, &parent, &helper, says).await, Some(Ok(())), "{left_in_vm}: asked for again");
+        w.hub.settle().await;
+        assert_eq!((noted(&w), w.hub.tokens.has(&helper)), ((true, Some(mac.clone()), (!left_in_vm).then_some(mac)), true), "{left_in_vm}: as ever");
+    }
+}
+
 /// A thread the record has in the VM, of which the hub kept no note that it sent
 /// it there (from before it did, or its transcripts put back), starts nothing in a
 /// thread that is no helper of its, whatever its machine says or leaves unsaid.

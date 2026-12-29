@@ -738,6 +738,11 @@ impl Store {
         let _ = self.conn().execute("INSERT OR REPLACE INTO link_helpers (thread_id, link_id) VALUES (?1, ?2)", params![thread.as_str(), link.as_str()]);
     }
 
+    /// A helper no sandbox's link runs after all.
+    pub fn remove_helper(&self, thread: &ThreadId) {
+        let _ = self.conn().execute("DELETE FROM link_helpers WHERE thread_id = ?1", [thread.as_str()]);
+    }
+
     /// The link a helper runs over, when it is one a sandbox's link was
     /// given leave to run.
     pub fn helper_link(&self, thread: &ThreadId) -> Option<NodeId> {
@@ -3550,6 +3555,15 @@ impl SandboxLinks {
     /// link, and is known as its again after the hub restarts.
     pub fn bind_helper(&self, helper: &ThreadId, link: &NodeId) {
         self.store.put_helper(helper, link);
+    }
+
+    /// A helper whose leave to run over a link was refused after it was bound
+    /// there ([`SandboxLinks::bind_helper`]): bound to `was` again, or to none.
+    pub fn rebind_helper(&self, helper: &ThreadId, was: Option<&NodeId>) {
+        match was {
+            Some(link) => self.store.put_helper(helper, link),
+            None => self.store.remove_helper(helper),
+        }
     }
 
     /// The link `helper` runs over, when a sandbox's link was given leave

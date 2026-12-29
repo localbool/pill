@@ -1058,8 +1058,9 @@ async fn a_helper_runs_on_the_bare_machine_only_where_the_record_says_so() {
 /// Whether a run may be given leave by whether the thread that asked is in an
 /// Isolated VM ([`asks::vm_leave`]): a helper of its always; any other thread,
 /// one forked or handed off from it, or one the record has not, only where
-/// neither the hub nor the record has it in one, by whom it helps too; and none
-/// where the row that says whose helper it is cannot be read.
+/// neither its machine, the hub nor the record has it in one, by whom it helps
+/// too; and none where the row that says whose helper it is, or that of the one
+/// that asked, cannot be read, nor where the record has not the one that asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leave_from_a_vm_is_given_to_a_helper_of_the_one_that_asked_alone() {
     let (hub, owner, dir) = hub_that_runs("vm-leave").await;
@@ -1069,7 +1070,7 @@ async fn leave_from_a_vm_is_given_to_a_helper_of_the_one_that_asked_alone() {
     raw.busy_timeout(SOON).unwrap();
     let patch = |thread: &ThreadId, with: serde_json::Value| assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [with.to_string().as_str(), thread.as_str()]).unwrap(), 1);
     let mac: NodeId = pill_proto::IdGen::new().id(1);
-    let leave = |thread: &ThreadId, caller_in_vm: Option<bool>, from_vm: bool| {
+    let leave_of = |thread: &ThreadId, parent: &ThreadId, caller_in_vm: Option<bool>, from_vm: bool| {
         let ask = HelperAsk {
             node: mac.clone(),
             thread: thread.clone(),
@@ -1085,6 +1086,7 @@ async fn leave_from_a_vm_is_given_to_a_helper_of_the_one_that_asked_alone() {
         let record = hub.record.clone();
         async move { asks::vm_leave(&record, &ask.thread, &ask, from_vm).await }
     };
+    let leave = |thread: &ThreadId, caller_in_vm: Option<bool>, from_vm: bool| leave_of(thread, &parent, caller_in_vm, from_vm);
     let refused = || Err(helper::VM_STARTS_ITS_OWN.to_owned());
     let missing: ThreadId = pill_proto::IdGen::new().id(2);
     patch(&parent, serde_json::json!({ "parent": { "thread": top, "as": "helper" } }));
@@ -1094,9 +1096,12 @@ async fn leave_from_a_vm_is_given_to_a_helper_of_the_one_that_asked_alone() {
         assert_eq!(leave(&thread, Some(false), false).await, Ok(()), "{link}: asked for on the machine");
         assert_eq!(leave(&thread, Some(true), true).await, refused(), "{link}: from the VM");
         assert_eq!(leave(&thread, Some(false), true).await, refused(), "{link}: the hub's word over the machine's");
+        assert_eq!(leave(&thread, Some(true), false).await, refused(), "{link}: the machine's word alone");
     }
     assert_eq!(leave(&missing, Some(false), false).await, Ok(()), "not there, asked for on the machine");
-    assert_eq!(leave(&missing, Some(true), true).await, refused(), "not there, from the VM");
+    for from_vm in [true, false] {
+        assert_eq!(leave(&missing, Some(true), from_vm).await, refused(), "{from_vm}: not there, from the VM");
+    }
 
     // Whom the one that asked helps is in the VM: the record alone says so.
     patch(&top, serde_json::json!({ "turn_placed_in_vm": "trn_01JD0000000000000000000001" }));
@@ -1105,8 +1110,20 @@ async fn leave_from_a_vm_is_given_to_a_helper_of_the_one_that_asked_alone() {
         assert_eq!(leave(&missing, says, false).await, refused(), "{says:?}: not there, whom it helps in the VM");
     }
     patch(&thread, serde_json::json!({ "parent": { "thread": parent, "as": "helper" } }));
-    for (says, from_vm) in [(None, false), (Some(false), false), (Some(true), true)] {
-        assert_eq!(leave(&thread, says, from_vm).await, Ok(()), "{says:?}: its helper");
+    let every = [(None, false), (Some(false), false), (Some(true), false), (Some(false), true), (Some(true), true)];
+    for (says, from_vm) in every {
+        assert_eq!(leave(&thread, says, from_vm).await, Ok(()), "{says:?}, {from_vm}: its helper");
+    }
+
+    // The record has not the one that asked, or its row cannot be read.
+    for (says, from_vm) in every {
+        assert_eq!(leave_of(&thread, &missing, says, from_vm).await, refused(), "{says:?}, {from_vm}: asked for by one not there");
+    }
+    assert_eq!(raw.execute("UPDATE r_thread SET body = '{}' WHERE id = ?1", [parent.as_str()]).unwrap(), 1);
+    patch(&thread, serde_json::json!({ "parent": { "thread": parent, "as": "fork" } }));
+    for (says, from_vm) in every {
+        let why = leave(&thread, says, from_vm).await.expect_err("asked for by one that cannot be read");
+        assert!(why.starts_with("whether the thread that asked runs in an Isolated VM could not be read: "), "{says:?}, {from_vm}: {why}");
     }
 
     assert_eq!(raw.execute("UPDATE r_thread SET body = '{}' WHERE id = ?1", [thread.as_str()]).unwrap(), 1);
