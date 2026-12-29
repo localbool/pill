@@ -1055,6 +1055,69 @@ async fn a_helper_runs_on_the_bare_machine_only_where_the_record_says_so() {
     stopped(hub, dir).await;
 }
 
+/// Whether a run may be given leave by whether the thread that asked is in an
+/// Isolated VM ([`asks::vm_leave`]): a helper of its always; any other thread,
+/// one forked or handed off from it, or one the record has not, only where
+/// neither the hub nor the record has it in one, by whom it helps too; and none
+/// where the row that says whose helper it is cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_from_a_vm_is_given_to_a_helper_of_the_one_that_asked_alone() {
+    let (hub, owner, dir) = hub_that_runs("vm-leave").await;
+    let (thread, parent, top) = (resting_thread(&hub, &owner, "Runs").await, resting_thread(&hub, &owner, "Asks").await, resting_thread(&hub, &owner, "Leads").await);
+    hub.settle().await;
+    let raw = rusqlite::Connection::open(crate::Config::at(&dir).record_path()).unwrap();
+    raw.busy_timeout(SOON).unwrap();
+    let patch = |thread: &ThreadId, with: serde_json::Value| assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [with.to_string().as_str(), thread.as_str()]).unwrap(), 1);
+    let mac: NodeId = pill_proto::IdGen::new().id(1);
+    let leave = |thread: &ThreadId, caller_in_vm: Option<bool>, from_vm: bool| {
+        let ask = HelperAsk {
+            node: mac.clone(),
+            thread: thread.clone(),
+            parent: parent.clone(),
+            title: "Runs".into(),
+            harness: "a-harness".into(),
+            model: None,
+            role: None,
+            at: 1,
+            caller_in_vm,
+            caller_node: Some(mac.clone()),
+        };
+        let record = hub.record.clone();
+        async move { asks::vm_leave(&record, &ask.thread, &ask, from_vm).await }
+    };
+    let refused = || Err(helper::VM_STARTS_ITS_OWN.to_owned());
+    let missing: ThreadId = pill_proto::IdGen::new().id(2);
+    patch(&parent, serde_json::json!({ "parent": { "thread": top, "as": "helper" } }));
+
+    for link in [serde_json::Value::Null, serde_json::json!({ "thread": parent, "as": "fork" }), serde_json::json!({ "thread": parent, "as": "handoff" }), serde_json::json!({ "thread": top, "as": "helper" })] {
+        patch(&thread, serde_json::json!({ "parent": link }));
+        assert_eq!(leave(&thread, Some(false), false).await, Ok(()), "{link}: asked for on the machine");
+        assert_eq!(leave(&thread, Some(true), true).await, refused(), "{link}: from the VM");
+        assert_eq!(leave(&thread, Some(false), true).await, refused(), "{link}: the hub's word over the machine's");
+    }
+    assert_eq!(leave(&missing, Some(false), false).await, Ok(()), "not there, asked for on the machine");
+    assert_eq!(leave(&missing, Some(true), true).await, refused(), "not there, from the VM");
+
+    // Whom the one that asked helps is in the VM: the record alone says so.
+    patch(&top, serde_json::json!({ "turn_placed_in_vm": "trn_01JD0000000000000000000001" }));
+    for says in [None, Some(false)] {
+        assert_eq!(leave(&thread, says, false).await, refused(), "{says:?}: whom it helps in the VM");
+        assert_eq!(leave(&missing, says, false).await, refused(), "{says:?}: not there, whom it helps in the VM");
+    }
+    patch(&thread, serde_json::json!({ "parent": { "thread": parent, "as": "helper" } }));
+    for (says, from_vm) in [(None, false), (Some(false), false), (Some(true), true)] {
+        assert_eq!(leave(&thread, says, from_vm).await, Ok(()), "{says:?}: its helper");
+    }
+
+    assert_eq!(raw.execute("UPDATE r_thread SET body = '{}' WHERE id = ?1", [thread.as_str()]).unwrap(), 1);
+    for from_vm in [false, true] {
+        let why = leave(&thread, Some(from_vm), from_vm).await.expect_err("a thread that cannot be read");
+        assert!(why.starts_with("whether the thread that asked runs in an Isolated VM could not be read: "), "{why}");
+    }
+    drop(raw);
+    stopped(hub, dir).await;
+}
+
 /// What one thread's turn needs of the record, slow to be read, holds up
 /// that turn alone: the loop takes its other messages, and other threads'
 /// turns are prepared, handed and taken meanwhile. Read, it is handed once.

@@ -811,6 +811,128 @@ async fn a_thread_not_its_helper_let_go_of_the_queue_is_refused_its_parent_sent_
     }
 }
 
+/// So too where it is a thread that one helps that is sent into the VM while the
+/// run waits: the hub's note of the one that asked says nothing of it, and the
+/// record does, whatever its machine said as it asked. With nobody sent there, it
+/// is given leave as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_not_its_helper_let_go_of_the_queue_is_refused_one_its_parent_helps_sent_to_the_vm_since() {
+    for (says, sent) in [(None, true), (Some(false), true), (Some(false), false)] {
+        let mut w = world(&format!("vm-other-top-sent-since-{}-{sent}", says.is_some())).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let project = w.project.clone();
+        let other = ran_at(&mut w, "node", Some(&project)).await;
+        // Its parent is run by the harness of the one it helps, placed by no
+        // one: outside the project, which alone goes on hold.
+        let top = running_at(&mut w, "node", None).await;
+        let parent: ThreadId = IdGen::new().id(now_ms());
+        assert_eq!(asks_saying(&mut w, &top, &parent, Some(false)).await, Some(Ok(())), "{says:?}, {sent}: the premise: a helper");
+        w.node.send(&NodeFrame::Entry(mark_piece(&parent, 1, started()))).await;
+        row_until(&w.hub, &parent, "its run", |row| row.state == pill_proto::ThreadState::Running && !row.turn_in_vm).await;
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_saying(&mut w, &parent, &other, says).await, None, "{says:?}, {sent}: it waits");
+
+        if sent {
+            w.node.send(&NodeFrame::Entry(mark_piece(&top, 2, ended(pill_proto::wire::TurnOutcome::Completed)))).await;
+            row_until(&w.hub, &top, "its turn over", |row| row.state != pill_proto::ThreadState::Running).await;
+            w.member.done("thread.set_target", json!({ "thread": top, "target": format!("vm:{}", w.node_id) }));
+            w.member.done("thread.send", json!({ "thread": top, "text": "On, in the VM" }));
+            let turn = w.node.until("its turn in the VM", |frame| if let HubFrame::StartTurn(turn) = frame { Some(turn.clone()) } else { None }).await;
+            assert!(turn.thread == top && turn.isolated.is_some(), "the premise: sent to the VM");
+            w.node.applied(&turn.id).await;
+            w.node.send(&NodeFrame::Entry(mark_piece(&top, 3, started()))).await;
+            row_until(&w.hub, &top, "its turn in the VM", |row| row.turn_in_vm).await;
+        }
+        let noted = w.hub.transcripts.view(&parent).and_then(|view| view.sent_to_vm);
+        assert!(noted.is_none(), "{says:?}, {sent}: the premise: the hub notes nothing of the one that asked: {noted:?}");
+        w.member.done("project.resume", json!({ "project": project }));
+        let answer = leave_of(&mut w, &other).await;
+        w.hub.settle().await;
+        if sent {
+            assert!(matches!(&answer, Some(Err(why)) if why.contains("only in helpers of its own")), "{says:?}: {answer:?}");
+            row_until(&w.hub, &other, "its turn over", |row| row.state != pill_proto::ThreadState::Running).await;
+        } else {
+            assert_eq!(answer, Some(Ok(())), "{says:?}: as ever");
+            row_until(&w.hub, &other, "its run", |row| row.state == pill_proto::ThreadState::Running).await;
+        }
+    }
+}
+
+/// A helper asked for from the VM by its machine's word alone, which is that
+/// thread's helper no more by the time it is let go of the queue, a fork of it, a
+/// thread handed off from it or another's helper, is refused, and noted as sent
+/// to no VM. Its helper still, it is given leave there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helper_asked_for_from_the_vm_is_refused_once_let_go_of_the_queue_as_no_helper() {
+    for link in ["helper", "fork", "handoff", "another's"] {
+        let mut w = world(&format!("vm-helper-no-more-{}", link.replace('\'', ""))).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let helper = ran_at(&mut w, "node", Some(&project)).await;
+        let parent = running_at(&mut w, "node", Some(&project)).await;
+        helps_from_now(&w, &helper, &parent).await;
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_saying(&mut w, &parent, &helper, Some(true)).await, None, "{link}: it waits");
+        let sent_to_vm = |w: &World, thread: &ThreadId| w.hub.transcripts.view(thread).and_then(|view| view.sent_to_vm).map(|node| *node);
+        assert_eq!((sent_to_vm(&w, &parent), sent_to_vm(&w, &helper)), (None, None), "{link}: the premise: its machine's word alone");
+
+        let under = if link == "another's" { json!({ "thread": w.outside, "as": "helper" }) } else { json!({ "thread": parent, "as": link }) };
+        let raw = rusqlite::Connection::open(w.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [json!({ "parent": under }).to_string().as_str(), helper.as_str()]).unwrap(), 1);
+        drop(raw);
+        w.hub.settle().await;
+        w.member.done("project.resume", json!({ "project": project }));
+        let answer = leave_of(&mut w, &helper).await;
+        w.hub.settle().await;
+        if link == "helper" {
+            assert_eq!(answer, Some(Ok(())), "{link}: as ever");
+            assert_eq!(sent_to_vm(&w, &helper), Some(mac), "{link}");
+        } else {
+            assert!(matches!(&answer, Some(Err(why)) if why.contains("only in helpers of its own")), "{link}: {answer:?}");
+            assert_eq!(sent_to_vm(&w, &helper), None, "{link}");
+            row_until(&w.hub, &helper, "its turn over", |row| row.state != pill_proto::ThreadState::Running).await;
+        }
+    }
+}
+
+/// A thread that never ran, let go of the queue and refused, is left with no
+/// token, in `keys.db` or out of it: one is made only as leave is given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_refused_as_it_is_let_go_of_the_queue_is_made_no_token() {
+    for refused in [true, false] {
+        let mut w = world(&format!("vm-refused-no-token-{refused}")).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let parent = running_at(&mut w, "node", Some(&project)).await;
+        let other = ThreadId::parse(&w.member.created("thread.create", json!({ "project": project, "title": "Never ran", "harness": "a-harness", "target": format!("node:{mac}") }))).unwrap();
+        let keys = w.data.join("keys.db");
+        let kept = |thread: &ThreadId| {
+            let raw = rusqlite::Connection::open(&keys).unwrap();
+            raw.busy_timeout(Duration::from_secs(5)).unwrap();
+            raw.query_row("SELECT count(*) FROM token WHERE thread = ?1", [thread.as_str()], |row| row.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!(kept(&parent), 1, "{refused}: the premise: one that ran has one");
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_saying(&mut w, &parent, &other, Some(false)).await, None, "{refused}: it waits");
+        assert_eq!((kept(&other), w.hub.tokens.has(&other)), (0, false), "{refused}: none while it waits");
+
+        if refused {
+            w.hub.transcripts.set(&parent, pill_hub::transcripts::Meta::SentToVm(Some(mac)));
+        }
+        w.member.done("project.resume", json!({ "project": project }));
+        let answer = leave_of(&mut w, &other).await;
+        if refused {
+            assert!(matches!(&answer, Some(Err(why)) if why.contains("only in helpers of its own")), "{answer:?}");
+            row_until(&w.hub, &other, "its turn over", |row| row.state != pill_proto::ThreadState::Running).await;
+        } else {
+            assert_eq!(answer, Some(Ok(())), "as ever");
+        }
+        w.hub.settle().await;
+        assert_eq!((kept(&other), w.hub.tokens.has(&other)), (i64::from(!refused), !refused), "{refused}: made as leave is given alone");
+    }
+}
+
 /// A thread the record has in the VM, of which the hub kept no note that it sent
 /// it there (from before it did, or its transcripts put back), starts nothing in a
 /// thread that is no helper of its, whatever its machine says or leaves unsaid.

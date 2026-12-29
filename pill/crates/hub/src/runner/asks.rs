@@ -47,6 +47,28 @@ pub(super) async fn runs_bare(record: &Record, helper: &ThreadId, parent: &Threa
     })
 }
 
+/// Whether `thread` may be given leave to run what `ask` asks for, by whether
+/// the thread that asked is in an Isolated VM, `from_vm` being the hub's own
+/// word that it is: any helper of that one's may, and any other thread only
+/// where the record, as it is now, has it in none, by its own row and by whom
+/// it helps (`SqliteStore::asks_from_vm`), as `ByRecord::decide` weighs it where
+/// asked. Refused where that cannot be read. Short reads alone
+/// ([`Record::read_fast`]), as [`pool_leave`]'s.
+pub(super) async fn vm_leave(record: &Record, thread: &ThreadId, ask: &HelperAsk, from_vm: bool) -> Result<(), String> {
+    let (id, parent, node) = (thread.clone(), ask.parent.clone(), ask.caller_node.clone());
+    let in_vm = if from_vm { Some(true) } else { ask.caller_in_vm };
+    let refused = record
+        .read_fast(move |store| {
+            if store.find::<Thread>(id.as_str())?.is_some_and(|row| helper::is_helper_of(&row, &parent)) {
+                return Ok(false);
+            }
+            store.asks_from_vm(&parent, in_vm, node.as_ref())
+        })
+        .await
+        .map_err(|err| format!("whether the thread that asked runs in an Isolated VM could not be read: {err}"))?;
+    if refused { Err(helper::VM_STARTS_ITS_OWN.into()) } else { Ok(()) }
+}
+
 /// Why a machine is refused a run in a thread another holds.
 const LIVES_ELSEWHERE: &str = "that thread lives on another machine";
 /// Why a machine is refused a run asked for in the name of a thread it does
@@ -293,8 +315,9 @@ impl Runner {
     /// task runs it on the bare machine. So too where `parent` was sent there
     /// since it asked, this run having waited in the queue. Only a helper of
     /// `parent`'s: nothing would hold another thread in that VM, so its leave is
-    /// refused, as it is where asked for from there (`ByRecord::decide`), or
-    /// where whose helper it is cannot be read.
+    /// refused ([`vm_leave`]), as it is where asked for from there
+    /// (`ByRecord::decide`): so too where a thread `parent` helps was sent there
+    /// since, or where whose helper it is cannot be read.
     pub(super) async fn given_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<(), String> {
         let (node, parent) = (&ask.node, &ask.parent);
         // An Agent-Managed server that does not take its work is given
@@ -315,9 +338,7 @@ impl Runner {
             return Err(LIVES_ELSEWHERE.into());
         }
         let from_vm = ask.caller_in_vm == Some(true) || self.sent_to_vm_of(parent, node);
-        if from_vm && !self.thread(thread).await.is_some_and(|row| helper::is_helper_of(&row, parent)) {
-            return Err(helper::VM_STARTS_ITS_OWN.into());
-        }
+        vm_leave(&self.record, thread, ask, from_vm).await?;
         // The gateway may be asked about its token before the record's
         // events reach this task.
         self.tokens.clear_refused_running(thread);
@@ -354,37 +375,40 @@ impl Runner {
     /// holds it is given leave. A node that has gone, or has stopped
     /// waiting, runs nothing, and the room is given back: at once when it
     /// is not connected, and when it says so otherwise.
+    ///
+    /// Its token is made, where it has none, only once leave is given: a run
+    /// refused leaves none behind in `keys.db`.
     pub(super) async fn let_go(&mut self, thread: &ThreadId, ask: HelperAsk) {
-        let granted = if self.outbox.connection(&ask.node).is_some() {
-            let model = self.thread(thread).await.and_then(|row| row.model).or_else(|| ask.model.clone());
-            let quiet = self.quiet_under(&ask.parent).await;
-            helper::leave(&ask, thread, model, &self.tokens, self.clock.now(), quiet).ok()
-        } else {
-            None
-        };
-        match granted.as_ref().and_then(|answer| answer.frame(ask.at)) {
-            Some(frame) => match self.given_leave(thread, &ask).await {
-                Ok(()) => {
-                    let frame = self.said_reads_only(frame).await;
-                    self.transcripts.send_after(&ask.node, &frame);
-                    self.offer_tools(&ask.node, thread).await;
-                }
-                // The record will not place it on that sandbox's link: never
-                // told it may go, its node is told it may not, and the turn
-                // the record started ends failed with why.
-                Err(reason) => {
-                    let refused = HelperAnswer::Refused { asked: ask.thread.clone(), reason: reason.clone() };
-                    if let Some(frame) = refused.frame(ask.at) {
-                        self.transcripts.send_after(&ask.node, &frame);
-                    }
-                    self.end_turn(thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason)).await;
-                }
-            },
-            None => {
-                let why = "its node could not be given leave to run it".to_owned();
-                self.end_turn(thread, format!("turn-ended:{thread}:ungranted:{}", ask.at), HowEnded::Failed, Some(why)).await;
-            }
+        if self.outbox.connection(&ask.node).is_none() {
+            return self.ungranted(thread, &ask).await;
         }
+        // The record will not place it on that sandbox's link, or it may not
+        // run there by now: never told it may go, its node is told it may
+        // not, and the turn the record started ends failed with why.
+        if let Err(reason) = self.given_leave(thread, &ask).await {
+            let refused = HelperAnswer::Refused { asked: ask.thread.clone(), reason: reason.clone() };
+            if let Some(frame) = refused.frame(ask.at) {
+                self.transcripts.send_after(&ask.node, &frame);
+            }
+            self.end_turn(thread, format!("turn-ended:{thread}:refused-leave:{}", ask.at), HowEnded::Failed, Some(reason)).await;
+            return;
+        }
+        let model = self.thread(thread).await.and_then(|row| row.model).or_else(|| ask.model.clone());
+        let quiet = self.quiet_under(&ask.parent).await;
+        let granted = helper::leave(&ask, thread, model, &self.tokens, self.clock.now(), quiet).ok();
+        let Some(frame) = granted.and_then(|answer| answer.frame(ask.at)) else {
+            return self.ungranted(thread, &ask).await;
+        };
+        let frame = self.said_reads_only(frame).await;
+        self.transcripts.send_after(&ask.node, &frame);
+        self.offer_tools(&ask.node, thread).await;
+    }
+
+    /// Ends the turn the record started of a run that waited in the queue,
+    /// whose node is gone or whose token could not be made.
+    async fn ungranted(&mut self, thread: &ThreadId, ask: &HelperAsk) {
+        let why = "its node could not be given leave to run it".to_owned();
+        self.end_turn(thread, format!("turn-ended:{thread}:ungranted:{}", ask.at), HowEnded::Failed, Some(why)).await;
     }
 
     // ------------------------------------------------------------------- asks
