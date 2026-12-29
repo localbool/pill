@@ -373,6 +373,8 @@ async function whiteLine(p, a, b, at, z = 1) {
   assert.ok(read > 60, `${at}: the ring from ${a} to ${b} in sight (${read})`);
   assert.deepEqual(bad, [], `${at}: the white line inside the ring from ${a} to ${b}`);
 }
+/** How much of a dashed line is its two colours alone: at 1x a dash's ends are a blend of both. */
+const DASHED = 0.8;
 /**
  * The mark of a Cut or Copy along each side of the cells from `a` to `b` in sight, read across it: how much of its 2px is
  * accent and how much white, and whether the px inside them is white all along. Clear of the corners.
@@ -392,8 +394,8 @@ async function dashes(p, a, b) {
   }
   return out;
 }
-/** The colours across a cell's side half way along it, from 1px outside its box to 3px in, a page px each. */
-async function across(p, rc, side) {
+/** The colours across a cell's side half way along it, from 1px outside its box to 3px in, a page px each (or at `depths`). */
+async function across(p, rc, side, depths = [-0.5, 0.5, 1.5, 2.5]) {
   const b = await cellBox(p, rc);
   const clip = { x: Math.floor(b.x) - 4, y: Math.floor(b.y) - 4, width: Math.ceil(b.w) + 8, height: Math.ceil(b.h) + 8 };
   const img = pngPixels(await p.page.screenshot({ clip }));
@@ -401,7 +403,7 @@ async function across(p, rc, side) {
   // The line a cell ends on is in its own box at its right and its foot.
   const edge = { left: b.x, top: b.y, right: b.right - 1, bottom: b.bottom - 1 }[side], sign = side === "left" || side === "top" ? 1 : -1;
   const mid = down ? (b.y + b.bottom) / 2 : (b.x + b.right) / 2;
-  return [-0.5, 0.5, 1.5, 2.5].map((d) => { const v = edge + sign * d, [x, y] = down ? [v, mid] : [mid, v]; return img.rgb(Math.floor((x - clip.x) * k), Math.floor((y - clip.y) * k)); });
+  return depths.map((d) => { const v = edge + sign * d, [x, y] = down ? [v, mid] : [mid, v]; return img.rgb(Math.floor((x - clip.x) * k), Math.floor((y - clip.y) * k)); });
 }
 /** View › `words`, from the menu bar or, where the menus are folded, from Menus. */
 async function fromView(p, words) {
@@ -775,7 +777,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
       const seen = await dashes(p, "19:1", "22:3");
       assert.ok(Object.keys(seen).length >= 3, `${at} ${dir}: its sides in sight: ${Object.keys(seen)}`);
       for (const [side, { accent, white, rim }] of Object.entries(seen)) {
-        assert.ok(accent >= 0.3 && white >= 0.2 && accent + white >= 0.9, `${at} ${dir}: its ${side}, accent and white by turns: ${J({ accent, white })}`);
+        assert.ok(accent >= 0.3 && white >= 0.2 && accent + white >= DASHED, `${at} ${dir}: its ${side}, accent and white by turns: ${J({ accent, white })}`);
         assert.ok(rim >= 0.95, `${at} ${dir}: its ${side}, white 1px inside: ${rim}`);
       }
       // Nothing of it inside the range, nor on a corner cell's other sides: read past the gridline, itself near white.
@@ -810,7 +812,7 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     const ink = got.ink.match(/\d+/g).slice(0, 3).map(Number), under = await ground(p, "20:2");
     for (const [side, { on: px, rims }] of Object.entries(await dashes(p, "19:1", "22:3"))) {
       const of = (list, c) => list.filter((v) => apart(v, c) <= 40).length / list.length;
-      assert.ok(of(px, ink) >= 0.3 && of(px, under) >= 0.2 && of(px, ink) + of(px, under) >= 0.9, `${at}: its ${side}, dashes on the cell's own ground ${hex(under)}: ${of(px, ink)}, ${of(px, under)}`);
+      assert.ok(of(px, ink) >= 0.3 && of(px, under) >= 0.2 && of(px, ink) + of(px, under) >= DASHED, `${at}: its ${side}, dashes on the cell's own ground ${hex(under)}: ${of(px, ink)}, ${of(px, under)}`);
       assert.ok(of(rims, under) >= 0.95, `${at}: its ${side}, the ground inside them: ${of(rims, under)}`);
     }
     if (SHOTS) await near(p, `${at.replace(" ", "-")}-copied-high-contrast`, "18:0", "23:4");
@@ -839,7 +841,8 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
         await press(p, "1:0");
         await press(p, "4:1", true);
         await scrollTo(p, 0, 0);
-        const seen = await across(p, "1:0", "bottom");
+        // Every device pixel there: at 90% and 2x the line is one of them.
+        const seen = await across(p, "1:0", "bottom", [-1.75, -1.25, -0.75, -0.25, 0.25, 0.75, 1.25, 1.75]);
         assert.ok(seen.some((c) => apart(c, ACCENT) <= 24), `${at} at ${pct}%: the active cell A2's own bottom line: ${seen.map(hex)}`);
       }
     }
