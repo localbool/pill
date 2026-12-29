@@ -951,6 +951,11 @@ impl Socket {
                 if crate::remote_mcp::reserved(name) {
                     return no(format!("names that begin `{}` are hosted MCP servers' sign-ins, kept by the hub: sign in or out in Settings → Integrations", crate::remote_mcp::TOKEN_PREFIX));
                 }
+                // A password manager's own key is its source's, kept and let
+                // go with it.
+                if pill_proto::vault::source_secret_reserved(name) {
+                    return no(format!("names that begin `{}` are password managers' keys, kept by the hub: connect or disconnect one in Settings \u{2192} Vault", pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX));
+                }
                 // One the Vault password locks is let go, or written over,
                 // only from Settings where the owner unlocked it. Asked with
                 // the vault held, so a password set meanwhile locks it first
@@ -959,6 +964,7 @@ impl Socket {
                     true => Err(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault")),
                     false => Ok(()),
                 };
+                let provider = pill_proto::vault::VaultProvider::of_name(name);
                 // One under a password manager's names is let go here only
                 // where no source has it (`keep_items`), as `secret.delete`
                 // lets it go: its manager's names held until its policy is
@@ -968,10 +974,9 @@ impl Socket {
                 // brings it back.
                 if request["drop"].as_bool() == Some(true) {
                     let gone = async {
-                        let provider = pill_proto::vault::VaultProvider::of_name(name);
                         let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
                         if provider.is_some() && self.way.is_a_sources_item(name).await.map_err(|why| why.to_string())? {
-                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault"));
+                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault or in the password manager"));
                         }
                         let was = {
                             let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
@@ -993,7 +998,20 @@ impl Socket {
                 };
                 // As one kept in the vault: with a Vault password on, locked
                 // with the rest unless it is the hub's own.
+                //
+                // Under a password manager's names, only over one that is no
+                // source's any more, as `secret.save` has it (`name_checked`):
+                // written over here alone, a source's item would still be told
+                // as synced, with nothing owed to its manager. Asked with the
+                // names held until it is written, so no pull takes one first.
                 let kept = async {
+                    let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
+                    if provider.is_some() {
+                        let of_a_source = self.keys.try_provenance(name)?.is_some_and(|prov| !prov.source_id.is_empty());
+                        if of_a_source || !self.keys.secret_kept(name) {
+                            return Err(format!("`{name}` is in a password manager's namespace: its items are kept by their source's sync. Change it in Settings \u{2192} Vault or in the password manager, or keep the secret under another name"));
+                        }
+                    }
                     let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
                     unsealed()?;
                     self.way.stale_policy_dropped(name).await.map_err(|why| why.to_string())?;

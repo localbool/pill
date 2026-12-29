@@ -231,6 +231,18 @@ fn provenance_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Provena
     })
 }
 
+fn owe_writeback(conn: &Connection, source_id: &str, name: &str, op: &str, payload_hash: Option<&str>, now: Millis) -> Result<(), String> {
+    // One owed already to nobody known is replaced too.
+    conn.execute("DELETE FROM vault_sync_queue WHERE name = ?1 AND typeof(source_id) <> 'text'", [name]).map_err(|err| err.to_string())?;
+    conn.execute(
+        "INSERT INTO vault_sync_queue (source_id, name, op, payload_hash, queued_at, attempts, last_error) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL) \
+         ON CONFLICT(source_id, name) DO UPDATE SET op = excluded.op, payload_hash = excluded.payload_hash, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
+        params![source_id, name, op, payload_hash, now],
+    )
+    .map(|_| ())
+    .map_err(|err| err.to_string())
+}
+
 fn note_provenance(conn: &Connection, name: &str, prov: &Provenance) -> Result<(), String> {
     conn.execute(
         "INSERT INTO secret_meta (name, source_id, external_id, external_hash, synced_hash, external_updated_at, synced_at, read_only, sync_state, tombstoned_at, field_hashes, vault, upstream_meta) \
@@ -512,18 +524,25 @@ impl Keys {
     /// `delete`), replacing one owed already (its attempts start again).
     pub(crate) fn queue_writeback(&self, source_id: &str, name: &str, op: &str, payload_hash: Option<&str>, now: Millis) -> Result<(), String> {
         let mut conn = self.conn_to_write()?;
-        let mut owe = || -> rusqlite::Result<()> {
-            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            // One owed already to nobody known is replaced too.
-            tx.execute("DELETE FROM vault_sync_queue WHERE name = ?1 AND typeof(source_id) <> 'text'", [name])?;
-            tx.execute(
-                "INSERT INTO vault_sync_queue (source_id, name, op, payload_hash, queued_at, attempts, last_error) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL) \
-                 ON CONFLICT(source_id, name) DO UPDATE SET op = excluded.op, payload_hash = excluded.payload_hash, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
-                params![source_id, name, op, payload_hash, now],
-            )?;
-            tx.commit()
-        };
-        owe().map_err(|err| err.to_string())
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
+        owe_writeback(&tx, source_id, name, op, payload_hash, now)?;
+        tx.commit().map_err(|err| err.to_string())
+    }
+
+    /// Owes the source of `prov` the value kept under `name` (an `upsert`, in
+    /// place of any write-back owed of it) and sets its provenance, both or
+    /// neither. False, and neither, when no secret is kept under `name`.
+    pub(crate) fn owe_upsert_as(&self, name: &str, prov: &Provenance, now: Millis) -> Result<bool, String> {
+        let mut conn = self.conn_to_write()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
+        let kept = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
+        if !kept {
+            return Ok(false);
+        }
+        owe_writeback(&tx, &prov.source_id, name, "upsert", None, now)?;
+        note_provenance(&tx, name, prov)?;
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(true)
     }
 
     /// The write-backs owed to a source, with those that could not be read, or
