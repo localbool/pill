@@ -255,9 +255,12 @@ async fn a_childs_calls_are_tagged_keep_the_parent_alive_and_teardown_is_prompt(
     for said in ["plt=", "SECRETTOKEN", "authuser"] {
         assert!(!all.contains(said), "{said} in {all}");
     }
-    // Teardown settled the still-running child, after the parent's end.
-    assert!(events[parent_done..].iter().any(|e| matches!(leaf(e),
-        (chain, AgentEvent::Done { .. }) if chain == [chip.as_str()])));
+    // Teardown settled the still-running child before the parent's end, which
+    // is said last, once the agent is gone.
+    assert!(events[last_child_call..parent_done].iter().any(|e| matches!(leaf(e),
+        (chain, AgentEvent::Done { .. }) if chain == [chip.as_str()])),
+        "{events:?}");
+    assert_eq!(parent_done, events.len() - 1, "{events:?}");
 }
 
 // ---------------------------------------------------------------------------
