@@ -1841,8 +1841,11 @@
           "blocked_subcommands",
           "blocked_flags",
           "blocked_arg_prefixes",
+          "tier_blocked_arg_prefixes",
           "blocked_arg_substrings",
           "blocked_flag_value_suffixes",
+          "blocked_flag_value_substrings",
+          "flag_value_hosts",
           "block_dotted_flags",
           "normalize_blocked_flags",
           "block_bare_env_vars",
@@ -2110,6 +2113,33 @@
             "pattern": "^[^\\s-]\\S*$"
           }
         },
+        "tier_blocked_arg_prefixes": {
+          "type": "array",
+          "description": "For `mode: cli` alone: `blocked_arg_prefixes` that hold up to a level: `[{\"prefix\": \"@\", \"tier\": \"read_only\"}]` for a program that puts a file's text in place of an `@<file>` word before it reads its flags (the Azure CLI), so a call could pass in a file what every rule on its words refuses, while a standard caller still hands it `@params.json`. Read as `blocked_arg_prefixes` are. One that holds at every level goes there.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "prefix",
+              "tier"
+            ],
+            "properties": {
+              "prefix": {
+                "type": "string",
+                "description": "As a `blocked_arg_prefixes` entry.",
+                "maxLength": 32,
+                "pattern": "^[^\\s-]\\S*$"
+              },
+              "tier": {
+                "enum": [
+                  "read_only",
+                  "standard"
+                ],
+                "description": "The highest level it holds at. With `runtime.capability_tiers`, a level it offers, below one it offers."
+              }
+            }
+          }
+        },
         "blocked_arg_substrings": {
           "type": "array",
           "description": "For `mode: cli` alone: substrings no word of a call may hold anywhere, any ASCII case: `[\"${\"]` for a program that expands a value mid-word (the Stripe CLI reads `x${.env:STRIPE_API_KEY}` from `.env` and the environment), where no prefix rule sees it. A word is also read with its tabs and line breaks dropped, as a URL parser reads it, so a substring split by one is refused too. Only the call's own words are read, and `--` hides nothing; the refusal names the substring alone, never the word.",
@@ -2154,6 +2184,131 @@
                   "maxLength": 8,
                   "pattern": "^\\S+$"
                 }
+              }
+            }
+          }
+        },
+        "blocked_flag_value_substrings": {
+          "type": "array",
+          "description": "For `mode: cli` alone: what no value of a flag's may hold, any ASCII case: `{\"subcommand\": [\"ad\", \"user\", \"show\"], \"flag\": \"--id\", \"abbrev_from\": \"--i\", \"substrings\": [\"/\", \"?\", \"%\", \"..\"], \"tier\": \"read_only\"}` for a program that writes the value into an address as typed (the Azure CLI), so one of those aims the request at something else, while the same characters are ordinary in every other value. A flag's values are what follows `=`, `:` or a line terminator in its word, or the next word whatever it looks like, and every later word up to the next one that is plainly a flag (`--ids a b`); a long flag's name is matched in any ASCII case, a short one's letter in its own, anywhere in a single-dash word (`-nx`, `-gn x`), so a cluster holding it fails safe. Every time the flag is passed counts. A value is also read with its tabs and line breaks dropped, as a URL parser reads it. With no `flag`, every word of the call under `subcommand` is read, for a value the program takes without one. Only the call's own words are read, and `--` hides nothing; the refusal names the flag and substring alone, never the value. Held by the plugin runner, the hub and the hosting node, proxied runs included. A program that also puts a file's text in place of a word (`@<file>`) needs that refused too. One entry per subcommand, flag and tier.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "substrings"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "flag"
+                ]
+              },
+              {
+                "required": [
+                  "subcommand"
+                ]
+              }
+            ],
+            "if": {
+              "required": [
+                "abbrev_from"
+              ]
+            },
+            "then": {
+              "required": [
+                "flag"
+              ]
+            },
+            "properties": {
+              "subcommand": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[^\\s-]\\S*$"
+                },
+                "description": "The subcommand words it holds under, matched as `blocked_subcommands` are. Left out: on every call; never left out with no `flag`."
+              },
+              "flag": {
+                "type": "string",
+                "description": "One flag: `--` then a whole name (`--id`), or `-` then one letter or digit (`-n`); never a cluster, `=` or whitespace. Left out: every word of the call.",
+                "pattern": "^(?:--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z0-9])$"
+              },
+              "abbrev_from": {
+                "type": "string",
+                "description": "The shortest spelling of a long `flag` the program also takes (argparse takes any unique start of a name: `--vault` for `--vault-name`): it and every spelling between the two are the flag. The start of `flag`, and shorter than it. Left out: the whole name alone.",
+                "pattern": "^--[A-Za-z0-9][A-Za-z0-9_-]*$"
+              },
+              "substrings": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^\\S+$"
+                }
+              },
+              "tier": {
+                "enum": [
+                  "read_only",
+                  "standard"
+                ],
+                "description": "The highest level it holds at: `read_only` (only a read-only caller) or `standard` (read-only and standard). Left out: every level. With `runtime.capability_tiers`, a level it offers, below one it offers."
+              }
+            }
+          }
+        },
+        "flag_value_hosts": {
+          "type": "array",
+          "description": "For `mode: cli` alone: flags whose value is an address the program sends the sign-in to, and the only hosts it may name: `{\"subcommand\": [\"keyvault\", \"secret\"], \"flag\": \"--id\", \"hosts\": [\"*.vault.azure.net\"]}`, where no substring tells a good address from a bad one. Every value of the flag (found as `blocked_flag_value_substrings` finds one) must be `https://` or no scheme, then a plain DNS name covered by `hosts`, then nothing, `:443`, or a path, query or fragment. Anything a parser could take elsewhere is refused: another scheme or port, a user name, a `%` or a `\\` in the host, whitespace. The refusal names the flag and hosts alone, never the value. Held by the plugin runner, the hub and the hosting node, on every run; `permissions.network` holds only calls from another machine or a sandbox. One entry per subcommand, flag and tier.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "flag",
+              "hosts"
+            ],
+            "properties": {
+              "subcommand": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[^\\s-]\\S*$"
+                },
+                "description": "The subcommand words it holds under, matched as `blocked_subcommands` are. Left out: on every call."
+              },
+              "flag": {
+                "type": "string",
+                "description": "One flag: `--` then a whole name (`--id`), or `-` then one letter or digit (`-e`); never a cluster, `=` or whitespace.",
+                "pattern": "^(?:--[A-Za-z0-9][A-Za-z0-9_-]*|-[A-Za-z0-9])$"
+              },
+              "abbrev_from": {
+                "type": "string",
+                "description": "The shortest spelling of a long `flag` the program also takes (argparse takes any unique start of a name: `--vault` for `--vault-name`): it and every spelling between the two are the flag. The start of `flag`, and shorter than it. Left out: the whole name alone.",
+                "pattern": "^--[A-Za-z0-9][A-Za-z0-9_-]*$"
+              },
+              "hosts": {
+                "type": "array",
+                "description": "Host names in lower case, or `*.` and a domain for every name under it (`*.vault.azure.net`, never the domain itself).",
+                "minItems": 1,
+                "maxItems": 16,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "maxLength": 253,
+                  "pattern": "^(?:\\*\\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+                }
+              },
+              "tier": {
+                "enum": [
+                  "read_only",
+                  "standard"
+                ],
+                "description": "The highest level it holds at: `read_only` (only a read-only caller) or `standard` (read-only and standard). Left out: every level. With `runtime.capability_tiers`, a level it offers, below one it offers."
               }
             }
           }
@@ -2667,8 +2822,11 @@
                   "blocked_subcommands": false,
                   "blocked_flags": false,
                   "blocked_arg_prefixes": false,
+                  "tier_blocked_arg_prefixes": false,
                   "blocked_arg_substrings": false,
                   "blocked_flag_value_suffixes": false,
+                  "blocked_flag_value_substrings": false,
+                  "flag_value_hosts": false,
                   "block_dotted_flags": false,
                   "normalize_blocked_flags": false,
                   "block_bare_env_vars": false,
@@ -2769,8 +2927,11 @@
             "type": "object",
             "properties": {
               "output_redaction": false,
+              "tier_blocked_arg_prefixes": false,
               "blocked_arg_substrings": false,
               "blocked_flag_value_suffixes": false,
+              "blocked_flag_value_substrings": false,
+              "flag_value_hosts": false,
               "non_path_flags": false,
               "non_path_positionals": false,
               "allow_read_only_stdin": false,

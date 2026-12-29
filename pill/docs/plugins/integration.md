@@ -369,6 +369,11 @@ keeps the defaults.
   with (`["|", "http://", "https://"]`), for a program that reads a file
   name as a command or an address. One split by a tab or a line break is
   refused too. See [blocked value prefixes](#security-and-packaging-rules).
+- `tier_blocked_arg_prefixes` (a `cli` only) lists more of them that hold
+  up to a level: `[{"prefix": "@", "tier": "read_only"}]` refuses an
+  `@<file>` word at read-only alone, for a program that puts the file's
+  text in place of the word (the Azure CLI), so no rule on a call's words
+  is passed in a file, and a standard caller still hands it `@params.json`.
 - `blocked_arg_substrings` (a `cli` only) lists substrings no word of a
   call may hold anywhere (`["${"]`), for a program that expands a value
   mid-word (the Stripe CLI's `x${.env:KEY}`), where no prefix rule sees
@@ -379,6 +384,17 @@ keeps the defaults.
   "strip_after": ["+", "-"]}`), for a program that picks what to run from
   how a flag's value ends (Pandoc's no-dot Lua writer, `-t ./wlua`). See
   [blocked flag value suffixes](#security-and-packaging-rules).
+- `blocked_flag_value_substrings` (a `cli` only) lists what a flag's value
+  may not hold (`{"subcommand": ["ad", "user", "show"], "flag": "--id",
+  "substrings": ["/", "?", "%", ".."]}`), for a program that writes the
+  value into an address as typed (the Azure CLI). `tier` holds one up to a
+  level, as for `blocked_flags`. See
+  [blocked flag value substrings](#security-and-packaging-rules).
+- `flag_value_hosts` (a `cli` only) lists flags whose value is an address
+  the program sends the sign-in to, and the only hosts it may name
+  (`{"subcommand": ["keyvault", "secret"], "flag": "--id", "hosts":
+  ["*.vault.azure.net"]}`). `tier` as above. See
+  [flag value hosts](#security-and-packaging-rules).
 - `block_dotted_flags: true` refuses every dotted flag in a call
   (`--sandbox.x=1`, `-s.x`), for a CLI whose parser nests dotted names
   (`yargs`, `minimist`, `cac`, `meow`). See
@@ -554,7 +570,7 @@ keeps the defaults.
 - **A remote MCP** is always `hub_direct`, and only a remote MCP is: the hub
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
-  `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
+  `blocked_flags`, `blocked_arg_prefixes`, `tier_blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `blocked_flag_value_substrings`, `flag_value_hosts`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
   `output_redaction`, `allow_read_only_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
@@ -1628,6 +1644,49 @@ sheet.
   single-dash cluster, never a `normalize_blocked_flags` spelling (yargs's
   `--writeTo` or `--write_to`) or a Go-style single-dash long flag
   (`-to=x`), so list every spelling such a CLI takes or block the flag.
+- **Blocked flag value substrings.** Some programs write a flag's value
+  into the address they call as typed: the Azure CLI's `ad user show --id
+  ../applications/<id>` reads an application, and a `?` in the value cuts
+  the rest of the address off. The same characters are ordinary in other
+  values, so `blocked_arg_substrings` cannot say it;
+  `"blocked_flag_value_substrings": [{"subcommand": ["ad", "user",
+  "show"], "flag": "--id", "abbrev_from": "--i", "substrings": ["/", "?",
+  "%", "\\", ".."], "tier": "read_only"}]` does. Name `%` with the others:
+  a program may turn `%2e%2e` back into `..`. A flag's values are what
+  follows `=` (or `:`, or a line break) in its word, or the next word,
+  whatever it looks like, and then every word up to the next one that is
+  plainly a flag, since a flag may take several (`--ids a b`). A long
+  flag's name is matched in any ASCII case and a short one's letter in its
+  own, wherever it sits in a single-dash word. `abbrev_from` is the
+  shortest spelling an argparse CLI also takes for a long flag; choose one
+  that starts no other flag of the command (`--resource-t` for
+  `--resource-type`, not `--resource`). Left out, only the whole name is
+  read. With no `flag`, every word of the call under `subcommand` is read:
+  for a value the program takes without one. A value is also read with its
+  tabs and line breaks dropped. `tier` holds an entry up to a level. For a
+  `cli` alone; 1 to 16 substrings an entry, each 1 to 64 characters with no
+  whitespace; one entry for each subcommand, flag and tier. The refusal
+  names the flag and the substring, never the value. Only the call's own
+  words are read, `--` hides nothing, and the plugin runner, the hub and
+  the hosting node each apply the same rule. Not seen: a value the program
+  reads from a file (`@<file>`: see `tier_blocked_arg_prefixes`) or takes
+  from its own configuration, and spellings only a name-folding or
+  single-dash-long-flag parser takes (`--userId`, `-id=x`).
+- **Flag value hosts.** Some flags name the address the sign-in is sent to:
+  the Azure CLI's `keyvault secret show --id https://<host>/secrets/s`
+  sends the member's token to any host written there. `permissions.network`
+  stops that only for calls from another machine or a sandbox;
+  `"flag_value_hosts": [{"subcommand": ["keyvault", "secret"], "flag":
+  "--id", "abbrev_from": "--i", "hosts": ["*.vault.azure.net"]}]` stops it
+  on every run. Every value of the flag, found as above, must be `https://`
+  or no scheme, then a plain DNS name `hosts` covers, then nothing, `:443`,
+  or a path, query or fragment. Anything a parser could take elsewhere is
+  refused: another scheme or port, a user name, a `%` or `\` in the host,
+  whitespace or a control character. Name only hosts the vendor runs: a
+  wildcard over a domain where anyone can have a site
+  (`*.azurewebsites.net`) lets the sign-in go there. For a `cli` alone; 1
+  to 16 hosts an entry, in lower case. The refusal names the flag and the
+  hosts, never the value.
 - **Flag spellings.** A CLI whose parser folds flag names (`yargs`
   expands `--allow-net` to `allowNet` and reads either; lodash's
   `camelCase` and `deburr` drop punctuation and accents) reads

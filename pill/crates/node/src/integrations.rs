@@ -93,7 +93,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pill_proto::integrations_exec::{
-    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
+    baseline_equivalent, bind_args, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_reason, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, blocked_prefix, flag_value_off_hosts, flag_value_off_hosts_reason, blocked_subcommand_reason, starts_with_flag, normalized_blocked_flag, check_argv, cleanup_args, dotted_flag, dotted_flag_reason, env_name_ok, env_reserved, empty_env_ref_reason, escape_reason, fill_id, proxied_empty_env_ref, proxied_escaping_word_with, EscapeOptions, http_probe_url_check, ip_is_public, isolates_home, mcp_probe_tool_check, pair_status_of, paired_ids,
     profile_key_check, profile_subdir_check, program_check, scrub, scrub_forms, scrub_with_forms, session_of, with_dirs, ExtensionPairSpec, HostProof, HttpProbe, IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, McpProbe,
     IntegrationRunOutput, IntegrationRunSpec, OwnerStep, PairLink, SeedFile, BROWSER_ID, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_STDIN_MOST, EXEC_TIMEOUT_MOST_MS, RAN_NOT_TEXT, RAN_UNSCRUBBED, GIT_CONFIG_GLOBAL, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, MIN_SECRET_LEN,
     PASSTHROUGH_ENV, WINDOWS_HOME_ENV, WINDOWS_PASSTHROUGH_ENV, PAIR_STEP_MS, REDACTED, SHARED, TELEMETRY_BASELINE, URL_MOST, InstallOrder, InstallStep, SecretMap, INSTALL_DIR, INSTALL_ENV, INSTALL_PASSTHROUGH_ENV, RELEASE_DOWNLOAD_CEILING, RELEASE_UNPACK_CEILING,
@@ -3224,6 +3224,12 @@ impl Runner {
             }
             if let Some(hit) = blocked_flag_value_suffix(&run.blocked_flag_value_suffixes, argv) {
                 return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, "This integration"));
+            }
+            if let Some((rule, substring)) = blocked_flag_value_substring(&run.blocked_flag_value_substrings, &prefix, manifest_args, argv) {
+                return Err(blocked_flag_value_substring_reason(rule, substring, "This integration"));
+            }
+            if let Some(rule) = flag_value_off_hosts(&run.flag_value_hosts, &prefix, manifest_args, argv) {
+                return Err(flag_value_off_hosts_reason(rule, "This integration"));
             }
             if run.block_dotted_flags && dotted_flag(argv).is_some() {
                 return Err(dotted_flag_reason("This integration"));
@@ -12099,6 +12105,42 @@ esac
         let mut fine = run.clone();
         fine.argv = vec!["in.md".into(), "-t".into(), "markdown-smart+tex_math_dollars".into(), "-V".into(), "title=wlua".into()];
         assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran in.md -t markdown-smart+tex_math_dollars -V title=wlua");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The node holds a flag's value to the run's own rules whoever sent it,
+    /// on this machine's own calls and proxied ones.
+    #[tokio::test]
+    async fn a_callers_flag_value_is_refused_on_the_node() {
+        use pill_proto::integrations_exec::{BlockedFlagValueSubstringRule, FlagValueHostRule};
+        let words = |argv: &[&str]| argv.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let dir = scratch("flagvaluesubstring");
+        let runner = runner(&dir, "az", "#!/bin/sh\ntouch \"$TMPDIR/ran\"\necho \"ran $*\"\n");
+        let mut run = spec("az", &["user", "show"]);
+        run.blocked_flag_value_substrings = vec![
+            BlockedFlagValueSubstringRule { subcommand: Some(words(&["user", "show"])), flag: Some("--id".into()), abbrev_from: Some("--i".into()), substrings: words(&["/", "%"]) },
+            BlockedFlagValueSubstringRule { subcommand: Some(words(&["image"])), flag: None, abbrev_from: None, substrings: words(&[".example.io"]) },
+        ];
+        run.flag_value_hosts = vec![FlagValueHostRule { subcommand: Some(words(&["secret"])), flag: "--id".into(), abbrev_from: None, hosts: words(&["*.vault.example.net"]) }];
+        for (argv, says) in [
+            (&["user", "show", "--id", "../secret"][..], "value holding `/`"),
+            (&["user", "show", "--i=..%2fsecret"], "value holding `%`"),
+            (&["--", "user", "show", "--id", "ok", "x/secret"], "value holding `/`"),
+            (&["image", "show", "secret.example.io/r"], "argument holding `.example.io`"),
+            (&["secret", "show", "--id", "https://evil.example/secret"], "only when it is an https:// address at `*.vault.example.net`"),
+        ] {
+            let mut call = run.clone();
+            call.argv = words(argv);
+            let reason = refusal(&runner, call.clone()).await;
+            assert!(reason.contains(says), "{argv:?}: {reason}");
+            assert!(!reason.contains("evil") && !reason.contains("../"), "the value itself is never said: {reason}");
+            call.proxied = true;
+            assert!(refusal(&runner, call).await.contains(says), "{argv:?}, proxied");
+        }
+        assert!(!run_tmp(&runner, "example", "work").join("ran").exists(), "nothing ran");
+        let mut fine = run.clone();
+        fine.argv = words(&["secret", "show", "--id", "https://a.vault.example.net/secrets/s"]);
+        assert_eq!(ran(&runner, fine).await.stdout.trim(), "ran secret show --id https://a.vault.example.net/secrets/s");
         let _ = std::fs::remove_dir_all(dir);
     }
 

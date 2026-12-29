@@ -58,7 +58,7 @@ use std::time::Duration;
 use pill_plugin::integration::{AuthField, ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, allowed_above_reason, blocked_flag, blocked_flag_value_substring, blocked_flag_value_substring_reason, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, flag_value_off_hosts, flag_value_off_hosts_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, read_only_unlisted, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
@@ -1158,16 +1158,22 @@ fn plan_run_held(entry: &Entry, profile: &str, given: CapabilityTier, granted: C
     })
 }
 
-/// Whether `argv` passes no flag blocked at `tier`, by its exact name or,
-/// where the manifest normalizes them, by another spelling.
+/// Whether `argv` breaks no rule a level may set of its own at `tier`: it
+/// passes no blocked flag, by its exact name or, where the manifest
+/// normalizes them, by another spelling, and holds no blocked value.
 fn flags_pass_at(entry: &Entry, tier: CapabilityTier, fixed: &[String], after: &[String], argv: &[String]) -> bool {
     let blocked = entry.blocked_flags_for(Some(tier));
-    blocked_flag(&blocked, fixed, after, argv).is_none() && (!entry.manifest.runtime.normalize_blocked_flags() || normalized_blocked_flag(&blocked, fixed, after, argv).is_none())
+    let (runtime, level) = (&entry.manifest.runtime, Some(plugin_tier(tier)));
+    blocked_flag(&blocked, fixed, after, argv).is_none()
+        && (!runtime.normalize_blocked_flags() || normalized_blocked_flag(&blocked, fixed, after, argv).is_none())
+        && blocked_arg_prefix(&runtime.arg_prefixes_blocked_at(level), argv).is_none()
+        && blocked_flag_value_substring(&runtime.flag_value_substrings_blocked_at(level), fixed, after, argv).is_none()
+        && flag_value_off_hosts(&runtime.flag_value_hosts_at(level), fixed, after, argv).is_none()
 }
 
 /// The least level above `held` the integration offers that runs `argv`
-/// with the flags it passes: none when a flag of it is blocked at every
-/// level, or no such level's list names its command.
+/// with the flags and values it passes: none when one of them is blocked at
+/// every level, or no such level's list names its command.
 fn flags_allowed_at(entry: &Entry, held: CapabilityTier, fixed: &[String], after: &[String], argv: &[String]) -> Option<CapabilityTier> {
     let (rules, offered) = (entry.tier_rules(), entry.offered_tiers());
     [CapabilityTier::Standard, CapabilityTier::Admin]
@@ -1381,11 +1387,13 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     // allows it; one blocked at every level, or its level unknown, none.
     // `--profile` refused where Pill keeps the profiles says where one is
     // named; never where there is only one to name.
+    let allowed_above = || tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?)));
+    let refused = |why: String| match allowed_above() {
+        Some((held, allowed_at)) => allowed_above_reason(&why, held, allowed_at),
+        None => why,
+    };
     let flag_refused = |rule: &BlockedFlagRule| {
-        let why = match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
-            Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
-            None => blocked_flag_reason(rule, entry.name()),
-        };
+        let why = refused(blocked_flag_reason(rule, entry.name()));
         if rule.flag == "--profile" && rule.subcommand.is_none() && spec.multi_profile {
             format!("{why}; pass `profile` as a top-level argument to `integration_exec` instead")
         } else {
@@ -1417,8 +1425,13 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
             }
         }
     }
-    if let Some((prefix, _)) = blocked_arg_prefix(&manifest.runtime.blocked_arg_prefixes, argv) {
-        return Err(blocked_arg_prefix_reason(prefix, entry.name()));
+    // The prefixes of every level and of the caller's own
+    // (`runtime.tier_blocked_arg_prefixes`), sent to the node as one list, so
+    // one from before the level's own still holds them.
+    let level = tier.map(plugin_tier);
+    let blocked_arg_prefixes = manifest.runtime.arg_prefixes_blocked_at(level);
+    if let Some((prefix, _)) = blocked_arg_prefix(&blocked_arg_prefixes, argv) {
+        return Err(refused(blocked_arg_prefix_reason(prefix, entry.name())));
     }
     if let Some((sub, _)) = blocked_arg_substring(&manifest.runtime.blocked_arg_substrings, argv) {
         return Err(blocked_arg_substring_reason(sub, entry.name()));
@@ -1428,6 +1441,19 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let value_suffixes: Vec<_> = manifest.runtime.blocked_flag_value_suffixes.iter().map(pill_plugin::integration::BlockedFlagValueSuffix::rule).collect();
     if let Some(hit) = blocked_flag_value_suffix(&value_suffixes, argv) {
         return Err(blocked_flag_value_suffix_reason(hit.rule, hit.attached_short, entry.name()));
+    }
+    // A flag value holding what the manifest blocks for it
+    // (`runtime.blocked_flag_value_substrings`: a `/` in Azure's `ad user show
+    // --id`), and an address at none of its hosts (`runtime.flag_value_hosts`:
+    // `keyvault secret show --id`), at the caller's level: the plugin
+    // runner's and the node's one rule each.
+    let value_substrings = manifest.runtime.flag_value_substrings_blocked_at(level);
+    if let Some((rule, substring)) = blocked_flag_value_substring(&value_substrings, &fixed, after, argv) {
+        return Err(refused(blocked_flag_value_substring_reason(rule, substring, entry.name())));
+    }
+    let value_hosts = manifest.runtime.flag_value_hosts_at(level);
+    if let Some(rule) = flag_value_off_hosts(&value_hosts, &fixed, after, argv) {
+        return Err(refused(flag_value_off_hosts_reason(rule, entry.name())));
     }
     if manifest.runtime.block_dotted_flags() && dotted_flag(argv).is_some() {
         return Err(dotted_flag_reason(entry.name()));
@@ -1467,9 +1493,11 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         proxied: false,
         blocked_subcommands: manifest.runtime.blocked_subcommands.clone(),
         blocked_flags,
-        blocked_arg_prefixes: manifest.runtime.blocked_arg_prefixes.clone(),
+        blocked_arg_prefixes,
         blocked_arg_substrings: manifest.runtime.blocked_arg_substrings.clone(),
         blocked_flag_value_suffixes: value_suffixes,
+        blocked_flag_value_substrings: value_substrings,
+        flag_value_hosts: value_hosts,
         block_dotted_flags: manifest.runtime.block_dotted_flags(),
         normalize_blocked_flags: manifest.runtime.normalize_blocked_flags(),
         block_bare_env_vars: manifest.runtime.block_bare_env_vars(),
@@ -12004,6 +12032,51 @@ pub(crate) mod tests {
             assert!(tier_allows(&rules, CapabilityTier::ReadOnly, CapabilityTier::Standard, &v(act)).is_err(), "read-only never runs {act:?}");
         }
         assert!(tier_allows(&rules, CapabilityTier::Standard, CapabilityTier::Standard, &v(&["click", "@e1"])).is_ok(), "standard has no list");
+    }
+
+    /// `itm_01MAHTPYF76BHNARA749RRZGB3`: the value rules of the caller's level
+    /// are held when a run is planned, and those alone go to the node; a
+    /// refusal a higher level would not give says which.
+    #[test]
+    fn a_plan_holds_a_flags_values_to_the_callers_level_and_carries_its_rules() {
+        use pill_plugin::integration::{BlockedFlagValueSubstrings, CapabilityTier as Level, FlagValueHosts, TierBlockedArgPrefix};
+        let catalog = bundled();
+        let mut entry = catalog.get("github").unwrap().clone();
+        let runtime = &mut entry.manifest.runtime;
+        let subs = |flag: &str, tier: Option<Level>| BlockedFlagValueSubstrings { subcommand: Some(v(&["pr", "list"])), flag: Some(flag.into()), abbrev_from: None, substrings: v(&["/", "%"]), tier };
+        runtime.blocked_arg_prefixes = v(&["@-"]);
+        runtime.tier_blocked_arg_prefixes = vec![TierBlockedArgPrefix { prefix: "@".into(), tier: Level::ReadOnly }];
+        runtime.blocked_flag_value_substrings = vec![subs("--author", Some(Level::ReadOnly)), subs("--label", None)];
+        runtime.flag_value_hosts = vec![FlagValueHosts { subcommand: None, flag: "--app".into(), abbrev_from: None, hosts: v(&["*.example.com"]), tier: None }];
+        let plan = |tier: CapabilityTier, words: &[&str]| plan_run_for_tier(&entry, "work", tier, &[v(&["pr", "list"]), v(words)].concat());
+
+        let why = plan(CapabilityTier::ReadOnly, &["--author", "a/secret"]).unwrap_err();
+        assert_eq!(why, "GitHub never takes a `--author` value holding `/` for `pr list` at read-only: the standard level allows it");
+        let why = plan(CapabilityTier::ReadOnly, &["--search=@secret"]).unwrap_err();
+        assert!(why.starts_with("GitHub never takes an argument starting with `@`") && why.ends_with("at read-only: the standard level allows it") && !why.contains("secret"), "{why}");
+        let why = plan(CapabilityTier::ReadOnly, &["--label", "a/b"]).unwrap_err();
+        assert_eq!(why, "GitHub never takes a `--label` value holding `/` for `pr list`", "blocked at every level: none is named");
+        // Two rules broken, one of them at every level: no level allows it.
+        let why = plan(CapabilityTier::ReadOnly, &["--author", "a/b", "--label", "a/b"]).unwrap_err();
+        assert!(!why.contains("allows it"), "{why}");
+        for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+            assert!(plan(tier, &["--label=a%2fb"]).is_err(), "{tier:?}");
+            let why = plan(tier, &["--app", "https://evil.example/?k=secret"]).unwrap_err();
+            assert!(why.contains("`*.example.com`") && !why.contains("evil") && !why.contains("secret"), "{why}");
+            assert!(plan(tier, &["--app", "https://a.example.com/x", "--author", "ada", "--label", "bug"]).is_ok(), "{tier:?}");
+        }
+        assert!(plan(CapabilityTier::Standard, &["--author", "a/b", "--search", "@me"]).is_ok());
+
+        let read = plan(CapabilityTier::ReadOnly, &["--author", "ada"]).unwrap();
+        assert_eq!(read.blocked_arg_prefixes, v(&["@-", "@"]), "one list, so a node from before a level's own holds them");
+        assert_eq!(read.blocked_flag_value_substrings.iter().map(|rule| rule.flag.as_deref()).collect::<Vec<_>>(), [Some("--author"), Some("--label")]);
+        assert_eq!(read.flag_value_hosts.len(), 1);
+        let standard = plan(CapabilityTier::Standard, &["--author", "ada"]).unwrap();
+        assert_eq!(standard.blocked_arg_prefixes, v(&["@-"]));
+        assert_eq!(standard.blocked_flag_value_substrings.iter().map(|rule| rule.flag.as_deref()).collect::<Vec<_>>(), [Some("--label")]);
+        // No level known: the strictest reading, every rule.
+        assert!(plan_run(&entry, "work", &v(&["pr", "list", "--author", "a/b"])).is_err());
+        assert_eq!(plan_run(&entry, "work", &v(&["pr", "list"])).unwrap().blocked_flag_value_substrings.len(), 2);
     }
 
     #[test]

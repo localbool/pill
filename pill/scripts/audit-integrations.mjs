@@ -732,6 +732,51 @@ const SPLUNK_READ_ONLY_TOOLS = [
   'o11y_get_apm_trace_tool', 'o11y_get_apm_exemplar_traces', 'o11y_get_apm_profiling_data', 'o11y_search_alerts_or_incidents',
 ];
 
+// Azure's flags whose value is part of a host's name, held to a plain name:
+// [subcommand, flag, the shortest spelling az takes].
+const AZURE_HOST_NAMES = [
+  [['keyvault'], '--vault-name', '--va'],
+  [['keyvault'], '--hsm-name', '--hs'],
+  [['synapse'], '--workspace-name', '--w'],
+  [['dls'], '--account', '--a'],
+  [['dls'], '-n', null],
+];
+const AZURE_STORAGE_HOSTS = ['*.core.windows.net', '*.storage.azure.net'];
+// Azure's flags whose value is a whole address az sends the member's token to:
+// [subcommand, flag, the shortest spelling az takes, its hosts].
+const AZURE_HOST_FLAGS = [
+  ...['secret', 'key', 'certificate', 'role', 'backup', 'restore', 'security-domain', 'ekm-connection', 'setting'].map((group) => [['keyvault', group], '--id', '--i', ['*.vault.azure.net', '*.managedhsm.azure.net']]),
+  [['storage'], '--blob-endpoint', '--b', AZURE_STORAGE_HOSTS],
+  [['storage'], '--queue-endpoint', '--queu', AZURE_STORAGE_HOSTS],
+  [['storage'], '--table-endpoint', '--t', AZURE_STORAGE_HOSTS],
+  [['storage'], '--blob-url', '--blob-u', AZURE_STORAGE_HOSTS],
+  ...['account', 'directory', 'file', 'share'].map((group) => [['storage', group], '--file-endpoint', '--f', AZURE_STORAGE_HOSTS]),
+  [['storage', 'account', 'encryption-scope', 'list'], '--marker', '--mar', ['management.azure.com']],
+  [['batch'], '--account-endpoint', '--account-e', ['*.batch.azure.com']],
+  [['appconfig'], '--endpoint', '--e', ['*.azconfig.io']],
+  [['appconfig'], '--src-endpoint', '--src-e', ['*.azconfig.io']],
+  [['appconfig'], '--dest-endpoint', '--dest-e', ['*.azconfig.io']],
+];
+// The Read-only commands that write a value into the address as typed, and
+// which (azure-cli 2.94.1, run with every request caught).
+const AZURE_TYPED_VALUES = [
+  [['ad', 'user', 'show'], ['--id']],
+  ...['assignment', 'definition'].map((kind) => [['role', kind, 'list'], ['--scope', '-g', '--resource-group']]),
+  [['tag', 'list'], ['--resource-id']],
+  [['lock', 'list'], ['--parent', '--resource-type', '--resource', '--resource-name']],
+  ...['list', 'list-definitions'].map((verb) => [['monitor', 'metrics', verb], ['--resource', '--resource-type', '--resource-parent', '--resource-namespace', '-g', '--resource-group']]),
+  ...['list', 'summarize'].map((verb) => [['policy', 'state', verb], ['--resource', '--resource-type', '--parent', '--namespace']]),
+  [['webapp', 'log', 'deployment', 'list'], ['-n', '--name', '-g', '--resource-group']],
+  [['webapp', 'log', 'deployment', 'show'], ['-n', '--name', '-g', '--resource-group', '--deployment-id']],
+  ...['show', 'show-tags', 'show-manifests'].map((verb) => [['acr', 'repository', verb], verb === 'show' ? ['--repository', '--image', '-t'] : ['--repository']]),
+  [['appservice', 'plan', 'show'], ['-n', '--name', '-g', '--resource-group', '--ids']],
+  [['containerapp', 'logs', 'show'], ['-n', '--name', '-g', '--resource-group', '--revision', '--replica']],
+  // Left to Standard: no rule holds these, so listing one fails.
+  [['ad', 'group', 'member', 'check'], ['--member-id']],
+  [['policy', 'assignment', 'show'], ['--scope', '-g', '--resource-group']],
+  [['lock', 'show'], ['--parent', '--resource-type', '--resource', '--resource-name']],
+];
+
 // Telegram's data centres, as https://core.telegram.org/resources/cidr.txt lists them.
 const TELEGRAM_CIDRS = [
   '91.108.56.0/22', '91.108.4.0/22', '91.108.8.0/22', '91.108.16.0/22', '91.108.12.0/22', '149.154.160.0/20', '91.105.192.0/23', '91.108.20.0/22', '185.76.151.0/24',
@@ -950,6 +995,34 @@ const POLICIES = {
     for (const w of m.auth?.providers ?? [m.auth ?? {}]) if ((w.login_args ?? []).length) err(`PlanetScale signs in on the node itself (auth.oauth), never with pscale's own auth login: ${w.id ?? 'auth'}`);
     for (const words of [['auth', 'login'], ['auth', 'logout'], ['login'], ['logout']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`PlanetScale must block ${JSON.stringify(words)} for agents`);
     for (const flag of ['--api-token', '--service-token', '--service-token-id']) if (!(m.runtime?.blocked_flags ?? []).some((f) => !f.subcommand && !f.tier && f.flag === flag)) err(`PlanetScale must block ${flag} on every call`);
+  },
+  // azure-cli writes some values into the address it calls as typed, and
+  // takes any unique start of a long flag. A value that names a host is
+  // held at every level, or the member's token goes to whoever is named; the
+  // Read-only list leans on the rest (azure/AUDIT.md, "Values that aim a
+  // call elsewhere").
+  'dev.pill.azure': (m, err) => {
+    const values = m.runtime?.blocked_flag_value_substrings ?? [];
+    const hosts = m.runtime?.flag_value_hosts ?? [];
+    const same = (entry, words, flag) => deepEqual(entry.subcommand, words) && entry.flag === flag;
+    for (const [words, flag, from] of AZURE_HOST_NAMES) {
+      if (!values.some((e) => same(e, words, flag) && !e.tier && (e.abbrev_from ?? null) === from && ['/', '?', '#', '%', '\\', '@', ':'].every((c) => e.substrings.includes(c)))) err(`Azure must hold ${flag} under ${JSON.stringify(words)} to a plain name at every level, from ${from ?? flag}: it is part of the host az signs in to`);
+    }
+    for (const [words, flag, from, allowed] of AZURE_HOST_FLAGS) {
+      if (!hosts.some((e) => same(e, words, flag) && !e.tier && (e.abbrev_from ?? null) === from && deepEqual(e.hosts, allowed))) err(`Azure must hold ${flag} under ${JSON.stringify(words)} to ${allowed.join(', ')} at every level, from ${from ?? flag}: az sends the member's token there`);
+    }
+    if (!values.some((e) => deepEqual(e.subcommand, ['acr', 'manifest']) && e.flag === undefined && !e.tier && e.substrings.includes('.azurecr.io'))) err('Azure must refuse a registry given as an address under acr manifest: az checks its name only by -r');
+    if (!(m.runtime?.tier_blocked_arg_prefixes ?? []).some((e) => e.prefix === '@' && ['read_only', 'standard'].includes(e.tier))) err('Azure must refuse @<file> words at Read-only: az reads flags and values from the file, past every rule on a word');
+    if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === '--next-token' && !f.subcommand)) err('Azure must block --next-token at Read-only: the token holds any address of ARM\'s');
+    // Listed at Read-only only while each value az leaves as typed is held.
+    const listed = m.runtime?.tier_subcommands?.read_only ?? [];
+    for (const [words, flags] of AZURE_TYPED_VALUES) {
+      if (!has(listed, words)) continue;
+      for (const flag of flags) {
+        const held = values.some((e) => e.flag === flag && words.slice(0, e.subcommand?.length ?? 0).join(' ') === (e.subcommand ?? []).join(' ') && ['?', '%', '\\', '..'].every((c) => e.substrings.includes(c)));
+        if (!held) err(`Azure lists ${JSON.stringify(words)} at Read-only, so it must hold the value of ${flag}: az writes it into the address as typed`);
+      }
+    }
   },
   // botocore falls back to ~/.aws/credentials, ~/.aws/config, /etc/boto.cfg
   // and ~/.boto when the profile's own keys are incomplete (no
@@ -5392,6 +5465,39 @@ async function selfTest() {
       ['an address with a placeholder', 'planetscale', (w) => { w.oauth.revoke_url = 'https://{host}/oauth/revoke'; }],
       ['scopes by level', 'planetscale', (w) => { w.oauth.scopes = { read_only: ['read_user'] }; }],
     ]) ok(schemaSays(folder, change), `the schema refuses ${what}`);
+  }
+  // The shipped Azure manifest passes its policy; each rule it leans on,
+  // dropped or narrowed, fails it.
+  {
+    const azure = JSON.parse(readFileSync(join(ROOT, 'azure', 'pill-plugin.json'), 'utf8'));
+    const policy = (change) => {
+      const m = structuredClone(azure);
+      change(m);
+      const out = [];
+      POLICIES['dev.pill.azure'](m, (why) => out.push(why));
+      return out;
+    };
+    ok(policy(() => {}).length === 0, `the shipped Azure manifest passes its policy: ${policy(() => {}).join('; ')}`);
+    const at = (list, words, flag) => list.find((e) => deepEqual(e.subcommand, words) && e.flag === flag);
+    for (const [field, rows] of [['blocked_flag_value_substrings', AZURE_HOST_NAMES], ['flag_value_hosts', AZURE_HOST_FLAGS]]) {
+      for (const [words, flag, from] of rows) {
+        const name = `${words.join(' ')} ${flag}`;
+        ok(policy((m) => { m.runtime[field] = m.runtime[field].filter((e) => e !== at(m.runtime[field], words, flag)); }).length > 0, `Azure keeps ${name} on Azure's hosts`);
+        ok(policy((m) => { at(m.runtime[field], words, flag).tier = 'read_only'; }).length > 0, `Azure holds ${name} at every level`);
+        if (from) ok(policy((m) => { delete at(m.runtime[field], words, flag).abbrev_from; }).length > 0, `Azure holds ${name} by its abbreviations`);
+      }
+    }
+    ok(policy((m) => { at(m.runtime.flag_value_hosts, ['batch'], '--account-endpoint').hosts.push('*.azurewebsites.net'); }).length > 0, 'Azure adds no host where anyone can have a site');
+    ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag); }).length === 1, 'Azure refuses a registry given as an address');
+    ok(policy((m) => { delete m.runtime.tier_blocked_arg_prefixes; }).length === 1, 'Azure refuses @<file> words at Read-only');
+    ok(policy((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--next-token'); }).length === 1, 'Azure blocks --next-token at Read-only');
+    for (const [words, flags] of AZURE_TYPED_VALUES) {
+      if (!has(azure.runtime.tier_subcommands.read_only, words)) {
+        ok(policy((m) => { m.runtime.tier_subcommands.read_only.push(words); }).length > 0, `Azure lists no ${words.join(' ')} at Read-only`);
+        continue;
+      }
+      for (const flag of flags) ok(policy((m) => { m.runtime.blocked_flag_value_substrings = m.runtime.blocked_flag_value_substrings.filter((e) => e.flag !== flag); }).length > 0, `Azure holds ${flag} for ${words.join(' ')} at Read-only`);
+    }
   }
   // The shipped AWS manifest passes its policy; losing either pin fails it.
   const awsPolicy = (m) => {

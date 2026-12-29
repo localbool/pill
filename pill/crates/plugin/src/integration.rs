@@ -268,6 +268,14 @@ pub const BLOCKED_FLAG_VALUE_SUFFIX_MAX: usize = 64;
 /// characters: the schema's `maxLength`.
 pub const BLOCKED_FLAG_VALUE_STRIP_AFTER_MAX: usize = 8;
 
+/// The most `runtime.blocked_flag_value_substrings[].substrings` one entry
+/// names: the schema's `maxItems`.
+pub const BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST: usize = 16;
+
+/// The most `runtime.flag_value_hosts[].hosts` one entry names: the schema's
+/// `maxItems`.
+pub const FLAG_VALUE_HOSTS_MOST: usize = 16;
+
 /// Whether `token` is one subcommand word for `blocked_subcommands` and a
 /// `blocked_flags[].subcommand`: not empty, not a flag, no whitespace.
 fn is_subcommand_word(token: &str) -> bool {
@@ -1594,6 +1602,15 @@ pub struct IntegrationRuntime {
     /// [`crate::runner::check_blocked_arg_prefixes`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_arg_prefixes: Vec<String>,
+    /// `blocked_arg_prefixes` that hold up to a level alone: `[{"prefix":
+    /// "@", "tier": "read_only"}]` for a program that puts a file's text in
+    /// place of an `@<file>` word before it reads its flags (the Azure CLI),
+    /// so every rule on a word could be passed in a file, while a standard
+    /// caller still hands it `@params.json`. The hub sends the node those of
+    /// the caller's level among the run's `blocked_arg_prefixes`. See
+    /// [`crate::runner::check_blocked_arg_prefixes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tier_blocked_arg_prefixes: Vec<TierBlockedArgPrefix>,
     /// Substrings no word of a caller's may hold anywhere, any ASCII case:
     /// `["${"]` for a program that expands a value mid-word (the Stripe
     /// CLI's `x${.env:KEY}`), where no prefix rule sees it. A tab or a line
@@ -1609,6 +1626,22 @@ pub struct IntegrationRuntime {
     /// `cli` only. See [`crate::runner::check_blocked_flag_value_suffixes`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocked_flag_value_suffixes: Vec<BlockedFlagValueSuffix>,
+    /// What no value of a flag's may hold, any ASCII case, everywhere or
+    /// under a subcommand, at every level or up to one: `{"subcommand":
+    /// ["ad", "user", "show"], "flag": "--id", "substrings": ["/", "?",
+    /// "%", ".."]}` for a program that writes the value into an address as
+    /// typed (the Azure CLI), so one of those aims the request at something
+    /// else. With no `flag`, every word of the call under its subcommand.
+    /// For a `cli` only. See
+    /// [`crate::runner::check_blocked_flag_value_substrings`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_flag_value_substrings: Vec<BlockedFlagValueSubstrings>,
+    /// Flags whose value is an address the program sends the sign-in to, and
+    /// the only hosts it may name: `{"subcommand": ["keyvault", "secret"],
+    /// "flag": "--id", "hosts": ["*.vault.azure.net"]}`. For a `cli` only.
+    /// See [`crate::runner::check_flag_value_hosts`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flag_value_hosts: Vec<FlagValueHosts>,
     /// No word of a caller's may be a dotted flag (`--sandbox.x=1`,
     /// `-s.x`): for a `yargs` CLI, which reads one as a nested option past
     /// every exact-name `blocked_flags` entry and pinned `runtime.args`
@@ -2012,6 +2045,99 @@ impl BlockedFlagValueSuffix {
     }
 }
 
+/// One `runtime.tier_blocked_arg_prefixes` entry: a value prefix no word of
+/// a caller's at `tier` or below may start with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TierBlockedArgPrefix {
+    /// As a `runtime.blocked_arg_prefixes` entry.
+    pub prefix: String,
+    /// The highest level it holds at, as [`BlockedFlag::tier`]. Never left
+    /// out: one that holds at every level is a `blocked_arg_prefixes` entry.
+    pub tier: CapabilityTier,
+}
+
+/// One `runtime.blocked_flag_value_substrings` entry: what no value of
+/// `flag` may hold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockedFlagValueSubstrings {
+    /// Only when the call runs this subcommand, matched as
+    /// [`BlockedFlag::subcommand`] is; `None`: every call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcommand: Option<Vec<String>>,
+    /// A long flag's whole name or one short letter ([`NON_PATH_FLAG_PATTERN`]).
+    /// Left out: every word of the call, for a value the program takes
+    /// without a flag; only under a `subcommand`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flag: Option<String>,
+    /// The shortest abbreviation of a long `flag` the program also takes
+    /// (argparse's `--vault` for `--vault-name`), so it and every spelling
+    /// between the two are the flag. Left out: its whole name alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abbrev_from: Option<String>,
+    /// Each 1 to [`BLOCKED_ARG_SUBSTRING_MAX`] characters, no whitespace,
+    /// once each; 1 to [`BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST`] of them.
+    pub substrings: Vec<String>,
+    /// The highest level it holds at, as [`BlockedFlag::tier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<CapabilityTier>,
+}
+
+impl BlockedFlagValueSubstrings {
+    /// Whether it holds for a caller at `tier`; with no level known, always.
+    pub fn holds_at(&self, tier: Option<CapabilityTier>) -> bool {
+        holds_at(self.tier, tier)
+    }
+
+    /// It as a run carries it to the node.
+    pub fn rule(&self) -> pill_proto::integrations_exec::BlockedFlagValueSubstringRule {
+        pill_proto::integrations_exec::BlockedFlagValueSubstringRule { subcommand: self.subcommand.clone(), flag: self.flag.clone(), abbrev_from: self.abbrev_from.clone(), substrings: self.substrings.clone() }
+    }
+}
+
+/// One `runtime.flag_value_hosts` entry: the only hosts an address given to
+/// `flag` may name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlagValueHosts {
+    /// As [`BlockedFlagValueSubstrings::subcommand`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcommand: Option<Vec<String>>,
+    /// A long flag's whole name or one short letter ([`NON_PATH_FLAG_PATTERN`]).
+    pub flag: String,
+    /// As [`BlockedFlagValueSubstrings::abbrev_from`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abbrev_from: Option<String>,
+    /// Host names in lower case, or `*.` and a domain for every name under
+    /// it, once each; 1 to [`FLAG_VALUE_HOSTS_MOST`] of them.
+    pub hosts: Vec<String>,
+    /// The highest level it holds at, as [`BlockedFlag::tier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<CapabilityTier>,
+}
+
+impl FlagValueHosts {
+    /// Whether it holds for a caller at `tier`; with no level known, always.
+    pub fn holds_at(&self, tier: Option<CapabilityTier>) -> bool {
+        holds_at(self.tier, tier)
+    }
+
+    /// It as a run carries it to the node.
+    pub fn rule(&self) -> pill_proto::integrations_exec::FlagValueHostRule {
+        pill_proto::integrations_exec::FlagValueHostRule { subcommand: self.subcommand.clone(), flag: self.flag.clone(), abbrev_from: self.abbrev_from.clone(), hosts: self.hosts.clone() }
+    }
+}
+
+/// Whether a rule that names `most` as its highest level holds for a caller
+/// at `tier`: always where it names none or the caller's level is unknown.
+fn holds_at(most: Option<CapabilityTier>, tier: Option<CapabilityTier>) -> bool {
+    match (most, tier) {
+        (Some(most), Some(tier)) => tier <= most,
+        _ => true,
+    }
+}
+
 /// One `runtime.blocked_flags` entry: a flag the caller may never pass.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2032,11 +2158,31 @@ impl BlockedFlag {
     /// Whether it holds for a caller at `tier`: always where it names no
     /// level, else at its level and below.
     pub fn holds_at(&self, tier: CapabilityTier) -> bool {
-        self.tier.is_none_or(|most| tier <= most)
+        holds_at(self.tier, Some(tier))
     }
 }
 
 impl IntegrationRuntime {
+    /// The value prefixes a caller at `tier` may start no word with: those of
+    /// every level (`blocked_arg_prefixes`) and those of its own
+    /// (`tier_blocked_arg_prefixes`); with no level known, all of them.
+    pub fn arg_prefixes_blocked_at(&self, tier: Option<CapabilityTier>) -> Vec<String> {
+        let own = self.tier_blocked_arg_prefixes.iter().filter(|entry| holds_at(Some(entry.tier), tier)).map(|entry| entry.prefix.clone());
+        self.blocked_arg_prefixes.iter().cloned().chain(own).collect()
+    }
+
+    /// The `blocked_flag_value_substrings` that hold for a caller at `tier`,
+    /// as a run carries them.
+    pub fn flag_value_substrings_blocked_at(&self, tier: Option<CapabilityTier>) -> Vec<pill_proto::integrations_exec::BlockedFlagValueSubstringRule> {
+        self.blocked_flag_value_substrings.iter().filter(|entry| entry.holds_at(tier)).map(BlockedFlagValueSubstrings::rule).collect()
+    }
+
+    /// The `flag_value_hosts` that hold for a caller at `tier`, as a run
+    /// carries them.
+    pub fn flag_value_hosts_at(&self, tier: Option<CapabilityTier>) -> Vec<pill_proto::integrations_exec::FlagValueHostRule> {
+        self.flag_value_hosts.iter().filter(|entry| entry.holds_at(tier)).map(FlagValueHosts::rule).collect()
+    }
+
     /// What `runtime.tier_runtime` pins on a run at `tier`; nothing where
     /// the level is left out. `None` for the level: a run whose caller's
     /// level is unknown takes the strictest reading, the lowest level the
@@ -6213,6 +6359,140 @@ impl IntegrationManifest {
         }
     }
 
+    /// A rule's `subcommand` (`at`: `runtime.blocked_flags[0]`): left out, or
+    /// one or more plain words.
+    fn check_rule_subcommand(at: &str, subcommand: Option<&[String]>, wrong: &mut Vec<String>) {
+        match subcommand {
+            Some([]) => wrong.push(format!("{at}.subcommand is empty; omit it for a global block")),
+            Some(prefix) => {
+                for token in prefix {
+                    if !is_subcommand_word(token) {
+                        wrong.push(format!("{at}.subcommand token {token:?} is not one subcommand word (flags are skipped when matching)"));
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// A rule's own `tier`: below a level that may pass it. One that would
+    /// hold at every level the integration offers says so by leaving `tier`
+    /// out (`omit`: how).
+    fn check_rule_tier(&self, at: &str, tier: Option<CapabilityTier>, omit: &str, wrong: &mut Vec<String>) {
+        let offered = &self.runtime.capability_tiers;
+        match tier {
+            None => {}
+            Some(CapabilityTier::Admin) => wrong.push(format!("{at}.tier is admin: {omit} to block at every level")),
+            Some(tier) if !offered.is_empty() && !offered.contains(&tier) => {
+                wrong.push(format!("{at}.tier {} is not a level runtime.capability_tiers offers", tier.as_str()));
+            }
+            Some(tier) if !offered.is_empty() && !offered.iter().any(|offered| *offered > tier) => {
+                wrong.push(format!("{at}.tier {}: no higher level is offered, so it holds at every level; {omit} to block at every level", tier.as_str()));
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// A value rule's `flag` and `abbrev_from`: one long name or short
+    /// letter, and an abbreviation of a long one that is shorter than it.
+    fn check_value_flag(at: &str, flag: &str, abbrev_from: Option<&str>, wrong: &mut Vec<String>) {
+        if !non_path_flag_token().is_match(flag) || !pill_proto::integrations_exec::non_path_flag_ok(flag) {
+            wrong.push(format!("{at}.flag {flag:?} is not one flag: -- then a whole name, or - then one letter or digit (--id, -n), with no = or whitespace"));
+        }
+        if let Some(shortest) = abbrev_from {
+            let begins = flag.starts_with("--") && shortest.len() > 2 && shortest.len() < flag.len() && flag.as_bytes()[..shortest.len()].eq_ignore_ascii_case(shortest.as_bytes());
+            if !begins {
+                wrong.push(format!("{at}.abbrev_from {shortest:?} is not the start of a longer flag {flag:?}: give the shortest spelling the program takes for it (--vault for --vault-name)"));
+            }
+        }
+    }
+
+    /// `runtime.blocked_flag_value_substrings` and `runtime.flag_value_hosts`:
+    /// a `cli`'s alone, no two entries for one flag under one subcommand at
+    /// one level.
+    fn check_flag_value_rules(&self, wrong: &mut Vec<String>) {
+        let runtime = &self.runtime;
+        for (field, present) in [("blocked_flag_value_substrings", !runtime.blocked_flag_value_substrings.is_empty()), ("flag_value_hosts", !runtime.flag_value_hosts.is_empty())] {
+            if present && runtime.mode != RuntimeMode::Cli {
+                wrong.push(format!("runtime.{field} is for runtime.mode cli alone: its caller's words are read per call"));
+            }
+        }
+        // A long flag and a subcommand are read in any ASCII case.
+        let key = |subcommand: &Option<Vec<String>>, flag: Option<&str>, tier: Option<CapabilityTier>| {
+            let flag = flag.map(|flag| if flag.starts_with("--") { flag.to_ascii_lowercase() } else { flag.to_owned() });
+            (subcommand.as_ref().map(|words| words.iter().map(|word| word.to_ascii_lowercase()).collect::<Vec<_>>()), flag, tier)
+        };
+        let mut seen = BTreeSet::new();
+        for (i, entry) in runtime.blocked_flag_value_substrings.iter().enumerate() {
+            let at = format!("runtime.blocked_flag_value_substrings[{i}]");
+            Self::check_rule_subcommand(&at, entry.subcommand.as_deref(), wrong);
+            self.check_rule_tier(&at, entry.tier, "omit tier", wrong);
+            match &entry.flag {
+                Some(flag) => Self::check_value_flag(&at, flag, entry.abbrev_from.as_deref(), wrong),
+                None => {
+                    if entry.subcommand.is_none() {
+                        wrong.push(format!("{at} names no flag and no subcommand: for every word of every call use runtime.blocked_arg_substrings"));
+                    }
+                    if entry.abbrev_from.is_some() {
+                        wrong.push(format!("{at}.abbrev_from needs a flag"));
+                    }
+                }
+            }
+            if entry.substrings.is_empty() || entry.substrings.len() > BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST {
+                wrong.push(format!("{at}.substrings names {}: 1 to {BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST}", entry.substrings.len()));
+            }
+            for (j, sub) in entry.substrings.iter().enumerate() {
+                if sub.is_empty() || sub.chars().count() > BLOCKED_ARG_SUBSTRING_MAX || sub.chars().any(char::is_whitespace) {
+                    wrong.push(format!("{at}.substrings[{j}] {sub:?} is not one substring: 1 to {BLOCKED_ARG_SUBSTRING_MAX} characters, no whitespace"));
+                }
+            }
+            unique(&format!("{at}.substrings"), &entry.substrings, wrong);
+            if !seen.insert(key(&entry.subcommand, entry.flag.as_deref(), entry.tier)) {
+                wrong.push(format!("{at} repeats an entry's subcommand, flag and tier: name its substrings together"));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for (i, entry) in runtime.flag_value_hosts.iter().enumerate() {
+            let at = format!("runtime.flag_value_hosts[{i}]");
+            Self::check_rule_subcommand(&at, entry.subcommand.as_deref(), wrong);
+            self.check_rule_tier(&at, entry.tier, "omit tier", wrong);
+            Self::check_value_flag(&at, &entry.flag, entry.abbrev_from.as_deref(), wrong);
+            if entry.hosts.is_empty() || entry.hosts.len() > FLAG_VALUE_HOSTS_MOST {
+                wrong.push(format!("{at}.hosts names {}: 1 to {FLAG_VALUE_HOSTS_MOST}", entry.hosts.len()));
+            }
+            for (j, host) in entry.hosts.iter().enumerate() {
+                if pill_proto::integrations_exec::network_host_check(host).as_ref() != Ok(host) {
+                    wrong.push(format!("{at}.hosts[{j}] {host:?} is not a host name in lower case, or *. and a domain (no scheme, port, path or bare wildcard)"));
+                }
+            }
+            unique(&format!("{at}.hosts"), &entry.hosts, wrong);
+            if !seen.insert(key(&entry.subcommand, Some(&entry.flag), entry.tier)) {
+                wrong.push(format!("{at} repeats an entry's subcommand, flag and tier: name its hosts together"));
+            }
+        }
+    }
+
+    /// `runtime.tier_blocked_arg_prefixes`: a `cli`'s alone, each a
+    /// `blocked_arg_prefixes` entry that names its level, once, and not one that holds at every
+    /// level already.
+    fn check_tier_blocked_arg_prefixes(&self, wrong: &mut Vec<String>) {
+        let runtime = &self.runtime;
+        if !runtime.tier_blocked_arg_prefixes.is_empty() && runtime.mode != RuntimeMode::Cli {
+            wrong.push("runtime.tier_blocked_arg_prefixes is for runtime.mode cli alone: its caller's words are read per call, at the caller's level".into());
+        }
+        for (i, entry) in runtime.tier_blocked_arg_prefixes.iter().enumerate() {
+            let at = format!("runtime.tier_blocked_arg_prefixes[{i}]");
+            if !is_subcommand_word(&entry.prefix) || entry.prefix.chars().count() > BLOCKED_ARG_PREFIX_MAX {
+                wrong.push(format!("{at}.prefix {:?} is not one value prefix: 1 to {BLOCKED_ARG_PREFIX_MAX} characters, no whitespace, never starting with - (block a flag with blocked_flags)", entry.prefix));
+            }
+            self.check_rule_tier(&at, Some(entry.tier), "use runtime.blocked_arg_prefixes", wrong);
+            let same = |other: &str| other.eq_ignore_ascii_case(&entry.prefix);
+            if runtime.blocked_arg_prefixes.iter().any(|every| same(every)) || runtime.tier_blocked_arg_prefixes[..i].iter().any(|earlier| same(&earlier.prefix)) {
+                wrong.push(format!("{at} repeats the prefix {:?}", entry.prefix));
+            }
+        }
+    }
+
     fn check_runtime(&self, wrong: &mut Vec<String>) {
         let runtime = &self.runtime;
         let hub_direct = runtime.execution_locality == ExecutionLocality::HubDirect;
@@ -6237,7 +6517,10 @@ impl IntegrationManifest {
                     ("blocked_flags", !runtime.blocked_flags.is_empty()),
                     ("blocked_arg_prefixes", !runtime.blocked_arg_prefixes.is_empty()),
                     ("blocked_arg_substrings", !runtime.blocked_arg_substrings.is_empty()),
+                    ("tier_blocked_arg_prefixes", !runtime.tier_blocked_arg_prefixes.is_empty()),
                     ("blocked_flag_value_suffixes", !runtime.blocked_flag_value_suffixes.is_empty()),
+                    ("blocked_flag_value_substrings", !runtime.blocked_flag_value_substrings.is_empty()),
+                    ("flag_value_hosts", !runtime.flag_value_hosts.is_empty()),
                     ("env_overrides", !runtime.env_overrides.is_empty()),
                     ("requires_socket_gate", runtime.requires_socket_gate.is_some()),
                     ("block_dotted_flags", runtime.block_dotted_flags.is_some()),
@@ -6395,31 +6678,9 @@ impl IntegrationManifest {
             if !blocked_flag_token().is_match(&entry.flag) {
                 wrong.push(format!("runtime.blocked_flags[{i}].flag {:?} is not one flag: - or -- then a name, with no = or whitespace (-L, -rc, --webhook)", entry.flag));
             }
-            match &entry.subcommand {
-                Some(prefix) if prefix.is_empty() => wrong.push(format!("runtime.blocked_flags[{i}].subcommand is empty; omit it for a global block")),
-                Some(prefix) => {
-                    for token in prefix {
-                        if !is_subcommand_word(token) {
-                            wrong.push(format!("runtime.blocked_flags[{i}].subcommand token {token:?} is not one subcommand word (flags are skipped when matching)"));
-                        }
-                    }
-                }
-                None => {}
-            }
-            // A level's own block: below a level that may pass it. One that
-            // would hold at every level the integration offers says so by
-            // leaving `tier` out.
-            match entry.tier {
-                None => {}
-                Some(CapabilityTier::Admin) => wrong.push(format!("runtime.blocked_flags[{i}].tier is admin: omit tier to block at every level")),
-                Some(tier) if !runtime.capability_tiers.is_empty() && !runtime.capability_tiers.contains(&tier) => {
-                    wrong.push(format!("runtime.blocked_flags[{i}].tier {} is not a level runtime.capability_tiers offers", tier.as_str()));
-                }
-                Some(tier) if !runtime.capability_tiers.is_empty() && !runtime.capability_tiers.iter().any(|offered| *offered > tier) => {
-                    wrong.push(format!("runtime.blocked_flags[{i}].tier {}: no higher level is offered, so it holds at every level; omit tier to block at every level", tier.as_str()));
-                }
-                Some(_) => {}
-            }
+            let at = format!("runtime.blocked_flags[{i}]");
+            Self::check_rule_subcommand(&at, entry.subcommand.as_deref(), wrong);
+            self.check_rule_tier(&at, entry.tier, "omit tier", wrong);
         }
         if runtime.mode == RuntimeMode::StdioMcp && runtime.output_redaction.is_some() {
             wrong.push("runtime.output_redaction is for a program run per call: a stdio_mcp server's tool calls are not scrubbed by it".into());
@@ -6449,7 +6710,9 @@ impl IntegrationManifest {
             }
         }
         unique("runtime.blocked_arg_substrings", &runtime.blocked_arg_substrings, wrong);
+        self.check_tier_blocked_arg_prefixes(wrong);
         self.check_blocked_flag_value_suffixes(wrong);
+        self.check_flag_value_rules(wrong);
         if runtime.mode != RuntimeMode::Cli && !runtime.non_path_flags.is_empty() {
             wrong.push("runtime.non_path_flags is for runtime.mode cli alone: a proxied call's words are read per call".into());
         }

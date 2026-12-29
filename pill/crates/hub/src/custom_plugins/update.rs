@@ -342,11 +342,23 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
         format!("{}{under}{at}", rule.flag)
     }));
     lines.extend(runtime.blocked_arg_prefixes.iter().map(|text| format!("words starting with {}", line_of([text]))));
+    lines.extend(runtime.tier_blocked_arg_prefixes.iter().map(|rule| format!("words starting with {} up to {}", line_of([&rule.prefix]), rule.tier.as_str())));
     lines.extend(runtime.blocked_arg_substrings.iter().map(|text| format!("words holding {}", line_of([text]))));
     lines.extend(runtime.blocked_flag_value_suffixes.iter().map(|rule| {
         let after = if rule.strip_after.is_empty() { String::new() } else { format!(" before {}", line_of(&rule.strip_after)) };
         format!("{} ending in {}{after}", rule.flag, line_of([&rule.suffix]))
     }));
+    // What a value rule reads: a flag, from its shortest spelling, under a
+    // subcommand, up to a level.
+    let scope = |flag: Option<&str>, abbrev_from: &Option<String>, subcommand: &Option<Vec<String>>, tier: Option<pill_plugin::integration::CapabilityTier>, says: String| {
+        let flag = flag.unwrap_or("words");
+        let from = abbrev_from.as_ref().map(|shortest| format!(" (from {shortest})")).unwrap_or_default();
+        let under = subcommand.as_ref().map(|under| format!(" under {}", line_of(under))).unwrap_or_default();
+        let at = tier.map(|tier| format!(" up to {}", tier.as_str())).unwrap_or_default();
+        format!("{flag}{from} {says}{under}{at}")
+    };
+    lines.extend(runtime.blocked_flag_value_substrings.iter().map(|rule| scope(rule.flag.as_deref(), &rule.abbrev_from, &rule.subcommand, rule.tier, format!("holding {}", line_of(&rule.substrings)))));
+    lines.extend(runtime.flag_value_hosts.iter().map(|rule| scope(Some(&rule.flag), &rule.abbrev_from, &rule.subcommand, rule.tier, format!("anywhere but {}", line_of(&rule.hosts)))));
     for (on, says) in [
         (runtime.block_dotted_flags, "dotted flags"),
         (runtime.normalize_blocked_flags, "blocked flags spelled another way"),
@@ -364,7 +376,7 @@ fn blocked(manifest: &IntegrationManifest) -> Vec<String> {
 const NESTED: [&str; 6] = ["agent_hints", "auth", "install", "permissions", "profiles", "runtime"];
 
 /// What [`said`] says in full, by its place in the manifest.
-const SAID: [&str; 39] = [
+const SAID: [&str; 42] = [
     "auth.login_args",
     "auth.logout_args",
     "auth.test_args",
@@ -386,6 +398,7 @@ const SAID: [&str; 39] = [
     "runtime.block_dotted_flags",
     "runtime.blocked_arg_prefixes",
     "runtime.blocked_arg_substrings",
+    "runtime.blocked_flag_value_substrings",
     "runtime.blocked_flag_value_suffixes",
     "runtime.blocked_flags",
     "runtime.blocked_subcommands",
@@ -395,11 +408,13 @@ const SAID: [&str; 39] = [
     "runtime.env_overrides",
     "runtime.exec_helpers",
     "runtime.execution_locality",
+    "runtime.flag_value_hosts",
     "runtime.mode",
     "runtime.normalize_blocked_flags",
     "runtime.proxy_allowed",
     "runtime.proxy_max_tier",
     "runtime.remote_mcp_url",
+    "runtime.tier_blocked_arg_prefixes",
     "runtime.tier_subcommands",
     // What says the file apart from what it does.
     "$schema",

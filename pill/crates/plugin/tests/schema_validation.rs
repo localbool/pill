@@ -2256,6 +2256,45 @@ fn blocked_flag_value_suffixes_are_one_flag_a_short_suffix_and_only_for_a_cli() 
     cases.refused("an unknown field", template(), |m| m["runtime"]["blocked_flag_value_suffixes"] = json!([{ "flag": "-t", "suffix": "lua", "strip": ["+"] }]), "/runtime/blocked_flag_value_suffixes/0/strip", "false");
 }
 
+#[test]
+fn the_flag_value_rules_are_one_rule_in_the_schema_and_the_check() {
+    use pill_plugin::integration::{BLOCKED_ARG_PREFIX_MAX, BLOCKED_ARG_SUBSTRING_MAX, BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST, FLAG_VALUE_HOSTS_MOST, NON_PATH_FLAG_PATTERN};
+    let schema = schema();
+    let entry = |field: &str| &schema["$defs"]["runtime"]["properties"][field]["items"]["properties"];
+    let (subs, hosts) = (entry("blocked_flag_value_substrings"), entry("flag_value_hosts"));
+    assert_eq!(subs["flag"]["pattern"], NON_PATH_FLAG_PATTERN);
+    assert_eq!(hosts["flag"]["pattern"], NON_PATH_FLAG_PATTERN);
+    assert_eq!(subs["substrings"]["maxItems"], BLOCKED_FLAG_VALUE_SUBSTRINGS_MOST);
+    assert_eq!(subs["substrings"]["items"]["maxLength"], BLOCKED_ARG_SUBSTRING_MAX);
+    assert_eq!(hosts["hosts"]["maxItems"], FLAG_VALUE_HOSTS_MOST);
+    assert_eq!(entry("tier_blocked_arg_prefixes")["prefix"]["maxLength"], BLOCKED_ARG_PREFIX_MAX);
+
+    let cases = Cases { validator: Validator::new(&schema) };
+    let set = |field: &'static str, value: Value| move |m: &mut Value| m["runtime"][field] = value.clone();
+    const SUBS: &str = "blocked_flag_value_substrings";
+    const HOSTS: &str = "flag_value_hosts";
+    const PREFIXES: &str = "tier_blocked_arg_prefixes";
+    let whole = json!([{ "subcommand": ["user", "show"], "flag": "--id", "abbrev_from": "--i", "substrings": ["/", "%"], "tier": "read_only" }, { "subcommand": ["image"], "substrings": ["x"] }, { "flag": "-n", "substrings": ["/"] }]);
+    cases.valid("value substrings", template(), set(SUBS, whole.clone()));
+    let host = json!([{ "subcommand": ["secret"], "flag": "--id", "abbrev_from": "--i", "hosts": ["*.vault.example.net", "a.example"], "tier": "standard" }]);
+    cases.valid("value hosts", template(), set(HOSTS, host.clone()));
+    let prefix = json!([{ "prefix": "@", "tier": "read_only" }]);
+    cases.valid("a level's prefixes", template(), set(PREFIXES, prefix.clone()));
+    for (field, value) in [(SUBS, whole), (HOSTS, host), (PREFIXES, prefix)] {
+        cases.refused(&format!("{field} on a remote MCP"), remote(), set(field, value), &format!("/runtime/{field}"), "false");
+    }
+    cases.refused("neither a flag nor a subcommand", template(), set(SUBS, json!([{ "substrings": ["/"] }])), "/runtime/blocked_flag_value_substrings/0", "anyOf");
+    cases.refused("an abbreviation of no flag", template(), set(SUBS, json!([{ "subcommand": ["x"], "abbrev_from": "--i", "substrings": ["/"] }])), "/runtime/blocked_flag_value_substrings/0", "required");
+    cases.refused("no substrings", template(), set(SUBS, json!([{ "flag": "--id" }])), "/runtime/blocked_flag_value_substrings/0", "required");
+    cases.refused("an empty list of substrings", template(), set(SUBS, json!([{ "flag": "--id", "substrings": [] }])), "/runtime/blocked_flag_value_substrings/0/substrings", "minItems");
+    cases.refused("a cluster", template(), set(SUBS, json!([{ "flag": "-st", "substrings": ["/"] }])), "/runtime/blocked_flag_value_substrings/0/flag", "pattern");
+    cases.refused("admin", template(), set(SUBS, json!([{ "flag": "--id", "substrings": ["/"], "tier": "admin" }])), "/runtime/blocked_flag_value_substrings/0/tier", "enum");
+    for bad in ["*", "*.com", "A.example", "https://a.example", "a.example:443", "a_b.example", "a.example."] {
+        cases.refused(&format!("the host {bad:?}"), template(), set(HOSTS, json!([{ "flag": "--id", "hosts": [bad] }])), "/runtime/flag_value_hosts/0/hosts/0", "pattern");
+    }
+    cases.refused("a prefix at no level", template(), set(PREFIXES, json!([{ "prefix": "@" }])), "/runtime/tier_blocked_arg_prefixes/0", "required");
+}
+
 /// A whole `extension_pair`, as Your Browser declares it.
 fn extension_pair() -> Value {
     json!({
