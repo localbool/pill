@@ -5,7 +5,7 @@
 // the real one):
 // `{ rows: { kind: { id: row } }, list: { kind: [rows] }, health, sent: [], went: [] }`, and where a page says how the
 // hub answers, `answer(name, args)` and `read(name, args)` (each a promise, or nothing for the lab's own). Read by the
-// screenshot sheet (test/integration-health-shots.mjs) and the setup sheets' focus (integrations-setup-focus-browser.test.mjs). Runs with no hub and no node, so every state IH-1 records is reached at once.
+// screenshot sheet (test/integration-health-shots.mjs), the setup sheets' focus (integrations-setup-focus-browser.test.mjs) and a note's Attach window (deliverables-note-attach-window-browser.test.mjs). Runs with no hub and no node, so every state IH-1 records is reached at once.
 
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
