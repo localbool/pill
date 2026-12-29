@@ -129,6 +129,15 @@ test("lint: undeclared-port holds a literal slot to a slot's syntax, and to the 
   assert.deepEqual(ports(page("pill.contract.call(`led${x}`, 'list');"), ["ledger"]), [], "a template with a hole is no literal");
 });
 
+// The hub's linter reads the same cases (`addresses_and_system_colors_are_refused_as_the_app_refuses_them`).
+test("lint: an address is refused where a Page loads or calls it, and passed where it opens it through Pill", () => {
+  const has = (html, rule) => lintPage(html).some((x) => x.rule === rule);
+  const said = (name) => FIX.urls.find((f) => f.name === name).refused;
+  assert.deepEqual(["a web page opened through Pill", "window.open", "a request opened"].map(said), [false, true, true]);
+  for (const f of FIX.urls) assert.equal(has(f.html, "external-url"), f.refused, f.name);
+  for (const f of FIX.system_colors) assert.equal(has(`<style>.a { color: ${f.value}; }</style>`, "raw-color"), f.refused, f.value);
+});
+
 test("lint: the good fixtures pass clean; size is checked; lines are counted", () => {
   for (const f of FIX.ok) assert.deepEqual(lintPage(f.html), [], f.name);
   const big = `<main>${"x".repeat(2 * 1024 * 1024)}</main>`;
@@ -242,6 +251,11 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     // Comments before nothing, with no end, and one after another.
     "comments and rules": "<script>" + fill('*/{ // {\n"-" /*') + "</script>",
     "comments with no end": "<script>" + fill('/* {"-"') + "</script>",
+    // Addresses: many called, many only said, and calls with no end.
+    "addresses said": "<script>" + fill('"https://a.b" ') + "</script>",
+    "addresses opened": "<script>" + fill('pill.open("https://a.b") ') + "</script>",
+    "opens and no address": "<script>" + fill('pill.open(".open(') + "</script>",
+    "pictures with no end": "<style>.a{b:" + fill("image-set('") + "</style>",
     "comments in a row": "<script>" + fill("/**/ //\n") + "{ anchor</script>",
   };
   for (const [name, html] of Object.entries(cases)) {

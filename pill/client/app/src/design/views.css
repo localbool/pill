@@ -233,6 +233,10 @@ button.vw-lrow.danger {
 .vw-ov-menu .vw-le {
   display: contents;
 }
+/* Where a menu is in groups, the lines between them are the only ones. */
+.vw-ov-menu [role="group"]:has(> .vw-ledger + .vw-ledger) .vw-ledger > li + li {
+  border-top: 0;
+}
 .vw-ov-menu .vw-le > .u-ic {
   flex: none;
 }
@@ -388,6 +392,10 @@ html:not([data-u-at="phone"]) :is(.vw-about, .vw-approval) .u-sheet-b {
 }
 html:not([data-u-at="phone"]) :is(.vw-about, .vw-approval) .u-sheet-b > * {
   width: calc(100cqi - 40px);
+}
+/* In Light a site's Remove is told from the ledger it sits on. */
+html[data-mode="paper"] .vw-about .vw-sites {
+  --u-step: var(--u-ground);
 }
 .vw-move-find {
   margin-bottom: 8px;

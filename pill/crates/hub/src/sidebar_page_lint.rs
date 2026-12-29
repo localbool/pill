@@ -1981,7 +1981,8 @@ fn global_name(bytes: &[u8], at: usize, len: usize) -> bool {
     !held && [&b"window"[..], b"globalThis", b"self", b"top", b"parent", b"frames", b"document"].contains(&object)
 }
 
-/// The words before a URL in a script that load or call it.
+/// The words before a URL in a script that load or call it. `.open(` is any
+/// object's but Pill's own ([`loads`]).
 const LOADS: &[&str] = &["fetch", "websocket", "eventsource", "sendbeacon", "xmlhttprequest", ".open(", "import(", "importscripts", "src", "href", "url(", "action", "location", "srcset"];
 
 /// The properties a color literal in a script paints with.
@@ -2026,6 +2027,28 @@ fn before(text: &str, at: usize, most: usize) -> String {
     }
     let line = text[from..at].rsplit('\n').next().unwrap_or_default();
     line.to_ascii_lowercase()
+}
+
+/// Whether a script loads or calls what is at `at`: one of [`LOADS`] stands
+/// just before it on its line. `pill.open(` is none of them: it asks Pill to
+/// show something, a web page too, where `window.open(` and `xhr.open(`
+/// reach it themselves.
+fn loads(text: &str, at: usize) -> bool {
+    let said = before(text, at, 80);
+    let from = at - said.len();
+    let bytes = text.as_bytes();
+    let pills = |dot: usize| {
+        // `pill?.open(` too.
+        let end = if dot > 0 && bytes[dot - 1] == b'?' { dot - 1 } else { dot };
+        end >= 4 && &bytes[end - 4..end] == b"pill" && global_name(bytes, end - 4, 4)
+    };
+    LOADS.iter().any(|word| said.match_indices(word).any(|(i, _)| *word != ".open(" || !pills(from + i)))
+}
+
+/// Whether a literal is a scheme and nothing after it (`url.protocol ===
+/// "https:"`): it names no address.
+fn bare_scheme(value: &str) -> bool {
+    value.eq_ignore_ascii_case("https:") || value.eq_ignore_ascii_case("http:")
 }
 
 /// A script: what it runs, loads and paints.
@@ -2106,7 +2129,7 @@ fn script(found: &mut Found, text: &str, base: usize) {
         let value = literal.trim();
         let lower_value = value.to_ascii_lowercase();
         // A URL the script loads or calls.
-        if external(value) && LOADS.iter().any(|word| before(text, at, 80).contains(word)) {
+        if external(value) && !bare_scheme(value) && loads(text, at) {
             found.at("external-url", base + at, value);
         }
         // CSS the script writes, as a page's own.
@@ -2881,6 +2904,36 @@ mod tests {
         }
     }
 
+    /// The guide teaches `pill.open` for a web page, so its address may be
+    /// written in the call; the browser's own ways to open or fetch one stay
+    /// refused, beside it on a line too. The app's lint has the same cases.
+    #[test]
+    fn a_web_page_is_opened_through_pill_and_no_other_way() {
+        let page = |js: &str| format!("<main>x</main><script>{js}</script>");
+        for js in [
+            r#"pill.open({ kind: "url", id: "https://example.com" });"#,
+            r#"b.onclick = () => window.pill.open({ kind: 'url', id: 'https://example.com/a?b=1' });"#,
+            r#"pill?.open({ kind: "url", id: `https://example.com` });"#,
+            // Past the 80 bytes looked back over, whose edge cuts `pill` in two.
+            &format!(r#"pill.open({{ kind: "url",{}id: "https://example.com" }});"#, " ".repeat(80 - 26)),
+            r#"if (address.protocol === "https:") el.href = address.href; el.href = ["https:", "", "example.com"].join("/");"#,
+        ] {
+            assert_eq!(rules(&page(js)), Vec::<&str>::new(), "{js}");
+        }
+        for js in [
+            r#"window.open("https://example.com");"#,
+            r#"xhr.open("GET", "https://example.com/data");"#,
+            r#"spill.open("https://example.com");"#,
+            r#"other.pill.open("https://example.com");"#,
+            r#"pill.open({ kind: "url", id: here }); window.open("https://example.com");"#,
+            r#"xhr.open("GET", there); pill.open({ kind: "url", id: "https://example.com" });"#,
+            r#"pill.open(fetch("https://example.com"));"#,
+            r#"img.src = "https:" + "//example.com/a.png";"#,
+        ] {
+            assert_eq!(rules(&page(js)), vec!["external-url"], "{js}");
+        }
+    }
+
     #[test]
     fn problems_say_their_line_and_how_to_fix_them() {
         let html = "<!doctype html>\n<style>\n.a { color: #fff; }\n</style>\n<h1>Title</h1>\n";
@@ -2970,6 +3023,21 @@ mod tests {
             "<style>.a { max-height: 50vh; min-height: 99.5dvh; }</style>",
         ] {
             assert_eq!(rules(html), Vec::<&str>::new(), "{html}");
+        }
+    }
+
+    /// The app's linter refuses the same addresses and the same system
+    /// colors: one list of cases, read by both.
+    #[test]
+    fn addresses_and_system_colors_are_refused_as_the_app_refuses_them() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        let has = |html: &str, rule: &str| rules(html).contains(&rule);
+        for case in fixtures["urls"].as_array().unwrap() {
+            assert_eq!(has(case["html"].as_str().unwrap(), "external-url"), case["refused"].as_bool().unwrap(), "{}", case["name"]);
+        }
+        for case in fixtures["system_colors"].as_array().unwrap() {
+            let value = case["value"].as_str().unwrap();
+            assert_eq!(color_in(value).is_some(), case["refused"].as_bool().unwrap(), "{value}");
         }
     }
 

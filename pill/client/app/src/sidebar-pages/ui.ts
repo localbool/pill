@@ -250,8 +250,8 @@ export interface AgentActivityOpts {
   verb?: string;
   /** At most 4. */
   facts?: [string, string][];
-  /** What stands where there is no thread; left out, nothing does. */
-  empty?: { text?: string; action: string; onStart: () => void };
+  /** What stands where there is no thread; left out, nothing does. With `text` it is one row: `icon` (a quiet clock when left out), the words, the button. */
+  empty?: { text?: string; icon?: { name: string; tone?: Tone }; action: string; onStart: () => void };
   /** Offers `Discuss`, with this brief (`pill.discuss`). */
   discuss?: Record<string, unknown>;
 }
@@ -1221,7 +1221,16 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     if (win && typeof win.addEventListener === "function") win.addEventListener("resize", fit);
     // Its own width changing (a side panel opening, the pane resized) stacks or splits it as the window's does.
     const RO = (win as (Window & { ResizeObserver?: typeof ResizeObserver }) | null)?.ResizeObserver;
-    const watch = typeof RO === "function" ? new RO(() => fit()) : null;
+    // A frame later, here and in the diff: redrawn inside the observer's own call, WebKit reports an error to the Page.
+    let frame = 0;
+    const later = () => {
+      if (!frame)
+        frame = win!.requestAnimationFrame(() => {
+          frame = 0;
+          fit();
+        });
+    };
+    const watch = typeof RO === "function" ? new RO(later) : null;
     watch?.observe(host);
     // What the detail shows is drawn again as another row is chosen.
     const MO = (win as (Window & { MutationObserver?: typeof MutationObserver }) | null)?.MutationObserver;
@@ -1250,6 +1259,7 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
         back.removeEventListener("click", onBack);
         detail!.removeEventListener("click", onOwnBack);
         if (win && typeof win.removeEventListener === "function") win.removeEventListener("resize", fit);
+        if (frame) win!.cancelAnimationFrame(frame);
         watch?.disconnect();
         backs?.disconnect();
         redrawn?.disconnect();
@@ -1632,7 +1642,10 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       }
       if (row.diff) parts.push(diffstat(doc, row.diff.add, row.diff.del));
       flag(r.el, "data-unread", !!row.unread);
-      r.el.replaceChildren(i, make(doc, "span", "u-wrow-t", String(row.title ?? "")), end);
+      const title = make(doc, "span", "u-wrow-t", String(row.title ?? ""));
+      // It is on one line: whole where it is pointed at.
+      title.title = title.textContent!;
+      r.el.replaceChildren(i, title, end);
       if (parts.length) {
         const m = make(doc, "span", "u-wrow-m");
         m.append(...dotted(doc, parts));
@@ -2024,6 +2037,8 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
     more.setAttribute("aria-haspopup", "menu");
     more.setAttribute("aria-expanded", "false");
     more.append(iconOf(doc, "chevron-down", null, 14));
+    /** What its menu has to choose from: with nothing, it does not open. */
+    const choices = () => (Array.isArray(o.items) ? o.items : []).filter((it) => it && typeof it === "object" && !it.disabled);
     const draw = () => {
       for (const b of [main, more]) if (o.kind === "pri") b.classList.add("pri"); else b.classList.remove("pri");
       main.replaceChildren(...(o.icon ? [iconOf(doc, o.icon)] : []), make(doc, "span", undefined, o.label));
@@ -2031,6 +2046,8 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       if (o.disabled) main.setAttribute("aria-disabled", "true");
       else main.removeAttribute("aria-disabled");
       more.setAttribute("aria-label", o.menuLabel || o.label);
+      if (choices().length) more.removeAttribute("aria-disabled");
+      else more.setAttribute("aria-disabled", "true");
     };
     const onMain = () => {
       if (!o.disabled) o.onPress?.();
@@ -2038,7 +2055,7 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
     const ask = () => {
       const items = Array.isArray(o.items) ? o.items : [];
       const p = pillOf(doc);
-      if (asking || !items.length || typeof p?.menu !== "function") return;
+      if (asking || !choices().length || typeof p?.menu !== "function") return;
       asking = true;
       more.setAttribute("aria-expanded", "true");
       const done = (id: unknown) => {
@@ -2169,19 +2186,21 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       for (const c of checks) n[c.state] = (n[c.state] ?? 0) + 1;
       const counted = (s: string) => `${num(n[s])} ${looks(s)[2].toLowerCase()}`;
       const calm = !n.failed && !n.running && !n.queued;
-      sec.end.replaceChildren(
-        ...dotted(
-          doc,
-          ORDER.filter((s) => n[s]).map((s) => {
-            const w = make(doc, "span", "u-tone", counted(s));
-            if (s === "failed" || s === "running" || (s === "passed" && calm)) w.setAttribute("data-tone", STATES[s]![1]);
-            return w;
-          }),
-        ),
-      );
-      place(sec.body, checks.length ? [ul] : [none]);
       const quiet = (c: Check) => c.state === "passed" || c.state === "skipped";
       const folds = checks.length > (o.most ?? 8) && checks.filter(quiet).length > 1;
+      const tallied = (states: string[]) =>
+        dotted(
+          doc,
+          states.map((s) => {
+            const w = make(doc, "span", "u-tone", counted(s));
+            if (s === "failed" || s === "running" || (s === "passed" && calm && !folds)) w.setAttribute("data-tone", STATES[s]![1]);
+            return w;
+          }),
+        );
+      const foldsAway = (s: string) => folds && (s === "passed" || s === "skipped");
+      // Those folded into one row are counted there, and once is enough.
+      sec.end.replaceChildren(...tallied(ORDER.filter((s) => n[s] && !foldsAway(s))));
+      place(sec.body, checks.length ? [ul] : [none]);
       const seen = new Map<string, number>();
       const used = new Set<string>();
       const nodes: HTMLElement[] = [];
@@ -2207,7 +2226,9 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
         const x = lineOf("fold", true);
         used.add("fold");
         x.r.setAttribute("aria-expanded", String(all));
-        x.r.replaceChildren(iconOf(doc, n.passed ? "check" : "skip", n.passed ? "ok" : "muted"), make(doc, "span", "u-clip", ["passed", "skipped"].filter((s) => n[s]).map(counted).join(" · ")), make(doc, "span"), make(doc, "span"), iconOf(doc, "chevron-down", null, 14));
+        const come = make(doc, "span", "u-tally");
+        come.append(...tallied(ORDER.filter((s) => n[s] && foldsAway(s))));
+        x.r.replaceChildren(iconOf(doc, n.passed ? "check" : "skip", n.passed ? "ok" : "muted"), come, make(doc, "span"), make(doc, "span"), iconOf(doc, "chevron-down", null, 14));
         nodes.push(x.li);
         if (all) for (const c of checks) if (quiet(c)) add(c);
       }
@@ -2279,7 +2300,6 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
     const talk = button("u-btn quiet", K.discuss);
     const wait = make(doc, "div", "u-sk");
     const start = button("u-btn", "");
-    const why = make(doc, "p", "u-note");
     const tick = () => say(time, !since ? "" : since.as === "run" ? lasted(Date.now() - since.at) : ago(since.at));
     const looks = (r: ThreadRow): { icon: string; tone: Tone; word: string; spin?: boolean; step?: string | null; since: typeof since } => {
       const said = r.last_line;
@@ -2293,6 +2313,11 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       if (r.state === "queued" || !last) return { icon: "clock", tone: "muted", word: K.queued, step: said, since: null };
       const ended: typeof since = typeof last.at === "number" ? { at: last.at, as: "ago" } : null;
       return last.how === "completed" ? { icon: "check-circle", tone: "ok", word: K.finished, step: said, since: ended } : { icon: "alert-circle", tone: "fault", word: K.stopped, step: last.reason, since: ended };
+    };
+    const sign = (name: string, tone: Tone, spin = false) => {
+      if (icon.getAttribute("name") === name && icon.getAttribute("data-tone") === tone) return;
+      icon = iconOf(doc, name, tone);
+      flag(icon, "data-spin", spin);
     };
     const keepTime = () => {
       if (timer !== null) clearInterval(timer);
@@ -2309,17 +2334,20 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       if (!o.thread || !row) {
         since = null;
         if (!o.empty) return [];
-        say(why, o.empty.text ?? "");
         say(start, o.empty.action);
-        place(acts, [start]);
-        place(panel, o.empty.text ? [why, acts] : [acts]);
+        if (o.empty.text) {
+          sign(o.empty.icon?.name || "clock", o.empty.icon?.tone || "muted");
+          say(word, o.empty.text);
+          place(top, [icon, word, start]);
+          place(panel, [top]);
+        } else {
+          place(acts, [start]);
+          place(panel, [acts]);
+        }
         return [panel];
       }
       const l = looks(row);
-      if (icon.getAttribute("name") !== l.icon || icon.getAttribute("data-tone") !== l.tone) {
-        icon = iconOf(doc, l.icon, l.tone);
-        flag(icon, "data-spin", !!l.spin);
-      }
+      sign(l.icon, l.tone, !!l.spin);
       place(top, [icon, word, time]);
       say(word, l.word);
       since = l.since;
@@ -2407,22 +2435,26 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
   /**
    * What a patch may hold that is not seen, or moves what is, and these alone: every control character but a tab and a line
    * feed (a carriage return ends a line for some languages); the two separators that do too (`// note` + U+2028 + `run()`
-   * runs); the marks that set which way words read (U+202E draws code in another order than it runs in); what has no width
-   * (a soft hyphen, U+200B to U+200D, U+2060, U+FEFF) and the Hangul fillers, which a name in code may be made of; a
-   * variation selector 16; and the tag characters, which can spell out words. A joiner between two emoji, and the selector
-   * after one or in a keycap, are part of what is seen, and stay. Each is drawn as its name, in ASCII: a mark for one is a
-   * box where no font has it.
+   * runs); and all that Unicode says is drawn as nothing (Default_Ignorable_Code_Point): the marks that set which way words
+   * read (U+202E draws code in another order than it runs in), what has no width, the fillers and the variation selectors
+   * a name in code may be made of, and the tag characters, which can spell out words. A joiner between two emoji, and the
+   * selector after one or in a keycap, are part of what is seen, and stay. Each is drawn as its name, in ASCII: a mark for
+   * one is a box where no font has it. The flags of England, Scotland and Wales are spelt in tag characters: those three
+   * are found whole, first, and stay as they are (`nameOf`).
    */
   const UNSEEN =
-    /[\0-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u115f\u1160\u200b\u200c\u200e\u200f\u2028-\u202e\u2060\u2066-\u2069\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]|\u200d(?!\p{Extended_Pictographic})|(?<!\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?)\u200d|(?<!\p{Extended_Pictographic}|[\d#*](?=\ufe0f\u20e3))\ufe0f/gu;
-  const nameOf = (c: string) => (c === "\r" ? "<CR>" : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
+    /\u{1f3f4}\u{e0067}\u{e0062}(?:\u{e0065}\u{e006e}\u{e0067}|\u{e0073}\u{e0063}\u{e0074}|\u{e0077}\u{e006c}\u{e0073})\u{e007f}|(?![\t\n\u200d\ufe0e\ufe0f])[\p{Cc}\p{Default_Ignorable_Code_Point}\u2028\u2029\ufff9-\ufffb]|\u200d(?!\p{Extended_Pictographic})|(?<!\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?)\u200d|(?<!\p{Extended_Pictographic}|[\d#*](?=[\ufe0e\ufe0f]\u20e3))[\ufe0e\ufe0f]/gu;
+  /** A flag found whole is longer than any one character, and is its own name. */
+  const nameOf = (c: string) => (c.length > 2 ? c : c === "\r" ? "<CR>" : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
   /** `text` with each of those named in words alone, for where there is no element to draw one in. */
   const named = (text: string) => text.replace(UNSEEN, nameOf);
   /** `text` put at the end of `el`, each of those as its name in a span of its own (`data-unseen`), told from code that says so. */
   const write = <E extends HTMLElement>(el: E, text: string): E => {
     let from = 0;
     for (const m of text.matchAll(UNSEEN)) {
-      const mark = make(el.ownerDocument, "span", undefined, nameOf(m[0]));
+      const name = nameOf(m[0]);
+      if (name === m[0]) continue;
+      const mark = make(el.ownerDocument, "span", undefined, name);
       mark.setAttribute("data-unseen", "");
       el.append(text.slice(from, m.index), mark);
       from = m.index + m[0].length;
@@ -2469,13 +2501,21 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
   /**
    * `said` cut in three, what differs from `than` in the middle, widened to whole words; null where too little is shared to
    * say. Told apart character by character, never by half of one (an emoji and a rare Han are two units each), nor by part
-   * of an emoji put together of several (a family, a skin tone, a keycap).
+   * of an emoji put together of several (a family, a skin tone, a keycap, a flag).
    */
   const changedIn = (said: string, than: string): [string, string, string] | null => {
     const word = /[\p{L}\p{M}\p{N}_]/u;
-    const joined = /[\u200d\ufe0f\u20e3\p{Emoji_Modifier}]/u;
+    const joined = /[\u200d\ufe0e\ufe0f\u20e3\p{Emoji_Modifier}\u{e0020}-\u{e007f}]/u;
+    /** A country's flag is two letters of its own kind: whether `at` is between the two. */
+    const letter = /\p{Regional_Indicator}/u;
+    const halves = (at: number) => {
+      if (!letter.test(t[at]!)) return false;
+      let from = at;
+      while (from > 0 && letter.test(t[from - 1]!)) from--;
+      return (at - from) % 2 === 1;
+    };
     /** Whether what is before `at` and what is there are one: of a word, or of an emoji. */
-    const holds = (at: number) => at > 0 && at < t.length && ((word.test(t[at - 1]!) && word.test(t[at]!)) || joined.test(t[at]!) || t[at - 1] === "\u200d");
+    const holds = (at: number) => at > 0 && at < t.length && ((word.test(t[at - 1]!) && word.test(t[at]!)) || joined.test(t[at]!) || t[at - 1] === "\u200d" || halves(at));
     const t = Array.from(said);
     const other = Array.from(than);
     let i = 0;
@@ -2673,8 +2713,13 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       e.preventDefault();
       reach(to);
     };
+    let frame = 0;
     const onSize = () => {
-      if (host.clientWidth >= SPLIT_FROM !== roomy) keepingFocus(host, draw, () => shown[0]?.h);
+      if (!frame)
+        frame = win.requestAnimationFrame(() => {
+          frame = 0;
+          if (host.clientWidth >= SPLIT_FROM !== roomy) keepingFocus(host, draw, () => shown[0]?.h);
+        });
     };
     host.classList.add("u-patch");
     host.setAttribute("role", "group");
@@ -2702,6 +2747,7 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       },
       focus: () => focusOn(shown[0]?.h),
       destroy() {
+        if (frame) win.cancelAnimationFrame(frame);
         watch?.disconnect();
         choice.destroy();
         host.removeEventListener("click", onClick);

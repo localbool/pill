@@ -71,7 +71,7 @@ export const RULES: Record<Rule, string> = {
   "viewport-height": "No 100vh, 100dvh, 100svh or 100lvh: the frame is the viewport; let the page flow, and use var(--u-safe-b) / var(--u-kb) for the bottom.",
   "inline-handler": "No inline on* handlers or javascript: URLs: add listeners in a <script> (the policy runs only the Page's own nonce'd scripts).",
   eval: "No eval, new Function or string timers: write the code out.",
-  "external-url": "Nothing from the network and no leaving the Page: no http(s) or // URLs, no meta refresh, no location changes. Inline pictures as data: URIs, read data through window.pill, and change what the Page shows with pill.route.set.",
+  "external-url": "Nothing from the network and no leaving the Page: no http(s) or // URL loaded or called, no meta refresh, no location changes. Inline pictures as data: URIs, read data through window.pill, and change what the Page shows with pill.route.set.",
   empty: "A Page needs content: this bundle is empty, or holds only whitespace, comments and a doctype.",
   size: `A bundle is one index.html of at most ${BUNDLE_MOST} bytes, its pictures inlined as data: URIs.`,
   "script-src": "No script from a URL (<script src>, an SVG <script href>): the bundle is one file; put the script inline.",
@@ -187,6 +187,8 @@ export const CLIPBOARD_API = /(?<![\w$])navigator\s*\??\.\s*clipboard\s*\??\.\s*
 const COLOR_FN = /\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\s*\(/i;
 const HEX = /#[0-9a-f]{3,8}\b/i;
 const NAMED = /(?<![\w-])(red|orange|yellow|green|blue|purple|pink|brown|black|white|gray|grey|cyan|magenta|lime|olive|maroon|navy|teal|aqua|fuchsia|silver|gold|coral|salmon|tomato|crimson|indigo|violet|orangered|darkorange|chocolate|tan|beige|ivory|khaki|lavender|plum|orchid|turquoise|skyblue|steelblue|firebrick|sienna|peru)(?![\w-])/i;
+/** CSS's system colours, and WebKit's own: the operating system's accent and highlight, never a Page's (the hub's `SYSTEM_COLORS`). */
+const SYSTEM = /(?<![\w-])(?:accentcolor|accentcolortext|activetext|buttonborder|buttonface|buttontext|canvas|canvastext|field|fieldtext|graytext|highlight|highlighttext|linktext|mark|marktext|selecteditem|selecteditemtext|visitedtext|-webkit-focus-ring-color|-webkit-link|-webkit-activelink|-webkit-text|-apple-system-[\w-]*)(?![\w-])/i;
 const COLOR_PROPS = /^(?:color|background(?:-color)?|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?|outline(?:-color)?|fill|stroke|stop-color|flood-color|lighting-color|caret-color|accent-color|text-decoration(?:-color)?|column-rule(?:-color)?|scrollbar-color|-webkit-text-fill-color|-webkit-tap-highlight-color)$/i;
 const RADIUS_OK = /^(?:0|0px|6px|8px|12px|16px|999px|9999px|50%|var\(--u-r(?:-s|-pill)?\)|inherit|initial|unset|revert)$/i;
 const FAMILY_OK = /^(?:var\(--u-(?:sans|mono)\)|inherit|initial|unset|revert|Instrument Sans|JetBrains Mono|ui-sans-serif|ui-monospace|system-ui|sans-serif|monospace)$/i;
@@ -197,7 +199,8 @@ const EMOJI = /\p{Extended_Pictographic}\uFE0F|\p{Emoji_Presentation}|\u20E3/u;
 /** A colour attribute's values that draw nothing of the Page's own choosing. */
 const PAINT_OK = /^(?:|none|currentcolor|transparent|inherit|context-fill|context-stroke|var\(--u-[a-z0-9-]+\)|url\(#[^)]*\))$/i;
 const PAINT_ATTRS = new Set(["fill", "stroke", "stop-color", "flood-color", "lighting-color", "color", "bgcolor", "text", "link", "vlink", "alink"]);
-const URL_ATTRS = new Set(["src", "href", "xlink:href", "action", "formaction", "srcset", "imagesrcset", "poster", "data", "background", "ping", "cite", "longdesc", "manifest", "codebase", "archive"]);
+/** The attributes that load or go to a URL, as the hub's lint has them. */
+const URL_ATTRS = new Set(["src", "href", "srcset", "action", "formaction", "poster", "data", "xlink:href", "background", "manifest", "ping"]);
 const WORD_ATTRS = new Set(["title", "aria-label", "alt", "placeholder", "label", "value"]);
 const EMBEDS = new Set(["iframe", "object", "embed", "base", "frame", "frameset", "portal", "fencedframe"]);
 const GRADIENTS = new Set(["lineargradient", "radialgradient", "meshgradient"]);
@@ -1133,6 +1136,77 @@ function ownLocation(js: string, at: number): boolean {
   return !/[\w$.]\s*$/.test(before) || /\b(?:window|self|globalThis|document)\s*\.\s*$/.test(before);
 }
 
+/** Whether a URL is one a Page would reach outside itself with, its head read as a browser reads it. The hub's `external`. */
+function external(url: string): boolean {
+  const head = url.replace(/^[\p{White_Space}\p{Cc}]+/u, "").slice(0, 200).replace(/[\t\n\r]/g, "").replace(/\\/g, "/");
+  return /^(?:https?:|wss?:|ftp:|\/\/)/i.test(head);
+}
+
+/** The string literals of a script, each with where it starts inside its quotes. The hub's `literals` reads alike. */
+function* literals(js: string): Generator<{ text: string; at: number }> {
+  const n = js.length;
+  for (let i = 0; i < n; i++) {
+    const q = js[i];
+    if (q !== '"' && q !== "'" && q !== "`") continue;
+    let j = i + 1;
+    while (j < n && js[j] !== q) {
+      if (js[j] === "\\") j++;
+      if (q !== "`" && js[j] === "\n") break;
+      j++;
+    }
+    const end = Math.min(j, n);
+    yield { text: js.slice(i + 1, end), at: i + 1 };
+    i = end;
+  }
+}
+
+/** The words before a URL in a script that load or call it. `.open(` is any object's but Pill's own ({@link loads}). */
+const LOADS = /fetch|websocket|eventsource|sendbeacon|xmlhttprequest|import\(|importscripts|src|href|url\(|action|location/i;
+
+/** The words just before `at` on its line, at most 80 bytes of them, as the hub counts. */
+function before(js: string, at: number): string {
+  let from = at;
+  for (let left = 80; from > 0 && js[from - 1] !== "\n"; ) {
+    const c = js.charCodeAt(from - 1);
+    const pair = c >= 0xdc00 && c <= 0xdfff && from > 1;
+    left -= c < 0x80 ? 1 : c < 0x800 ? 2 : pair ? 4 : 3;
+    if (left < 0) break;
+    from -= pair ? 2 : 1;
+  }
+  return js.slice(from, at);
+}
+
+/** Whether the `pill` that ends at `end` is the SDK itself: no part of a longer name, and no other object's. The hub's `global_name`. */
+function pillsOwn(js: string, end: number): boolean {
+  const at = end - 4;
+  if (at < 0 || js.slice(at, end) !== "pill") return false;
+  let i = at;
+  while (i > 0 && /[ \t\n\f\r]/.test(js[i - 1]!)) i--;
+  if (i === at && isJsIdent(js[at - 1])) return false;
+  if (js[i - 1] !== ".") return true;
+  let j = i - 1;
+  while (j > 0 && /[ \t\n\f\r]/.test(js[j - 1]!)) j--;
+  const last = j;
+  while (j > 0 && isJsIdent(js[j - 1])) j--;
+  return js[j - 1] !== "." && /^(?:window|globalThis|self|top|parent|frames|document)$/.test(js.slice(j, last));
+}
+
+/**
+ * Whether a script loads or calls the URL at `at`. `pill.open(` does neither: it asks Pill to show something, a web page
+ * too, where `window.open(` and `xhr.open(` reach it themselves. The hub's `loads` answers the same.
+ */
+function loads(js: string, at: number): boolean {
+  const said = before(js, at);
+  if (LOADS.test(said)) return true;
+  const from = at - said.length;
+  for (const m of said.matchAll(/\.open\(/gi)) {
+    const dot = from + m.index!;
+    // `pill?.open(` too.
+    if (!pillsOwn(js, js[dot - 1] === "?" ? dot - 1 : dot)) return true;
+  }
+  return false;
+}
+
 /** Lints a Page's `index.html`. An empty list is a Page the kit accepts. */
 export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
   const kit = opts.kit ?? KIT_VERSION;
@@ -1189,9 +1263,16 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
     const where = (i: number) => (part.fixed ? part.at : part.at + i);
     const fontAt = clean.search(/@font-face\b|@import\b/i);
     if (fontAt >= 0) add("font", where(fontAt), clean.slice(fontAt, fontAt + 12));
-    for (const m of clean.matchAll(/url\(\s*["']?\s*\/\/[^)\s"']*/gi)) {
+    for (const m of clean.matchAll(/url\(\s*["']*/gi)) {
       if (full("external-url")) break;
-      add("external-url", where(m.index!), m[0]);
+      const to = m.index! + m[0].length;
+      if (external(clean.slice(to, to + 200))) add("external-url", where(m.index!), clean.slice(m.index!, m.index! + 60));
+    }
+    // `image-set()` names its pictures in strings, no `url()` needed.
+    for (const m of clean.matchAll(/image-set\(([^)]{0,2048})/gi)) {
+      if (full("external-url")) break;
+      const far = Array.from(m[1]!.matchAll(/(["'])(.*?)(?:\1|$)/gs), (x) => x[2]!).find(external);
+      if (far !== undefined) add("external-url", where(m.index!), far);
     }
     tokens(clean, where);
     for (const d of declarations(clean)) {
@@ -1210,7 +1291,7 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (!full("position-fixed") && d.prop === "position" && /^fixed$/i.test(v)) add("position-fixed", at, said);
       if (!full("viewport-height") && /(?:^|[\s(,*+/-])100[dsl]?vh\b/i.test(v)) add("viewport-height", at, said);
       if (!full("emoji") && d.prop === "content" && EMOJI.test(decode(v))) add("emoji", at, said);
-      if (!full("raw-color") && (HEX.test(fallbacks) || COLOR_FN.test(fallbacks) || ((COLOR_PROPS.test(d.prop) || d.prop.startsWith("--")) && NAMED.test(fallbacks)))) add("raw-color", at, said);
+      if (!full("raw-color") && (HEX.test(fallbacks) || COLOR_FN.test(fallbacks) || ((COLOR_PROPS.test(d.prop) || d.prop.startsWith("--")) && (NAMED.test(fallbacks) || SYSTEM.test(fallbacks))))) add("raw-color", at, said);
     }
   }
 
@@ -1226,13 +1307,15 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (!(kit >= 3 ? KIT_ICON_NAMES : ICON_NAMES).includes(n)) add("icon", t.at, `<pill-icon name="${n}">`, n ? `No icon named "${n}".` : "Name the icon.");
     }
     if (t.name === "meta" && t.attrs.some((a) => a.name === "http-equiv" && a.value.trim().toLowerCase() === "refresh")) add("external-url", t.at, '<meta http-equiv="refresh">');
+    // A script or a stylesheet from elsewhere is refused by its own rule, as the hub's lint has it.
+    const elsewhere = (t.name === "script" && t.attrs.some((a) => /^(?:src|href|xlink:href)$/.test(a.name))) || (t.name === "link" && t.attrs.some((a) => a.name === "rel" && /(?:^|\s)stylesheet(?:\s|$)/i.test(a.value)));
     for (const a of t.attrs) {
       if (a.name.length > 2 && a.name.startsWith("on")) add("inline-handler", a.at, a.name);
       // The URL parser drops tabs and newlines, and leading spaces and controls: so does this.
       if (/^(?:javascript|vbscript):/i.test(a.value.replace(/[\u0000- ]+/g, ""))) add("inline-handler", a.at, `${a.name}="${a.raw}"`);
       if (t.name === "script" && (a.name === "src" || a.name === "href" || a.name === "xlink:href")) add("script-src", t.at, `<script ${a.name}>`);
       if (PAINT_ATTRS.has(a.name) && !PAINT_OK.test(a.value.trim())) add("raw-color", a.at, `${a.name}=${a.raw}`);
-      if (URL_ATTRS.has(a.name) && !/^\s*data:/i.test(a.value) && !/https?:\/\//i.test(a.raw) && /(?:^|[\s,])(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\//.test(a.value)) add("external-url", a.at, `${a.name}="${a.raw}"`);
+      if (URL_ATTRS.has(a.name) && !elsewhere && (a.name === "srcset" ? a.value.split(",") : [a.value]).some(external)) add("external-url", a.at, `${a.name}="${a.raw}"`);
       if (WORD_ATTRS.has(a.name) && EMOJI.test(a.value)) add("emoji", a.at, a.value.slice(0, 40));
       if (a.name !== "style") tokens(a.value, () => a.at);
     }
@@ -1258,13 +1341,11 @@ export function lintPage(html: string, opts: LintOpts = {}): Finding[] {
       if (full("external-url")) break;
       if (ownLocation(s.text, m.index!)) add("external-url", s.at + m.index!, m[0]);
     }
-  }
-
-  for (const m of html.matchAll(/\bhttps?:\/\/[^\s"'<>)]+/gi)) {
-    if (full("external-url")) break;
-    // An XML namespace names a vocabulary; nothing is fetched from it.
-    if (/^https?:\/\/www\.w3\.org\//i.test(m[0])) continue;
-    add("external-url", m.index!, m[0]);
+    // An address the script loads or calls. One it shows, copies or hands to `pill.open` is words, as is a scheme alone.
+    for (const l of literals(s.text)) {
+      if (full("external-url")) break;
+      if (external(l.text) && !/^\p{White_Space}*https?:\p{White_Space}*$/iu.test(l.text) && loads(s.text, l.at)) add("external-url", s.at + l.at, l.text);
+    }
   }
 
   for (const t of doc.texts) {
