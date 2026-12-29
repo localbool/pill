@@ -60,8 +60,14 @@ impl Shown {
     }
 
     async fn turn(&mut self) -> StartTurn {
+        let tid = self.tid.clone();
+        self.turn_of(&tid).await
+    }
+
+    /// The next turn of `thread`, any other thread's passed over.
+    async fn turn_of(&mut self, thread: &ThreadId) -> StartTurn {
         let next = self.node.until("a turn", |frame| match frame {
-            HubFrame::StartTurn(turn) => Some(turn.clone()),
+            HubFrame::StartTurn(turn) if &turn.thread == thread => Some(turn.clone()),
             _ => None,
         });
         tokio::time::timeout(QUICK, next).await.expect("a turn in time")
@@ -165,15 +171,16 @@ async fn a_system_message_put_back_is_shown_once_over_a_restart() {
     let peer = s.client.created("thread.create", json!({ "title": "Peer", "harness": "a-harness" }));
     let peer_id = thread_id(&peer);
     s.client.done("thread.send", json!({ "thread": peer, "text": "Set the project up" }));
-    let theirs = s.turn().await;
+    let theirs = s.turn_of(&peer_id).await;
     s.node.applied(&theirs.id).await;
     s.node.send(&NodeFrame::Entry(mark_piece(&peer_id, 1, started()))).await;
     s.node.until("the start, acknowledged", |frame| acked(frame, &peer_id, 1)).await;
     s.node.send(&NodeFrame::ToolCall(pill_proto::wire::ToolCallFrame { call: "c-1".into(), thread: peer_id.clone(), tool: "thread_send".into(), arguments: json!({ "thread": s.thread, "text": SETUP }), at: now_ms() })).await;
     let first = s.turn().await;
-    assert_eq!((first.thread.clone(), first.message.text.as_str()), (s.tid.clone(), SETUP));
+    assert_eq!(first.message.text, SETUP);
     s.runs(&first, failed(REJECTED)).await;
     assert_eq!(s.put_back(), (SETUP.into(), true));
+    // The sender's own turn runs on, and is carried on after the restart.
     s.hub.stop();
     s.hub.start_again();
     s.client = s.hub.client();
