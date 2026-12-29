@@ -2173,8 +2173,8 @@ fn scrub_input(input: &mut serde_json::Value, run: bool) -> bool {
 
 /// A call's own arguments without their words: the ids at their top kept
 /// ([`ACTION_IDS_KEPT`]); through a `tool_run` (`run`), the tool it ran
-/// (`name`, [`kept_run_name`]) too, and its run's arguments (`args`,
-/// `arguments`) scrubbed so in turn, a `tool_run` again where it names one.
+/// (`name`, [`kept_run_name`]) too, and its run's arguments (under any of
+/// [`pill_proto::tool_run::RUN_ARGS_KEYS`]) scrubbed so in turn, a `tool_run` again where it names one.
 /// Whether it changed.
 fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -> bool {
     let ran = map.get("name").and_then(serde_json::Value::as_str).filter(|_| run).and_then(kept_run_name);
@@ -2188,7 +2188,7 @@ fn scrub_args(map: &mut serde_json::Map<String, serde_json::Value>, run: bool) -
         if ACTION_IDS_KEPT.contains(&key.as_str()) && value.is_string() {
             continue;
         }
-        let nested = run && matches!(key.as_str(), "args" | "arguments");
+        let nested = run && pill_proto::tool_run::RUN_ARGS_KEYS.contains(&key.as_str());
         // Sent as text, they are the object they say: its ids are kept too.
         if let Some(object) = value.as_str().filter(|_| nested).and_then(pill_proto::tool_run::args_text) {
             *value = serde_json::Value::Object(object);
@@ -17555,6 +17555,18 @@ mod tests {
                 scrubbed(j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "args": "{\"integration\": zephyrine" } }), "tool_run"),
                 j!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec", "args": r } })
             );
+            // Under `input` (Hill-Climb Wave 9A): the same, as an object, as
+            // text, and through `tool_run` of `tool_run`.
+            let kept = j!({ "integration": "aws", "profile": "work", "args": [r] });
+            for (sent, wanted) in [
+                (j!({ "name": "integration_exec", "input": { "integration": "aws", "profile": "work", "args": ["zephyrine"] } }), j!({ "name": "integration_exec", "input": kept })),
+                (j!({ "name": "integration_exec", "input": text }), j!({ "name": "integration_exec", "input": kept })),
+                (j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": text } }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": kept } })),
+                (j!({ "name": "tool_run", "input": j!({ "name": "integration_exec", "args": text }).to_string() }), j!({ "name": "tool_run", "input": { "name": "integration_exec", "args": kept } })),
+                (j!({ "name": "integration_exec", "input": "{\"integration\": zephyrine" }), j!({ "name": "integration_exec", "input": r })),
+            ] {
+                assert_eq!(scrubbed(j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": sent }), "integration_exec"), j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": wanted }));
+            }
             // An `unknown` call of another tool: its name kept, its input not.
             assert_eq!(
                 scrubbed(j!({ "kind": "unknown", "name": "Agent", "input": { "name": "zephyrine", "prompt": "zephyrine" } }), "agent"),
@@ -17803,6 +17815,55 @@ mod tests {
             assert_eq!(done.blocks, 1, "its own purge finds it: {done:?}");
             assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL]);
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// The same of a run whose arguments were sent as `input` (Hill-Climb
+        /// Wave 9A), an object, its JSON text or a `tool_run`'s own: scrubbed
+        /// for another integration, it still says whose it is, so the purge of
+        /// its own profile alone, which has no other way to, finds it; a
+        /// sibling profile's does not.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_run_given_its_arguments_as_input_scrubbed_is_still_found_by_its_own_purge() {
+            use serde_json::json as j;
+            let mut entry = crate::integrations::catalog().iter().next().expect("a built-in").clone();
+            entry.id = "aws".into();
+            let catalog = crate::integrations::Catalog::of([entry.clone()]);
+            let of_profile = |slug: &str| {
+                let profile = crate::retention::ProfileRef { id: IdGen::new().id(1), slug: slug.into(), name: format!("{slug} account") };
+                let scope = RetentionScope { integration_id: "aws".into(), profile_id: Some(profile.id.to_string()), include_bare: false };
+                RetentionOrder { scope, ..order(crate::retention::Matcher::new(&entry, Some(&profile), false, &catalog).into_match(), RetentionSpan::default()) }
+            };
+            let run = |word: &str| j!({ "integration": "aws", "profile": "work", "args": [word] });
+            for (at, sent, kept) in [
+                ("object", j!({ "name": "integration_exec", "input": run("zephyrine") }), j!({ "name": "integration_exec", "input": run(REDACTED_RECORD_TEXT) })),
+                ("text", j!({ "name": "integration_exec", "input": run("zephyrine").to_string() }), j!({ "name": "integration_exec", "input": run(REDACTED_RECORD_TEXT) })),
+                (
+                    "nested",
+                    j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": run("zephyrine") } }),
+                    j!({ "name": "tool_run", "input": { "name": "integration_exec", "input": run(REDACTED_RECORD_TEXT) } }),
+                ),
+            ] {
+                let dir = scratch(&format!("retention-input-run-{at}"));
+                let mut ids = IdGen::new();
+                let node: NodeId = ids.id(1);
+                let thread: ThreadId = ids.id(1);
+                let (store, _out, _marks) = store(&dir, &node);
+                store.taint(&thread, "gws", None, None, 1_000);
+                let given = |input: serde_json::Value| j!({ "kind": "unknown", "name": "tool_run", "input": input });
+                hand(&store, &node, vec![EntryFrame { at: 2_000, ..called(&thread, 1, pill_proto::tool_run::TOOL_RUN, "Ran zephyrine", given(sent), "zephyrine") }]).await;
+                store.flush().await;
+                let done = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+                assert_eq!((done.blocks, done.actions_scrubbed), (0, 1), "{at}: {done:?}");
+                assert_eq!(store.action_detail(&thread, 1).unwrap().unwrap().input, Some(given(kept)), "{at}");
+                let again = store.redact_retention(order(gws(), RetentionSpan::default())).await.unwrap();
+                assert_eq!((again.blocks, again.actions_scrubbed), (0, 0), "{at}, again: nothing");
+                let done = store.redact_retention(of_profile("home")).await.unwrap();
+                assert_eq!(done.blocks, 0, "{at}: a sibling's: {done:?}");
+                let done = store.redact_retention(of_profile("work")).await.unwrap();
+                assert_eq!(done.blocks, 1, "{at}: its own profile's purge finds it: {done:?}");
+                assert_eq!(settled_labels(&store, &thread), [REDACTED_ACTION_LABEL], "{at}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
 
         /// A title with no space in it, kept as an action's tool id by a node

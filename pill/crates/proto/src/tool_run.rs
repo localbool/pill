@@ -228,11 +228,20 @@ pub fn run_shape(tool: Option<&str>) -> String {
 /// Wave 9A).
 const INPUT: &str = "input";
 
-/// The key one `tool_run` level's arguments are under: `args`, else
-/// [`INPUT`], else `arguments`, the first that is there and not `null`.
-/// None: none of them is.
+/// The keys one `tool_run` level's arguments may be under, the first read
+/// first. Whatever cuts, scrubs or matches a kept `tool_run` call goes by
+/// these too, so it never takes a run's arguments for any other field.
+pub const RUN_ARGS_KEYS: [&str; 3] = ["args", INPUT, "arguments"];
+
+/// The key one `tool_run` level's arguments are under: the first of
+/// [`RUN_ARGS_KEYS`] that is there and not `null`. None: none of them is.
 fn args_key(arguments: &Value) -> Option<&'static str> {
-    ["args", INPUT, "arguments"].into_iter().find(|key| arguments.get(key).is_some_and(|args| !args.is_null()))
+    arguments.as_object().and_then(args_key_in)
+}
+
+/// [`args_key`], of a level read as an object already.
+pub fn args_key_in(level: &serde_json::Map<String, Value>) -> Option<&'static str> {
+    RUN_ARGS_KEYS.into_iter().find(|key| level.get(*key).is_some_and(|args| !args.is_null()))
 }
 
 /// The object `text` is the JSON of, for `args` sent as text: read once, and

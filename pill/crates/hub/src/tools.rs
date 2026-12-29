@@ -6167,7 +6167,9 @@ fn asks_to_wait(args: &Value) -> bool {
 /// Whether the node waits on a call of `tool` with `args` longer than its
 /// default (`node::tools::wait_for`): `recall_ask`, `channel_send`,
 /// `integration_exec` (its `timeout_s`), a blocking `consult_model` or
-/// `thread_ask_peer`, a `git_remote_refs`, and a `board_read` or
+/// `thread_ask_peer`, a git handoff or origin call, a sign-in the hub runs,
+/// started or finished, a file carried to or from the thread's folder
+/// ([`SAVES_TO_FOLDER`], [`reads_from_folder`]), and a `board_read` or
 /// `board_task_claim` (one naming no task) that asks to `wait`.
 fn waits_long(tool: &str, args: &Value) -> bool {
     let wait = asks_to_wait(args);
@@ -6178,12 +6180,13 @@ fn waits_long(tool: &str, args: &Value) -> bool {
         _ if SAVES_TO_FOLDER.contains(&tool) => true,
         "consult_model" => blocking != Some(false),
         crate::ops::WAIT => true,
-        crate::git_handoff::REMOTE_REFS => true,
+        crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
+        crate::integrations::REMOTE_MCP_OAUTH_START_TOOL | crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
         "job_start" => job_waits(args),
         "thread_ask_peer" => blocking == Some(true) || (wait && blocking != Some(false)),
         "board_read" => wait,
         "board_task_claim" => args.get("seq").is_none_or(Value::is_null) && wait,
-        _ => false,
+        _ => reads_from_folder(tool, args),
     }
 }
 
@@ -6206,7 +6209,10 @@ fn waits_long(tool: &str, args: &Value) -> bool {
 /// Any, unless it says [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`],
 /// passes over arguments sent as `input`: a call that waits long is told the
 /// canonical shape, and `tool_run` of `tool_run`, whose tool it may not see
-/// and so takes for a read, runs only reads.
+/// and so takes for a read, runs only reads. So is every `consult_model`,
+/// one that is not `blocking` too: that node takes it for a blocking one
+/// with no arguments, and where it sends the call again (a reconnect, a busy
+/// hub) writes it anew with a `wait_ms` alone, what it was given lost.
 fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> Option<String> {
     let Shape::ToolRun { depth, canonical, text, input } = *shape else { return None };
     if node == NodeReads::EveryShape {
@@ -6218,6 +6224,12 @@ fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bo
     if (input || (!canonical && node == NodeReads::Canonical)) && waits_long(tool, args) {
         return Some(format!(
             "`{tool}` may wait long, and `tool_run` runs a call that waits only in its own shape on this thread's machine (update Pill on that machine to run any shape), one `tool_run` with the tool's exact name and `args` (not `arguments` or `input`): {}",
+            run_shape(Some(tool))
+        ));
+    }
+    if input && tool == crate::consult::TOOL {
+        return Some(format!(
+            "`tool_run` runs `{tool}` only with its arguments as `args` (not `input`) on this thread's machine (update Pill on that machine to run either): {}",
             run_shape(Some(tool))
         ));
     }
@@ -15426,6 +15438,38 @@ pub(crate) mod tests {
                 }
             }
         }
+        // What the node waits longer for by its arguments, or by its name: a
+        // file read where the thread runs, a git handoff, a sign-in.
+        let by_name = ["branch_publish", "branch_fetch", "branch_push", "branch_delete", "git_fetch", "git_tag", "git_remote_refs", "integration_remote_mcp_oauth_start", "integration_remote_mcp_oauth_poll"];
+        for (name, args, long) in folder_reads().into_iter().chain(by_name.map(|name| (name, json!({}), true))) {
+            let sent = json!({ "name": name, "input": args });
+            assert_eq!(unwrap_call(TOOL_RUN, sent.clone()).1, Via::ToolRun, "today's node: {name}");
+            for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+                let (_, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                assert_eq!(matches!(&via, Via::BadToolRun(why) if why.contains("may wait long") && why.contains(&run_shape(Some(name)))), long, "{node:?} {name} {args}: {via:?}");
+                assert!(long || via == Via::ToolRun, "{node:?} {name} {args}: {via:?}");
+                assert_eq!(unwrapped(frame(TOOL_RUN, json!({ "name": name, "args": args })), &known, &reads, node).1, Via::ToolRun, "{node:?} {name}: canonical");
+            }
+        }
+        // A `consult_model` such a node would send again with none of what it
+        // was given, whether it is `blocking` or not, however it is nested.
+        for args in [json!({ "prompt": "p", "blocking": false }), json!({ "prompt": "p" })] {
+            for sent in [
+                json!({ "name": "consult_model", "input": args }),
+                json!({ "name": TOOL_RUN, "args": { "name": "consult_model", "input": args } }),
+                json!({ "name": TOOL_RUN, "input": { "name": "consult_model", "args": args } }),
+            ] {
+                assert_eq!(unwrap_call(TOOL_RUN, sent.clone()).1, Via::ToolRun, "today's node: {sent}");
+                for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+                    let (same, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                    assert!(matches!(&via, Via::BadToolRun(why) if why.contains(&run_shape(Some("consult_model"))) && why.contains("not `") && why.contains("`input`)")), "{node:?} {sent}: {via:?}");
+                    assert_eq!((same.tool.as_str(), &same.arguments), (TOOL_RUN, &sent), "{node:?}: as it came");
+                }
+            }
+            for node in [NodeReads::NoInput, NodeReads::ObjectArgs] {
+                assert_eq!(unwrapped(frame(TOOL_RUN, json!({ "name": "consult_model", "arguments": args })), &known, &reads, node).1, Via::ToolRun, "{node:?}: not `input`");
+            }
+        }
         // Nested under `input`, its tool is out of such a node's sight: only
         // a read runs.
         let nested = |name: &str, args: Value| json!({ "name": TOOL_RUN, "input": { "name": name, "args": args } });
@@ -15478,9 +15522,11 @@ pub(crate) mod tests {
             let (_, via) = unwrapped(frame(TOOL_RUN, json!({ "name": name, "arguments": args })), &known, &reads, NodeReads::ObjectArgs);
             assert_eq!(via, Via::ToolRun, "{name}");
         }
-        // Every read the hub lets in as a long poll is one it holds back so.
-        for tool in all_registered().iter().map(|tool| tool.name.as_str()).filter(|name| reads(name)) {
-            for args in [json!({}), json!({ "wait": 30 }), json!({ "wait": "30" })] {
+        // Every call the hub lets in as a long poll is one it holds back so,
+        // but the setup steps the node waits no longer for than its default.
+        let as_any = [crate::integrations::OWNER_STEP_TOOL, crate::integrations::PROFILE_TEST_TOOL, crate::integrations::OWNER_STEP_POLL_TOOL];
+        for tool in all_registered().iter().map(|tool| tool.name.as_str()).filter(|name| !as_any.contains(name)) {
+            for args in [json!({}), json!({ "wait": 30 }), json!({ "wait": "30" }), json!({ "path": "a", "file_path": "a", "deliverable": "del_1" })] {
                 assert!(!long_poll(tool, &args) || waits_long(tool, &args), "{tool} {args}");
             }
         }

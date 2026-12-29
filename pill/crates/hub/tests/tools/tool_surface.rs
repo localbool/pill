@@ -447,6 +447,49 @@ async fn a_node_not_reading_text_args_is_run_them_only_for_a_short_read() {
     w.hub.stop().await;
 }
 
+/// Hill-Climb Wave 9A: a node that says every shape but
+/// `tool_run_input_args` (one from before it) is run each of those, and
+/// arguments sent as `input` where it waits no longer for them than it does
+/// by default; a long wait, a `consult_model` and a nested command so are
+/// told the canonical shape, and nothing of them is done.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_not_reading_input_as_args_is_run_it_only_where_it_does_no_harm() {
+    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE];
+    let mut w = start_saying("tool-surface-input-args", ToolSurfaces::all(ToolSurface::Tiered), &features).await;
+    let thread = worker_thread(&mut w, "Input args").await;
+    let tid = thread_id(&thread);
+    opened(&mut w, &thread).await;
+
+    // The shapes it reads: run, a long poll and commands included.
+    let long = json!({ "channel": "chores/todo", "wait": 1 });
+    call(&mut w, "arguments-long", &tid, TOOL_RUN, json!({ "name": "mcp__pill__board_read", "arguments": long })).await.expect("a long poll in another shape runs");
+    call(&mut w, "text-long", &tid, TOOL_RUN, json!({ "name": "board_read", "args": long.to_string() })).await.expect("a long poll with text args runs");
+    let post = |body: &str| json!({ "name": "board_post", "args": { "channel": "chores/todo", "body": body } });
+    call(&mut w, "args-nested-post", &tid, TOOL_RUN, json!({ "name": TOOL_RUN, "args": post("nested") })).await.expect("a nested command runs");
+    // `input` for a call it waits no longer for: run with what it was given.
+    let read = call(&mut w, "input-read", &tid, TOOL_RUN, json!({ "name": "board_read", "input": { "channel": "chores/todo" } })).await.expect("a short read with `input` runs");
+    assert_eq!(read["channel"]["path"], "chores/todo", "{read}");
+    call(&mut w, "input-post", &tid, TOOL_RUN, json!({ "name": "board_post", "input": { "channel": "chores/todo", "body": "as input" } })).await.expect("a command with `input` runs");
+
+    for (id, name, sent) in [
+        ("input-long", "board_read", json!({ "name": "board_read", "input": long })),
+        ("input-upload", "wiki_asset_upload", json!({ "name": "wiki_asset_upload", "input": { "path": "shots/a.png" } })),
+        ("input-fetch", "git_fetch", json!({ "name": "git_fetch", "input": { "branch": "main" } })),
+        ("input-consult", "consult_model", json!({ "name": "consult_model", "input": { "prompt": "zephyrine", "blocking": false } })),
+        ("input-nested-post", "board_post", json!({ "name": TOOL_RUN, "input": post("zephyrine") })),
+    ] {
+        let said = call(&mut w, id, &tid, TOOL_RUN, sent).await.unwrap_err();
+        assert!(said.contains(&format!("{{\"name\": \"{name}\", \"args\": {{...}}}}")) && said.contains("update Pill on that machine") && !said.contains("zephyrine"), "{id}: {said}");
+    }
+    let events = w.member.events();
+    let done = |id: &str| events.iter().any(|event| event["cause"]["id"] == format!("tool:{tid}:{id}").as_str());
+    assert!(done("args-nested-post") && done("input-post"), "recorded as the commands, under their calls");
+    assert!(!done("input-nested-post") && !done("input-upload") && !done("input-fetch") && !done("input-consult"), "a refused call does nothing");
+
+    w.node.close().await;
+    w.hub.stop().await;
+}
+
 /// `#6794` P2-9: a tiered worker finds `thread_create` (deferred, never in
 /// its core list) with `tool_find`, starts its own helper through
 /// `tool_run`, writes to it, and stops and settles a helper of that helper,

@@ -3598,7 +3598,7 @@ mod tests {
         // Direct, and in every place `tool_run` holds arguments.
         let again = |tool: &str, sent: Value, elapsed: u64, wanted: Value| {
             assert_eq!(replayed(frame(tool, sent.clone()), ms(elapsed)), frame(tool, wanted.clone()), "{tool} {sent} after {elapsed}");
-            for key in ["args", "input", "arguments"] {
+            for key in pill_proto::tool_run::RUN_ARGS_KEYS {
                 let run = |arguments: &Value| json!({ "name": tool, key: arguments });
                 assert_eq!(replayed(frame(TOOL_RUN, run(&sent)), ms(elapsed)), frame(TOOL_RUN, run(&wanted)), "{tool} {sent} in {key} after {elapsed}");
                 let nested = |arguments: &Value| json!({ "name": TOOL_RUN, "args": run(arguments) });

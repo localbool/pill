@@ -14,7 +14,7 @@ use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::ops::Range;
 
-use pill_proto::tool_run::{normalized_name, served};
+use pill_proto::tool_run::{normalized_name, served, RUN_ARGS_KEYS};
 
 const EXEC: &str = "integration_exec";
 
@@ -151,7 +151,7 @@ fn own_call(before: &str, after: &str) -> Option<(bool, Vec<Range<usize>>)> {
     if by_name {
         next = next[1..].trim_start();
         let key = next.strip_prefix(quotes).unwrap_or(next);
-        if let Some(value) = key.strip_prefix("arguments").or_else(|| key.strip_prefix("args")) {
+        if let Some(value) = RUN_ARGS_KEYS.iter().find_map(|name| key.strip_prefix(name)) {
             next = value.strip_prefix(quotes).unwrap_or(value).trim_start().strip_prefix(':')?.trim_start();
         }
     } else {
@@ -270,7 +270,8 @@ impl<'a> Words<'a> {
     /// `at` writes out, and what is called with them:
     /// `integration_exec({…})`, `tools['integration_exec']({…})`,
     /// `call('integration_exec', {…})` or
-    /// `tool_run({ name: 'integration_exec', args: {…} })`.
+    /// `tool_run({ name: 'integration_exec', args: {…} })` (or another of
+    /// [`RUN_ARGS_KEYS`]).
     fn given(&self, at: usize) -> Option<(usize, By)> {
         if normalized_name(self.text(at), &served) != EXEC {
             return None;
@@ -292,7 +293,7 @@ impl<'a> Words<'a> {
                     return ends(at + 2, b"),").map(|_| (at + 2, By::Name(by)));
                 }
                 let named = before(1, b':') && at.checked_sub(2).and_then(|at| self.key(at)) == Some("name") && before(3, b'{') && before(4, b'(');
-                if !named || !matches!(self.key(at + 2)?, "args" | "arguments") || !self.mark(at + 3, b':') {
+                if !named || !RUN_ARGS_KEYS.contains(&self.key(at + 2)?) || !self.mark(at + 3, b':') {
                     return None;
                 }
                 let end = ends(at + 4, b"},")?;

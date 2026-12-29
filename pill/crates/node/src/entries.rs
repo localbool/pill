@@ -1348,11 +1348,11 @@ enum Level {
 /// smallest first, else put in words and cut; any with no room left is
 /// counted under `…`.
 fn clip_fields(map: &serde_json::Map<String, Value>, most: usize, level: Level) -> serde_json::Map<String, Value> {
-    use pill_proto::tool_run::{is_run, PILL_SERVER, RUN_DEPTH};
+    use pill_proto::tool_run::{args_key_in, is_run, PILL_SERVER, RUN_DEPTH};
     let said = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or_default();
-    // The key a `tool_run`'s arguments are read from: the other is no more
-    // than any other field.
-    let args = ["args", "arguments"].into_iter().find(|key| map.get(*key).is_some_and(|args| !args.is_null()));
+    // The key a `tool_run`'s arguments are read from: another beside it is no
+    // more than any other field.
+    let args = args_key_in(map);
     // What names the call, what carries more of it, and the levels of
     // `tool_run` left to read there.
     let (names, carrier, runs): (&[&str], Option<&str>, usize) = match level {
@@ -10173,6 +10173,11 @@ mod tests {
             (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "args": exec() } }), "/input/args"),
             (json!({ "kind": "unknown", "name": "Running tool_run", "input": { "toolSummary": "Reading rows", "name": "integration_exec", "arguments": exec() } }), "/input/arguments"),
             (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "pill:tool_run", "args": { "name": "integration_exec", "args": exec() } } }), "/input/args/args"),
+            // Its arguments as `input`, at either level (Hill-Climb Wave 9A).
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "input": exec() } }), "/input/input"),
+            (json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": "integration_exec", "input": exec(), "arguments": { "rows": long() } } }), "/input/input"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "input": exec() } } }), "/input/input/input"),
+            (json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "tool_run", "input": { "name": "integration_exec", "args": exec() } } }), "/input/input/args"),
         ] {
             let cut = clipped(call);
             let given = cut.pointer(path).unwrap_or_else(|| panic!("{path}: {cut}"));
@@ -10184,6 +10189,8 @@ mod tests {
         for input in [
             json!({ "name": "integration_exec", "args": exec().to_string() }),
             json!({ "name": "tool_run", "arguments": json!({ "name": "integration_exec", "args": exec().to_string() }).to_string() }),
+            json!({ "name": "integration_exec", "input": exec().to_string() }),
+            json!({ "name": "tool_run", "input": json!({ "name": "integration_exec", "input": exec().to_string() }).to_string() }),
         ] {
             let cut = clipped(json!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": input }));
             let run = crate::tools::runs(crate::tools::TOOL_RUN, &cut["input"]);

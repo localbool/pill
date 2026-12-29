@@ -1224,6 +1224,8 @@ fn a_profiles_matcher_leaves_a_script_that_only_mentions_the_integration() {
         "call('integration_exec', { integration: 'github', profile: 'work', args: ['acme'] })",
         "tool_run({ name: 'integration_exec', args: { integration: 'github', profile: 'work', args: ['acme'] } })",
         "tool_run({ \"name\": \"integration_exec\", \"arguments\": { \"integration\": \"github\", \"profile\": \"work\", \"args\": [\"acme\"] }, })",
+        "tool_run({ name: 'integration_exec', input: { integration: 'github', profile: 'work', args: ['acme'] } })",
+        "tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'home', args: ['work'] } })",
         // A sibling's, under a comment naming the integration.
         "// List acme invoices\nintegration_exec({ integration: 'acme', profile: 'home', args: ['invoices', 'list'] })",
         "/* acme: it's\n   the `home` one */ integration_exec({ integration: 'acme', profile: 'home', args: [] }) // acme",
@@ -1269,6 +1271,9 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
         ("integration_exec({ integration: 'github', args: [await integration_exec({ integration: 'acme', profile: 'work' })] })", true, false),
         ("`${await integration_exec({ integration: 'acme', profile: 'work' })}`", true, false),
         ("tool_run({ name: 'integration_exec', args: { integration: 'acme', profile: 'work' } })", true, false),
+        ("tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'work' } })", true, false),
+        // Two of them given: which is read is not told apart.
+        ("tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'home' }, args: { integration: 'acme', profile: 'work' } })", true, false),
         ("integration_exec?.({ 'integration': `acme`, 'profile': 'work account', })", true, false),
         ("integration_exec({ integration: 'acme', profile: 'home', profile: 'work' })", true, false),
         ("integration_exec({ integration: 'acme',\u{a0}profile: 'work' })", true, false),
