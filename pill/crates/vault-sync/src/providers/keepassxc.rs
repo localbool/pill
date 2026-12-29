@@ -52,7 +52,7 @@
 //! it a secret: Meta's `MasterKeyChangeForceOnce`, a custom icon no picture
 //! is kept for, and a field holding blanks alone (kept, empty).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -606,37 +606,70 @@ fn remove_field(entry: &mut Entry, key: &str) {
     }
 }
 
-/// Writes the item's urls: the first as `URL`, the rest in the extra url
-/// fields there were (in order), new ones as `KP2A_URL_n`; an extra field
-/// that is no text is left as it is, as is every url upstream Pill could
-/// not read.
+/// Writes the item's urls (as Pill keeps them: normalized, at most
+/// [`URLS_MOST`]), each field left as it is, key and text, unless Pill was
+/// given its url and has let it go since. So every url Pill could never hold
+/// stays, whatever it sent: one it could not read, one longer than
+/// [`URL_BYTES_MOST`], one past the first [`URLS_MOST`] a pull carries
+/// ([`bounded`]). An extra field that is no text is left too.
+///
+/// A url Pill added goes where one went, `URL` first, then as a new
+/// `KP2A_URL_n`. With none to put there, an entry whose `URL` went has the next
+/// url Pill holds as its own.
 fn set_urls(entry: &mut Entry, urls: &[String], protect: bool) {
-    let mut urls: Vec<String> = urls.iter().map(|url| url.trim().to_owned()).filter(|url| !url.is_empty()).collect();
-    for kept in entry_urls(entry) {
-        if crate::normalize_url(&kept).is_none() && !urls.contains(&kept) {
-            urls.push(kept);
+    let form = |url: &str| crate::normalize_url(url).unwrap_or_else(|| url.to_owned());
+    let urls: Vec<&str> = urls.iter().map(|url| url.trim()).filter(|url| !url.is_empty()).collect();
+    let held: BTreeSet<String> = urls.iter().map(|url| form(url)).collect();
+    let carried: BTreeSet<String> = entry_urls(entry).into_iter().filter(|url| url.len() <= URL_BYTES_MOST).take(URLS_MOST).collect();
+    if !entry.fields.contains_key(URL) {
+        set_text(entry, URL, "", protect);
+    }
+    let had_url = entry.get(URL).is_some_and(|url| !url.trim().is_empty());
+    // What the fields kept say, and those that take another url, in order.
+    let mut there: BTreeSet<String> = BTreeSet::new();
+    let mut free: Vec<String> = Vec::new();
+    let mut next: Option<String> = None;
+    for key in std::iter::once(URL.to_owned()).chain(extra_url_keys(entry)) {
+        let Some(url) = entry.get(&key).map(str::trim) else { continue };
+        let given = carried.contains(url) && crate::normalize_url(url).is_some();
+        if url.is_empty() || given && !held.contains(&form(url)) {
+            free.push(key);
+            continue;
+        }
+        there.insert(url.to_owned());
+        if given {
+            there.insert(form(url));
+            if key != URL {
+                next.get_or_insert(key);
+            }
         }
     }
-    let mut urls = urls.into_iter();
-    set_text(entry, URL, &urls.next().unwrap_or_default(), protect);
-    let mut keys: Vec<String> = extra_url_keys(entry).into_iter().filter(|key| entry.get(key).is_some()).collect();
-    keys.reverse();
+    let url_went = had_url && free.first().is_some_and(|key| key == URL);
+    let mut free = free.into_iter();
     let mut next_number = 1;
     for url in urls {
-        let key = match keys.pop() {
-            Some(key) => key,
-            None => loop {
-                let key = format!("KP2A_URL_{next_number}");
-                next_number += 1;
-                if !entry.fields.contains_key(&key) {
-                    break key;
-                }
-            },
-        };
-        set_text(entry, &key, &url, protect);
+        if !there.insert(form(url)) {
+            continue;
+        }
+        let key = free.next().unwrap_or_else(|| loop {
+            let key = format!("KP2A_URL_{next_number}");
+            next_number += 1;
+            if !entry.fields.contains_key(&key) {
+                break key;
+            }
+        });
+        set_text(entry, &key, url, protect);
     }
-    for key in keys {
-        remove_field(entry, &key);
+    for key in free {
+        if key != URL {
+            remove_field(entry, &key);
+        } else if url_went {
+            let url = next.as_deref().map(|next| text(entry, next)).unwrap_or_default();
+            set_text(entry, URL, &url, protect);
+            if let Some(next) = &next {
+                remove_field(entry, next);
+            }
+        }
     }
 }
 
@@ -1010,8 +1043,6 @@ fn push_now(req: &PushRequest) -> Result<PushOutcome, SyncError> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use keepass::config::{DatabaseConfig, KdfConfig};
     use keepass::db::{AutoType, AutoTypeAssociation, GroupMut};
 
@@ -1399,6 +1430,86 @@ mod tests {
         let after = by_label(&pull_all(&db).await, "Jira").clone();
         assert_eq!(after.urls, vec!["https://jira.example.com".to_owned(), "https://wiki.example.com".to_owned()]);
         assert_eq!(after.totp_uri, None);
+    }
+
+    /// The url fields of an entry with `there` as its, once `urls` are written.
+    fn urls_written(there: &[(&str, &str)], urls: &[&str]) -> BTreeMap<String, String> {
+        let mut db = Database::with_config(quick_config());
+        let mut root = db.root_mut();
+        let id = login(&mut root, "One", "alice", "pw", "", there);
+        let mut entry = root.entry_mut(id).unwrap();
+        set_urls(&mut entry, &urls.iter().map(|url| (*url).to_owned()).collect::<Vec<_>>(), false);
+        entry.fields.keys().filter(|key| *key == URL || is_extra_url_key(key)).map(|key| (key.clone(), text(&entry, key))).collect()
+    }
+
+    fn fields(of: &[(&str, &str)]) -> BTreeMap<String, String> {
+        of.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect()
+    }
+
+    /// #88445 N1: as Bitwarden's `merged_uris`, a url field is another's only
+    /// where Pill was given its url and let it go.
+    #[test]
+    fn a_urls_patch_never_rewrites_or_drops_what_upstream_keeps() {
+        // Kept as written, query and all, while Pill holds its normalized
+        // form; a new one goes in after.
+        let sso = (URL, "https://login.corp.example/sso?tenant=acme");
+        assert_eq!(urls_written(&[sso], &["https://login.corp.example/sso", "https://new.example/"]), fields(&[sso, ("KP2A_URL_1", "https://new.example/")]));
+        // One changed takes the field of the one it was.
+        let (first, second) = ((URL, "https://a.example/"), ("URL_x", "https://b.example/?q"));
+        assert_eq!(urls_written(&[first, second], &["https://b.example/", "https://c.example/"]), fields(&[(URL, "https://c.example/"), second]));
+        // The first let go, the next one Pill holds is the entry's own; the
+        // last let go, it has none.
+        assert_eq!(urls_written(&[first, second], &["https://b.example/"]), fields(&[(URL, "https://b.example/?q")]));
+        assert_eq!(urls_written(&[first, second], &[]), fields(&[(URL, "")]));
+        // Never read as a web address, or longer than a pull carries: never in
+        // Pill, so never let go there.
+        let long = format!("https://long.example/{}", "x".repeat(URL_BYTES_MOST));
+        let unheld = [("KP2A_URL", "androidapp://com.example"), ("KP2A_URL_1", "https://e.example/\u{1}"), ("KP2A_URL_2", long.as_str())];
+        let there: Vec<_> = std::iter::once(first).chain(unheld).collect();
+        assert_eq!(urls_written(&there, &[]), fields(&[&[(URL, "")], &unheld[..]].concat()));
+        assert_eq!(urls_written(&there, &["https://d.example/"]), fields(&[&[(URL, "https://d.example/")], &unheld[..]].concat()));
+        // Past the first `URLS_MOST` a pull carries, the over-long one no part
+        // of the count: kept, whichever of those before it go.
+        let many: Vec<(String, String)> = (1..=URLS_MOST + 1).map(|n| (format!("KP2A_URL_{n}"), format!("https://h{n}.example/"))).collect();
+        let many: Vec<(&str, &str)> = [(URL, long.as_str())].into_iter().chain(many.iter().map(|(key, url)| (key.as_str(), url.as_str()))).collect();
+        let held: Vec<&str> = many[1..=URLS_MOST].iter().map(|(_, url)| *url).collect();
+        assert_eq!(urls_written(&many, &held), fields(&many), "all kept");
+        assert_eq!(urls_written(&many, &held[1..]), fields(&[&many[..1], &many[2..]].concat()), "the first let go, the 33rd still there");
+        assert_eq!(urls_written(&many, &[]), fields(&[many[0], many[URLS_MOST + 1]]));
+        // Nothing upstream: Pill's, each once.
+        assert_eq!(urls_written(&[], &["https://e.example/", "https://E.example/"]), fields(&[(URL, "https://e.example/")]));
+    }
+
+    /// The same through a pull as the hub is given it ([`bounded`]) and a push
+    /// saved to the file.
+    #[tokio::test]
+    async fn a_pushed_edit_keeps_the_urls_its_pull_did_not_carry() {
+        let scratch = Scratch::new();
+        let path = fixture(&scratch);
+        let mut db = open_db(&path, DatabaseKey::new().with_password(PASSWORD_A));
+        let id = id_of(&db, "Jira");
+        let long = format!("https://long.example/{}", "x".repeat(URL_BYTES_MOST));
+        {
+            let mut jira = db.entry_mut(id).unwrap();
+            put(&mut jira, "KP2A_URL_1", &long);
+            for n in 2..=URLS_MOST + 2 {
+                put(&mut jira, &format!("KP2A_URL_{n}"), &format!("https://h{n}.example/"));
+            }
+        }
+        save_db(&db, &path, DatabaseKey::new().with_password(PASSWORD_A));
+        let pulled = bounded(PullBatch { items: pull_all(&path).await, ..Default::default() });
+        let jira = by_label(&pulled.items, "Jira").clone();
+        assert_eq!(jira.urls.len(), URLS_MOST, "the premise");
+        let mut sent = jira.clone();
+        sent.urls = urls_kept(&jira.urls).filter(|url| url != "https://h2.example/").collect();
+        let outcome = KeePassXcAdapter.push(&push_req(&path, WritebackOp::Upsert, sent, Some(jira.external_hash.clone()), &[ItemField::Urls])).await.unwrap();
+        assert!(matches!(outcome, PushOutcome::Applied { .. }), "{outcome:?}");
+        let after = titled(&open_db(&path, DatabaseKey::new().with_password(PASSWORD_A)), "Jira");
+        assert_eq!(after.get("KP2A_URL_2"), None, "the one let go");
+        assert_eq!((after.get(URL), after.get("KP2A_URL_1")), (Some("https://jira.example.com"), Some(long.as_str())));
+        for n in 3..=URLS_MOST + 2 {
+            assert_eq!(after.get(&format!("KP2A_URL_{n}")), Some(format!("https://h{n}.example/").as_str()));
+        }
     }
 
     #[tokio::test]

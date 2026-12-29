@@ -637,6 +637,25 @@ fn hashes_noted(kept: Option<&str>) -> Option<std::collections::BTreeMap<String,
     kept.and_then(|text| serde_json::from_str(text).ok())
 }
 
+/// What is noted ([`field_hashes`]) of `item`, kept here as `prov` says, as it
+/// is to be sent whole over its manager's: nothing, so every field goes; or its
+/// label alone, where upstream's reads as it here ([`label_of`]). Sent all the
+/// same, it would rename there one with no title, or with joiners in it, and
+/// the owner was shown no difference.
+///
+/// Told now, in conflict: what upstream's reads as is not kept past it.
+fn noted_as_whole(salt: &[u8], item: &ExternalItem, prov: &Provenance) -> Option<String> {
+    let label = v::ItemField::Label;
+    let seen: serde_json::Value = serde_json::from_str(prov.upstream_meta.as_deref()?).ok()?;
+    (seen.get("label")?.as_str()? == item.label.trim()).then(|| serde_json::json!({ format!("{label:?}"): field_hash(salt, label, item.label.trim()) }).to_string())
+}
+
+/// Whether every field was noted at the last sync: not so of one owed whole
+/// ([`noted_as_whole`]).
+fn all_noted(kept: Option<&str>) -> bool {
+    hashes_noted(kept).is_some_and(|noted| v::ItemField::ALL.iter().all(|field| noted.contains_key(&format!("{field:?}"))))
+}
+
 /// Whether `field` of `item`, kept here, is all its manager could have there,
 /// as far as Pill knows: sent whole over the manager's, one that is not would
 /// erase what was never read, or never shown to the owner as lost.
@@ -662,9 +681,9 @@ fn held_whole(item: &ExternalItem, field: v::ItemField) -> bool {
 
 /// `item`, kept here as `prov` says, as a write-back sends it, and the fields
 /// of it that are written: every one of a new item; over one its manager has,
-/// those changed here since its last sync, or, where nothing was noted of
-/// that, each that Pill has whole ([`held_whole`]). The one answer for what
-/// its manager is asked to take and what it is then sent.
+/// those changed here since its last sync, and each nothing was noted of then
+/// that Pill has whole ([`held_whole`]). The one answer for what its manager is
+/// asked to take and what it is then sent.
 ///
 /// A TOTP key goes as the URI any app reads, never as it is sealed here: so it
 /// is asked of `item` as it is fingerprinted, and what it gives never is.
@@ -672,8 +691,9 @@ fn as_sent(salt: &[u8], mut item: ExternalItem, prov: &Provenance) -> Result<(Ex
     let mut fields = changed_fields(salt, &item, prov.field_hashes.as_deref());
     if prov.external_hash.is_none() {
         fields = v::ItemField::ALL.into();
-    } else if hashes_noted(prov.field_hashes.as_deref()).is_none() {
-        fields.retain(|field| held_whole(&item, *field));
+    } else {
+        let noted = hashes_noted(prov.field_hashes.as_deref()).unwrap_or_default();
+        fields.retain(|field| noted.contains_key(&format!("{field:?}")) || held_whole(&item, *field));
     }
     if item.kind == SecretKind::Totp {
         let sealed = Zeroizing::new(item.totp_uri.take().unwrap_or_default());
@@ -2140,8 +2160,10 @@ impl WayIn {
                         .try_writeback_of(&source.id, &name)
                         .map_err(|why| Rejected::Failed { error: format!("what is owed for `{name}` could not be read, so it is not pushed: {why}") })?
                         .is_none_or(|queued| queued.op != "upsert");
-                    if gone_upstream || deleted_here || changed_fields(&opened.salt, &local, kept.field_hashes.as_deref()).is_empty() {
-                        kept.field_hashes = None;
+                    // One owed whole before, and in conflict again, is told
+                    // anew: upstream's label may be another by now.
+                    if gone_upstream || deleted_here || !all_noted(kept.field_hashes.as_deref()) || changed_fields(&opened.salt, &local, kept.field_hashes.as_deref()).is_empty() {
+                        kept.field_hashes = if gone_upstream { None } else { noted_as_whole(&opened.salt, &local, &prov) };
                     }
                     // One its manager would refuse is refused now, the
                     // conflict left as it is, never owed only to fail: asked

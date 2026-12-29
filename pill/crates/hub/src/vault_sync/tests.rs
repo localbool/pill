@@ -5746,6 +5746,52 @@ async fn a_deleted_items_copy_pushed_erases_nothing_pill_has_no_whole_copy_of() 
     }
 }
 
+/// #88440: a copy pushed whole renames nothing upstream whose name reads as
+/// Pill's here: one with no title, or with joiners in it, which the owner was
+/// shown no difference in. One named otherwise there is still given Pill's
+/// name, told anew where upstream renames it as the push is sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_pushed_whole_renames_nothing_that_reads_the_same_here() {
+    let h = Hub::start("push-named").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "PushNamed", &[]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let item = |external: &str, label: &str, password: &str| in_vault("PushNamed", external, label, password);
+    let persian = "\u{646}\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}";
+    let cases = [("blank", "", "", ""), ("joined", persian, persian, persian), ("padded", "Padded", " Padded\u{200b}", " Padded\u{200b}"), ("renamed", "Mine", "Theirs", "Mine")];
+    for (n, was, then, after) in cases {
+        let external = format!("PushNamed-{n}");
+        let name = deleted_in_conflict(&h, &id, item(&external, was, "one"), item(&external, then, "two")).await;
+        let here = keys.secret_typed(&name).unwrap().label.unwrap();
+        h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+        for _ in 0..2 {
+            let there = there_now(&external);
+            assert_eq!((there.label.as_str(), there.password.as_str()), (after, "one"), "{n}");
+            sync(&h, &id, "pull").await;
+            assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Synced, "{n}");
+            assert_eq!(keys.secret_typed(&name).unwrap().label.unwrap(), here, "{n}: as it was here");
+        }
+    }
+
+    // Owed with its name left out, then renamed upstream before it is sent:
+    // in conflict again, and settled so once more, it is given Pill's.
+    let external = "PushNamed-again";
+    let name = deleted_in_conflict(&h, &id, item(external, "Again\u{200b}", "one"), item(external, "Again\u{200b}", "two")).await;
+    let prov = keys.provenance(&name).unwrap();
+    let local = item(external, "Again", "one");
+    let noted = noted_as_whole(&salt, &local, &prov);
+    assert!(noted.is_some() && !all_noted(noted.as_deref()), "the premise");
+    let owed = Provenance { sync_state: SyncState::Pending, tombstoned_at: None, field_hashes: noted, ..prov };
+    assert!(!as_sent(&salt, local, &owed).unwrap().1.contains(&v::ItemField::Label), "left out");
+    assert!(keys.owe_upsert_as(&name, &owed, 1).unwrap());
+    adapters().onepassword.put_upstream(&salt, item(external, "Theirs", "three"));
+    sync(&h, &id, "push").await;
+    assert_eq!(keys.provenance(&name).unwrap().sync_state, SyncState::Conflict, "the premise");
+    h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": "push_local" })).await.unwrap();
+    let there = there_now(external);
+    assert_eq!((there.label.as_str(), there.password.as_str()), ("Again", "one"));
+}
+
 /// #88102 P2-2: an edit undone before its conflict is settled has nothing
 /// changed since its last sync, and is sent whole all the same: sent as no
 /// change, the next pull would write its manager's over it.

@@ -30,8 +30,8 @@
 //! - **Push is a patch**: it writes only the fields named in
 //!   [`PushRequest::changed`], read from the request's item, leaving every
 //!   other field upstream, and everything upstream keeps that Pill does not
-//!   (custom fields, passkeys, attachments, tags, urls Pill could not read),
-//!   as it is. It applies only while upstream's revision is still
+//!   (custom fields, passkeys, attachments, tags, urls Pill could not read
+//!   or a pull did not carry), as it is. It applies only while upstream's revision is still
 //!   `base_revision`; else it answers [`PushOutcome::Conflict`] with
 //!   upstream's item, never writing over it. An item with an empty
 //!   `external_id` is created whole.
