@@ -35,7 +35,9 @@ async function open(app) {
   await app.until(`!!document.querySelector('.term .tri input')`, 8_000);
   const type = (words) => app.run(`(() => { const i = document.querySelector('.term .tri input'); i.value = ${J(words)}; i.dispatchEvent(new Event('input', { bubbles: true })); i.form.requestSubmit(); return true; })()`);
   await type("npm run check");
-  await app.until(`[...document.querySelectorAll('.trj')].some((j) => j.textContent.includes('ran npm run check'))`, 20_000);
+  // Ended, not only printed: its last words can be drawn before its end is, and until then it has a Stop of its own.
+  const stand = (...states) => app.until(`${J(states.join())} === [...document.querySelectorAll('.trj .jo')].map((o) => o.dataset.state + ':' + [...o.querySelectorAll('.joa>button')].map((b) => (b.classList.contains('ib') ? 'copy' : 'stop')).join('+')).join()`, 20_000);
+  await stand("done:copy", "done:copy");
   // Before it prints, Stop has no Copy after it: measured the moment it is drawn so, as the first words come 250ms in.
   await app.run(`(() => {
     const look = () => {
@@ -47,7 +49,7 @@ async function open(app) {
     return true;
   })()`);
   await type("stand-in:stream 600");
-  await app.until(`!!document.querySelector('.trj .jo[data-state=running] .joa>.btn') && !!document.querySelector('.trj .jo[data-state=running] .joa>.ib')`, 20_000);
+  await stand("done:copy", "done:copy", "running:stop+copy");
   return block;
 }
 
