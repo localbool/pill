@@ -44,9 +44,10 @@ const SHEET = `(() => { ${LIB}
   const scrim = [...document.querySelectorAll('.u-scrim')].find((e) => e.getBoundingClientRect().width > 0), sheet = document.querySelector('.u-sheet.np-sh');
   if (!scrim || !sheet) return null;
   const wash = getComputedStyle(scrim).backgroundColor, shadow = getComputedStyle(sheet).boxShadow, r = scrim.getBoundingClientRect();
-  const falls = (shadow.match(/(?:rgba?|color)\\([^)]*\\)/g) ?? []).map((c) => px(c));
+  // What falls outside the sheet alone: an inset layer is its own lit edge. A phone's sheet stands on the foot, with none.
+  const falls = shadow.split(/,(?![^(]*\\))/).filter((l) => !/\\binset\\b/.test(l)).flatMap((l) => l.match(/(?:rgba?|color)\\([^)]*\\)/g) ?? []).map((c) => px(c));
   const dims = Object.fromEntries(['ground', 'panel'].map((n) => [n, { from: px(role(n)), to: px(role(n), wash) }]));
-  return { ground: root.getPropertyValue('--u-ground').trim(), wash, shadow, covers: r.width >= innerWidth && r.height >= innerHeight, dark: falls.length > 0 && falls.filter((c) => c[3] > 0).every((c) => lum(c) < 0.02), dims, dimmed: Object.values(dims).every((d) => lum(d.to) < lum(d.from)) };
+  return { ground: root.getPropertyValue('--u-ground').trim(), wash, shadow, covers: r.width >= innerWidth && r.height >= innerHeight, falls: falls.length, dark: falls.filter((c) => c[3] > 0).every((c) => lum(c) < 0.02), dims, dimmed: Object.values(dims).every((d) => lum(d.to) < lum(d.from)) };
 })()`;
 const TOAST = `(() => { ${LIB}
   const card = document.querySelector('.u-toast-card[data-tone="fault"]'), icon = card?.querySelector('.u-toast-ic');
@@ -99,6 +100,7 @@ for (const frame of only) {
       drawn(sheet, bad);
       if (sheet && !sheet.covers) bad.push("the scrim does not cover the page");
       if (sheet && !sheet.dimmed) bad.push(`the scrim does not dim the page: ${sheet.wash}`);
+      if (sheet && !sheet.falls && frame !== "phone") bad.push("nothing falls under the sheet");
       if (sheet && !sheet.dark) bad.push(`the shadow is not dark: ${sheet.shadow}`);
       row("sheet", sheet, bad);
       await app.shot(`${out}/${frame}-${name}-sheet.png`);
