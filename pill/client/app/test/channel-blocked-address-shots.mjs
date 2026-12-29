@@ -4,8 +4,10 @@
 // field and puts the focus in it. Never "Sendblue refused these keys": Sendblue was not asked. At a computer's
 // 1440x900 with a mouse, a tablet's 834x1194 and a phone's 390x844 with a finger, in Ink (dark) and Paper (light).
 // On the phone the keyboard then comes up (the window shortened, as Android does): the field and its sentence stay clear
-// of the Connect bar. Last, a channel saved with that address, on its own page at the computer's and the phone's size:
-// Needs attention, and "Change web address". Anything found is in notes.json and the script exits 1.
+// of the Connect bar. Then a channel saved with that address, on its own page: Needs attention, and "Change web address".
+// Last, that page already open as the channel is added (itm_01MAN7FHVSZR8ANN8127HEAY15): it reads Connected, the hub's
+// fault arrives, and its button comes to say "Change web address" with nothing pressed. Anything found is in notes.json
+// and the script exits 1. `--live`: the last part alone.
 //
 // Needs target/release's pill-hub and pill-sendblue, the client examples the demo runs, and the built app.
 //
@@ -17,7 +19,8 @@ import { openApp } from "./browser.mjs";
 import { cmd } from "./deliverables-seed.mjs";
 
 const J = JSON.stringify;
-const out = resolve(process.argv[2] ?? "channel-blocked-address-shots");
+const LIVE = process.argv.includes("--live");
+const out = resolve(process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "channel-blocked-address-shots");
 mkdirSync(out, { recursive: true });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const DEVICES = [
@@ -63,7 +66,7 @@ try {
     await app.send("Emulation.setDeviceMetricsOverride", { width: d.width, height: d.height, deviceScaleFactor: 0, mobile: d.finger });
     await app.send("Emulation.setTouchEmulationEnabled", d.finger ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
   };
-  for (const d of DEVICES) {
+  for (const d of LIVE ? [] : DEVICES) {
     await size(d);
     for (const m of MODES) {
       const file = `blocked-address-${d.name}-${m.name}.png`;
@@ -113,7 +116,8 @@ try {
 
   // Saved with that address: the channel's own page.
   const NAME = "iMessage (front office)";
-  cmd(app.hub, "channel.add", { name: NAME, plugin: "dev.pill.sendblue", settings: { base_url: BLOCKED }, secrets: [{ name: "api_key_id", value: "demo-key-id-2" }, { name: "api_secret", value: "demo-secret-key-2" }], assistant: false });
+  const add = (name) => cmd(app.hub, "channel.add", { name, plugin: "dev.pill.sendblue", settings: { base_url: BLOCKED }, secrets: [{ name: "api_key_id", value: "demo-key-id-2" }, { name: "api_secret", value: "demo-secret-key-2" }], assistant: false });
+  if (!LIVE) add(NAME);
   const SAVED = { state: "Needs attention", why: "Pill blocks 127.0.0.1 for this plugin.", button: "Change web address", clear: true, wide: false };
   const PAGE = `(() => {
     const t = (q) => document.querySelector(q)?.textContent.trim() ?? null;
@@ -122,7 +126,7 @@ try {
     const at = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
     return { state: t('.asx .lnhs'), why: t('.asx .lnfault p'), button: t('.asx .lnfault button'), clear: !!at && b.contains(at), wide: document.documentElement.scrollWidth > innerWidth + 1 };
   })()`;
-  for (const d of DEVICES.filter((d) => d.name !== "tablet")) {
+  for (const d of LIVE ? [] : DEVICES.filter((d) => d.name !== "tablet")) {
     await size(d);
     for (const m of MODES) {
       const file = `saved-blocked-address-${d.name}-${m.name}.png`;
@@ -131,8 +135,7 @@ try {
         await wait(200);
         await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${m.mode === "paper" ? "?mode=paper" : ""}#/assistant/lines` });
         await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(m.mode)} && __pill.the().status.line === 'open' && !!document.querySelector('.asx')`, 45_000);
-        // From its row once that says so: a page opened before the hub knows of the fault asks for the field only as it
-        // opens (Lines.tsx, `onSettled`), and reads "Try again" until that is pressed.
+        // From its row once that says so: opened on the fault.
         await app.until(`document.querySelector(${J(`.asx .chrow[data-id="line:${NAME}"]`)})?.dataset.state === ${J(SAVED.state)}`, 40_000);
         await app.run(`(__pill.go({ project: null, screen: { kind: 'assistant', tab: 'lines', sel: ${J(`line:${NAME}`)} } }), true)`);
         await app.until(`document.querySelector('.asx .lnfault button')?.textContent.trim() === ${J(SAVED.button)} && document.querySelector('.asx .lnhs')?.textContent.trim() === ${J(SAVED.state)}`, 40_000).catch(() => {});
@@ -150,10 +153,55 @@ try {
       }
     }
   }
+
+  // The page open first, the channel and then its fault after it. `__said`: each thing the page's head and button read.
+  const OPEN = "iMessage (night desk)";
+  const WATCH = `(() => {
+    const t = (q) => document.querySelector(q)?.textContent.trim() ?? '';
+    const said = (window.__said = []);
+    const look = () => { const now = t('.asx .lnhs') + '|' + t('.asx .lnfault button'); if (t('.asx .lnhs') && said.at(-1) !== now) said.push(now); };
+    new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true });
+    return true;
+  })()`;
+  for (const d of DEVICES) {
+    await size(d);
+    for (const m of MODES) {
+      const file = `live-blocked-address-${d.name}-${m.name}.png`;
+      try {
+        await app.send("Page.navigate", { url: "about:blank" });
+        await wait(200);
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${m.mode === "paper" ? "?mode=paper" : ""}#/assistant/lines` });
+        await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(m.mode)} && __pill.the().status.line === 'open' && !!document.querySelector('.asx')`, 45_000);
+        await app.run(`(__pill.go({ project: null, screen: { kind: 'assistant', tab: 'lines', sel: ${J(`line:${OPEN}`)} } }), true)`);
+        await wait(500);
+        await app.run(WATCH);
+        add(OPEN);
+        await app.until(`document.querySelector('.asx .lnfault button')?.textContent.trim() === ${J(SAVED.button)} && document.querySelector('.asx .lnhs')?.textContent.trim() === ${J(SAVED.state)}`, 40_000).catch(() => {});
+        await app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => r(true))))`);
+        await wait(700);
+        const got = await app.run(PAGE);
+        const said = await app.run(`window.__said`);
+        const bad = J(got) === J(SAVED) ? [] : [`reads ${J(got)}, not ${J(SAVED)}`];
+        if (said[0] !== "Connected|") bad.push(`the page was not open before the fault: ${J(said)}`);
+        await app.shot(join(out, file));
+        screens.push({ file, got, said, bad });
+        if (bad.length) notes.push(`${file}: ${bad.join("; ")}`);
+        console.log(`SHOT ${file} said ${J(said)}${bad.length ? ` BAD ${J(bad)}` : ""}`);
+      } catch (e) {
+        notes.push(`${file}: ${String(e?.stack ?? e).slice(0, 1200)}`);
+        await app.shot(join(out, `error-live-${d.name}-${m.name}.png`)).catch(() => {});
+      }
+      try {
+        cmd(app.hub, "channel.remove", { channel: OPEN });
+      } catch (e) {
+        notes.push(`${file}: ${String(e?.message ?? e).slice(0, 400)}`);
+      }
+    }
+  }
 } finally {
   await app.close();
 }
-const all = (DEVICES.length + 2) * MODES.length;
+const all = (LIVE ? DEVICES.length : 2 * DEVICES.length + 2) * MODES.length;
 if (screens.length !== all) notes.push(`${screens.length} pictures, not ${all}`);
 writeFileSync(join(out, "notes.json"), J({ notes, screens }, null, 2));
 console.log(notes.length ? `NOTES ${J(notes, null, 2)}` : `${screens.length} pictures in ${out}, nothing found`);

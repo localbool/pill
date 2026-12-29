@@ -10,7 +10,7 @@
 // History, as they open from Routines. A channel a plugin runs waits as its plugin declares (`channels.catalog`):
 // shown, never set here. Only a channel with no plugin keeps a debounce of its own.
 
-import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import type { Row } from "@pill/sync";
@@ -44,6 +44,7 @@ import {
   dashboardName,
   declared,
   faultAction,
+  faultOf,
   featureOf,
   isSelfOnly,
   linesTarget,
@@ -59,6 +60,7 @@ import {
   wordsOf,
 } from "../settings/channelPlugins";
 import type { Declared, FaultAction } from "../settings/channelPlugins";
+import { liveCheck } from "./channelCheck";
 import { resumeCheck } from "./setup/setupModel";
 import { emptyField } from "./setup/setupWords";
 import { status, useHealth, useRows, useRowsLoaded } from "../sync";
@@ -648,37 +650,25 @@ function ChannelPage(props: { c: Row; catalog: ReturnType<typeof useCatalog> }):
   const keyRows = (): Declared[] => (fields().auth.length ? fields().auth : kept().map((k) => ({ name: k.name, label: wordsOf(k.name), kind: "secret" })));
   const setup = () => setupOf(pluginRow() ?? (pluginId() ? { id: pluginId() } : undefined), props.catalog());
   const health = () => checkOf(name());
-  // What `channel.check` said since the page opened, and whether one is out (ruling 48: "Checking").
-  const [checked, setChecked] = createSignal<PageCheck | null>(null, { ownedWrite: true });
-  const [checking, setChecking] = createSignal(false);
+  // What `channel.check` said of the fault the hub reports now, and whether one is out (ruling 48: "Checking"). It reads
+  // `missing`, `invalid` and `conflict`, sent with no secrets as the wizard sends it when it resumes (8.2).
+  const { checked, checking, check } = liveCheck<PageCheck>({
+    fault: createMemo(() => faultOf(props.c, health())),
+    can: () => !!pluginId() && !away(),
+    ask: async () => {
+      const out = await act("channel.check", resumeCheck({ name: name(), plugin: pluginId() }, settings()).args);
+      return out.ok ? checkOfOutput(out.output) : null;
+    },
+    failed: () => say(t("assistant.lines.checkFailed")),
+  });
   /** Set to a place, where nothing runs it: that is its fault whatever a check says, and the hub is what mends it. */
   const away = () => placedAway(props.c);
-  /** The state as the page reads it: a check that passed since it opened wins over a fault the hub still keeps. */
+  /** The state as the page reads it: a check that passed wins over the fault it was asked of, which the hub may still keep. */
   const atFault = () => away() || (checked() ? !checked()!.ok : channelState(props.c, health()).fault);
   const stateWord = () => (checked()?.ok && !away() && !line().paused && props.c.setting_up !== true ? t("assistant.connected") : pageStateWord(props.c, checked() && !checked()!.ok ? { state: "down" } : health(), checking()));
   const faultKind = () => checked()?.error_kind ?? (str(health()?.error_kind) || undefined);
   const faultReason = () => (away() ? stoppedWords(places(), ctx.d.nodes(), str(ctx.d.workspace()?.local_node), str(props.c.place)) : checked()?.reason ?? str(health()?.reason));
   const fault = createMemo<FaultAction>(() => (away() ? { label: t("assistant.lines.runOnHub"), field: null, which: null } : faultAction(faultKind(), fields(), checked())));
-  const check = async (quiet: boolean) => {
-    const plugin = pluginId();
-    if (!plugin || checking() || away()) return;
-    setChecking(true);
-    const { args } = resumeCheck({ name: name(), plugin }, settings());
-    const out = await act("channel.check", args);
-    setChecking(false);
-    if (!out.ok) {
-      if (!quiet) say(t("assistant.lines.checkFailed"));
-      return;
-    }
-    const got = checkOfOutput(out.output);
-    setChecked(got);
-    if (!got.ok && !quiet) say(t("assistant.lines.checkFailed"));
-  };
-  // A page that opens on a channel at fault reads `missing`, `invalid` and `conflict` from `channel.check`, sent with no
-  // secrets as the wizard sends it when it resumes (8.2): the Health row names neither the field nor the other channel.
-  onSettled(() => {
-    if (channelState(props.c, health()).fault) void check(true);
-  });
   const update = async (patch: Row) => {
     const out = await act("assistant.line.update", { line: name(), ...patch });
     if (!out.ok) say(out.reason);

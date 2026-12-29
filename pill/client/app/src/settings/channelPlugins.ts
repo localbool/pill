@@ -239,6 +239,13 @@ export function channelState(channel: Row, check?: { state?: unknown } | null): 
 }
 
 /**
+ * The fault the hub reports of a channel it runs, as one word that changes when another arrives; "" while there is none.
+ * Its time of checking is left out: every check moves that, the same fault found again too.
+ */
+export const faultOf = (channel: Row, check?: { state?: unknown; since?: unknown; reason?: unknown } | null): string =>
+  !placedAway(channel) && channelState(channel, check).fault ? [str(check?.state), String(check?.since ?? ""), str(check?.reason)].join("\n") : "";
+
+/**
  * A channel row's second line (ruling 22): "With {provider}" while it is being set up; then its account's label
  * (`account_label`, from the answer to `channel.check`, not the channel's row); else its own address as it may be
  * shown (never a provider's opaque id); else nothing. Never the provider's name again once it is set up.
