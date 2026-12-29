@@ -764,24 +764,72 @@ fn place_named_for(ctx: &Ctx, sight: &Sight, place: &PlaceId) -> R<String> {
     named_for(ctx, sight, place.as_str(), "a place", |viewer, _: &Place| viewer.sees_target(ctx, &ReachTarget::Place { place: place.clone() }), |p| p.name)
 }
 
-/// A node's name as the asker may read it ([`named_for`]): seen through a
-/// place of it that takes threads and that the asker sees.
+/// What a machine that is not named reads as: its kind alone.
+const A_NODE: &str = "a node";
+
+/// Whether a thread sees a node: through a place of it that takes threads
+/// and that the thread sees.
+fn node_seen(ctx: &Ctx, viewer: &Viewer, node: &NodeId) -> R<bool> {
+    for place in ctx.list::<Place>("1", &[])?.into_iter().filter(|p| p.node.as_ref() == Some(node) && p.kind.takes_threads()) {
+        if viewer.sees_target(ctx, &ReachTarget::Place { place: place.id })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// A machine's name as the asker may read it ([`named_for`]), `seen` as it
+/// is named: one that is gone, and one with no name, is only "a node",
+/// whoever reads it, so what is said never holds its id.
+fn machine_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId, seen: impl FnOnce(&Viewer, &Node) -> R<bool>) -> R<String> {
+    if ctx.get::<Node>(node.as_str())?.is_none_or(|row| row.name.trim().is_empty()) {
+        return Ok(A_NODE.to_owned());
+    }
+    named_for(ctx, sight, node.as_str(), A_NODE, seen, |n| n.name)
+}
+
+/// A node's name as the asker may read it ([`machine_named_for`]): seen
+/// through a place of it ([`node_seen`]).
 fn node_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId) -> R<String> {
-    named_for(
-        ctx,
-        sight,
-        node.as_str(),
-        "a node",
-        |viewer, _: &Node| {
-            for place in ctx.list::<Place>("1", &[])?.into_iter().filter(|p| p.node.as_ref() == Some(node) && p.kind.takes_threads()) {
-                if viewer.sees_target(ctx, &ReachTarget::Place { place: place.id })? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        },
-        |n| n.name,
-    )
+    machine_named_for(ctx, sight, node, |viewer, _| node_seen(ctx, viewer, node))
+}
+
+/// The name of the machine an Isolated VM is on, as the asker may read it
+/// ([`machine_named_for`]): seen by the VM's own reach where the member set
+/// one, which may be wider or narrower than its machine's, else as its
+/// machine is.
+fn vm_node_named_for(ctx: &Ctx, sight: &Sight, node: &NodeId) -> R<String> {
+    machine_named_for(ctx, sight, node, |viewer, row| {
+        Ok(viewer.sees_target(ctx, &ReachTarget::NodeVm { node: node.clone() })? && (row.vm_reach.is_some() || node_seen(ctx, viewer, node)?))
+    })
+}
+
+/// A sandbox provider's name as the asker may read it
+/// (`plain::sandbox_provider_name`: a thread only of one that covers its
+/// work): one it is not told of, one gone and one with no name is only "a
+/// provider".
+fn provider_named_for(ctx: &Ctx, sight: &Sight, provider: &SandboxProviderId) -> R<String> {
+    let mine = super::plain::sight_of(ctx)?;
+    // Held to a sight, but by no thread whose work can be weighed: told of
+    // none.
+    let named = if mine.is_some() || matches!(sight, Sight::All) { super::plain::sandbox_provider_name(ctx, provider.as_str(), mine.as_ref())? } else { None };
+    Ok(named.unwrap_or_else(|| "a provider".to_owned()))
+}
+
+/// Where a routine's threads run, as the asker may read it: the machine or
+/// the provider by its name, never by its id. What it is by the row itself
+/// is the field's ([`Field::raw`]).
+fn target_named_for(ctx: &Ctx, sight: &Sight, target: &ExecTarget) -> R<String> {
+    Ok(match target {
+        ExecTarget::Node { node } => format!("on {}", node_named_for(ctx, sight, node)?),
+        ExecTarget::Vm { node } => format!("in the Isolated VM on {}", vm_node_named_for(ctx, sight, node)?),
+        ExecTarget::Sandbox { provider } => format!("in a sandbox at {}", provider_named_for(ctx, sight, provider)?),
+        ExecTarget::SandboxAuto => "in a sandbox, at each provider that runs threads in turn".to_owned(),
+        ExecTarget::SandboxChain { providers } => {
+            let each = providers.iter().map(|provider| provider_named_for(ctx, sight, provider)).collect::<R<Vec<String>>>()?;
+            format!("in a sandbox at {}", each.join(", else at "))
+        }
+    })
 }
 
 /// An outcome's title as the asker may read it ([`named_for`]).
@@ -951,11 +999,12 @@ pub(super) fn clock(minute: u32) -> String {
 /// value as it is (a turn's text whole): what an ask about its programs
 /// shows beside them, and what its yes is checked against. Never its runs'
 /// state, which moves with every tick. The rows it names (the connection it
-/// reads, where its runs go, the role, the outcome, the place) are named as
-/// the caller may read them ([`named_for`]): a thread never reads the name
-/// of a row the routine keeps from across a sealed wall. Each also says
-/// the rows it names by the rows themselves ([`Field::raw`]), so a change
-/// of one is told from none however they read.
+/// reads, where its runs go, the role, the outcome, the place, the machine
+/// or the sandbox provider its threads run at) are named as the caller may
+/// read them ([`named_for`]): a thread never reads the name of a row the
+/// routine keeps from across a sealed wall, and no one a machine's id. Each
+/// also says the rows it names by the rows themselves ([`Field::raw`]), so
+/// a change of one is told from none however they read.
 fn routine_fields(ctx: &Ctx, sight: &Sight, shape: &Shape) -> R<Vec<Field>> {
     let mut rows: Vec<Field> = vec![Field::plain("Name", shape.name.trim().to_owned())];
     rows.push(Field::plain(
@@ -1057,10 +1106,14 @@ fn routine_fields(ctx: &Ctx, sight: &Sight, shape: &Shape) -> R<Vec<Field>> {
         },
         serde_json::to_string(&s.place)?,
     ));
-    rows.push(Field::plain("Its threads run", match &s.target {
-        Some(target) => serde_json::to_string(target)?,
-        None => "where new threads start".to_owned(),
-    }));
+    rows.push(Field::kept(
+        "Its threads run",
+        match &s.target {
+            Some(target) => target_named_for(ctx, sight, target)?,
+            None => "where new threads start".to_owned(),
+        },
+        serde_json::to_string(&s.target)?,
+    ));
     // Said only where it applies: a routine that keeps one thread, or posts
     // in one it names.
     if let (Some(n), Some(RoutineTarget::SameThread | RoutineTarget::Thread { .. })) = (s.max_context_tokens, shape.does.target()) {
@@ -1906,7 +1959,14 @@ pub(crate) fn proposal_part(ctx: &mut Ctx, a: &RoutineCreate, except: Option<&As
         blocks: if programs.is_some() {
             programs_blocks(ctx, &sight, None, &Shape::made(a))?
         } else {
-            let fields = super::plain::fields(ctx, &Command::RoutineCreate(a.clone()))?.unwrap_or_default();
+            // Where its threads run is said as `routine_fields` says it:
+            // `plain` reads a target as text, a machine's id and all.
+            let mut unplaced = a.clone();
+            let target = unplaced.settings.target.take();
+            let mut fields = super::plain::fields(ctx, &Command::RoutineCreate(unplaced))?.unwrap_or_default();
+            if let Some(target) = &target {
+                fields.push(("Its threads run".to_owned(), target_named_for(ctx, &sight, target)?));
+            }
             let prompt = match &a.does {
                 RoutineDoes::Turn { text, .. } => Some(text.as_str()),
                 _ => None,
@@ -7762,6 +7822,112 @@ mod tests {
         // is marked.
         let (text, _) = change(&mut w, me(), &script(&node_a, None, Some(&thread_a), Some(&role_a), "Look."), &script(&node_a, Some(90_000), Some(&thread_a), Some(&role_a), "Look again."));
         assert!(!text.contains(ANOTHER), "{text}");
+    }
+
+    /// Where a routine's threads run (`settings.target`), in an ask about
+    /// it: the machine by its name to whoever sees it, else "a node", and
+    /// never by its id, whoever reads it and though it is gone. An Isolated
+    /// VM's machine is named by the VM's own reach where it has one. One
+    /// swapped for another that reads the same is marked [`ANOTHER`].
+    #[test]
+    fn where_a_routines_threads_run_is_never_said_by_a_machines_id() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let owner = store.init("A workspace", "The owner", AT).unwrap();
+        let mut w = Seen { store, member: Actor::Member { member: owner }, n: 0 };
+        let member = w.member.clone();
+        let vault = w.made("project.create", json!({ "name": "Vault" }));
+        let sealed = w.made("compartment.create", json!({ "name": "Vault compartment", "sealed": true }));
+        w.send(&member, "project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+        let kept = json!({ "projects": { "kind": "only", "projects": [vault] }, "threads": { "kind": "none" } });
+        let everywhere = serde_json::to_value(Reach::everywhere()).unwrap();
+        let pair = |w: &mut Seen, name: &str, key: &str| -> NodeId { w.made("node.pair", json!({ "name": name, "public_key": format!("sha256:{}", key.repeat(64)) })).parse().unwrap() };
+        let place_of = |w: &Seen, node: &NodeId| w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("a paired machine has a place").id;
+        let (studio, tower, cellar) = (pair(&mut w, "Studio", "a"), pair(&mut w, "Vault tower", "b"), pair(&mut w, "Vault cellar", "c"));
+        for (node, reach) in [(&studio, &everywhere), (&tower, &kept), (&cellar, &kept)] {
+            let place = place_of(&w, node);
+            w.send(&member, "reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": reach, "force": true }));
+        }
+        let inside: ThreadId = w.made("thread.create", json!({ "project": vault, "title": "Vault work" })).parse().unwrap();
+        let home: ThreadId = w.made("thread.create", json!({ "title": "Morning things" })).parse().unwrap();
+        let (inside, home) = (Actor::Thread { thread: inside }, Actor::Thread { thread: home });
+        let gone: NodeId = "nod_01M9TXHAKJR5DPYQXQCJC9REB1".parse().unwrap();
+
+        let when = RoutineWhen::Every { interval: 60 * 60_000 };
+        let does = RoutineDoes::Check { name: "sweep".into() };
+        let at = |target: Option<ExecTarget>| RoutineSettings { target, ..RoutineSettings::default() };
+        let said = |w: &mut Seen, actor: &Actor, target: Option<ExecTarget>| -> String {
+            let settings = at(target);
+            w.store
+                .read_as(actor.clone(), AT, |ctx| {
+                    let sight = Sight::of(ctx, &ctx.actor)?;
+                    let shape = Shape { name: "Sweep", note: "", reads: &None, when: &when, does: &does, settings: &settings, gate: &None };
+                    let fields = routine_fields(ctx, &sight, &shape)?;
+                    Ok(fields.into_iter().find(|f| f.label == "Its threads run").expect("it says where").display)
+                })
+                .unwrap_or_else(|_| panic!("the renderer reads"))
+        };
+        let node = |node: &NodeId| Some(ExecTarget::Node { node: node.clone() });
+        let vm = |node: &NodeId| Some(ExecTarget::Vm { node: node.clone() });
+        let provider = |id: &str| SandboxProviderId::parse(id).unwrap();
+        let (one, two) = (provider("sbx_01M9TXHAKJR5DPYQXQCJC9REB1"), provider("sbx_01M9TXHAKJR5DPYQXQCJC9REB2"));
+        for (who, actor, target, want) in [
+            ("open", &home, node(&studio), "on Studio"),
+            ("open", &home, vm(&studio), "in the Isolated VM on Studio"),
+            ("open", &home, node(&tower), "on a node"),
+            ("open", &home, vm(&tower), "in the Isolated VM on a node"),
+            ("open", &home, node(&gone), "on a node"),
+            ("open", &home, vm(&gone), "in the Isolated VM on a node"),
+            ("open", &home, None, "where new threads start"),
+            ("open", &home, Some(ExecTarget::SandboxAuto), "in a sandbox, at each provider that runs threads in turn"),
+            ("open", &home, Some(ExecTarget::Sandbox { provider: one.clone() }), "in a sandbox at a provider"),
+            ("open", &home, Some(ExecTarget::SandboxChain { providers: vec![one, two] }), "in a sandbox at a provider, else at a provider"),
+            ("inside", &inside, node(&tower), "on Vault tower"),
+            ("inside", &inside, vm(&tower), "in the Isolated VM on Vault tower"),
+            // The wall holds both ways.
+            ("inside", &inside, node(&studio), "on a node"),
+            ("inside", &inside, vm(&studio), "in the Isolated VM on a node"),
+            ("the member", &member, node(&tower), "on Vault tower"),
+            ("the member", &member, vm(&tower), "in the Isolated VM on Vault tower"),
+            // Gone, it reads by its kind to the member too, never by its id.
+            ("the member", &member, node(&gone), "on a node"),
+            ("the member", &member, vm(&gone), "in the Isolated VM on a node"),
+        ] {
+            assert_eq!(said(&mut w, actor, target.clone()), want, "{who}: {target:?}");
+        }
+
+        // An Isolated VM with a reach of its own is seen by that, wider or
+        // narrower than its machine's.
+        w.send(&member, "reach.set", json!({ "target": { "kind": "node_vm", "node": tower }, "reach": everywhere, "force": true }));
+        w.send(&member, "reach.set", json!({ "target": { "kind": "node_vm", "node": studio }, "reach": kept, "force": true }));
+        assert_eq!(said(&mut w, &home, vm(&tower)), "in the Isolated VM on Vault tower");
+        assert_eq!(said(&mut w, &home, node(&tower)), "on a node", "the machine itself is as it was");
+        assert_eq!(said(&mut w, &home, vm(&studio)), "in the Isolated VM on a node");
+        assert_eq!(said(&mut w, &home, node(&studio)), "on Studio");
+
+        // A swap in the ask's diff: told as a change however both read, and
+        // none where nothing changes.
+        let diff = |w: &mut Seen, then: Option<ExecTarget>, now: Option<ExecTarget>| -> Option<(String, String)> {
+            let (then, now) = (at(then), at(now));
+            let blocks = w
+                .store
+                .read_as(home.clone(), AT, |ctx| {
+                    let sight = Sight::of(ctx, &ctx.actor)?;
+                    let shape = |settings| Shape { name: "Sweep", note: "", reads: &None, when: &when, does: &does, settings, gate: &None };
+                    programs_blocks(ctx, &sight, Some(&shape(&then)), &shape(&now))
+                })
+                .unwrap_or_else(|_| panic!("the renderer reads"));
+            assert!(!serde_json::to_string(&blocks).unwrap().contains(NodeId::PREFIX), "{blocks:?}");
+            blocks.into_iter().find_map(|b| match b {
+                ReviewBlock::Diff(d) if d.title == "Other fields it changes" => Some((d.before, d.after)),
+                _ => None,
+            })
+        };
+        let line = |said: &str| format!("Its threads run: {said}");
+        assert_eq!(diff(&mut w, node(&tower), node(&cellar)), Some((line("on a node"), line(&format!("on a node {ANOTHER}")))));
+        assert_eq!(diff(&mut w, vm(&cellar), vm(&gone)), Some((line("in the Isolated VM on a node"), line(&format!("in the Isolated VM on a node {ANOTHER}")))));
+        assert_eq!(diff(&mut w, node(&tower), node(&studio)), Some((line("on a node"), line("on Studio"))));
+        assert_eq!(diff(&mut w, node(&tower), None), Some((line("on a node"), line("where new threads start"))));
+        assert_eq!(diff(&mut w, node(&tower), node(&tower)), None);
     }
 
     /// Review 1 M1: the reducer holds a sealed connection to `NotFound`

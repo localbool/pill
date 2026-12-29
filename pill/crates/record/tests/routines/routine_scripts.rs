@@ -1122,6 +1122,53 @@ fn a_programs_ask_blocks_show_each_program_word_for_word() {
     assert!(after.contains("Wakes a day at most: no limit → 3"), "{after}");
 }
 
+/// Where a routine's threads run is said by the machine's name in the ask
+/// a thread's change raises, never by its id: not in what it is, what it
+/// would be, nor its blocks. So is a proposal's, with a program or none.
+/// The member's yes, checked against those words, applies.
+#[test]
+fn an_ask_about_a_routine_names_the_machine_its_threads_run_on_and_never_its_id() {
+    let mut w = World::new();
+    let ops = w.project("Ops");
+    let hive = w.hive(&ops);
+    let (studio, tower) = (pair(&mut w, "Studio", "a1"), pair(&mut w, "Tower", "b2"));
+    for node in [&studio, &tower] {
+        let place = w.store.all::<Place>().unwrap().into_iter().find(|p| p.node.as_ref() == Some(node)).expect("a paired machine has a place").id;
+        w.ok(w.member(), Command::ReachSet(ReachSet { target: ReachTarget::Place { place }, reach: Some(Reach::everywhere()), force: true, inherit: false }));
+    }
+    let on = |target: ExecTarget| RoutineSettings { target: Some(target), ..RoutineSettings::default() };
+    let said = |ask: &Ask| -> (String, String, String) {
+        let PartSpec::Change { before, after, .. } = &ask.parts[0].spec else { panic!("a change: {ask:?}") };
+        let blocks = serde_json::to_string(&ask.parts[0].blocks).unwrap();
+        for words in [&ask.title, before, after, &blocks] {
+            assert!(!words.contains(NodeId::PREFIX), "a machine's id: {words}");
+        }
+        (before.clone(), after.clone(), blocks)
+    };
+
+    let mut backups = create(in_project(&ops), "Backups", hourly(), script("restic backup /srv", None), None);
+    backups.settings = on(ExecTarget::Node { node: studio.clone() });
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(backups)));
+    let moved = on(ExecTarget::Vm { node: tower.clone() });
+    let ask = raised(&w.ok(World::agent(&hive), Command::RoutineUpdate(RoutineUpdate { gate: Some(Some(gate())), settings: Some(moved.clone()), ..update(&id) })));
+    let (before, after, blocks) = said(&ask);
+    assert!(before.contains("Its threads run: on Studio"), "{before}");
+    assert!(after.contains("Its threads run: on Studio → in the Isolated VM on Tower"), "{after}");
+    assert!(blocks.contains("Its threads run: on Studio") && blocks.contains("Its threads run: in the Isolated VM on Tower"), "{blocks}");
+    w.ok(w.member(), yes(&ask));
+    assert_eq!(routine(&w, &id).settings.target, moved.target, "applied on his yes");
+
+    // Proposed, with a program and with none.
+    let mut sweep = create(in_project(&ops), "Sweep", hourly(), script("sweep", None), None);
+    sweep.settings = on(ExecTarget::Node { node: tower });
+    let (_, after, blocks) = said(&raised(&w.ok(World::agent(&hive), Command::RoutinePropose(sweep))));
+    assert!(after.contains("Its threads run: on Tower") && blocks.contains("Its threads run: on Tower"), "{after}\n{blocks}");
+    let mut notes = create(in_project(&ops), "Notes", hourly(), turn("Write the notes."), None);
+    notes.settings = on(ExecTarget::Vm { node: studio });
+    let (_, _, blocks) = said(&raised(&w.ok(World::agent(&hive), Command::RoutinePropose(notes))));
+    assert!(blocks.contains("Its threads run") && blocks.contains("in the Isolated VM on Studio"), "{blocks}");
+}
+
 #[test]
 fn programs_too_long_for_an_asks_blocks_say_so_and_are_never_cut() {
     let mut w = World::new();

@@ -89,10 +89,13 @@ use crate::integrations::subscriptions::{self, HostState, Seat, Standing, Subscr
 use crate::keys::Keys;
 use crate::nodes::{NodeNow, Nodes};
 use crate::record::Record;
+use crate::sidebar_page_bridge::{gate_unnamed, machine_ids_unsaid, A_MACHINE, REMOTE_COMMAND_KEY};
 
 /// How long a due gate or script waits for a node that may run it before
 /// its run fails.
 pub const DISPATCH_WAIT_MS: Millis = 30_000;
+/// The most bytes of an event's detail a routine is given.
+const ROUTINE_DETAIL_MAX: usize = 16_384;
 /// How long what a subscription's thread could not be told now waits.
 const TELL_AGAIN_MS: Millis = 5_000;
 /// How long is waited before a machine that could not wipe a removed profile's
@@ -1350,6 +1353,76 @@ fn state_words(value: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// The keys of an event's detail that hold a machine and nothing else: the
+/// one work runs on, what it may read there, where it is pinned.
+const MACHINE_KEYS: &[&str] = &["node", "turn_node", "turn_vm_host", "node_paths", "folder_access_machines", "runs_at"];
+
+/// The keys that say where something runs: a machine (`node:<nod_…>`,
+/// `vm:<nod_…>`), or a sandbox, a place or a kind of node, which names none.
+const WHERE_KEYS: &[&str] = &["target", "discussion_target", "runs_on"];
+
+/// Whether what a key of [`WHERE_KEYS`] says names a machine.
+fn names_a_machine(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => text.starts_with("node:") || text.starts_with("vm:") || text.contains(NodeId::PREFIX),
+        serde_json::Value::Object(fields) => fields.contains_key("node") || fields.get("kind").is_some_and(|kind| kind == "node"),
+        serde_json::Value::Array(items) => items.iter().any(names_a_machine),
+        _ => false,
+    }
+}
+
+/// An event's detail with no machine named in it. What a routine is given
+/// is written into the message it queues (`threads.queued[].text`) or the
+/// task it files (`items.body`), which a View reads as it was written, so a
+/// machine is left out here: a key that holds one ([`MACHINE_KEYS`], one of
+/// [`WHERE_KEYS`] that names one, or one that is itself a machine's id)
+/// goes, and an id in any other words reads as a View reads it in the
+/// record's own ([`gate_unnamed`]: `job.remote:machine:…`, "a machine").
+fn machineless(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) if text.contains(NodeId::PREFIX) || text.starts_with(REMOTE_COMMAND_KEY) => *text = gate_unnamed(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(machineless),
+        serde_json::Value::Object(fields) => {
+            fields.retain(|key, value| !MACHINE_KEYS.contains(&key.as_str()) && !(WHERE_KEYS.contains(&key.as_str()) && names_a_machine(value)) && machine_ids_unsaid(key) == *key);
+            fields.values_mut().for_each(machineless);
+        }
+        _ => {}
+    }
+}
+
+/// What a routine is given of an event, within [`ROUTINE_PAYLOAD_MAX`]: the
+/// event, the row it is about, its parts and its detail, none of them
+/// naming a machine ([`machineless`]; a machine's own row is told by its
+/// kind, its id as [`A_MACHINE`]), and `extra` as people wrote it (a board
+/// post's words and labels, an item's or an ask's title), which a View
+/// reads on its own row. The detail is cut to size only once no id is left
+/// in it, so none is left there in part.
+fn payload_of(ev: &Event, parts: &EventParts, extra: serde_json::Map<String, serde_json::Value>) -> String {
+    let mut detail = ev.detail.clone();
+    machineless(&mut detail);
+    let detail_text = detail.to_string();
+    if detail_text.len() > ROUTINE_DETAIL_MAX {
+        detail = serde_json::Value::String(truncate_utf8(&detail_text, ROUTINE_DETAIL_MAX).0.to_owned());
+    }
+    let row = if ev.row.kind == RowKind::Node { A_MACHINE.to_owned() } else { machine_ids_unsaid(&ev.row.id) };
+    let mut told = serde_json::json!({ "channel": parts.channel, "labels": parts.labels, "state": parts.state });
+    machineless(&mut told);
+    let mut payload = serde_json::json!({
+        "event": ev.kind.as_str(),
+        "seq": ev.seq,
+        "row": { "kind": ev.row.kind, "id": row },
+        "actor": parts.actor_kind,
+        "channel": told["channel"],
+        "labels": told["labels"],
+        "state": told["state"],
+        "detail": detail,
+    });
+    if let Some(fields) = payload.as_object_mut() {
+        fields.extend(extra);
+    }
+    bounded_payload(&payload.to_string()).0
+}
+
 /// A routine an event may set off.
 #[derive(Clone, Debug)]
 struct OnRoutine {
@@ -1957,8 +2030,9 @@ impl Worker {
     }
 
     /// An event's parts a filter matches, and what the routine is given of
-    /// it: the event, the row it is about and its detail, with a board
-    /// post's words or an item's title, within [`ROUTINE_PAYLOAD_MAX`].
+    /// it ([`payload_of`]): the event, the row it is about and its detail,
+    /// with a board post's words or an item's title. The parts are the
+    /// event's as the record keeps it: a filter matches what it did.
     async fn parts_of(&self, ev: &Event, actor: &str) -> (EventParts, Option<String>) {
         let mut parts = EventParts { actor_kind: Some(actor.to_owned()), ..EventParts::default() };
         let detail = &ev.detail;
@@ -2009,27 +2083,7 @@ impl Worker {
             }
             _ => {}
         }
-        let mut detail_text = serde_json::to_string(detail).unwrap_or_default();
-        if detail_text.len() > 16_384 {
-            detail_text = truncate_utf8(&detail_text, 16_384).0.to_owned();
-        }
-        let mut payload = serde_json::json!({
-            "event": ev.kind.as_str(),
-            "seq": ev.seq,
-            "row": { "kind": ev.row.kind, "id": ev.row.id },
-            "actor": parts.actor_kind,
-            "channel": parts.channel,
-            "labels": parts.labels,
-            "state": parts.state,
-        });
-        if let Some(fields) = payload.as_object_mut() {
-            match serde_json::from_str::<serde_json::Value>(&detail_text) {
-                Ok(detail) => fields.insert("detail".into(), detail),
-                Err(_) => fields.insert("detail".into(), serde_json::Value::String(detail_text)),
-            };
-            fields.extend(extra);
-        }
-        let (payload, _) = bounded_payload(&payload.to_string());
+        let payload = payload_of(ev, &parts, extra);
         (parts, Some(payload))
     }
 
@@ -3961,6 +4015,89 @@ mod tests {
         assert!(!linked(&event(registered, serde_json::json!({ "linked": "true" }))));
         assert!(!linked(&event(registered, serde_json::Value::Null)));
         assert!(!linked(&event(EventKind::ThingLinked, serde_json::json!({ "linked": true }))));
+    }
+
+    fn told(kind: EventKind, row: pill_proto::RowRef, parts: &EventParts, detail: serde_json::Value) -> String {
+        let ev = Event { seq: 7, rev: pill_proto::Revision(1), at: 0, actor: Actor::Hub, cause: pill_proto::Cause::Tick, kind, row, detail };
+        payload_of(&ev, parts, serde_json::Map::new())
+    }
+
+    /// What a routine is given of an event names no machine: a key that
+    /// holds one goes, one that says where work runs goes when that is a
+    /// machine, an id in any other words is said as a View reads it, and
+    /// all else is as the event has it.
+    #[test]
+    fn what_a_routine_is_given_of_an_event_names_no_machine() {
+        use serde_json::json;
+        let thread = || pill_proto::RowRef::new(RowKind::Thread, "thr_1");
+        let given = |detail: serde_json::Value| -> serde_json::Value {
+            let payload = told(EventKind::ThreadTargetSet, thread(), &EventParts::default(), detail);
+            assert!(!payload.contains(NodeId::PREFIX), "{payload}");
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap()["detail"].take()
+        };
+        let (on_node, in_vm) = (format!("node:{A}"), format!("vm:{A}"));
+        for (detail, want) in [
+            (json!({ "node": A, "turn_node": A, "turn_vm_host": { "on": A }, "runs_at": on_node, "node_paths": [{ "node": A, "path": "/srv" }], "folder_access_machines": [{ "node": A }], "state": "running" }), json!({ "state": "running" })),
+            (json!({ "target": on_node, "path": "dev/ops" }), json!({ "path": "dev/ops" })),
+            (json!({ "target": in_vm, "discussion_target": on_node, "runs_on": { "kind": "node", "node": A } }), json!({})),
+            (json!({ "target": { "kind": "node_vm", "node": A }, "runs_on": { "kind": "node" } }), json!({})),
+            // The machine it was on, and one under a key of its own.
+            (json!({ "target": null, "was": on_node, "host_node": A }), json!({ "target": null, "was": "node:a machine", "host_node": "a machine" })),
+            (json!({ "gate": format!("job.remote:{A}:{P}"), "gates": [format!("job.remote:{A}:-"), "outside"] }), json!({ "gate": format!("job.remote:machine:{P}"), "gates": ["job.remote:machine:-", "outside"] })),
+            // Deeper, in words, and as a key.
+            (json!({ "error": { "tries": [{ "said": format!("{A} is offline,\nnot {B}"), "node": A, "n": 1 }] }, "by_machine": { A: 2, "all": 3 } }), json!({ "error": { "tries": [{ "said": "a machine is offline,\nnot a machine", "n": 1 }] }, "by_machine": { "all": 3 } })),
+        ] {
+            assert_eq!(given(detail.clone()), want, "{detail}");
+        }
+        // What names no machine is given as it is.
+        for kept in [
+            json!({ "state": "running", "labels": { "kind": "bug" }, "path": "dev/ops", "target": "sandbox:auto", "count": 2, "on": true, "none": null }),
+            json!({ "target": { "kind": "place", "place": "plc_1" }, "runs_on": { "kind": "kind", "node_kind": "any" }, "discussion_target": "sandbox:sbx_1,sbx_2" }),
+            json!({ "target": { "kind": "thread", "thread": "thr_1" }, "gate": "outside", "note": "a nod to nodes", "node_count": 3 }),
+            json!(null),
+            json!("words"),
+        ] {
+            assert_eq!(given(kept.clone()), kept);
+        }
+    }
+
+    /// A machine's own row is told by its kind alone, and the parts an
+    /// event has are told with no machine in them; its other fields stay.
+    #[test]
+    fn a_machines_own_event_is_given_without_its_id() {
+        use serde_json::json;
+        let parts = EventParts { channel: Some("dev/ops".into()), labels: vec!["kind=bug".into(), format!("on={A}")], state: Some(format!("node:{A}")), actor_kind: Some("hub".into()) };
+        let payload = told(EventKind::NodeRenamed, pill_proto::RowRef::new(RowKind::Node, A), &parts, json!({ "node": A, "name": "Studio" }));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
+            json!({
+                "event": "node.renamed", "seq": 7, "row": { "kind": "node", "id": "a machine" }, "actor": "hub", "channel": "dev/ops",
+                "labels": ["kind=bug", "on=a machine"], "state": "node:a machine", "detail": { "name": "Studio" },
+            })
+        );
+        // Any other row by its id, but for a machine's in it.
+        for (id, want) in [("thr_1", "thr_1".to_owned()), (&*format!("{A}:claude"), "a machine:claude".to_owned())] {
+            let payload = told(EventKind::ThreadTargetSet, pill_proto::RowRef::new(RowKind::Thread, id), &parts, json!({}));
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&payload).unwrap()["row"]["id"], json!(want));
+        }
+        // The parts a filter reads are the event's own still.
+        assert!(parts.matches(Some(&RoutineEventFilter { state: Some(format!("node:{A}")), ..RoutineEventFilter::default() })));
+    }
+
+    /// A detail cut to size is cut once no id is left in it: wherever the
+    /// cut falls, none is left whole or in part.
+    #[test]
+    fn a_detail_cut_to_size_holds_no_part_of_a_machines_id() {
+        use serde_json::json;
+        // `{"a":"` and the padding, then an id over the cut's edge.
+        for short in 0..=40 {
+            let padding = "x".repeat(ROUTINE_DETAIL_MAX - 6 - short);
+            let payload = told(EventKind::ThreadTargetSet, pill_proto::RowRef::new(RowKind::Thread, "thr_1"), &EventParts::default(), json!({ "a": format!("{padding} {A} after"), "node": A, "z": "z".repeat(64) }));
+            assert!(!payload.contains(NodeId::PREFIX) && !payload.contains(&A[..8]), "{short}: {}", &payload[payload.len() - 160..]);
+            let detail = serde_json::from_str::<serde_json::Value>(&payload).unwrap()["detail"].take();
+            let detail = detail.as_str().expect("cut, it is text");
+            assert!(detail.len() <= ROUTINE_DETAIL_MAX && detail.starts_with("{\"a\":\"xxx"), "{short}: {}", detail.len());
+        }
     }
 
     /// B28: a `secret` part's answer, and its taking back, change the

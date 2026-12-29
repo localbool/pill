@@ -544,8 +544,8 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 /// routine's own script is not looked for there. Nor is one in an event's
 /// payload that the record appends to such text (a message an event's
 /// routine queues, `threads.queued[].text`, or a task it files,
-/// `items.body`): what a payload says of a machine is for the hub, which
-/// builds it (`routines`), to leave out.
+/// `items.body`): the hub, which builds the payload, leaves the machines
+/// the event names out of it (`routines::payload_of`).
 pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Places, &["node", "mcp_servers", "skills"]),
     (RowCollection::Members, &["notification_prefs", "ui_prefs", "whats_new_seen", "in_app_read_at"]),
@@ -564,8 +564,11 @@ pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
 ///   sent with its work is on (its `path` stays);
 /// - where a routine's threads are pinned to run, the machine its watcher
 ///   is on, and the payloads of the events it keeps waiting: each is a
-///   record event's whole detail as JSON text, any machine in it included
-///   (which event, how many and what set it off stay);
+///   record event's detail as JSON text, any machine in it included in one
+///   kept from before the hub left them out (which event, how many and what
+///   set it off stay);
+/// - where a file sent with a thread's queued message is kept (`runs_at`,
+///   written as a thread's own is; the file's name, kind and size stay);
 /// - in an ask's parts, the machine computer use is asked for on, and the
 ///   command a setting's yes sends (any command, so any machine in it).
 ///
@@ -576,6 +579,7 @@ pub const VIEW_UNSAID_NESTED_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Projects, &["settings.folder_access_machines", "settings.sent.folders[].node"]),
     (RowCollection::Asks, &["parts[].spec.node", "parts[].spec.of.command"]),
     (RowCollection::Routines, &["settings.target", "watch.status.node", "pending.payloads"]),
+    (RowCollection::Threads, &["queued[].attachments[].runs_at"]),
 ];
 
 /// The fields a View's `record.rows` does carry, with any machine they name
@@ -1245,6 +1249,7 @@ fn without_unsaid_fields(collection: RowCollection, mut answer: Value) -> Value 
                 RowCollection::Routines => scrub_routine_row(row),
                 RowCollection::Asks => scrub_ask_row(row),
                 RowCollection::Rules => scrub_rule_row(row),
+                RowCollection::Threads => scrub_thread_row(row),
                 _ => {}
             }
         }
@@ -1292,6 +1297,16 @@ fn scrub_routine_row(row: &mut Map<String, Value>) {
     }
     if let Some(pending) = object_in(row, "pending") {
         pending.remove("payloads");
+    }
+}
+
+/// A thread's row without the machine a file of a queued message is on
+/// ([`VIEW_UNSAID_NESTED_FIELDS`]). A brief row holds no `queued`.
+fn scrub_thread_row(row: &mut Map<String, Value>) {
+    for message in row.get_mut("queued").and_then(Value::as_array_mut).into_iter().flatten() {
+        for file in message.get_mut("attachments").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+            file.remove("runs_at");
+        }
     }
 }
 
@@ -1345,7 +1360,7 @@ fn scrub_ask_row(row: &mut Map<String, Value>) {
 
 /// How the key a remote command is asked and approved under starts, before
 /// its machine's id and where it holds (the record's `remote::key`).
-const REMOTE_COMMAND_KEY: &str = "job.remote:";
+pub(crate) const REMOTE_COMMAND_KEY: &str = "job.remote:";
 
 /// What a View reads for the machine in such a key.
 const GATE_MACHINE: &str = "machine";
@@ -1361,15 +1376,16 @@ fn scrub_gate_key(gate: &mut Value) {
 /// for its machine, whatever is written there, and where it holds as it is;
 /// any other gate as it is, but for a machine's id in it
 /// ([`machine_ids_unsaid`]).
-fn gate_unnamed(gate: &str) -> String {
+pub(crate) fn gate_unnamed(gate: &str) -> String {
     match gate.strip_prefix(REMOTE_COMMAND_KEY).and_then(|key| key.split_once(':')) {
         Some((_, holds)) => format!("{REMOTE_COMMAND_KEY}{GATE_MACHINE}:{}", machine_ids_unsaid(holds)),
         None => machine_ids_unsaid(gate),
     }
 }
 
-/// How a machine's id reads to a View in words the record wrote.
-const A_MACHINE: &str = "a machine";
+/// How a machine's id reads to a View in words the record wrote, and to a
+/// routine in what it is given of an event (`routines::payload_of`).
+pub(crate) const A_MACHINE: &str = "a machine";
 
 /// Every string in `value` with each machine's id in it said as
 /// [`A_MACHINE`].
@@ -1386,7 +1402,7 @@ fn machines_unnamed(value: &mut Value) {
 /// short as long words are, down to eight characters after the prefix. One
 /// that goes on from a letter, a digit or a `_` (`foo_nod_…`) is another
 /// word, and stays.
-fn machine_ids_unsaid(text: &str) -> String {
+pub(crate) fn machine_ids_unsaid(text: &str) -> String {
     /// The fewest characters after the prefix still read as an id.
     const CUT_ID: usize = 8;
     let mut told = String::with_capacity(text.len());
@@ -1828,7 +1844,8 @@ mod tests {
         })
     }
 
-    /// Deeper in a View's `projects`, `routines`, `asks` and `rules` rows
+    /// Deeper in a View's `projects`, `routines`, `asks`, `rules` and
+    /// `threads` rows
     /// ([`VIEW_UNSAID_NESTED_FIELDS`], [`VIEW_MACHINELESS_FIELDS`]): every
     /// machine they name goes, and all beside it stays.
     #[test]
@@ -1935,6 +1952,25 @@ mod tests {
             assert_eq!(one(RowCollection::Rules, &kept), kept);
         }
 
+        // A file of a queued message, on a machine and on a place; one that
+        // says neither, and a message with no file.
+        let file = |name: &str, runs_at: Value| json!({ "id": format!("att_{name}"), "name": name, "mime": "image/png", "size": 10, "sha256": "ab", "class": "image", "path": format!("attachments/{name}"), "runs_at": runs_at });
+        let told = |name: &str| {
+            let mut file = file(name, Value::Null);
+            file.as_object_mut().unwrap().remove("runs_at");
+            file
+        };
+        let message = |id: &str, files: Vec<Value>| json!({ "id": id, "text": "Here", "by": { "kind": "hub" }, "at": 1, "via": "Line", "attachments": files });
+        let bare = json!({ "id": "q3", "text": "No file", "by": { "kind": "hub" }, "at": 2 });
+        let thread = json!({ "id": "thr_1", "title": "Proofs", "queued": [message("q1", vec![file("a.png", json!(pinned)), file("b.png", json!("plc_1"))]), message("q2", vec![told("c.png")]), bare] });
+        assert_eq!(
+            one(RowCollection::Threads, &thread),
+            json!({ "id": "thr_1", "title": "Proofs", "queued": [message("q1", vec![told("a.png"), told("b.png")]), message("q2", vec![told("c.png")]), bare] })
+        );
+        for kept in [json!({ "id": "thr_2", "queued": [] }), json!({ "id": "thr_2", "title": "Brief" }), json!({ "id": "thr_2", "queued": 2 })] {
+            assert_eq!(one(RowCollection::Threads, &kept), kept);
+        }
+
         // The lists the guide says and what is taken off are one: each path
         // names a machine in the rows above, and none once scrubbed.
         for (collection, fields) in VIEW_UNSAID_NESTED_FIELDS.iter().chain(VIEW_MACHINELESS_FIELDS) {
@@ -1944,6 +1980,7 @@ mod tests {
                 RowCollection::Routines => &routine,
                 RowCollection::Asks => &ask,
                 RowCollection::Rules => &rule,
+                RowCollection::Threads => &thread,
                 other => panic!("{other:?}: hold its nested fields to a row here"),
             };
             let told = one(*collection, row);
@@ -1954,7 +1991,7 @@ mod tests {
             }
         }
         // Those said to be gone are; an ask's of the others all stay.
-        for (collection, row) in [(RowCollection::Projects, &project), (RowCollection::Routines, &routine), (RowCollection::Asks, &ask)] {
+        for (collection, row) in [(RowCollection::Projects, &project), (RowCollection::Routines, &routine), (RowCollection::Asks, &ask), (RowCollection::Threads, &thread)] {
             let told = one(collection, row);
             for field in unsaid_of(VIEW_UNSAID_NESTED_FIELDS, collection) {
                 assert!(at_path(&told, field).is_empty(), "{collection:?} `{field}` is gone: {told}");
@@ -2008,12 +2045,177 @@ mod tests {
         }
     }
 
+    /// A field of a row's type as its source has it: the key it is written
+    /// under, and whether its schema leaves it out (`schemars(skip)`).
+    #[derive(Debug)]
+    struct RowField {
+        key: String,
+        unsaid_in_schema: bool,
+    }
+
+    /// The type a collection's rows are, by name, as `RowCollection::row_keys`
+    /// has it (held to it below, key for key).
+    fn row_type(collection: RowCollection) -> &'static str {
+        match collection {
+            RowCollection::Projects => "Project",
+            RowCollection::Outcomes => "Outcome",
+            RowCollection::Items => "Item",
+            RowCollection::Asks => "Ask",
+            RowCollection::Roles => "Role",
+            RowCollection::Playbooks => "Playbook",
+            RowCollection::Rules => "Rule",
+            RowCollection::Routines => "Routine",
+            RowCollection::Places => "Place",
+            RowCollection::Pages => "Page",
+            RowCollection::Notices => "Notice",
+            RowCollection::Threads => "Thread",
+            RowCollection::Decisions => "DecisionRow",
+            RowCollection::Members => "Member",
+            other => panic!("{other:?}: name its rows' type"),
+        }
+    }
+
+    /// Every source file of the protocol, where the row types are.
+    fn proto_sources() -> Vec<String> {
+        let mut sources = Vec::new();
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../proto/src")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap_or_else(|err| panic!("{}: {err}", folder.display())) {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    sources.push(std::fs::read_to_string(&path).unwrap_or_else(|err| panic!("{}: {err}", path.display())));
+                }
+            }
+        }
+        sources
+    }
+
+    /// The arguments of each `#[<name>(…)]` in `attributes`, apart
+    /// (`serde(default, rename = "where")`: `default`, `rename = "where"`).
+    fn attribute_args(attributes: &str, name: &str) -> Vec<String> {
+        let mut args = Vec::new();
+        for (at, opening) in attributes.match_indices(&format!("#[{name}(")) {
+            let (mut depth, mut quoted, mut arg) = (0, false, String::new());
+            for c in attributes[at + opening.len()..].chars() {
+                match c {
+                    '"' => quoted = !quoted,
+                    '(' if !quoted => depth += 1,
+                    ')' if !quoted && depth == 0 => break,
+                    ')' if !quoted => depth -= 1,
+                    ',' if !quoted && depth == 0 => {
+                        args.push(std::mem::take(&mut arg).trim().to_owned());
+                        continue;
+                    }
+                    _ => {}
+                }
+                arg.push(c);
+            }
+            args.push(arg.trim().to_owned());
+        }
+        args.retain(|arg| !arg.is_empty());
+        args
+    }
+
+    /// The fields serde writes of the struct `name`, read from its source: a
+    /// flattened struct's in its place, one never written (`serde(skip)`)
+    /// left out, one written and never read (`skip_deserializing`) in. Its
+    /// schema leaves out what `schemars(skip)` says to, and serde's own word
+    /// of a type's fields (`deserialize_struct`) those it never reads and,
+    /// for a type with a flattened field (a thread), every one. What it
+    /// does not know how to read fails here, never passed over.
+    fn row_fields(sources: &[String], name: &str) -> Vec<RowField> {
+        let opening = format!("\npub struct {name} {{\n");
+        let found: Vec<(&str, usize)> = sources.iter().flat_map(|source| source.match_indices(&opening).map(move |(at, _)| (source.as_str(), at))).collect();
+        let [(source, at)] = found[..] else { panic!("`{name}` is one struct of the protocol's: found {}", found.len()) };
+        let above: Vec<&str> = source[..at].lines().rev().take_while(|line| line.starts_with("#[") || line.starts_with("///")).filter(|line| line.starts_with("#[")).collect();
+        let container = attribute_args(&above.join("\n"), "serde");
+        assert!(container.is_empty(), "`{name}`: read what {container:?} does to its keys");
+        let body = source[at + opening.len()..].split("\n}\n").next().unwrap();
+        let (mut fields, mut attributes) = (Vec::new(), String::new());
+        let mut open = false;
+        for line in body.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("//")) {
+            if open || line.starts_with("#[") {
+                attributes.push_str(line);
+                open = !line.ends_with(']');
+                continue;
+            }
+            let (field, of) = line.strip_prefix("pub ").unwrap_or(line).strip_suffix(',').and_then(|line| line.split_once(": ")).unwrap_or_else(|| panic!("`{name}`: no field in `{line}`"));
+            assert!(!field.is_empty() && field.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "`{name}`: no field in `{line}`");
+            let serde = attribute_args(&attributes, "serde");
+            let unsaid_in_schema = attribute_args(&attributes, "schemars").iter().any(|arg| arg == "skip");
+            attributes.clear();
+            let is = |what: &str| serde.iter().any(|arg| arg == what);
+            assert!(!serde.iter().any(|arg| arg.starts_with("rename(")), "`{name}.{field}`: read what {serde:?} does to its key");
+            if is("skip") || is("skip_serializing") {
+                continue;
+            }
+            if is("flatten") {
+                assert!(!unsaid_in_schema, "`{name}.{field}`: a flattened field its schema leaves out");
+                fields.extend(row_fields(sources, of.rsplit("::").next().unwrap()));
+                continue;
+            }
+            let renamed = serde.iter().find_map(|arg| arg.strip_prefix("rename = \"")?.strip_suffix('"'));
+            fields.push(RowField { key: renamed.unwrap_or(field).to_owned(), unsaid_in_schema });
+        }
+        assert!(attributes.is_empty() && !fields.is_empty(), "`{name}`: read whole");
+        fields
+    }
+
+    /// [`row_fields`] reads what each kind of attribute does to a key, and
+    /// refuses what it does not know.
+    #[test]
+    fn a_rows_fields_are_read_from_its_type() {
+        let source = r#"
+#[derive(Clone)]
+pub struct Row {
+    /// Its id: `pub not_a_field: u8,`.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub hidden: Option<Vec<(u8, u8)>>,
+    #[serde(rename = "where", default)]
+    pub location: String,
+    #[serde(
+        default,
+        skip_deserializing
+    )]
+    #[schemars(skip)]
+    pub told_only: BTreeMap<String, u8>,
+    #[serde(skip)]
+    pub never: u8,
+    #[serde(default, flatten)]
+    pub rest: crate::rest::Rest,
+}
+
+pub struct Rest {
+    pub more: u8,
+}
+
+#[serde(rename_all = "camelCase")]
+pub struct Renamed {
+    pub some_key: u8,
+}
+"#;
+        let sources = [source.to_owned()];
+        let read: Vec<(String, bool)> = row_fields(&sources, "Row").into_iter().map(|field| (field.key, field.unsaid_in_schema)).collect();
+        let want = [("id", false), ("hidden", true), ("where", false), ("told_only", true), ("more", false)];
+        assert_eq!(read, want.map(|(key, unsaid)| (key.to_owned(), unsaid)));
+        for unknown in ["Renamed", "NotThere"] {
+            assert!(std::panic::catch_unwind(|| row_fields(&sources, unknown)).is_err(), "{unknown}");
+        }
+    }
+
     /// Default-deny for the keys of every row a View reads
     /// ([`ALLOWED_RECORD_COLLECTIONS`]), as the commands, reads and
     /// collections are: each key is shown to a View whole, shown with what
     /// names a machine inside it taken out (both listed here), or kept from
-    /// it ([`VIEW_UNSAID_FIELDS`]), and only one of them. A key added to one
-    /// of their types fails here until someone decides which.
+    /// it ([`VIEW_UNSAID_FIELDS`], or by the read itself, before the bridge),
+    /// and only one of them. A key added to one of their types fails here
+    /// until someone decides which, one its schema leaves out
+    /// (`schemars(skip)`) too: it is in the row all the same, so the keys
+    /// are the type's own fields ([`row_fields`]), not its schema's.
     #[test]
     fn every_key_of_a_scrubbed_collections_rows_is_classified_for_views() {
         use std::collections::BTreeSet;
@@ -2024,7 +2226,7 @@ mod tests {
                 RowCollection::Items,
                 &[
                     "id", "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "state", "wake_due", "round", "max_runs", "helper_runs", "limit_ask", "loops", "gate", "lifted", "claim", "fenced", "repo", "sources", "proof", "overlaps", "drop_note", "stuck",
-                    "behind", "place", "paths", "lanes", "touches", "auto_dispatch", "auto_dispatches", "held_note", "from_routine", "local_key", "handoff", "placing", "past_claims", "past_count", "retention_sources", "rev", "created_rev",
+                    "behind", "place", "paths", "lanes", "touches", "auto_dispatch", "auto_dispatches", "held_note", "from_routine", "local_key", "handoff", "placing", "past_claims", "past_count", "retention_sources", "cut_hold", "rev", "created_rev",
                 ],
             ),
             (
@@ -2034,7 +2236,13 @@ mod tests {
                     "auto_rotate_over", "prompt_cache_ttl", "text", "stuck_if_silent", "rev", "created_rev",
                 ],
             ),
-            (RowCollection::Projects, &["id", "name", "icon", "description", "rank", "state", "pause", "compartment", "vm_network", "hive_beat_at", "check_in_policy", "setup_thread", "rev", "created_rev"]),
+            (
+                RowCollection::Projects,
+                &[
+                    "id", "name", "icon", "description", "rank", "state", "pause", "compartment", "vm_network", "hive_beat_at", "check_in_policy", "setup_thread", "check_in", "dispatch_pending", "check_in_shown", "check_in_ledger", "check_in_scorecards", "last_check_in_rev", "last_check_in_at",
+                    "last_horizon_check_at", "periodic_pending", "recent_sandbox_failures", "micro_check_in_marks", "rev", "created_rev",
+                ],
+            ),
             (
                 RowCollection::Routines,
                 &[
@@ -2052,7 +2260,7 @@ mod tests {
             (
                 RowCollection::Threads,
                 &[
-                    "id", "project", "handle", "hue", "title", "named_by", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "queued", "sent_with", "context",
+                    "id", "project", "handle", "hue", "title", "named_by", "ask", "role", "model", "harness", "source", "effort", "speed", "chosen", "follows_assistant", "place", "paths", "state", "account", "origin", "parent", "outcomes", "sent_with", "context", "peer_turn",
                     "pinned", "no_auto_settle", "prompt_cache_ttl", "rank", "snoozed_until", "last_seq", "last_line", "last_at", "holds_work", "holds_work_drains", "session_started_at", "rotation_nudged_at", "rotation_pending", "session_generation", "started_by", "settle_after_at", "pinned_place",
                     "turn", "running_since", "turn_message", "turn_unsaid", "turn_by", "joined_at", "project_setup", "last_member_at", "granted_models", "cut_for", "last_turn", "wait_cancelled_at", "quiet", "peer_questions", "waiting_on", "waits_on_helpers", "helper_wait_mode", "helper_wait_indefinite",
                     "helper_wait_armed", "helper_answers_pending", "helper_answers_pending_directed", "helper_wake_on_blocked", "helper_wait_until", "settlement", "helper_turns_told", "helper_blocks_told", "helper_of_turn", "reply_on", "turn_reply_on", "heard", "sent", "reply_sent",
@@ -2074,6 +2282,17 @@ mod tests {
             (RowCollection::Routines, &["settings", "does", "when", "gate", "watch", "pending"]),
             (RowCollection::Asks, &["gate", "gates", "parts"]),
             (RowCollection::Rules, &["kind"]),
+            (RowCollection::Threads, &["queued"]),
+        ];
+        // The record's own bookkeeping, taken off by the read every View's
+        // goes through (`reads::Seer::see`, whose tests hold it) before the
+        // bridge has the row. None is offered as a key of a row: each is
+        // left out of its type's schema.
+        const TAKEN_OFF_BY_THE_READ: &[(RowCollection, &[&str])] = &[
+            (RowCollection::Projects, &["check_in_at_work", "check_in_ask_refreshed_at", "check_in_ask_refresh_at"]),
+            (RowCollection::Items, &["placed_by", "own_rev"]),
+            (RowCollection::Asks, &["own_rev"]),
+            (RowCollection::Threads, &["placed_by"]),
         ];
         let named = |list: &[(RowCollection, &[&str])]| -> BTreeSet<String> { list.iter().map(|(c, _)| collection_name(*c)).collect() };
         // Every collection a View reads is classified here, and only those.
@@ -2081,13 +2300,21 @@ mod tests {
         assert_eq!(named(SHOWN), allowed);
         assert!(named(VIEW_UNSAID_FIELDS).is_subset(&allowed));
         assert_eq!(named(NESTED_SCRUBBED), named(VIEW_UNSAID_NESTED_FIELDS).union(&named(VIEW_MACHINELESS_FIELDS)).cloned().collect());
-        for list in [SHOWN, NESTED_SCRUBBED, VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS, VIEW_MACHINELESS_FIELDS] {
+        assert!(named(TAKEN_OFF_BY_THE_READ).is_subset(&allowed));
+        for list in [SHOWN, NESTED_SCRUBBED, TAKEN_OFF_BY_THE_READ, VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS, VIEW_MACHINELESS_FIELDS] {
             assert_eq!(named(list).len(), list.len(), "a list names a collection twice");
         }
+        let sources = proto_sources();
         for (collection, shown) in SHOWN {
-            let (keys, open) = collection.row_keys();
+            let (said, open) = collection.row_keys();
             assert!(!open, "{collection:?} rows hold no key beyond their type's");
-            let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
+            let said: BTreeSet<&str> = said.iter().map(String::as_str).collect();
+            let fields = row_fields(&sources, row_type(*collection));
+            let keys: BTreeSet<&str> = fields.iter().map(|field| field.key.as_str()).collect();
+            // The source is read right: but for what is marked so, its keys
+            // are the schema's, each of them.
+            let in_schema: BTreeSet<&str> = fields.iter().filter(|field| !field.unsaid_in_schema).map(|field| field.key.as_str()).collect();
+            assert_eq!(in_schema, said, "{collection:?}: `{}` as its source and its schema have it", row_type(*collection));
             let shown: BTreeSet<&str> = shown.iter().copied().collect();
             let hidden: BTreeSet<&str> = unsaid_of(VIEW_UNSAID_FIELDS, *collection).iter().copied().collect();
             let nested: BTreeSet<&str> = unsaid_of(NESTED_SCRUBBED, *collection).iter().copied().collect();
@@ -2097,13 +2324,15 @@ mod tests {
             assert_eq!(nested, roots, "{collection:?}: NESTED_SCRUBBED (here), VIEW_UNSAID_NESTED_FIELDS and VIEW_MACHINELESS_FIELDS");
             let full = crate::projection::row_entry_keys(*collection).full;
             assert!(roots.iter().all(|root| full.iter().any(|key| key == root)), "{collection:?} rows hold each of {roots:?}: {full:?}");
-            for (one, other) in [(&shown, &hidden), (&shown, &nested), (&hidden, &nested)] {
+            let taken: BTreeSet<&str> = unsaid_of(TAKEN_OFF_BY_THE_READ, *collection).iter().copied().collect();
+            assert!(taken.is_disjoint(&said), "{collection:?}: {taken:?} are offered as keys of its rows");
+            for (one, other) in [(&shown, &hidden), (&shown, &nested), (&shown, &taken), (&hidden, &nested), (&hidden, &taken), (&nested, &taken)] {
                 let both: Vec<&&str> = one.intersection(other).collect();
                 assert!(both.is_empty(), "{collection:?}: {both:?} classified twice for a View");
             }
-            let classified: BTreeSet<&str> = shown.iter().chain(&hidden).chain(&nested).copied().collect();
+            let classified: BTreeSet<&str> = shown.iter().chain(&hidden).chain(&nested).chain(&taken).copied().collect();
             let unclassified: Vec<&&str> = keys.difference(&classified).collect();
-            assert!(unclassified.is_empty(), "{collection:?}: classify {unclassified:?} as shown to a View (here), scrubbed inside (here and VIEW_UNSAID_NESTED_FIELDS or VIEW_MACHINELESS_FIELDS) or kept from it (VIEW_UNSAID_FIELDS)");
+            assert!(unclassified.is_empty(), "{collection:?}: classify {unclassified:?} as shown to a View (here), scrubbed inside (here and VIEW_UNSAID_NESTED_FIELDS or VIEW_MACHINELESS_FIELDS), kept from it (VIEW_UNSAID_FIELDS) or taken off by the read (here)");
             let gone: Vec<&&str> = classified.difference(&keys).collect();
             assert!(gone.is_empty(), "{collection:?}: {gone:?} are no longer keys of its rows");
         }
