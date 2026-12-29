@@ -277,6 +277,13 @@
 .job-sheet .jos{flex-wrap:wrap;align-items:baseline;align-content:center;row-gap:2px;min-width:0}
 .job-sheet .jos>.q.one{flex:1 1 12rem;min-width:0;overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
 .job-sheet .jos>.joa{margin-inline-start:auto}
+/* The foot's words are level with the copy button's middle, whatever its size: an empty line of words stands in for its baseline. */
+.job-sheet .jop+.jos>.joa::before{content:"\200b";margin-inline-end:-4px}
+.job-sheet .jst{align-items:baseline}
+.job-sheet .jst>.run{align-self:center}
+/* a reason that wraps keeps room under it */
+.job-sheet .jop+.jos>.q.one{padding-block-end:7px}
+.job-sheet .jo>.jos:first-child{padding-block:8px}
 
 /* ================= .mvt-sheet: "Move to" (named apart from the app's spinner class, `.mv`) ================= */
 /* The list is the window's one scroller: the title, the field and a refusal stay in sight. */

@@ -112,7 +112,8 @@ export interface Surfaces {
   fault: Hex;
 }
 
-/** The palettes in Pill's own colours, whose amber stands at 102 as Pill Default's does. */
+/** The palettes in Pill's own colours: their amber stands at 102, as Pill Default's does, and their purple is never the
+ *  terminal's (`semanticFor`). */
 const PILL_OWN = new Set(["pill", "true-black", "high-contrast"]);
 
 /**

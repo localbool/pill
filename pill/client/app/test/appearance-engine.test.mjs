@@ -332,6 +332,9 @@ test("a command's output: a fill takes the ground's tone, all but black on Dark 
   const has = (rule) => assert.ok(canvas.includes(rule), rule);
   has(`:root:not([data-mode=paper]) .jop ${fills(SIXTEEN.slice(1))},:root[data-mode=paper] .jop ${fills(SIXTEEN.filter((n) => n !== 7 && n !== 15))}{color:var(--ground)}`);
   has(":root:not([data-mode=paper]) .jop .b0,:root[data-mode=paper] .jop :is(.b7,.b15){background:var(--panel)}");
+  // A color class only names the run's color; this one rule puts it on the words.
+  has(".jop>span{color:var(--w,inherit)}");
+  for (const n of SIXTEEN) has(`.jop .f${n}{--w:var(--a${n})}`);
   has(".jop .di{color:color-mix(in srgb,var(--w,var(--text-2)),var(--text-2))}");
   assert.doesNotMatch(canvas, /\.jop[^{}]*\{[^}]*opacity/);
   has(".jst.done{color:var(--a2)}");

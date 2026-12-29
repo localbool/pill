@@ -1,7 +1,8 @@
 // The Terminal's colours, Dark and Light, from the page's palette (`appearance/palettes.ts`). Pill Default's: Ink 2 under
-// Paper on Dark, Paper 2 under Ink on Light (the code-block surfaces), and the palette's quiet hues for the ANSI eight.
-// No orange (Signal is the logo's): yellow is the palette's olive, magenta a mix of its rose and blue. Every colour a
-// program prints text in reads at 4.5:1 or more on its ground (`terminal-theme.test.mjs` checks them).
+// Paper on Dark, Paper 2 under Ink on Light (the code-block surfaces). The ANSI eight on Dark are the palette's quiet
+// hues, its olive for yellow and a mix of its rose and blue for magenta; on Light, six livelier hues of their own. No
+// orange in either (Signal is the logo's). Every colour a program prints text in reads at 4.5:1 or more on its ground
+// (`terminal-theme.test.mjs` checks them).
 
 import { contrast, mix } from "../appearance/color";
 import { PILL } from "../appearance/palettes";

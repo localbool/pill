@@ -1,7 +1,7 @@
 // A Terminal's sixteen colors from a palette (wiki design/appearance-and-theming/ui-and-palettes/palette-checks, section
-// 1). Pill Default, True Black and High Contrast are drawn as the Terminal always was: from their own change colors, no
-// orange, magenta a mix of rose and blue. The rest have six hues of their own. Pure: `terminal/theme.ts` gives them to
-// xterm.js, `sheet.ts` to a job's output.
+// 1). High Contrast, and Pill Default and True Black on Dark, are drawn as the Terminal always was: from their own change
+// colors, no orange, magenta a mix of rose and blue. The rest, Pill Default and True Black on Light among them, have six
+// hues of their own. Pure: `terminal/theme.ts` gives them to xterm.js, `sheet.ts` to a job's output.
 
 import { mix, toneOf } from "./color";
 import type { Hex, Palette, Shade } from "./types";
@@ -50,7 +50,8 @@ export function ansiFor(palette: Palette, shade: Shade): Ansi {
     };
   }
   const magenta = mix(p.deleted, p.modified, 0.5);
-  // Light's green, deepened a tenth toward the ink: as the palette has it, 4.3:1 on Paper 2.
+  // Light's green, deepened a tenth toward the ink. Of the presets, only High Contrast's Light still comes here: the other
+  // Lights have a green of their own, above.
   const green = dark ? p.added : mix(p.added, fg, 0.1);
   return {
     // Black and white are the grounds' neighbours: Dark's black a step above its ground, Light's white a step below its
