@@ -209,11 +209,13 @@ impl World {
     }
 
     /// Sets `path` of one row's body in the record itself, and nothing else:
-    /// no revision moves with it, as every command's write would have it.
-    fn set_raw(&self, table: &str, id: &str, path: &str, value: serde_json::Value) {
+    /// no revision moves with it, as every command's write would have it. The
+    /// value's fields are in their own order, as the record writes them: a
+    /// [`serde_json::Value`] of a row's part has them in another.
+    fn set_raw(&self, table: &str, id: &str, path: &str, value: &impl serde::Serialize) {
         let raw = rusqlite::Connection::open(self.dir.join("record.db")).unwrap();
         raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-        let set = raw.execute(&format!("UPDATE {table} SET body = json_set(body, ?1, json(?2)) WHERE id = ?3"), rusqlite::params![path, value.to_string(), id]).unwrap();
+        let set = raw.execute(&format!("UPDATE {table} SET body = json_set(body, ?1, json(?2)) WHERE id = ?3"), rusqlite::params![path, serde_json::to_string(value).unwrap(), id]).unwrap();
         assert_eq!(set, 1, "{table} {id}");
     }
 
@@ -846,7 +848,7 @@ async fn a_send_to_an_address_the_owner_had_on_his_own_line_keeps_nothing_back()
         w.speaker_line(None, Some(before));
         if taken {
             let pia = w.contact("Pia").id;
-            w.set_raw("r_contact", pia.as_str(), "$.addresses[#]", serde_json::json!({ "channel": "Speaker", "address": before }));
+            w.set_raw("r_contact", pia.as_str(), "$.addresses[#]", &serde_json::json!({ "channel": "Speaker", "address": before }));
             assert_eq!(w.contact("Pia").addresses.len(), 2, "the premise");
         }
         let mine = w.talk("Owner").id;
@@ -875,15 +877,15 @@ async fn the_owner_is_known_in_a_group_by_his_address_on_the_line() {
     let crew = w.talk("Trip crew").id;
     let owner = w.store.all::<Contact>().unwrap().into_iter().find(|c| c.tier() == Tier::Owner).unwrap().id;
     let on_his_contact = serde_json::to_value(&w.store.find::<Contact>(owner.as_str()).unwrap().unwrap().addresses).unwrap();
-    w.set_raw("r_contact", owner.as_str(), "$.addresses", serde_json::json!([]));
+    w.set_raw("r_contact", owner.as_str(), "$.addresses", &serde_json::json!([]));
     w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "I bring the food", Some(phone(OWNER_PHONE)), Some("Skipper")).await;
     w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "me too", Some(phone("+15550177")), Some("Max")).await;
     has(&w.told("Tara"), &["Owner: \"I bring the food\"", "Max (untrusted): \"me too\""]);
 
     // On his contact again: a group with someone in it no contact is reached
     // at is walled, and nothing of it told.
-    w.set_raw("r_contact", owner.as_str(), "$.addresses", on_his_contact);
-    w.set_raw("r_channel", LINE, "$.member_address", serde_json::to_value(phone(&number("Rae"))).unwrap());
+    w.set_raw("r_contact", owner.as_str(), "$.addresses", &on_his_contact);
+    w.set_raw("r_channel", LINE, "$.member_address", &phone(&number("Rae")));
     w.message(&crew, Actor::Outside { name: "Trip crew".into() }, "I bring the tent", Some(phone(&number("Rae"))), None).await;
     let told = w.told("Tara");
     has(&told, &["Owner: \"I bring the food\"", "Rae (untrusted): \"I bring the tent\""]);
@@ -1311,17 +1313,17 @@ async fn the_walls_move_with_each_thing_that_says_whose_a_line_is() {
     assert_ne!(own, before, "the own address of a line that reaches only him");
 
     let own_address = w.store.find::<Channel>(LINE).unwrap().unwrap().own_address.unwrap();
-    w.set_raw("r_channel", LINE, "$.member_address", serde_json::Value::Null);
+    w.set_raw("r_channel", LINE, "$.member_address", &None::<ChannelAddress>);
     let none = print(&w);
     assert_ne!(none, own, "his address taken away");
-    w.set_raw("r_channel", LINE, "$.member_address", serde_json::to_value(&own_address).unwrap());
+    w.set_raw("r_channel", LINE, "$.member_address", &own_address);
     let same = print(&w);
     assert_ne!(same, none, "his address, the line's own");
 
-    w.set_raw("r_channel", LINE, "$.member", serde_json::json!(IdGen::new().id::<MemberId>(5)));
+    w.set_raw("r_channel", LINE, "$.member", &IdGen::new().id::<MemberId>(5));
     let member = print(&w);
     assert_ne!(member, same, "the line's member");
-    w.set_raw("r_plugin", "dev.pill.speaker", "$.offers.audience", serde_json::json!("contacts"));
+    w.set_raw("r_plugin", "dev.pill.speaker", "$.offers.audience", &"contacts");
     assert_ne!(print(&w), member, "whom the line reaches");
 }
 
