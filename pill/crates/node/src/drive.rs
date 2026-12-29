@@ -2801,6 +2801,17 @@ impl WatchedRuns {
         self.runs().remove(&(thread.clone(), message.to_owned()));
     }
 
+    /// `message` is about to be told the turn it waits for: a run watched for
+    /// it that names none (a stop let its turn go) is not that turn's, as
+    /// [`WatchedRuns::replaced`]. One that names a turn stays, to be told of
+    /// this one should the engine have it ([`WatchedRuns::asked_in`]). The
+    /// command of the one let go, to be watched again in that case.
+    fn unnamed_replaced(&self, thread: &ThreadId, message: &str) -> Option<String> {
+        let mut runs = self.runs();
+        let of = (thread.clone(), message.to_owned());
+        runs.get(&of).is_some_and(|run| run.turn_id.is_none()).then(|| runs.remove(&of)).flatten().map(|run| run.command)
+    }
+
     /// `message` was asked for in another of the record's turns, and nothing
     /// was given anew: the run watched for it is to begin that one.
     fn asked_in(&self, thread: &ThreadId, message: &str, turn_id: &TurnId) {
@@ -2818,18 +2829,26 @@ struct Watched {
 }
 
 impl Watched {
-    /// While this is the last run given for its message, the record's turn it
-    /// is to begin, as last asked for (none where it names none, or where
-    /// whoever gave it lets that turn go). None once another was given for it:
-    /// what the engine then says of this one is nothing of the message's.
-    fn current(&self) -> Option<Option<TurnId>> {
-        self.runs.runs().get(&self.of).filter(|run| run.command == self.command).map(|run| run.turn_id.clone())
+    /// This run's last word, while it is the last given for its message:
+    /// `said` is told the record's turn it is to begin, as last asked for
+    /// (none where it names none, or where whoever gave it lets that turn go),
+    /// and the run is watched no more. Once another was given, what the engine
+    /// says of this one is nothing of the message's, and nothing is said. Nor
+    /// can one be given while `said` runs ([`WatchedRuns::replaced`] waits),
+    /// so what it writes never lands on the newer run's. `said` must not wait,
+    /// nor touch the runs watched. Whether it was said.
+    fn last_word(&self, said: impl FnOnce(Option<TurnId>)) -> bool {
+        let mut runs = self.runs.runs();
+        let Some(turn_id) = runs.get(&self.of).filter(|run| run.command == self.command).map(|run| run.turn_id.clone()) else { return false };
+        said(turn_id);
+        runs.remove(&self.of);
+        true
     }
 
     /// The record's turn to let go of if the engine drops this run: none once
-    /// another was given for its message ([`Watched::current`]).
+    /// another was given for its message.
     fn turn(&self) -> Option<TurnId> {
-        self.current().flatten()
+        self.runs.runs().get(&self.of).filter(|run| run.command == self.command).and_then(|run| run.turn_id.clone())
     }
 }
 
@@ -2891,17 +2910,18 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str, tu
             }
             match node.engine.command_outcome(&chat, &command) {
                 Ok(Some(engine::RunTaken::Refused(why))) => {
+                    let ended = watched.last_word(|turn_id| {
+                        tracing::warn!(%thread, %message, %command, %why, "the engine refused a run after its turn was taken as begun: ended as failed");
+                        if let Err(err) = node.store().run_refused(&thread, &message) {
+                            tracing::warn!(%thread, %message, error = %err, "a refused run's message could not be marked to run again");
+                        }
+                        threads::note(&node, &thread, threads::Note::NeverBegan { message: message.clone(), why: Some(why.clone()), turn_id });
+                    });
                     // Given anew since: the message, and the turn it waits
                     // for, are the newer run's.
-                    let Some(turn_id) = watched.current() else {
+                    if !ended {
                         tracing::info!(%thread, %message, %command, %why, "the engine refused a run its message was given again after: nothing of the newer run's is ended");
-                        return;
-                    };
-                    tracing::warn!(%thread, %message, %command, %why, "the engine refused a run after its turn was taken as begun: ended as failed");
-                    if let Err(err) = node.store().run_refused(&thread, &message) {
-                        tracing::warn!(%thread, %message, error = %err, "a refused run's message could not be marked to run again");
                     }
-                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: Some(why), turn_id });
                     return;
                 }
                 Ok(Some(engine::RunTaken::Dropped(_))) => {
@@ -3671,6 +3691,9 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             return Ok(false);
         }
         tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn that had ended");
+        // Given anew from here: what the engine still says of a run given
+        // before is not this turn's, and never marks its message again.
+        node.shared.watched_runs.replaced(&row.thread, &message.id);
         node.store().turn_asked_again(&row.thread, &message.id, turn_id.as_ref())?;
         known = false;
     } else if let Some(noted) = noted.filter(|noted| turn_id.is_some() && noted.turn_id != turn_id) {
@@ -4184,7 +4207,11 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     // speaks before the list shows its message names it at its start all the
     // same, and one in the list already is not shown again as it runs again.
     let message_id = message.id.clone();
+    let mut unwatched = None;
     if !given_before {
+        // Before anything of the message's names this turn: a run whose own
+        // was let go, refused from here, would end this one in its place.
+        unwatched = node.shared.watched_runs.unnamed_replaced(&row.thread, &message_id);
         if renamed.is_some() {
             node.store().set_message_turn(&row.thread, &message_id, turn_id.as_ref())?;
         }
@@ -4198,6 +4225,10 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             // Never an error of the start's: the hub would end a turn that runs.
             if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, Some(now)) {
                 tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "the message of a turn asked for again names the one before");
+            }
+            // The run let go of above is the one the engine has after all.
+            if let Some(command) = &unwatched {
+                watch_run(node, &row, &message_id, command, Some(now.clone()));
             }
             node.shared.watched_runs.asked_in(&row.thread, &message_id, now);
             threads::note(node, &row.thread, turn_now(message_id, renamed, now.clone()));
@@ -11491,6 +11522,33 @@ mod tests {
         }
     }
 
+    /// A message about to be told its turn lets go of a run watched for it
+    /// that names none, and says which, never of one that names a turn or of
+    /// another message's. A run let go of has no last word; one that has it
+    /// is told its turn, once.
+    #[test]
+    fn only_a_run_that_names_no_turn_is_let_go_of_as_its_message_is_told_one() {
+        let mut ids = pill_proto::IdGen::new();
+        let thread: ThreadId = ids.id(1);
+        let first: TurnId = ids.id(2);
+        let runs = Arc::new(WatchedRuns::default());
+        let word = |of: &Watched| {
+            let mut told = None;
+            assert_eq!(of.last_word(|turn| told = Some(turn)), told.is_some());
+            told
+        };
+        let other = runs.watch(&thread, "m2", "cmd-0", None);
+        assert_eq!(runs.unnamed_replaced(&thread, "m1"), None, "none watched");
+        let named = runs.watch(&thread, "m1", "cmd-1", Some(first.clone()));
+        assert_eq!(runs.unnamed_replaced(&thread, "m1"), None, "it names one");
+        assert_eq!((word(&named), word(&named)), (Some(Some(first)), None), "once");
+        let unnamed = runs.watch(&thread, "m1", "cmd-2", None);
+        assert_eq!(runs.unnamed_replaced(&thread, "m1").as_deref(), Some("cmd-2"));
+        assert_eq!(word(&unnamed), None, "let go of");
+        assert_eq!(word(&other), Some(None), "another message's");
+        assert!(runs.runs().is_empty());
+    }
+
     /// The record's turn `m1` names in the node's store, and the one its
     /// thread waits to begin.
     fn turns_waiting(node: &Node, thread: &ThreadId) -> (Option<TurnId>, Option<TurnId>) {
@@ -11573,13 +11631,152 @@ mod tests {
         (ended, merge.turn_open)
     }
 
+    /// `row`'s message `m1`, asked for in `turn`, as the hub's frame says it.
+    fn asks_m1(row: &ThreadRow, turn: &TurnId) -> StartTurn {
+        let mut order = machine_turn(row);
+        order.id = format!("turn:{}:{turn}:m1", row.thread);
+        order.message.id = "m1".into();
+        order
+    }
+
+    /// The command and turn of the run watched for `m1`.
+    fn watched_m1(node: &Node, thread: &ThreadId) -> Option<(String, Option<TurnId>)> {
+        node.shared.watched_runs.runs().get(&(thread.clone(), "m1".to_owned())).map(|run| (run.command.clone(), run.turn_id.clone()))
+    }
+
+    /// A message asked for again is this turn's only once the run given for
+    /// it before is let go of, whether it runs again or a stop had cancelled
+    /// that run: at no point on the way to the engine can the old run's
+    /// refusal, seen late, touch the newer turn. Seen after, it changes
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_asked_for_again_is_its_new_turns_only_once_its_old_run_is_let_go() {
+        use zeron_doc::SessionCommandStatus::Rejected;
+        let place = crate::node::test_node::Place::new("old-runs");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        for what in ["run again", "cancelled"] {
+            let row = place.thread(node.store(), "old", None);
+            let thread = &row.thread;
+            crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+            let again = what == "run again";
+            let was = again.then(|| first.clone());
+            node.store().add_message(thread, &MessageRow { steer: false, turn_id: was.clone(), ..steer_row("m1", "hi") }).unwrap();
+            if again {
+                node.store().run_refused(thread, "m1").unwrap();
+            }
+            let one = watch_run(&node, &row, "m1", "cmd-1", was.clone());
+            let of_old = || (node.store().message_answered(thread, "m1").unwrap(), turn_of(node.store(), thread, "m1"));
+            let started = tokio::spawn({
+                let (node, order) = (node.clone(), asks_m1(&row, &second));
+                async move { start(&node, order, None).await }
+            });
+            let mut looked = 0;
+            while !started.is_finished() {
+                {
+                    // No run is let go of while this is held.
+                    let runs = node.shared.watched_runs.runs();
+                    if runs.get(&(thread.clone(), "m1".to_owned())).is_some_and(|run| run.command == "cmd-1") {
+                        looked += 1;
+                        assert_eq!(of_old(), (again, was.clone()), "{what}: the newer turn's while its old run is watched");
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert!(looked > 0, "{what}: the premise");
+            started.await.unwrap().unwrap();
+            node.engine.leave_command(&row.chat, "cmd-1", Rejected);
+            one.await.unwrap();
+            for _ in 0..400 {
+                if turns_over(&node, thread) == (0, true) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // Its thread would have been told by now, and has time to say so.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(turns_over(&node, thread), (0, true), "{what}: the newer turn runs on");
+            assert_eq!(of_old(), (false, Some(second.clone())), "{what}");
+            assert!(!node.store().may_run_again(thread, "m1").unwrap(), "{what}");
+            let merge: MergeState = serde_json::from_str(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+            assert_eq!(merge.turn_id.as_ref(), Some(&second), "{what}: under its own name");
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A message the engine has already, asked for in another turn: the run
+    /// watched for it is to begin that one from here, whether it named a turn
+    /// before, and whether the engine was seen to have it at first or only
+    /// once the run was let go of.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_the_engine_has_is_watched_on_for_the_turn_asked_for_now() {
+        let place = crate::node::test_node::Place::new("runs-on");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        for (was, late) in [(Some(&first), false), (None, false), (None, true)] {
+            let what = format!("named before: {}, seen late: {late}", was.is_some());
+            let row = place.thread(node.store(), "on", None);
+            let thread = &row.thread;
+            crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+            node.store().add_message(thread, &MessageRow { steer: false, turn_id: was.cloned(), ..steer_row("m1", "hi") }).unwrap();
+            let _one = watch_run(&node, &row, "m1", "cmd-1", was.cloned());
+            let begin = || async {
+                let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": row.folder, "sandbox": "workspace-write", "autoApprove": false, "access": "supervised", "resume": null });
+                node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": { "kind": "run", "messageId": "m1", "request": request } })).await.unwrap();
+                for _ in 0..400 {
+                    if transcript_has(&node, &row.chat, "m1").await {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                panic!("{what}: the engine never showed it");
+            };
+            let order = asks_m1(&row, &second);
+            if late {
+                // Held where it lets go of the run, past its first look.
+                let (held, is_held) = tokio::sync::oneshot::channel();
+                let (free, freed) = std::sync::mpsc::channel::<()>();
+                let holder = std::thread::spawn({
+                    let runs = node.shared.watched_runs.clone();
+                    move || {
+                        let _runs = runs.runs();
+                        held.send(()).unwrap();
+                        let _ = freed.recv();
+                    }
+                });
+                is_held.await.unwrap();
+                // On a thread of its own: the lock it waits on would keep
+                // one of the runtime's from the engine's work.
+                let started = tokio::task::spawn_blocking({
+                    let node = node.clone();
+                    move || tokio::runtime::Handle::current().block_on(start(&node, order, None))
+                });
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                begin().await;
+                free.send(()).unwrap();
+                holder.join().unwrap();
+                started.await.unwrap().unwrap();
+            } else {
+                begin().await;
+                start(&node, order, None).await.unwrap();
+            }
+            assert_eq!(watched_m1(&node, thread), Some(("cmd-1".to_owned(), Some(second.clone()))), "{what}");
+            assert_eq!(turn_of(node.store(), thread, "m1").as_ref(), Some(&second), "{what}");
+        }
+        node.engine.shutdown().await;
+    }
+
     /// The engine refuses a run after its turn was taken as begun. The last
     /// given for its message: the message is marked to run again, owes the
     /// note told with it, and its turn is ended, as the one it was asked for
     /// in last, or with no name where whoever gave it let that turn go, and
-    /// never as another message's asked for since, which waits on. One the
-    /// message was given again after, its new run watched yet or not:
-    /// nothing of the message's, the note's or the newer turn's changes.
+    /// never as another message's asked for since, which waits on, let go or
+    /// not, nor as a newer one its row alone names yet. One let go of and
+    /// watched again is ended as its new turn, once. One the message was given
+    /// again after, its new run watched yet or not: nothing of the message's,
+    /// the note's or the newer turn's changes.
     #[tokio::test]
     async fn a_refused_run_ends_its_own_turn_and_never_a_newer_runs() {
         use zeron_doc::SessionCommandStatus::Rejected;
@@ -11587,7 +11784,7 @@ mod tests {
         let node = place.node().await;
         let mut ids = pill_proto::IdGen::new();
         let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
-        for what in ["the last", "renamed since", "its turn let go", "another asked for since", "given anew", "given anew and watched"] {
+        for what in ["the last", "renamed since", "its row told a newer", "its turn let go", "another asked for since", "its turn let go, another asked for since", "watched again", "given anew", "given anew and watched"] {
             let row = place.thread(node.store(), "refused", None);
             let thread = &row.thread;
             crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
@@ -11599,16 +11796,29 @@ mod tests {
             node.store().note_lazy_note(thread, 0, 0, false, "m1").unwrap();
             asked(&first);
             until_waiting(&node, thread, Some(&first), what).await;
-            let let_go = what == "its turn let go";
+            let let_go = what.starts_with("its turn let go");
+            let another = what.ends_with("another asked for since");
             let one = watch_run(&node, &row, "m1", "cmd-1", (!let_go).then(|| first.clone()));
             let mut newer = None;
+            if let_go {
+                turn_gone(&node, thread, "m1", &first);
+            }
+            if another {
+                threads::note(&node, thread, threads::Note::TurnWaits { message: "m2".into(), turn_id: Some(second.clone()) });
+            }
             match what {
                 "renamed since" => {
                     asked(&second);
                     node.shared.watched_runs.asked_in(thread, "m1", &second);
                 }
-                "its turn let go" => turn_gone(&node, thread, "m1", &first),
-                "another asked for since" => threads::note(&node, thread, threads::Note::TurnWaits { message: "m2".into(), turn_id: Some(second.clone()) }),
+                // Asked for again, and no more than its row names the newer
+                // turn yet: that one is not the one refused.
+                "its row told a newer" => node.store().set_message_turn(thread, "m1", Some(&second)).unwrap(),
+                "watched again" => {
+                    node.shared.watched_runs.replaced(thread, "m1");
+                    asked(&second);
+                    newer = Some(watch_run(&node, &row, "m1", "cmd-1", Some(second.clone())));
+                }
                 "given anew" | "given anew and watched" => {
                     // Its row names the newer turn before it is given.
                     asked(&second);
@@ -11620,13 +11830,14 @@ mod tests {
                 _ => {}
             }
             let waits = match what {
-                "the last" | "another asked for since" => Some(&first),
-                "its turn let go" => None,
+                "the last" | "its row told a newer" | "another asked for since" => Some(&first),
+                _ if let_go => None,
                 _ => Some(&second),
             };
             // The other message's turn, still to begin once this one is over.
-            let next = (what == "another asked for since").then_some(&second);
-            let waiting = (waits.cloned(), next.or(waits).cloned());
+            let next = another.then_some(&second);
+            let row_says = if what == "its row told a newer" { Some(&second) } else { waits };
+            let waiting = (row_says.cloned(), next.or(waits).cloned());
             for _ in 0..400 {
                 if turns_waiting(&node, thread) == waiting {
                     break;
@@ -11643,6 +11854,9 @@ mod tests {
                 assert_eq!((node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap(), owed), (over, over, over), "{what}");
             };
             marked(!stale);
+            if !stale && let Some(two) = newer.take() {
+                two.await.unwrap();
+            }
             if stale {
                 // Its thread would have been told by now, and has time to say so.
                 tokio::time::sleep(Duration::from_millis(300)).await;
