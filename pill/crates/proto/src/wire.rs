@@ -457,8 +457,9 @@ pub const TOOL_RUN_TEXT_ARGS_FEATURE: &str = "tool_run_text_args";
 /// `args` where it has none, as the hub does. A node without it passes
 /// `input` over and takes the tool for one run with no arguments, so the
 /// hub runs such a call for it only where it does not wait long (that node
-/// would give a long one up early) and, nested in another `tool_run`, only
-/// for a read (that node could not say a late command may still be done).
+/// would give a long one up early), never for `consult_model` given as
+/// `input`, and, nested in another `tool_run`, only for a read (that node
+/// could not say a late command may still be done).
 pub const TOOL_RUN_INPUT_ARGS_FEATURE: &str = "tool_run_input_args";
 
 /// The feature that says a node reads [`Steer::only_running`]: see

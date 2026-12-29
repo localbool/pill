@@ -1245,6 +1245,7 @@ fn a_profiles_matcher_leaves_a_script_that_only_mentions_the_integration() {
         "integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) log('work')",
         "tools['integration_exec']({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) log('work')",
         "call('integration_exec', { integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) log('work')",
+        "tool_run({ name: 'integration_exec', input: { integration: 'acme', profile: 'home', args: ['work'] } }); if (n > /x/.exec(s).length) go()",
         // Or one is not, and nothing says the profile outside the others'.
         "const a = { integration: 'acme', profile: 'home' }; integration_exec(a); integration_exec({ integration: 'github', profile: 'work' }); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()",
         "const a = { integration: 'acme', profile: 'home' }; integration_exec(a); call('integration_exec', { integration: 'github', profile: 'work' }); integration_exec({ integration: 'acme', profile: 'home' }); if (n > /x/.exec(s).length) go()",
