@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -164,6 +164,12 @@ struct Running {
     webhook_secret: Option<String>,
     /// None until it first says how it is: that first word is news too.
     health: Mutex<Option<Health>>,
+    /// Held while a health is kept and told, so that the record hears them
+    /// in the order they are kept.
+    telling: tokio::sync::Mutex<()>,
+    /// How many refusals its proxy counted when the last ask it answered
+    /// began ([`Proxy::refusals`]).
+    refused_before: AtomicU64,
     /// When it is next asked how it is; none while nothing is due (no
     /// cadence, or it has stopped).
     next_check: Mutex<Option<Instant>>,
@@ -485,6 +491,8 @@ impl Host {
             proxy,
             webhook_secret,
             health: Mutex::new(None),
+            telling: tokio::sync::Mutex::default(),
+            refused_before: AtomicU64::new(0),
             next_check: Mutex::new(None),
             asking: AtomicBool::new(false),
             sent: Mutex::default(),
@@ -533,21 +541,14 @@ impl Host {
                         None => break,
                     },
                     _ = tick.tick() => {
-                        let refused = running.proxy.refused();
+                        let refused = running.proxy.refused().len();
                         // A plugin being stopped says nothing more of how
                         // it is: what it says may be of what came before.
-                        if refused.len() > refused_seen && !running.stopping.load(Ordering::Relaxed) {
-                            refused_seen = refused.len();
-                            let kept = locked(&running.health).clone();
-                            let said = tried_to_reach(&refused);
-                            // What an ask already made of these refusals
-                            // says more than this would: it stays.
-                            if let Some(health) = blocked_setting(&running.manifest, &running.spec, &refused) {
-                                host.set_health(&running, health, false).await;
-                            } else if kept.as_ref().and_then(|kept| kept.reason.as_ref()) != Some(&said) {
-                                let health = keep_known_tier(kept.as_ref(), Health::of(HealthState::Degraded, Some(said)));
-                                host.set_health(&running, health, false).await;
-                            }
+                        if refused > refused_seen && !running.stopping.load(Ordering::Relaxed) {
+                            refused_seen = refused;
+                            // The refusals are read again beside the health
+                            // kept: an ask may have ended since.
+                            host.set_health(&running, false, |kept| watched_refusals(&running.manifest, &running.spec, &running.proxy.refused(), kept)).await;
                         }
                     }
                     _ = due(*locked(&running.next_check)) => {
@@ -577,7 +578,7 @@ impl Host {
             // Gone by itself.
             let status = running.process.exited().map(|code| format!(" (exit {code})")).unwrap_or_default();
             let reason = format!("the plugin stopped{status}{}", last_line(&running.process.log()));
-            host.set_health(&running, Health::failing(reason), false).await;
+            host.set_health(&running, false, |_| Some(Health::failing(reason))).await;
             let id = running.spec.id.clone();
             let still_ours = locked(&host.running).get(&id).is_some_and(|now| Arc::ptr_eq(now, &running));
             if !still_ours || !host.options.restart {
@@ -619,11 +620,16 @@ impl Host {
             method::HEALTH_CHANGED if !running.stopping.load(Ordering::Relaxed) => {
                 if let Ok(health) = serde_json::from_value::<Health>(note.params) {
                     // Its own word for a 403 from the proxy is no better
-                    // than its answer to `health` (`ask_health`).
-                    let blocked = (health.state != HealthState::Ok).then(|| blocked_setting(&running.manifest, &running.spec, &running.proxy.refused())).flatten();
-                    let health = blocked.unwrap_or(health);
-                    let health = keep_known_tier(locked(&running.health).as_ref(), health);
-                    self.set_health(running, health, false).await;
+                    // than its answer to `health` (`ask_health`): trouble is
+                    // laid to a refusal that came since the last ask began,
+                    // never to one from before it.
+                    let health = if health.state == HealthState::Ok {
+                        health
+                    } else {
+                        let lately = running.proxy.refusals() != running.refused_before.load(Ordering::Relaxed);
+                        apply_proxy_refusals(&running.manifest, &running.spec, &running.proxy.refused(), lately, health)
+                    };
+                    self.set_health(running, false, |kept| Some(keep_known_tier(kept, health))).await;
                 }
             }
             method::STATUS if running.version >= 2 => {
@@ -679,12 +685,22 @@ impl Host {
     /// was asked (`checked`): every check is news to the record, which
     /// keeps when it was last checked. With it goes how long until the
     /// next ask, when one is due.
-    async fn set_health(&self, running: &Running, health: Health, checked: bool) {
-        let changed = {
+    ///
+    /// `made` is given the health kept until now and makes the new one of
+    /// it (none: it stays), with nothing kept in between; it must not lock
+    /// `running.health` itself.
+    async fn set_health(&self, running: &Running, checked: bool, made: impl FnOnce(Option<&Health>) -> Option<Health>) {
+        let _telling = running.telling.lock().await;
+        // Stopped while it waited its turn: no news of it any more.
+        if running.stopping.load(Ordering::Relaxed) {
+            return;
+        }
+        let (health, changed) = {
             let mut kept = locked(&running.health);
+            let Some(health) = made(kept.as_ref()) else { return };
             let changed = kept.as_ref() != Some(&health);
             *kept = Some(health.clone());
-            changed
+            (health, changed)
         };
         if changed || checked {
             let next = locked(&running.next_check).map(|at| at.saturating_duration_since(Instant::now()));
@@ -703,6 +719,7 @@ impl Host {
         // refused last week is no reason for keys refused now, so trouble is
         // laid to a refusal only when one came during this ask.
         let lately = running.proxy.refusals() != before;
+        running.refused_before.store(before, Ordering::Relaxed);
         let health = apply_proxy_refusals(&running.manifest, &running.spec, &running.proxy.refused(), lately, health);
         // Stopped or gone while it was asked: what it said of going away is
         // no news (the watch says it stopped), and nothing more is due.
@@ -713,7 +730,7 @@ impl Host {
         // The next ask is counted from this one, whoever asked; one too far
         // off to count is never.
         *locked(&running.next_check) = self.options.check_every.and_then(|every| Instant::now().checked_add(every));
-        self.set_health(running, health.clone(), true).await;
+        self.set_health(running, true, |_| Some(health.clone())).await;
         health
     }
 
@@ -2197,15 +2214,14 @@ fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Stri
     if refused.is_empty() {
         return health;
     }
-    if let Some(blocked) = blocked_setting(manifest, spec, refused) {
+    let working = works(&health);
+    if let Some(blocked) = blocked_setting(manifest, spec, refused, working) {
         return blocked;
     }
     let reason = Some(tried_to_reach(refused));
     if health.state == HealthState::Ok {
         return Health { state: HealthState::Degraded, reason, ..health };
     }
-    // Working, with something of its own to say (two lines: pick one).
-    let working = health.state == HealthState::Degraded && health.error_kind.is_none();
     if working || !lately {
         return health;
     }
@@ -2221,13 +2237,34 @@ fn apply_proxy_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[Stri
     }
 }
 
+/// What the watch makes of the hosts refused, over the health kept: none
+/// where that says more. A plugin in trouble says more than that it was
+/// refused a host, and an ask has read the refusal with its answer.
+fn watched_refusals(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], kept: Option<&Health>) -> Option<Health> {
+    let working = kept.is_none_or(works);
+    if let Some(blocked) = blocked_setting(manifest, spec, refused, working) {
+        return Some(blocked);
+    }
+    let said = tried_to_reach(refused);
+    let news = working && kept.and_then(|kept| kept.reason.as_ref()) != Some(&said);
+    news.then(|| keep_known_tier(kept, Health::of(HealthState::Degraded, Some(said))))
+}
+
+/// Whether a plugin works by its health, if with something to say of it
+/// (two lines: pick one).
+fn works(health: &Health) -> bool {
+    health.state == HealthState::Ok || (health.state == HealthState::Degraded && health.error_kind.is_none())
+}
+
 fn tried_to_reach(refused: &[String]) -> String {
     format!("it tried to reach {}, which it may not", refused.join(", "))
 }
 
 /// The health of a channel refused hosts, when an address among its settings
-/// is one it may not reach: `invalid_settings`, naming those settings.
-fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[String]) -> Option<Health> {
+/// is one it may not reach: `invalid_settings`, naming those settings. While
+/// the plugin is `working`, only an address that is itself a host refused:
+/// another it may not reach, it may never have tried.
+fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[String], working: bool) -> Option<Health> {
     if refused.is_empty() {
         return None;
     }
@@ -2239,7 +2276,7 @@ fn blocked_setting(manifest: &Manifest, spec: &ChannelSpec, refused: &[String]) 
         .filter(|setting| setting.kind == "url")
         .filter(|setting| {
             let host = set(&setting.name).or(setting.default.as_ref()).and_then(Value::as_str).and_then(host_of);
-            host.is_some_and(|host| refused_hosts.contains(&host) || !spec.approved.allows(&host))
+            host.is_some_and(|host| refused_hosts.contains(&host) || (!working && !spec.approved.allows(&host)))
         })
         .map(|setting| setting.name.clone())
         .collect();
@@ -2380,12 +2417,41 @@ mod tests {
             assert_eq!((working.state, working.error_kind, working.reason.as_deref()), (HealthState::Degraded, None, Some("it tried to reach cdn.example.net, which it may not")));
         }
 
+        // Refused a host of its own, with an address set that it may not
+        // reach either: laid to that address when in trouble (it may lead
+        // to the host refused), never while it works.
+        let unused = spec(json!({ "base_url": "http://127.0.0.1:9" }));
+        let trouble = apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), true, keys.clone());
+        assert_eq!((trouble.error_kind.as_deref(), trouble.invalid), (Some("invalid_settings"), vec!["base_url".to_owned()]));
+        let working = apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), true, Health::default());
+        assert_eq!((working.state, working.error_kind, working.invalid.len()), (HealthState::Degraded, None, 0));
+
         // Working, with a word of its own: still working.
         let two = Health::of(HealthState::Degraded, Some("two lines: pick one".into()));
         assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), true, two.clone()), two);
+        assert_eq!(apply_proxy_refusals(&manifest, &unused, &refused("cdn.example.net"), true, two.clone()), two);
 
         // Refused before this ask, not during it: keys refused now are said.
         assert_eq!(apply_proxy_refusals(&manifest, &spec(json!({})), &refused("cdn.example.net"), false, keys.clone()), keys);
+
+        // The watch: news over a plugin that works, once; nothing over one
+        // in trouble, whatever was refused since; and the address it works
+        // without is not blamed.
+        let hosts = ["cdn.example.net".to_owned(), "new.example.net".to_owned()];
+        let watched = |hosts: &[String], kept: Option<&Health>| watched_refusals(&manifest, &unused, hosts, kept);
+        for kept in [None, Some(&Health::default())] {
+            let said = watched(&hosts[..1], kept).expect("news");
+            assert_eq!((said.state, said.error_kind.as_deref(), said.invalid.len()), (HealthState::Degraded, None, 0));
+            assert_eq!(watched(&hosts[..1], Some(&said)), None, "said already");
+            assert!(watched(&hosts, Some(&said)).is_some_and(|more| more.reason != said.reason), "another host is news");
+        }
+        let default = spec(json!({}));
+        let failed = apply_proxy_refusals(&manifest, &default, &hosts[..1], true, keys.clone());
+        for kept in [&failed, &keys] {
+            assert_eq!(watched_refusals(&manifest, &default, &hosts, Some(kept)), None);
+        }
+        // The address itself refused: said over anything.
+        assert_eq!(watched(&refused("127.0.0.1"), Some(&Health::default())).map(|health| health.invalid), Some(vec!["base_url".to_owned()]));
     }
 
     /// A plugin's timing is summed by plain phase names only, at most a
@@ -2471,19 +2537,16 @@ done
         Note { method: method::HEALTH_CHANGED.into(), params }
     }
 
-    /// The word a plugin's stream sent before the host first asked it is
-    /// read after the answer that made its plan out: the plan stays. A new
-    /// known plan replaces it, a word with none keeps it, and signed out
-    /// drops it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_pending_plan_sent_before_the_first_ask_never_replaces_the_one_made_out() {
+    /// The chat fixture's channel, running `script` under `sh` for its
+    /// plugin; its notes; and its folder.
+    async fn running_as(name: &str, script: &str) -> (Arc<Running>, tokio::sync::mpsc::UnboundedReceiver<Note>, PathBuf) {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chat");
         let manifest = Package::open(&fixture).unwrap().manifest;
-        let data = std::env::temp_dir().join(format!("pill-plugin-tier-race-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("pill-plugin-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
-        let args = vec!["-c".to_owned(), PENDING_THEN_FREE.to_owned()];
+        let args = vec!["-c".to_owned(), script.to_owned()];
         let env = vec![("PATH".to_owned(), "/usr/bin:/bin".to_owned()), ("LANG".to_owned(), "C.UTF-8".to_owned())];
-        let (process, mut notes) = Process::start(crate::rpc::Spawn { program: Path::new("/bin/sh"), args: &args, cwd: &data, env }).unwrap();
+        let (process, notes) = Process::start(crate::rpc::Spawn { program: Path::new("/bin/sh"), args: &args, cwd: &data, env }).unwrap();
         let running = Arc::new(Running {
             spec: ChannelSpec {
                 id: "imessage".into(),
@@ -2496,10 +2559,12 @@ done
                 data_dir: data.clone(),
             },
             manifest,
-            process: process.clone(),
+            process,
             proxy: Proxy::start(Default::default()).await.unwrap(),
             webhook_secret: None,
             health: Mutex::new(None),
+            telling: tokio::sync::Mutex::default(),
+            refused_before: AtomicU64::new(0),
             next_check: Mutex::new(None),
             asking: AtomicBool::new(false),
             sent: Mutex::default(),
@@ -2509,6 +2574,16 @@ done
             stopping: AtomicBool::new(false),
             exchange: Arc::new(Exchange::new(&data.join(HOST_FOLDER)).unwrap()),
         });
+        (running, notes, data)
+    }
+
+    /// The word a plugin's stream sent before the host first asked it is
+    /// read after the answer that made its plan out: the plan stays. A new
+    /// known plan replaces it, a word with none keeps it, and signed out
+    /// drops it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_plan_sent_before_the_first_ask_never_replaces_the_one_made_out() {
+        let (running, mut notes, data) = running_as("tier-race", PENDING_THEN_FREE).await;
         let heard = Arc::new(Heard::default());
         let host = Host::new(heard.clone(), Options { check_every: None, restart: false, ..Options::default() });
 
@@ -2545,7 +2620,81 @@ done
         assert_eq!(locked(&heard.0).len(), told_before, "the record is told nothing");
         assert_eq!(tier_of(&running).as_deref(), Some("unknown"), "nor is it kept");
 
-        process.kill();
+        running.process.kill();
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A record slow to keep the first health it is told.
+    #[derive(Default)]
+    struct SlowFirst {
+        heard: Mutex<Vec<Health>>,
+        calls: AtomicU64,
+        told: tokio::sync::Notify,
+        go: tokio::sync::Notify,
+    }
+
+    impl Book for SlowFirst {
+        fn channels(&self) -> crate::book::Fut<'_, Result<Vec<ChannelSpec>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn secret(&self, _name: &str) -> Option<String> {
+            None
+        }
+        fn received(&self, _channel: &str, _received: Received) -> crate::book::Fut<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn health(&self, _channel: &str, health: Health, _next: Option<Duration>) -> crate::book::Fut<'_, ()> {
+            Box::pin(async move {
+                if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    self.told.notify_one();
+                    self.go.notified().await;
+                }
+                locked(&self.heard).push(health);
+            })
+        }
+    }
+
+    /// An ask that ends as the watch says a refusal: its `plugin_failed` is
+    /// what is kept, and what the record hears last, whichever is first.
+    #[tokio::test]
+    async fn an_ask_ending_beside_the_watch_is_never_written_over() {
+        let (running, _notes, data) = running_as("watch-race", "cat >/dev/null").await;
+        let hosts = ["cdn.example.net".to_owned()];
+        let failed = Health { error_kind: Some("plugin_failed".into()), ..Health::of(HealthState::Failing, Some("it could not send".into())) };
+        let book = Arc::new(SlowFirst::default());
+        let host = Host::new(book.clone(), Options { check_every: None, restart: false, ..Options::default() });
+        let watch = || host.set_health(&running, false, |kept| watched_refusals(&running.manifest, &running.spec, &hosts, kept));
+        let ask = || host.set_health(&running, true, |_| Some(failed.clone()));
+        let heard = || std::mem::take(&mut *locked(&book.heard)).iter().map(|health| health.state).collect::<Vec<_>>();
+
+        // The watch first, its word still on its way to the record as the
+        // ask ends: heard in the order they were kept.
+        *locked(&running.health) = Some(Health::default());
+        let ask_after = async {
+            book.told.notified().await;
+            ask().await;
+        };
+        let let_go = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            book.go.notify_one();
+        };
+        tokio::join!(watch(), ask_after, let_go);
+        assert_eq!(locked(&running.health).as_ref(), Some(&failed));
+        assert_eq!(heard(), [HealthState::Degraded, HealthState::Failing]);
+
+        // The ask first, the watch waiting behind it since before its answer
+        // was kept: the watch reads that answer, and says nothing.
+        *locked(&running.health) = Some(Health::default());
+        let turn = running.telling.lock().await;
+        let let_go = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(turn);
+        };
+        tokio::join!(ask(), watch(), let_go);
+        assert_eq!(locked(&running.health).as_ref(), Some(&failed));
+        assert_eq!(heard(), [HealthState::Failing]);
+
+        running.process.kill();
         let _ = std::fs::remove_dir_all(&data);
     }
 

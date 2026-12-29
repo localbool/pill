@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use common::*;
 use pill_plugin::host::{Host, Options, ProbeError, HOST_FOLDER};
-use pill_plugin::protocol::HealthState;
+use pill_plugin::protocol::{Health, HealthState};
 use serde_json::{json, Value};
 
 /// A plugin that says, in its health, what it was configured with; with
@@ -345,12 +345,10 @@ async fn a_host_refused_before_never_hides_keys_refused_now() {
     host.stop("line").await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_plugins_own_word_of_refused_keys_is_read_with_its_blocked_address() {
-    let (host, book, data) = asking("refused-pushed", |data| json!({ "base_url": BLOCKED, "pushes": data.join("told/pushes.json") })).await;
-    // The watch has had its look, so what follows is the plugin's word alone.
-    tokio::time::sleep(WATCHED).await;
-    // A word that it works first, so that the next is news whatever it says.
+/// What the record heard right after the plugin says, by itself, that it
+/// works (so that what follows is news whatever it says) and then that its
+/// keys were refused.
+async fn after_refused_keys(book: &StandInBook, data: &Path) -> Health {
     put(
         &data.join("told/pushes.json"),
         &json!([
@@ -358,12 +356,42 @@ async fn a_plugins_own_word_of_refused_keys_is_read_with_its_blocked_address() {
             { "state": "needs_setup", "error_kind": "auth_failed", "reason": "the provider refused these keys", "invalid": ["token"] },
         ]),
     );
-    let after = until("what it said after the marker", || {
+    until("what it said after the marker", || {
         let healths = book.health();
         let marker = healths.iter().position(|(_, health)| health.reason.as_deref() == Some("marker"))?;
         healths.get(marker + 1).map(|(_, health)| health.clone())
     })
-    .await;
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugins_own_word_of_refused_keys_is_read_with_a_host_of_its_own_refused_lately() {
+    let settings = |data: &Path| json!({ "also": BLOCKED, "says": data.join("told/says.json"), "pushes": data.join("told/pushes.json") });
+    // Refused as it was last asked: that is what failed, its words kept.
+    let (host, book, data) = asking("refused-pushed-own", settings).await;
+    tokio::time::sleep(WATCHED).await;
+    let after = after_refused_keys(&book, &data).await;
+    assert_eq!((after.state, after.error_kind.as_deref(), after.invalid.len()), (HealthState::Failing, Some("plugin_failed"), 0), "{after:?}");
+    assert_eq!(after.detail.as_deref(), Some("the provider refused these keys"));
+    host.stop("line").await;
+
+    // Asked again since, and refused no one: keys refused now are said.
+    let (host, book, data) = asking("refused-pushed-before", settings).await;
+    tokio::time::sleep(WATCHED).await;
+    put(&data.join("told/says.json"), &json!({ "state": "ok" }));
+    host.health("line").await.expect("asked");
+    assert_eq!(host.refused("line"), vec!["127.0.0.1"], "still kept");
+    let after = after_refused_keys(&book, &data).await;
+    assert_eq!((after.state, after.error_kind.as_deref(), after.invalid.clone()), (HealthState::NeedsSetup, Some("auth_failed"), vec!["token".to_owned()]), "{after:?}");
+    host.stop("line").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plugins_own_word_of_refused_keys_is_read_with_its_blocked_address() {
+    let (host, book, data) = asking("refused-pushed", |data| json!({ "base_url": BLOCKED, "pushes": data.join("told/pushes.json") })).await;
+    // The watch has had its look, so what follows is the plugin's word alone.
+    tokio::time::sleep(WATCHED).await;
+    let after = after_refused_keys(&book, &data).await;
     assert_eq!((after.state, after.error_kind.as_deref(), after.invalid.clone()), (HealthState::NeedsSetup, Some("invalid_settings"), vec!["base_url".to_owned()]), "{after:?}");
     host.stop("line").await;
 }
