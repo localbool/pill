@@ -35,6 +35,9 @@ impl Dimensions for Size {
     }
 }
 
+/// The most characters of a title kept: a program may say one of any length.
+const TITLE_MOST: usize = 256;
+
 /// Collects the emulator's answers (its `PtyWrite` events), and the title
 /// it was last given.
 #[derive(Clone, Default)]
@@ -48,7 +51,10 @@ impl EventListener for Answers {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .extend_from_slice(text.as_bytes()),
-            Event::Title(title) => *self.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(title),
+            Event::Title(title) => {
+                let title = title.chars().take(TITLE_MOST).collect();
+                *self.1.lock().unwrap_or_else(PoisonError::into_inner) = Some(title);
+            }
             Event::ResetTitle => *self.1.lock().unwrap_or_else(PoisonError::into_inner) = None,
             _ => {}
         }
@@ -92,7 +98,8 @@ impl HostReplies {
         )
     }
 
-    /// The title last set (OSC 0 or 2), as it was said.
+    /// The title last set (OSC 0 or 2), as it was said, to its first
+    /// [`TITLE_MOST`] characters.
     pub fn title(&self) -> Option<String> {
         self.answers.1.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -137,6 +144,9 @@ mod tests {
         // The icon's name alone is no title.
         host.feed(b"\x1b]1;icon\x07");
         assert_eq!(host.title().as_deref(), Some("second"));
+        // Only so much of a long one is kept.
+        host.feed(format!("\x1b]2;{}\x07", "é".repeat(100_000)).as_bytes());
+        assert_eq!(host.title(), Some("é".repeat(TITLE_MOST)));
     }
 
     /// End to end in a real PTY: a program asking for the cursor position

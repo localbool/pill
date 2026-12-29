@@ -316,10 +316,17 @@ fn process_folder(pid: u32) -> Option<String> {
     folder?.into_os_string().into_string().ok()
 }
 
+/// What a title is told without: controls, line separators, the marks that
+/// turn a line's direction round, and what takes no width (the set
+/// `client/app/src/deliverables/archive/paths.ts` drops from a name).
+fn unseen(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
 /// A title as it is told: a line of text of at most [`TITLE_MOST`]
 /// characters, or none.
 fn title_told(said: &str) -> Option<String> {
-    let title: String = said.chars().filter(|c| !c.is_control()).take(TITLE_MOST).collect();
+    let title: String = said.chars().filter(|c| !unseen(*c)).take(TITLE_MOST).collect();
     let title = title.trim();
     (!title.is_empty()).then(|| title.to_owned())
 }
@@ -1184,6 +1191,8 @@ mod tests {
         assert_eq!(title_told("  vim notes.md ").as_deref(), Some("vim notes.md"));
         assert_eq!(title_told("a\u{1b}[31m\nb").as_deref(), Some("a[31mb"));
         assert_eq!(title_told(" \t"), None);
+        assert_eq!(title_told("\u{202e}exe.\u{2066}gpj\u{2069}\u{200b} \u{feff}a\u{2028}b\u{61c}").as_deref(), Some("exe.gpj ab"));
+        assert_eq!(title_told("\u{200b}\u{200f}"), None);
         assert_eq!(title_told(&"é".repeat(1000)).unwrap().chars().count(), TITLE_MOST);
     }
 

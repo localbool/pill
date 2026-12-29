@@ -1,6 +1,7 @@
 // Where a project's Terminal opens (its menu's Terminal, on every frame): on the machine and in the folder its work runs
-// in, in the terminal already open there if there is one, so pressing it again goes back to a shell and never makes a
-// second. A project with no machine of its own, or whose machine is away, opens the Terminal as Home's menu does.
+// in, in the terminal already open there, or below it (a shell says the folder it is in now, `cd` and all), if there is
+// one, so pressing it again goes back to a shell and never makes a second. A project with no machine of its own, or whose
+// machine is away, opens the Terminal as Home's menu does.
 // Pure but for the one word `reuse` leaves for the Terminal's screen.
 
 import type { TerminalSessionInfo } from "@pill/sync";
@@ -16,19 +17,30 @@ export type ProjectTerminal = { kind: "open"; node: string; cwd?: string } | { k
 const HOME = /^(?:\/(?:Users|home)\/[^/]+|(?:\/var)?\/root|[A-Za-z]:\/Users\/[^/]+)(?=\/|$)/;
 
 /**
- * The same folder of one machine. A project's may be written under `~`, where a terminal's is always whole: which home
- * that is only the machine knows, so any home does.
+ * Whether `is` holds of two folders of one machine. A project's may be written under `~`, where a terminal's is always
+ * whole: which home that is only the machine knows, so any home does.
  */
-export function sameFolder(a: string, b: string): boolean {
+function compared(a: string, b: string, is: (x: string, y: string) => boolean): boolean {
   const [x, y] = [pathKey(a), pathKey(b)];
-  if (x === y) return true;
+  if (is(x, y)) return true;
   const tilde = (p: string) => p === "~" || p.startsWith("~/");
-  return tilde(x) !== tilde(y) && x.replace(HOME, "~") === y.replace(HOME, "~");
+  return tilde(x) !== tilde(y) && is(x.replace(HOME, "~"), y.replace(HOME, "~"));
 }
 
-/** The terminal running on `node` in `cwd` (in any folder, with none), the newest of several; never one that has ended. */
+/** The same folder. */
+export const sameFolder = (a: string, b: string): boolean => compared(a, b, (x, y) => x === y);
+
+/** `a` is a folder somewhere below `b`: `/work/app/src` of `/work/app`, and `/work/app2` not. */
+export const folderBelow = (a: string, b: string): boolean => compared(a, b, (x, y) => !!y && x !== y && x.startsWith(y.endsWith("/") ? y : `${y}/`));
+
+/**
+ * The terminal running on `node` in `cwd`, else in a folder below it (in any folder, with none), the newest of several;
+ * never one that has ended.
+ */
 export function openAt<T extends Session>(sessions: readonly T[], node: string, cwd?: string): T | null {
-  return sessions.filter((t) => t.node === node && !t.exited && (!cwd || sameFolder(t.cwd ?? "", cwd))).at(-1) ?? null;
+  const there = sessions.filter((t) => t.node === node && !t.exited);
+  if (!cwd) return there.at(-1) ?? null;
+  return there.filter((t) => sameFolder(t.cwd ?? "", cwd)).at(-1) ?? there.filter((t) => folderBelow(t.cwd ?? "", cwd)).at(-1) ?? null;
 }
 
 /**

@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
 
-const { askReuse, openAt, projectTerminalPlace, resolveProjectTerminalTarget: resolve, reuseAsked, reuseDone, reuseLeft, sameFolder } = await load("terminal/projectTarget");
+const { askReuse, folderBelow, openAt, projectTerminalPlace, resolveProjectTerminalTarget: resolve, reuseAsked, reuseDone, reuseLeft, sameFolder } = await load("terminal/projectTarget");
 
 const MAC = "nod_mac";
 const BOX = "nod_box";
@@ -51,6 +51,21 @@ test("pressed again: the terminal open there, however its folder is written, and
   assert.deepEqual(resolve(project([], `node:${MAC}`), up(MAC), [shell("t1", MAC, "/tmp")]), { kind: "session", node: MAC, session: "t1" });
 });
 
+test("after a `cd`: one in the folder itself first, else one below it, and none that left it", () => {
+  const p = project([{ path: "/work/app", node: MAC }]);
+  const at = (...sessions) => resolve(p, up(MAC), sessions);
+  const back = (session) => ({ kind: "session", node: MAC, session });
+  const anew = { kind: "open", node: MAC, cwd: "/work/app" };
+  assert.deepEqual(at(shell("t1", MAC, "/work/app/client")), back("t1"));
+  assert.deepEqual(at(shell("t1", MAC, "/work/app"), shell("t2", MAC, "/work/app/client")), back("t1"), "in it, though one below is newer");
+  assert.deepEqual(at(shell("t1", MAC, "/work/app/a"), shell("t2", MAC, "/work/app/b/c")), back("t2"), "the newest below");
+  // A name that only begins the same, a folder above, one elsewhere, another machine's, one that ended, one that says none.
+  for (const s of [shell("t1", MAC, "/work/app2"), shell("t1", MAC, "/work/app2/src"), shell("t1", MAC, "/work"), shell("t1", MAC, "/tmp"), shell("t1", BOX, "/work/app/client"), shell("t1", MAC, "/work/app/client", { exited: true }), shell("t1", MAC, undefined)]) assert.deepEqual(at(s), anew, `${s.node} ${s.cwd}`);
+  // A project's folder under `~`, its terminal's whole.
+  assert.deepEqual(resolve(project(["~/work/app"], `node:${MAC}`), up(MAC), [shell("t1", MAC, "/Users/me/work/app/src")]), back("t1"));
+  assert.equal(openAt([shell("t1", MAC, "/Users/me/work/app2")], MAC, "~/work/app"), null);
+});
+
 test("one that ended is never gone back to", () => {
   const p = project([{ path: "/work/app", node: MAC }]);
   assert.deepEqual(resolve(p, up(MAC), [shell("t1", MAC, "/work/app", { exited: true })]), { kind: "open", node: MAC, cwd: "/work/app" });
@@ -61,6 +76,11 @@ test("one that ended is never gone back to", () => {
 test("the same folder", () => {
   for (const [a, b] of [["/work/app", "/work/app/"], ["~/app", "/home/me/app"], ["/Users/me/app/", "~/app"], ["~", "/root"], ["~/app", "C:\\Users\\me\\app"], ["/", "/"], ["C:\\work\\", "C:/work"]]) assert.equal(sameFolder(a, b), true, `${a} ${b}`);
   for (const [a, b] of [["/work/app", "/work/ap"], ["/home/me/app", "/home/you/app"], ["~/app", "/work/app"], ["~/app", "/home/me/x/app"], ["~/app", "/rooted/app"], ["", "/"], ["/work", ""]]) assert.equal(sameFolder(a, b), false, `${a} ${b}`);
+});
+
+test("a folder below another", () => {
+  for (const [a, b] of [["/work/app/src", "/work/app"], ["/work/app/a/b/", "/work/app/"], ["/home/me/app/src", "~/app"], ["/Users/me/app", "~"], ["/root/x", "~"], ["~/app/src", "/home/me/app"], ["/work", "/"], ["C:\\work\\app", "C:\\"], ["C:\\Users\\me\\app\\src", "~/app"]]) assert.equal(folderBelow(a, b), true, `${a} ${b}`);
+  for (const [a, b] of [["/work/app", "/work/app/"], ["/work/app2", "/work/app"], ["/work", "/work/app"], ["/tmp", "/work/app"], ["/home/me/app2", "~/app"], ["/home/me/app", "~/app"], ["/home/you/app/src", "/home/me/app"], ["/homes/me", "~"], ["/", "/"], ["", "/"], ["/work", ""]]) assert.equal(folderBelow(a, b), false, `${a} ${b}`);
 });
 
 test("its address, and the word that one already open there will do, for that move alone", () => {

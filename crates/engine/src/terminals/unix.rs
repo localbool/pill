@@ -180,6 +180,10 @@ impl Write for PtyEnd {
 /// Waits for process `pid`, a child not waited for yet, to end, and leaves
 /// it to be waited for: the signal that ended it, by name, if one did.
 /// (`portable-pty` keeps the signal to itself.)
+///
+/// Darwin's `waitid` also answers for a child that is only stopped, though
+/// `WEXITED` alone was asked for, and every time it is asked: that one is
+/// looked at again after a while.
 pub(super) fn ended_by(pid: u32) -> Option<String> {
     loop {
         // SAFETY: `siginfo_t` is plain data the call fills in.
@@ -187,10 +191,13 @@ pub(super) fn ended_by(pid: u32) -> Option<String> {
         // SAFETY: `info` outlives the call.
         let waited = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
         if waited == 0 {
-            // SAFETY: a child's end is what `waitid` filled `info` in with.
-            return matches!(info.si_code, libc::CLD_KILLED | libc::CLD_DUMPED).then(|| signal_name(unsafe { info.si_status() }));
-        }
-        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            match info.si_code {
+                libc::CLD_EXITED => return None,
+                // SAFETY: a child's end is what `waitid` filled `info` in with.
+                libc::CLD_KILLED | libc::CLD_DUMPED => return Some(signal_name(unsafe { info.si_status() })),
+                _ => std::thread::sleep(RELOOK),
+            }
+        } else if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             return None;
         }
     }
@@ -322,5 +329,20 @@ mod tests {
             assert_eq!(status.code(), signal.is_none().then_some(3), "{script}");
         }
         assert_eq!(signal_name(200), "200");
+    }
+
+    #[test]
+    fn a_process_that_is_only_stopped_has_not_ended() {
+        let mut child = std::process::Command::new("/bin/sh").args(["-c", "kill -STOP $$; exit 3"]).spawn().unwrap();
+        let pid = child.id();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ended.send(ended_by(pid));
+        });
+        assert!(end.recv_timeout(Duration::from_millis(700)).is_err(), "it has not ended");
+        // SAFETY: a child of this test's, not waited for yet.
+        assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+        assert_eq!(end.recv_timeout(AT_ONCE).expect("its end is noticed").as_deref(), Some("SIGKILL"));
+        child.wait().unwrap();
     }
 }
