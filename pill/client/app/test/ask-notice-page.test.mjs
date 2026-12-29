@@ -313,12 +313,6 @@ test("on a phone where an ask or a notice came from never runs into what follows
         await fromList(linked);
         await clean(linked, `an ask of ${NAME}, its task a link, ${at}`, [NAME, TASK]);
         await shot(`row-ask-linked-${width}-${theme}`);
-        if (width === 390 && theme === "dark") {
-          // The check sees what it is for: the row as it was, on one line with nothing giving way.
-          await app.run(`(() => { const s = document.createElement('style'); s.id = 'was'; s.textContent = '.phn .akv-m.akv-m.akv-m{flex-wrap:nowrap!important}.phn .akv-m>.akv-from.akv-from{flex:0 1 auto!important;order:0!important}.phn .akv-from.akv-from>.akp.akp{flex:none!important;max-width:45cqi!important}'; document.head.append(s); return true; })()`);
-          assert.ok((await app.run(ROW(linked))).bad.some((b) => b.includes(" over ") || b.includes("past the row")), "the old row is caught");
-          await app.run(`(document.getElementById('was').remove(), true)`);
-        }
         await fromList(unlinked);
         assert.equal(await app.run(`${VIEW(unlinked)}.querySelector('.akv-from > .ask-from-i')?.textContent`), TASK, "the task's title, no link");
         await clean(unlinked, `a Home ask, its task no link, ${at}`, ["Home", TASK]);
@@ -330,6 +324,13 @@ test("on a phone where an ask or a notice came from never runs into what follows
         await clean(files, `a dismissed notice with three files, ${at}`, [NAME, "Delivered", "Dismissed", "3 files"]);
         await backIsThere(files, `a notice read, ${at}`);
         await shot(`row-notice-dismissed-${width}-${theme}`);
+        if (width === 320 && theme === "dark") {
+          // The check sees what it is for: the row as it was, on one line with nothing giving way. A notice's, as an
+          // ask's has nothing after its names: its stepper stands in the page's head.
+          await app.run(`(() => { const s = document.createElement('style'); s.id = 'was'; s.textContent = '.phn .akv-m.akv-m.akv-m{flex-wrap:nowrap!important}.phn .akv-m>.akv-from.akv-from{flex:0 1 auto!important;order:0!important}.phn .akv-from.akv-from>.akp.akp{flex:none!important;max-width:45cqi!important}'; document.head.append(s); return true; })()`);
+          assert.ok((await app.run(ROW(files))).bad.some((b) => b.includes(" over ") || b.includes("past the row")), "the old row is caught");
+          await app.run(`(document.getElementById('was').remove(), true)`);
+        }
         if (width === 320) {
           // One of Home has no line over its facts, and twelve files and an older date are the longest they get: they wrap.
           const bare = await app.run(`(() => { const m = ${VIEW(files)}.querySelector('.akv-m'), f = m.querySelectorAll('.akv-fact > bdi'); m.querySelector(':scope > .akv-from').remove(); f[0].textContent = '12 files'; f[1].textContent = '23 Nov 2025, 14:03'; const R = m.getBoundingClientRect(); return { over: document.scrollingElement.scrollWidth - innerWidth, inner: m.scrollWidth - m.clientWidth, past: [...m.children].filter((e) => e.getBoundingClientRect().right > R.right + 0.5).map((e) => e.textContent.trim()) }; })()`);
