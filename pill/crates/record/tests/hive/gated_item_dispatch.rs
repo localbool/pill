@@ -8,7 +8,9 @@
 //! still on, its ask answered) is ungated as it is dispatched or handed on.
 //! A standing approval there before the item lifts its gates as it is
 //! claimed or started, all of them or none, and answers its gate ask as it
-//! is raised (`itm_01MAF312SRG9YJGYZZJE4E6DQZ`).
+//! is raised (`itm_01MAF312SRG9YJGYZZJE4E6DQZ`). A part that is the
+//! member's alone (an outward draft, a pre-flight, a secret's lease, a vault
+//! item's unlock) lifts one only on his own yes.
 //!
 //! And a task Hive said must run at a machine's place runs on that machine
 //! (`node:<node>`), never in the project's cloud sandbox; a thread inside an
@@ -4630,4 +4632,115 @@ fn a_retried_ask_for_several_gates_is_the_same_ask() {
     let other = ask_gates(&mut lab, &hive, &item, &[OUTSIDE, SPENDS]);
     let one = ask_gates(&mut lab, &hive, &item, &[OUTSIDE]);
     assert!(other.id != first.id && one.id != first.id && one.id != other.id);
+}
+
+// -------------------- 21. a part that acts on the member's own yes alone
+
+/// Each part that acts on the member's own yes alone, by its kind.
+fn own_yes_parts() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        ("outward_draft", serde_json::json!({ "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "Released", "body": "Hi Alex,\n\nIt is out.\n\nThanks", "integration_id": "gmail", "profile": "Work" })),
+        ("preflight_approval", preflight_deploy()),
+        ("secret_lease", serde_json::json!({ "kind": "secret_lease", "vault_integration": "bitwarden", "item_name": "Cloudflare API token", "target_host": "api.cloudflare.com", "ttl_secs": 900, "why": "Purge the cache after the deploy", "env": "CLOUDFLARE_API_TOKEN" })),
+        ("vault_unlock", serde_json::json!({ "kind": "vault_unlock", "secret": "DEPLOY_KEY", "action": "secret_env", "reason": "Deploy the site" })),
+    ]
+}
+
+fn preflight_deploy() -> serde_json::Value {
+    serde_json::json!({ "kind": "preflight_approval", "category": "deploy", "action": "Deploy the site", "target": "Production", "undo": "Roll back to the last deploy", "integration_id": "vercel" })
+}
+
+/// Who decides the `deploy` gate of `lab`, from now on.
+fn decided_by(lab: &mut Lab, decides: Decides) {
+    let mut gates = default_gates();
+    gates.push(Gate { name: DEPLOY.into(), decides });
+    let (project, member) = (lab.project.clone(), lab.w.member());
+    lab.w.ok(member, Command::ProjectSetGates(ProjectSetGates { project, gates }));
+}
+
+/// Writes a yes to the first part of `ask` as an older hub kept it: by
+/// `by`, or the Hive thread `hive`, come through `through`.
+fn kept_yes(path: &std::path::Path, ask: &AskId, at: Millis, by: Option<&MemberId>, hive: Option<&ThreadId>, through: &str) {
+    let mut given = serde_json::json!({ "value": { "kind": "yes" }, "at": at, "through": through });
+    if let Some(by) = by {
+        given["by"] = serde_json::json!(by);
+    }
+    if let Some(hive) = hive {
+        given["hive"] = serde_json::json!(hive);
+    }
+    let rows = rusqlite::Connection::open(path)
+        .unwrap()
+        .execute("UPDATE r_ask SET body = json_set(body, '$.parts[0].answer', json(?1)) WHERE id = ?2", rusqlite::params![given.to_string(), ask.as_str()])
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+/// A yes the owner's assistant or Hive gave for the member, kept from
+/// before the record refused one to a part that is his alone, lifts no
+/// gate, whoever decides it: neither as the ask's last part is answered,
+/// nor as the item is claimed, started or dispatched after. The same row
+/// with his own yes on it lifts the gate.
+#[test]
+fn a_kept_yes_given_for_the_member_never_lifts_a_gate_only_his_own_may() {
+    let (mut lab, path) = disk_lab("own-yes");
+    let hive = lab.hive();
+    let owner = lab.w.owner.clone();
+    let member = lab.w.member();
+    for (policy, decides) in [("any member", Decides::Ask { member: None }), ("the named member", Decides::Ask { member: Some(owner.clone()) }), ("Hive", Decides::Hive)] {
+        decided_by(&mut lab, decides);
+        for (kind, spec) in own_yes_parts() {
+            for (whose, by, by_hive, through) in [("the assistant's", Some(&owner), None, pill_proto::ask::ASSISTANT_THROUGH), ("Hive's", None, Some(&hive), ""), ("a Hive's naming him", Some(&owner), Some(&hive), "")] {
+                let what = format!("{kind}, {whose} yes, decided by {policy}");
+                let item = parked(&mut lab, &what, &[DEPLOY], &[]);
+                let question = part("p2", serde_json::json!({ "kind": "text", "question": "Which build?" }));
+                let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![part("p1", spec.clone()), question]);
+                let now = lab.w.now;
+                kept_yes(&path, &ask, now, by, by_hive, through);
+
+                // Its last part answered now: the ask is, the gate stays.
+                lab.w.ok(member.clone(), answer(&ask, "p2", AnswerValue::Text { text: "The signed one".into() }, ""));
+                let row = lab.w.ask(&ask);
+                assert_eq!(row.state, AskState::Answered, "{what}: the premise");
+                assert!(row.parts[0].answer.as_ref().is_some_and(|given| given.value == AnswerValue::Yes && given.lapsed.is_none()), "{what}: the premise: {:?}", row.parts[0].answer);
+                assert_eq!(lab.gate(&item), vec![DEPLOY.to_owned()], "{what}: as it was answered");
+                stays_gated(&mut lab, &item, &what);
+
+                // The same row, the yes his own: the claim goes through.
+                kept_yes(&path, &ask, now, Some(&owner), None, "web");
+                let worker = lab.worker("Getting it ready");
+                lab.w.ok(World::agent(&worker), claim_cmd(&item, None));
+                assert!(lab.gate(&item).is_empty(), "{what}: his own yes lifts it");
+                assert_eq!(lab.claimer(&item), Some(worker), "{what}: claimed");
+            }
+        }
+    }
+}
+
+/// The member's own yes to a pre-flight, given in Inbox, lifts its gate and
+/// starts the task. His assistant's is refused and lifts nothing, while its
+/// yes to an ordinary approval lifts the gate still: that say is its own.
+#[test]
+fn a_preflights_gate_waits_for_the_members_own_yes_and_an_approvals_takes_his_assistants() {
+    let (mut lab, _path) = disk_lab("own-yes-given");
+    let hive = lab.hive();
+    let owner = lab.w.owner.clone();
+    let member = lab.w.member();
+    let assistant = owners_assistant(&mut lab.w);
+    for (policy, decides) in [("any member", Decides::Ask { member: None }), ("the named member", Decides::Ask { member: Some(owner.clone()) })] {
+        decided_by(&mut lab, decides);
+        let item = lab.gated(&format!("Pre-flight, {policy}"), &[DEPLOY], true, None);
+        let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![part("p1", preflight_deploy())]);
+        let refused = lab.w.refused(World::agent(&assistant), answer(&ask, "p1", AnswerValue::Yes, ""));
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("approved by the member alone")), "{policy}: {refused:?}");
+        assert_eq!(lab.gate(&item), vec![DEPLOY.to_owned()], "{policy}: his assistant's");
+        let applied = lab.w.ok(member.clone(), answer(&ask, "p1", AnswerValue::Yes, ""));
+        assert!(lab.gate(&item).is_empty() && dispatched(&applied, &item).is_some(), "{policy}: his own lifts it, and it starts");
+
+        let item = lab.gated(&format!("Approval, {policy}"), &[DEPLOY], true, None);
+        let ask = lab.raise(&hive, &item, Some(DEPLOY), vec![approve("p1", DEPLOY)]);
+        let applied = lab.w.ok(World::agent(&assistant), answer(&ask, "p1", AnswerValue::Yes, ""));
+        let given = lab.w.ask(&ask).parts[0].answer.clone().expect("answered");
+        assert_eq!((given.by.as_ref(), given.through.as_str()), (Some(&owner), pill_proto::ask::ASSISTANT_THROUGH), "{policy}: the premise: his assistant's");
+        assert!(lab.gate(&item).is_empty() && dispatched(&applied, &item).is_some(), "{policy}: an approval takes his assistant's yes");
+    }
 }
