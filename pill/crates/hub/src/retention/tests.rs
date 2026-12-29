@@ -618,21 +618,21 @@ fn a_profiles_document_purge_is_kept_from_only_by_its_own_reconnect() {
     let since = 100;
     // A sibling (B) changed since: A's copies still go; the whole
     // integration's are kept from.
-    let profiles = vec![row(b, "work", 150)];
-    let connections = vec![connection(10, 20)];
-    assert!(!reconnected_in(&connections, &profiles, "google-workspace", Some(a), since), "a sibling's change never keeps A's");
-    assert!(reconnected_in(&connections, &profiles, "google-workspace", None, since), "the whole integration's: any profile's");
+    let profiles = [row(b, "work", 150)];
+    let (kept, edited, anew) = (connection(10, 20), connection(10, 150), connection(150, 150));
+    assert!(!reconnected_in(Some(&kept), &profiles, Some(a), since), "a sibling's change never keeps A's");
+    assert!(reconnected_in(Some(&kept), &profiles, None, since), "the whole integration's: any profile's");
     // A route edited since (the connection's `updated_at`): never a reconnect of A.
-    assert!(!reconnected_in(&[connection(10, 150)], &[], "google-workspace", Some(a), since));
-    assert!(reconnected_in(&[connection(10, 150)], &[], "google-workspace", None, since));
+    assert!(!reconnected_in(Some(&edited), &[], Some(a), since));
+    assert!(reconnected_in(Some(&edited), &[], None, since));
     // A itself signed in again since, or a connection made anew: kept from.
-    assert!(reconnected_in(&connections, &[row(a, "default", 150), row(b, "work", 20)], "google-workspace", Some(a), since));
-    assert!(reconnected_in(&[connection(150, 150)], &[], "google-workspace", Some(a), since));
-    // Nothing since: purged.
-    assert!(!reconnected_in(&connections, &[row(a, "default", 20)], "google-workspace", Some(a), since));
-    assert!(!reconnected_in(&connections, &[row(a, "default", 20)], "google-workspace", None, since));
-    // Another integration's change is never this one's.
-    assert!(!reconnected_in(&connections, &[row(a, "default", 150)], "notion", None, since));
+    assert!(reconnected_in(Some(&kept), &[row(a, "default", 150), row(b, "work", 20)], Some(a), since));
+    assert!(reconnected_in(Some(&anew), &[], Some(a), since));
+    // Nothing since, or nothing there: purged.
+    for connection in [Some(&kept), None] {
+        assert!(!reconnected_in(connection, &[row(a, "default", 20)], Some(a), since));
+        assert!(!reconnected_in(connection, &[row(a, "default", 20)], None, since));
+    }
 }
 
 /// A node keeps what a call was given as its engine's envelope
@@ -1639,4 +1639,180 @@ async fn a_sweep_of_what_does_not_read_is_left_to_the_next() {
     Sweep::default().run(way).await;
     assert!(begun(), "read again: swept");
     two.stop().await;
+}
+
+/// Whether an integration was connected again is read past another's profile
+/// and connection that do not read. One of its own that does not, a sibling
+/// profile's too, is an error: never "not since", nor "since".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whether_it_was_connected_again_is_read_past_another_integrations_rows() {
+    let two = TwoProfiles::new("retention-reconnected-past").await;
+    let way = &two.hub.way;
+    let made = way.clock.now();
+    for profile in [None, Some(two.work.as_str())] {
+        for (since, again) in [(made - 1, true), (made, false)] {
+            let read = || reconnected(way, GWS, profile, since);
+            assert_eq!(read().await.unwrap(), again, "{profile:?}: the premise");
+            for table in ROWS {
+                two.spoil(table, "integration_id", ANOTHER);
+                let said = read().await;
+                two.mend(table, "integration_id", ANOTHER);
+                assert_eq!(said.unwrap_or_else(|why| panic!("{profile:?}: another's {table}: {why}")), again, "{profile:?}: another's {table}");
+            }
+            for (table, id) in two.own() {
+                two.spoil(table, "id", id);
+                let said = read().await;
+                two.mend(table, "id", id);
+                assert!(said.is_err(), "{profile:?}: its own {table} ({id}): {said:?}");
+            }
+        }
+    }
+    two.stop().await;
+}
+
+/// A Google that is never reached: a purge only lets go of its sign-in.
+struct Nowhere;
+
+impl crate::remote_mcp::Transport for Nowhere {
+    async fn send(&self, _: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+        Err("never reached".into())
+    }
+}
+
+/// What a disconnect's purge of [`GWS`] would let go of, all of it there: its
+/// provider's hold on the account (which goes with its synced documents) and
+/// what a trigger of it keeps in the hub. The job is kept, not run yet.
+struct Purging {
+    two: TwoProfiles,
+    credentials: Arc<crate::deliverable_providers::MemoryCredentials>,
+    triggers: pill_trigger_engine::TriggerStore,
+    trigger: pill_trigger_engine::TriggerKey,
+    job: RetentionJob,
+}
+
+impl Purging {
+    /// `again`: connected again since it was let go. `documents`: its synced
+    /// documents are to go too.
+    async fn new(name: &str, again: bool, documents: bool) -> Purging {
+        use crate::deliverable_providers::{google_workspace, MemoryCredentials, ProviderToken};
+        let two = TwoProfiles::new(name).await;
+        let way = &two.hub.way;
+        let credentials = MemoryCredentials::new();
+        credentials.set(google_workspace::ID, None, ProviderToken::new("ya29.test", false));
+        way.deliverable_providers().registry().register(Arc::new(google_workspace::GoogleWorkspaceProvider::new(Nowhere, credentials.clone())));
+        let triggers = pill_trigger_engine::TriggerStore::open(&way.data).unwrap();
+        let trigger = pill_trigger_engine::TriggerKey { routine: "rtn_new".into(), integration: GWS.into(), profile: "work".into(), trigger: "files.changed".into() };
+        triggers.start(&trigger, "", 1).unwrap();
+        triggers.record(&trigger, Some("c1"), &["id:1".into()], true, 1).unwrap();
+        let scope = two.scope_of(&command("integration.disconnect", json!({ "connection": two.connection }))).await.unwrap().unwrap();
+        let entry = bound_entry(way, GWS).expect("bound");
+        let mut job = new_job(way, &scope, &Matcher::for_scope(&entry, &scope, &way.custom_plugins.for_owner()), RetentionSpan::default(), documents);
+        if again {
+            job.created_at -= 1;
+        }
+        // Run by its test alone, never on the hub's own tick.
+        job.due_at += 1;
+        way.transcripts.keep_retention_job(&job).await.unwrap();
+        let purging = Purging { two, credentials, triggers, trigger, job };
+        assert_eq!(purging.owed(&purging.job), purging.two.nodes.iter().cloned().collect(), "the premise: both machines");
+        purging
+    }
+
+    async fn run(&self) -> Result<Purged, String> {
+        run_job(&self.two.hub.way, self.job.clone()).await
+    }
+
+    /// The job as it is kept now; none once it is over.
+    fn kept(&self) -> Option<RetentionJob> {
+        self.two.hub.transcripts.retention_jobs().into_iter().find(|job| job.id == self.job.id)
+    }
+
+    /// Whether its synced documents' sign-in, and its triggers' state, are there.
+    fn there(&self) -> (bool, bool) {
+        (self.credentials.holds(crate::deliverable_providers::google_workspace::ID), self.triggers.is_seen(&self.trigger, "id:1").unwrap())
+    }
+
+    fn owed(&self, job: &RetentionJob) -> HashSet<NodeId> {
+        job.triggers.as_ref().unwrap().owed.iter().cloned().collect()
+    }
+}
+
+/// A purge whose integration's own rows do not read lets go of no synced
+/// document and has no trigger forget anything: both stay to do, with why
+/// said, however often it is tried. Read again, it lets a sign-in made since
+/// be, on every machine too: none is taken for one found away, as none was
+/// ever asked. With none made since, all of it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purge_that_cannot_tell_of_a_reconnect_lets_go_of_nothing_until_it_can() {
+    for (at, (again, documents)) in [(true, true), (true, false), (false, true), (false, false)].into_iter().enumerate() {
+        for table in ROWS {
+            let case = format!("again: {again}, documents: {documents}, {table}");
+            let purging = Purging::new(&format!("retention-untold-{at}-{}", table.len()), again, documents).await;
+            let own = if table == ROWS[0] { &purging.two.home } else { &purging.two.connection };
+            purging.two.spoil(table, "id", own);
+            for _ in 0..2 {
+                let why = purging.run().await.expect_err(&case);
+                assert_eq!((why.contains("documents: "), why.contains("triggers: ")), (documents, true), "{case}: {why}");
+                assert_eq!(purging.there(), (true, true), "{case}: nothing is let go of");
+                let kept = purging.kept().unwrap_or_else(|| panic!("{case}: kept to run again"));
+                assert_eq!((kept.done.documents, kept.done.triggers, kept.reconciled), (!documents, false, false), "{case}: {kept:?}");
+                assert_eq!((purging.owed(&kept), kept.due_at), (purging.owed(&purging.job), purging.two.hub.way.clock.now() + RETRY_FIRST_MS), "{case}");
+            }
+
+            purging.two.mend(table, "id", own);
+            let said = purging.run().await;
+            let second = purging.kept().unwrap_or_else(|| panic!("{case}: kept for its second pass"));
+            assert!(second.reconciled, "{case}: {second:?}");
+            let away = second.triggers.as_ref().unwrap().nodes.len();
+            if again {
+                assert!(said.is_ok() && away == 0, "{case}: no machine is known to have been away: {said:?} {second:?}");
+                purging.run().await.unwrap_or_else(|why| panic!("{case}: its second pass asks no machine: {why}"));
+                assert!(purging.kept().is_none(), "{case}: over: {:?}", purging.kept());
+                assert_eq!(purging.there(), (true, true), "{case}: the new sign-in's stays");
+            } else {
+                assert!(said.is_err_and(|why| why.contains("2 machine(s) away")) && away == 2, "{case}: {second:?}");
+                assert_eq!(purging.there(), (!documents, false), "{case}: gone");
+            }
+            purging.two.stop().await;
+        }
+    }
+}
+
+/// Another integration's rows that do not read never have a purge let go of a
+/// sign-in made since, nor keep it from its end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purge_lets_a_reconnect_be_past_another_integrations_rows() {
+    let purging = Purging::new("retention-purge-past", true, true).await;
+    ROWS.iter().for_each(|table| purging.two.spoil(table, "integration_id", ANOTHER));
+    for pass in ["first", "second"] {
+        purging.run().await.unwrap_or_else(|why| panic!("{pass}: {why}"));
+        assert_eq!(purging.there(), (true, true), "{pass}: the new sign-in's stays");
+    }
+    assert!(purging.kept().is_none(), "over: {:?}", purging.kept());
+    purging.two.stop().await;
+}
+
+/// A machine that is back is asked nothing of what its triggers keep while
+/// whether the integration was connected again cannot be told: it owes it
+/// still, and is asked once it can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_returning_machine_is_asked_nothing_while_a_reconnect_cannot_be_told() {
+    for table in ROWS {
+        let mut purging = Purging::new(&format!("retention-back-untold-{}", table.len()), false, true).await;
+        // One no longer paired: asked, it owes nothing at once.
+        let gone: NodeId = "nod_01JD0000000000000000000009".parse().unwrap();
+        let triggers = purging.job.triggers.as_mut().unwrap();
+        triggers.nodes.push(gone.clone());
+        triggers.owed.push(gone.clone());
+        let way = &purging.two.hub.way;
+        way.transcripts.keep_retention_job(&purging.job).await.unwrap();
+        let own = if table == ROWS[0] { &purging.two.home } else { &purging.two.connection };
+        purging.two.spoil(table, "id", own);
+        purge_triggers_on(way, &gone).await;
+        assert_eq!(purging.kept().unwrap(), purging.job, "{table}: as it was");
+        purging.two.mend(table, "id", own);
+        purge_triggers_on(way, &gone).await;
+        assert_eq!(purging.owed(&purging.kept().unwrap()), purging.two.nodes.iter().cloned().collect(), "{table}: asked");
+        purging.two.stop().await;
+    }
 }

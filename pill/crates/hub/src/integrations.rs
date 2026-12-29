@@ -7713,8 +7713,10 @@ async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&Thread
     let (row, connection) = way
         .record
         .read(move |store| {
-            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
-            let profiles: Vec<IntegrationProfileRow> = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == key).collect();
+            // Its own alone: another integration's that does not read never
+            // refuses this one's step.
+            let connection = store.integration_connection_of(&key)?;
+            let profiles = store.integration_profiles_of(&key)?;
             let mut row = named.as_deref().map(|named| profiles.into_iter().find(|p| p.id.as_str() == named || p.slug == named));
             if let (Some(thread), Some(Some(found))) = (by.as_ref(), row.as_ref()) {
                 if !crate::reads::thread_sees_integration_profile(store, thread, found)? {
@@ -7756,8 +7758,8 @@ async fn default_kept(way: &WayIn, target: &Target) -> Result<Option<Option<Node
     let key = target.entry.id.clone();
     way.record
         .read(move |store| {
-            let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == key && p.slug == DEFAULT_PROFILE) else { return Ok(None) };
-            let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+            let Some(row) = store.integration_profiles_of(&key)?.into_iter().find(|p| p.slug == DEFAULT_PROFILE) else { return Ok(None) };
+            let connection = store.integration_connection_of(&row.integration_id)?;
             Ok(Some(pair_node(connection.as_ref(), Some(&row))))
         })
         .await
@@ -8382,7 +8384,7 @@ async fn not_added_yet(way: &WayIn, entry: &Entry) -> Result<(), pill_proto::Rej
 async fn connection_for(way: &WayIn, integration: &str) -> Result<Option<IntegrationConnectionRow>, pill_proto::Rejected> {
     let key = integration.to_owned();
     way.record
-        .read(move |store| Ok(store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key)))
+        .read(move |store| store.integration_connection_of(&key))
         .await
         .map_err(|err| pill_proto::Rejected::Failed { error: err.to_string() })
 }
@@ -17168,6 +17170,11 @@ pub(crate) mod tests {
                     self.keep(&integration_id, &profile, &value);
                     IntegrationResult::SecretsSaved { saved: secrets.0.keys().cloned().collect() }
                 }
+                IntegrationOp::ProfileSecretClear { integration_id, profile, keys } => {
+                    note(format!("clear {profile}"));
+                    self.kept.lock().unwrap().remove(&(integration_id, profile));
+                    IntegrationResult::SecretsCleared { cleared: keys }
+                }
                 IntegrationOp::Exec { run, .. } => {
                     let read = self.kept(&run.integration_id, &run.profile).unwrap_or_else(|| "nothing".into());
                     note(format!("run {}: {read}", run.profile));
@@ -18860,6 +18867,115 @@ pub(crate) mod tests {
         assert_eq!(alerts().await, [false], "a project that is gone is not open work");
         drops(&client);
         assert_eq!(alerts().await, [true], "given to nobody that is there");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Clearing a profile's secrets, signing one out and removing a plugin are
+    /// read past another integration's profile and connection that do not read.
+    /// One of its own that does not read refuses each, with nothing changed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_clear_a_sign_out_and_a_plugins_removal_are_read_past_another_integrations_rows() {
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        const PLUGIN: &str = "com.example.lost";
+        let (dir, hub, actor, node, row) = wiped_hub_of("let-go-past", DEFAULT_PROFILE).await;
+        let (way, machine) = (&hub.way, Machine::connect(&hub, &node, 1));
+        let Actor::Member { member } = &actor else { panic!("{actor:?}") };
+        crate::remote_mcp_oauth::tests::another_profile(way, member, "better-stack").await;
+        send_wiped(&hub, &actor, "connect-plugin", json!({ "name": "integration.connect", "args": { "integration_id": PLUGIN, "tier": "custom", "default_node": node } })).await;
+        let path = hub.config.record_path();
+        let spoil = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
+        let mend = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
+        let (named, unnamed) = (json!({ "integration_id": "github", "profile_id": DEFAULT_PROFILE }), json!({ "integration_id": "github" }));
+        let clear = || setup_command(way, &actor, SECRET_CLEAR_COMMAND, &named);
+        // The profile a sign-out that names none is of, as its step finds it.
+        let signs_out = async || {
+            let target = target_of(way, &unnamed, false).await?;
+            let kept = default_kept(way, &target).await?;
+            Ok::<_, pill_proto::Rejected>((kept, target_of(way, &naming_default(&unnamed), true).await?.row.map(|row| row.id)))
+        };
+        let plugin = json!({ "plugin": PLUGIN });
+        let removes_plugin = || plugin_command(way, &actor, PLUGIN_REMOVE_COMMAND, &plugin);
+
+        for table in ROWS {
+            machine.keep("github", DEFAULT_PROFILE, "secret-P");
+            // Read before its own row is spoiled: what is asked of it then.
+            let unnamed_target = target_of(way, &unnamed, false).await.unwrap();
+            spoil(table, "github");
+            let (cleared, signed_out, kept) = (clear().await, signs_out().await, default_kept(way, &unnamed_target).await);
+            mend(table, "github");
+            assert!(matches!(cleared, Err(pill_proto::Rejected::Failed { .. })), "its own {table}: {cleared:?}");
+            assert!(matches!(signed_out, Err(pill_proto::Rejected::Failed { .. })), "its own {table}: {signed_out:?}");
+            assert!(matches!(kept, Err(pill_proto::Rejected::Failed { .. })), "its own {table}: {kept:?}");
+            assert_eq!(machine.kept("github", DEFAULT_PROFILE).as_deref(), Some("secret-P"), "its own {table}: as it was");
+
+            spoil(table, "better-stack");
+            let (cleared, signed_out) = (clear().await, signs_out().await);
+            mend(table, "better-stack");
+            let cleared = cleared.unwrap_or_else(|why| panic!("another's {table}: {why:?}")).output;
+            assert!(matches!(cleared, pill_proto::Output::IntegrationSecretsCleared { ok: true, .. }), "another's {table}: {cleared:?}");
+            assert_eq!(machine.kept("github", DEFAULT_PROFILE), None, "another's {table}: cleared");
+            assert_eq!(signed_out.unwrap_or_else(|why| panic!("another's {table}: {why:?}")), (Some(Some(node.clone())), Some(row.id.clone())), "another's {table}");
+        }
+
+        spoil(ROWS[1], PLUGIN);
+        let refused = removes_plugin().await;
+        mend(ROWS[1], PLUGIN);
+        assert!(matches!(refused, Err(pill_proto::Rejected::Failed { .. })), "its own connection: {refused:?}");
+        assert!(connection_for(way, PLUGIN).await.unwrap().is_some(), "connected still");
+        ROWS.iter().for_each(|table| spoil(table, "better-stack"));
+        let removed = removes_plugin().await.unwrap_or_else(|why| panic!("another's: {why:?}")).output;
+        assert!(matches!(&removed, pill_proto::Output::IntegrationPluginRemoved { id } if id == PLUGIN), "{removed:?}");
+        assert!(connection_for(way, PLUGIN).await.unwrap().is_none(), "gone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A step that lets go of what cannot be read is refused before it runs,
+    /// and why is the owner's alone to hear: anyone else is told it is the
+    /// owner's, as the step itself tells them. Another integration's rows that
+    /// do not read leave the step to answer for itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_step_whose_scope_does_not_read_is_refused_to_its_owner_and_never_told_to_another() {
+        use pill_proto::Rejected;
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        const GWS: &str = "google-workspace";
+        let (dir, hub, owner) = crate::remote_mcp_oauth::tests::a_hub("unrecorded-unread", None).await;
+        let way = &hub.way;
+        let Actor::Member { member } = &owner else { panic!("{owner:?}") };
+        for integration in [GWS, "better-stack"] {
+            crate::remote_mcp_oauth::tests::another_profile(way, member, integration).await;
+        }
+        assert!(crate::retention::bound_entry(way, GWS).is_some(), "the premise: it bounds what is kept");
+        let path = hub.config.record_path();
+        let spoil = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
+        let mend = |table: &str, integration: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
+        let thread = Actor::Thread { thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap() };
+        let stranger = Actor::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5F09".parse().unwrap() };
+        // Each is one its step refuses in words of its own, before it reads any
+        // of these rows: told of the record instead, the step never ran.
+        let steps = [
+            (SECRET_CLEAR_COMMAND, json!({ "integration_id": GWS, "profile_id": "home", "node_id": "nowhere" }), &ROWS[..]),
+            (OWNER_STEP_COMMAND, json!({ "integration_id": GWS, "step": "logout", "code": "1234" }), &ROWS[..]),
+            // It reads the connection: with that spoiled the two read alike.
+            (PLUGIN_REMOVE_COMMAND, json!({ "plugin": GWS }), &ROWS[..1]),
+        ];
+        for (name, args, tables) in &steps {
+            for table in *tables {
+                spoil(table, GWS);
+                let step = unrecorded_step(way, &owner, name, args).await;
+                let (told, by_thread, by_stranger) = (unrecorded(way, &owner, name, args).await, unrecorded(way, &thread, name, args).await, unrecorded(way, &stranger, name, args).await);
+                mend(table, GWS);
+                assert!(matches!(step, Some(Err(Rejected::Invalid { .. }))), "{name}, {table}: the premise: {step:?}");
+                assert!(matches!(told, Some(Err(Rejected::Failed { .. }))), "{name}, {table}: {told:?}");
+                assert!(matches!(&by_thread, Some(Err(Rejected::MembersOnly { command })) if command == name), "{name}, {table}: {by_thread:?}");
+                assert!(matches!(by_stranger, Some(Err(Rejected::NotAllowed { .. }))), "{name}, {table}: {by_stranger:?}");
+            }
+            ROWS.iter().for_each(|table| spoil(table, "better-stack"));
+            let told = unrecorded(way, &owner, name, args).await;
+            ROWS.iter().for_each(|table| mend(table, "better-stack"));
+            assert!(matches!(told, Some(Err(Rejected::Invalid { .. }))), "{name}: another's: {told:?}");
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

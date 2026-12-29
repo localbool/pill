@@ -116,7 +116,7 @@ pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::Threa
     let (row, at) = way
         .record
         .read(move |store| {
-            let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|p| p.integration_id == key && (p.id.as_str() == named || p.slug == named)) else { return Ok(None) };
+            let Some(row) = store.integration_profiles_of(&key)?.into_iter().find(|p| p.id.as_str() == named || p.slug == named) else { return Ok(None) };
             let at = crate::integrations::health::checked_at(store, &row)?;
             Ok(Some((row, at)))
         })
@@ -437,6 +437,42 @@ mod tests {
         assert_eq!(tested(&hub.way, &target).await, Tested::Passed(2));
         assert!(tokens.seen().is_empty(), "{:?}", tokens.seen());
         assert!(probe.seen().iter().any(|what| what == "tools/list"), "{:?}", probe.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hosted server's API key is cleared past another integration's profile
+    /// and connection that do not read. One of its own that does not read
+    /// refuses it, and the key stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_is_cleared_past_another_integrations_rows() {
+        use crate::remote_mcp_oauth::tests::{a_hub, another_profile, in_one_row};
+        const OWN: &str = "browser-use-cloud";
+        let (dir, hub, owner) = a_hub("mcp-key-clear-past", None).await;
+        let pill_proto::Actor::Member { member } = &owner else { panic!("{owner:?}") };
+        let key = another_profile(&hub.way, member, OWN).await;
+        another_profile(&hub.way, member, "better-stack").await;
+        let path = hub.config.record_path();
+        let spoil = |table: &str, integration: &str| in_one_row(&path, &format!("UPDATE {table} SET body = '~' || body WHERE integration_id = '{integration}'"));
+        let mend = |table: &str, integration: &str| in_one_row(&path, &format!("UPDATE {table} SET body = substr(body, 2) WHERE integration_id = '{integration}'"));
+        let named = json!({ "integration_id": OWN, "profile_id": "home", "secrets": { "api_key": "bu_0123456789abcdef" } });
+        let clear = || setup(&hub.way, &owner, SECRET_CLEAR_COMMAND, &named);
+        for table in ["r_integration_profile", "r_integration_connection"] {
+            setup(&hub.way, &owner, SECRET_SET_COMMAND, &named).await.expect("kept").expect("the hub's own");
+            assert!(store(&hub.way).holds(&key), "{table}: the premise");
+            spoil(table, OWN);
+            let refused = clear().await;
+            mend(table, OWN);
+            assert!(matches!(refused, Err(Rejected::Failed { .. })), "its own {table}: {refused:?}");
+            assert!(store(&hub.way).holds(&key), "its own {table}: kept");
+
+            spoil(table, "better-stack");
+            let cleared = clear().await;
+            mend(table, "better-stack");
+            let cleared = cleared.unwrap_or_else(|why| panic!("another's {table}: {why:?}")).expect("the hub's own");
+            assert!(matches!(&cleared, Output::IntegrationSecretsCleared { ok: true, cleared_keys } if cleared_keys == &["api_key"]), "another's {table}: {cleared:?}");
+            assert!(!store(&hub.way).holds(&key), "another's {table}: cleared");
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1205,30 +1205,27 @@ async fn purge_triggers(way: &WayIn, integration_id: &str, purge: &mut TriggerPu
 /// again after its secrets were cleared, say), or a connection made anew; a
 /// sibling profile's change, or a route's, never keeps the removed one's
 /// copies.
-async fn reconnected(way: &WayIn, integration_id: &str, profile_id: Option<&str>, since: Millis) -> bool {
+///
+/// Read from its integration's rows alone: another's that does not read is no
+/// error. One of its own that does not is, never "not since": the new
+/// sign-in's would be let go of.
+async fn reconnected(way: &WayIn, integration_id: &str, profile_id: Option<&str>, since: Millis) -> Result<bool, crate::record::RecordError> {
     let id = integration_id.to_owned();
     let profile = profile_id.map(str::to_owned);
     way.record
         .read(move |store| {
-            let connections = store.all::<pill_proto::IntegrationConnectionRow>()?;
-            let profiles = store.all::<pill_proto::IntegrationProfileRow>()?;
-            Ok(reconnected_in(&connections, &profiles, &id, profile.as_deref(), since))
+            let connection = store.integration_connection_of(&id)?;
+            let profiles = store.integration_profiles_of(&id)?;
+            Ok(reconnected_in(connection.as_ref(), &profiles, profile.as_deref(), since))
         })
         .await
-        .unwrap_or(false)
 }
 
-/// [`reconnected`], over the rows as the record holds them.
-fn reconnected_in(connections: &[pill_proto::IntegrationConnectionRow], profiles: &[pill_proto::IntegrationProfileRow], integration_id: &str, profile_id: Option<&str>, since: Millis) -> bool {
+/// [`reconnected`], over its integration's rows as the record holds them.
+fn reconnected_in(connection: Option<&pill_proto::IntegrationConnectionRow>, profiles: &[pill_proto::IntegrationProfileRow], profile_id: Option<&str>, since: Millis) -> bool {
     match profile_id {
-        None => {
-            connections.iter().any(|c| c.integration_id == integration_id && c.enabled && (c.created_at > since || c.updated_at > since))
-                || profiles.iter().any(|p| p.integration_id == integration_id && (p.created_at > since || p.updated_at > since))
-        }
-        Some(profile) => {
-            connections.iter().any(|c| c.integration_id == integration_id && c.enabled && c.created_at > since)
-                || profiles.iter().any(|p| p.integration_id == integration_id && p.id.as_str() == profile && (p.created_at > since || p.updated_at > since))
-        }
+        None => connection.is_some_and(|c| c.enabled && (c.created_at > since || c.updated_at > since)) || profiles.iter().any(|p| p.created_at > since || p.updated_at > since),
+        Some(profile) => connection.is_some_and(|c| c.enabled && c.created_at > since) || profiles.iter().any(|p| p.id.as_str() == profile && (p.created_at > since || p.updated_at > since)),
     }
 }
 
@@ -1313,15 +1310,19 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
         }
     }
     // 3. Synced documents (DL-4): never once connected again since, which
-    // would let go of the new sign-in.
-    if !job.documents || (!job.done.documents && reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await) {
+    // would let go of the new sign-in, nor while that cannot be told.
+    if !job.documents {
         job.done.documents = true;
     } else if !job.done.documents {
-        match way.deliverable_providers().purge_for_integration(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.scope.include_bare).await {
-            Ok(report) => {
-                done.documents = report.deliverables;
-                job.done.documents = true;
-            }
+        match reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await {
+            Ok(true) => job.done.documents = true,
+            Ok(false) => match way.deliverable_providers().purge_for_integration(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.scope.include_bare).await {
+                Ok(report) => {
+                    done.documents = report.deliverables;
+                    job.done.documents = true;
+                }
+                Err(err) => failed.push(format!("documents: {err}")),
+            },
             Err(err) => failed.push(format!("documents: {err}")),
         }
     }
@@ -1338,39 +1339,48 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
     // triggers may have begun anywhere, and would be made to start afresh: the
     // first pass then asks nobody, here or on a machine. The second asks the
     // machines alone that were found away since it was let go, and not
-    // reached: what they keep is the old sign-in's still.
+    // reached: what they keep is the old sign-in's still. While that cannot be
+    // told, neither asks anybody.
+    let mut untried = false;
     if !job.done.triggers {
-        let again = reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await;
         match job.triggers.as_mut() {
             None => job.done.triggers = true,
-            Some(purge) if again && !job.reconciled => {
-                // Never tried before, none is known to have been away.
-                if job.attempts == 0 {
-                    purge.owed.clear();
+            Some(purge) => match reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await {
+                Ok(true) if !job.reconciled => {
+                    // Never tried before, none is known to have been away.
+                    if job.attempts == 0 {
+                        purge.owed.clear();
+                    }
+                    job.done.triggers = true;
                 }
-                job.done.triggers = true;
-            }
-            Some(purge) => {
-                if again {
-                    let TriggerPurge { nodes, owed, .. } = purge;
-                    owed.retain(|node| nodes.contains(node));
+                Ok(again) => {
+                    if again {
+                        let TriggerPurge { nodes, owed, .. } = purge;
+                        owed.retain(|node| nodes.contains(node));
+                    }
+                    match purge_triggers(way, &job.scope.integration_id, purge, !again).await {
+                        Ok(()) => job.done.triggers = true,
+                        Err(err) => failed.push(format!("triggers: {err}")),
+                    }
+                    if job.reconciled {
+                        let TriggerPurge { nodes, owed, .. } = purge;
+                        nodes.retain(|node| owed.contains(node));
+                    }
                 }
-                match purge_triggers(way, &job.scope.integration_id, purge, !again).await {
-                    Ok(()) => job.done.triggers = true,
-                    Err(err) => failed.push(format!("triggers: {err}")),
+                Err(err) => {
+                    untried = !job.reconciled && job.attempts == 0;
+                    failed.push(format!("triggers: {err}"));
                 }
-                if job.reconciled {
-                    let TriggerPurge { nodes, owed, .. } = purge;
-                    nodes.retain(|node| owed.contains(node));
-                }
-            }
+            },
         }
     }
     let rest = job.done.transcripts && job.done.record && job.done.documents && job.done.sessions;
     let all = rest && job.done.triggers;
     // A machine away holds back only what it is itself still to forget, never
-    // the second pass over all the rest.
-    if rest && !job.reconciled {
+    // the second pass over all the rest. A first pass that never came to ask
+    // them does: what it owes would be taken for machines found away, and the
+    // second would ask them over a sign-in made since.
+    if rest && !job.reconciled && !untried {
         // Once more in a while: a call in flight as it ran, a write a node
         // deferred. Synced documents were let go of already: never again,
         // over a sign-in made since.
@@ -1398,7 +1408,10 @@ async fn run_stages(way: &WayIn, job: &mut RetentionJob) -> Result<Purged, Strin
         }
         way.transcripts.drop_retention_job(&job.id).await;
     } else {
-        job.attempts += 1;
+        // Nor is it a try, by which they would be taken for that too.
+        if !untried {
+            job.attempts += 1;
+        }
         let wait = RETRY_FIRST_MS.saturating_mul(1 << job.attempts.min(10).saturating_sub(1)).min(RETRY_MOST_MS);
         job.due_at = now + wait;
         way.transcripts.keep_retention_job(job).await?;
@@ -1678,8 +1691,13 @@ async fn purge_triggers_on(way: &WayIn, node: &NodeId) {
             continue;
         }
         if let Some(mut job) = way.transcripts.retention_jobs().into_iter().find(|job| job.id == id).filter(|job| owes_triggers(job, node)) {
-            // As the first pass itself does ([`run_stages`]).
-            let left = !job.reconciled && reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await;
+            // As the first pass itself does ([`run_stages`]): not asked, and
+            // owed still, while whether it was connected again cannot be told.
+            let left = !job.reconciled
+                && reconnected(way, &job.scope.integration_id, job.scope.profile_id.as_deref(), job.created_at).await.unwrap_or_else(|err| {
+                    eprintln!("pill-hub: a returning machine was not asked to forget what its triggers keep, as the record could not be read: {err}");
+                    true
+                });
             if let Some(purge) = job.triggers.as_mut().filter(|_| !left) {
                 let mut its = TriggerPurge { owed: vec![node.clone()], ..purge.clone() };
                 if purge_triggers(way, &job.scope.integration_id, &mut its, false).await.is_ok() {

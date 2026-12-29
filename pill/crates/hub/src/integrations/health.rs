@@ -1569,7 +1569,7 @@ impl IntegrationHealth {
 /// Where `row` stands now ([`IntegrationCheckedAt`]), for a check about to
 /// begin.
 pub(crate) fn checked_at(store: &SqliteStore, row: &IntegrationProfileRow) -> Result<IntegrationCheckedAt, StoreError> {
-    let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
+    let connection = store.integration_connection_of(&row.integration_id)?;
     Ok(IntegrationCheckedAt::of(connection.as_ref(), row))
 }
 
