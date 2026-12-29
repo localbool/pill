@@ -6054,7 +6054,8 @@ fn refused_tool(name: &str, among: &[ToolSpec], built_in: &[ToolSpec], caller: &
 /// letters, are often tools that change things: `item_close`). Only ever a
 /// tool in `among`: no caller is told of one it may not call. None for a
 /// name that, written plainly, is one of `among` (`Threads_Search`,
-/// `places-list`): the nearest names lead with it. A retired playbook tool
+/// `places-list`), or is one but for its noun's number (`thread_search`,
+/// `threads_find`): the nearest names lead with it. A retired playbook tool
 /// ([`RETIRED_TOOLS`]) says where playbooks are now, by who asks: a
 /// project's thread (its Hive or a role's) is told the tool that writes one
 /// in its wiki, else the one that reads them; a thread outside every
@@ -6128,6 +6129,10 @@ fn lookup_hint(name: &str, among: &[ToolSpec], caller: &AssistantCaller) -> Opti
     }
     let (singular, collection, prefix) = LOOKUP_NOUNS.iter().find(|(one, many, _)| noun == *one || noun == *many)?;
     if LOOKUP_VERBS_NOT_ROWS.iter().any(|(one, verbs)| one == singular && verbs.contains(&verb)) {
+        return None;
+    }
+    // A held tool's name but for its noun's number: that tool, not its rows.
+    if has(&format!("{singular}_{verb}")) || has(&format!("{collection}_{verb}")) {
         return None;
     }
     let one_row = match prefix {
@@ -16657,6 +16662,34 @@ pub(crate) mod tests {
             assert!(!said.contains("record_rows"), "{said}");
             assert!(said.contains(&format!("; nearest of yours: `{real}` (")), "{said}");
         }
+        // One but for its noun's number is that tool too, where it is held;
+        // where it is not, its rows, and the tool is never named.
+        for (held, caller) in [(&hive, AssistantCaller::Hive), (&worker, WORKER)] {
+            for (asked, real, collection) in [
+                ("thread_search", "threads_search", "threads"),
+                ("Thread-Search", "threads_search", "threads"),
+                ("threads_find", "thread_find", "threads"),
+                ("Threads.Find", "thread_find", "threads"),
+                ("place_list", "places_list", "places"),
+                ("Place.List", "places_list", "places"),
+                ("model_search", MODELS_SEARCH, "models"),
+                ("Model-Search", MODELS_SEARCH, "models"),
+            ] {
+                // Searching models.dev is the Hive's: a worker reads the rows.
+                let holds = held.iter().any(|tool| tool.name == real);
+                assert_eq!(holds, real != MODELS_SEARCH || caller == AssistantCaller::Hive, "{real}: {caller:?}");
+                if holds {
+                    assert_eq!(lookup_hint(asked, held, &caller), None, "{asked}: {caller:?}");
+                    let said = not_one_of(asked, held, &caller);
+                    assert!(!said.contains("record_rows"), "{said}");
+                    assert!(said.starts_with(&format!("`{asked}` is not one of this thread's tools; nearest of yours: `{real}` (")), "{said}");
+                }
+                let without: Vec<ToolSpec> = held.iter().filter(|tool| tool.name != real).cloned().collect();
+                let said = not_one_of(asked, &without, &caller);
+                assert!(said.starts_with(&format!("`{asked}` is not one of this thread's tools: use `record_rows` with `collection: \"{collection}\"`")), "{said}");
+                assert!(!said.contains(&format!("`{real}`")), "{said}");
+            }
+        }
         // Names that read no rows are as they were.
         for asked in ["item_close", "itemget", "item_get_all", "wiki_get", "queue_run_nxt"] {
             assert!(!not_one_of(asked, &hive, &AssistantCaller::Hive).contains("use `record_rows`"), "{asked}");
@@ -16858,9 +16891,12 @@ pub(crate) mod tests {
             }
             for asked in [format!("{one}_list"), format!("{many}_list"), format!("{one}_get"), format!("{many}_search")] {
                 let said = lookup_hint(&asked, &hive, &AssistantCaller::Hive);
-                // A real tool's name (`places_list`, `threads_search`) and a
-                // job's state by name say no rows.
-                if !JOB_STATUS_NAMES.contains(&asked.as_str()) && !hive.iter().any(|spec| spec.name == asked) {
+                // A real tool's name (`places_list`, `threads_search`), one
+                // but for its noun's number (`place_list`), and a job's
+                // state by name say no rows.
+                let verb = asked.rsplit_once('_').unwrap().1;
+                let real = [one, many].iter().any(|noun| hive.iter().any(|spec| spec.name == format!("{noun}_{verb}")));
+                if !JOB_STATUS_NAMES.contains(&asked.as_str()) && !real {
                     assert!(said.as_deref().is_some_and(|hint| hint.contains(&format!("collection: \"{many}\""))), "{asked}: {said:?}");
                 }
                 let said = lookup_hint(&asked, &without, &AssistantCaller::Hive);
