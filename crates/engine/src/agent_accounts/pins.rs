@@ -134,7 +134,7 @@ impl AgentAccounts {
         match account.harness {
             HarnessId::ClaudeCode => self
                 .read_slot(account.harness, &account.id)
-                .is_some_and(|slot| slot.credentials.get("claudeAiOauth").is_some())
+                .is_some_and(|slot| super::has_claude_login(&slot.credentials))
                 .then_some("env"),
             HarnessId::Muse if account.id != OWN_LOGIN => {
                 self.read_slot(account.harness, &account.id).is_some().then_some("root")
