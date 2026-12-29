@@ -183,14 +183,17 @@ function namesASite(hostname: string): boolean {
 const same = (a: LinkFrom, b: LinkFrom | null): boolean => !!b && a.member === b.member && a.page === b.page && a.version === b.version && a.since === b.since;
 
 /** Opens an address the bridge checked, for the View on screen: at once where its site is allowed, else once the member says so. */
-export function makeLinks(d: LinkDeps): (url: string) => Promise<boolean> {
+export function makeLinks(d: LinkDeps): (url: string, pressed: () => Promise<void>) => Promise<boolean> {
   const store = d.store === undefined ? deviceStore() : d.store;
-  return async (url) => {
+  return async (url, pressed) => {
     const from = d.from();
     if (!from) return false;
     const { host, hostname } = new URL(url);
     // Pill's own pages are opened by what they show, never by an address: one may pair a device or act as it opens.
     if (isPills(url, d.own())) throw new Error("pill.open opens Pill's own pages by their kind and id, not by an address");
+    await pressed();
+    // Another version may have come meanwhile, and what its author is allowed is not this one's.
+    if (!same(from, d.from())) return false;
     const keep = known(from) && namesASite(hostname) && d.opensUnasked();
     if (keep && allows(store, from, host)) return d.open(url);
     return d.ask({ host, url, keep }, (choice) => {

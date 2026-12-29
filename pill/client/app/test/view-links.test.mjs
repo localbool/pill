@@ -227,7 +227,7 @@ test("the host: only where the hub says so, and only while the browser says a pr
   const inPill = [];
   const parts = { view: () => ({ id: "spg_1", version: 1 }), route: { get: () => ({}), set() {}, subscribe: () => () => {} }, menu: async () => null, confirm: async () => false, select: async () => null, open: (t) => inPill.push(t) };
   let offered = false;
-  const host = H.makeHost({ ...parts, link: { offered: () => offered, open: async (url) => (opened.push(url), true) } });
+  const host = H.makeHost({ ...parts, link: { offered: () => offered, open: async (url, pressed) => (await pressed(), opened.push(url), true) } });
   const url = { kind: "url", id: PR };
   try {
     say({ userActivation: { isActive: true } });
@@ -236,12 +236,20 @@ test("the host: only where the hub says so, and only while the browser says a pr
     offered = true;
     assert.equal(await host.open(url), true);
     say({ userActivation: { isActive: false } });
-    assert.throws(() => host.open(url), /only from a tap or a key press/);
+    await assert.rejects(host.open(url), /only from a tap or a key press/);
     say({});
-    assert.throws(() => host.open(url), /only from a tap or a key press/, "a browser that does not say is no press, though a copy takes it for one");
+    await assert.rejects(host.open(url), /only from a tap or a key press/, "a browser that does not say is no press, though a copy takes it for one");
     assert.equal(H.userActive(), true);
+    // Chromium's word of a press in the frame may come after the frame's own.
+    const late = { isActive: false };
+    say({ userActivation: late });
+    const waits = host.open(url);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(opened.length, 1, "nothing before the browser says so");
+    late.isActive = true;
+    assert.equal(await waits, true);
     host.open({ kind: "thread", id: "thr_1" });
-    assert.deepEqual([opened, inPill], [[PR], [{ kind: "thread", id: "thr_1" }]]);
+    assert.deepEqual([opened, inPill], [[PR, PR], [{ kind: "thread", id: "thr_1" }]]);
   } finally {
     if (was) Object.defineProperty(globalThis, "navigator", was);
     else delete globalThis.navigator;
@@ -260,8 +268,8 @@ const FROM = { member: "mem_1", page: "spg_1", version: 1, since: 1 };
 function links(at, say, store = memory()) {
   const asked = [];
   const opened = [];
-  const seen = { at, say, unasked: true, own: [] };
-  const open = L.makeLinks({
+  const seen = { at, say, unasked: true, own: [], pressed: async () => {} };
+  const go = L.makeLinks({
     from: () => seen.at,
     ask: async (a, go) => {
       asked.push(a);
@@ -273,6 +281,7 @@ function links(at, say, store = memory()) {
     own: () => seen.own,
     store,
   });
+  const open = (url) => go(url, () => seen.pressed());
   return { open, asked, opened, seen, store };
 }
 
@@ -292,6 +301,20 @@ test("Open is for once; Always from this view is never asked again, for that hos
     assert.equal(l.asked.at(-1).host, new URL(other).host, "asked about by its own host");
   }
   assert.deepEqual(l.opened, [PR, PR, PR, "https://github.com/another"], "Cancel opens nothing");
+});
+
+test("nothing is asked or opened before the press is known, nor for a View that moved on by then", async () => {
+  const l = links(FROM, "always");
+  assert.equal(await l.open(PR), true);
+  l.seen.pressed = async () => { throw new Error("no press"); };
+  await assert.rejects(l.open(PR), /no press/, "allowed or not");
+  await assert.rejects(l.open("https://example.com/"), /no press/);
+  // Another author's version, itself allowed the site, comes as the last one's press is waited for.
+  const theirs = { ...FROM, version: 2, since: 2 };
+  L.allow(l.store, theirs, "github.com");
+  l.seen.pressed = async () => void (l.seen.at = theirs);
+  assert.equal(await l.open(PR), false);
+  assert.deepEqual([l.asked.length, l.opened], [1, [PR]]);
 });
 
 test("what is allowed is the member's own, for one View, and goes as someone else publishes it", async () => {
