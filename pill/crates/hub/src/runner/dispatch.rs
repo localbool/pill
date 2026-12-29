@@ -565,10 +565,15 @@ impl DispatchPreps {
     }
 
     /// Whether what is kept here for `thread` is `turn`'s, sent before or
-    /// not: by what is held for it, where it waits with its row never read.
+    /// not: by what is held for it, where its row was never read, whether it
+    /// is being looked at or waits.
     pub(super) fn is_of(&self, thread: &ThreadId, turn: Option<&str>) -> bool {
-        if let Some(waiting) = self.waiting.get(thread).filter(|waiting| waiting.key.is_none()) {
-            return turn.is_some() && waiting.held.iter().any(|held| held.event.detail["turn"].as_str() == turn);
+        let unread = match self.flight.get(thread) {
+            Some(prep) => prep.key.is_none().then_some(&prep.ask.held),
+            None => self.waiting.get(thread).filter(|waiting| waiting.key.is_none()).map(|waiting| &waiting.held),
+        };
+        if let Some(held) = unread {
+            return turn.is_some() && held.iter().any(|held| held.event.detail["turn"].as_str() == turn);
         }
         self.kept(thread).is_some_and(|(key, _)| key.turn.as_ref().map(pill_proto::TurnId::as_str) == turn)
     }
@@ -3123,6 +3128,10 @@ impl Runner {
     /// tells it what it is asked, and an answer is queued for good. Nor one
     /// of a turn whose row was never read and that its node has already:
     /// there is no start for it to go behind.
+    ///
+    /// A stop held for a turn never read, told now, ends that turn here: its
+    /// steers are then held as a stopped turn's are ([`Runner::tell_stopped`])
+    /// at once, not once its end is heard of, which a look may come before.
     async fn keep_for_waiting(&mut self, thread: &ThreadId, waiting: Waiting) {
         let Waiting { key, resent, held } = waiting;
         let nowhere = self.waiting.contains_key(thread);
@@ -3134,8 +3143,13 @@ impl Runner {
             EventKind::ThreadSteered => !nowhere && !on_node(&held.event),
             _ => false,
         });
+        let stop = now.iter().find(|held| unread && held.event.kind == EventKind::ThreadInterruptAsked).and_then(|held| held.event.detail["turn"].as_str().and_then(|turn| pill_proto::TurnId::parse(turn).ok()));
         self.tell_held(thread, now).await;
         if !keep.is_empty() {
+            if stop.is_some() && self.is_user_stopped(thread, stop.as_ref()) && self.thread(thread).await.is_some_and(|row| row.turn != stop) {
+                Box::pin(self.tell_stopped(thread, keep)).await;
+                return;
+            }
             self.chunked.preps.waiting.insert(thread.clone(), Waiting { key, resent, held: keep });
             self.keep_on_disk(thread).await;
         }
@@ -8752,9 +8766,10 @@ mod tests {
 
     /// A turn that waits with its row never read is told by the steers held
     /// for it, so its end lets go of them; it takes more steers behind those,
-    /// and no stop. One whose row was read is told by that alone.
-    #[test]
-    fn a_turn_never_read_is_told_by_what_is_held_for_it() {
+    /// and no stop. So it is told as it is looked at again. One whose row was
+    /// read is told by that alone.
+    #[tokio::test]
+    async fn a_turn_never_read_is_told_by_what_is_held_for_it() {
         let mut ids = pill_proto::IdGen::new();
         let (thread, turn, other): (ThreadId, pill_proto::TurnId, pill_proto::TurnId) = (ids.id(1), ids.id(2), ids.id(3));
         let steer = || told(&thread, EventKind::ThreadSteered, turn.as_str());
@@ -8770,6 +8785,12 @@ mod tests {
         preps.waiting.insert(thread.clone(), waits(Some(PrepKey { turn: Some(other.clone()), message: "m-1".into() })));
         assert!(preps.is_of(&thread, Some(other.as_str())) && !preps.is_of(&thread, Some(turn.as_str())));
         assert!(preps.hold(&thread, told(&thread, EventKind::ThreadInterruptAsked, other.as_str())).is_none(), "a stop behind its start");
+        preps.take(&thread);
+
+        let ask = PrepAsk { held: vec![HeldEvent { event: steer(), on_disk: None }], ..PrepAsk::default() };
+        let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
+        preps.flight.insert(thread.clone(), Prep { key: None, ask, generation: 1, joined: false, resent: false, task });
+        assert!(preps.is_of(&thread, Some(turn.as_str())) && !preps.is_of(&thread, Some(other.as_str())) && !preps.is_of(&thread, None), "looked at again");
     }
 
     /// A slot left again with nothing run in it since stays as it was first
