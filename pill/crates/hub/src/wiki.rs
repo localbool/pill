@@ -78,8 +78,14 @@ pub async fn read(record: &Record, actor: &Actor, name: &str, args: Value, now: 
     if let Some(section) = page_section.as_deref() {
         crate::projection::section_wiki_page(&mut answer, section)?;
     }
-    // A page is read whole unless `brief` is asked: never cut unseen.
-    if page_view == Some(ReadView::Brief) {
+    // A page is read whole unless `brief` is asked, but for one read by a
+    // thread that names no `view` and no `section`: past 8 KB as sent, with
+    // two headings or more, it is given its outline (Hill-Climb Wave 24B).
+    // Never cut unseen: an outline has no `body`, and says how to read on.
+    let outlined = name == "wiki.read" && agent && page_view.is_none() && page_section.is_none() && crate::projection::outlined_for_a_thread(&answer);
+    if agent && (outlined || page_view == Some(ReadView::Brief)) {
+        crate::projection::brief_wiki_page_for_a_thread(&mut answer, outlined);
+    } else if page_view == Some(ReadView::Brief) {
         crate::projection::brief_wiki_page(&mut answer);
         answer["view"] = json!(ReadView::Brief);
     }
@@ -535,6 +541,96 @@ mod tests {
         assert_eq!(brief["view"], json!("brief"));
         assert_eq!(brief["page"]["headings"], json!(["# Guide", "## Overview", "### Detail", "## Setup", "## Later"]));
         assert!(brief.get("note").is_none(), "a short page is previewed whole: {brief}");
+    }
+
+    /// Wave 24B: a thread that names no `view` and no `section` is given a
+    /// page's outline past 8,192 bytes as sent with two headings or more,
+    /// its note naming the ways to read on that do not answer it again;
+    /// every other read of the page is as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_is_given_a_long_pages_outline_and_reads_on_from_it() {
+        use crate::job_output::AGENT_READ_ESCAPED;
+        use crate::projection::json_bytes;
+        let (record, me, project, now, _transcripts) = a_wiki("outline", "# Guide\n").await;
+        let agent = a_thread(&record, &me, &project).await;
+        // `opening`, then a line filled so the body is sent in `sent` bytes.
+        let sized = |opening: &str, sent: usize| {
+            let body = format!("{opening}{}", "w".repeat(sent - (json_bytes(&json!(opening)) - 2)));
+            assert_eq!(json_bytes(&json!(body)) - 2, sent);
+            body
+        };
+        let two = "# Guide\nIntro.\n\n## Setup\nInstall \"it\".\n\n## Run\n";
+        let pages = [
+            ("at", sized(two, AGENT_READ_ESCAPED), false),
+            ("past", sized(two, AGENT_READ_ESCAPED + 1), true),
+            ("large", sized(two, 5 * AGENT_READ_ESCAPED), true),
+            ("none", sized("", 5 * AGENT_READ_ESCAPED), false),
+            ("one", sized("# Guide\n", 5 * AGENT_READ_ESCAPED), false),
+        ];
+        for (slug, body, outlined) in &pages {
+            done(&record, (*slug).into(), &me, "wiki.write", json!({ "project": project, "slug": slug, "title": "A page", "summary": "How it is run", "body": body, "change_summary": "Written" })).await;
+            let read_it = |extra: Value| {
+                let (record, agent) = (&record, &agent);
+                let mut args = json!({ "slug": slug });
+                args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+                async move { read(record, agent, "wiki.read", args, now).await.unwrap() }
+            };
+            let full = read_it(json!({ "view": "full" })).await;
+            assert_eq!(full["page"]["body"], json!(body), "{slug}");
+            assert!(full.get("view").is_none() && full.get("note").is_none(), "{slug}");
+            let plain = read_it(json!({})).await;
+            assert_eq!(read_it(json!({ "view": null })).await, plain, "{slug}");
+            if !outlined {
+                assert_eq!(plain, full, "{slug}: whole, as asked `full`");
+                continue;
+            }
+            // The outline: no `body` to write back by mistake.
+            let page = &plain["page"];
+            assert!(page.get("body").is_none() && plain["view"] == json!("brief") && json_bytes(&plain) < 10_000, "{plain}");
+            assert_eq!((&page["headings"], &page["body_bytes"], &page["preview_truncated"], &page["version"]), (&json!(["# Guide", "## Setup", "## Run"]), &json!(body.len()), &json!(true), &json!(1)));
+            let note = plain["note"].as_str().unwrap();
+            assert!(note.contains(&format!("{}-byte", body.len())) && note.contains("section=\"<heading>\"") && note.contains("view=\"full\""), "{note}");
+            assert!(!note.contains("omit view") && !note.contains("default"), "{note}");
+            // Asked `brief`, it is told the same: leaving `view` out is no
+            // way to the body.
+            assert_eq!(read_it(json!({ "view": "brief" })).await, plain, "{slug}");
+            // A heading it lists is read as ever.
+            for view in [json!({}), json!({ "view": "full" })] {
+                let mut args = json!({ "section": page["headings"][1] });
+                args.as_object_mut().unwrap().extend(view.as_object().unwrap().clone());
+                let section = read_it(args).await;
+                assert_eq!(section["page"]["body"], json!("## Setup\nInstall \"it\"."), "{section}");
+                assert!(section.get("view").is_none() && section["note"].as_str().unwrap().starts_with("section `## Setup` ("), "{section}");
+            }
+        }
+        // An earlier version, which has no brief, stays whole.
+        done(&record, "again".into(), &me, "wiki.write", json!({ "project": project, "slug": "large", "body": "# Guide\nShort.", "expected_version": 1, "change_summary": "Cut" })).await;
+        let old = read(&record, &agent, "wiki.read", json!({ "slug": "large", "version": 1 }), now).await.unwrap();
+        assert_eq!(old["revision"]["body"], json!(pages[2].1), "whole");
+        drop(record);
+    }
+
+    /// Wave 24B: a member's `wiki.read` of a long page of many headings is
+    /// byte for byte the record's own answer, and its `brief` as before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_members_long_page_is_whole_byte_for_byte() {
+        let body: String = (0..75).map(|n| format!("## Part {n}\n{}\n", "Words of it. ".repeat(40))).collect();
+        assert!(body.len() > pill_proto::WIKI_BODY_SOFT);
+        let (record, me, project, now, _transcripts) = a_wiki("member-long", &body).await;
+        let (who, asked) = (me.clone(), WikiReadArgs { project: Some(project.clone()), slug: "guide".into(), ..Default::default() });
+        let mut golden = record.read(move |store| Ok(store.wiki_read(&who, &asked, now))).await.unwrap().unwrap();
+        for view in [json!(null), json!("full")] {
+            let got = read(&record, &me, "wiki.read", json!({ "project": project, "slug": "guide", "view": view }), now).await.unwrap();
+            golden["rev"] = got["rev"].clone();
+            assert_eq!(got.to_string(), golden.to_string(), "{view}");
+        }
+        let bytes = golden["page"]["body"].as_str().unwrap().len();
+        let brief = read(&record, &me, "wiki.read", json!({ "project": project, "slug": "guide", "view": "brief" }), now).await.unwrap();
+        crate::projection::brief_wiki_page(&mut golden);
+        golden["view"] = json!("brief");
+        assert_eq!(brief.to_string(), golden.to_string());
+        assert_eq!(brief["note"], json!(format!("oversized page ({bytes} bytes): read one heading at a time with section=\"<heading>\" (shown in headings), or omit view for the whole body")));
+        drop(record);
     }
 
     /// Applies `command` as `who`; the id of the row it made, if any.
