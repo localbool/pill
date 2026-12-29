@@ -147,12 +147,13 @@ test("page: a thread only kept rests, its view as it is, until something shows i
   pane.rest(true);
   assert.deepEqual(p.sent.slice(at), [wake(sub), rest(sub)]);
   assert.deepEqual([p.subs().length, p.unsubs()], [1, []]);
-  // The pane let go of while the reading ahead goes on: it rests as it did, nothing said again; nor by a watch stopped.
+  // The pane let go of while the reading ahead goes on: the view it moved is no one's now, so it is put back at once, as
+  // any thread left is. Nothing is said by a watch stopped.
   at = p.sent.length;
   pane.stop();
   pane.rest(false);
-  assert.deepEqual(p.told(at), []);
-  // The last of them: its view was moved, so it is put back, as any thread left is.
+  assert.deepEqual(p.told(at), [{ op: "rest", sub, gen: 1 }]);
+  // The last of them: put back already, nothing said again.
   warm.stop();
   assert.deepEqual(p.told(at), [{ op: "rest", sub, gen: 1 }]);
   // Read ahead again while kept: it rests already. Opened: shown. Closed: at rest, for the one that reads ahead.
