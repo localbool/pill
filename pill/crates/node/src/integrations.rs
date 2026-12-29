@@ -4037,6 +4037,12 @@ impl Runner {
     async fn probe_mcp(&self, run: &IntegrationRunSpec, mcp: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration, wipes: u64) -> IntegrationResult {
         let mut wanted = self.wanted(&run.integration_id, &run.profile, tokio::sync::watch::Sender::subscribe);
         for again in [false, true] {
+            // An order that stopped it is counted before it is in line for
+            // the lock: let go into its turn first, or this check takes the
+            // lock back ahead of it and is stopped by that same order again.
+            // Never waited for under the lock. (An `Err` is of a count that
+            // is gone: nobody is waiting.)
+            let _ = wanted.wait_for(|waiting| *waiting == 0).await;
             let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
             if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
                 return refused(owner_step::REMOVED_BEFORE);
@@ -17459,6 +17465,41 @@ echo "cargo=$CARGO_PKG_NAME dnt=$DO_NOT_TRACK" >> "$prefix/../calls"
         let checked = check.await.unwrap();
         assert!(matches!(checked, IntegrationResult::Probed { found: true, ok: true, reason: None }), "{checked:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A check stopped by an order that is counted but not yet in line for
+    /// the profile's lock leaves the lock to it, and is made again after:
+    /// one order never stops it twice, whichever of the two is quicker.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_check_never_takes_its_turn_back_ahead_of_the_order_that_stopped_it() {
+        use crate::mcp_host::{McpHost, keeps_its_account};
+        let host = McpHost::new();
+        let (runner, accounts) = keeps_its_account::signed_in(&host);
+        let checking = accounts.with_extension("checking");
+        let check = tokio::spawn({
+            let runner = runner.clone();
+            async move { runner.answer(keeps_its_account::check()).await }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !checking.exists() {
+            assert!(std::time::Instant::now() < deadline, "the check never began");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // `change_turn`, held between its two steps: counted, then the lock.
+        let wanting = runner.wanted("example", "work", |waiting| {
+            waiting.send_modify(|waiting| *waiting += 1);
+            Wanting(waiting.clone())
+        });
+        let lock = runner.profile_lock("example", "work");
+        drop(tokio::time::timeout(Duration::from_secs(10), lock.lock()).await.expect("the check gives way"));
+        // Long enough for a check that did not wait to be stopped again.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!check.is_finished(), "stopped twice by one order");
+        let turn = lock.clone().try_lock_owned().expect("the lock is left to the order that waits");
+        drop(wanting);
+        drop(turn);
+        assert_eq!(check.await.unwrap(), IntegrationResult::Probed { found: true, ok: true, reason: None });
+        let _ = std::fs::remove_dir_all(runner.data.parent().unwrap());
     }
 
     /// Review 1 Minor 9: a profile's old secrets never stay in its folder,
