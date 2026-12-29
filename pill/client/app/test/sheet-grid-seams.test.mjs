@@ -8,9 +8,10 @@
 //            corner over borders, fills (Office's own blue too), merges, rows a filter hides and frozen panes at rest and
 //            scrolled; nothing round a cell inside it but the active one's; the file's own borders round it in sight; the
 //            white line whole past the active cell too, right to left and at 90% and 125%; white under a Copy's dashes
-//            alone, and in High Contrast the text's own colour on every side. A
+//            alone, and 1px inside them on a strong fill, picked still or not; in High Contrast the text's own colour on every side. A
 //            noted cell's ring stands inside its borders, thin or medium; an open one keeps its frame; a note's marker
 //            stands 1px or more inside the ring, with borders or without; a range is tinted on a filled cell as on a plain.
+//   handle   whole in a frozen cell, its list button free.
 //   edges    the first row's and first column's own borders are in sight beside the heads.
 //   notes    a noted cell's Notes are up and drawn, their rise over: a phone's in Dark and in Light.
 //   thumb    the paper's scrollbar is drawn in the paper's ink in Dark and in Light, white paper and Dim.
@@ -95,9 +96,11 @@ const bordered = (sheet) => [
   // A word among the medium-bordered figures: its marker rides the other corner.
   { op: "xlsx_set_cell_value", sheet, cell: "F8", value: { type: "text", value: "Review" } },
 ];
-/** The same workbook with a filter over its table, so its column heads carry filter buttons. */
-const filtered = (bytes) =>
-  zipOf(zipEntries(bytes).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<pageMargins", '<autoFilter ref="A1:P60"/><pageMargins'), "utf8") } : e)));
+/** The same workbook with `xml` in its sheet, after its cells. */
+const withXml = (bytes, xml) =>
+  zipOf(zipEntries(bytes).map((e) => (e.name === "xl/worksheets/sheet1.xml" ? { name: e.name, data: Buffer.from(e.data.toString("utf8").replace("<pageMargins", `${xml}<pageMargins`), "utf8") } : e)));
+/** With a filter over its table, so its column heads carry filter buttons. */
+const filtered = (bytes) => withXml(bytes, '<autoFilter ref="A1:P60"/>');
 
 // ------------------------------------------------------------------------------------------------------------ the demo
 
@@ -152,6 +155,11 @@ async function startDemo() {
   keep("underlined", "Weekly groups, underlined header.xlsx", await book("Regions", (s) => [edge(s, "A1:G1", "bottom"), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 0 }]));
   keep("ruled", "Weekly groups, ruled names.xlsx", await book("Regions", (s) => [edge(s, "A8:A14", "right"), { op: "xlsx_merge_cells", sheet: s, range: "A4:B6" }, { op: "xlsx_set_freeze_panes", sheet: s, rows: 0, cols: 1 }]));
   keep("titled", "Weekly groups, two header rows.xlsx", await book("Regions", (s) => [{ op: "xlsx_merge_cells", sheet: s, range: "B2:C4" }, { op: "xlsx_set_freeze_panes", sheet: s, rows: 2, cols: 0 }]));
+  // A list in each of the first cells, under a frozen row, a frozen column, and two of each.
+  const choices = async (rows, cols) => withXml(await book("Regions", (s) => [{ op: "xlsx_set_freeze_panes", sheet: s, rows, cols }]), '<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="A1:D8"><formula1>"Open,Held,Closed"</formula1></dataValidation></dataValidations>');
+  keep("choice-row", "Weekly choices, first row.xlsx", await choices(1, 0));
+  keep("choice-column", "Weekly choices, first column.xlsx", await choices(0, 1));
+  keep("choice-both", "Weekly choices, two of each.xlsx", await choices(2, 2));
   keep("bordered", "Weekly regions.xlsx", filtered(await book("Regions", bordered)), ["C4", "A5", "E7", "F8"]);
   keep("frozen", "Weekly regions, frozen.xlsx", await book("Regions", (s) => [...bordered(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
 }
@@ -195,7 +203,7 @@ async function openPage(browser, view, scheme) {
     await run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "deliverable", id: ${J(live.files[id])} } }), true)`);
     await until(`!!document.querySelector(${J(`${SEC} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
     await until(`(() => { const b = document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly; })()`, 45_000);
-    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
+    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled", "choice-row", "choice-column", "choice-both"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
     await run(STILL);
     await sleep(500);
   };
@@ -373,11 +381,11 @@ async function whiteLine(p, a, b, at, z = 1) {
   assert.ok(read > 60, `${at}: the ring from ${a} to ${b} in sight (${read})`);
   assert.deepEqual(bad, [], `${at}: the white line inside the ring from ${a} to ${b}`);
 }
-/** How much of a dashed line is its two colours alone, and its gaps the least: at 1x a dash's ends are a blend of both. */
-const DASHED = 0.8, GAPS = 0.15;
+/** How much of a dashed line is its two colours alone, and its gaps the least: at 1x, and there alone, a dash's ends are a blend of both. */
+const dashed = (p) => (p.view.dsf > 1 ? { all: 0.9, gaps: 0.2 } : { all: 0.8, gaps: 0.15 });
 /**
  * The mark of a Cut or Copy along each side of the cells from `a` to `b` in sight, read across it: how much of its 2px is
- * accent and how much white, and whether the px inside them is white all along. Clear of the corners.
+ * accent and how much white, and whether the px inside them is white all along. Clear of the corners, and of a fill handle there.
  */
 async function dashes(p, a, b) {
   const r = await p.run(`(() => { const [A, B] = [${TD(a)}, ${TD(b)}].map((e) => e.getBoundingClientRect()); return { l: Math.min(A.left, B.left), r: Math.max(A.right, B.right) - 1, t: A.top, b: B.bottom - 1 }; })()`);
@@ -387,7 +395,7 @@ async function dashes(p, a, b) {
   for (const [side, edge, lo, hi, sign] of [["top", r.t, r.l, r.r, 1], ["bottom", r.b, r.l, r.r, -1], ["left", r.l, r.t, r.b, 1], ["right", r.r, r.t, r.b, -1]]) {
     const down = side === "left" || side === "right", [from, to] = down ? [Math.max(lo, f.headBottom), Math.min(hi, f.bottom)] : [Math.max(lo, west), Math.min(hi, east)];
     if (down ? edge < west + 4 || edge > east - 4 : edge < f.headBottom + 4 || edge > f.bottom - 4) continue;
-    const line = (d) => { const px = []; for (let v = from + 6; v < to - 6; v += 1 / img.k) { const e = edge + sign * d; px.push(img.rgb(...(down ? [Math.floor((e - Math.floor(f.x + 0.01)) * img.k + 1e-6), img.px(0, v)[1]] : [img.px(v, 0)[0], Math.floor((e - Math.floor(f.y + 0.01)) * img.k + 1e-6)]))); } return px; };
+    const line = (d) => { const px = []; for (let v = from + 10; v < to - 10; v += 1 / img.k) { const e = edge + sign * d; px.push(img.rgb(...(down ? [Math.floor((e - Math.floor(f.x + 0.01)) * img.k + 1e-6), img.px(0, v)[1]] : [img.px(v, 0)[0], Math.floor((e - Math.floor(f.y + 0.01)) * img.k + 1e-6)]))); } return px; };
     const of = (px, ink) => px.filter((c) => apart(c, ink) <= 40).length / px.length;
     const [on, rim] = [[...line(0.5), ...line(1.5)], line(2.5)];
     out[side] = { accent: of(on, ACCENT), white: of(on, WHITE), rim: of(rim, WHITE), on, rims: rim };
@@ -760,8 +768,8 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     await accent("1:0", "top", 2, "A2:F2 picked");
   });
 
-  // Left behind on Office's own blue once another cell is picked, the accent alone was 1.1:1.
-  on("a Cut or Copy left on a strong fill reads: white under its dashes and 1px inside them, on its own sides alone, right to left too", async (p, at) => {
+  // On Office's own blue the accent alone was 1.1:1: just copied and picked still, one of its cells picked, and left behind.
+  on("a Cut or Copy on a strong fill reads, picked still or left behind: white under its dashes and 1px inside them, on its own sides alone, right to left too", async (p, at) => {
     await p.open("merged");
     for (const [key, dir] of [["c", "ltr"], ["x", "rtl"]]) {
       await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
@@ -770,15 +778,18 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
       await press(p, "22:3", true);
       await p.page.keyboard.press(`ControlOrMeta+${key}`);
       await p.until(`${TD("19:1")}.dataset.clip === 't l' && ${TD("20:2")}.dataset.clip === 'in'`, 8000);
-      await press(p, "24:2");
-      await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
-      await settle(p);
-      assert.equal(await p.run(`${TD("22:3")}.dataset.clip`), "r b", "marked still");
-      const seen = await dashes(p, "19:1", "22:3");
-      assert.ok(Object.keys(seen).length >= 3, `${at} ${dir}: its sides in sight: ${Object.keys(seen)}`);
-      for (const [side, { accent, white, rim }] of Object.entries(seen)) {
-        assert.ok(accent >= 0.3 && white >= GAPS && accent + white >= DASHED, `${at} ${dir}: its ${side}, accent and white by turns: ${J({ accent, white })}`);
-        assert.ok(rim >= 0.95, `${at} ${dir}: its ${side}, white 1px inside: ${rim}`);
+      for (const [state, pick] of [["picked still", null], ["C20 picked in it", "19:2"], ["B22 picked in it", "21:1"], ["left behind", "24:2"]]) {
+        if (pick) await press(p, pick);
+        await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
+        await settle(p);
+        assert.equal(await p.run(`${TD("22:3")}.dataset.clip`), "r b", "marked still");
+        assert.equal(await p.run(`${WRAP}.querySelectorAll('td[aria-selected=true]').length`), pick ? 1 : 12, `${at} ${dir}: ${state}`);
+        const seen = await dashes(p, "19:1", "22:3"), { all, gaps } = dashed(p);
+        assert.ok(Object.keys(seen).length >= 3, `${at} ${dir}, ${state}: its sides in sight: ${Object.keys(seen)}`);
+        for (const [side, { accent, white, rim }] of Object.entries(seen)) {
+          assert.ok(accent >= 0.3 && white >= gaps && accent + white >= all, `${at} ${dir}, ${state}: its ${side}, accent and white by turns: ${J({ accent, white })}`);
+          assert.ok(rim >= 0.95, `${at} ${dir}, ${state}: its ${side}, white 1px inside: ${rim}`);
+        }
       }
       // Nothing of it inside the range, nor on a corner cell's other sides: read past the gridline, itself near white.
       for (const side of ["bottom", "right"]) assert.ok((await across(p, "20:2", side)).slice(1).every((c) => apart(c, WHITE) > 40), `${at} ${dir}: C21's ${side} has no white`);
@@ -809,10 +820,10 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     assert.equal(got.hue, got.ink, `${at}: the text's own colour`);
     await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
     await settle(p);
-    const ink = got.ink.match(/\d+/g).slice(0, 3).map(Number), under = await ground(p, "20:2");
+    const ink = got.ink.match(/\d+/g).slice(0, 3).map(Number), under = await ground(p, "20:2"), { all, gaps } = dashed(p);
     for (const [side, { on: px, rims }] of Object.entries(await dashes(p, "19:1", "22:3"))) {
       const of = (list, c) => list.filter((v) => apart(v, c) <= 40).length / list.length;
-      assert.ok(of(px, ink) >= 0.3 && of(px, under) >= GAPS && of(px, ink) + of(px, under) >= DASHED, `${at}: its ${side}, dashes on the cell's own ground ${hex(under)}: ${of(px, ink)}, ${of(px, under)}`);
+      assert.ok(of(px, ink) >= 0.3 && of(px, under) >= gaps && of(px, ink) + of(px, under) >= all, `${at}: its ${side}, dashes on the cell's own ground ${hex(under)}: ${of(px, ink)}, ${of(px, under)}`);
       assert.ok(of(rims, under) >= 0.95, `${at}: its ${side}, the ground inside them: ${of(rims, under)}`);
     }
     if (SHOTS) await near(p, `${at.replace(" ", "-")}-copied-high-contrast`, "18:0", "23:4");
@@ -858,6 +869,33 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
       if (first === a && b !== a) {
         const seen = await across(p, a, "left");
         assert.ok(seen.some((c) => apart(c, ACCENT) <= 16), `${at} right to left: the active cell ${a}'s own left line: ${seen.map(hex)}`);
+      }
+    }
+  });
+
+  // Over the cell's corner, the next cell of the panes covered up to half of it. In them it stands whole inside the corner,
+  // clear of the cell's list button there.
+  on("the fill handle of a cell in the frozen panes is whole, and leaves its list button free, right to left too", async (p, at) => {
+    for (const [file, rc] of [["choice-row", "0:1"], ["choice-column", "4:0"], ["choice-both", "0:0"], ["corner", "0:1"], ["corner", "4:0"], ["corner", "0:0"]]) {
+      await p.open(file);
+      for (const dir of ["ltr", "rtl"]) {
+        await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+        await settle(p);
+        await press(p, rc);
+        await scrollTo(p, 0, 0);
+        const why = `${at} ${file} ${rc} ${dir}`, list = file.startsWith("choice");
+        const got = await p.run(`(() => { const td = ${TD(rc)}, f = td.querySelector('.dlv-fill-handle'), b = f.getBoundingClientRect(), l = f.clientLeft, btn = td.querySelector('.dlv-list-btn'), q = btn?.getBoundingClientRect();
+          return { x: b.left + l, y: b.top + l, w: f.clientWidth, h: f.clientHeight, own: f.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)),
+            btn: q ? [[0.5, 0.5], [0.5, 0.15], [0.5, 0.85], [0.15, 0.5], [0.85, 0.5]].map(([i, j]) => document.elementFromPoint(q.left + q.width * i, q.top + q.height * j)).map((e) => btn.contains(e) || String(e?.className)) : null }; })()`);
+        assert.deepEqual([got.w, got.h], p.view.coarse && !list ? [11, 11] : [7, 7], `${why}: its size`);
+        assert.ok(got.own, `${why}: it takes a press at its middle`);
+        assert.deepEqual(got.btn, list ? Array(5).fill(true) : null, `${why}: the list button at its middle and near each side`);
+        // Every device pixel of its accent square.
+        const clip = { x: Math.floor(got.x) - 2, y: Math.floor(got.y) - 2, width: got.w + 5, height: got.h + 5 };
+        const img = pngPixels(await p.page.screenshot({ clip })), k = img.w / clip.width, [i0, j0, n] = [Math.round((got.x - clip.x) * k), Math.round((got.y - clip.y) * k), Math.round(got.w * k)];
+        let gone = 0;
+        for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (apart(img.rgb(i0 + i, j0 + j), ACCENT) > 16) gone++;
+        assert.ok(gone <= n, `${why}: its square whole, save a row its box's part px rounds away: ${gone} of ${n * n} missing`);
       }
     }
   });
@@ -989,12 +1027,24 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
         await scrollTo(p, 0, 0);
         await near(p, name(`${file}-${a}-${b}`.replaceAll(":", "_")), "0:0", "5:4");
       }
-      // A copy left on a strong fill, in High Contrast too.
+      // A cell picked in a frozen header row, and one in a frozen column.
+      for (const [file, rc, a, b] of [["corner", "0:1", "0:0", "3:3"], ["corner", "4:0", "2:0", "6:2"], ["choice-row", "0:1", "0:0", "3:3"]]) {
+        await p.open(file);
+        await press(p, rc);
+        await scrollTo(p, 0, 0);
+        await shot(p, name(`${file}-picked-${rc.replace(":", "_")}`));
+        await near(p, name(`${file}-picked-${rc.replace(":", "_")}`), a, b);
+      }
+      // A copy on a strong fill, picked still, then left there, in High Contrast too.
       await p.open("merged");
       await press(p, "19:1");
       await press(p, "22:3", true);
       await p.page.keyboard.press("ControlOrMeta+c");
       await p.until(`${TD("19:1")}.dataset.clip === 't l'`, 8000);
+      await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
+      await settle(p);
+      await shot(p, name("copied-still-picked"));
+      await near(p, name("copied-still-picked"), "18:0", "24:4");
       await press(p, "24:2");
       await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
       await settle(p);
