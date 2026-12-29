@@ -3006,7 +3006,7 @@ fn decider_gave(ctx: &Ctx, ask: &Ask, given: &PartAnswer, decides: &Decides) -> 
 /// or a spend), each answered yes (or yes from now on) that did not lapse;
 /// no part of it was declined; and each yes was given by who decides the
 /// gate ([`decider_gave`]), to a part that is the member's alone by himself
-/// ([`own_yes_only`]). A choice or words alone never approve a gate.
+/// ([`PartSpec::members_own_acting`]). A choice or words alone never approve a gate.
 pub(crate) fn ask_satisfies_gate(ctx: &Ctx, ask: &Ask, item: &Item, gate: &str) -> R<bool> {
     if ask.state != AskState::Answered || ask.item.as_ref() != Some(&item.id) {
         return Ok(false);
@@ -3030,7 +3030,9 @@ pub(crate) fn ask_satisfies_gate(ctx: &Ctx, ask: &Ask, item: &Item, gate: &str) 
         if !matches!(given.value, AnswerValue::Yes | AnswerValue::Always { .. }) || given.lapsed.is_some() {
             return Ok(false);
         }
-        if own_yes_only(&part.spec) && crate::reduce::ask::members_own(given).is_none() {
+        // The record refuses such a yes as it is given, but may have kept
+        // one from before it did.
+        if part.spec.members_own_acting() && crate::reduce::ask::members_own(given).is_none() {
             return Ok(false);
         }
         if !decider_gave(ctx, ask, given, &decides)? {
@@ -3038,15 +3040,6 @@ pub(crate) fn ask_satisfies_gate(ctx: &Ctx, ask: &Ask, item: &Item, gate: &str) 
         }
     }
     Ok(true)
-}
-
-/// A part that acts only on the member's own yes, whoever decides the gate:
-/// never one Hive or the owner's assistant gave for him. The record refuses
-/// such a yes as it is given, but may have kept one from before it did. An
-/// approval, a channel draft and a spend are not among them: his assistant
-/// may say yes to those.
-fn own_yes_only(spec: &PartSpec) -> bool {
-    matches!(spec, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. })
 }
 
 /// Whether `ask` is about gate `gate` at all: one of its own gates, or with

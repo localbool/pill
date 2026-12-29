@@ -2082,6 +2082,15 @@ impl PartSpec {
         )
     }
 
+    /// A part that acts only on the member's own yes, whoever decides the
+    /// ask's gate: what goes outside, what a pre-flight holds, and what a
+    /// vault lends or unlocks. Never a yes Hive or the owner's assistant
+    /// gave for him. An approval, a channel draft and a spend act too, but
+    /// his assistant may say yes to those.
+    pub fn members_own_acting(&self) -> bool {
+        matches!(self, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. })
+    }
+
     /// What the part lacks, in the words of the refusal. Empty when it can
     /// be answered.
     pub fn missing(&self) -> Vec<String> {
@@ -2909,6 +2918,13 @@ pub const ASSISTANT_THROUGH: &str = "assistant";
 /// that is not its own (`pill_hub::files`): the member's own to answer,
 /// never Hive's nor his Assistant's, and a yes stands for one use alone.
 pub const HOST_FILE_PART: &str = "host-file-use";
+
+/// The approval that opens an ask the hub raises for a hosted MCP server's
+/// elicitation (`pill_hub::remote_mcp_elicit`): the member's own to answer,
+/// with every field after it, never Hive's nor his Assistant's, and a yes
+/// stands for that one confirmation alone. A thread may name a part of its
+/// own ask alike: only one the hub raised is an elicitation's.
+pub const REMOTE_MCP_ELICIT_PART: &str = "approve";
 
 /// How long the call that raised such an ask ([`HOST_FILE_PART`]) waits for
 /// its answer, in milliseconds. The ask stays open after, but the thread
@@ -4075,6 +4091,22 @@ pub fn ask_parts_format() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts that act only on the member's own yes: these four and no
+    /// other, each one that acts and that Hive never answers.
+    #[test]
+    fn the_parts_that_act_on_the_members_own_yes_alone() {
+        let mut own = Vec::new();
+        for kind in PartKind::ALL {
+            let part: NewPart = serde_json::from_value(kind.example()).unwrap();
+            if part.spec.members_own_acting() {
+                assert!(part.spec.acts() && part.spec.members_alone(), "{}", kind.as_str());
+                own.push(kind.as_str());
+            }
+        }
+        own.sort_unstable();
+        assert_eq!(own, ["outward_draft", "preflight_approval", "secret_lease", "vault_unlock"]);
+    }
 
     /// The gates an ask is for, on the wire: with none or one, a row reads
     /// and writes as one from before `gates` does; with several, the first

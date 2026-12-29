@@ -2353,7 +2353,9 @@ its tools are held to these rules, whatever the server says:
   approval carrying the server's message, then each field once it is
   approved. The ask is addressed to the member who started the thread
   (else the workspace's owner), never to a Hive or a parent thread, even
-  for a project's thread or a helper, and only that member answers it; it
+  for a project's thread or a helper, and only that member answers it,
+  never their Assistant for them, and each yes is for that one
+  confirmation (an `always` is taken as a yes); it
   names where it acts as `{integration} · {server name} · {host}` (the
   server's name where a bundle gives one). A yes is marked used before the server hears it and is
   sent as `accept` with the fields' values held to their types; a no, or

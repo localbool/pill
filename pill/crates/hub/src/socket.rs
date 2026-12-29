@@ -1539,7 +1539,7 @@ impl Socket {
             Command::HubAnswerUsed(used) => {
                 let id = used.ask.clone();
                 let ask = self.record.read(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.ok().flatten();
-                let approved_draft = ask.as_ref().and_then(|ask| ask.part(&used.part)).is_some_and(approved_unsent_draft);
+                let approved_draft = ask.as_ref().is_some_and(|ask| approved_unsent_draft(ask, &used.part));
                 if !approved_draft || used.draft.is_some() || used.spend.is_some() || used.unapplied.is_some() || used.last_message.is_some() {
                     return Err(Rejected::not_allowed("the hub's seat marks sent only an outward draft the member said yes to, not yet used"));
                 }
@@ -1991,12 +1991,16 @@ fn usage_verb(usage: &crate::usage::Requests, request: &Value, now: pill_proto::
     Ok((*usage.dashboard(&ask)?).clone())
 }
 
-/// Whether a part is an outward draft the member said yes to himself, not
-/// lapsed nor sent: what the demo seat may mark sent. Never on a yes a Hive or
-/// the owner's assistant gave for him (as `outward_draft::approved_outward_draft`).
-fn approved_unsent_draft(part: &pill_proto::Part) -> bool {
-    matches!(part.spec, pill_proto::PartSpec::OutwardDraft { .. })
-        && part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::Yes) && pill_record::ask_answer_members_own(given).is_some() && given.used.is_none() && given.lapsed.is_none())
+/// Whether an ask's `part` is an outward draft the member said yes to
+/// himself, not lapsed nor sent: what the demo seat may mark sent. Never on a
+/// yes a Hive or the owner's assistant gave for him, nor on an ask withdrawn
+/// (as `outward_draft::approved_outward_draft`).
+fn approved_unsent_draft(ask: &pill_proto::Ask, part: &str) -> bool {
+    ask.state != pill_proto::AskState::Withdrawn
+        && ask.part(part).is_some_and(|part| {
+            matches!(part.spec, pill_proto::PartSpec::OutwardDraft { .. })
+                && part.answer.as_ref().is_some_and(|given| matches!(given.value, pill_proto::AnswerValue::Yes) && pill_record::ask_answer_members_own(given).is_some() && given.used.is_none() && given.lapsed.is_none())
+        })
 }
 
 /// The dashboard a `usage` request asks for; none when it asks for the
@@ -2079,22 +2083,29 @@ mod tests {
     }
 
     /// The demo seat marks sent only a draft the member approved himself:
-    /// never on a yes that names him but was given for him.
+    /// never on a yes that names him but was given for him, nor on an ask
+    /// withdrawn since.
     #[test]
     fn the_demo_seat_sends_only_a_draft_the_member_approved_himself() {
-        let part = |change: Value| -> pill_proto::Part {
+        let ask = |state: &str, change: Value| -> pill_proto::Ask {
             let mut answer = json!({ "value": { "kind": "yes" }, "by": "mem_01M9A5T4XQ0S44Q5BAK8ENDVZC", "at": 1, "through": "web", "on": {} });
             answer.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
             serde_json::from_value(json!({
-                "id": "p1",
-                "spec": { "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "Terms", "body": "We accept." },
-                "answer": answer,
+                "id": "ask_01M9A5T4XQ0S44Q5BAK8ENDVZC", "thread": THREAD, "title": "Send it", "state": state,
+                "raised": { "by": { "kind": "hub" }, "at": 1 }, "rev": 1, "created_rev": 1,
+                "parts": [{
+                    "id": "p1",
+                    "spec": { "kind": "outward_draft", "channel": "email", "to": ["alex@supplier.example"], "subject": "Terms", "body": "We accept." },
+                    "answer": answer,
+                }]
             }))
             .unwrap()
         };
-        assert!(approved_unsent_draft(&part(json!({}))));
+        assert!(approved_unsent_draft(&ask("answered", json!({})), "p1"));
+        assert!(!approved_unsent_draft(&ask("answered", json!({})), "p2"), "no such part");
+        assert!(!approved_unsent_draft(&ask("withdrawn", json!({})), "p1"), "withdrawn");
         for change in [json!({ "through": pill_proto::ask::ASSISTANT_THROUGH }), json!({ "hive": THREAD }), json!({ "by": null }), json!({ "used": 2 }), json!({ "lapsed": "moved on" }), json!({ "value": { "kind": "no" } })] {
-            assert!(!approved_unsent_draft(&part(change.clone())), "{change}");
+            assert!(!approved_unsent_draft(&ask("answered", change.clone()), "p1"), "{change}");
         }
     }
 

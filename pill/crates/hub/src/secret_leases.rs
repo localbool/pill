@@ -547,11 +547,13 @@ fn binding_of(ask: &Ask, part: &Part) -> Option<LeaseBinding> {
 }
 
 /// Whether the record holds a part's lease live: its ask not withdrawn,
-/// the part asked now and answered yes, its lease active and unexpired.
+/// the part asked now and answered yes by the member himself (never a yes a
+/// Hive or the owner's assistant gave for him, nor one that lapsed), its
+/// lease active and unexpired.
 fn live_in_record(ask: &Ask, part: &Part, now: Millis) -> bool {
     ask.state != AskState::Withdrawn
         && ask.part_is_active(&part.id)
-        && part.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes))
+        && part.answer.as_ref().is_some_and(|given| matches!(given.value, AnswerValue::Yes) && pill_record::ask_answer_members_own(given).is_some() && given.lapsed.is_none())
         && matches!(&part.spec, PartSpec::SecretLease { lease_status: Some(SecretLeaseStatus::Active), lease_expires_at: Some(at), .. } if *at > now)
 }
 
@@ -1203,6 +1205,38 @@ mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    /// A lease is live only on the member's own yes: never on one a Hive or
+    /// the owner's assistant gave for him, one that names nobody or that
+    /// lapsed, nor once its ask is withdrawn or its time is out.
+    #[test]
+    fn a_lease_is_live_only_on_the_members_own_yes() {
+        let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let answered = |change: serde_json::Value| {
+            let mut ask = lent_ask("slse_01ARZ3NDEKTSV4RRFFQ69G5FA9", Some(&thread), "api.cloudflare.com");
+            let mut answer = serde_json::json!({ "value": { "kind": "yes" }, "by": "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV", "at": 1_000, "through": "web" });
+            answer.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            ask.parts[0].answer = Some(serde_json::from_value(answer).unwrap());
+            ask
+        };
+        let own = answered(serde_json::json!({}));
+        assert!(live_in_record(&own, &own.parts[0], 2_000));
+        assert_eq!(bindings_of(&own, 2_000).len(), 1);
+        assert!(bindings_of(&own, 10_000).is_empty(), "its time is out");
+        for change in [
+            serde_json::json!({ "by": null }),
+            serde_json::json!({ "through": pill_proto::ask::ASSISTANT_THROUGH }),
+            serde_json::json!({ "hive": thread }),
+            serde_json::json!({ "lapsed": "it changed since" }),
+            serde_json::json!({ "value": { "kind": "no" } }),
+        ] {
+            let ask = answered(change.clone());
+            assert!(!live_in_record(&ask, &ask.parts[0], 2_000), "{change}");
+            assert!(bindings_of(&ask, 2_000).is_empty(), "{change}");
+        }
+        let withdrawn = Ask { state: AskState::Withdrawn, ..own };
+        assert!(bindings_of(&withdrawn, 2_000).is_empty(), "withdrawn");
     }
 
     /// A lease whose host the record kept before hosts were made canonical
