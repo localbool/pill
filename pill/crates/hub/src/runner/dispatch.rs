@@ -101,7 +101,7 @@ const UNREAD_REST: Duration = Duration::from_secs(60);
 #[cfg_attr(not(test), allow(unused_variables))]
 fn look_wait(thread: &ThreadId, wait: Duration) -> Duration {
     #[cfg(test)]
-    if prep_gate::hurries(thread) {
+    if prep_gate::hurries(thread) && !(wait == UNREAD_REST && prep_gate::rests(thread)) {
         return wait.min(prep_gate::HURRIED);
     }
     wait
@@ -768,6 +768,7 @@ pub(crate) mod prep_gate {
     static UNREADABLE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     static WAIT_OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static HURRY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static RESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// The longest a hurried thread's turn waits between looks.
     pub(super) const HURRIED: Duration = Duration::from_millis(5);
@@ -825,6 +826,18 @@ pub(crate) mod prep_gate {
 
     pub(super) fn hurries(thread: &pill_proto::ThreadId) -> bool {
         HURRY.lock().unwrap().iter().any(|kept| kept == thread.as_str())
+    }
+
+    /// [`hurry`], but its rest once its looks run out
+    /// ([`super::UNREAD_REST`]) is as long as a hub's: for a test of what
+    /// comes in it.
+    pub(crate) fn hurry_to_rest(thread: &pill_proto::ThreadId) {
+        RESTS.lock().unwrap().push(thread.to_string());
+        hurry(thread);
+    }
+
+    pub(super) fn rests(thread: &pill_proto::ThreadId) -> bool {
+        RESTS.lock().unwrap().iter().any(|kept| kept == thread.as_str())
     }
 
     pub(super) fn fails(thread: &pill_proto::ThreadId) -> bool {
@@ -3130,8 +3143,8 @@ impl Runner {
     /// there is no start for it to go behind.
     ///
     /// A stop held for a turn never read, told now, ends that turn here: its
-    /// steers are then held as a stopped turn's are ([`Runner::tell_stopped`])
-    /// at once, not once its end is heard of, which a look may come before.
+    /// steers go once its end is heard of ([`Runner::prep_turn_ended`]), or a
+    /// look comes before that ([`Runner::tell_held`]).
     async fn keep_for_waiting(&mut self, thread: &ThreadId, waiting: Waiting) {
         let Waiting { key, resent, held } = waiting;
         let nowhere = self.waiting.contains_key(thread);
@@ -3143,13 +3156,8 @@ impl Runner {
             EventKind::ThreadSteered => !nowhere && !on_node(&held.event),
             _ => false,
         });
-        let stop = now.iter().find(|held| unread && held.event.kind == EventKind::ThreadInterruptAsked).and_then(|held| held.event.detail["turn"].as_str().and_then(|turn| pill_proto::TurnId::parse(turn).ok()));
         self.tell_held(thread, now).await;
         if !keep.is_empty() {
-            if stop.is_some() && self.is_user_stopped(thread, stop.as_ref()) && self.thread(thread).await.is_some_and(|row| row.turn != stop) {
-                Box::pin(self.tell_stopped(thread, keep)).await;
-                return;
-            }
             self.chunked.preps.waiting.insert(thread.clone(), Waiting { key, resent, held: keep });
             self.keep_on_disk(thread).await;
         }
@@ -3197,7 +3205,18 @@ impl Runner {
 
     /// Tells what was held for `thread`'s running turn as it was prepared,
     /// in the order it came.
+    ///
+    /// Not steers of a turn stopped and over already: a look at the thread
+    /// may come between the stop, which ended the turn here, and the word of
+    /// its end ([`Runner::prep_turn_ended`]), and told as any are they would
+    /// run by themselves. They are held as a stopped turn's are
+    /// ([`Runner::tell_stopped`]).
     async fn tell_held(&mut self, thread: &ThreadId, held: Vec<HeldEvent>) {
+        let of = held.iter().filter(|held| held.event.kind == EventKind::ThreadSteered).find_map(|held| pill_proto::TurnId::parse(held.event.detail["turn"].as_str()?).ok());
+        if of.is_some() && self.is_user_stopped(thread, of.as_ref()) && self.thread(thread).await.is_some_and(|row| row.turn != of) {
+            Box::pin(self.tell_stopped(thread, held)).await;
+            return;
+        }
         for HeldEvent { event, on_disk } in held {
             // Told from here, it is written down again as it is kept or sent.
             if let Some(frame) = on_disk {

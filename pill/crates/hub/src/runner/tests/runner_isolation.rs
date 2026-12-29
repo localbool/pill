@@ -2232,6 +2232,59 @@ async fn a_steer_of_a_turn_never_read_goes_behind_its_start_after_a_rest() {
     stopped(hub, dir).await;
 }
 
+/// Stopped as it rests, its looks run out and its row never read: its steer's
+/// words stay held until someone acts, whatever comes first behind the stop.
+/// The word of the turn's end; or a look, which finds nothing to send; or one
+/// that cannot read the row, and the look after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_in_the_rest_of_a_turn_never_read_holds_its_steer_whatever_looks_first() {
+    let (hub, owner, dir) = hub_that_runs("unread-rest-stop").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for first in ["its end", "a look", "a look that fails"] {
+        let thread = resting_thread(&hub, &owner, &format!("Stopped at rest, then {first}")).await;
+        dispatch::prep_gate::unreadable(&thread, usize::MAX);
+        say(&hub, &owner, &thread, "begin").await;
+        within("its turn begins", || async { row_of(&hub, &thread).await.turn.is_some().then_some(()) }).await;
+        steer(&hub, &owner, &thread, "and this").await;
+        assert_eq!(preps(&hub).await.1, std::slice::from_ref(&thread), "the premise: held as it is looked at");
+        dispatch::prep_gate::hurry_to_rest(&thread);
+        within("its looks run out", || async { preps(&hub).await.1.is_empty().then_some(()) }).await;
+        assert!(row_of(&hub, &thread).await.turn.is_some(), "the premise: it rests, its turn not over");
+        dispatch::prep_gate::unreadable(&thread, usize::from(first == "a look that fails"));
+
+        // The runner is held as each is asked for, so the word of the end,
+        // which the stop has the record say, comes behind them.
+        let release = hub.pause_runner().await;
+        stop(&hub, &owner, &thread).await;
+        if first != "its end" {
+            tell(&hub, Msg::LookAgain { thread: thread.clone() });
+        }
+        let (entered, reached) = oneshot::channel();
+        let (go_on, held) = oneshot::channel();
+        tell(&hub, Msg::Pause { entered, release: held });
+        let _ = release.send(());
+        tokio::time::timeout(SOON, reached).await.expect("held again").unwrap();
+        assert!(row_of(&hub, &thread).await.turn.is_none(), "the premise: over in the record, and its end not heard of");
+        assert_eq!(dispatch::prep_gate::unreadable_left(&thread), 0);
+        // Time for the look after the one that failed to be due: it goes
+        // ahead of the end.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = go_on.send(());
+
+        let kept = || hub.transcripts.view(&thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept);
+        within(&format!("its words are held, {first} first"), || async { kept().then_some(()) }).await;
+        node.caught_up(&hub).await;
+        assert!(kept(), "held still, {first} first");
+        assert_eq!(heads(&row_of(&hub, &thread).await), ["and this"], "{first} first");
+        assert!(node.starts(&thread).is_empty(), "nothing runs, {first} first: {:?}", node.told(&thread));
+
+        say(&hub, &owner, &thread, "go on").await;
+        node.started(&thread, 1).await;
+        assert_eq!(node.told(&thread).last().map(String::as_str), Some("start and this"), "{first} first");
+    }
+    stopped(hub, dir).await;
+}
+
 /// The record lets a thread in on words a stop kept, and its row then cannot
 /// be read for longer than its looks last: the look after its rest still
 /// knows the turn for one only then started, so the words stay held. So
