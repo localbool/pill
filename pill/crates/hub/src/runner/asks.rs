@@ -930,17 +930,26 @@ impl Runner {
             true => PeerOutcome::Answered { by: by.clone(), text: text.clone() },
             false => PeerOutcome::Unanswered { by: by.clone(), text: text.clone() },
         };
-        // Taken by the blocking call that waits on it, when one still does.
-        // Only while the record still waited on it: once its wait ended
-        // (`ThreadPeerWaited`), the call was told so, and an outcome after
-        // it is never that call's.
-        let blocking = waited && self.tools.peer_waits().settle(&thread, &question, outcome.clone());
+        // What came back, as steered here or handed back by a dropped
+        // `op_wait`, or by a blocking call it was held for and that waits
+        // on another question ([`Runner::peer_fallback`]): the same steer
+        // either way.
+        let came = peer_back(&thread, answered, seq, at, detail);
+        // Taken by the blocking call that waits on it, when one still does,
+        // or held for one whose question the record has yet to name (a call
+        // sent again after a hub restart). Only while the record still
+        // waited on it: once its wait ended (`ThreadPeerWaited`), the call
+        // was told so, and an outcome after it is never that call's. One
+        // that is never steered (queued, or withdrawn by its asker) is not
+        // held: nothing of it is handed back.
+        let blocking = waited
+            && match queued || self_cancelled {
+                true => self.tools.peer_waits().settle(&thread, &question, outcome.clone()),
+                false => self.tools.peer_waits().settle_or_hold(&thread, &question, outcome.clone(), came.clone()),
+            };
         // What the runner would steer, were nobody to take it: an `op_wait`
         // watching the question takes it instead.
         let steers = !queued && !blocking && !self_cancelled;
-        // What came back, as steered here or handed back by a dropped
-        // `op_wait` ([`Runner::peer_fallback`]): the same steer either way.
-        let came = peer_back(&thread, answered, seq, at, detail);
         let fallback = steers.then(|| came.clone());
         // One the record queued for the asker is kept marked so: the
         // `op_wait` that takes it lets that message go. With the turn that
@@ -978,7 +987,8 @@ impl Runner {
     }
 
     /// What came back for a peer question that an `op_wait` took in place
-    /// of its steer, and was dropped before answering: steered into the
+    /// of its steer, and was dropped before answering, or that was held for
+    /// a blocking call that never waited on it: steered into the
     /// asking turn as [`Runner::peer_came_back`] would have, durable, so it
     /// reaches the thread's next message if that turn is over.
     pub(super) async fn peer_fallback(&mut self, fallback: crate::peer_waits::PeerFallback) {

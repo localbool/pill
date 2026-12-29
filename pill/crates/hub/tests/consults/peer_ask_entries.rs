@@ -36,12 +36,13 @@
 //!     P2-1): the asker's waiting entry left by the hub before is taken up
 //!     while the record still waits on it (the node sent the call again),
 //!     and answered in place, whether the answer comes after the new hub
-//!     looks for what was left or before; with nothing waiting on it any
-//!     more, it closes as no longer waited for. With a wait longer than
-//!     one call (#12652 P2-1): an answer between two calls of the wait
-//!     taken up settles it answered in place, with no answer of its own;
-//!     and one timed out after it was taken up, asked again by its turn,
-//!     waits again and settles answered in place.
+//!     looks for what was left or before, and told once even as it crosses
+//!     the call sent again; with nothing waiting on it any more, it closes
+//!     as no longer waited for. With a wait longer than one call (#12652
+//!     P2-1): an answer between two calls of the wait taken up settles it
+//!     answered in place, with no answer of its own; and one timed out after
+//!     it was taken up, asked again by its turn, waits again and settles
+//!     answered in place.
 //!
 //! Run with `cargo test -p pill-hub --test consults peer_ask_entries::`.
 
@@ -837,6 +838,13 @@ async fn left_waiting(name: &str) -> (Peers, String, String, Ask, Value) {
 /// As [`left_waiting`], the hub (and the one after it) started with `env`,
 /// the question waited on for `wait_ms`.
 async fn left_waiting_with(name: &str, env: &[(&str, &str)], wait_ms: u64) -> (Peers, String, String, Ask, Value) {
+    let (mut p, call, question, out, arguments) = left_by_a_killed_hub(name, env, wait_ms).await;
+    p.hub.start_again();
+    (p, call, question, out, arguments)
+}
+
+/// As [`left_waiting_with`], the hub killed and none started after it.
+async fn left_by_a_killed_hub(name: &str, env: &[(&str, &str)], wait_ms: u64) -> (Peers, String, String, Ask, Value) {
     let mut p = Peers::open_with(name, ENTRIES, env).await;
     let (asker, peer) = (p.asker.clone(), p.peer.clone());
     p.run(&peer, "Work on the parser").await;
@@ -847,7 +855,6 @@ async fn left_waiting_with(name: &str, env: &[(&str, &str)], wait_ms: u64) -> (P
     assert!(order.open);
     p.echo(&order, 70).await;
     p.hub.kill();
-    p.hub.start_again();
     (p, call, out.ask_id.clone(), out, arguments)
 }
 
@@ -905,6 +912,59 @@ async fn a_blocking_question_across_a_restart_is_answered_in_place_when_the_answ
         })
         .await;
     p.node.no_answer_entry(&asker, Duration::from_millis(500)).await;
+}
+
+/// 11b, held where the two cross: the answer settles once the call sent
+/// again has begun to watch and before the record has named its question.
+/// It is told once. Where the question proves to be the call's, the call
+/// takes it: never steered into the turn too, nor shown as an answer of its
+/// own. Where the call goes without one (its command refused), it is steered
+/// into the turn that waits on it instead. Either way the asker's entry
+/// closes answered in place. The new hub runs in this process, so the call
+/// is held there by its watch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_that_crosses_the_call_sent_again_after_a_restart_is_told_once() {
+    for named in [true, false] {
+        let (mut p, call, question, out, _arguments) = left_by_a_killed_hub("peer-entries-restart-crossed", &[], 120_000).await;
+        let (asker, peer) = (p.asker.clone(), p.peer.clone());
+        let hub = pill_hub::Hub::start(pill_hub::Config::at(&p.hub.data), std::sync::Arc::new(pill_hub::SystemClock)).await.unwrap();
+        let line = StandIn::hello_full(&format!("ws://{}", hub.node_address()), &p.node_id, &p.node_key, Some(&[asker.clone(), peer.clone()]), false, ENTRIES).await;
+        p.node = match line {
+            Greeted::Welcomed(node, _) => Node::new(node),
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+
+        let mut again = hub.tools.peer_waits().watch(&asker, &call);
+        p.answer(&question, "8443").await;
+        // Read off what is kept: an `op_wait` on it would take it itself.
+        let by = Instant::now() + QUICK;
+        while hub.tools.peer_waits().ops_watched().1 == 0 {
+            assert!(Instant::now() < by, "the runner never settled it");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let steered = |frame: &HubFrame| match frame {
+            HubFrame::Steer(steer) if steer.thread == asker => Some(steer.message.text.clone()),
+            _ => None,
+        };
+        p.node.none("a steer of what the call may yet take", Duration::from_millis(500), steered).await;
+        if named {
+            again.asked(&question);
+            let over = again.until(&question, None, QUICK).await;
+            assert_eq!(over, pill_hub::peer_waits::WaitOver::Settled(pill_hub::peer_waits::PeerOutcome::Answered { by: peer.to_string(), text: "8443".into() }));
+        }
+        drop(again);
+        if !named {
+            p.node.steer_of(&asker, "8443").await;
+        }
+
+        let (order, done) = settled(&mut p, &question).await;
+        assert_eq!((done.state, done.answer.as_deref(), done.asked_at), (PeerAskState::Answered, Some("8443"), out.asked_at), "named: {named}");
+        assert!(!order.open);
+        p.node.none("a steer more", Duration::from_millis(500), steered).await;
+        p.node.no_answer_entry(&asker, Duration::from_millis(100)).await;
+        p.away().await;
+        hub.stop().await;
+    }
 }
 
 /// 11c. Nothing waits on it any more: the asker's turn did not come back
