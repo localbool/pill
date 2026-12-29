@@ -1,7 +1,7 @@
 // The `secrets.pill.link` form for one unlock (VP-2; wiki `security/vault-password-unlock`): what is asked for (the item,
 // what it is used for and where, a purchase's amount, a card saved on file and what that risks), who asks, then the Vault password (or the recovery key) with
 // Unlock & Allow, or Deny. A wrong one leaves the link good for its other tries, each on a line of its own with the same
-// token, and says how many are left. Nothing typed is kept: the field is emptied as the press is taken.
+// token, and says how many are left, where the hub tells it. Nothing typed is kept: the field is emptied as the press is taken.
 
 import { For, Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -17,7 +17,7 @@ import type { ProofHandle } from "./VaultPassword";
 import { say } from "./say";
 import { expiresWords, kindWord } from "./words";
 import type { LinkEnd } from "./words";
-import { actionWords, itemTitle, moneyWords, triesWords, vaultRefusal } from "./vaultWords";
+import { actionWords, itemTitle, moneyWords, triesLeft, triesWords, vaultRefusal } from "./vaultWords";
 
 /** Whether an unlock is of a purchase: it has an amount, and its yes approves it. */
 export const isSpendUnlock = (spec: Pick<SecretIntakeSpec, "action" | "amount">): boolean => spec.action === "card_fill" && typeof spec.amount === "number";
@@ -68,8 +68,9 @@ export function VaultUnlockForm(props: {
   const [busy, setBusy] = createSignal<"" | "unlock" | "deny">("");
   const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
-  const [left, setLeft] = createSignal<number | null>(null);
-  const tries = () => left() ?? props.spec.attempts_remaining ?? null;
+  /** The tries left as the hub's last answer told them: undefined before any, null where it told none. */
+  const [left, setLeft] = createSignal<number | null | undefined>(undefined);
+  const tries = () => triesLeft(left(), props.spec.attempts_remaining);
   const save = () => isCardSaveUnlock(props.spec);
   const spend = () => !save() && isSpendUnlock(props.spec);
   /** A yes that is more than one use of an item: the heading says what, so no chip says the use. */

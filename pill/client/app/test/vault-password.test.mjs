@@ -91,6 +91,19 @@ test("a recovery key's groups, an amount, the tries left", () => {
   assert.equal(W.actionWords("toString"), "");
 });
 
+test("the tries left are the hub's last word: an answer that tells none leaves none said, never the number before it", () => {
+  assert.equal(W.triesLeft(undefined, 2), 2, "before any answer, as the form came");
+  assert.equal(W.triesLeft(undefined, undefined), null);
+  assert.equal(W.triesLeft(1, 2), 1);
+  assert.equal(W.triesLeft(0, 2), 0);
+  // Its count not read (`tries_left` in `secret_intake.rs`), a hub sends none.
+  assert.equal(W.triesLeft(null, 2), null);
+  const form = code("secret-form/VaultUnlockForm.tsx");
+  assert.match(form, /if \(again\) setLeft\(again\.attempts_remaining \?\? null\);/, "left out or null, it is told as none");
+  assert.match(form, /const tries = \(\) => triesLeft\(left\(\), props\.spec\.attempts_remaining\);/);
+  assert.equal(form.match(/props\.spec\.attempts_remaining/g).length, 1, "read nowhere else");
+});
+
 test("a purchase's currency is drawn as a code alone, never words, and its amount with the hub's decimals", async () => {
   const { minorWords } = await load("asks/currency");
   for (const code of ["USD", "aed", " EUR ", "USDC", "PYUSD"]) assert.equal(W.moneyWords(6480, code), minorWords(6480, code), code);

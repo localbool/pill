@@ -86,6 +86,8 @@ const SETUP = { ...ATLAS, mode: "vault_password_setup", title: "", what: "", req
 const SHARE = { ...ATLAS, mode: "card_approve", title: "", what: "", requester: "Trip planner", name: "CARD_SHARE", secret_kind: "generic", fields: [], card: { title: "Lisbon offsite costs", kind: "stat", expires_in_days: 7, expires_label: "In 7 days", password: null, replaces_yours: false, preview_hidden: false, already_public: false, options: [{ id: "allow_once", label: "Allow once" }, { id: "in_app_only", label: "Keep in-app" }, { id: "decline", label: "Decline" }] } };
 const TYPED = { type: "not a real one", in: "#vf-proof" };
 const SENT = { press: ".vf-send .pri" };
+const REFUSED = { see: ".vpf-why:not([hidden])" };
+const LAST_TRY = { ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 1 } };
 const NEW = [{ type: "not a real one", in: "#vf-np-new" }, { type: "not a real one", in: "#vf-np-again" }, SENT, { state: "recovery" }];
 // A key's shape alone: `PRK1` and thirteen groups of four.
 const KEY = { name: "VAULT_PASSWORD", kind: "generic", recovery_key: ["PRK1", ...Array.from({ length: 13 }, (_, i) => `${"ABCDEFGHJKMNP"[i]}${i % 10}X${(i * 7) % 10}`)].join("-") };
@@ -112,7 +114,12 @@ const SHOTS = [
   // Asked for the Vault password: who asks is a thread's title, which its agent words, so nothing unseen in it is drawn.
   { name: "unlock", rows: { "Asked by": "Trip planner" }, spec: UNLOCK },
   { name: "unlock-typed", spec: UNLOCK, steps: [TYPED] },
-  { name: "unlock-wrong", spec: UNLOCK, steps: [TYPED, SENT, { see: ".vpf-why:not([hidden])" }], replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2 } }] },
+  { name: "unlock-wrong", spec: UNLOCK, steps: [TYPED, SENT, REFUSED], why: "Wrong password2 tries left", replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: 2 } }] },
+  // Opened with two tries left, one used, then the count not read (`secret_intake.rs`, `spec`): no number is said, not the
+  // two it came with nor the one of before; and the hub's next count is said again.
+  { name: "unlock-unread", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [TYPED, SENT, REFUSED, TYPED, SENT, REFUSED], why: "Not unlocked", replies: [LAST_TRY, { ok: false, error: "the hub could not read this request: try again", spec: { attempts_remaining: null } }] },
+  { name: "unlock-wrong-unread", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [TYPED, SENT, REFUSED], why: "Wrong password", replies: [{ ok: false, error: "that is not the Vault password", spec: { attempts_remaining: null } }] },
+  { name: "unlock-unread-then-read", spec: { ...UNLOCK, attempts_remaining: 2 }, steps: [TYPED, SENT, REFUSED, TYPED, SENT, REFUSED], why: "Wrong password1 try left", replies: [{ ok: false, error: "the hub could not read this request: try again", spec: { attempts_remaining: null } }, LAST_TRY] },
   { name: "unlock-recovery", spec: UNLOCK, steps: [{ press: ".vpf-alt" }, { type: "PRK1-0000", in: "#vf-proof" }, { press: ".vpf-eye" }] },
   { name: "unlock-purchase", amount: "\u20ac64.80", spec: { ...UNLOCK, action: "card_fill", what: "Two seats, Lisbon to Porto", name: "TRAVEL_CARD", label: "Travel card", card_label: "Visa 4242", secret_kind: "card", target: "Comboios de Portugal", amount: 6480, currency: "EUR" } },
   // An older hub takes any words for a currency: none are drawn, the figure standing alone.
@@ -172,6 +179,8 @@ function hubInPage({ jwk, pub, shot }) {
     return crypto.subtle.importKey("raw", bits, "AES-GCM", false, [use]);
   };
   const said = (window.__hub = { dialled: [], ops: [] });
+  // What it has none of, a hub leaves out.
+  const had = (spec) => Object.fromEntries(Object.entries(spec).filter(([, v]) => v !== null));
   window.WebSocket = class {
     static OPEN = 1;
     readyState = 0;
@@ -216,7 +225,7 @@ function hubInPage({ jwk, pub, shot }) {
       const ask = JSON.parse(new TextDecoder().decode(new Uint8Array(this.#in.splice(0)).subarray(2)));
       said.ops.push(ask.op);
       const told = ask.op === "submit" ? shot.replies?.[said.ops.filter((o) => o === "submit").length - 1] : null;
-      const reply = shot.refuse ? { ok: false, error: shot.refuse } : told ? { ...told, ...(told.spec ? { spec: { ...shot.spec, ...told.spec, expires_at: Date.now() + 14.5 * 60_000 } } : {}) } : ask.op === "submit" ? { ok: true, kept: shot.kept } : { ok: true, spec: { ...shot.spec, expires_at: Date.now() + 14.5 * 60_000 } };
+      const reply = shot.refuse ? { ok: false, error: shot.refuse } : told ? { ...told, ...(told.spec ? { spec: had({ ...shot.spec, ...told.spec, expires_at: Date.now() + 14.5 * 60_000 }) } : {}) } : ask.op === "submit" ? { ok: true, kept: shot.kept } : { ok: true, spec: { ...shot.spec, expires_at: Date.now() + 14.5 * 60_000 } };
       // In pieces of the size agreed, each marked 1 while more follow, as the hub sends a long reply.
       const body = cat([1, 0], enc.encode(JSON.stringify({ t: "secret_intake_reply", ...reply })));
       for (let from = 0; from < body.length; from += l.size) {
@@ -378,6 +387,10 @@ for (const finger of [false, true]) {
       const drawn = await run(`document.querySelector(".vf-amount")?.textContent`);
       if (drawn !== shot.amount) findings.push(`its amount: ${J(drawn)}`);
     }
+    if (shot.why) {
+      const drawn = await run(`document.querySelector(".vpf-why:not([hidden])")?.textContent`);
+      if (drawn !== shot.why) findings.push(`what was wrong: ${J(drawn)}, not ${J(shot.why)}`);
+    }
     for (const [k, v] of Object.entries(shot.rows ?? {})) {
       const drawn = await run(`[...document.querySelectorAll(".vf-r")].find((r) => r.querySelector("dt").textContent === ${J(k)})?.querySelector("dd").textContent`);
       if (drawn !== v) findings.push(`${k}: ${J(drawn)}`);
@@ -388,7 +401,7 @@ for (const finger of [false, true]) {
     if (seen.href.includes("#")) findings.push("the link is still in the address");
     // A relay other than pill.link: nothing is dialled, and nothing asked, before it is confirmed.
     if (shot.relay ? seen.dialled.length : !seen.dialled.length || seen.dialled.some((u) => !u.startsWith("wss://pill.link/"))) findings.push(`dialled: ${seen.dialled}`);
-    if (J(seen.ops) !== J(shot.relay ? [] : shot.send || shot.replies || shot.steps?.some((s) => s.state) ? ["get_spec", "submit"] : ["get_spec"])) findings.push(`asked: ${seen.ops}`);
+    if (J(seen.ops) !== J(shot.relay ? [] : shot.replies ? ["get_spec", ...shot.replies.map(() => "submit")] : shot.send || shot.steps?.some((s) => s.state) ? ["get_spec", "submit"] : ["get_spec"])) findings.push(`asked: ${seen.ops}`);
     // The page scrolls inside itself (`.vf-page`): drawn at its whole height, so nothing under the fold is left out.
     const fold = await run(`document.querySelector(".vf-page").scrollHeight`);
     if (fold > f.height) await send("Emulation.setDeviceMetricsOverride", { width: f.width, height: fold, deviceScaleFactor: 2, mobile: f.finger });
