@@ -7418,9 +7418,12 @@ impl Writer {
                 return Ok(true);
             }
         }
-        // An `exec` too: a shell command or a script, as only what it was
-        // given says where its entry says no step of it.
-        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script || pill_proto::tool_run::is_run(tool_id) || (tool_id.trim() == "exec" && !self.ran_shell(t, block, shells)?);
+        // `integration_exec` and `tool_run` by any spelling of them
+        // (`mcp__pill__integration_exec`), as the matcher reads them. An
+        // `exec` too: a shell command or a script, as only what it was given
+        // says where its entry says no step of it.
+        let runs = || matches!(pill_proto::tool_run::served_name(tool_id).as_deref(), Some(crate::integrations::EXEC_TOOL | pill_proto::tool_run::TOOL_RUN));
+        let given = subagent || tool_id == "agent" || script || runs() || (tool_id.trim() == "exec" && !self.ran_shell(t, block, shells)?);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
         }
@@ -17969,6 +17972,9 @@ mod tests {
                 ("integration_exec", cut(), vec![], "aws", true),
                 ("tool_run", None, vec![], "aws", true),
                 ("integration_exec", None, vec![], "github", false),
+                ("mcp__pill__integration_exec", None, vec![], "aws", true),
+                ("mcp__pill_integration_exec", cut(), vec![], "aws", true),
+                ("mcp__pill__integration_exec", None, vec![], "github", false),
                 ("integration_request_access", None, vec![], "aws", false),
                 ("exec", None, vec![], "aws", false),
                 ("codemode", None, vec![], "aws", true),
@@ -18716,6 +18722,46 @@ mod tests {
             assert!(!redacted(1) && !redacted(5), "another integration's runs stay, before and after");
             assert!(!redacted(2), "a call of the same name long before it was seen stays");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A run of `integration_exec` named with Pill's prefix, by either
+        /// spelling of it, is taken by what it was given, as the bare name
+        /// is: by its integration's purge and its profile's, never by a
+        /// sibling's or another integration's. Another server's tool of the
+        /// same name is no run.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_retention_redaction_takes_a_prefixed_integration_exec_run() {
+            let mut entry = crate::integrations::catalog().iter().next().expect("a built-in").clone();
+            entry.id = "aws".into();
+            let catalog = crate::integrations::Catalog::of([entry.clone()]);
+            let of_profile = |slug: &str| {
+                let profile = crate::retention::ProfileRef { id: IdGen::new().id(1), slug: slug.into(), name: format!("{slug} account") };
+                let scope = RetentionScope { integration_id: "aws".into(), profile_id: Some(profile.id.to_string()), include_bare: false };
+                RetentionOrder { scope, ..order(crate::retention::Matcher::new(&entry, Some(&profile), false, &catalog).into_match(), RetentionSpan::default()) }
+            };
+            let run = |integration: &str, profile: &str| serde_json::json!({ "integration": integration, "profile": profile, "args": ["s3", "ls"] });
+            for (name, tool) in [("double", "mcp__pill__integration_exec"), ("single", "mcp__pill_integration_exec")] {
+                let dir = scratch(&format!("retention-prefixed-exec-{name}"));
+                let mut ids = IdGen::new();
+                let node: NodeId = ids.id(1);
+                let thread: ThreadId = ids.id(1);
+                let (store, _out, _marks) = store(&dir, &node);
+                let calls = vec![
+                    called(&thread, 1, tool, "Listed buckets", run("aws", "work"), "zephyrine bucket"),
+                    called(&thread, 2, tool, "Listed buckets", run("aws", "home"), "plover bucket"),
+                    called(&thread, 3, tool, "Listed pulls", run("github", "work"), "pulls"),
+                    called(&thread, 4, "mcp__other__integration_exec", "Ran it", run("aws", "work"), "ran"),
+                ];
+                hand(&store, &node, calls).await;
+                store.flush().await;
+                let left = || [1, 2, 3, 4].map(|seq| store.action_detail(&thread, seq).unwrap().is_some());
+                assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "{tool}: another integration's purge");
+                assert_eq!(store.redact_retention(of_profile("work")).await.unwrap().blocks, 1, "{tool}: its profile's");
+                assert_eq!(left(), [false, true, true, true], "{tool}: a sibling's stays");
+                store.redact_retention(whole("aws")).await.unwrap();
+                assert_eq!(left(), [false, false, true, true], "{tool}: the whole integration's");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
 
         /// P2-4: a taint cleared with its session is kept as history: a

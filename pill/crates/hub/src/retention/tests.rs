@@ -1233,6 +1233,8 @@ fn a_profiles_matcher_leaves_a_script_that_only_mentions_the_integration() {
         "const site = 'https://acme.example.com'.length / 2; // acme\nintegration_exec({ integration: 'github', profile: 'home', args: [`${site / 2}`] })",
         "const out = (await integration_exec({ integration: 'acme', profile: 'home' })).split(/['\"/]/); // acme's",
         "const ok = !/'/.test(s) && !!/\"/.test(s), all = [.../'/.exec(s)]; return !/'/.test(integration_exec({ integration: 'github', profile: 'work', args: ['acme'] }))",
+        "const quoted = all.filter(x => /'/.test(x)); integration_exec({ integration: 'github', profile: 'work', args: ['acme'] })",
+        "const half = x as Box<number> / 2;\nintegration_exec({ integration: 'github', profile: 'work', args: ['acme'] })",
     ] {
         // The one with an address says it in a string: the bare server's name.
         let said = code.contains("https:");
@@ -1296,6 +1298,8 @@ fn a_profiles_matcher_takes_a_script_whose_runs_it_cannot_tell_apart() {
         ("const r = 1. / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("const r = this.#in / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("const r = x.in! / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("const c = x as Box<number> / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
+        ("const c = x as Map<string, Box<number>> / 2; const u = 'a/b//c'; integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("([)] integration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("# it's\nintegration_exec({ integration: 'acme', profile: 'work' })", true, false),
         ("} integration_exec({ integration: 'acme', profile: 'work' })", true, false),
@@ -1341,4 +1345,36 @@ fn a_profiles_matcher_reads_a_long_or_deep_script_at_once() {
         // Read again for each object or line of it, each takes minutes.
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "{what}: {:?}", start.elapsed());
     }
+}
+
+/// What a script says of the profile is read once for all the runs (or
+/// objects) whose profile it works out, never again for each: a long script
+/// of them, none the profile's, is left at once.
+#[test]
+fn a_profiles_matcher_reads_many_worked_out_runs_at_once() {
+    let acme = entry("acme", &[], bound());
+    let catalog = Catalog::of([acme.clone()]);
+    let work = Matcher::new(&acme, Some(&profile("work")), false, &catalog);
+    let bare = Matcher::new(&acme, Some(&profile("default")), true, &catalog);
+    for (what, code) in [
+        ("runs", "integration_exec({ integration: 'acme', profile: p });".repeat(20_000)),
+        ("objects", format!("{}integration_exec(pick(all))", "all.push({ integration: 'acme', profile: p });".repeat(20_000))),
+    ] {
+        let start = std::time::Instant::now();
+        assert_eq!(takes_script([&work, &bare], &code), [false, false], "{what}");
+        // Read again for each of them, it takes minutes.
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{what}: {:?}", start.elapsed());
+    }
+}
+
+/// A `/` after a type's closing `>` divides, or may: never read as the
+/// start of a pattern, as one after an arrow is.
+#[test]
+fn a_slash_after_type_arguments_is_told_from_an_arrows_pattern() {
+    let rest = |code: &str| script::Script::read(code).map(|script| script.rest);
+    let arrow = "x => /a'b/.test(x)";
+    assert_eq!(rest(arrow).as_deref(), Some(arrow), "a pattern, its quote its own");
+    let divided = "const c = x as Box<number> / 2";
+    assert_eq!(rest(divided).as_deref(), Some(divided), "divided: no other `/` on its line");
+    assert_eq!(rest(&format!("{divided}; const u = 'a/b//c'")), None, "either: told by its words");
 }

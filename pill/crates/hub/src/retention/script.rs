@@ -379,6 +379,9 @@ fn pattern(code: &str, at: usize, before: &[Token]) -> Option<Option<usize>> {
         }
         Some(Kind::Mark(b')' | b'}')) => true,
         Some(Kind::Mark(sign @ (b'+' | b'-'))) => mark(2) == Some(Kind::Mark(sign)),
+        // An arrow's (`x => /a/`), or what closes TypeScript's type
+        // arguments (`x as Box<number> / 2`), else a comparison's.
+        Some(Kind::Mark(b'>')) => mark(2) != Some(Kind::Mark(b'=')),
         // A number's own (`1. / 2`).
         Some(Kind::Mark(b'.')) => mark(2) == Some(Kind::Word),
         // TypeScript's, after a value (`n! / 2`), or a `not`.

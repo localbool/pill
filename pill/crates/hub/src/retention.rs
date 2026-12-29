@@ -29,6 +29,7 @@
 //! ([`on_disconnect`]); what is older than `derived_max_days`, every hour
 //! ([`Sweep`]).
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -466,16 +467,18 @@ impl Matcher {
     /// ones that are.
     fn script(&self, script: &script::Script<'_>) -> bool {
         use script::Named;
-        let written = || {
+        // All the script says, so the same for each run: read once, where
+        // one needs it.
+        let written = LazyCell::new(|| {
             let texts = script.texts.iter().copied().filter(|text| !text.is_empty());
             texts.chain(said(&script.rest, "profile").into_iter().flatten()).any(|named| self.profile_named(Some(named)))
-        };
+        });
         let ran = |run: &script::Run<'_>| {
             run.integration == self.integration_id
                 && match run.profile {
                     Named::None => self.profile_named(None),
                     Named::Said(named) => self.profile_named(Some(named)),
-                    Named::WorkedOut => written(),
+                    Named::WorkedOut => *written,
                 }
         };
         if self.names_server(&script.rest) || script.runs.iter().any(ran) {
@@ -486,7 +489,7 @@ impl Matcher {
         if !script.unread || !(script.rest.contains(&self.integration_id) || script.runs.iter().any(|run| run.integration == self.integration_id)) {
             return false;
         }
-        script.objects.iter().any(ran) || self.words(&script.rest) || written()
+        script.objects.iter().any(ran) || self.words(&script.rest) || *written
     }
 
     /// One profile's: whether `code` (in lowercase) names one of its
