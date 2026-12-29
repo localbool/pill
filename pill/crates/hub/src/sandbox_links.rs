@@ -2478,6 +2478,20 @@ impl SandboxLinks {
         threads
     }
 
+    /// Leaves out of `threads` each a machine holds now. A sandbox is never
+    /// reached again for one: its link would be noted beside the machine.
+    fn leave_out_machines(&self, threads: &mut Vec<ThreadId>) {
+        threads.retain(|thread| self.transcripts.view(thread).is_none_or(|view| view.node.is_none()));
+    }
+
+    /// Whether `b`'s dropped link is to be dialled again for a turn over it:
+    /// as [`SandboxLinks::link_has_active_turn`], a machine's turns left out.
+    async fn dropped_with_turn(&self, b: &Binding) -> bool {
+        let mut threads = self.link_threads(b);
+        self.leave_out_machines(&mut threads);
+        self.has_active_turn_for(&threads).await
+    }
+
     /// Whether a turn is open on `b`'s link ([`SandboxLinks::link_has_open_turn`]),
     /// or one the record runs for any thread over it has not opened yet: its
     /// message handed (or about to be) and no start heard. Either is cut if
@@ -5690,8 +5704,8 @@ impl SandboxLinks {
 
     /// A link ended. One the hub did not close on purpose, of a sandbox
     /// still running, is dialled again while a turn runs over it: its
-    /// thread's or a helper's, open or handed and not begun yet
-    /// ([`SandboxLinks::link_has_active_turn`]), or a terminal's shell was
+    /// thread's or a helper's, open or handed and not begun yet, never one
+    /// a machine runs ([`SandboxLinks::dropped_with_turn`]), or a terminal's shell was
     /// open in it lately ([`SandboxLinks::shell_lately`], then only
     /// connected to as it is), and only so many drops in
     /// a row with no turn over it moving on ([`Redials`], HC-R2 FU-2 R1):
@@ -5765,7 +5779,7 @@ impl SandboxLinks {
             // tells an order sent on the dropped link that it was lost:
             // the transfer sees its link's connection changed and tries
             // again (`Jobs::link_went_away`).
-            let runs = self.has_active_transfer(thread) || self.link_has_active_turn(&b).await;
+            let runs = self.has_active_transfer(thread) || self.dropped_with_turn(&b).await;
             if !dials_again(tried, runs, self.shell_lately(&b)) {
                 return Redialled::Over;
             }
@@ -5800,7 +5814,7 @@ impl SandboxLinks {
         if self.is_member_stopped(thread) {
             return true;
         }
-        if !self.has_active_transfer(thread) && !self.link_has_active_turn(&b).await {
+        if !self.has_active_transfer(thread) && !self.dropped_with_turn(&b).await {
             // For a terminal's shell alone, if at all: it runs nowhere but in
             // that sandbox as it is now, so none is woken, restarted or made
             // for it.
@@ -6431,9 +6445,7 @@ impl SandboxLinks {
             // As [`SandboxLinks::link_threads`] has them.
             let mut threads = vec![b.thread.clone()];
             threads.extend(helpers.get(&b.link).into_iter().flatten().cloned());
-            // Never for what a machine runs now: reached for that, its link
-            // would be noted beside the machine again.
-            threads.retain(|thread| self.transcripts.view(thread).is_none_or(|view| view.node.is_none()));
+            self.leave_out_machines(&mut threads);
             // Its own turn or a helper's over its link, open or handed;
             // else, running, background work of any thread over it,
             // which is only connected to again (#44174 Review 1 P1-1).

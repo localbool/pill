@@ -1952,6 +1952,9 @@ async fn helps_over(conn: &mut Conn, parent: &ThreadId, helper: &ThreadId) -> Re
 async fn a_restart_binds_only_what_a_sandboxes_link_still_runs() {
     use pill_hub::transcripts::{Host, Meta};
     let mut m = setup_many("sandbox-helper-left", &[("Mock Cloud", CLOUD)]).await;
+    // Each link of a hub since stopped, kept up to the end: that hub is in
+    // this process still, and would dial a dropped one again itself.
+    let mut before = Vec::new();
     let mac: NodeId = IdGen::new().id(1);
     let key = "the-key-the-mac-was-given";
     m.member.done("node.pair", json!({ "id": mac, "name": "MacBook Pro", "public_key": pill_hub::keys::digest(key) }));
@@ -1983,7 +1986,7 @@ async fn a_restart_binds_only_what_a_sandboxes_link_still_runs() {
     m.hub.transcripts.flush().await;
     drop(node);
     let mut m = m.restart().await;
-    drop(conn);
+    before.push(conn);
     assert_eq!(m.hub.transcripts.view(&helper).unwrap().runner(), None, "nobody's");
     assert_eq!(m.hub.transcripts.view(&thread).unwrap().link, Some(link.clone()), "its parent is the link's still");
 
@@ -1994,11 +1997,12 @@ async fn a_restart_binds_only_what_a_sandboxes_link_still_runs() {
     assert_eq!(m.hub.transcripts.view(&helper).unwrap().last_host, Some(Host::Node(mac.clone())), "the premise: a run over the link notes no host");
     m.hub.transcripts.flush().await;
     let mut m = m.restart().await;
-    drop(conn);
+    before.push(conn);
     assert_eq!(m.hub.transcripts.view(&helper).unwrap().runner(), Some(link.clone()), "the link's again");
 
-    // Both at rest, the parent's next turn is sent to the Mac, and the hub
-    // restarts before the Mac takes it: its sandbox is not even reached.
+    // Both at rest, the parent's next turn is sent to the Mac. Before the
+    // Mac takes it, the sandbox's link drops, then the hub restarts: its
+    // sandbox is not even reached, either time.
     let mut conn = m.provs[0].sandboxd.next().await;
     conn.send(&NodeFrame::Entry(mark_piece(&helper, 6, started()))).await;
     conn.send(&NodeFrame::Entry(mark_piece(&helper, 7, ended(TurnOutcome::Completed)))).await;
@@ -2016,9 +2020,13 @@ async fn a_restart_binds_only_what_a_sandboxes_link_still_runs() {
         assert_eq!(view.last_host, Some(Host::Sandbox(link.clone())), "the premise: its turn there is not taken");
     };
     on_mac(&m);
+    drop(conn);
+    wait_for("the dropped link to be seen", || m.hub.sandbox_links.live(&thread).is_none()).await;
+    assert_eq!(state_of(&mut m.member, &thread), "running", "the premise: its turn waits for the Mac");
+    assert!(tokio::time::timeout(Duration::from_secs(3), m.provs[0].sandboxd.next()).await.is_err(), "its dropped link is not dialled again for it");
+    on_mac(&m);
     drop(node);
     let mut m = m.restart().await;
-    drop(conn);
     on_mac(&m);
     assert_eq!(m.hub.sandbox_links.binding(&thread).unwrap().state, BindingState::Running, "the premise: its sandbox is up");
     assert_eq!(state_of(&mut m.member, &thread), "running", "the premise: its turn waits for the Mac");
