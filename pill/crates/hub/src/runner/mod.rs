@@ -2331,8 +2331,11 @@ impl Runner {
                             }
                         }
                         // Work a node that keeps slots draining can leave
-                        // draining (NH-3): a move over it is never held.
-                        let drains = self.draining_nodes.contains(&node) && self.transcripts.runs_on_harness(&frame.thread).is_some_and(|harness| pill_proto::wire::drain_caps(&harness).can_drain());
+                        // draining (NH-3): a move over it is never held. Save
+                        // in the node's Isolated VM, where one harness runs at
+                        // a time and the node refuses to leave one draining:
+                        // that move waits for the work.
+                        let drains = self.draining_nodes.contains(&node) && !self.sent_to_vm_of(&frame.thread, &node) && self.transcripts.runs_on_harness(&frame.thread).is_some_and(|harness| pill_proto::wire::drain_caps(&harness).can_drain());
                         // Its work done as the node runs a turn the record
                         // has not started yet (a wake of its own work): told
                         // once that turn starts, or a grace after its node

@@ -32,7 +32,9 @@
 //! it; a resume its harness refuses on its first turn runs once more from
 //! the whole conversation alone; and a node that cannot leave its harness
 //! draining has a move over held work wait, as before. A move its node
-//! refused for the drain cap goes again once a slot is done draining; one
+//! refused for the drain cap goes again once a slot is done draining; in an
+//! Isolated VM, where one harness runs at a time, a move over held work waits
+//! too, and one refused there goes again once that work is done; one
 //! stopped early and made again keeps the slot it left as it was first left;
 //! and a slot lost with its node is said lost once the node is back.
 //!
@@ -45,6 +47,7 @@ use std::time::Duration;
 use common::*;
 use pill_proto::transcript::{EntryBody, HandoffMode, MessageFrom, Progress};
 use pill_proto::transcript::ActionState;
+use pill_proto::vm::{VmDriverKind, VmReport, VmSettings};
 use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, LiveState, NodeFrame, SlotDrained, StartTurn, StateFrame, ThreadEntryOrder, TurnMark, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, DRAIN_CAP_REFUSED, HOLDS_BACKGROUND_FEATURE, THREAD_ENTRY_FEATURE};
 use pill_proto::ThreadId;
 use serde_json::json;
@@ -1266,6 +1269,109 @@ async fn a_move_refused_for_the_drain_cap_goes_again_once_a_slot_is_done_drainin
     node.send(&NodeFrame::SlotDrained(SlotDrained { thread: thread.clone(), slot_id: "fg:c-harness".into(), harness: "c-harness".into(), tasks: Vec::new(), lost: false, kept: false, generation: 0 })).await;
     let (again, _) = next_turn_within(&mut node, &thread, QUICK, true).await;
     assert_eq!(again.harness.as_deref(), Some("b-harness"));
+    assert!(again.handoff.is_some(), "a handoff again");
+}
+
+/// [`speaking_draining`], on a machine whose Isolated VM can run too, with
+/// the machine's id.
+async fn speaking_draining_with_vm(hub: &HubProcess, client: &mut Client) -> (StandIn, String) {
+    let (id, key) = hub.pair("the machine");
+    let features: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, "microvm"];
+    let mut node = match StandIn::hello_full(&hub.address(), &id, &key, None, false, features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    node.send(&NodeFrame::Vm(VmReport { available: true, reason: None, driver: VmDriverKind::VirtualizationFramework, settings: VmSettings::default(), active: Vec::new() })).await;
+    node.flush().await;
+    wait("its VM in places", QUICK, || {
+        let places = client.get("read", json!({ "name": "places.list" }));
+        places["machines"].as_array().is_some_and(|machines| machines.iter().any(|machine| machine["id"] == id.as_str() && machine["microvm"]["available"] == true)).then_some(())
+    });
+    (node, id)
+}
+
+/// What a node says of `thread` at rest, its background work running or done.
+fn working(thread: &ThreadId, last_seq: u64, holds_work: bool) -> NodeFrame {
+    NodeFrame::State(StateFrame { thread: thread.clone(), state: if holds_work { LiveState::Warm } else { LiveState::Asleep }, at: now_ms(), last_seq, holds_work, holds_background: holds_work })
+}
+
+/// One harness runs in an Isolated VM at a time, so its node refuses to leave
+/// one draining there, though it can on the machine: a move over held work in
+/// the VM is never sent to be refused. It waits, nothing said to have failed,
+/// and goes once the work is done. The same for a thread set to run on the
+/// machine meanwhile: that work is in the VM still.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_over_held_work_in_an_isolated_vm_waits_for_it() {
+    let scratch = Scratch::new("handoff-vm-holds");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS", "mock")]);
+    let mut client = hub.client();
+    for harness in ["mock", "b-harness"] {
+        client.harness(harness);
+    }
+    let (mut node, machine) = speaking_draining_with_vm(&hub, &mut client).await;
+    for moved_out in [false, true] {
+        let created = client.created("thread.create", json!({ "title": "In the VM", "harness": "mock", "model": "m-1", "target": format!("vm:{machine}") }));
+        let thread: ThreadId = created.parse().unwrap();
+        let seq = holding_work(&mut client, &mut node, &created, &thread).await;
+        assert!(client.thread(&created).0["turn_placed_in_vm"].is_string(), "the premise: its turn ran in the VM");
+        if moved_out {
+            client.done("thread.set_target", json!({ "thread": created, "target": format!("node:{machine}") }));
+            // Said again since: where it runs is still the VM.
+            node.send(&working(&thread, seq - 1, true)).await;
+            node.flush().await;
+        }
+        client.done("thread.send", json!({ "thread": created, "text": "Go on in b", "execution_target": { "harness": "b-harness", "model": "m-1" } }));
+        no_turn(&mut node, &thread, Duration::from_secs(3)).await;
+        let (row, _) = client.thread(&created);
+        assert_eq!(row["harness"], "mock", "moved out {moved_out}: it stays where its work is: {row}");
+        assert_eq!(row["queued"].as_array().map(Vec::len), Some(1), "moved out {moved_out}: its message waits: {row}");
+        assert_ne!(row["last_turn"]["how"], "failed", "moved out {moved_out}: nothing failed: {row}");
+
+        node.send(&working(&thread, seq - 1, false)).await;
+        let (turn, _) = next_turn(&mut node, &thread).await;
+        assert_eq!(turn.harness.as_deref(), Some("b-harness"));
+        assert_eq!(turn.isolated.is_some(), !moved_out, "it runs where it is set to");
+        assert!(turn.handoff.is_some(), "handed over once the work was done");
+    }
+}
+
+/// A move its node refused for the Isolated VM alone (work left on the
+/// machine by a thread set to run in the VM since, which the hub could not
+/// hold) waits, refused, while that work goes on, and goes again as soon as it
+/// is done: no slot was left draining, so none ever says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_refused_for_the_isolated_vm_goes_again_once_the_work_is_done() {
+    let scratch = Scratch::new("handoff-vm-refused");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS", "mock")]);
+    let mut client = hub.client();
+    for harness in ["mock", "b-harness"] {
+        client.harness(harness);
+    }
+    let (mut node, machine) = speaking_draining_with_vm(&hub, &mut client).await;
+    let created = client.created("thread.create", json!({ "title": "Into the VM", "harness": "mock", "model": "m-1", "target": format!("node:{machine}") }));
+    let thread: ThreadId = created.parse().unwrap();
+    let seq = holding_work(&mut client, &mut node, &created, &thread).await;
+    client.done("thread.set_target", json!({ "thread": created, "target": format!("vm:{machine}") }));
+    client.done("thread.send", json!({ "thread": created, "text": "Go on in b", "execution_target": { "harness": "b-harness", "model": "m-1" } }));
+    let (refused, _) = next_turn_within(&mut node, &thread, QUICK, false).await;
+    assert!(refused.isolated.is_some(), "the premise: sent to the VM");
+    let handoff = refused.handoff.clone().expect("a handoff");
+    assert!(handoff.drains, "the premise: over work it could have left on the machine: {handoff:?}");
+    // As the node does: refused, and the slot kept as the foreground.
+    let why = "mock still finishes work in the background in this thread's Isolated VM, and only one harness can run in a VM at a time: it goes on in b-harness once that work is done or stopped";
+    assert!(!why.contains(DRAIN_CAP_REFUSED), "never the drain cap's words");
+    node.send(&NodeFrame::Applied(Applied { id: refused.id.clone(), ok: false, error: Some(why.into()), stopped: false, rotated: false })).await;
+    node.send(&NodeFrame::SlotDrained(SlotDrained { thread: thread.clone(), slot_id: "fg:mock".into(), harness: "mock".into(), tasks: Vec::new(), lost: false, kept: true, generation: handoff.generation })).await;
+    // Neither the slot kept nor the work said again starts it.
+    node.send(&working(&thread, seq - 1, true)).await;
+    no_turn(&mut node, &thread, Duration::from_secs(3)).await;
+    let (row, _) = client.thread(&created);
+    assert_eq!(row["queued"].as_array().map(Vec::len), Some(1), "its message waits: {row}");
+
+    node.send(&working(&thread, seq - 1, false)).await;
+    let (again, _) = next_turn_within(&mut node, &thread, QUICK, true).await;
+    assert_eq!(again.harness.as_deref(), Some("b-harness"));
+    assert!(again.isolated.is_some(), "in the VM");
     assert!(again.handoff.is_some(), "a handoff again");
 }
 
