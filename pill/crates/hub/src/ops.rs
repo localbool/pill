@@ -240,14 +240,16 @@ const WAIT_EXPECTED: &str = "Expected: op_wait({id | ids, wait_ms})";
 const WAIT_READS: &[&str] = &["id", "ids", "wait_ms", "mode", "op", "timeout_ms"];
 
 /// The arguments of a call that `op_wait` does not read, as its refusal
-/// says them: the first few, each cut short. Nothing where there are none.
+/// says them ([`pill_proto::tool_run::keys_listed`]): sorted, the first few,
+/// each cut and made plain, and how many more. Nothing where there are none.
 fn unread_by_wait(args: &serde_json::Map<String, Value>) -> String {
-    let unread: Vec<String> = args.keys().filter(|key| !WAIT_READS.contains(&key.as_str())).take(5).map(|key| crate::projection::truncate_utf8_chars(key, 40).0).collect();
-    match unread.len() {
-        0 => String::new(),
-        1 => format!(" ({} is no argument of `{WAIT}`)", crate::projection::ticked(unread.iter().map(String::as_str))),
-        _ => format!(" ({} are no arguments of `{WAIT}`)", crate::projection::ticked(unread.iter().map(String::as_str))),
-    }
+    let unread: Vec<&str> = args.keys().map(String::as_str).filter(|key| !WAIT_READS.contains(key)).collect();
+    let are = match unread.len() {
+        0 => return String::new(),
+        1 => "is no argument",
+        _ => "are no arguments",
+    };
+    format!(" ({} {are} of `{WAIT}`)", pill_proto::tool_run::keys_listed(unread))
 }
 
 /// An `op_wait`'s arguments, or why they are refused. `op` is read as `id`
@@ -2006,6 +2008,23 @@ mod tests {
         let named = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<std::collections::BTreeSet<_>>();
         assert_eq!(keys(&specs()[0]), named(&["id", "ids", "wait_ms", "mode"]));
         assert_eq!(keys(&specs()[1]), named(&["id", "reason", "close_session"]));
+    }
+
+    /// What an `op_wait` that names nothing did not read is the caller's own
+    /// text: said sorted, at most six, each cut to 32 characters and made
+    /// plain, as every other refusal says it.
+    #[test]
+    fn what_a_wait_did_not_read_is_said_at_most_six_each_cut_and_made_plain() {
+        let refused = |keys: &[&str]| {
+            let args = keys.iter().map(|key| ((*key).to_owned(), json!(1))).collect();
+            parse_wait(&Value::Object(args)).unwrap_err()
+        };
+        let said = |unread: &str| format!("`id` or `ids` is needed: the operations to wait for ({unread} of `op_wait`). {WAIT_EXPECTED}");
+        assert_eq!(refused(&["z6", "z5", "z4", "z3", "z2", "z1"]), said("`z1`, `z2`, `z3`, `z4`, `z5`, `z6` are no arguments"));
+        // Those it reads are never counted.
+        assert_eq!(refused(&["z8", "z7", "z6", "z5", "z4", "z3", "z2", "z1", "wait_ms"]), said("`z1`, `z2`, `z3`, `z4`, `z5`, `z6` +2 more are no arguments"));
+        assert_eq!(refused(&[&"k".repeat(40)]), said(&format!("`{}` is no argument", "k".repeat(32))));
+        assert_eq!(refused(&["a`b\nc\u{1b}d é"]), said("`a?b?c?d??` is no argument"));
     }
 
     /// However it says how long, a wait is held no longer than its node

@@ -743,8 +743,8 @@ const THREAD_REGISTER_FIELDS: &[&str] = &["thread", "title", "short_desc", "focu
 /// sent under a name it does not read: one of the field's other names left
 /// unread by [`read_synonyms`] (two of them, one beside a blank
 /// `short_desc`, or a `focus` that is a path), or any other (`desc`,
-/// `paths`). Refused, naming each, never read as an update that keeps the
-/// registered words and drops what was sent. One that says its
+/// `paths`). Refused, naming them ([`hinted`]), never read as an update that
+/// keeps the registered words and drops what was sent. One that says its
 /// `short_desc` is read as it always was, whatever is beside it. The hub's
 /// own `idempotency_key`, still there as this reads (`tools::take_idempotency_key`
 /// strips it later), is never one of them.
@@ -754,21 +754,21 @@ fn words_not_read(fields: &Map<String, Value>) -> Result<(), String> {
     if said("short_desc") && !blank {
         return Ok(());
     }
-    // Its other names first, in their own order, then any other name.
+    // Its other names first, in their own order, so the few said never leave
+    // one out for a key that only sorts before it; then any other, sorted.
     let others = SYNONYMS.iter().filter(|(tool, field, _)| *tool == "thread_register" && *field == "short_desc").map(|(_, _, alias)| *alias);
     let mut unread: Vec<&str> = others.filter(|alias| said(alias)).collect();
-    for key in fields.keys().map(String::as_str) {
-        if said(key) && key != crate::tools::IDEMPOTENCY_KEY && !THREAD_REGISTER_FIELDS.contains(&key) && !unread.contains(&key) {
-            unread.push(key);
-        }
-    }
+    let mut rest: Vec<&str> = fields.keys().map(String::as_str).filter(|key| said(key) && *key != crate::tools::IDEMPOTENCY_KEY && !THREAD_REGISTER_FIELDS.contains(key) && !unread.contains(key)).collect();
+    rest.sort_unstable();
+    unread.extend(rest);
     if unread.is_empty() {
         return Ok(());
     }
-    // At most a few, each cut: a name is the caller's own text.
-    let named: Vec<String> = unread.iter().take(6).map(|key| format!("`{}`", key.chars().take(40).collect::<String>())).collect();
+    // With no hints, said in that order: at most a few, each cut and made
+    // plain, as a name is the caller's own text.
+    let named = hinted(&unread, |_| None);
     let are = if unread.len() == 1 { "is" } else { "are" };
-    Err(format!("the arguments of `thread_register`: missing field `short_desc`: {} {are} not read: say what the thread is doing as `short_desc`, and its files as `focus_paths`", named.join(", ")))
+    Err(format!("the arguments of `thread_register`: missing field `short_desc`: {named} {are} not read: say what the thread is doing as `short_desc`, and its files as `focus_paths`"))
 }
 
 /// Whether `value`, sent as `alias`, is what `field` takes: a string (a
@@ -1210,11 +1210,13 @@ fn belong(keys: &[&str]) -> String {
 /// How many keys a caller sent [`hinted`] says: as many as [`keys_listed`].
 const KEYS_SAID: usize = 6;
 
-/// `keys` a caller sent, sorted, said as [`keys_listed`] says them (the first
+/// `keys` a caller sent, said as [`keys_listed`] says them (the first
 /// [`KEYS_SAID`], each cut and made plain), each followed by its hint, read
-/// from the key as sent.
+/// from the key as sent. Those with a hint come first, so the cap never drops
+/// one for a key with nothing to say; each group keeps the order given.
 fn hinted(keys: &[&str], hint: impl Fn(&str) -> Option<String>) -> String {
-    let said: Vec<String> = keys.iter().take(KEYS_SAID).map(|key| format!("{}{}", keys_listed(vec![key]), hint(key).unwrap_or_default())).collect();
+    let (with, without): (Vec<_>, Vec<_>) = keys.iter().map(|key| (*key, hint(key))).partition(|(_, hint)| hint.is_some());
+    let said: Vec<String> = with.into_iter().chain(without).take(KEYS_SAID).map(|(key, hint)| format!("{}{}", keys_listed(vec![key]), hint.unwrap_or_default())).collect();
     let more = match keys.len().saturating_sub(KEYS_SAID) {
         0 => String::new(),
         more => format!(" +{more} more"),
@@ -2617,8 +2619,9 @@ mod tests {
         normalized("job_start", &mut args).expect("the keys read are unchanged");
     }
 
-    /// M3: one refusal names every key refused, at every level, sorted, so
-    /// a misplaced key never hides an unknown one, nor one unknown another.
+    /// M3: one refusal names every key refused, at every level, those with a
+    /// hint first and each group sorted, so a misplaced key never hides an
+    /// unknown one, nor one unknown another.
     #[test]
     fn one_refusal_names_every_key_refused_in_order() {
         let why = job_refused(json!({ "command": "make", "timeout_s": 7200, "cwd": "/w" }));
@@ -2633,7 +2636,7 @@ mod tests {
             "{why}"
         );
         let why = job_refused(json!({ "command": "make", "zeta": 1, "alpha": 2, "timeout_ms": 3 }));
-        assert!(why.contains("`alpha`, `timeout_ms` (for `sandbox.timeout_s`, in seconds, send `sandbox: { timeout_s: ... }`), `zeta` are no arguments of `job_start`; its arguments are "), "{why}");
+        assert!(why.contains("`timeout_ms` (for `sandbox.timeout_s`, in seconds, send `sandbox: { timeout_s: ... }`), `alpha`, `zeta` are no arguments of `job_start`; its arguments are "), "{why}");
         // Every level at once, in one refusal, each part in its order.
         let all = json!({
             "command": "make", "size": "xlarge", "cwd": "/w",
@@ -2652,7 +2655,7 @@ mod tests {
                 "`paths` belongs inside `sandbox.pull` (`sandbox: { pull: { paths: ... } }`), not directly inside `sandbox`",
                 "`sandbox` has no key `bogus`",
                 sandbox_keys.as_str(),
-                "`sandbox.pull` has no keys `dest`, `path` (did you mean `paths`?)",
+                "`sandbox.pull` has no keys `path` (did you mean `paths`?), `dest`",
                 "its keys are `paths`, `to`",
             ],
             "{why}"
@@ -3371,6 +3374,69 @@ mod tests {
         for keys in [&many[..1], &many[..6], &many[..7], &many[..], &many[7..]] {
             assert_eq!(hinted(keys, |_| None), keys_listed(keys.to_vec()));
         }
+    }
+
+    /// A key with a hint is said before those with none, so six that only sort
+    /// before it never push it into `+N more`: at `job_start`'s top, in its
+    /// `sandbox` and in `sandbox.pull`.
+    #[test]
+    fn a_hinted_key_is_said_before_the_cap_drops_any() {
+        let with = |keys: &[&str]| Value::Object(["a1", "a2", "a3", "a4", "a5", "a6"].iter().chain(keys).map(|key| ((*key).to_owned(), json!(1))).collect());
+        let top = |keys: &[&str]| {
+            let mut sent = with(keys);
+            sent["command"] = json!("make");
+            job_refused(sent)
+        };
+        let sandbox = |keys: &[&str]| job_refused(json!({ "command": "make", "sandbox": with(keys) }));
+        let pull = |keys: &[&str]| job_refused(json!({ "command": "make", "sandbox": { "pull": with(keys) } }));
+
+        for (key, meant) in [("timeout", "timeout_s"), ("ttl", "ttl_s")] {
+            let why = top(&[key]);
+            let said = format!("`{key}` (for `sandbox.{meant}`, in seconds, send `sandbox: {{ {meant}: ... }}`), `a1`, `a2`, `a3`, `a4`, `a5` +1 more are no arguments of `job_start`; ");
+            assert!(why.contains(&said), "{why}");
+            let why = sandbox(&[key]);
+            assert!(why.contains(&format!("`sandbox` has no keys `{key}` (did you mean `{meant}`, in seconds?), `a1`, `a2`, `a3`, `a4`, `a5` +1 more; its keys are ")), "{why}");
+        }
+        let why = pull(&["path"]);
+        assert!(why.ends_with("`sandbox.pull` has no keys `path` (did you mean `paths`?), `a1`, `a2`, `a3`, `a4`, `a5` +1 more; its keys are `paths`, `to`"), "{why}");
+
+        // More than one keep their order among themselves, before the rest.
+        let why = sandbox(&["ttl", "snapshot", "timeout"]);
+        assert!(
+            why.contains(
+                "`sandbox` has no keys `snapshot` (did you mean `snapshots`?), `timeout` (did you mean `timeout_s`, in seconds?), `ttl` (did you mean `ttl_s`, in seconds?), `a1`, `a2`, `a3` +3 more; "
+            ),
+            "{why}"
+        );
+        // More than six with a hint are held to the cap too.
+        let hints = ["ttl_1", "ttl_2", "ttl_3", "ttl_4", "ttl_5", "ttl_6", "ttl_7", "ttl_8"];
+        let said = hints[..6].iter().map(|key| format!("`{key}` (did you mean `ttl_s`, in seconds?)")).collect::<Vec<_>>().join(", ");
+        let why = sandbox(&hints);
+        assert!(why.contains(&format!("`sandbox` has no keys {said} +8 more; ")), "{why}");
+    }
+
+    /// A `thread_register` refused for want of its `short_desc` says what it
+    /// did not read as every other refusal does: at most six, each cut to 32
+    /// characters and made plain, the field's other names before the rest.
+    #[test]
+    fn a_registrations_unread_keys_are_said_at_most_six_each_cut_and_made_plain() {
+        let refused = |keys: &[&str]| {
+            let mut args = json!({ "title": "t", "short_desc": "" });
+            keys.iter().for_each(|key| args[*key] = json!("src/a.rs"));
+            normalized("thread_register", &mut args).expect_err("something is not read")
+        };
+        let said = |named: &str| format!("the arguments of `thread_register`: missing field `short_desc`: {named} not read: say what the thread is doing as `short_desc`, and its files as `focus_paths`");
+
+        // Six are all said, and any past them counted: sorted, whatever the
+        // order sent.
+        assert_eq!(refused(&["a6", "a5", "a4", "a3", "a2", "a1"]), said("`a1`, `a2`, `a3`, `a4`, `a5`, `a6` are"));
+        assert_eq!(refused(&["a8", "a7", "a6", "a5", "a4", "a3", "a2", "a1"]), said("`a1`, `a2`, `a3`, `a4`, `a5`, `a6` +2 more are"));
+        // Its other names stay ahead of keys that sort before them, in
+        // their own order.
+        assert_eq!(refused(&["a1", "a2", "a3", "a4", "a5", "a6", "summary"]), said("`summary`, `a1`, `a2`, `a3`, `a4`, `a5` +1 more are"));
+        assert_eq!(refused(&["a1", "a2", "a3", "a4", "a5", "a6", "focus", "summary", "description"]), said("`description`, `summary`, `focus`, `a1`, `a2`, `a3` +3 more are"));
+        assert_eq!(refused(&[&"k".repeat(40)]), said(&format!("`{}` is", "k".repeat(32))));
+        assert_eq!(refused(&["a`b\nc\u{1b}d é"]), said("`a?b?c?d??` is"));
     }
 
     /// A `job_output` with a `wait` (a number, `0`, `null` or a string; its
