@@ -9370,7 +9370,9 @@ mod tests {
         /// How long each answer takes, where set.
         delay: Mutex<Option<Duration>>,
         /// Where set, the next request is held once it arrives: `reached`
-        /// told of it, its answer given only once `release` is.
+        /// told of it, its answer given only once `release` is. Never a
+        /// `DELETE`: the hub ends a session beside its other messages, so
+        /// one could arrive first and be held in their place.
         hold: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     }
 
@@ -9396,7 +9398,7 @@ mod tests {
             if let Some(delay) = delay {
                 tokio::time::sleep(delay).await;
             }
-            let hold = self.hold.lock().unwrap().take();
+            let hold = if request.method == "DELETE" { None } else { self.hold.lock().unwrap().take() };
             if let Some((reached, release)) = hold {
                 reached.notify_one();
                 release.notified().await;
