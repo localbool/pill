@@ -317,12 +317,11 @@
 /* ------------------------------------------------------------ Windows' High Contrast */
 /* It draws a clear border in the control's own ink: the 4px one a finger's targets keep stood as a thick ring. Opted out, it
    stays clear (tablet-touch.css), and the fill is told by an edge inside it. What there is to do now (Send with words to
-   send, Stop with none, a recording's Done) is the system's selection, by its fill alone; one that cannot be pressed
-   (Stop, stopping) keeps its edge, in grey. Queue, Save and an edit's Cancel are the app's buttons, told so already
-   (forms.css). */
+   send, Stop with none) is the system's selection, by its fill alone; one that cannot be pressed (Stop, stopping) keeps
+   its edge, in grey. A recording's Done says its own, wherever it stands (dictation-wave.css). Queue, Save and an edit's
+   Cancel are the app's buttons, told so already (forms.css). */
 @media (forced-colors:active){
-  .bd form.comp>.comp-bar>.sendc>.ib.tn,.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done,.bd .app.r27 .cmp>.acs:not(.sent)>.ach:not(.is-editing){--step:ButtonFace;--control:ButtonFace;--text:ButtonText;--text-2:ButtonText;--button:Highlight;--on-button:HighlightText;--u-button:Highlight;--u-on-button:HighlightText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
-  .bd form.comp:has(.rte:not([data-empty]))>.comp-bar>.sendc>.ib.tn.snd:not(:disabled),.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.ib.tn.stp:not(:disabled),.bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done:not(:disabled){box-shadow:none}
-  .bd .app form.comp.comp>.comp-bar.comp-bar>.sendc>.ib.tn:disabled,.bd .app .comp.comp>.comp-t>.vcb.vcb>.ib.tn.vcb-done:disabled{--text:GrayText;--button:ButtonFace;--on-button:GrayText;--u-button:ButtonFace;--u-on-button:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
-  .bd .app .comp>.comp-t>.vcb>.ib.tn.vcb-done[data-swipe="armed"]{--vcb-tone:ButtonFace;--u-text-2:ButtonText;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .bd form.comp>.comp-bar>.sendc>.ib.tn,.bd .app.r27 .cmp>.acs:not(.sent)>.ach:not(.is-editing){--step:ButtonFace;--control:ButtonFace;--text:ButtonText;--text-2:ButtonText;--button:Highlight;--on-button:HighlightText;--u-button:Highlight;--u-on-button:HighlightText;forced-color-adjust:none;box-shadow:inset 0 0 0 1px ButtonBorder}
+  .bd form.comp:has(.rte:not([data-empty]))>.comp-bar>.sendc>.ib.tn.snd:not(:disabled),.bd form.comp.comp-run:not(.comp-has):has(.rte[data-empty])>.comp-bar>.sendc>.ib.tn.stp:not(:disabled){box-shadow:none}
+  .bd .app form.comp.comp>.comp-bar.comp-bar>.sendc>.ib.tn:disabled{--text:GrayText;--button:ButtonFace;--on-button:GrayText;--u-button:ButtonFace;--u-on-button:GrayText;box-shadow:inset 0 0 0 1px GrayText;opacity:1}
 }

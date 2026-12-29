@@ -9,8 +9,9 @@
 //
 // Each place is taken `-before` in the same page with the older build's stylesheets in place of its own, so a pair is one
 // file, scrolled as far, at one time. With no forced colors the two must be the same picture byte for byte: a difference
-// is a failure (exit 1), but for the pill that says `Viewing…`, which moves by less than a pixel. The sheets (`sheet-*.png`)
-// are put together from what was taken.
+// is a failure (exit 1), but for the pill that says `Viewing…`, which moves by less than a pixel, and round
+// which the thread's foot fades by a step or three of 255 otherwise, now the pill keeps no layer of its own. The sheets
+// (`sheet-*.png`) are put together from what was taken.
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -35,6 +36,17 @@ const go = (project, screen) => `(__pill.go(${J({ project, screen })}), true)`;
 /** The wave's four sizes: the other waves' three, and the phone turned on its side. */
 export const SIZES = [...VIEWS, { view: "landscape", width: 844, height: 390, finger: true, side: true }];
 
+/** In the page, until it is loaded again: the hub refuses what a file keeps of an edit, as deliverables-short-wide-probe.mjs has it. */
+const REFUSE_SAVES = `(() => {
+  const post = Worker.prototype.postMessage, walk = (o, seen, deep) => {
+    if (!o || typeof o !== 'object' || deep > 8 || seen.has(o) || ArrayBuffer.isView(o) || o instanceof ArrayBuffer || o instanceof Blob) return;
+    seen.add(o);
+    for (const k of Object.keys(o)) { if (o[k] === 'attachment.upload') o[k] = 'attachment.upload_refused'; else walk(o[k], seen, deep + 1); }
+  };
+  Worker.prototype.postMessage = function (m, ...rest) { try { walk(m, new WeakSet(), 0); } catch {} return post.call(this, m, ...rest); };
+  return true;
+})()`;
+
 const LINE = "The Gulf opens first, on the second Monday of the quarter, and each region after it when its checks are done.\n\n";
 /** Twelve changes to one function, so both ways to lay a diff out have lines to show. */
 const DIFF = "--- a/src/rates.ts\n+++ b/src/rates.ts\n@@ -1,9 +1,11 @@\n export const plans = {\n   solo: 12,\n-  team: 11,\n+  team: 9.8,\n   business: 18,\n };\n-export const rate = (plan) => plans[plan];\n+export function rate(plan: Plan, seats: number) {\n+  return plans[plan] * stepFor(seats);\n+}\n export const floor = 3;\n";
@@ -58,6 +70,7 @@ export async function openWave({ finger, dist = "", signal = null, webgl = false
     const plan = (name) => keep(name, "text/markdown", "# Regional plan\n\nThe Gulf opens first, on the second Monday of the quarter.\n");
     app.wave = {
       project: w.project,
+      thread: w.thread,
       files: {
         ...Object.fromEntries(Object.entries(w.files).map(([k, f]) => [k, f.deliverable])),
         // An editable Word file, so its Find has Replace.
@@ -87,6 +100,8 @@ export async function openWave({ finger, dist = "", signal = null, webgl = false
   }
 }
 
+/** The whole page painted again: on a swap of sheets Chrome may keep the old paint of a part whose `forced-color-adjust` changed (an author's bar), while its style says the new. Hidden and back before a frame is drawn, so the keyboard stays where it is. */
+export const repaint = (app) => app.run(`(() => { const h = document.documentElement, was = h.style.visibility; h.style.visibility = 'hidden'; for (const e of document.querySelectorAll('*')) getComputedStyle(e).visibility; h.style.visibility = was; getComputedStyle(h).visibility; return true; })()`);
 /** Everything that moves and ends, ended; and two frames drawn. */
 export const quiet = (app) => app.run(`Promise.race([Promise.allSettled(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished)), new Promise((r) => setTimeout(r, 4000))]).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
 /** The app at `scene`, opened, at one of `SIZES`: as `atScene`, the phone on its side drawn as a phone draws a page. */
@@ -128,7 +143,7 @@ const inSight = (sel) => `(() => {
 
 /** The places of this wave, each as `stand` takes it. */
 export function waves(app) {
-  const { project, files } = app.wave;
+  const { project, thread, files } = app.wave;
   const file = (kind, more = {}) => ({ ...HOME, name: kind, open: go(project, { kind: "deliverable", id: files[kind] }), opened: `!!document.querySelector(${J(DRAWN[kind].split(",").map((s) => `${MAIN} ${s.trim()}`).join(","))})`, ...more });
   const older = followups(app);
   return {
@@ -142,6 +157,24 @@ export function waves(app) {
         await a.until(`!!(${seen(`${MAIN} .dlv-bar .dlv-head-btn`)})`, 15_000);
         await a.until(`!!(${seen(`${MAIN} .dlv-grid td`)})`, 30_000);
         await wait(500);
+      },
+    }),
+    // A column of a workbook's figures picked: its foot says their sum, on a button of its own.
+    range: () => file("xlsx", {
+      name: "xlsx-range",
+      sight: `!!(${seen(`${MAIN} .dlv-sheet-stat-pick`)})`,
+      act: async (a) => {
+        const cell = (at) => `document.querySelector(${J(`${MAIN} .dlv-grid td[data-cell="${at}"]`)})`;
+        await a.until(`!!${cell("1:2")} && !!${cell("4:2")}`, 30_000);
+        const press = (at, shiftKey) => a.run(`(() => { for (const type of ['mousedown', 'mouseup', 'click']) ${cell(at)}.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, shiftKey: ${shiftKey} })); return true; })()`);
+        for (let i = 0; i < 5 && !(await a.run(`!!(${seen(`${MAIN} .dlv-sheet-stat-pick`)})`)); i++) {
+          // Each on its own: the second reaches from the first only once the grid has taken it.
+          await press("1:2", false);
+          await a.until(`${cell("1:2")}?.getAttribute('aria-selected') === 'true'`, 5_000).catch(() => {});
+          await press("4:2", true);
+          await wait(700);
+        }
+        await a.until(`!!(${seen(`${MAIN} .dlv-sheet-stat-pick`)})`, 5_000);
       },
     }),
     // A proposal that waits: its Accept is the one filled.
@@ -159,6 +192,22 @@ export function waves(app) {
       act: async (a) => {
         if (!(await a.run(`!!(${seen(`${MAIN} .dlv-redline`)})`))) await click(a, seen(`${MAIN} .dlv-rl-open`));
         await a.until(`!!(${seen(`${MAIN} .dlv-redline .seg.dlv-seg`)})`, 15_000);
+        await wait(500);
+      },
+    }),
+    // A file of words whose save the hub refused: the line under its bar, with Retry. The page refuses them until it is loaded again. Leave it with `gone`.
+    failed: () => file("md", {
+      name: "md-failed",
+      act: async (a) => {
+        const own = registerKept(a.hub, { project, thread, name: `Kickoff ${Date.now().toString(36)}.md`, mime: "text/markdown", bytes: Buffer.from("# Kickoff\n\nThe Gulf opens first.\n") }), text = `document.querySelector(${J(`${MAIN} .dla-ed-text`)})`;
+        await a.run(REFUSE_SAVES);
+        await a.run(go(project, { kind: "deliverable", id: own }));
+        await a.until(`/^Kickoff/.test(document.querySelector(${J(`${MAIN} .dlv-title`)})?.textContent ?? '') && !!document.querySelector(${J(`${MAIN} .dla-md-body`)})`, 30_000);
+        await click(a, named(`${MAIN} button`, "Edit"));
+        await a.until(`!!${text}`, 10_000);
+        await a.run(`(${text}.focus(), ${text}.setSelectionRange(0, 0), true)`);
+        await a.send("Input.insertText", { text: "Moved to Monday. " });
+        await a.until(`!!(${seen(`${MAIN} .dlv-save-notice .dlv-retry`)})`, 20_000);
         await wait(500);
       },
     }),
@@ -378,7 +427,7 @@ function pictures(app, v) {
   const lined = async (a) => (await a.run(LINES), await wait(500));
   const at = (sizes, scene, parts, more = {}) => (sizes.split(" ").includes(v.view) ? [{ ...scene, parts, wide: MAIN, pad: 0, ...more }] : []);
   const keyed = (sizes, scene, name, target, parts, more = {}) => at(sizes, { ...scene, name: `keys-${name}` }, parts, { focus: target, wide: "", pad: 14, ...more });
-  const say = RECORDERS.flatMap((r) => ["recording", r.sends ? "starting" : "working"].map((phase) => ({ ...recorder(r, phase), parts: [{ message: ".th form.comp", chat: ".iac-field", comment: "form.cmb", note: `${MAIN} .dlv-notes-field`, ask: "article.ask .anote" }[r.key]], wide: "", pad: 16 })));
+  const say = RECORDERS.flatMap((r) => ["recording", r.sends ? "starting" : "working"].map((phase) => ({ ...recorder(r, phase), parts: [{ message: ".th form.comp", chat: ".iac-field", comment: "form.cmb", note: `${MAIN} .dlv-notes-field`, ask: "article.ask .anote" }[r.key]], wide: "", pad: r.key === "ask" ? 12 : 16 })));
   return [
     ...at("phone tablet", w.file("md"), top()),
     ...at("phone tablet", w.older(), top()),
@@ -387,7 +436,7 @@ function pictures(app, v) {
     ...at("phone tablet", w.file("pdf"), top(`${MAIN} .dla-tools, ${MAIN} .pdfe-bar`)),
     ...at("phone tablet desktop landscape", w.file("docx"), both(`${MAIN} .dlv-office-tools`)),
     ...at("phone tablet landscape", w.pages(), both(`${MAIN} .dlv-office-tools`)),
-    ...at("phone tablet desktop landscape", w.file("xlsx"), both(`${MAIN} .dlv-formula`, `${MAIN} .dlv-sheet-foot`)),
+    ...at("phone tablet desktop landscape", { ...w.range(), name: "xlsx" }, both(`${MAIN} .dlv-formula`, `${MAIN} .dlv-sheet-foot`)),
     ...at("phone tablet landscape", w.file("pptx"), both(`${MAIN} .dlv-office-tools`)),
     ...at("tablet phone", w.redline(), top(`${MAIN} .dlv-office-tools`, `${MAIN} .dlv-redline .seg.dlv-seg`, `${MAIN} .dlv-redline .dlv-rl-card[data-on]`)),
     ...at("desktop", w.notes(), [BAR, `${MAIN} .dlv-notes .dlv-seg`]),
@@ -397,6 +446,7 @@ function pictures(app, v) {
     ...keyed("phone tablet", w.file("md"), "more", seen(`${MAIN} > .dlv-bar [aria-label="More"]`), [BAR], { wide: MAIN, pad: 0 }),
     ...["Unified", "Split"].flatMap((word) => keyed("tablet desktop", w.file("diff"), word.toLowerCase(), named(`${MAIN} .dla-seg > button`, word), [`${MAIN} .dla-seg`])),
     ...keyed("tablet", w.find(), "match-case", named(".dlv-docfind button[aria-pressed]", "Match case"), [".dlv-docfind"]),
+    ...keyed("tablet", w.redline(), "markup", seen(`${MAIN} .dlv-redline .dlv-rl-row [role=radio][aria-checked=true]`), [`${MAIN} .dlv-redline .dlv-rl-row`]),
     ...keyed("landscape", w.find(), "replace", named(".dlv-mfind .dlv-mfind-act, .dlv-mfind-foot .dlv-mfind-act", "Replace"), [BAR], { wide: MAIN, pad: 0 }),
     ...keyed("desktop", w.file("xlsx"), "sheet-tab", seen(`${MAIN} .dlv-sheet-foot .dlv-tab[aria-selected=true]`), [`${MAIN} .dlv-sheet-foot .dlv-tab`], { pad: 4 }),
     ...keyed("desktop", w.proposal(), "accept", seen(`${MAIN} .dlv-proposal-actions .dlv-btn.is-primary`), [`${MAIN} .dlv-proposal-actions`]),
@@ -404,13 +454,13 @@ function pictures(app, v) {
   ];
 }
 
-/** How two pictures differ: how many pixels, by how many steps at most, and the box they are in. */
-const apart = (app, a, b) => app.run(`(async () => {
+/** How two pictures differ: how many pixels, by how many steps at most, and the box they are in. `again` is `b` taken once more: a pixel that was not the same in those two is `moving`, not one of `pixels`, unless it is further off than rounding. */
+const apart = (app, a, b, pill = null, again = null) => app.run(`(async () => {
   const read = async (d) => { const img = await createImageBitmap(new Blob([Uint8Array.from(atob(d), (c) => c.charCodeAt(0))], { type: 'image/png' })), c = new OffscreenCanvas(img.width, img.height).getContext('2d'); c.drawImage(img, 0, 0); return c.getImageData(0, 0, img.width, img.height); };
-  const [x, y] = await Promise.all([read(${J(a.toString("base64"))}), read(${J(b.toString("base64"))})]);
-  if (x.width !== y.width || x.height !== y.height) return { pixels: -1, steps: 255, box: null };
-  const out = { pixels: 0, steps: 0, box: [1e9, 1e9, -1, -1] };
-  for (let i = 0; i < x.data.length; i += 4) { const d = Math.max(...[0, 1, 2].map((k) => Math.abs(x.data[i + k] - y.data[i + k]))); if (d) { const [px, py] = [(i / 4) % x.width, Math.floor(i / 4 / x.width)], q = out.box; out.pixels++; out.steps = Math.max(out.steps, d); out.box = [Math.min(q[0], px), Math.min(q[1], py), Math.max(q[2], px), Math.max(q[3], py)]; } }
+  const [x, y, z] = await Promise.all([${[a, b, again ?? b].map((p) => `read(${J(p.toString("base64"))})`)}]);
+  if (x.width !== y.width || x.height !== y.height) return { pixels: -1, moving: 0, steps: 255, box: null };
+  const out = { pixels: 0, moving: 0, steps: 0, beyond: 0, box: [1e9, 1e9, -1, -1] }, pill = ${J(pill)};
+  for (let i = 0; i < x.data.length; i += 4) { const d = Math.max(...[0, 1, 2].map((k) => Math.abs(x.data[i + k] - y.data[i + k]))); if (d) { const [px, py] = [(i / 4) % x.width, Math.floor(i / 4 / x.width)], q = out.box, moves = d <= ${ROUNDED} && [0, 1, 2].some((k) => y.data[i + k] !== z.data[i + k]); out[moves ? 'moving' : 'pixels']++; out.steps = Math.max(out.steps, d); if (pill && (px < pill[0] || py < pill[1] || px > pill[2] || py > pill[3])) out.beyond = Math.max(out.beyond, d); out.box = [Math.min(q[0], px), Math.min(q[1], py), Math.max(q[2], px), Math.max(q[3], py)]; } }
   return out;
 })()`);
 
@@ -418,6 +468,11 @@ const apart = (app, a, b) => app.run(`(async () => {
 const HOLD = `(() => { const d = Date.now(), p = performance.now(), frame = window.requestAnimationFrame.bind(window); Date.now = () => d; performance.now = () => p; window.requestAnimationFrame = (f) => frame(() => f(p)); return true; })()`;
 /** One pixel by a step or two of 255: a curve's edge, rounded the other way. */
 const ROUNDED = 8;
+/** How many such pixels may differ between two pictures of one page standing still: a hint's corners are drawn again with it. */
+const STILL = 4;
+const stepped = (n) => `${n} step${n === 1 ? "" : "s"}`;
+/** What the fade round the `Viewing…` pill may be lighter or darker by, of 255: rounding alone, too little to see. */
+const FADED = 4;
 
 async function take(out, older) {
   const { dist, swap } = beside(resolve(older));
@@ -453,9 +508,9 @@ async function take(out, older) {
               const seenYet = async () => !p.sight || (await app.run(p.sight));
               const held = async () => !p.focus || (await app.run(`!!document.activeElement?.matches('[data-hc-key]:focus-visible')`));
               if (/^jump-viewing/.test(p.name)) [say.day, say.near] = await app.run(`(() => { const p = document.querySelector('.tf-jump'), b = p.getBoundingClientRect(); return [[p.querySelector('.tf-jump-d .num').textContent, p.offsetWidth], [b.left - 6, b.top - 6, b.width + 12, b.height + 12].map(Math.round)]; })()`);
-              const worn = async (old) => (await dress(app, swap, old), await quiet(app), await png());
+              const worn = async (old) => (await dress(app, swap, old), await repaint(app), await quiet(app), await png());
               // Taken again until nothing but the stylesheets changed between the two: the older one is the same again after.
-              let was, now, still = false;
+              let was, now, again, still = false, off = null;
               for (let i = 0; i < 5 && !still; i++) {
                 if (!(await seenYet())) await p.act(app, v);
                 if (!(await held())) await keyboard();
@@ -463,25 +518,26 @@ async function take(out, older) {
                 now = await worn(false);
                 // Measured as the picture is: a thread's rows settle after it opens, and a crop from before would cut a line.
                 say.crops = await app.run(CROP(p.parts, p.wide, p.pad));
-                const again = await worn(true);
-                still = again.equals(was) || ((d) => d.pixels === 1 && d.steps <= ROUNDED)(await apart(app, was, again));
+                again = await worn(true);
+                off = again.equals(was) ? null : await apart(app, was, again);
+                still = !off || (off.pixels <= STILL && off.steps <= ROUNDED);
                 still &&= (await held()) && (await seenYet());
               }
-              if (!still) throw new Error("the page would not stand still between two pictures, or lost the keyboard or what it is of");
+              if (!still) throw new Error("the page would not stand still between two pictures, or lost the keyboard or what it is of" + (off ? `: ${J(off)}` : ""));
               if (!say.crops.length) throw new Error("nothing of it is in sight");
               await dress(app, swap, false);
               if (!forced && now.equals(was)) result.same.push(name);
               else if (!forced) {
-                const by = await apart(app, now, was);
-                const pill = /^jump-viewing/.test(p.name) && (await app.run(`(() => { const b = document.querySelector('.tf-jump').getBoundingClientRect(), k = devicePixelRatio, m = 48; return [(b.left - m) * k, (b.top - m) * k, (b.right + m) * k, (b.bottom + m) * k]; })()`));
-                if (by.pixels === 1 && by.steps <= ROUNDED) result.rounded.push({ name, ...by });
-                else if (pill && by.box && by.box[0] >= pill[0] && by.box[1] >= pill[1] && by.box[2] <= pill[2] && by.box[3] <= pill[3]) result.meant.push({ name, scene: p.name, view: v.view, mode, ...by });
+                const pill = /^jump-viewing/.test(p.name) && (await app.run(`(() => { const b = document.querySelector('.tf-jump').getBoundingClientRect(), k = devicePixelRatio, m = 8; return [(b.left - m) * k, (b.top - m) * k, (b.right + m) * k, (b.bottom + m) * k]; })()`));
+                const by = await apart(app, now, was, pill || null, again);
+                if (by.box && by.pixels <= 1 && by.steps <= ROUNDED) result.rounded.push({ name, ...by });
+                else if (pill && by.box && by.beyond <= FADED) result.meant.push({ name, scene: p.name, view: v.view, mode, ...by });
                 else result.failed.push(`${name}: not the same picture with no forced colors: ${J(by)}`);
               }
               writeFileSync(join(out, `${name}-before.png`), was);
               writeFileSync(join(out, `${name}.png`), now);
               result.taken.push(say);
-              console.log(`shot ${name} ${J(say.crops)}${forced && now.equals(was) ? " THE SAME" : ""}`);
+              console.log(`shot ${name} ${J(say.crops)}${forced && now.equals(was) ? " THE SAME" : ""}${off ? ` still but for ${J(off)}` : ""}`);
             } catch (e) {
               result.failed.push(`${name}: ${String(e.message).slice(0, 400)}`);
               console.log(`FAIL ${result.failed.at(-1)}`);
@@ -494,7 +550,7 @@ async function take(out, older) {
     }
   }));
   writeFileSync(join(out, "result.json"), J(result, null, 1));
-  console.log(`high contrast wave 3: ${result.taken.length} pairs in ${out}; with no forced colors ${result.same.length} the same byte for byte, ${result.rounded.length} but for one pixel by at most ${ROUNDED} steps of 255 (${J(result.rounded.map((x) => [x.name, x.steps]))}), ${result.meant.length} the Viewing pill alone (${J(result.meant.map((x) => x.name))}); ${result.failed.length} failed`);
+  console.log(`high contrast wave 3: ${result.taken.length} pairs in ${out}; with no forced colors ${result.same.length} the same byte for byte, ${result.rounded.length} but for one pixel, and any that moved between two pictures of the older page, by at most ${ROUNDED} steps of 255 (${J(result.rounded.map((x) => [x.name, x.pixels, x.moving, x.steps]))}), ${result.meant.length} the Viewing pill, and round it at most ${FADED} steps (${J(result.meant.map((x) => [x.name, x.steps, x.beyond]))}); ${result.failed.length} failed`);
   return result;
 }
 
@@ -503,17 +559,17 @@ const SAYS = {
   md: "A file's header", "xlsx-older": "An older revision", "xlsx-proposal": "A proposal to accept", diff: "A diff, Unified or Split", pdf: "A PDF's page and zoom", docx: "Word", "docx-pages": "Word, Edit or Pages at the end of its tools", xlsx: "Excel", pptx: "PowerPoint", "redline-open": "Tracked changes", "docx-notes": "Notes beside a file",
   "jump-latest": "Jump to latest", "jump-viewing-odd": "Viewing, an odd width", "jump-viewing-even": "Viewing, an even width",
   "done-message": "Message box", "done-chat": "In-app chat", "done-comment": "Comment", "done-note": "Note on a file", "done-ask": "Note on an ask",
-  "keys-more": "More", "keys-unified": "Unified, the chosen half", "keys-split": "Split, the other half", "keys-match-case": "Match case, switched on", "keys-replace": "Replace", "keys-sheet-tab": "A sheet's tab", "keys-accept": "Accept", "keys-done-chat": "Done, in-app chat", "keys-done-comment": "Done, comment",
+  "keys-more": "More", "keys-unified": "Unified, the chosen half", "keys-split": "Split, the other half", "keys-match-case": "Match case, switched on", "keys-markup": "Tracked changes, the chosen part", "keys-replace": "Replace", "keys-sheet-tab": "A sheet's tab", "keys-accept": "Accept", "keys-done-chat": "Done, in-app chat", "keys-done-comment": "Done, comment",
 };
 const PLACE = { phone: "Phone", landscape: "Phone on its side", tablet: "Tablet", desktop: "Desktop" };
-const PDF_NEXT = "The PDF editor's tools still have the thick ring. They are next.";
+const PDF_NEXT = "Still with the thick ring, and next: the PDF editor's tools, Reply and Resolve in a file's notes, a web page's Preview, size and theme switches, New slide on a phone on its side, archive search, the slide font box, and workbook filter links.";
 /** The sheets, from the pictures taken: `rows` a heading and the scenes under it, at one size, in one mode. */
 function deck(result) {
   const modes = MODES.map((mode) => [mode, mode === "ink" ? "dark" : "light"]), group = (view, scenes, mode, words = "") => ({ head: `${PLACE[view]}${words}`, view, mode, scenes });
   const both = (sizes) => modes.flatMap(([mode, word]) => sizes.map(([view, scenes]) => group(view, scenes, mode, `, ${word}`)));
   const steps = (keys) => keys.flatMap((k) => [`done-${k}-ready`, `done-${k}-waits`]);
   const files = ["md", "xlsx-older", "xlsx-proposal", "diff", "pdf"], done = steps(RECORDERS.map((r) => r.key));
-  const { same, rounded, meant } = result, whole = same.length + rounded.length + meant.length;
+  const { same, rounded, meant } = result, whole = same.length + rounded.length + meant.length, most = Math.max(0, ...rounded.map((x) => x.pixels + x.moving));
   return [
     ...modes.flatMap(([mode, word]) => [
       { name: `1-${word}`, title: `High Contrast, ${word}: files on a phone and a tablet`, foot: PDF_NEXT, rows: [group("phone", files, mode), group("tablet", files, mode)] },
@@ -522,11 +578,11 @@ function deck(result) {
     ]),
     { name: "4", title: "High Contrast: the way back to the latest message", rows: both(["phone", "tablet", "desktop"].map((v) => [v, ["jump-latest", "jump-viewing-odd", "jump-viewing-even"]])) },
     { name: "5", title: "High Contrast: a recording's Done, ready and waiting", rows: both([["phone", done], ["desktop", done]]) },
-    { name: "6", title: "High Contrast: where the keyboard is", rows: both([["phone", ["keys-more", "keys-done-chat", "keys-done-comment"]], ["landscape", ["keys-replace"]], ["tablet", ["keys-more", "keys-unified", "keys-split", "keys-match-case"]], ["desktop", ["keys-unified", "keys-split", "keys-sheet-tab", "keys-accept", "keys-done-chat", "keys-done-comment"]]]) },
+    { name: "6", title: "High Contrast: where the keyboard is", rows: both([["phone", ["keys-more", "keys-done-chat", "keys-done-comment"]], ["landscape", ["keys-replace"]], ["tablet", ["keys-more", "keys-unified", "keys-split", "keys-markup", "keys-match-case"]], ["desktop", ["keys-unified", "keys-split", "keys-sheet-tab", "keys-accept", "keys-done-chat", "keys-done-comment"]]]) },
     {
       name: "7", title: "With High Contrast off, Dark and Light", normal: true,
-      foot: `${same.length} of ${whole} pairs are the same, pixel for pixel.${rounded.length ? ` In ${rounded.length}, one pixel is at most ${Math.max(...rounded.map((x) => x.steps))} steps of 255 lighter or darker.` : ""} The other ${meant.length} differ only in the Viewing pill, which moves by less than a pixel.`,
-      rows: [...both([["phone", ["xlsx-proposal", "jump-latest", "done-chat-ready"]], ["tablet", ["docx"]], ["desktop", ["diff"]]]), ...modes.map(([mode, word]) => ({ ...group("desktop", [meant.find((x) => x.view === "desktop" && x.mode === mode)?.scene ?? "jump-viewing-even"], mode), head: `The one meant change, 4 times as large, ${word}`, zoom: 4 }))],
+      foot: `${same.length} of ${whole} pairs are the same, pixel for pixel.${rounded.length ? ` In ${rounded.length}, ${most === 1 ? "one pixel is" : `up to ${most} pixels are`} at most ${stepped(Math.max(...rounded.map((x) => x.steps)))} of 255 lighter or darker.` : ""} The other ${meant.length} show the Viewing pill, which moves by less than a pixel; around it, nothing is more than ${stepped(Math.max(0, ...meant.map((x) => x.beyond)))} of 255 lighter or darker.`,
+      rows: [...both([["phone", ["xlsx-proposal", "jump-latest", "done-chat-ready"]], ["tablet", ["docx"]], ["desktop", ["diff"]]]), ...modes.map(([mode, word]) => ({ ...group("desktop", ["jump-viewing-even"], mode), head: `The one meant change, 4 times as large, ${word}`, zoom: 4 }))],
     },
   ];
 }
@@ -546,7 +602,7 @@ async function sheets(out, result) {
     const body = s.rows.map((r) => `<h2>${esc(r.head)}</h2><section>${r.scenes.map((x) => cell(r, x)).join("")}</section>`).join("");
     if (missing.length) result.failed.push(`sheet ${s.name}: not taken: ${missing.join("; ")}`);
     const file = join(out, `sheet-${s.name}.html`);
-    writeFileSync(file, `<!doctype html><meta charset="utf-8"><title>${esc(s.title)}</title><style>*{box-sizing:border-box}body{margin:0;padding:48px;width:max-content;min-width:900px;max-width:1880px;background:#6b6b70;color:#fff;font:15px/1.4 system-ui,sans-serif}h1{margin:0;font-size:28px;font-weight:600}h2{margin:40px 0 16px;font-size:20px;font-weight:600}section{display:flex;flex-wrap:wrap;gap:32px 48px;align-items:flex-start}figure{margin:0}figcaption{margin-bottom:8px;font-size:16px;font-weight:600}.pair{display:flex;gap:16px}.pair.tall{flex-direction:column}b{display:block;margin-bottom:4px;font-size:13px;font-weight:500}.cuts{display:grid;gap:8px;justify-items:start}.cut{position:relative;overflow:hidden}.cut img{position:absolute;max-width:none}footer{margin-top:40px;font-size:16px}</style><h1>${esc(s.title)}</h1>${body}${s.foot ? `<footer>${esc(s.foot)}</footer>` : ""}`);
+    writeFileSync(file, `<!doctype html><meta charset="utf-8"><title>${esc(s.title)}</title><style>*{box-sizing:border-box}body{margin:0;padding:48px;width:max-content;min-width:900px;max-width:1880px;background:#6b6b70;color:#fff;font:15px/1.4 sans-serif}h1{margin:0;font-size:28px;font-weight:600}h2{margin:40px 0 16px;font-size:20px;font-weight:600}section{display:flex;flex-wrap:wrap;gap:32px 48px;align-items:flex-start}figure{margin:0}figcaption{margin-bottom:8px;font-size:16px;font-weight:600}.pair{display:flex;gap:16px}.pair.tall{flex-direction:column}b{display:block;margin-bottom:4px;font-size:13px;font-weight:500}.cuts{display:grid;gap:8px;justify-items:start}.cut{position:relative;overflow:hidden}.cut img{position:absolute;max-width:none}footer{margin-top:40px;font-size:16px}</style><h1>${esc(s.title)}</h1>${body}${s.foot ? `<footer>${esc(s.foot)}</footer>` : ""}`);
     const page = await openChrome(pathToFileURL(file).href);
     try {
       await page.emulate({ width: 1980, height: 1200 });

@@ -120,7 +120,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .vcb>.vcb-done.ib.tn.tn:focus-visible{outline:2px solid HighlightText !important;outline-offset:calc(-4px - var(--u-clear,0px)) !important}
   .dla-stepper .dla-tool:focus-visible{outline-offset:calc(-2px - var(--u-clear,0px)) !important}
   @media not (pointer: coarse){
-    :is(.dlv-sheet-foot .dlv-tab,.dlv-proposal-actions .dlv-btn):focus-visible{outline-offset:-2px !important}
+    :is(.dlv-sheet-foot :is(.dlv-tab,.dlv-sheet-stat-pick),.dlv-proposal-actions .dlv-btn):focus-visible{outline-offset:-2px !important}
     :is(.dlv-sheet-foot .dlv-tab[aria-selected=true],.dlv-proposal-actions .dlv-btn.is-primary):focus-visible{outline-color:HighlightText !important;outline-offset:-4px !important}
   }
   :is(.dla-seg,.dlv-office-viewswitch,.dlv .seg.dlv-seg)>:is(button,[role=radio]):focus-visible{position:relative;outline:none !important}
