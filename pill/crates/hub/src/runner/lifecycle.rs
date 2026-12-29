@@ -2018,17 +2018,41 @@ impl Runner {
             return;
         }
         let held = self.transcripts.threads_on(node);
-        self.read_for_orphan_handoffs(node, conn, held, 0);
+        self.read_for_orphan_handoffs(node, conn, held, 0, false);
     }
 
-    /// `node` said for the first time in this run of the hub how far it
-    /// wrote `thread` ([`Runner::node_seq`]). A hub just started hears that
-    /// only after the `NodeUp` its threads are swept from, and until then
-    /// takes each as whole ([`Runner::holds_all`]): one passed over, or found
-    /// with none open, may have a handoff's entry on its way, or come since.
-    /// Where it wrote past what was swept, the thread is looked at again, by
-    /// the sweep under way (as often as if that began now) or one of its own.
-    pub(super) fn first_word_of(&mut self, node: &NodeId, thread: &ThreadId) {
+    /// Whether `node` said on `conn` how far it wrote `thread`, at rest
+    /// ([`Runner::spoken_on`]). Until it has, what the hub knows of that is
+    /// from an earlier connection, or nothing at all.
+    fn spoke_on(&self, node: &NodeId, conn: u64, thread: &ThreadId) -> bool {
+        self.spoken_on.get(node).is_some_and(|(on, threads)| *on == conn && threads.contains(thread))
+    }
+
+    /// `node` said on `conn` how far it wrote `thread`, at rest: whether for
+    /// the first time on that connection. Never on one it has no more, whose
+    /// word may be older than what was written since.
+    pub(super) fn note_spoken(&mut self, node: &NodeId, conn: u64, thread: &ThreadId) -> bool {
+        if self.outbox.connection(node) != Some(conn) {
+            return false;
+        }
+        let spoken = self.spoken_on.entry(node.clone()).or_default();
+        if spoken.0 != conn {
+            *spoken = (conn, std::collections::HashSet::new());
+        }
+        spoken.1.insert(thread.clone())
+    }
+
+    /// `node` said for the first time on its connection `conn` how far it
+    /// wrote `thread`, at rest ([`Runner::note_spoken`]): what it says of one
+    /// it runs is not that yet, and leaves the first to come. It comes after the
+    /// `NodeUp` its threads are swept from, and until then the hub takes each
+    /// as whole ([`Runner::holds_all`]) by what it said before the connection
+    /// was lost, or, just started, by nothing: one passed over (as running
+    /// still, say), or found with none open, may have a handoff's entry on
+    /// its way, or come since. Where it wrote past what was swept, the thread
+    /// is looked at again, by the sweep under way (as often as if that began
+    /// now) or one of its own.
+    pub(super) fn first_word_of(&mut self, node: &NodeId, conn: u64, thread: &ThreadId) {
         let Some(view) = self.transcripts.view(thread).filter(|view| view.held_by(node)) else { return };
         // Swept through all of it: nothing to look for, now or on its way.
         if HandoffLook::of(thread, &view).is_none() && self.holds_all(thread, &view) {
@@ -2038,28 +2062,34 @@ impl Runner {
         if !sweeps_as_idle(&view, self.handoffs.contains_key(thread), self.handoffs_swept.contains(thread), self.busy.contains_key(thread)) {
             return;
         }
-        let Some(conn) = self.outbox.connection(node) else { return };
+        // Nor one what is found of could not be said of: it has none under
+        // way go on for longer.
+        if self.orphans_said_on(&view).is_none() {
+            return;
+        }
         match self.chunked.orphan_sweeps.get_mut(node).filter(|sweep| sweep.conn == conn) {
-            // Judged by this word as its read is taken.
-            Some(sweep) if sweep.reading.contains(thread) => {}
             Some(sweep) => {
-                sweep.moved.push(thread.clone());
+                // One being read is judged by this word as its read is taken,
+                // and is looked at again after if there is more to come.
+                if !sweep.reading.contains(thread) {
+                    sweep.moved.insert(thread.clone());
+                }
                 sweep.late = true;
             }
-            None => self.read_for_orphan_handoffs(node, conn, vec![(thread.clone(), view)], 0),
+            None => self.read_for_orphan_handoffs(node, conn, vec![(thread.clone(), view)], 0, false),
         }
     }
 
     /// Reads those of `held` that are idle and written to since they were
     /// last swept, off the loop, for a sweep of `node` on `conn`: its first
-    /// read (`again` 0), or its `again`th more of those that moved while
-    /// they were read, which waits a little for what they write to be kept.
-    /// One with nothing written since it was swept, whose node said it wrote
-    /// more than has come ([`Runner::holds_all`]), has nothing to read yet:
-    /// it is looked at again after, as those that moved are, since what is
-    /// on its way may be a handoff's entry.
-    fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32) {
-        let (mut idle, mut behind) = (Vec::new(), Vec::new());
+    /// look (`again` 0), or its `again`th more at those that moved while they
+    /// were read ([`Runner::look_again_for_orphans`]). One with nothing
+    /// written since it was swept, whose node said it wrote more than has
+    /// come ([`Runner::holds_all`]), has nothing to read yet: it is looked at
+    /// again after, as those that moved are, since what is on its way may be
+    /// a handoff's entry. `late`: as [`OrphanSweep::late`], so far.
+    fn read_for_orphan_handoffs(&mut self, node: &NodeId, conn: u64, held: Vec<(ThreadId, ThreadView)>, again: u32, late: bool) {
+        let (mut idle, mut behind) = (Vec::new(), std::collections::HashSet::new());
         for (thread, view) in held {
             // Idle as the node and the transcript say too (Review 1 P2-10):
             // after a restart of the hub nothing is busy here yet, and a
@@ -2075,10 +2105,14 @@ impl Runner {
                 Some(look) => idle.push((view.last_at, look)),
                 // Nothing written since a sweep found none open: never read.
                 None if self.holds_all(&thread, &view) => {}
-                None => behind.push(thread),
+                None => {
+                    behind.insert(thread);
+                }
             }
         }
-        if idle.is_empty() && behind.is_empty() {
+        // Nothing to read yet: no reader is taken for it.
+        if idle.is_empty() {
+            self.look_again_for_orphans(node, conn, behind, again, late);
             return;
         }
         // What was used last is what someone is likeliest to look at.
@@ -2089,15 +2123,10 @@ impl Runner {
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (transcripts, tx, reader, stopped, on) = (self.transcripts.clone(), self.tx.clone(), self.chunked.orphan_reader.clone(), stop.clone(), node.clone());
         let task = tokio::spawn(async move {
-            if again > 0 {
-                tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
-            }
-            // One slice at least, of none where there is nothing to read yet:
-            // its word is what has those behind looked at again.
-            let slices = looks.len().div_ceil(ORPHAN_SLICE).max(1);
-            for n in 0..slices {
+            let slices = looks.len().div_ceil(ORPHAN_SLICE);
+            for (n, slice) in looks.chunks(ORPHAN_SLICE).enumerate() {
                 let turn = reader.clone().lock_owned().await;
-                let slice: Vec<HandoffLook> = looks.iter().skip(n * ORPHAN_SLICE).take(ORPHAN_SLICE).cloned().collect();
+                let slice = slice.to_vec();
                 let (transcripts, stopped) = (transcripts.clone(), stopped.clone());
                 #[cfg(test)]
                 let gated = on.clone();
@@ -2118,7 +2147,50 @@ impl Runner {
                 }
             }
         });
-        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, reading, moved: behind, late: false, again, stop, task: task.abort_handle() });
+        self.chunked.orphan_sweeps.insert(node.clone(), OrphanSweep { generation, conn, reading, moved: behind, late, again, stop, task: task.abort_handle() });
+    }
+
+    /// The `again`th look of `node`'s sweep on `conn` is over: those that
+    /// `moved`, or have more to come, are looked at once more after a wait,
+    /// which gives what they write time to come and be kept. What there is
+    /// of each to read is worked out only once the wait is over
+    /// ([`Runner::on_orphan_sweep_due`]): what came during it is read then.
+    /// At most [`ORPHAN_AGAIN_MOST`] times, counted anew where its node
+    /// first spoke of one of its threads meanwhile (`late`): each is given
+    /// its full time.
+    fn look_again_for_orphans(&mut self, node: &NodeId, conn: u64, moved: std::collections::HashSet<ThreadId>, again: u32, late: bool) {
+        let again = if late { 1 } else { again + 1 };
+        if moved.is_empty() || again > ORPHAN_AGAIN_MOST {
+            return;
+        }
+        let generation = self.next_generation();
+        let (tx, on) = (self.tx.clone(), node.clone());
+        let task = tokio::spawn(async move {
+            tokio::time::sleep(ORPHAN_AGAIN_AFTER * again).await;
+            #[cfg(test)]
+            super::dispatch::prep_gate::pass_orphan_wait(&on).await;
+            let _ = tx.send(Msg::OrphanSweepDue { node: on, conn, generation });
+        });
+        let sweep = OrphanSweep { generation, conn, reading: Default::default(), moved, late: false, again, stop: Default::default(), task: task.abort_handle() };
+        self.chunked.orphan_sweeps.insert(node.clone(), sweep);
+    }
+
+    /// The wait before a sweep's next look is over
+    /// ([`Runner::look_again_for_orphans`]): its threads are looked at as
+    /// they are now, if it is still the node's own on its present connection.
+    pub(super) fn on_orphan_sweep_due(&mut self, node: &NodeId, conn: u64, generation: u64) {
+        if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
+            return;
+        }
+        let Some(mut sweep) = self.chunked.orphan_sweeps.remove(node) else { return };
+        if self.outbox.connection(node) != Some(conn) {
+            return;
+        }
+        let held = std::mem::take(&mut sweep.moved)
+            .into_iter()
+            .filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view)))
+            .collect();
+        self.read_for_orphan_handoffs(node, conn, held, sweep.again, sweep.late);
     }
 
     /// Where what a sweep finds left running in a thread is said: the
@@ -2143,7 +2215,8 @@ impl Runner {
     /// [`ORPHAN_AGAIN_MOST`] times, so one that never stands still holds up
     /// nothing: it is left to its turn's end, or its node's next connection.
     /// Counted anew where its node first spoke of a thread meanwhile
-    /// ([`Runner::first_word_of`]), which it does once of each in a run.
+    /// ([`Runner::first_word_of`]), which it does once of each on a
+    /// connection.
     pub(super) fn on_orphan_handoffs_swept(&mut self, node: &NodeId, conn: u64, generation: u64, looked: Vec<HandoffLooked>, last: bool) {
         if self.chunked.orphan_sweeps.get(node).is_none_or(|sweep| sweep.generation != generation) {
             return;
@@ -2168,9 +2241,10 @@ impl Runner {
             let Some((on, link)) = self.orphans_said_on(&view) else { continue };
             if open.is_empty() {
                 self.transcripts.set(&thread, Meta::HandoffSwept(through));
-                // Its node has yet to say how far it wrote: not done with in
-                // this run before that word ([`Runner::first_word_of`]).
-                if !self.node_seq.contains_key(&thread) {
+                // Its node has yet to say on this connection how far it
+                // wrote: not done with in this run before that word
+                // ([`Runner::first_word_of`]).
+                if !self.spoke_on(node, conn, &thread) {
                     continue;
                 }
             }
@@ -2178,17 +2252,13 @@ impl Runner {
             self.settle_orphan_handoffs(&thread, &on, link, false, open);
         }
         let Some(sweep) = self.chunked.orphan_sweeps.get_mut(node) else { return };
-        sweep.moved.append(&mut moved);
+        sweep.moved.extend(moved);
         if !last {
             return;
         }
-        // Those its node first spoke of meanwhile are given their full time.
-        let (moved, again) = (std::mem::take(&mut sweep.moved), if sweep.late { 1 } else { sweep.again + 1 });
+        let (moved, again, late) = (std::mem::take(&mut sweep.moved), sweep.again, sweep.late);
         self.chunked.orphan_sweeps.remove(node);
-        if again <= ORPHAN_AGAIN_MOST {
-            let held = moved.into_iter().filter_map(|thread| self.transcripts.view(&thread).filter(|view| view.held_by(node)).map(|view| (thread, view))).collect();
-            self.read_for_orphan_handoffs(node, conn, held, again);
-        }
+        self.look_again_for_orphans(node, conn, moved, again, late);
     }
 
     /// Stops each sweep for handoffs left running whose node is no longer
@@ -5102,8 +5172,9 @@ pub(super) const ORPHAN_AGAIN_MOST: u32 = 2;
 const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
 
 /// A node's idle threads being read, off the loop, for handoff entries left
-/// running ([`Runner::sweep_idle_orphan_handoffs`]). Dropped, it stops:
-/// before its next thread, where it is reading.
+/// running ([`Runner::sweep_idle_orphan_handoffs`]), or, with none being
+/// read, waiting to look at some again. Dropped, it stops: before its next
+/// thread, where it is reading.
 #[derive(Debug)]
 pub(crate) struct OrphanSweep {
     pub generation: u64,
@@ -5111,12 +5182,12 @@ pub(crate) struct OrphanSweep {
     /// The threads whose read has not been taken yet.
     pub reading: std::collections::HashSet<ThreadId>,
     /// The threads it read that were written to since, or are still to be,
-    /// and those it had nothing of to read yet: read again after.
-    pub moved: Vec<ThreadId>,
-    /// Whether its node first spoke of any of those while it was under way
-    /// ([`Runner::first_word_of`]).
+    /// and those it had nothing of to read yet: looked at again after.
+    pub moved: std::collections::HashSet<ThreadId>,
+    /// Whether its node first spoke of any of its threads while it was under
+    /// way ([`Runner::first_word_of`]).
     pub late: bool,
-    /// How many times such threads were read again before this read.
+    /// Which look this is, or waits to be: 0 the sweep's first.
     pub again: u32,
     stop: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::AbortHandle,
@@ -5193,6 +5264,8 @@ pub struct ChunkedProbe {
     /// threads swept for them.
     pub orphan_sweeps: Vec<(NodeId, u64)>,
     pub handoffs_swept: std::collections::HashSet<ThreadId>,
+    /// The threads whose turn waits for what their node has still to send.
+    pub pieces_held: Vec<ThreadId>,
     /// The threads watched as handed over (`STALE` among them).
     pub handed_over: Vec<ThreadId>,
     /// The setup discussions held with nothing to run on.
@@ -5671,6 +5744,7 @@ impl Runner {
             tails_skipped: self.chunked.tails_skipped,
             orphan_sweeps: self.chunked.orphan_sweeps.iter().map(|(node, sweep)| (node.clone(), sweep.conn)).collect(),
             handoffs_swept: self.handoffs_swept.clone(),
+            pieces_held: self.signin_held.iter().filter(|(_, held)| held.hold == HoldFor::Pieces).map(|(thread, _)| thread.clone()).collect(),
             handed_over: self.handed_over.keys().cloned().collect(),
             setups_held: self.setups_held.keys().cloned().collect(),
             lost_compactions: self.lost_compactions.keys().cloned().collect(),

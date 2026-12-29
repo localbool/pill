@@ -45,7 +45,7 @@ use std::time::Duration;
 use common::*;
 use pill_proto::transcript::{EntryBody, HandoffMode, MessageFrom, Progress};
 use pill_proto::transcript::ActionState;
-use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, LiveState, NodeFrame, SlotDrained, StartTurn, StateFrame, ThreadEntryOrder, TurnMark, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, DRAIN_CAP_REFUSED, THREAD_ENTRY_FEATURE};
+use pill_proto::wire::{Applied, ContextFrame, EntryFrame, HubFrame, LiveState, NodeFrame, SlotDrained, StartTurn, StateFrame, ThreadEntryOrder, TurnMark, TurnOutcome, CROSS_HARNESS_HANDOFF_FEATURE, DRAINING_SLOTS_FEATURE, DRAIN_CAP_REFUSED, HOLDS_BACKGROUND_FEATURE, THREAD_ENTRY_FEATURE};
 use pill_proto::ThreadId;
 use serde_json::json;
 
@@ -707,19 +707,25 @@ async fn a_handoff_that_fails_after_a_restart_of_the_hub_is_handed_over_again() 
     assert!(carried.earlier.contains("Agent: Started."), "{}", carried.earlier);
 }
 
-/// The hub restarts with a handoff's entry still at the node, its thread
-/// idle and swept through all the hub holds. The node says how far it wrote
-/// only once it is welcomed, after the hub looked its threads over, and the
-/// entry comes after that word: it is closed on that connection all the same,
-/// not left running until the thread's next turn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_handoff_entry_sent_late_after_a_restart_of_the_hub_is_closed() {
-    let scratch = Scratch::new("handoff-restart-late");
+/// How far a node says it wrote `thread`, at rest there: nothing of it works
+/// in the background, from a node that says so ([`HOLDS_BACKGROUND_FEATURE`]).
+fn at_rest_there(thread: &ThreadId, last_seq: u64) -> NodeFrame {
+    NodeFrame::State(StateFrame { thread: thread.clone(), state: LiveState::Warm, at: now_ms(), last_seq, holds_work: false, holds_background: false })
+}
+
+/// The hub restarts, and a node with a handoff's entry still to send, its
+/// thread idle and swept through all the hub holds, is back. It says how far
+/// it wrote only once it is welcomed, after the hub looked its threads over,
+/// and sends the entry `after` that word. What the hub closed the entry as;
+/// none where this machine was too slow to send it within `within` of the
+/// word.
+async fn closed_of_entry_sent_late(name: &str, after: Duration, within: Duration) -> Option<Progress> {
+    let scratch = Scratch::new(name);
     let mut hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS", "a-harness")]);
     let mut client = hub.client();
     client.harness("a-harness");
     let (id, key) = hub.pair("the machine");
-    let features: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE];
+    let features: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HOLDS_BACKGROUND_FEATURE];
     let address = hub.address();
     let mut node = match StandIn::hello_full(&address, &id, &key, None, false, features).await {
         Greeted::Welcomed(node, _) => node,
@@ -731,6 +737,8 @@ async fn a_handoff_entry_sent_late_after_a_restart_of_the_hub_is_closed() {
     let _ = next_turn(&mut node, &thread).await;
     let seq = run(&mut node, &thread, 1, vec![said(member(), "Start"), EntryBody::Text { text: "Started.".into() }]).await;
     client.at_rest(&created, seq - 2, QUICK);
+    node.send(&at_rest_there(&thread, seq - 1)).await;
+    node.flush().await;
 
     drop(client);
     drop(node);
@@ -742,7 +750,10 @@ async fn a_handoff_entry_sent_late_after_a_restart_of_the_hub_is_closed() {
     };
     // Past the hub's look at its threads, which nothing says is over.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    node.send(&NodeFrame::State(StateFrame { thread: thread.clone(), state: LiveState::Warm, at: now_ms(), last_seq: seq, holds_work: false, holds_background: false })).await;
+    let spoke = tokio::time::Instant::now();
+    node.send(&at_rest_there(&thread, seq)).await;
+    node.flush().await;
+    tokio::time::sleep(after).await;
     let entry = EntryBody::Handoff {
         from: pill_hub::handoff::end(Some("m-1"), Some("a-harness"), None),
         to: pill_hub::handoff::end(Some("m-1"), Some("b-harness"), None),
@@ -757,7 +768,86 @@ async fn a_handoff_entry_sent_late_after_a_restart_of_the_hub_is_closed() {
         to_slot: None,
     };
     node.send(&NodeFrame::Entry(piece(&thread, seq, entry))).await;
-    assert_eq!(handoff_state(&settled(&mut node, &thread, "handoff:7").await), Progress::Failed, "nothing came after it");
+    node.flush().await;
+    if spoke.elapsed() > within {
+        return None;
+    }
+    Some(handoff_state(&settled(&mut node, &thread, "handoff:7").await))
+}
+
+/// The hub restarts with a handoff's entry still at the node, which comes
+/// after the node's first word of its thread: it is closed on that connection
+/// all the same, not left running until the thread's next turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoff_entry_sent_late_after_a_restart_of_the_hub_is_closed() {
+    let closed = closed_of_entry_sent_late("handoff-restart-late", Duration::ZERO, QUICK).await;
+    assert_eq!(closed, Some(Progress::Failed), "nothing came after it");
+}
+
+/// So is one that comes a while after that word, within what the hub waits
+/// for it (300 ms in all) but past its first look again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoff_entry_sent_a_while_after_its_nodes_word_is_closed() {
+    for _ in 0..5 {
+        if let Some(closed) = closed_of_entry_sent_late("handoff-restart-later", Duration::from_millis(150), Duration::from_millis(200)).await {
+            assert_eq!(closed, Progress::Failed, "nothing came after it");
+            return;
+        }
+    }
+    panic!("this machine never sent it in time");
+}
+
+/// And one of this run of the hub's own, whose turn is stopped while its node
+/// is away with the entry still to send: the handoff settles with nowhere to
+/// say so. The node had said how far it wrote the thread before it went, and
+/// says it anew only after the hub looked its threads over again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handoff_entry_sent_late_after_its_node_was_away_is_closed() {
+    let scratch = Scratch::new("handoff-reconnect-late");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_HARNESS", "a-harness"), ("PILL_HUB_NODE_AWAY_MS", "800")]);
+    let mut client = hub.client();
+    for harness in ["a-harness", "b-harness"] {
+        client.harness(harness);
+    }
+    let (id, key) = hub.pair("the machine");
+    let features: &[&str] = &["durable_steer", THREAD_ENTRY_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HOLDS_BACKGROUND_FEATURE];
+    let address = hub.address();
+    let mut node = match StandIn::hello_full(&address, &id, &key, None, false, features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed: {why}"),
+    };
+    let created = client.created("thread.create", json!({ "title": "Away", "harness": "a-harness", "model": "m-1" }));
+    let thread: ThreadId = created.parse().unwrap();
+    client.done("thread.send", json!({ "thread": created, "text": "Start" }));
+    let _ = next_turn(&mut node, &thread).await;
+    let seq = run(&mut node, &thread, 1, vec![said(member(), "Start"), EntryBody::Text { text: "Started.".into() }]).await;
+    client.at_rest(&created, seq - 2, QUICK);
+    node.send(&at_rest_there(&thread, seq - 1)).await;
+    node.flush().await;
+
+    client.done("thread.handoff", json!({ "thread": created, "model": "m-1", "harness": "b-harness" }));
+    client.done("thread.send", json!({ "thread": created, "text": "Go on in b" }));
+    let (first, entries) = next_turn(&mut node, &thread).await;
+    assert!(first.handoff.is_some(), "handed over");
+    let order = running(&entries).clone();
+
+    // It wrote the entry, and went before it sent it, or began the turn.
+    drop(node);
+    client.done("thread.interrupt", json!({ "thread": created }));
+    let told = format!("handoff settled thread={thread} ");
+    wait("the handoff settled with its node away", QUICK, || hub.log_text().contains(&told).then_some(()));
+    wait("the turn, ended", QUICK, || (client.thread(&created).0["state"] != "running").then_some(()));
+
+    let mut node = match StandIn::hello_full(&address, &id, &key, Some(&[]), false, features).await {
+        Greeted::Welcomed(node, _) => node,
+        Greeted::Refused(why) => panic!("not welcomed again: {why}"),
+    };
+    // Past the hub's look at its threads, which nothing says is over.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    node.send(&at_rest_there(&thread, seq)).await;
+    node.send(&NodeFrame::Entry(piece(&thread, seq, order.entry.clone()))).await;
+    node.flush().await;
+    assert_eq!(handoff_state(&settled(&mut node, &thread, &order.key).await), Progress::Failed, "nothing came after it");
 }
 
 /// A transcript that cannot be read fails the turn closed: never a

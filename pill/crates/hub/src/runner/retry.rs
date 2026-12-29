@@ -3942,9 +3942,9 @@ impl Runner {
     /// harness by what the hub holds, its node having said it wrote more
     /// ([`Runner::put_back_before_dispatch`]), waits a moment for the rest,
     /// its message where it waits, and is dispatched again
-    /// ([`Msg::SigninRetry`]). `false`, and nothing held, once `message` has
-    /// waited [`PIECES_WAITS_MOST`] times. These waits are counted on their
-    /// own: none is a try of what else a turn is held for.
+    /// ([`Msg::SigninRetry`]). `false` once `message` has waited
+    /// [`PIECES_WAITS_MOST`] times: its caller ends the wait. These waits are
+    /// counted on their own: none is a try of what else a turn is held for.
     pub(super) fn hold_for_pieces(&mut self, thread: &ThreadId, message: &str) -> bool {
         let now = self.clock.now();
         let before = self.signin_held.get(thread).filter(|held| held.message == message).cloned();

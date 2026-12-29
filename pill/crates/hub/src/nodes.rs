@@ -5708,7 +5708,7 @@ impl Inner {
                 if !state_noted {
                     self.note_node_state(node, conn, &frame);
                 }
-                let _ = self.runner.send(Msg::State { node: node.clone(), frame });
+                let _ = self.runner.send(Msg::State { node: node.clone(), conn, frame });
             }
             NodeFrame::Helper(frame) => {
                 let _ = self.runner.send(Msg::Helper { node: node.clone(), frame });

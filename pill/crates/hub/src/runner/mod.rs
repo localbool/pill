@@ -325,7 +325,9 @@ pub enum Msg {
     /// prepared: it is placed again, as the record has it now.
     PlaceAgain { thread: ThreadId },
     Applied { node: NodeId, applied: wire::Applied },
-    State { node: NodeId, frame: StateFrame },
+    /// A thread's state, as its node said it on its connection `conn`, where
+    /// that is known.
+    State { node: NodeId, conn: Option<u64>, frame: StateFrame },
     Quiet { node: NodeId, frame: QuietFrame },
     /// The stuck-or-slow check's verdict: stuck, with why; or `None`, slow
     /// or not decided, and nothing is handed on.
@@ -470,6 +472,9 @@ pub enum Msg {
     /// ([`Runner::sweep_idle_orphan_handoffs`]), by the sweep `generation`
     /// of its connection `conn`. `last`: that sweep has read them all.
     OrphanHandoffsSwept { node: NodeId, conn: u64, generation: u64, looked: Vec<crate::transcripts::HandoffLooked>, last: bool },
+    /// The wait before that sweep looks again at some of them is over
+    /// ([`Runner::look_again_for_orphans`]).
+    OrphanSweepDue { node: NodeId, conn: u64, generation: u64 },
     /// For tests alone: a reconcile asked as a batch of events (`node`
     /// none) or a node back on `conn` asks it.
     #[cfg(test)]
@@ -589,6 +594,7 @@ impl Msg {
             Msg::ReconcileStep { .. } => "msg:reconcile_step",
             Msg::StaleSweepStep { .. } => "msg:stale_sweep_step",
             Msg::OrphanHandoffsSwept { .. } => "msg:orphan_handoffs_swept",
+            Msg::OrphanSweepDue { .. } => "msg:orphan_sweep_due",
             #[cfg(test)]
             Msg::Reconcile { .. } => "msg:reconcile",
             #[cfg(test)]
@@ -618,7 +624,7 @@ impl Msg {
                 let high = events.iter().map(|event| event.rev).max()?;
                 Some(format!("revs {low}..{high} n={}", events.len()))
             }
-            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } | Msg::OrphanHandoffsSwept { node, .. } => Some(format!("node {node}")),
+            Msg::NodeUp { node, .. } | Msg::NodeDown { node, .. } | Msg::Quiet { node, .. } | Msg::SlotDrained { node, .. } | Msg::PreviewsMade { node, .. } | Msg::AwayCheck { node, .. } | Msg::OrphanHandoffsSwept { node, .. } | Msg::OrphanSweepDue { node, .. } => Some(format!("node {node}")),
             Msg::ReconcileStep { generation } | Msg::StaleSweepStep { generation } => Some(format!("generation {generation}")),
             Msg::State { frame, .. } => Some(format!("thread {}", frame.thread)),
             Msg::Mark { thread, .. } | Msg::Asked { thread, .. } | Msg::Compacted { thread, .. } | Msg::GhostCheck { thread, .. } | Msg::StopCheck { thread, .. } | Msg::RefusedTurnCheck { thread, .. } | Msg::NoNodeCheck { thread, .. } | Msg::PlaceAgain { thread } => Some(format!("thread {thread}")),
@@ -906,8 +912,9 @@ pub(crate) struct Runner {
     pub handoff_refused: std::collections::HashSet<ThreadId>,
     /// Threads whose transcript was swept for handoff entries left running
     /// by an earlier run of the hub ([`Runner::handoff_turn_ended`]). Not
-    /// one a node's sweep found with none open before that node said how far
-    /// it wrote it ([`Runner::first_word_of`]).
+    /// one a node's sweep found with none open before that node said, on the
+    /// connection it was swept on, how far it wrote it
+    /// ([`Runner::first_word_of`]).
     pub handoffs_swept: std::collections::HashSet<ThreadId>,
     /// Compaction turns handed and not yet ended, by thread
     /// ([`compaction`]): the thread's message waits behind each.
@@ -1339,6 +1346,10 @@ pub(crate) struct Runner {
     /// (`StateFrame::last_seq`): the hub ends a turn its node never began
     /// only once it holds every piece up to there.
     pub node_seq: HashMap<ThreadId, u64>,
+    /// The threads each node said that of, at rest, on its present
+    /// connection: what `node_seq` has of any other may be from before it, and
+    /// the node have written more since ([`Runner::first_word_of`]).
+    pub spoken_on: HashMap<NodeId, (u64, std::collections::HashSet<ThreadId>)>,
     /// Where a turn's signals go: a read receipt for the message it starts
     /// with, and typing, on the channel it came in on.
     pub signals: Arc<dyn crate::channels::ChannelSignals>,
@@ -2166,6 +2177,7 @@ impl Runner {
                         self.closing_nodes.remove(&node);
                         self.back_live.remove(&node);
                         self.up_on.remove(&node);
+                        self.spoken_on.remove(&node);
                         self.chunked.orphan_sweeps.remove(&node);
                         // What it said its threads run or hold is kept
                         // served for now: a link that drops for a moment
@@ -2211,10 +2223,10 @@ impl Runner {
                 Msg::NoNodeCheck { thread, since } => built_on_heap(|| self.on_no_node(thread, since)).await,
                 Msg::PlaceAgain { thread } => Box::pin(self.place_again(vec![thread])).await,
                 Msg::Applied { node, applied } => Box::pin(self.on_applied(&node, applied)).await,
-                Msg::State { node, frame } => {
+                Msg::State { node, conn, frame } => {
                     let known = self.transcripts.view(&frame.thread);
                     let holder = known.as_ref().is_some_and(|view| view.held_by(&node));
-                    let first_word = holder && !self.node_seq.contains_key(&frame.thread);
+                    let first_word = conn.filter(|conn| holder && frame.state != wire::LiveState::Running && self.note_spoken(&node, *conn, &frame.thread));
                     if holder {
                         let seq = self.node_seq.entry(frame.thread.clone()).or_default();
                         *seq = (*seq).max(frame.last_seq);
@@ -2222,8 +2234,8 @@ impl Runner {
                     if holder && known.as_ref().is_some_and(|view| view.live != Some(frame.state)) {
                         self.transcripts.set(&frame.thread, Meta::Live(frame.state));
                     }
-                    if first_word {
-                        self.first_word_of(&node, &frame.thread);
+                    if let Some(conn) = first_word {
+                        self.first_word_of(&node, conn, &frame.thread);
                     }
                     // A turn its node runs, or work its harness holds in the
                     // background (subagents, commands that wake it), asks
@@ -2385,6 +2397,7 @@ impl Runner {
                 Msg::StaleSweepStep { generation } => Box::pin(self.stale_sweep_step(generation)).await,
                 Msg::ReconcileStep { generation } => Box::pin(self.reconcile_step(generation)).await,
                 Msg::OrphanHandoffsSwept { node, conn, generation, looked, last } => self.on_orphan_handoffs_swept(&node, conn, generation, looked, last),
+                Msg::OrphanSweepDue { node, conn, generation } => self.on_orphan_sweep_due(&node, conn, generation),
                 #[cfg(test)]
                 Msg::Reconcile { node, conn } => self.request_reconcile(ReconcileScope::of(node, conn), None).await,
                 #[cfg(test)]

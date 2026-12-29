@@ -1888,7 +1888,8 @@ impl World {
         world.hub.transcripts.set(&world.thread, Meta::Created(true));
         world.hub.transcripts.runs_on(&world.thread, Some("b-harness".into()), Some("m-2".into()));
         let frame = pill_proto::wire::StateFrame { thread: world.thread.clone(), state: pill_proto::wire::LiveState::Warm, at: 1, last_seq: 3, holds_work: false, holds_background: false };
-        world.tell(Msg::State { node: world.node.clone(), frame }).await;
+        let conn = world.hub.nodes.outbox().connection(&world.node).expect("its line is up");
+        world.tell(Msg::State { node: world.node.clone(), conn: Some(conn), frame }).await;
         (world, line)
     }
 }

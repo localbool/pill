@@ -1523,6 +1523,7 @@ impl Hub {
             fresh_sent: HashMap::new(),
             purge_fresh: HashMap::new(),
             node_seq: HashMap::new(),
+            spoken_on: HashMap::new(),
             leasing: HashMap::new(),
             lease_held: HashMap::new(),
             signin_held: HashMap::new(),

@@ -834,6 +834,19 @@ pub(crate) mod prep_gate {
     pub(crate) fn pass_orphans(node: &pill_proto::NodeId) {
         pass_named(&format!("orphans:{node}"));
     }
+
+    /// Holds the end of each wait before `node`'s threads are looked at again
+    /// for those ([`super::Runner::look_again_for_orphans`]).
+    pub(crate) fn hold_orphan_waits(node: &pill_proto::NodeId) -> Held {
+        hold_named(format!("orphan-waits:{node}"))
+    }
+
+    pub(crate) async fn pass_orphan_wait(node: &pill_proto::NodeId) {
+        let name = format!("orphan-waits:{node}");
+        if GATES.lock().unwrap().as_ref().is_some_and(|gates| gates.contains_key(&name)) {
+            let _ = tokio::task::spawn_blocking(move || pass_named(&name)).await;
+        }
+    }
 }
 
 /// A handoff entry frame's number in this run of the hub: two said in the
@@ -6157,8 +6170,19 @@ impl Runner {
     /// is back. The rest may say it got somewhere, and put back then, its
     /// harness would be given the conversation it has again. Waited for only
     /// so long: past that it is put back all the same, since a conversation
-    /// given twice is better than one its harness never had.
+    /// given twice is better than one its harness never had. Not held, it
+    /// waits for its node no longer, whatever its dispatch waits for next
+    /// (a handoff's brief, above all): a stop then ends that wait, not this.
     pub(super) async fn put_back_before_dispatch(&mut self, thread: &ThreadId, message: &str, harness: &str) -> bool {
+        let held = self.put_back_or_hold(thread, message, harness).await;
+        if !held && self.signin_held.get(thread).is_some_and(|held| held.hold == HoldFor::Pieces) {
+            self.signin_held.remove(thread);
+        }
+        held
+    }
+
+    /// [`Runner::put_back_before_dispatch`], but for a wait that is over.
+    async fn put_back_or_hold(&mut self, thread: &ThreadId, message: &str, harness: &str) -> bool {
         if self.handoffs_swept.contains(thread) || self.handoffs.contains_key(thread) {
             return false;
         }
@@ -6185,9 +6209,10 @@ impl Runner {
 
     /// Whether pieces of `thread` its node said it wrote are on their way
     /// here: not all held ([`Runner::holds_all`]), none given up on
-    /// ([`stops_at_a_gap`]), and what holds the thread connected to send them.
+    /// ([`stops_at_a_gap`]), and what runs the thread connected to send them:
+    /// the sandbox link it runs over now, else its node.
     fn more_to_come(&self, thread: &ThreadId, view: &ThreadView) -> bool {
-        !self.holds_all(thread, view) && !stops_at_a_gap(view) && [&view.node, &view.link].into_iter().flatten().any(|on| self.outbox.connected(on))
+        !self.holds_all(thread, view) && !stops_at_a_gap(view) && view.link.as_ref().or(view.node.as_ref()).is_some_and(|on| self.outbox.connected(on))
     }
 
     /// What a sweep of `thread` found still running (`open`, each settled by
@@ -6618,6 +6643,9 @@ impl Runner {
         self.unrefuse(thread);
         self.setups_held.remove(thread);
         self.node_seq.remove(thread);
+        self.spoken_on.values_mut().for_each(|(_, threads)| {
+            threads.remove(thread);
+        });
         self.refused_begun.remove(thread);
         self.signalled.remove(thread);
         self.signalled_read.remove(thread);
