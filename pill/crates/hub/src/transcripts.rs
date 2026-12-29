@@ -1209,7 +1209,8 @@ pub struct TriggerPurge {
     #[serde(default)]
     pub profiles: Vec<String>,
     /// The machines that kept the integration's sign-ins as it was let go; in
-    /// the second pass, those of them not reached yet.
+    /// the second pass, those of them found away and not reached yet (none
+    /// while [`RetentionJob::triggers_untried`]).
     #[serde(default)]
     pub nodes: Vec<NodeId>,
     /// Those still to forget it: away as they were asked.
@@ -1258,6 +1259,12 @@ pub struct RetentionJob {
     /// flight and writes deferred: run once.
     #[serde(default)]
     pub reconciled: bool,
+    /// In its second pass, what its triggers keep is still to have its first:
+    /// it never came to ask the machines ([`RetentionJob::untried_attempts`]),
+    /// so none it owes is known to have been away. Never so of one kept before
+    /// this was: its second pass waited for them to be asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub triggers_untried: bool,
     /// Not run again before.
     #[serde(default)]
     pub due_at: Millis,
@@ -19524,6 +19531,7 @@ mod tests {
                     attempts: 0,
                     untried_attempts: 0,
                     reconciled: false,
+                    triggers_untried: false,
                     due_at: 0,
                     created_at: 1,
                     page_blobs: Vec::new(),
@@ -19722,6 +19730,7 @@ mod tests {
                 attempts: 0,
                 untried_attempts: 0,
                 reconciled: false,
+                triggers_untried: false,
                 due_at: 0,
                 created_at: 1,
                 page_blobs: Vec::new(),

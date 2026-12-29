@@ -5027,8 +5027,11 @@ impl Files {
     /// ([`Files::may_start`] does).
     ///
     /// One noted already, where no other is, is told from the list alone: the
-    /// record is read for the rest. An error where either does not answer, but
-    /// never for another integration's rows that do not read.
+    /// record is read for the rest. An error, for all of `of` together, where
+    /// the list does not answer, or a row the rest are told by does not read:
+    /// those of the integrations they name, never another's. So who asks for
+    /// several integrations asks for each apart, or one's row would keep the
+    /// others from starting ([`crate::mcp_proxy::McpHub::push_catalogs`]).
     pub(crate) async fn starts(&self, of: &[Starting]) -> Result<Vec<Starts>, String> {
         let way = self.way.get().and_then(std::sync::Weak::upgrade);
         loop {

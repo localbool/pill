@@ -4231,27 +4231,36 @@ impl McpHub {
             if let Some(files) = &files {
                 let place = |spec: &McpHostSpec| spec.integration.as_ref().map(|run| (host.clone(), run.integration_id.clone(), run.profile.clone()));
                 // Each once: a server of its own for each level is one place.
-                let mut of: Vec<Starting> = Vec::new();
+                // Asked for each integration apart: one whose own rows do not
+                // read keeps back its own servers, never another's.
+                let mut apart: BTreeMap<String, Vec<Starting>> = BTreeMap::new();
                 for (spec, profile) in &integrations {
-                    if let Some(key) = place(spec).filter(|key| !of.iter().any(|(known, _)| known == key)) {
+                    let Some(key) = place(spec) else { continue };
+                    let of = apart.entry(key.1.clone()).or_default();
+                    if !of.iter().any(|(known, _)| *known == key) {
                         of.push((key, profile.clone()));
                     }
                 }
-                let starts = crate::reads::built_on_heap(|| files.starts(&of)).await.unwrap_or_else(|err| {
-                    eprintln!("pill-hub: whether a removed profile's sign-in is still on {host} could not be read, so it is told of no integration's MCP server: {err}");
-                    of.iter().map(|_| Starts::Owed(None)).collect()
-                });
-                // Found so only now, nothing else may be seeing to it: wiped in
-                // a task of its own, and told of as that ends.
-                for ((key, profile), _) in of.iter().zip(&starts).filter(|(_, found)| matches!(found, Starts::Owed(Some(_)))) {
-                    let (files, key, profile) = (files.clone(), key.clone(), profile.clone());
-                    tokio::spawn(async move {
-                        if let Err(why) = files.may_start(&key, profile.as_ref()).await {
-                            eprintln!("pill-hub: {}'s MCP server is not hosted yet: {}", key.1, why.into_message());
-                        }
+                let mut starts: HashMap<_, Starts> = HashMap::new();
+                for (integration, of) in apart {
+                    let found = crate::reads::built_on_heap(|| files.starts(&of)).await.unwrap_or_else(|err| {
+                        eprintln!("pill-hub: whether a removed profile's sign-in of {integration} is still on {host} could not be read, so it is told of none of its MCP servers: {err}");
+                        of.iter().map(|_| Starts::Owed(None)).collect()
                     });
+                    for ((key, profile), found) in of.into_iter().zip(found) {
+                        // Found so only now, nothing else may be seeing to it:
+                        // wiped in a task of its own, and told of as that ends.
+                        if matches!(found, Starts::Owed(Some(_))) {
+                            let (files, key) = (files.clone(), key.clone());
+                            tokio::spawn(async move {
+                                if let Err(why) = files.may_start(&key, profile.as_ref()).await {
+                                    eprintln!("pill-hub: {}'s MCP server is not hosted yet: {}", key.1, why.into_message());
+                                }
+                            });
+                        }
+                        starts.insert(key, found);
+                    }
                 }
-                let starts: HashMap<_, _> = of.into_iter().map(|(key, _)| key).zip(starts).collect();
                 integrations.retain(|(spec, _)| match place(spec).and_then(|key| starts.get(&key)) {
                     None | Some(Starts::Clean) => true,
                     Some(Starts::Owed(_)) => {
@@ -8618,18 +8627,30 @@ type HostedSpec = (McpHostSpec, Option<IntegrationProfileId>);
 /// ([`integration_tier_server_id`]). A server starts only when a session
 /// opens it. Its `transport` names no command and it carries no secret
 /// ([`McpHostSpec::integration`]).
+///
+/// Read from each such integration's rows alone: another's that does not read
+/// is no error. One whose own does not is hosted nowhere, said in the hub's
+/// log, and keeps no other from being. An error is a host's own row that does
+/// not read, or a store that does not answer: none is taken for gone by that.
 fn hosted_integrations(store: &SqliteStore, catalog: &Known, hosts: &[NodeId]) -> Result<HashMap<NodeId, Vec<HostedSpec>>, StoreError> {
     let mut out: HashMap<NodeId, Vec<HostedSpec>> = HashMap::new();
-    let connections = store.all::<IntegrationConnectionRow>()?;
-    if !connections.iter().any(|connection| connection.enabled && catalog.get(&connection.integration_id).is_some_and(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp)) {
-        return Ok(out);
-    }
-    let profiles = store.all::<IntegrationProfileRow>()?;
-    for connection in connections.iter().filter(|connection| connection.enabled) {
-        let Some(entry) = catalog.get(&connection.integration_id).filter(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp) else { continue };
-        let own: Vec<&IntegrationProfileRow> = profiles.iter().filter(|profile| profile.integration_id == connection.integration_id).collect();
+    for entry in catalog.iter().filter(|entry| entry.manifest.runtime.mode == RuntimeMode::StdioMcp) {
+        let read = || -> Result<_, StoreError> {
+            let Some(connection) = store.integration_connection_of(&entry.id)?.filter(|connection| connection.enabled) else { return Ok(None) };
+            Ok(Some((connection, store.integration_profiles_of(&entry.id)?)))
+        };
+        let (connection, own) = match read() {
+            Ok(Some(rows)) => rows,
+            Ok(None) => continue,
+            // The store itself: no row's own fault, and every other's too.
+            Err(err @ StoreError::Sql(rusqlite::Error::SqliteFailure(..))) => return Err(err),
+            Err(err) => {
+                eprintln!("pill-hub: {}'s MCP server is not hosted, as what the record holds of it could not be read: {err}", entry.name());
+                continue;
+            }
+        };
         let many = own.len() > 1;
-        let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.into_iter().map(Some).collect() };
+        let candidates: Vec<Option<&IntegrationProfileRow>> = if own.is_empty() { vec![None] } else { own.iter().map(Some).collect() };
         for profile in candidates {
             let Some(host) = profile.and_then(|p| p.node_id.clone()).or_else(|| connection.default_node_id.clone()) else { continue };
             if !hosts.contains(&host) || !host_ok(store, &host)? {
@@ -20232,6 +20253,112 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(machine.kept("perplexity", "work"), None, "{:?}", machine.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Integrations' `stdio_mcp` servers on one machine, beside a server of the
+    /// owner's own: where the profile or connection of an integration with no
+    /// such server does not read, the machine is told of them all. Where one of
+    /// theirs does not, it is told of none of that one's, found so as they are
+    /// worked out or only as each is about to be told of, and of the rest all
+    /// the same; nor may that one start there. Read again, it is told of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_machine_is_told_of_its_servers_past_an_integration_whose_rows_do_not_read() {
+        use serde_json::json;
+        use pill_proto::integrations_exec::DEFAULT_PROFILE;
+        const ROWS: [&str; 2] = ["r_integration_profile", "r_integration_connection"];
+        let (dir, hub, me) = crate::remote_mcp_oauth::tests::a_hub("mcp-hosted-past", None).await;
+        let mail = hub.way.mcp().expect("the hub's servers").clone();
+        let files = hub.way.files().unwrap().clone();
+        let made = |command: &'static str, args: serde_json::Value| {
+            let (way, me) = (hub.way.clone(), me.clone());
+            async move {
+                match way.send(me, None, command, args, vec![]).await.unwrap_or_else(|why| panic!("{command}: {why:?}")).output {
+                    pill_proto::Output::Created { row, .. } => row.id,
+                    _ => String::new(),
+                }
+            }
+        };
+        let host: NodeId = made("node.pair", json!({ "name": "Studio", "public_key": crate::keys::digest("a-studios-key") })).await.parse().unwrap();
+        // One of a program, one of a server elsewhere, and those hosted: two
+        // of a profile each, and one of its connection's own use.
+        let mut profiles: HashMap<&str, IntegrationProfileId> = HashMap::new();
+        for (integration, mode) in [("github", RuntimeMode::Cli), ("better-stack", RuntimeMode::RemoteMcp), ("exa", RuntimeMode::StdioMcp), ("perplexity", RuntimeMode::StdioMcp)] {
+            assert_eq!(crate::integrations::catalog().get(integration).unwrap().manifest.runtime.mode, mode, "{integration}: the premise");
+            made("integration.connect", json!({ "integration_id": integration, "default_node": host })).await;
+            let profile = made("integration.profile_add", json!({ "integration_id": integration, "name": "Work", "slug": "work", "capability_tier": "read_only" })).await;
+            profiles.insert(integration, profile.parse().unwrap());
+        }
+        assert_eq!(crate::integrations::catalog().get("rcsb-pdb").unwrap().manifest.runtime.mode, RuntimeMode::StdioMcp, "the premise");
+        made("integration.connect", json!({ "integration_id": "rcsb-pdb", "default_node": host })).await;
+        made("mcp_server.add", json!({ "name": "notes", "host_node": host, "transport": { "kind": "stdio", "command": "notes-mcp" } })).await;
+
+        let path = hub.config.record_path();
+        let set = |table: &str, integration: &str, body: &str| crate::remote_mcp_oauth::tests::in_one_row(&path, &format!("UPDATE {table} SET body = {body} WHERE integration_id = '{integration}'"));
+        let spoil = |table: &str, integration: &str| set(table, integration, "'~' || body");
+        let mend = |table: &str, integration: &str| set(table, integration, "substr(body, 2)");
+        // Whose servers it is told of: an integration's id, or a server's name.
+        let next = async |line: &mut tokio::sync::mpsc::Receiver<crate::outbox::Out>| -> std::collections::BTreeSet<String> {
+            loop {
+                let out = tokio::time::timeout(Duration::from_secs(10), line.recv()).await.expect("a catalog").expect("the line open");
+                let crate::outbox::Out::Frame(text) = out else { continue };
+                if let HubFrame::McpHostCatalog(catalog) = serde_json::from_str(&text).unwrap() {
+                    return catalog.servers.into_iter().map(|server| server.integration.map_or(server.name, |run| run.integration_id)).collect();
+                }
+            }
+        };
+        let told = |of: &[&str]| of.iter().map(|one| (*one).to_owned()).collect::<std::collections::BTreeSet<String>>();
+        let all = told(&["exa", "notes", "perplexity", "rcsb-pdb"]);
+        let but = |one: &str| all.iter().filter(|of| *of != one).cloned().collect::<std::collections::BTreeSet<String>>();
+        let mut conn = 0;
+        // Its link up, `meanwhile` run once its servers are worked out.
+        let mut linked = async |meanwhile: &dyn Fn()| {
+            conn += 1;
+            let (on, (line, mut at_host)) = (conn, mail.outbox.line());
+            assert!(mail.outbox.put(&host, on, line).installed());
+            let (read, go) = mail.outbox.pause_at(CATALOGS_READ);
+            let linking = {
+                let (mail, host) = (mail.clone(), host.clone());
+                tokio::spawn(async move { mail.link_up(&host, on, &[HUB_MCP_PROXY_FEATURE.to_owned()], false).await })
+            };
+            tokio::time::timeout(Duration::from_secs(10), read.notified()).await.expect("its servers are worked out");
+            meanwhile();
+            go.notify_one();
+            let told = next(&mut at_host).await;
+            linking.await.unwrap();
+            (told, at_host)
+        };
+        let place = |integration: &str, slug: &str| (host.clone(), integration.to_owned(), slug.to_owned());
+        let used = |place: &crate::files::ProfileOnNode| files.used_places().iter().any(|used| used.is_at(place));
+
+        // Not noted as used there yet, so told by their rows, which read as
+        // they were worked out: a profile's, and a connection's.
+        let lost = [(ROWS[0], place("perplexity", "work"), profiles.get("perplexity")), (ROWS[1], place("rcsb-pdb", DEFAULT_PROFILE), None)];
+        let (said, _line) = linked(&|| lost.iter().for_each(|(table, place, _)| spoil(table, &place.1))).await;
+        assert_eq!(said, told(&["exa", "notes"]), "as each is about to be told of");
+        for (table, place, profile) in &lost {
+            let refused = files.may_start(place, *profile).await;
+            assert!(refused.is_err() && !used(place), "{}: it may not start by itself: {:?}", place.1, refused.map_err(|why| why.into_message()));
+            mend(table, &place.1);
+            assert!(matches!(files.may_start(place, *profile).await, Ok(Some(false))) && used(place), "{}: read again, it may", place.1);
+        }
+        for (table, integration) in [(ROWS[0], "perplexity"), (ROWS[1], "perplexity"), (ROWS[1], "rcsb-pdb")] {
+            spoil(table, integration);
+            let (said, mut line) = linked(&|| ()).await;
+            assert_eq!(said, but(integration), "{integration}'s own {table}, as they are worked out");
+            mend(table, integration);
+            mail.push_catalogs(Some(&host), true).await;
+            assert_eq!(next(&mut line).await, all, "{integration}'s own {table}: read again");
+        }
+        for integration in ["github", "better-stack"] {
+            for table in ROWS {
+                spoil(table, integration);
+                let (said, _line) = linked(&|| ()).await;
+                mend(table, integration);
+                assert_eq!(said, all, "{integration}'s {table}");
+            }
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

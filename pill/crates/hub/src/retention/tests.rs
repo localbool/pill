@@ -924,6 +924,7 @@ fn job_owing(blobs: &[&str], files: &[&str]) -> RetentionJob {
         attempts: 0,
         untried_attempts: 0,
         reconciled: true,
+        triggers_untried: false,
         due_at: 0,
         created_at: 1,
         page_blobs: blobs.iter().map(|blob| (*blob).to_owned()).collect(),
@@ -1766,6 +1767,53 @@ impl Purging {
         self.triggers_begin();
     }
 
+    /// What its triggers' stage goes by no longer reads: the hub's own triggers
+    /// (`store`), or else the row of a machine it is to ask.
+    fn unread(&self, what: &str) {
+        match what {
+            "store" => self.stick(),
+            _ => self.two.spoil("r_node", "id", self.two.nodes[1].as_str()),
+        }
+    }
+
+    /// It reads again.
+    fn read_again(&self, what: &str) {
+        match what {
+            "store" => self.unstick(),
+            _ => self.two.mend("r_node", "id", self.two.nodes[1].as_str()),
+        }
+    }
+
+    /// Run while what its triggers go by does not read, all the rest having had
+    /// its first pass: none of them is asked, and none taken for away, but its
+    /// second pass over all the rest is on its way.
+    async fn first_pass_untried(&self, case: &str) -> RetentionJob {
+        let why = self.run().await.expect_err(case);
+        assert!(why.starts_with("triggers: ") && !why.contains("away"), "{case}: {why}");
+        let kept = self.kept().unwrap_or_else(|| panic!("{case}: kept for its second pass"));
+        assert_eq!((kept.reconciled, kept.triggers_untried, kept.attempts, kept.untried_attempts, self.due_in(&kept)), (true, true, 0, 1, RECONCILE_AFTER_MS), "{case}: {kept:?}");
+        assert_eq!(kept.done, crate::transcripts::RetentionStages { documents: true, ..Default::default() }, "{case}: all the rest once more, its documents never");
+        self.untold(&kept, case);
+        kept
+    }
+
+    /// The second pass over all the rest, still so: it is over, and what its
+    /// triggers keep alone is tried again, later each time.
+    async fn second_pass_untried(&self, case: &str, tried: u32) -> (String, RetentionJob) {
+        let why = self.run().await.expect_err(case);
+        assert!(why.starts_with("triggers: ") && !why.contains("away"), "{case}: {why}");
+        let kept = self.kept().unwrap_or_else(|| panic!("{case}: kept for its triggers"));
+        assert_eq!((kept.reconciled, kept.triggers_untried, kept.attempts, kept.untried_attempts, self.due_in(&kept)), (true, true, 0, tried, retry_after(tried)), "{case}: {kept:?}");
+        assert_eq!(kept.done, crate::transcripts::RetentionStages { transcripts: true, record: true, documents: true, sessions: true, triggers: false }, "{case}");
+        self.untold(&kept, case);
+        (why, kept)
+    }
+
+    /// Each machine is owed as it was, and none is known to be away.
+    fn untold(&self, kept: &RetentionJob, case: &str) {
+        assert_eq!((self.owed(kept), kept.triggers.as_ref().unwrap().nodes.len()), (self.owed(&self.job), 0), "{case}: {kept:?}");
+    }
+
     /// `job` kept in place of the one it was made with.
     async fn keep(&mut self, job: RetentionJob) {
         self.two.hub.transcripts.keep_retention_job(&job).await.unwrap();
@@ -1800,7 +1848,8 @@ impl Purging {
 /// document and has no trigger forget anything: both stay to do, with why
 /// said, however often it is tried. Read again, it lets a sign-in made since
 /// be, on every machine too: none is taken for one found away, as none was
-/// ever asked. With none made since, all of it goes.
+/// ever asked. With none made since, all of it goes. Its documents still to do
+/// hold back the second pass over all the rest; what its triggers keep does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_purge_that_cannot_tell_of_a_reconnect_lets_go_of_nothing_until_it_can() {
     for (at, (again, documents)) in [(true, true), (true, false), (false, true), (false, false)].into_iter().enumerate() {
@@ -1814,15 +1863,23 @@ async fn a_purge_that_cannot_tell_of_a_reconnect_lets_go_of_nothing_until_it_can
                 assert_eq!((why.contains("documents: "), why.contains("triggers: ")), (documents, true), "{case}: {why}");
                 assert_eq!(purging.there(), (true, true), "{case}: nothing is let go of");
                 let kept = purging.kept().unwrap_or_else(|| panic!("{case}: kept to run again"));
-                assert_eq!((kept.done.documents, kept.done.triggers, kept.reconciled), (!documents, false, false), "{case}: {kept:?}");
+                assert_eq!((kept.done.documents, kept.done.triggers, kept.reconciled, kept.triggers_untried), (!documents, false, !documents, !documents), "{case}: {kept:?}");
                 assert_eq!((kept.attempts, kept.untried_attempts), (0, tried), "{case}: no try, but counted");
-                assert_eq!((purging.owed(&kept), purging.due_in(&kept)), (purging.owed(&purging.job), retry_after(tried)), "{case}");
+                let due = if !documents && tried == 1 { RECONCILE_AFTER_MS } else { retry_after(tried) };
+                assert_eq!((purging.owed(&kept), purging.due_in(&kept)), (purging.owed(&purging.job), due), "{case}");
             }
 
             purging.two.mend(table, "id", own);
             let said = purging.run().await;
-            let second = purging.kept().unwrap_or_else(|| panic!("{case}: kept for its second pass"));
-            assert!(second.reconciled && second.untried_attempts == 0, "{case}: {second:?}");
+            if again && !documents {
+                // All the rest had its second pass already.
+                assert!(said.is_ok() && purging.kept().is_none(), "{case}: over: {said:?} {:?}", purging.kept());
+                assert_eq!(purging.there(), (true, true), "{case}: the new sign-in's stays");
+                purging.two.stop().await;
+                continue;
+            }
+            let second = purging.kept().unwrap_or_else(|| panic!("{case}: kept for its second pass, or its machines"));
+            assert!(second.reconciled && !second.triggers_untried && second.untried_attempts == 0, "{case}: {second:?}");
             let away = second.triggers.as_ref().unwrap().nodes.len();
             if again {
                 assert!(said.is_ok() && away == 0, "{case}: no machine is known to have been away: {said:?} {second:?}");
@@ -1877,51 +1934,240 @@ async fn a_returning_machine_is_asked_nothing_while_a_reconnect_cannot_be_told()
     }
 }
 
-/// A first pass that came to ask no machine, as the hub's own triggers or a
-/// row of a machine it is to ask did not read, takes none for one found away:
-/// it is no try, and no second pass follows it. Read again, a sign-in made
-/// since keeps its triggers, here and on every machine; with none made, they
-/// are asked.
+/// A pass that came to ask no machine, as the hub's own triggers or a row of a
+/// machine it is to ask did not read, takes none for one found away: it is no
+/// try, in the second pass over all the rest too, which goes on without them.
+/// Read again, a sign-in made since keeps its triggers, here and on every
+/// machine; with none made, they are asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_purge_that_came_to_ask_no_machine_takes_none_for_one_found_away() {
     for (unread, again) in [("store", true), ("store", false), ("machine", true), ("machine", false)] {
-        let case = format!("{unread}, again: {again}");
-        let purging = Purging::new(&format!("retention-unasked-{unread}-{again}"), false, false).await;
-        let laptop = purging.two.nodes[1].as_str();
-        match unread {
-            "store" => purging.stick(),
-            _ => purging.two.spoil("r_node", "id", laptop),
+        // Connected again before the second pass over all the rest, or after.
+        for passes in [1, 2] {
+            let case = format!("{unread}, again: {again}, after {passes}");
+            let purging = Purging::new(&format!("retention-unasked-{unread}-{again}-{passes}"), false, false).await;
+            purging.unread(unread);
+            purging.first_pass_untried(&case).await;
+            if passes == 2 {
+                purging.second_pass_untried(&case, 2).await;
+            }
+            if again {
+                purging.reconnect().await;
+            }
+            purging.read_again(unread);
+
+            let said = purging.run().await;
+            if again {
+                said.unwrap_or_else(|why| panic!("{case}: no machine is asked: {why}"));
+                assert!(purging.kept().is_none(), "{case}: over: {:?}", purging.kept());
+                assert!(purging.there().1, "{case}: the new sign-in's stays");
+            } else {
+                assert!(said.as_ref().is_err_and(|why| why.contains("2 machine(s) away")), "{case}: {said:?}");
+                let asked = purging.kept().unwrap_or_else(|| panic!("{case}: kept for its machines"));
+                assert_eq!((asked.reconciled, asked.triggers_untried, asked.attempts, asked.untried_attempts, purging.due_in(&asked)), (true, false, 1, 0, retry_after(1)), "{case}: tried: {asked:?}");
+                assert_eq!((asked.triggers.as_ref().unwrap().nodes.len(), purging.owed(&asked)), (2, purging.owed(&purging.job)), "{case}: found away: {asked:?}");
+                assert!(!purging.there().1, "{case}: gone");
+            }
+            purging.two.stop().await;
         }
-        for tried in 1..=2 {
-            let why = purging.run().await.expect_err(&case);
-            assert!(why.starts_with("triggers: ") && !why.contains("away"), "{case}: {why}");
-            let kept = purging.kept().unwrap_or_else(|| panic!("{case}: kept to run again"));
-            assert_eq!((kept.done.triggers, kept.reconciled, kept.attempts, kept.untried_attempts), (false, false, 0, tried), "{case}: {kept:?}");
-            assert_eq!((purging.owed(&kept), purging.due_in(&kept)), (purging.owed(&purging.job), retry_after(tried)), "{case}: the other machine is not asked alone");
+    }
+}
+
+/// `n`th piece of a call of [`GWS`]'s under way as it was let go: its opening,
+/// then the closing one that comes after its first pass.
+async fn late_call(purging: &Purging, thread: &ThreadId, n: u64) {
+    use pill_proto::transcript::{ActionState, EntryBody};
+    use pill_proto::wire::{ActionDetail, EntryFrame};
+    let (open, let_go) = (n == 1, purging.job.span.before.unwrap());
+    let (label, output) = (if open { "Searches for zephyrine" } else { "Found zephyrine" }, (!open).then(|| "zephyrine sheet".to_owned()));
+    let tool = "mcp__google-workspace__search";
+    let piece = EntryFrame {
+        thread: thread.clone(),
+        seq: n,
+        at: if open { let_go - 1_000 } else { let_go + 1_000 },
+        block: 1,
+        open,
+        entry: Some(EntryBody::Action {
+            label: label.into(),
+            state: if open { ActionState::Running } else { ActionState::Done },
+            output: output.clone(),
+            job: None,
+            subagent: None,
+            category: None,
+            tool_id: Some(tool.into()),
+            visibility: None,
+            integration: None,
+            inner_tools: Vec::new(),
+            inner_calls: Vec::new(),
+            created_entities: Vec::new(),
+            inner_past: 0,
+            images: Vec::new(),
+        }),
+        detail: Some(ActionDetail { tool: tool.into(), input: Some(json!({ "q": "zephyrine" })), output, ..ActionDetail::default() }),
+        turn: None,
+        ask: None,
+        retract: false,
+    };
+    let (transcripts, node) = (&purging.two.hub.transcripts, &purging.two.nodes[0]);
+    assert_eq!(transcripts.take(node, &piece), crate::transcripts::Taken::Next);
+    transcripts.write(node, piece).await;
+    transcripts.flush().await;
+}
+
+/// The label of `thread`'s piece `seq`.
+fn label_of(purging: &Purging, thread: &ThreadId, seq: u64) -> String {
+    match purging.two.hub.transcripts.read(thread, 0, 50, false).unwrap().into_iter().find(|piece| piece.seq == seq).and_then(|piece| piece.entry) {
+        Some(pill_proto::transcript::EntryBody::Action { label, .. }) => label,
+        other => panic!("{seq}: {other:?}"),
+    }
+}
+
+/// What its triggers go by not read for good, the second pass over all the
+/// rest runs all the same: what a call under way as it was let go said at its
+/// end goes. It runs once: from then on its triggers alone are tried, later
+/// each time. A sign-in's synced documents made since are never let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_second_pass_over_all_the_rest_never_waits_for_what_its_triggers_go_by() {
+    use crate::transcripts::REDACTED_ACTION_LABEL;
+    for unread in ["store", "machine"] {
+        let purging = Purging::new(&format!("retention-rest-goes-on-{unread}"), false, true).await;
+        let thread: ThreadId = pill_proto::IdGen::new().id(1);
+        late_call(&purging, &thread, 1).await;
+        purging.unread(unread);
+        let first = purging.first_pass_untried(unread).await;
+        assert_eq!((label_of(&purging, &thread, 1).as_str(), first.in_flight.len()), (REDACTED_ACTION_LABEL, 1), "{unread}: under way: {first:?}");
+        // What the hub's own triggers keep goes before a machine's row is read.
+        let kept_here = unread == "store";
+        assert_eq!(purging.there(), (false, kept_here), "{unread}: its documents are let go of");
+        assert_eq!(replay(&purging.two.hub.way).await, 0, "{unread}: not before it is due");
+
+        late_call(&purging, &thread, 2).await;
+        assert_eq!(label_of(&purging, &thread, 2), "Found zephyrine", "{unread}: the premise");
+        purging.credentials.set(crate::deliverable_providers::google_workspace::ID, None, crate::deliverable_providers::ProviderToken::new("ya29.again", false));
+        let (why, _) = purging.second_pass_untried(unread, 2).await;
+        assert!(why.contains("(1 action(s) redacted"), "{unread}: {why}");
+        assert_eq!(label_of(&purging, &thread, 2), REDACTED_ACTION_LABEL, "{unread}: gone, though its triggers are still to do");
+        for tried in 3..=8 {
+            let (why, _) = purging.second_pass_untried(unread, tried).await;
+            assert!(why.contains("(0 action(s) redacted") && why.contains("record rows untouched, 0 document(s)"), "{unread}: its triggers alone: {why}");
         }
+        assert_eq!(purging.there(), (true, kept_here), "{unread}: never the documents since");
+        purging.two.stop().await;
+    }
+}
+
+/// All the rest over, what its triggers go by not read still: connected again
+/// then, no machine is asked, as it is back or as they read again, and none is
+/// owed. Not connected again, one that is back is asked at once all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnect_after_all_the_rest_is_over_keeps_its_triggers_while_none_was_asked() {
+    for again in [true, false] {
+        let mut purging = Purging::new(&format!("retention-rest-over-{again}"), false, false).await;
+        // One no longer paired: asked, it owes nothing at once.
+        let gone: NodeId = "nod_01JD0000000000000000000009".parse().unwrap();
+        let mut job = purging.job.clone();
+        let triggers = job.triggers.as_mut().unwrap();
+        triggers.nodes.push(gone.clone());
+        triggers.owed.push(gone.clone());
+        purging.keep(job).await;
+        purging.stick();
+        purging.first_pass_untried("first").await;
+        let (_, kept) = purging.second_pass_untried("second", 2).await;
+        assert!(owes_triggers(&kept, &gone), "{kept:?}");
         if again {
             purging.reconnect().await;
         }
-        match unread {
-            "store" => purging.unstick(),
-            _ => purging.two.mend("r_node", "id", laptop),
-        }
-
-        let said = purging.run().await;
-        let second = purging.kept().unwrap_or_else(|| panic!("{case}: kept for its second pass"));
-        assert_eq!((second.reconciled, second.attempts, second.untried_attempts), (true, 0, 0), "{case}: {second:?}");
-        let away = second.triggers.as_ref().unwrap().nodes.len();
+        purge_triggers_on(&purging.two.hub.way, &gone).await;
+        let after = purging.kept().expect("kept for its triggers");
+        assert_eq!(owes_triggers(&after, &gone), again, "again: {again}: {after:?}");
+        assert_eq!((after.triggers_untried, after.untried_attempts), (true, 2), "again: {again}: {after:?}");
         if again {
-            assert!(said.is_ok() && away == 0, "{case}: no machine is known to have been away: {said:?} {second:?}");
-            purging.run().await.unwrap_or_else(|why| panic!("{case}: its second pass asks no machine: {why}"));
-            assert!(purging.kept().is_none(), "{case}: over: {:?}", purging.kept());
-            assert!(purging.there().1, "{case}: the new sign-in's stays");
-        } else {
-            assert!(said.is_err_and(|why| why.contains("2 machine(s) away")) && away == 2, "{case}: {second:?}");
-            assert!(!purging.there().1, "{case}: gone");
+            // Still not read: it need not be, to ask nobody.
+            purging.run().await.expect("no machine is asked");
+            assert!(purging.kept().is_none(), "over: {:?}", purging.kept());
+            assert!(purging.there().1, "the new sign-in's stays");
         }
         purging.two.stop().await;
     }
+}
+
+/// All the rest over, its triggers read again: with no machine away it is over
+/// at once. One found away then is known to have been: connected again since,
+/// it is asked still, for what it keeps is the old sign-in's, and the new
+/// one's here stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purge_whose_triggers_read_again_after_all_the_rest_is_over_ends_with_them() {
+    let mut purging = Purging::new("retention-read-again-none-away", false, false).await;
+    let gone: NodeId = "nod_01JD0000000000000000000009".parse().unwrap();
+    let mut job = purging.job.clone();
+    job.triggers.as_mut().unwrap().owed = vec![gone];
+    purging.keep(job).await;
+    purging.stick();
+    purging.first_pass_untried("none away").await;
+    purging.second_pass_untried("none away", 2).await;
+    purging.unstick();
+    purging.run().await.expect("no machine is away");
+    assert!(purging.kept().is_none() && !purging.there().1, "over, and gone: {:?}", purging.kept());
+    purging.two.stop().await;
+
+    let purging = Purging::new("retention-read-again-away", false, false).await;
+    purging.unread("machine");
+    purging.first_pass_untried("away").await;
+    purging.second_pass_untried("away", 2).await;
+    purging.read_again("machine");
+    purging.run().await.expect_err("both are away");
+    purging.reconnect().await;
+    for tried in 2..=3 {
+        let why = purging.run().await.expect_err("both are away still");
+        assert!(why.contains("2 machine(s) away"), "{why}");
+        let kept = purging.kept().expect("kept for its machines");
+        assert_eq!((kept.triggers_untried, kept.attempts, kept.untried_attempts), (false, tried, 0), "{kept:?}");
+        assert!(purging.two.nodes.iter().all(|node| owes_triggers(&kept, node)), "each is asked as it is back: {kept:?}");
+        assert!(purging.there().1, "the new sign-in's stays");
+    }
+    purging.two.stop().await;
+}
+
+/// A purge in its second pass kept by a hub from before its triggers could be
+/// behind all the rest reads back with them in theirs, as they were: those it
+/// owes were asked before, so not reading is a try, and those found away are
+/// asked over a sign-in made since. One whose triggers are behind, read by such
+/// a hub, has none found away: it asks nobody over a sign-in made since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_pass_kept_before_its_triggers_could_be_behind_is_read_as_theirs() {
+    let as_kept_before = |job: &RetentionJob| {
+        let mut kept = serde_json::to_value(job).unwrap();
+        kept.as_object_mut().unwrap().remove("triggers_untried");
+        serde_json::from_value::<RetentionJob>(kept).unwrap()
+    };
+    let mut purging = Purging::new("retention-kept-before", false, false).await;
+    purging.run().await.expect_err("both are away");
+    let second = purging.kept().expect("kept for its second pass");
+    assert!(second.reconciled && serde_json::to_value(&second).unwrap().get("triggers_untried").is_none(), "kept as that hub kept it: {second:?}");
+    let before = as_kept_before(&second);
+    assert!(before == second && triggers_in_second_pass(&before), "{before:?}");
+    purging.keep(before).await;
+    purging.triggers_begin();
+    purging.stick();
+    purging.run().await.expect_err("not read");
+    let kept = purging.kept().expect("kept to run again");
+    assert_eq!((kept.triggers_untried, kept.attempts, kept.untried_attempts, &kept.triggers), (false, 1, 0, &second.triggers), "{kept:?}");
+    purging.unstick();
+    purging.reconnect().await;
+    let why = purging.run().await.expect_err("both are away still");
+    assert!(why.contains("2 machine(s) away") && purging.there().1, "{why}");
+    purging.two.stop().await;
+
+    let mut purging = Purging::new("retention-read-before", false, false).await;
+    purging.stick();
+    let behind = purging.first_pass_untried("behind").await;
+    assert_eq!(serde_json::from_value::<RetentionJob>(serde_json::to_value(&behind).unwrap()).unwrap(), behind, "kept while they are");
+    purging.keep(as_kept_before(&behind)).await;
+    purging.unstick();
+    purging.reconnect().await;
+    purging.run().await.expect("no machine is asked");
+    assert!(purging.kept().is_none() && purging.there().1, "over, and the new sign-in's stays: {:?}", purging.kept());
+    purging.two.stop().await;
 }
 
 /// With no machine to ask, what triggers keep here not being let go of never
