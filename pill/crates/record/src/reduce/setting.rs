@@ -4155,9 +4155,17 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
             super::setup::role_create_checked(ctx, a)
         }
         Command::RoleRemove(a) => super::setup::role_remove_checked(ctx, a),
-        // Of a machine that is no Mac, or with a path his yes would refuse.
-        Command::NodeSpotlightConfigure(a) => super::spotlight::changes(ctx, a).map(drop),
-        Command::NodeSpotlightRefresh(a) => super::spotlight::refresh_checked(ctx, a),
+        // Of a machine that is no Mac, or with a path his yes would refuse:
+        // only of one the thread is told of, as what is refused names it.
+        // Any other is refused as one not there.
+        Command::NodeSpotlightConfigure(a) => {
+            machine_there(ctx, row, &a.node)?;
+            super::spotlight::changes(ctx, a).map(drop)
+        }
+        Command::NodeSpotlightRefresh(a) => {
+            machine_there(ctx, row, &a.node)?;
+            super::spotlight::refresh_checked(ctx, a)
+        }
         // The ask keeps the command as sent: an address with a key in it is
         // refused now, never kept in one nor shown there.
         Command::ProjectSetRepos(a) => super::project::repos_ok(&a.repos),
@@ -4180,6 +4188,26 @@ fn proposal_checked(ctx: &Ctx, row: &Thread, mine: &Reaching, command: &Command,
         Command::WorkspaceSetAssistantModel(a) if a.speed.as_deref().is_some_and(super::run::non_standard_speed) => no(Rejected::MembersOnly { command: "workspace.set_assistant_model".into() }),
         _ => Ok(()),
     }
+}
+
+/// Refuses `row` a machine it is not told of (`plain::machine_seen`) as one
+/// that is not there.
+fn machine_there(ctx: &Ctx, row: &Thread, node: &NodeId) -> R<()> {
+    let sight = super::plain::Sight::of_thread(ctx, row)?;
+    match super::plain::machine_seen(ctx, node.as_str(), false, Some(&sight))? {
+        Some(_) => Ok(()),
+        None => no(Rejected::NotFound { row: RowRef::new(RowKind::Node, node.as_str()) }),
+    }
+}
+
+/// The machine a setting is about, as its ask may show it to whoever raises
+/// it: its name, and its row for what is set there now. One the thread is
+/// not told of (`plain::machine_seen`) is shown as one not there is: "a
+/// machine", with nothing set.
+fn machine_shown(ctx: &Ctx, node: &NodeId) -> R<(String, Option<Node>)> {
+    let row = super::plain::machine_seen(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?;
+    let name = row.as_ref().map(|n| n.name.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(|| "a machine".into());
+    Ok((name, row))
 }
 
 /// Whose screens a change `row` asks for would be of: the member's whose
@@ -4713,8 +4741,7 @@ fn exec_by_thread(ctx: &mut Ctx, thread: &ThreadId, command: &Command) -> R<Outp
     let machine = match &onto {
         // Named only where the asking thread's work reaches it: a
         // discussion's may be one it is not told of.
-        super::remote::Onto::Machine(node) if super::remote::told_of(ctx, &pill_proto::targets::ExecTarget::Node { node: node.clone() })? => ctx.get::<Node>(node.as_str())?.map(|n| n.name).filter(|n| !n.trim().is_empty()),
-        super::remote::Onto::Machine(_) => None,
+        super::remote::Onto::Machine(node) => super::plain::machine_name(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())?,
         super::remote::Onto::Any => None,
     };
     let machine = machine.as_deref().map_or("one of your machines", str::trim);
@@ -5507,8 +5534,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 )
             }
             Command::NodeVmConfigure(a) => {
-                let row = ctx.get::<Node>(a.node.as_str())?;
-                let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
+                let (name, row) = machine_shown(ctx, &a.node)?;
                 let had = row.as_ref().map(|n| n.vm).unwrap_or_default();
                 let want = a.applied_to(had);
                 let title = match a.enabled {
@@ -5521,8 +5547,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
             Command::NodeRemoteCommandsConfigure(a) => super::remote::configure_words(ctx, a)?,
             Command::WorkspaceSetFolderAccess(_) | Command::NodeSetFolderAccess(_) | Command::ProjectSetFolderAccess(_) => super::folder_access::words(ctx, command)?.unwrap_or_default(),
             Command::NodeCuaConfigure(a) => {
-                let row = ctx.get::<Node>(a.node.as_str())?;
-                let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
+                let (name, row) = machine_shown(ctx, &a.node)?;
                 let had = row.as_ref().map(|n| n.cua).unwrap_or_default();
                 let want = a.applied_to(had);
                 let title = match a.enabled {
@@ -5533,8 +5558,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 (title, cua_text(&had), cua_text(&want))
             }
             Command::NodeRetentionConfigure(a) => {
-                let row = ctx.get::<Node>(a.node.as_str())?;
-                let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
+                let (name, row) = machine_shown(ctx, &a.node)?;
                 let had = row.as_ref().map(|n| n.retention.clone()).unwrap_or_default();
                 let want = a.applied_to(&had).unwrap_or_else(|_| had.clone());
                 let title = match a.enabled {
@@ -5545,8 +5569,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 (title, retention_text(&had), retention_text(&want))
             }
             Command::NodeSpotlightConfigure(a) => {
-                let row = ctx.get::<Node>(a.node.as_str())?;
-                let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
+                let (name, row) = machine_shown(ctx, &a.node)?;
                 let had = row.as_ref().map(|n| n.spotlight.clone()).unwrap_or_default();
                 // Checked before it is asked (`proposal_checked`): only one
                 // asked before then can fail here, and it reads as no change.
@@ -5560,8 +5583,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 (title, spotlight_text(&had, a, home), spotlight_text(&want, a, home))
             }
             Command::NodeVmStop(a) => {
-                let row = ctx.get::<Node>(a.node.as_str())?;
-                let name = row.as_ref().map(|n| n.name.clone()).unwrap_or_else(|| "a machine".into());
+                let (name, row) = machine_shown(ctx, &a.node)?;
                 let label = row
                     .as_ref()
                     .and_then(|n| n.microvm.as_ref())
@@ -5632,14 +5654,24 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                 }
                 // Where they are read: every machine, one machine, or each
                 // folder's own when they differ. A machine by its name.
+                // One the project holds already may be on a machine the thread
+                // is not told of: said as one no longer there.
+                let sight = super::plain::sight_of(ctx)?;
+                let machine = |node: &NodeId| -> R<String> { Ok(super::plain::machine_name(ctx, node.as_str(), false, sight.as_ref())?.unwrap_or_else(|| "an unavailable machine".into())) };
+                let folder_words = |folder: &SentFolder| -> R<String> {
+                    match &folder.node {
+                        Some(node) => Ok(format!("{} ({})", folder.path, machine(node)?)),
+                        None => super::project::sent_folder_words(ctx, folder),
+                    }
+                };
                 let paths = |folders: &[&SentFolder]| folders.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ");
                 let title = match added.first().map(|f| &f.node) {
                     Some(None) if added.iter().all(|f| f.node.is_none()) => format!("Let {name}'s threads {verb} {} on every machine", paths(&added)),
                     Some(Some(one)) if added.iter().all(|f| f.node.as_ref() == Some(one)) => {
-                        format!("Let {name}'s threads {verb} {} on {}", paths(&added), super::project::machine_name(ctx, one)?)
+                        format!("Let {name}'s threads {verb} {} on {}", paths(&added), machine(one)?)
                     }
                     _ => {
-                        let each = added.iter().map(|f| super::project::sent_folder_words(ctx, f)).collect::<R<Vec<_>>>()?;
+                        let each = added.iter().copied().map(folder_words).collect::<R<Vec<_>>>()?;
                         format!("Let {name}'s threads {verb} {}", each.join(", "))
                     }
                 };
@@ -5647,7 +5679,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
                     if folders.is_empty() {
                         return Ok("No folders".to_owned());
                     }
-                    Ok(folders.iter().map(|f| super::project::sent_folder_words(ctx, f)).collect::<R<Vec<_>>>()?.join(", "))
+                    Ok(folders.iter().map(folder_words).collect::<R<Vec<_>>>()?.join(", "))
                 };
                 (title, list(&had)?, list(&wanted)?)
             }
@@ -5980,11 +6012,12 @@ pub(crate) fn shell_word(arg: &str) -> String {
 }
 
 /// Where a connection runs, in words: a node by its name, or any node of a
-/// kind.
+/// kind. One whoever asks is not told of (`plain::machine_name`), which the
+/// member may have set, is said as one not there.
 fn runs_on_words(ctx: &Ctx, runs_on: &RunsOn) -> R<String> {
     Ok(match runs_on {
-        RunsOn::Node { node } => match ctx.get::<Node>(node.as_str())? {
-            Some(row) => shell_word(row.name.trim()),
+        RunsOn::Node { node } => match super::plain::machine_name(ctx, node.as_str(), false, super::plain::sight_of(ctx)?.as_ref())? {
+            Some(name) => shell_word(&name),
             None => "a node not found".to_owned(),
         },
         RunsOn::Kind { kind } if kind.trim().eq_ignore_ascii_case("any") => "any node".to_owned(),
@@ -6236,23 +6269,24 @@ fn spotlight_text(spotlight: &pill_proto::spotlight::NodeSpotlightSettings, chan
 }
 
 /// Where runs start, in words for the member's ask. The thread raising it
-/// reads it back, so a sandbox provider its work is outside the reach of is
-/// said as one that is not there is (`plain::sandbox_provider_name`).
+/// reads it back, so a machine it is not told of (`plain::machine_name`, an
+/// Isolated VM's by the VM's own reach) and a sandbox provider its work is
+/// outside the reach of (`plain::sandbox_provider_name`) are said as ones
+/// that are not there.
 pub(crate) fn target_text(ctx: &Ctx, target: Option<&pill_proto::targets::ExecTarget>) -> R<String> {
     use pill_proto::targets::ExecTarget;
-    let node = |id: &NodeId| -> R<String> { Ok(ctx.get::<Node>(id.as_str())?.map(|n| n.name).unwrap_or_else(|| "a machine".into())) };
+    let Some(target) = target else { return Ok("Wherever the places send them".to_owned()) };
+    let sight = super::plain::sight_of(ctx)?;
+    let machine = |id: &NodeId| -> R<String> { Ok(super::plain::machine_name(ctx, id.as_str(), target.isolated(), sight.as_ref())?.unwrap_or_else(|| "a machine".into())) };
     Ok(match target {
-        None => "Wherever the places send them".to_owned(),
-        Some(ExecTarget::Vm { node: id }) => format!("The Isolated VM on {}", node(id)?),
-        Some(ExecTarget::Node { node: id }) => format!("{}, directly", node(id)?),
-        Some(ExecTarget::Sandbox { provider }) => {
-            let sight = super::plain::sight_of(ctx)?;
+        ExecTarget::Vm { node } => format!("The Isolated VM on {}", machine(node)?),
+        ExecTarget::Node { node } => format!("{}, directly", machine(node)?),
+        ExecTarget::Sandbox { provider } => {
             let named = super::plain::sandbox_provider_name(ctx, provider.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider's".into());
             format!("A {named} sandbox")
         }
-        Some(ExecTarget::SandboxAuto) => "A sandbox, from each provider that runs threads in turn".to_owned(),
-        Some(ExecTarget::SandboxChain { providers }) => {
-            let sight = super::plain::sight_of(ctx)?;
+        ExecTarget::SandboxAuto => "A sandbox, from each provider that runs threads in turn".to_owned(),
+        ExecTarget::SandboxChain { providers } => {
             let names = providers
                 .iter()
                 .map(|id| Ok(super::plain::sandbox_provider_name(ctx, id.as_str(), sight.as_ref())?.unwrap_or_else(|| "a provider".into())))
@@ -9174,5 +9208,165 @@ mod tests {
         let spec: PartSpec = serde_json::from_value(json!({ "kind": "approve" })).unwrap();
         assert!(!matches!(spec, PartSpec::Change { .. }));
         assert!(store.read_as(member, 1, |ctx| dictation_drifted(ctx, &spec)).unwrap());
+    }
+
+    /// What `row`'s thread would be told `command` is asked as (its title,
+    /// words and blocks), or refused with, `id` put out of the refusal.
+    fn asked_as(ctx: &mut Ctx, command: &Command, id: &str) -> R<String> {
+        let row: Thread = ctx.need(ctx.actor.thread().expect("a thread").clone().as_str())?;
+        match reshown_as(ctx, &row, command, false) {
+            Ok((title, part)) => {
+                let PartSpec::Change { before, after, .. } = part.spec else { panic!("a change") };
+                let said = format!("{title}\n{before}\n{after}\n{}", serde_json::to_string(&part.blocks).unwrap());
+                assert!(!said.contains(NodeId::PREFIX), "a machine's id: {said}");
+                Ok(said)
+            }
+            Err(Stop::No(why)) => Ok(format!("refused: {why:?}").replace(id, "it")),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// Every setting whose ask names a machine says one the thread asking is
+    /// not told of as it says one that is not there: whether the thread names
+    /// it, or the member had set it before (where runs start, a project's
+    /// folders, a connection's place). Nothing set on it, nor what its VMs
+    /// run, is said either, and Spotlight's refusals never name it.
+    #[test]
+    fn an_ask_says_a_machine_out_of_reach_as_one_that_is_not_there() {
+        use super::super::plain::fleet::{self, command, Fleet, MISSING};
+
+        let mut fleet = Fleet::new();
+        let probe = json!({ "type": "cli", "program": "probe", "health_cmd": ["probe", "--version"] });
+        let kept: ConnectionId = fleet.made("connection.make", json!({ "name": "Kept", "runs_on": { "on": "kind", "kind": "any" }, "backend": probe, "reach": Reach::everywhere() })).parse().unwrap();
+        let Fleet { mut store, askers, machines, blank, .. } = fleet;
+
+        // Asked of `it`, named by the thread.
+        let naming = |it: &str, vm: bool, project: Option<&ProjectId>| -> Vec<Command> {
+            let target = format!("{}:{it}", if vm { "vm" } else { "node" });
+            let mut asked = vec![command("workspace.set_target", json!({ "target": target }))];
+            if let Some(project) = project {
+                asked.push(command("project.set_target", json!({ "project": project, "target": target })));
+                asked.push(command("project.set_discussion_target", json!({ "project": project, "target": target })));
+            }
+            if !vm {
+                asked.extend([
+                    command("node.vm_configure", json!({ "node": it, "enabled": true })),
+                    command("node.vm_stop", json!({ "node": it, "vm": "vm-1" })),
+                    command("node.cua_configure", json!({ "node": it, "enabled": true })),
+                    command("node.retention_configure", json!({ "node": it, "enabled": true })),
+                    command("connection.make", json!({ "name": "Probe", "runs_on": { "on": "node", "node": it }, "backend": probe })),
+                ]);
+            }
+            asked
+        };
+        store
+            .in_test_ctx(Actor::Hub, |ctx| {
+                fleet::dress(ctx, &askers, &machines, &blank)?;
+                for asker in &askers {
+                    let who = asker.name;
+                    for vm in [false, true] {
+                        ctx.actor = asker.actor.clone();
+                        let missing = naming(MISSING, vm, asker.project.as_ref()).iter().map(|c| asked_as(ctx, c, MISSING)).collect::<R<Vec<_>>>()?;
+                        assert!(!missing[0].starts_with("refused"), "{who}: the premise: asked, not refused: {missing:?}");
+                        for machine in &machines {
+                            let id = machine.id.as_str();
+                            let said = naming(id, vm, asker.project.as_ref()).iter().map(|c| asked_as(ctx, c, id)).collect::<R<Vec<_>>>()?;
+                            if machine.told(vm, who) {
+                                assert!(said.iter().all(|words| words.contains(machine.name)), "{who}, vm {vm}: {} in each: {said:#?}", machine.name);
+                            } else {
+                                assert_eq!(said, missing, "{who}, vm {vm}: {} reads apart from one not there", machine.name);
+                            }
+                        }
+
+                        // Set by the member before, so said as it is now.
+                        let held = |ctx: &mut Ctx, it: &str| -> R<Vec<String>> {
+                            let node: NodeId = it.parse().unwrap();
+                            let target = if vm { pill_proto::targets::ExecTarget::Vm { node: node.clone() } } else { pill_proto::targets::ExecTarget::Node { node: node.clone() } };
+                            ctx.actor = Actor::Hub;
+                            let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+                            workspace.default_target = Some(target.clone());
+                            ctx.put(&mut workspace)?;
+                            let mut asked = vec![command("workspace.set_target", json!({ "target": "sandbox:auto" }))];
+                            if let Some(project) = &asker.project {
+                                let mut row: Project = ctx.need(project.as_str())?;
+                                row.target = Some(target.clone());
+                                row.discussion_target = Some(target);
+                                row.settings.sent.folders = vec![SentFolder::on_node("/srv/books", node.clone())];
+                                ctx.put(&mut row)?;
+                                asked.push(command("project.set_target", json!({ "project": project, "target": "sandbox:auto" })));
+                                asked.push(command("project.set_discussion_target", json!({ "project": project, "target": "sandbox:auto" })));
+                                if !vm {
+                                    asked.push(command("project.set_sent", json!({ "project": project, "sent": { "folders": [{ "path": "/srv/books", "node": it }, "/srv/films"] } })));
+                                }
+                            }
+                            // Open work alone is told of the connection.
+                            if !vm && matches!(who, "Launch" | "Office") {
+                                let mut row: Connection = ctx.need(kept.as_str())?;
+                                row.reader.runs_on = RunsOn::Node { node };
+                                ctx.put(&mut row)?;
+                                asked.push(command("connection.update", json!({ "connection": kept, "backend": { "type": "cli", "program": "probe", "health_cmd": ["probe", "status"] } })));
+                            }
+                            ctx.actor = asker.actor.clone();
+                            asked.iter().map(|c| asked_as(ctx, c, it)).collect()
+                        };
+                        let missing = held(ctx, MISSING)?;
+                        for machine in &machines {
+                            let said = held(ctx, machine.id.as_str())?;
+                            if machine.told(vm, who) {
+                                assert!(said.iter().all(|words| words.contains(machine.name)), "{who}, vm {vm}, held: {} in each: {said:#?}", machine.name);
+                            } else {
+                                assert_eq!(said, missing, "{who}, vm {vm}, held: {} reads apart from one not there", machine.name);
+                            }
+                        }
+                    }
+
+                    // Refused where it is no Mac, by its name: only one told.
+                    ctx.actor = asker.actor.clone();
+                    let spotlight = |it: &str| [command("node.spotlight_configure", json!({ "node": it, "enabled": true })), command("node.spotlight_refresh", json!({ "node": it }))];
+                    for machine in &machines {
+                        for (asked, missing) in spotlight(machine.id.as_str()).iter().zip(&spotlight(MISSING)) {
+                            let (said, missing) = (asked_as(ctx, asked, machine.id.as_str())?, asked_as(ctx, missing, MISSING)?);
+                            if machine.told(false, who) {
+                                assert!(said.starts_with("refused") && said.contains(machine.name), "{who}: {said}");
+                            } else {
+                                assert_eq!(said, missing, "{who}: {} refused apart from one not there", machine.name);
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    /// The member's yes makes the change asked whatever the thread was told of
+    /// the machines in it: his answer never reads the words again, so one
+    /// said as "a machine", now or as it would be, lapses nothing.
+    #[test]
+    fn a_yes_holds_whether_or_not_the_asks_machines_were_named() {
+        use super::super::plain::fleet::Fleet;
+        use pill_proto::targets::ExecTarget;
+
+        let mut fleet = Fleet::new();
+        let launch = fleet.asker("Launch");
+        let (studio, tower, office) = (fleet.machine("Studio"), fleet.machine("Tower A"), fleet.machine("Office mac"));
+        for (from, to, before, after) in [
+            (&tower, &studio, "a machine, directly", "Studio, directly"),
+            (&studio, &tower, "Studio, directly", "a machine, directly"),
+            (&tower, &office, "a machine, directly", "a machine, directly"),
+        ] {
+            let target = |node: &NodeId| ExecTarget::Node { node: node.clone() };
+            fleet.member_sends("workspace.set_target", json!({ "target": target(from) }));
+            let ask = match fleet.send(&launch, "workspace.set_target", json!({ "target": target(to) })) {
+                Ok(Output::Raised { ask }) => *ask,
+                other => panic!("not asked: {other:?}"),
+            };
+            let PartSpec::Change { before: was, after: will, .. } = &ask.parts[0].spec else { panic!("a change") };
+            assert_eq!((was.as_str(), will.as_str()), (before, after));
+            fleet.member_sends("ask.answer", json!({ "ask": ask.id, "part": ask.parts[0].id, "value": { "kind": "yes" }, "through": "web" }));
+            let ask = fleet.store.find::<Ask>(ask.id.as_str()).unwrap().unwrap();
+            assert_eq!(ask.state, AskState::Answered, "{ask:?}");
+            assert_eq!(fleet.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().default_target, Some(target(to)), "made on his yes");
+        }
     }
 }
