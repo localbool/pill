@@ -828,6 +828,10 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     step("the Inbox's button, with how many wait");
     const first = await startFromInbox(app, project, 4);
     assert.equal(first, d, "the newest first");
+    // The hints are read from the ask as drawn, again a frame after each change of it (`ReviewQueueKeys`): its options,
+    // its button and its comment field may be drawn after its title.
+    const KEYS_SAID = ["Pick", "Enter", "Snooze", "Comment", "Move", "Esc"];
+    await app.until(`${J(KEYS_SAID)}.every((w) => ${view(first)}?.querySelector(':scope > .rq-kh')?.textContent.includes(w))`, 10_000).catch(() => {});
     const bar = await app.run(`(() => { const v = ${view(first)}; const kh = v.querySelector(':scope > .rq-kh'); const t = v.querySelector('.rq-track'); return {
       pos: ${POS}, stepper: !!v.querySelector('.akv-sp'), oldKeys: !!v.querySelector('.akv-kh'), track: !!t && t.getBoundingClientRect().height === 2,
       keys: kh && getComputedStyle(kh).display !== 'none' ? kh.textContent.replace(/\\s+/g, ' ').trim() : null,
@@ -839,7 +843,7 @@ test("a session from the Inbox: the bar, 1 to 9 pick, N focuses, Enter answers p
     assert.equal(bar.stepper, false, "the bar in the stepper's place");
     assert.equal(bar.oldKeys, false);
     assert.equal(bar.track, true, "a 2px hairline");
-    assert.ok(bar.keys && ["Pick", "Enter", "Snooze", "Comment", "Move", "Esc"].every((w) => bar.keys.includes(w)), `the keys: ${bar.keys}`);
+    assert.ok(bar.keys && KEYS_SAID.every((w) => bar.keys.includes(w)), `the keys: ${bar.keys}`);
     assert.ok(!bar.keys.includes("·"));
     assert.notEqual(bar.cap, "none", "1 to 9 drawn on the options");
     assert.equal(bar.exit, "Exit");
