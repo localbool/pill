@@ -147,6 +147,11 @@ async function startDemo() {
   // One row and one column frozen, no border; and a frozen header row with thin borders over a plain sheet.
   keep("corner", "Weekly groups, first row and column.xlsx", await book("Regions", (s) => [look(s, "B20:D23", { fill_color: STRONG }), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
   keep("headed", "Weekly groups, header.xlsx", await book("Regions", (s) => [look(s, "A1:P1", { border: { style: "thin", color: RULED } }), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 0 }]));
+  // A line under the first row, frozen; and one down the first column, frozen, a merge lying over its edge (A4:B6).
+  const edge = (s, range, side, style = "thin") => look(s, range, { border: { [side]: true, style, color: RULED } });
+  keep("underlined", "Weekly groups, underlined header.xlsx", await book("Regions", (s) => [edge(s, "A1:G1", "bottom"), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 0 }]));
+  keep("ruled", "Weekly groups, ruled names.xlsx", await book("Regions", (s) => [edge(s, "A8:A14", "right"), { op: "xlsx_merge_cells", sheet: s, range: "A4:B6" }, { op: "xlsx_set_freeze_panes", sheet: s, rows: 0, cols: 1 }]));
+  keep("titled", "Weekly groups, two header rows.xlsx", await book("Regions", (s) => [{ op: "xlsx_merge_cells", sheet: s, range: "B2:C4" }, { op: "xlsx_set_freeze_panes", sheet: s, rows: 2, cols: 0 }]));
   keep("bordered", "Weekly regions.xlsx", filtered(await book("Regions", bordered)), ["C4", "A5", "E7", "F8"]);
   keep("frozen", "Weekly regions, frozen.xlsx", await book("Regions", (s) => [...bordered(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
 }
@@ -190,7 +195,7 @@ async function openPage(browser, view, scheme) {
     await run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "deliverable", id: ${J(live.files[id])} } }), true)`);
     await until(`!!document.querySelector(${J(`${SEC} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
     await until(`(() => { const b = document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly; })()`, 45_000);
-    if (["frozen", "held", "corner", "headed"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => s.textContent.includes('position:sticky;top:'))`);
+    if (["frozen", "held", "corner", "headed", "underlined", "ruled", "titled"].includes(id)) await until(`[...${WRAP}.querySelectorAll('style')].some((s) => /position:sticky;(?:top|left):/.test(s.textContent))`);
     await run(STILL);
     await sleep(500);
   };
@@ -308,12 +313,14 @@ const allSides = (s, px, at) => {
  * out; both run on whole where the active cell's own ring meets them.
  */
 async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]) {
-  const { A, B, port, rings } = await p.run(`(() => { const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; const w = ${WRAP}, W = box(w); return { A: box(${TD(a)}), B: box(${TD(b)}), port: { ...W, r: W.l + w.clientWidth, b: W.t + w.clientHeight }, rings: [${TD(a)}, ${TD(b)}].map((e) => e.querySelector('.dlv-sel')?.dataset.ring ?? '') }; })()`);
+  const { A, B, port, rings, rtl } = await p.run(`(() => { const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; const w = ${WRAP}, W = box(w); return { A: box(${TD(a)}), B: box(${TD(b)}), port: { ...W, r: W.l + w.clientWidth, b: W.t + w.clientHeight }, rings: [${TD(a)}, ${TD(b)}].map((e) => e.querySelector('.dlv-sel')?.dataset.ring ?? ''), rtl: getComputedStyle(w).direction === 'rtl' }; })()`);
   const f = await p.run(FRAME);
   const img = await picture(p, f);
-  const inside = (side, how = "i") => rings[side === "top" || side === "left" ? 0 : 1].split(" ").includes(`${how}${side[0]}`);
+  // Right to left the range starts at its right, and ends, with the fill handle, at its left.
+  const [west, east] = rtl ? [B, A] : [A, B], start = rtl ? "right" : "left";
+  const inside = (side, how = "i") => rings[side === "top" || side === start ? 0 : 1].split(" ").includes(`${how}${rtl && side !== "top" && side !== "bottom" ? (side === "left" ? "r" : "l") : side[0]}`);
   // A cell's box ends past the line it draws at its right and its foot: the line's inner side.
-  const edge = { top: A.t, left: A.l, right: B.r - 1, bottom: B.b - 1 };
+  const edge = { top: A.t, left: west.l, right: east.r - 1, bottom: B.b - 1 };
   const bad = [];
   // The picture's pixel a page px falls in (`picture`'s own clip).
   const [x0, y0] = [Math.floor(f.x + 0.01), Math.floor(f.y + 0.01)];
@@ -322,7 +329,7 @@ async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]
     const down = side === "left" || side === "right", sign = side === "top" || side === "left" ? 1 : -1;
     const seen = down ? edge[side] > port.l && edge[side] < port.r - 4 : edge[side] > port.t && edge[side] < port.b - 4;
     if (!seen) continue;
-    const [from, to] = down ? [A.t + 4, Math.min(B.b - 12, port.b - 4)] : [A.l + 4, Math.min(B.r - 12, port.r - 4)];
+    const [from, to] = down ? [A.t + 4, Math.min(B.b - 12, port.b - 4)] : [Math.max(west.l + (rtl ? 12 : 4), port.l + 4), Math.min(east.r - (rtl ? 4 : 12), port.r - 4)];
     const off = inside(side, "m") ? 1 : inside(side) ? 0 : -1;
     for (const [what, ink, depths] of [["accent", ACCENT, [off + 0.5, off + 1.5]], ["white", WHITE, [off + 2.5]]])
       for (const d of depths) {
@@ -366,6 +373,25 @@ async function whiteLine(p, a, b, at, z = 1) {
   assert.ok(read > 60, `${at}: the ring from ${a} to ${b} in sight (${read})`);
   assert.deepEqual(bad, [], `${at}: the white line inside the ring from ${a} to ${b}`);
 }
+/**
+ * The mark of a Cut or Copy along each side of the cells from `a` to `b` in sight, read across it: how much of its 2px is
+ * accent and how much white, and whether the px inside them is white all along. Clear of the corners.
+ */
+async function dashes(p, a, b) {
+  const r = await p.run(`(() => { const [A, B] = [${TD(a)}, ${TD(b)}].map((e) => e.getBoundingClientRect()); return { l: Math.min(A.left, B.left), r: Math.max(A.right, B.right) - 1, t: A.top, b: B.bottom - 1 }; })()`);
+  const f = await p.run(FRAME), img = await picture(p, f), out = {};
+  // Between the row heads and the scroller's far side: right to left, those stand at the right.
+  const [west, east] = f.headRight > (f.x + f.right) / 2 ? [f.x, await p.run(`${WRAP}.querySelector('.dlv-corner').getBoundingClientRect().left`)] : [f.headRight, f.right];
+  for (const [side, edge, lo, hi, sign] of [["top", r.t, r.l, r.r, 1], ["bottom", r.b, r.l, r.r, -1], ["left", r.l, r.t, r.b, 1], ["right", r.r, r.t, r.b, -1]]) {
+    const down = side === "left" || side === "right", [from, to] = down ? [Math.max(lo, f.headBottom), Math.min(hi, f.bottom)] : [Math.max(lo, west), Math.min(hi, east)];
+    if (down ? edge < west + 4 || edge > east - 4 : edge < f.headBottom + 4 || edge > f.bottom - 4) continue;
+    const line = (d) => { const px = []; for (let v = from + 6; v < to - 6; v += 1 / img.k) { const e = edge + sign * d; px.push(img.rgb(...(down ? [Math.floor((e - Math.floor(f.x + 0.01)) * img.k + 1e-6), img.px(0, v)[1]] : [img.px(v, 0)[0], Math.floor((e - Math.floor(f.y + 0.01)) * img.k + 1e-6)]))); } return px; };
+    const of = (px, ink) => px.filter((c) => apart(c, ink) <= 40).length / px.length;
+    const [on, rim] = [[...line(0.5), ...line(1.5)], line(2.5)];
+    out[side] = { accent: of(on, ACCENT), white: of(on, WHITE), rim: of(rim, WHITE), on, rims: rim };
+  }
+  return out;
+}
 /** The colours across a cell's side half way along it, from 1px outside its box to 3px in, a page px each. */
 async function across(p, rc, side) {
   const b = await cellBox(p, rc);
@@ -377,8 +403,8 @@ async function across(p, rc, side) {
   const mid = down ? (b.y + b.bottom) / 2 : (b.x + b.right) / 2;
   return [-0.5, 0.5, 1.5, 2.5].map((d) => { const v = edge + sign * d, [x, y] = down ? [v, mid] : [mid, v]; return img.rgb(Math.floor((x - clip.x) * k), Math.floor((y - clip.y) * k)); });
 }
-/** View › Zoom › `pct`, from the menu bar or, where the menus are folded, from Menus. */
-async function zoomTo(p, pct) {
+/** View › `words`, from the menu bar or, where the menus are folded, from Menus. */
+async function fromView(p, words) {
   const item = (words) => `[...document.querySelectorAll('[role=menu] [role^=menuitem]')].find((x) => x.getClientRects().length > 0 && x.textContent.trim() === ${J(words)})`;
   const go = async (expr) => (await p.until(`!!(${expr})`, 8000), await sleep(250), await p.run(`((${expr})?.click(), true)`));
   const bar = `[...document.querySelectorAll(${J(`${SEC} .dlv-sheet-menubar .dlv-mb-t`)})].find((b) => b.getClientRects().length > 0 && b.textContent.trim() === 'View')`;
@@ -387,7 +413,10 @@ async function zoomTo(p, pct) {
     await go(`document.querySelector(${J(`${SEC} .dlv-mb-compact`)})`);
     await go(item("View"));
   }
-  await go(item(`${pct}%`));
+  await go(item(words));
+}
+async function zoomTo(p, pct) {
+  await fromView(p, `${pct}%`);
   await p.until(`Math.abs(Number(getComputedStyle(${WRAP}.querySelector('table.dlv-grid')).zoom) - ${pct / 100}) < 0.001`, 8000);
   await p.run(STILL);
   await sleep(300);
@@ -729,6 +758,107 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     await accent("1:0", "top", 2, "A2:F2 picked");
   });
 
+  // Left behind on Office's own blue once another cell is picked, the accent alone was 1.1:1.
+  on("a Cut or Copy left on a strong fill reads: white under its dashes and 1px inside them, on its own sides alone, right to left too", async (p, at) => {
+    await p.open("merged");
+    for (const [key, dir] of [["c", "ltr"], ["x", "rtl"]]) {
+      await p.run(`(${WRAP}.setAttribute('dir', ${J(dir)}), true)`);
+      await settle(p);
+      await press(p, "19:1");
+      await press(p, "22:3", true);
+      await p.page.keyboard.press(`ControlOrMeta+${key}`);
+      await p.until(`${TD("19:1")}.dataset.clip === 't l' && ${TD("20:2")}.dataset.clip === 'in'`, 8000);
+      await press(p, "24:2");
+      await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
+      await settle(p);
+      assert.equal(await p.run(`${TD("22:3")}.dataset.clip`), "r b", "marked still");
+      const seen = await dashes(p, "19:1", "22:3");
+      assert.ok(Object.keys(seen).length >= 3, `${at} ${dir}: its sides in sight: ${Object.keys(seen)}`);
+      for (const [side, { accent, white, rim }] of Object.entries(seen)) {
+        assert.ok(accent >= 0.3 && white >= 0.2 && accent + white >= 0.9, `${at} ${dir}: its ${side}, accent and white by turns: ${J({ accent, white })}`);
+        assert.ok(rim >= 0.95, `${at} ${dir}: its ${side}, white 1px inside: ${rim}`);
+      }
+      // Nothing of it inside the range, nor on a corner cell's other sides: read past the gridline, itself near white.
+      for (const side of ["bottom", "right"]) assert.ok((await across(p, "20:2", side)).slice(1).every((c) => apart(c, WHITE) > 40), `${at} ${dir}: C21's ${side} has no white`);
+      assert.ok((await across(p, "19:1", "bottom")).slice(1).every((c) => apart(c, WHITE) > 40), `${at} ${dir}: B20's bottom has no white`);
+      if (SHOTS && dir === "ltr") await near(p, `${at.replace(" ", "-")}-copied-on-strong`, "18:0", "23:4");
+      await p.page.keyboard.press("Escape");
+      await p.until(`${TD("19:1")}.dataset.clip === undefined`, 8000);
+    }
+  });
+
+  on("in High Contrast a Cut or Copy left behind is its dashes alone, nothing laid under them", async (p, at, engine) => {
+    await p.open("merged");
+    await press(p, "19:1");
+    await press(p, "22:3", true);
+    await p.page.keyboard.press("ControlOrMeta+c");
+    await p.until(`${TD("19:1")}.dataset.clip === 't l'`, 8000);
+    await press(p, "24:2");
+    const laid = () => p.run(`['19:1', '19:2', '22:3', '20:1'].map((k) => getComputedStyle(${WRAP}.querySelector('td[data-cell="' + k + '"]'), '::after').backgroundImage)`);
+    assert.ok((await laid()).every((v) => v.includes("gradient")), `${at}: white under them in the app's own colours: ${await laid()}`);
+    await p.page.emulateMedia({ forcedColors: "active" });
+    assert.equal(await p.run(`matchMedia('(forced-colors: active)').matches`), true, `${at}: forced colours on`);
+    await settle(p);
+    assert.deepEqual([...new Set(await laid())], ["none"], `${at}: nothing under the dashes`);
+    const got = await p.run(`(() => { const c = getComputedStyle(${TD("19:1")}, '::after'), s = document.createElement('i'); s.style.color = 'CanvasText'; ${WRAP}.append(s); const ink = getComputedStyle(s).color; s.remove(); return { style: c.borderTopStyle, width: c.borderTopWidth, hue: c.borderTopColor, ink }; })()`);
+    assert.deepEqual([got.style, got.width], ["dashed", "2px"], `${at}: ${J(got)}`);
+    // WebKit answers the media query and forces no colour.
+    if (engine !== "chromium") return;
+    assert.equal(got.hue, got.ink, `${at}: the text's own colour`);
+    await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
+    await settle(p);
+    const ink = got.ink.match(/\d+/g).slice(0, 3).map(Number), under = await ground(p, "20:2");
+    for (const [side, { on: px, rims }] of Object.entries(await dashes(p, "19:1", "22:3"))) {
+      const of = (list, c) => list.filter((v) => apart(v, c) <= 40).length / list.length;
+      assert.ok(of(px, ink) >= 0.3 && of(px, under) >= 0.2 && of(px, ink) + of(px, under) >= 0.9, `${at}: its ${side}, dashes on the cell's own ground ${hex(under)}: ${of(px, ink)}, ${of(px, under)}`);
+      assert.ok(of(rims, under) >= 0.95, `${at}: its ${side}, the ground inside them: ${of(rims, under)}`);
+    }
+    if (SHOTS) await near(p, `${at.replace(" ", "-")}-copied-high-contrast`, "18:0", "23:4");
+  });
+
+  // itm_01MB0HXFVNMW06C47J5V9A7MDT: a px of the ring was missing at each crossing, or a whole side of it 1px.
+  on("the ring is whole where a frozen cell's border runs into it, round a merge over the panes' edge, and in a frozen row right to left", async (p, at) => {
+    for (const [file, ranges] of [
+      ["underlined", [["0:1", "6:2"], ["0:0", "4:1"], ["0:2", "0:2"], ["0:1", "6:2", "6:2"]]],
+      ["ruled", [["3:0", "3:0"], ["7:0", "13:2"], ["7:0", "13:2", "13:2"], ["2:0", "6:1"], ["9:0", "9:0"]]],
+      ["titled", [["1:1", "1:1"], ["0:0", "4:3"], ["1:3", "1:3"]]],
+    ]) {
+      await p.open(file);
+      for (const [a, b, first = a] of ranges) {
+        await press(p, first);
+        if (b !== a) await press(p, first === a ? b : a, true);
+        await scrollTo(p, 0, 0);
+        await wholeRing(p, a, b, `${at} ${file}, active ${first}`);
+      }
+    }
+    // Zoomed, a line is drawn narrower than its 1px: the active cell's own, that far past the cell, went under the next one.
+    if (!p.view.coarse) {
+      await p.open("corner");
+      for (const pct of [90, 125]) {
+        await zoomTo(p, pct);
+        await press(p, "1:0");
+        await press(p, "4:1", true);
+        await scrollTo(p, 0, 0);
+        const seen = await across(p, "1:0", "bottom");
+        assert.ok(seen.some((c) => apart(c, ACCENT) <= 24), `${at} at ${pct}%: the active cell A2's own bottom line: ${seen.map(hex)}`);
+      }
+    }
+    await p.open("underlined");
+    await p.run(`(${WRAP}.setAttribute('dir', 'rtl'), true)`);
+    await settle(p);
+    for (const [a, b, first = a] of [["0:1", "0:2"], ["0:1", "0:1"], ["0:1", "3:2"], ["0:1", "0:2", "0:2"], ["1:1", "3:2"]]) {
+      await press(p, first);
+      if (b !== a) await press(p, first === a ? b : a, true);
+      await scrollTo(p, 0, 0);
+      await wholeRing(p, a, b, `${at} right to left, active ${first}`);
+      // The active cell's own line inside the range, at its left.
+      if (first === a && b !== a) {
+        const seen = await across(p, a, "left");
+        assert.ok(seen.some((c) => apart(c, ACCENT) <= 16), `${at} right to left: the active cell ${a}'s own left line: ${seen.map(hex)}`);
+      }
+    }
+  });
+
   // The active cell of a range has its own thinner lines, and the range's in its ::after.
   on("in High Contrast every side of the ring is drawn in the text's own colour, a copied cell's too", async (p, at) => {
     await p.open("plain");
@@ -856,6 +986,46 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
         await scrollTo(p, 0, 0);
         await near(p, name(`${file}-${a}-${b}`.replaceAll(":", "_")), "0:0", "5:4");
       }
+      // A copy left on a strong fill, in High Contrast too.
+      await p.open("merged");
+      await press(p, "19:1");
+      await press(p, "22:3", true);
+      await p.page.keyboard.press("ControlOrMeta+c");
+      await p.until(`${TD("19:1")}.dataset.clip === 't l'`, 8000);
+      await press(p, "24:2");
+      await p.run(`(${TD("21:2")}.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }), true)`);
+      await settle(p);
+      await shot(p, name("copied-on-strong"));
+      await near(p, name("copied-on-strong"), "18:0", "24:4");
+      if (engine === "chromium") {
+        await p.page.emulateMedia({ forcedColors: "active" });
+        await settle(p);
+        await shot(p, name("copied-high-contrast"));
+        await p.page.emulateMedia({ forcedColors: "none" });
+      }
+      // Rings that meet a frozen cell's border, a merge over the panes' edge and, right to left, a frozen row.
+      for (const [file, a, b, dir] of [["underlined", "0:1", "6:2"], ["ruled", "3:0", "3:0"], ["ruled", "7:0", "13:2"], ["underlined", "0:1", "0:2", "rtl"]]) {
+        await p.open(file);
+        if (dir) await p.run(`(${WRAP}.setAttribute('dir', 'rtl'), true)`);
+        await press(p, a);
+        if (b !== a) await press(p, b, true);
+        await scrollTo(p, 0, 0);
+        const id = `ring-${file}-${a}${dir ? `-${dir}` : ""}`.replaceAll(":", "_");
+        await shot(p, name(id));
+        await near(p, name(id), ...(dir ? ["0:3", "4:0"] : ["0:0", file === "ruled" ? "14:3" : "7:3"]));
+      }
+      // Frozen panes zoomed and scrolled, with gridlines and without.
+      await p.open("frozen");
+      for (const pct of [75, 150]) {
+        await zoomTo(p, pct);
+        await scrollTo(p, 60, 50);
+        await shot(p, name(`frozen-${pct}`));
+      }
+      await zoomTo(p, 100);
+      await fromView(p, "Gridlines");
+      await p.until(`${WRAP}.querySelector('table.dlv-grid').classList.contains('is-nogrid')`, 8000);
+      await scrollTo(p, 60, 50);
+      await shot(p, name("frozen-no-gridlines"));
       await p.open("held");
       await press(p, "0:0");
       await press(p, "4:3", true);

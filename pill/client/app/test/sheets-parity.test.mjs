@@ -774,7 +774,7 @@ describe("Iter 2C · the editor's source and stylesheet", () => {
     assert.match(src, /if \(own\["--cb-l"\] && c0 > 0\) for \(let r = r0; r <= Math\.min\(m\.r1, c0 <= lastCol \? extent\(\)\.rows - 1 : lastRow\); r\+\+\) if \(!off\.has\(r\)\) clear\(r, c0 - 1, "right", m\);/);
     // A merge leaves its side clear only where it would cover that border (Review 3 P2-1: the line went from the whole side).
     assert.match(src, /if \(by && \(n\.r0 !== n\.r1 \|\| n\.c0 !== n\.c1\) && !over\(n, by\)\) return;/);
-    assert.match(src, /\.is-nogrid tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\[data-cell\]\{border-image:none;background-clip:padding-box;/);
+    assert.match(src, /\.is-nogrid tr\[data-r="\$\{r\}"\]>td\[data-cell="\$\{r\}:\$\{c\}"\]\[data-cell\]\$\{fill \? "" : '\[aria-selected="true"\]'\}\{border-image:\$\{one \? `linear-gradient\(\$\{fill\},\$\{fill\}\) \$\{open\.right \? "0 0 1 0" : "0 1 0 0"\}` : "none"\};background-clip:padding-box\}/);
     // The line's width is read with the padding as a browser lays it out (cut to 1/64px), or it is short at 90%.
     assert.match(src, /const pad = \(px: number\) => Math\.floor\(px \* z \* 64 \+ 1e-6\) \/ 64;/);
     // A formula's references are drawn with the panes' rule, never in its place or under it (P2-1).
@@ -953,11 +953,72 @@ describe("frozen panes under every merge and border", async () => {
     assert.match(src, /medium: Math\.max\(1, Math\.floor\(2 \* unit \+ 1e-6\)\) \/ unit,/);
   });
 
+  // itm_01MAZZRMCXVZ6Y13MQJJX8HHS1: the paper's own colour, painted over half of each corner, broke the border beside it.
+  test("gridlines off, a cell with no fill keeps its lines off the corner a border goes through; a fill takes its one side there as an image", () => {
+    const styles = [{}, { "--cb-l": LINE }, { "background-color": "#E8EEF7" }];
+    const css = panes(1, 1, [], [], LINE, { styles, at: new Map([["1:1", 1], ["2:1", 1], ["2:0", 2]]), gridlines: false });
+    const off = (key, more = "") => `.is-nogrid ${cell(key)}[data-cell]${more}{`;
+    assert.ok(!css.includes(off("1:0")) && css.includes(`${off("1:0", '[aria-selected="true"]')}border-image:none;background-clip:padding-box}`), "A2: only as it is picked, for its tint");
+    assert.ok(css.includes(`${off("2:0")}border-image:linear-gradient(#E8EEF7,#E8EEF7) 0 0 1 0;background-clip:padding-box}`), "A3, filled: its foot in its fill, its right clear for B3's border");
+  });
+
   test("a sheet with no merge keeps to a rule a pane, a row or a column, whatever its size", () => {
     const at = new Map(Array.from({ length: 400 * 12 }, (_, i) => [`${Math.floor(i / 12)}:${i % 12}`, 1]));
     const t = performance.now();
     const css = panes(1, 1, [], [], LINE, { at, extent: { rows: 400, cols: 18 } });
     assert.ok(css.length < 8000, `${css.length} characters`);
     assert.ok(performance.now() - t < 400);
+  });
+});
+
+// The ring's sides as the source's own `ringAt` gives them (itm_01MB0HXFVNMW06C47J5V9A7MDT): a side stands 1px in from its line
+// where a frozen cell lies over it and draws there. webkit-qa/freeze-layouts.mjs --rings reads the ring itself off pictures.
+describe("the selection's ring beside the frozen panes", async () => {
+  const { liftFreeze } = await import("./freeze-css-lib.mjs");
+  const { ring } = await liftFreeze();
+  const LINE = "1px solid #000000";
+  const at = (name) => {
+    const [a, b = a] = name.split(":").map((k) => [k.charCodeAt(0) - 65, Number(k.slice(1)) - 1]);
+    return { r0: a[1], c0: a[0], r1: b[1], c1: b[0] };
+  };
+  /** The sides (`t r b l`) that stand in from their line. */
+  const inside = (rows, cols, pick, { merges = [], edges = [], line = LINE, ...more } = {}) => {
+    const cells = new Map(), styles = [{}];
+    for (const [range, side] of edges) {
+      const m = at(range), i = styles.push({ [`--cb-${side}`]: line }) - 1;
+      for (let r = m.r0; r <= m.r1; r++) for (let c = m.c0; c <= m.c1; c++) cells.set(`${r}:${c}`, i);
+    }
+    const measured = { tops: Array.from({ length: rows }, (_, r) => 24 * (r + 1)), lefts: Array.from({ length: cols }, (_, c) => 40 + 72 * c), line: 1, rule: 2, medium: 2 };
+    const got = ring({ merges: merges.map(at), styles, at: cells, frozen: { rows, cols }, measured, sel: at(pick), ...more });
+    return ["t", "r", "b", "l"].filter((k) => [...got.values()].some((v) => v?.split(" ").includes(`i${k}`) && v.split(" ").includes(k))).join("");
+  };
+
+  test("beside a border that ends on it, in a frozen row or column lying over it; on its gridline past one that does not", () => {
+    const header = { edges: [["A1:G1", "b"]] };
+    assert.equal(inside(1, 0, "B1:C7", header), "tr", "D1's line ends on the ring's right; A1, before B1, lies under it");
+    assert.equal(inside(1, 0, "B3:C7", header), "", "clear of the header");
+    assert.equal(inside(0, 1, "A2:F8", { edges: [["A1:A9", "r"]] }), "bl", "A9's line ends on its foot; A1's, on its top, lies under A2's piece of the ring");
+    assert.equal(inside(0, 0, "B1:C7", header), "t", "no panes: the ring is over every border");
+  });
+
+  test("round a merge over the panes' edge, whose frozen neighbour above or before it draws the line between them", () => {
+    assert.equal(inside(0, 1, "A4:B6", { merges: ["A4:B6"] }), "tl");
+    assert.equal(inside(2, 0, "B2:C4", { merges: ["B2:C4"] }), "tl");
+    assert.equal(inside(0, 1, "B4:C6", { merges: ["B4:C6"] }), "", "wholly past the panes");
+  });
+
+  test("where two sides meet across from a cell in both panes, which draws both its lines over them: the top stands in", () => {
+    assert.equal(inside(1, 1, "B2"), "t");
+    assert.equal(inside(2, 2, "C3:D5"), "t");
+    assert.equal(inside(1, 1, "C3:D4"), "", "in the main pane alone");
+    assert.equal(inside(1, 0, "B2:C3"), "", "A1 leaves its foot clear, its corner with it");
+  });
+
+  test("right to left, in a frozen row, at its left end, whose line is the next cell's; the borders are on their own sides still", () => {
+    assert.equal(inside(1, 0, "B1:D1", { rtl: true }), "tr");
+    assert.equal(inside(1, 0, "B1:D1"), "t");
+    assert.equal(inside(1, 0, "B3:D4", { rtl: true }), "", "past the panes");
+    assert.equal(inside(0, 0, "B2:D4", { rtl: true, edges: [["B2:D4", "l"]] }), "r", "a left border is at the range's end");
+    assert.equal(ring({ frozen: { rows: 1, cols: 0 }, measured: { tops: [24], lefts: [], line: 1, rule: 2, medium: 2 }, sel: at("B1:D1"), active: { r: 0, c: 2 }, rtl: true }).get("0:2"), "t it ir b at", "the active cell's own left line too");
   });
 });
