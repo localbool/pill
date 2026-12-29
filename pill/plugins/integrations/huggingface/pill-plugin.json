@@ -73,6 +73,14 @@
       [
         "skills",
         "update"
+      ],
+      [
+        "auth",
+        "revoke"
+      ],
+      [
+        "auth",
+        "token"
       ]
     ],
     "blocked_flags": [

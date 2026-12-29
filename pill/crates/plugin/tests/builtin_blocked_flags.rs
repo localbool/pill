@@ -2641,6 +2641,46 @@ fn hugging_face_takes_no_other_token_at_read_only() {
     }
 }
 
+/// `itm_01MB1ARZ1HT1D60ZJFGFKAG6RR`: `hf auth revoke` takes tokens as plain
+/// arguments and signs nothing, so neither the `--token` rule nor the
+/// profile's read token holds it, and `hf auth token` prints that token.
+/// Subcommand blocks have no level: refused at Read-only and Standard alike.
+#[test]
+fn hugging_face_never_revokes_or_prints_a_token() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    let blocked = &hf.runtime.blocked_subcommands;
+    // The runner's own check, then the node's: neither is given a level.
+    let paths = |argv: &[String]| [check_blocked_subcommands(&hf, argv).is_err(), pill_proto::integrations_exec::blocked_prefix(blocked, &[], &hf.runtime.args, argv).is_some()];
+    for argv in [
+        &["auth", "revoke", "hf_x"][..],
+        &["auth", "revoke", "hf_x", "hf_y"],
+        &["auth", "revoke", "--", "hf_x"],
+        &["auth", "--format", "json", "revoke", "hf_x"],
+        &["--format", "json", "auth", "revoke", "hf_x"],
+        &["AUTH", "Revoke", "hf_x"],
+        &["auth", "token"],
+        &["auth", "token", "--quiet"],
+        &["--", "auth", "token"],
+    ] {
+        let argv = strings(argv);
+        assert_eq!(paths(&argv), [true; 2], "{argv:?} is refused at every level");
+        // No level's rules name it, so the block above is what refuses it.
+        for tier in [ReadOnly, Standard, Admin] {
+            assert!(hf.runtime.tier_allows(tier, &argv) && refused_at(&hf, tier, &argv).is_none(), "{argv:?} at {tier:?}");
+        }
+    }
+    for argv in [
+        &["auth", "whoami", "--format", "json"][..],
+        &["auth", "list"],
+        &["auth", "switch", "--token-name", "token"],
+        &["models", "list", "--search", "token"],
+        &["download", "me/revoke", "token"],
+    ] {
+        assert_eq!(paths(&strings(argv)), [false; 2], "{argv:?} runs");
+    }
+}
+
 /// Each cloud's `AUDIT.md` prints its Read-only list, a line to a command
 /// group, under a line with their number ("154 commands:"). Both say what the
 /// manifest does: the same commands, each once, and the same count.

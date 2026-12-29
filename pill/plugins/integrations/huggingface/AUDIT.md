@@ -24,6 +24,9 @@
   folders, `-g` globally) are blocked.
 - **Profiles.** `xdg_env` plus `HF_HOME` per profile, so each profile has
   its own stored token and cache. The token reaches `hf` only as `HF_TOKEN`.
+- **Revoking and printing tokens.** `hf auth revoke` and `hf auth token` are
+  blocked at every level: see
+  [below](#blocked-token-commands-runtimeblocked_subcommands-2026-12-29).
 - **Another token.** `--token` is refused at Read-only: see
   [below](#blocked-flags-runtimeblocked_flags-2026-12-29).
 - **Paid actions.** `hf jobs`, `hf endpoints` and `hf sandbox` spend money
@@ -46,21 +49,46 @@ One poll of a read. No webhook.
 - **`--all` is needed**: without it a job that ends goes off the list and never says how. `ps` is an alias of `list`. The CLI replaces `status` with its stage, one word.
 - **The first 100 alone** (`emit_removed: false`): a job that goes off the list is no event. The order isn't documented; newest first is assumed, and is still to be checked on a live account.
 
+## Blocked token commands (`runtime.blocked_subcommands`, 2026-12-29)
+
+Refused at every level (`blocked_subcommands` has no per-level form). Neither
+has an alias in the pinned 2.7.0 (`cli/auth.py`).
+
+- **`hf auth revoke <token>...`** revokes, for good, every token it is given.
+  It takes them as plain arguments, so no blocked flag catches them, and
+  sends `POST /api/credentials/revoke` with no `Authorization` header
+  (`revoke_tokens`, `_login.py`), so the profile's read token never limited
+  it. No agent needs it: the member revokes a token on the Hub's settings
+  page.
+- **`hf auth token`** prints the profile's own token. digitalocean, flyctl and
+  heroku block theirs too.
+
 ## Blocked flags (`runtime.blocked_flags`, 2026-12-29)
 
 - `--token` (global, Read-only)
 
-The manifest lists no Read-only commands, so the profile's own read token is
-all that keeps a Read-only run to reading. `hf` takes a `--token` over
-`HF_TOKEN` (`utils/_headers.py`, `get_token_to_send`), so a caller holding a
-write token could have passed it and written.
+The manifest lists no Read-only commands, so what a Read-only run may change
+on the Hub is held by the profile's own read token, and only for calls signed
+with it. Two things went past it: `hf auth revoke`, which signs nothing
+(blocked above), and `--token`, which `hf` takes over `HF_TOKEN`
+(`utils/_headers.py`, `get_token_to_send`), so a caller holding a write token
+could have passed it and written.
 
 - **Spellings.** Read in the pinned 2.7.0 and run there: every command that
-  takes a token takes it as `--token` (`TokenOpt`, `cli/_cli_utils.py`), with
-  no short form or alias. Its parser (Click) takes no shortened long flag
-  (`--tok` is an error), so one entry holds them all.
-- **Read-only alone.** A Standard or Admin run may already write, and `hf jobs
-  run` and `hf sandbox exec` pass a program's own `--token` through.
+  signs its calls with a token given on the command line takes it as `--token`
+  (`TokenOpt`, `cli/_cli_utils.py`), with no short form or alias. Only
+  `hf auth revoke` takes tokens as plain arguments. The parser (Click) takes no
+  shortened long flag (`--tok` is an error), so one entry holds them all.
+- **Read-only alone.** A Standard or Admin run may already write, and a
+  program `hf` starts may take a `--token` of its own, which a block at every
+  level would refuse.
+- **Whose `--token` it is, at Standard and Admin.** `hf jobs run` leaves
+  everything after the image to the program. `hf sandbox exec` and `hf sandbox
+  spawn` do so only after `--`: `hf sandbox exec <id> -- prog --token ...`.
+  Without the `--` they take the flag for themselves, as do `hf jobs uv run`,
+  `hf jobs scheduled run` and `hf jobs scheduled uv run`: the call is signed
+  with that token and the program never sees the flag. So a Standard run can
+  act as another account with a token its caller passes, even by accident.
 - **Not a way around it.** `hf auth login` and `hf auth switch` change the
   token kept in the profile's `HF_HOME`; `HF_TOKEN`, set on every run, is read
   first (`get_token`, `utils/_auth.py`). `--token-name` names a kept token and
@@ -71,7 +99,8 @@ write token could have passed it and written.
 
 Bump `install.version` after reading the release notes; re-check the
 `HF_HUB_*` opt-outs in `constants.py` and the command list for new
-self-update or extension commands, and for any new way to pass a token.
+self-update or extension commands, and for any new way to pass, print or
+revoke a token.
 
 ## Sign-in sheet (2026-12-14)
 
