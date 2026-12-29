@@ -10114,8 +10114,10 @@ esac
         }
 
         /// The hub's notes of its jobs' sandboxes that cannot be read are
-        /// never taken for none, the ledger or the journal alike: a job's is
-        /// never destroyed, and it is looked for again.
+        /// never taken for none, the ledger or either journal alike: a job's
+        /// is never destroyed, and it is looked for again. One that only the
+        /// journal of how jobs ended names (its row put back by a rollback to
+        /// before it was made), at whatever provider, is its job's too.
         #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
         async fn nothing_is_destroyed_while_the_jobs_notes_cannot_be_read() {
             let mut w = World::start("creates-unread-jobs").await;
@@ -10130,7 +10132,10 @@ esac
             crate::sandboxes::Ledger::new(data.join("sandbox-jobs.json")).add(crate::sandboxes::Leased { provider: provider.clone(), sandbox: "sb-leased".into(), job: job.clone(), doomed: false, kept: false });
             first.holds("sb-running", &thread);
             crate::sandboxes::ActiveJobs::new(data.join("sandbox-active-jobs.json")).put(serde_json::from_value(json!({ "job": job, "provider_id": provider, "sandbox_id": "sb-running", "made": true, "keep": false, "state_dir": "/tmp", "phase": "running", "deadline_epoch_ms": i64::MAX })).unwrap());
-            for notes in ["sandbox-jobs.json", "sandbox-active-jobs.json"] {
+            first.holds("sb-kept", &thread);
+            let kept = json!({ "job": "job_01JD0000000000000000000003", "thread": thread, "created_at_ms": w.clock.now(), "kept": { "provider": "sbx_01JD00000000000000000000ZZ", "sandbox": "sb-kept" } });
+            std::fs::write(data.join("sandbox-job-journal.json"), json!({ "jobs": [kept] }).to_string()).unwrap();
+            for notes in ["sandbox-jobs.json", "sandbox-active-jobs.json", "sandbox-job-journal.json"] {
                 let (at, away) = (data.join(notes), data.join("away.json"));
                 std::fs::rename(&at, &away).unwrap();
                 std::fs::create_dir(&at).unwrap();
@@ -10144,7 +10149,7 @@ esac
             }
             w.links().reconcile_creates().await;
             assert_eq!(first.destroyed(), left);
-            assert!(first.runs("sb-leased") && first.runs("sb-running"));
+            assert!(first.runs("sb-leased") && first.runs("sb-running") && first.runs("sb-kept"));
         }
 
         /// A provider down for longer than one is looked for at one that

@@ -5754,7 +5754,7 @@ impl Jobs {
             return None;
         }
         let pair = (provider.id.to_string(), sandbox.to_owned());
-        if skip.contains(&pair) || setup.made().contains(&pair) || setup.ledger.all().iter().any(|l| l.provider == provider.id.as_str() && l.sandbox == sandbox) {
+        if skip.contains(&pair) || setup.made().contains(&pair) || setup.ledger.try_all().ok()?.iter().any(|l| l.provider == provider.id.as_str() && l.sandbox == sandbox) {
             return Some(false);
         }
         if self.sandbox_links.now().ok()?.is_some_and(|links| links.bound_thread(&provider.id, sandbox).is_some()) {
@@ -5782,9 +5782,10 @@ impl Jobs {
     /// boat.dev's is told which job a sandbox is for; every other names a
     /// job's by its thread alone): one this hub made for a job, one the
     /// ledger or the journal of running jobs notes, or one the record says a
-    /// job keeps. None: it cannot be told now, as a job of the thread's is
-    /// being made one, or the ledger, the journal or the record cannot be
-    /// read. Whatever provider each is noted at: two providers may
+    /// job keeps, or the journal of how jobs ended alone does (its row put
+    /// back by a rollback to before it was made). None: it cannot be told
+    /// now, as a job of the thread's is being made one, or the ledger, either
+    /// journal or the record cannot be read. Whatever provider each is noted at: two providers may
     /// be one account, each listing what the other made.
     pub(crate) async fn owns_or_creating_sandbox(&self, sandbox: &str, thread: &str) -> Option<bool> {
         if let Some(setup) = self.sandboxes.get() {
@@ -5800,7 +5801,16 @@ impl Jobs {
             }
         }
         let of = sandbox.to_owned();
-        self.record.read(move |store| Ok(store.kept_sandbox_jobs(&of)?.iter().any(|row| row.placement.as_ref().is_some_and(|at| row.keeps_sandbox(&at.provider, &of))))).await.ok()
+        let kept = self.record.read(move |store| Ok(store.kept_sandbox_jobs(&of)?.iter().any(|row| row.placement.as_ref().is_some_and(|at| row.keeps_sandbox(&at.provider, &of))))).await.ok()?;
+        let Some(setup) = self.sandboxes.get().filter(|_| !kept) else { return Some(kept) };
+        let of = sandbox.to_owned();
+        match setup.journaling(move |journal| journal.keeps_anywhere(&of)).await? {
+            Ok(kept) => Some(kept),
+            Err(err) => {
+                eprintln!("pill-hub: whether a job keeps sandbox {sandbox} could not be read, so it is left as it is: {err}");
+                None
+            }
+        }
     }
 
     /// The sandboxes asked for its jobs, to be asked for one in a test.
@@ -24761,6 +24771,58 @@ echo "{\"error\":{\"code\":\"capacity_exhausted\",\"message\":\"$msg\"}}"
             assert_eq!(lines(&plugin.join("destroyed")), ["sb-orphan"], "{case}");
             assert!(plugin.join("boxes").join(&noted.sandbox_id).is_dir(), "{case}: the one it keeps is the member's");
         }
+    }
+
+    /// itm_01MAZTX6XCT043YPCTDN2DREME (Step 3's P2): the sandbox a job keeps,
+    /// which after a rollback the journal alone says, is known for a job's by
+    /// a look for what was left being made for its thread too. While the
+    /// journal cannot be read, nothing is said of any; nor, of one looked for
+    /// by its job, while the ledger cannot be.
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_kept_sandbox_its_journal_alone_names_is_known_for_a_jobs() {
+        let mut w = World::new("rollback-owns").await;
+        let (jobs, _plugin, machine) = w.sandboxed_listing().await;
+        let job = w.sandbox_job("true", json!({ "upload": false, "keep": true })).await;
+        let copy = w.copied();
+        jobs.start(job.clone()).await;
+        w.ended(&job).await;
+        assert!(emptied(|| journal(&w).all()).await.is_empty());
+        jobs.crash();
+        let kept = rollbacks(&w).jobs().unwrap()[job.as_str()].kept.clone().expect("the premise: noted as kept");
+        w.rolled_back("r1", &copy);
+        let ledger = w.dir.join("data/sandbox-jobs.json");
+        assert!(crate::sandboxes::Ledger::new(ledger.clone()).all().is_empty(), "the premise: the ledger has let go of it");
+        let thread = w.row(&job).await.thread.to_string();
+        let readable = unreadable_journal(&w);
+
+        // Its row is not put right while the record's jobs are not read.
+        let again = w
+            .sandboxed_again_with(&machine, |jobs| {
+                retried_soon(jobs);
+                jobs.open_unread.store(true, Ordering::Release);
+            })
+            .await;
+        assert_eq!(again.owns_or_creating_sandbox(&kept.sandbox, &thread).await, None, "it cannot be told");
+        assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", &thread).await, None);
+        readable();
+        assert_eq!(again.owns_or_creating_sandbox(&kept.sandbox, &thread).await, Some(true));
+        assert_eq!(again.owns_or_creating_sandbox("sb-nobodys", &thread).await, Some(false));
+        assert_eq!(w.row(&job).await.sandbox_id, None, "the premise: its row named none all along");
+        again.open_unread.store(false, Ordering::Release);
+        w.put_right("r1").await;
+        assert_eq!(again.owns_or_creating_sandbox(&kept.sandbox, &thread).await, Some(true));
+
+        let setup = again.sandboxes.get().unwrap().clone();
+        let workspace = w.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap();
+        let provider = workspace.sandbox_providers.into_iter().find(|provider| provider.id.as_str() == kept.provider).unwrap();
+        let skip = HashSet::new();
+        let left = || again.left_being_made(&setup, &provider, job.as_str(), "sb-nobodys", &skip);
+        assert_eq!(left().await, Some(true), "the premise: nobody's");
+        let _ = std::fs::remove_file(&ledger);
+        std::fs::create_dir(&ledger).unwrap();
+        assert_eq!(left().await, None, "it may be in the ledger");
+        std::fs::remove_dir(&ledger).unwrap();
     }
 
     /// itm_01MAZTX6XCT043YPCTDN2DREME (Review 2's Minor B): a hub started

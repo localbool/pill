@@ -223,6 +223,45 @@ impl World {
         World { hub, ..self }
     }
 
+    /// The hub stops and starts again (`restarts`), or the node's line `old`
+    /// drops: either way the node is away after.
+    async fn parted(self, restarts: bool, old: Dialled) -> World {
+        if restarts {
+            return self.restarted().await;
+        }
+        drop(old);
+        let until = tokio::time::Instant::now() + SOON;
+        while self.hub.nodes.online().contains(&self.node) {
+            assert!(tokio::time::Instant::now() < until, "its line dropped");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.hub.settle().await;
+        self
+    }
+
+    /// The thread, its first turn over, handed a compaction ahead of the
+    /// message `And now?` on a line that reads `features`: taken by the node,
+    /// its start not said.
+    async fn compacting(name: &str, features: &[&str]) -> (World, Dialled) {
+        let world = World::start_on(name, "claude-code").await;
+        let (mut line, go) = world.dial_into_the_window(features).await;
+        world.up(&go).await;
+        world.ran(&mut line).await;
+        world.command("compact", "thread.compact", json!({ "thread": world.thread, "handoff": "Keep the list." })).await;
+        world.command("next", "thread.send", world.tagged("And now?")).await;
+        let compaction = line.turn().await;
+        assert!(compaction.compact.is_some(), "compacted first: {compaction:?}");
+        line.applied(&compaction.id).await;
+        world.hub.settle().await;
+        (world, line)
+    }
+
+    /// The notices posted that a message steered missed its turn.
+    async fn told_late(&self) -> Vec<String> {
+        let posted = self.hub.record.read(|store| store.all::<pill_proto::Notice>()).await.unwrap();
+        posted.into_iter().filter(|notice| notice.key.as_deref().is_some_and(|key| key.starts_with("steer-late:"))).map(|notice| notice.text).collect()
+    }
+
     async fn end(self) {
         self.hub.stop().await;
         let _ = std::fs::remove_dir_all(&self.dir);
@@ -889,6 +928,71 @@ async fn a_steer_kept_over_a_restart_never_goes_into_a_compaction() {
         let turn = turn_in(&heard).clone();
         assert!(turn.compact.is_none() && turn.message.text == "And now?", "{name}: the message it went ahead of, first: {turn:?}");
         world.row_is("the steer waits behind it", |row| row.queued.iter().any(|message| message.text == "Leave out the hidden ones")).await;
+        world.end().await;
+    }
+}
+
+/// The same, of a compaction the node's hello names whose start the hub has
+/// not heard: after a restart, or after its line alone dropped, that start
+/// comes later, or with its end before the `NodeUp` is taken. The steer never
+/// goes into it, and its end has the message behind it run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_kept_never_goes_into_a_compaction_whose_start_is_not_heard() {
+    let compacts: Vec<&str> = READS.iter().copied().chain([HUB_COMPACT_FEATURE, STEER_ONLY_RUNNING_FEATURE]).collect();
+    let started = || Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None });
+    let ended = || Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None });
+    for (name, restarts, over) in [("steer-unheard-restart", true, false), ("steer-unheard-dropped", false, false), ("steer-unheard-over", true, true)] {
+        let (world, old) = World::compacting(name, &compacts).await;
+        let world = world.parted(restarts, old).await;
+        assert!(!world.hub.transcripts.view(&world.thread).unwrap().turn_open, "{name}: the premise: its start is not heard");
+        world.command("steer", "thread.steer", world.tagged("Leave out the hidden ones")).await;
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_running_into_the_window(&compacts, std::slice::from_ref(&world.thread)).await;
+        if over {
+            let held = world.hub.pause_runner().await;
+            go.notify_one();
+            line.piece(4, None, started()).await;
+            line.piece(5, None, ended()).await;
+            // Written, and said to the runner, by now.
+            tokio::time::sleep(A_WHILE).await;
+            drop(held);
+        } else {
+            world.up(&go).await;
+            line.hears_nothing("neither steered, stopped, nor handed the message behind it").await;
+            line.piece(4, None, started()).await;
+            world.shows_open(true).await;
+            line.hears_nothing("nor as its start is heard").await;
+            line.piece(5, None, ended()).await;
+        }
+        let heard = line.until_its_turn().await;
+        assert!(!heard.iter().any(|frame| matches!(frame, HubFrame::Steer(_))), "{name}: {heard:?}");
+        let turn = turn_in(&heard).clone();
+        assert!(turn.compact.is_none() && turn.message.text == "And now?", "{name}: the message it went ahead of, first: {turn:?}");
+        world.row_is("the steer waits behind it", |row| row.queued.iter().any(|message| message.text == "Leave out the hidden ones")).await;
+        assert_eq!(world.told_late().await, Vec::<String>::new(), "{name}: it missed nothing");
+        world.end().await;
+    }
+}
+
+/// A compaction its node comes back without, its start never heard: a steer
+/// kept meanwhile goes behind the message the compaction went ahead of, which
+/// has not run, never ahead of it, and nobody is told it missed a turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_kept_goes_behind_the_message_a_lost_compaction_went_ahead_of() {
+    let compacts: Vec<&str> = READS.iter().copied().chain([HUB_COMPACT_FEATURE, STEER_ONLY_RUNNING_FEATURE]).collect();
+    for (name, restarts) in [("steer-lost-restart", true), ("steer-lost-dropped", false)] {
+        let (world, old) = World::compacting(name, &compacts).await;
+        let world = world.parted(restarts, old).await;
+        world.command("steer", "thread.steer", world.tagged("Leave out the hidden ones")).await;
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(&compacts).await;
+        go.notify_one();
+        let heard = line.until_its_turn().await;
+        assert!(!heard.iter().any(|frame| matches!(frame, HubFrame::Steer(_))), "{name}: {heard:?}");
+        let turn = turn_in(&heard).clone();
+        assert!(turn.compact.is_none() && turn.message.text == "And now?", "{name}: its own message first: {turn:?}");
+        world.row_is("the steer waits behind it", |row| row.queued.last().is_some_and(|message| message.text == "Leave out the hidden ones")).await;
+        assert_eq!(world.told_late().await, Vec::<String>::new(), "{name}: it missed nothing");
         world.end().await;
     }
 }

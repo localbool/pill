@@ -1459,6 +1459,15 @@ fn folded_steers_go_behind_the_message_handed_for_this_turn() {
     assert_eq!(fold_after("m1", Some(turn), true, Some("m2")), Some("m1".into()));
     assert_eq!(fold_after("m1", Some(turn), false, Some("m2")), Some("m2".into()));
     assert_eq!(fold_after("", Some(turn), true, Some("m2")), None, "open with nothing kept: ahead of the queue");
+    // A compaction handed ahead of the turn's message, for this turn or for
+    // none: that message is the head still, the compaction open or not.
+    let compaction = super::super::sent_value(Some(&pill_proto::TurnId::parse(turn).unwrap()), "compact-7-1");
+    for sent in [compaction.as_str(), "compact-7-1"] {
+        for open in [false, true] {
+            assert_eq!(fold_after(sent, Some(turn), open, Some("m1")), Some("m1".into()), "{sent}, open {open}: behind the turn's own message");
+            assert_eq!(fold_after(sent, Some(turn), open, None), None);
+        }
+    }
 }
 
 /// B67 follow-up (Step 4, P2-A): a stop of a running turn no node holds

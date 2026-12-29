@@ -6132,7 +6132,17 @@ impl JobRollbackJournal {
     /// as is known: whatever its row says, which a rollback may have put back
     /// to before. Err where that could not be read, never taken for no.
     pub fn keeps(&self, provider: &str, sandbox: &str) -> Result<bool, String> {
-        let keeps = |job: &JournaledJob| job.kept.as_ref().is_some_and(|kept| kept.provider == provider && kept.sandbox == sandbox);
+        self.keeps_one(|kept| kept.provider == provider && kept.sandbox == sandbox)
+    }
+
+    /// [`JobRollbackJournal::keeps`], whatever provider it was made at: two
+    /// may be one account, each listing what the other made.
+    pub fn keeps_anywhere(&self, sandbox: &str) -> Result<bool, String> {
+        self.keeps_one(|kept| kept.sandbox == sandbox)
+    }
+
+    fn keeps_one(&self, is: impl Fn(&JournaledKept) -> bool) -> Result<bool, String> {
+        let keeps = |job: &JournaledJob| job.kept.as_ref().is_some_and(&is);
         Ok(self.jobs_to_begin_with()?.values().any(|job| keeps(job) && !job.ended.as_ref().is_some_and(|end| end.sandbox_destroyed)))
     }
 
@@ -17222,6 +17232,7 @@ esac
         journal.note_kept_destroyed(&pill_proto::Job { sandbox_id: Some("sb-0".into()), ..row_at(id, 10) }, 13);
         assert_eq!(journal.jobs().unwrap()[id].kept, Some(kept("sbx_b", "sb-1")));
         assert_eq!((journal.keeps("sbx_b", "sb-1"), journal.keeps("sbx_a", "sb-1"), journal.keeps("sbx_b", "sb-2")), (Ok(true), Ok(false), Ok(false)));
+        assert_eq!((journal.keeps_anywhere("sb-1"), journal.keeps_anywhere("sb-2")), (Ok(true), Ok(false)), "whatever provider made it");
         journal.note_unnamed_destroyed(id, &kept("sbx_b", "sb-1"), 14);
         let noted = &journal.jobs().unwrap()[id];
         assert_eq!((&noted.kept, noted.destroyed.as_ref().map(|gone| (gone.sandbox.as_str(), gone.at_ms))), (&None, Some(("sb-1", 14))));
@@ -17232,7 +17243,7 @@ esac
         assert_eq!(journal.keeps("sbx_b", "sb-3"), Ok(false));
         // Not read is never no.
         let unread = JobRollbackJournal::new(dir.0.clone());
-        assert!(unread.keeps("sbx_b", "sb-1").is_err());
+        assert!(unread.keeps("sbx_b", "sb-1").is_err() && unread.keeps_anywhere("sb-1").is_err());
     }
 
     /// A file named with no folder is one in the working folder.

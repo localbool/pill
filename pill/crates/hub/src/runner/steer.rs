@@ -690,10 +690,15 @@ pub(super) fn steered_keep(steered: &mut SteeredIds, thread: &ThreadId, live: im
 /// message long gone from the queue); else, while the turn waits to be
 /// handed, the head of its queue (`head`), which it is to take. A turn
 /// open on its node whose message was kept before turns were kept with it
-/// goes behind that message too.
+/// goes behind that message too. A compaction of the hub's own handed ahead
+/// of the turn's message is in no queue, and that message has not gone out:
+/// it is the head still, whether the compaction is open there or not.
 pub(super) fn fold_after(sent: &str, turn: Option<&str>, open: bool, head: Option<&str>) -> Option<String> {
     let (sent_turn, message) = sent_parts(sent);
     let this_turn = sent_turn.is_some() && sent_turn == turn;
+    if message.starts_with(COMPACT_MESSAGE) {
+        return head.map(str::to_owned);
+    }
     if (open || this_turn) && !message.is_empty() {
         return Some(message.to_owned());
     }
@@ -1504,7 +1509,9 @@ impl Runner {
     /// was open there then) may be over there by now, its end on its way: a
     /// stop goes to it all the same, but a durable steer only marked
     /// `only_running`, as the node may begin a turn with any other. To a node
-    /// that does not read that, it is folded.
+    /// that does not read that, it is not sent: one that never went out is
+    /// folded; one that did and was never answered is dropped, as for a turn
+    /// that ended, since the node may have carried it out.
     pub(super) async fn send_kept(&mut self, node: &NodeId, conn: u64, live: &[ThreadId], open: &HashMap<ThreadId, u64>) {
         let threads: Vec<ThreadId> = self
             .kept
@@ -1545,9 +1552,10 @@ impl Runner {
             let named = live.contains(&thread);
             let may_be_over = !named && !handed_here;
             // A compaction this hub does not hold (it restarted since it was
-            // handed) is held again before anything is sent or folded, as the
-            // reconcile that follows would hold it.
-            if let Some(row) = row.as_ref().filter(|_| shown.is_some() && (named || begun_here)) {
+            // handed, or the line it went out on dropped) is held again before
+            // anything is sent or folded, its start heard yet or not: what a
+            // hello names runs there, and that start may be on its way.
+            if let Some(row) = row.as_ref().filter(|_| named || begun_here) {
                 self.adopt_compaction(&thread, row);
             }
             let mut stopped_here = false;
@@ -2139,6 +2147,14 @@ impl Runner {
         Box::pin(self.fold_as(thread, steers, "")).await;
     }
 
+    /// Whether what the node of `thread` was handed last, by its transcript,
+    /// is a compaction of the hub's own ahead of the running turn's message.
+    async fn handed_compaction_first(&self, thread: &ThreadId) -> bool {
+        let Some(sent) = self.transcripts.view(thread).map(|view| view.sent).filter(|sent| sent_parts(sent).1.starts_with(COMPACT_MESSAGE)) else { return false };
+        let running = self.thread(thread).await.filter(|row| row.state == ThreadState::Running);
+        running.is_some_and(|row| compaction::compaction_sent(&sent, &row).is_some() || compaction::standalone_message(&sent).is_some())
+    }
+
     /// [`Runner::fold`], each message of its own queued under a command id
     /// that starts with `prefix` ([`REQUEUE_FAILED`]: put back by the hub,
     /// no reason to run it).
@@ -2167,9 +2183,10 @@ impl Runner {
         // line goes on into the thread's next message as it would have
         // waited in its queue, with no notice.
         // Behind a compaction, they wait for the turn's own message, which
-        // has not run yet either: nothing missed, nothing to tell.
+        // has not run yet either: nothing missed, nothing to tell. So behind
+        // one this hub does not hold, by what its node was last handed.
         let compacting = self.compacting.contains_key(thread);
-        let members: usize = if compacting { 0 } else { runs.iter().map(|run| run.members).sum() };
+        let members: usize = if compacting || self.handed_compaction_first(thread).await { 0 } else { runs.iter().map(|run| run.members).sum() };
         // Named by the steers folded, never by the time: two folds in one
         // millisecond are two commands.
         let named = runs.iter().flat_map(|run| run.ids.iter().cloned()).collect::<Vec<_>>().join("+");
