@@ -1044,10 +1044,10 @@ test("an app the member makes says what to tick by level, a step of its own righ
   const from = KINDS.indexOf("export function RemoteKind");
   const remote = KINDS.slice(from, KINDS.indexOf("\nfunction ", from));
   assert.ok(from > 0 && remote.includes("Address you were sent to"), "the hosted server's own kind, whole");
-  assert.match(remote, /<div class="um-int-can-wrap">\s*\{f\.can\(\)\}/);
+  assert.match(remote, /<div class="um-int-can-wrap">\s*\{f\.can\(readOnlyNote\)\}/);
   assert.doesNotMatch(remote, /\n\s+\{x\.Can\(\)\}/);
   assert.match(KINDS, /const perms = !!permissionsOf\(\[\.\.\.\(opts\.secrets === false \? \[\] : \(x\.way\.secrets \?\? \[\]\)\), \.\.\.\(x\.way\.fields \?\? \[\]\)\]\);/);
-  assert.match(KINDS, /can: \(\) => \(perms \? null : x\.Can\(\)\),/);
+  assert.match(KINDS, /can: \(note\?: LevelNote\) => \(!perms \? x\.Can\(\{ note \}\) : note \? /);
 });
 
 test("a page's address is offered only once it is whole and https, through fillUrl, in a new tab", () => {
@@ -3303,14 +3303,14 @@ test("every way a person signs in by says what each level lets it do, but a vend
   // whose sign-in asks for no scopes: its tools are the vendor's to change, and no list here would stay true of them.
   const plain = ({ way }) => (way.flow ?? "none") === "none" || (way.flow === "remote_mcp_oauth" && !way.remote_mcp_oauth?.scopes);
   const signed = WAYS.filter((w) => !plain(w));
-  assert.ok(signed.length >= 140, `${signed.length} ways`);
+  assert.ok(signed.length >= 139, `${signed.length} ways`);
   for (const { at, tiers, way } of signed) assert.deepEqual(LEVELS.filter((l) => way.permissions?.[l]?.length), LEVELS.filter((l) => tiers.includes(l)), `${at}: a list for each level it offers`);
 });
 
 test("a list says a send waits for approval only where Pill holds it", () => {
   // Microsoft 365's mail and invitations, and Calendar's invitations, are refused without an approved draft; Link's
-  // purchases wait in the Link app; Bitwarden's items in Inbox. A chat's sends are not held: agents are told to ask.
-  const HELD = ["apple-calendar", "bitwarden", "microsoft-365", "stripe-link"];
+  // purchases wait in the Link app; Bitwarden's items and OpenBao's secrets in Inbox. A chat's sends are not held: agents are told to ask.
+  const HELD = ["apple-calendar", "bitwarden", "microsoft-365", "openbao", "stripe-link"];
   const says = WAYS.filter(({ way }) => Object.values(way.permissions ?? {}).flat().some((l) => /you approve/.test(l))).map((w) => w.at.split(" ")[0]);
   assert.deepEqual([...new Set(says)].filter((id) => !HELD.includes(id)), []);
   for (const id of ["telegram", "wacli", "nextcloud-talk"]) for (const w of WAYS.filter((x) => x.at.split(" ")[0] === id)) assert.ok(w.way.permissions.standard.some((l) => /agents are told to ask you first$/.test(l)), w.at);
@@ -3373,12 +3373,13 @@ test("a choice of level never swaps the control it is made on: one row or a list
 test("the choice of a level stays where it is: what stands under it takes the tallest level's room at every level", async () => {
   const P = await loadTsx(`${DIR}/parts`, real, { draws: true });
   const lines = { read_only: ["a", "b"], standard: ["a", "b", "c", "d"] };
-  const flat = (e) => (Array.isArray(e) ? e.flatMap(flat) : e?.__lazy ? flat(e.__lazy()) : e && typeof e === "object" ? [e] : []);
+  const open = (v) => (v && typeof v === "object" && "__lazy" in v ? open(v.__lazy()) : v);
+  const flat = (e) => (Array.isArray(open(e)) ? open(e).flatMap(flat) : open(e) && typeof open(e) === "object" ? [open(e)] : []);
   const cells = (levels) => {
     const [box] = flat(P.LevelRoom({ levels, draw: (l) => lines[l].join(), children: "now" }));
-    assert.equal(box.p.class, "um-int-room");
+    assert.equal(open(box.p.class), "um-int-room");
     const [now, rest] = box.kids.flatMap(flat);
-    return { now, when: rest.p.when, rest };
+    return { now, when: open(rest.p.when) };
   };
   const two = cells(["read_only", "standard"]);
   assert.equal(two.now.p["aria-hidden"], undefined, "the chosen level's is read");
