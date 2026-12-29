@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{RecordStore, Said, SqliteStore, Transcripts};
+use pill_record::{Said, SqliteStore, Transcripts};
 use serde_json::json;
 
 /// The member's messages as a transcript would have them, for `thread.edit`.
