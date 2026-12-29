@@ -263,7 +263,15 @@ fn init(args: &Args) -> Result<ExitCode, String> {
     let member = record::init_with_timezone(&config.record_path(), workspace, owner, timezone, &SystemClock).map_err(|err| err.to_string())?;
     std::fs::write(config.owner_path(), member.to_string()).map_err(|err| err.to_string())?;
     keys::local_key(&config.local_key_path())?;
-    println!("{}", json!({ "ok": true, "owner": member }));
+    let mut made = json!({ "ok": true, "owner": member });
+    // The folder may have had a workspace, lost to a failed update: the new
+    // one is not it. On the line too, for `pill setup`.
+    if let Some(left) = pill_hub::left_warning(&config.data) {
+        let warning = format!("this workspace is a new, empty one, and there may have been another here: {left}");
+        eprintln!("pill-hub: warning: {warning}");
+        made["warning"] = json!(warning);
+    }
+    println!("{made}");
     Ok(ExitCode::SUCCESS)
 }
 

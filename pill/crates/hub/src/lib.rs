@@ -164,6 +164,7 @@ pub mod vault_sync;
 pub mod vault_unlock;
 mod entity_detail;
 pub use pill_proto::sealed_args;
+pub use rollback::left_warning;
 pub mod setup;
 pub mod memory_import;
 pub mod git_setup;

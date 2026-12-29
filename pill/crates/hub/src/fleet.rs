@@ -445,7 +445,9 @@ pub struct HubEntry {
     /// ([`pill_watchdog::rollback_detail`]): never a path or an OS error.
     /// None when it was not, or the reason given is only fit for the log.
     /// With it, what the rollback did not put back and the snapshot kept for
-    /// that, if any ([`pill_watchdog::RollbackLeft::detail`]).
+    /// that, if any ([`pill_watchdog::RollbackLeft::detail`]): `fleet.status`
+    /// says that much in any state, until an update goes through
+    /// ([`Fleet::hub_shown`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -3405,6 +3407,19 @@ impl Fleet {
         self.status_with(args, told, std::future::ready(())).await
     }
 
+    /// The hub's part as `fleet.status` shows it. The book's `detail` goes
+    /// with the update it is of, but a snapshot an earlier rollback left is
+    /// needed until an update goes through: said for as long as `last.json`
+    /// names it, whatever became of the updates since (refused, timed out,
+    /// not downloaded).
+    fn hub_shown(&self, mut hub: HubEntry) -> HubEntry {
+        if hub.detail.is_none() {
+            // One that cannot be read is said in the log as the hub starts.
+            hub.detail = pill_watchdog::last_said(&self.data).ok().and_then(|last| pill_watchdog::rollback_left(&last)).map(|left| left.detail());
+        }
+        hub
+    }
+
     /// [`Fleet::status`], with `between` awaited between its two reads: the
     /// tests' way to have a step land there.
     async fn status_with(&self, args: &pill_proto::fleet::FleetStatusArgs, told: Option<&HashSet<NodeId>>, between: impl std::future::Future<Output = ()>) -> Value {
@@ -3462,7 +3477,7 @@ impl Fleet {
             "channel": channel,
             "available": available,
             "rollout": rollout,
-            "hub": if of_rollout { book.hub } else { HubEntry::default() },
+            "hub": self.hub_shown(if of_rollout { book.hub } else { HubEntry::default() }),
             // Whether the desktop app updates this hub, and whether the hub
             // swaps itself: neither, it is updated by hand.
             "desktop_managed": self.desktop_managed,
@@ -4796,6 +4811,35 @@ pub(crate) mod tests {
             assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {detail}")));
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// The snapshot a rollback left is shown until an update goes through,
+    /// not only until the next one is refused.
+    #[tokio::test]
+    async fn a_snapshot_a_rollback_left_is_shown_until_an_update_goes_through() {
+        let dir = scratch("left-shown");
+        let fleet = Fleet::new(&dir, FROM);
+        swapping(&fleet, TO);
+        let says = |last: Value| std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
+        let args = pill_proto::fleet::FleetStatusArgs::default();
+        says(json!({ "from": FROM, "to": TO, "result": "refused", "reason": "the new hub's self-check failed", "problems": [], "snapshots": [dir.join("backups/pre-0.1.9")] }));
+        fleet.settle_hub();
+        let hub = fleet.lock().hub.clone();
+        assert_eq!((hub.state, hub.code), (NodeUpdateState::Failed, Some(FailureCode::SwapFailed)));
+        let left = "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.1.9";
+        for state in [NodeUpdateState::Failed, NodeUpdateState::Staging, NodeUpdateState::Current] {
+            let shown = fleet.hub_shown(HubEntry { state, ..hub.clone() });
+            assert_eq!((shown.state, shown.detail.as_deref()), (state, Some(left)));
+        }
+        assert_eq!(fleet.status(&args, None).await["hub"]["detail"], json!(left));
+        // Why the last one was rolled back is not written over.
+        let why = HubEntry { detail: Some("it exited (1) before it was healthy".into()), ..hub.clone() };
+        assert_eq!(fleet.hub_shown(why.clone()), why);
+
+        says(json!({ "from": FROM, "to": TO, "result": "done", "reason": "" }));
+        assert_eq!(fleet.hub_shown(hub).detail, None);
+        assert!(fleet.status(&args, None).await["hub"].get("detail").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

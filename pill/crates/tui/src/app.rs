@@ -162,6 +162,9 @@ pub struct App {
     pub opening: bool,
     /// Set up for the first time in this run: quitting says how to be back.
     pub first_time: bool,
+    /// What setting up warned of, said once the screens are gone: it stays in
+    /// the terminal then.
+    pub warned: Option<String>,
     /// The folders a hub was set up in for the first time, in this run: a
     /// workspace in one is this run's own, from a start that failed.
     pub begun: Vec<PathBuf>,
@@ -181,7 +184,7 @@ pub type Scene = (u8, u8);
 
 impl App {
     pub fn new(host: Host, given: crate::Given, manager: bool, watched: Watched, wall: i64) -> App {
-        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, begun: Vec::new(), unheard: false, arrived: None, scene: (0, 0), blinked: None }
+        App { host, given, manager, tick: 0, wall, watched, in_window: false, screen: Screen::None, jobs: Vec::new(), bell: false, quit: false, answered: Vec::new(), links: 0, refreshing: false, opening: false, first_time: false, warned: None, begun: Vec::new(), unheard: false, arrived: None, scene: (0, 0), blinked: None }
     }
 
     /// The hub as it is, while it answers.
@@ -391,6 +394,10 @@ impl App {
         if quits {
             self.quit = true;
             return;
+        }
+        if let Event::Done(Done::SetUp(crate::setup::Said::Warned(warning))) = &event {
+            // Whatever screen is on by now.
+            self.warned = Some(warning.clone());
         }
         if let Event::Done(Done::Refreshed(_)) = &event {
             self.refreshing = false;

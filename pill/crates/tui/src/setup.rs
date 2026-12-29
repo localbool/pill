@@ -195,6 +195,9 @@ pub enum Said {
     Began(Step),
     Done(Step, String),
     Failed { step: Step, why: String, fix: Option<Fix>, log: Vec<String> },
+    /// The workspace was made where another may have been lost: what was
+    /// kept of that one, and where.
+    Warned(String),
     /// Only an administrator can have it run on after a logout.
     NeedsAdmin,
     /// Nothing is done: so many agents at work here would be stopped, or an
@@ -229,6 +232,12 @@ fn why_not(host: &Host, form: &Form) -> Why {
     } else {
         "Didn't start".to_owned().into()
     }
+}
+
+/// What `pill-hub init` warned of on its line (`out`), if it did.
+fn warned(out: &str) -> Option<String> {
+    let said: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+    said["warning"].as_str().map(crate::text::clean).filter(|warning| !warning.is_empty())
 }
 
 /// Sets the hub up as `form` says, saying each step. `window` is given a hub
@@ -269,7 +278,11 @@ pub fn provision(host: &Host, form: &Form, unheard: bool, say: &dyn Fn(Said), st
         let mut init = aside::command(owner.as_ref(), &host.bin.join("pill-hub"));
         init.arg("init").arg(format!("--workspace={}", form.workspace)).arg(format!("--owner={}", form.owner)).env("PILL_HUB_DATA", &data);
         match run_command(&mut init, Duration::from_secs(60), |_| false) {
-            Some(ran) if ran.ok => {}
+            Some(ran) if ran.ok => {
+                if let Some(warning) = warned(&ran.out) {
+                    say(Said::Warned(warning));
+                }
+            }
             ran => return failed(Step::Workspace, ran.map(|ran| crate::text::clean(&ran.all)).filter(|why| !why.is_empty()).unwrap_or_else(|| "The workspace wasn't made".into()).into()),
         }
     }
@@ -664,6 +677,15 @@ mod tests {
         assert_eq!(kept, Kept::default());
         assert_eq!(Kept::read("no"), Kept::default());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_init_warned_of_is_heard_and_only_that() {
+        for quiet in ["", "no", r#"{"ok":true,"owner":"mem_1"}"#, r#"{"ok":true,"warning":""}"#] {
+            assert_eq!(warned(quiet), None, "{quiet}");
+        }
+        let line = json!({ "ok": true, "owner": "mem_1", "warning": "kept in /srv/\u{1b}[2Jbackups/pre-0.2.0" });
+        assert_eq!(warned(&format!("{line}\n")).as_deref(), Some("kept in /srv/backups/pre-0.2.0"));
     }
 
     #[test]

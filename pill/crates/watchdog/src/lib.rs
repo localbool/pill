@@ -947,11 +947,17 @@ pub fn rollback_left(last: &Value) -> Option<RollbackLeft> {
 }
 
 impl RollbackLeft {
+    /// Whether the rollback `last.json` is of failed at the databases, not
+    /// at something beside them alone (its marker, the binaries).
+    pub fn databases_failed(&self) -> bool {
+        self.problems.iter().any(|said| said.starts_with(DATABASES_PROBLEM))
+    }
+
     /// It in a line fit to be shown: fixed words, and each snapshot by its
     /// name in `backups` alone. Never a problem's own words, which hold paths
     /// and OS errors.
     pub fn detail(&self) -> String {
-        let what = if self.problems.iter().any(|said| said.starts_with(DATABASES_PROBLEM)) {
+        let what = if self.databases_failed() {
             "not every database was put back"
         } else if self.problems.is_empty() {
             "an earlier rollback did not finish cleanly"
@@ -6024,7 +6030,14 @@ mod tests {
 
         // A process that is not the gateway, under the id written down, is
         // never killed; nor are files that name another.
-        let mut other = Command::new("sh").args(["-c", "trap '' TERM; while :; do sleep 0.1; done"]).spawn().unwrap();
+        // It is sent SIGTERM all the same, so its `trap` is waited for.
+        let trapped = dir.join("other.trapped");
+        let mut other = Command::new("sh").args(["-c", "trap '' TERM; : > \"$0\"; while :; do sleep 0.1; done"]).arg(&trapped).spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !trapped.exists() {
+            assert!(Instant::now() < until, "the other process never set its trap");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         fs::write(dir.join(GATEWAY_PID_FILE), other.id().to_string()).unwrap();
         stop_gateway_at(&hub, &dir);
         std::thread::sleep(Duration::from_millis(200));

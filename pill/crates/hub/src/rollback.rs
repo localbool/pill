@@ -99,28 +99,48 @@ impl Unread {
 /// Answers what was left. Only a look, so it may come before anything is
 /// opened: a database not put back may be the record itself.
 pub(crate) fn say_left(data: &Path) -> Option<pill_watchdog::RollbackLeft> {
-    let (left, said) = match pill_watchdog::last_said(data) {
-        Ok(last) => {
-            let left = pill_watchdog::rollback_left(&last)?;
-            let said = left_words(&left, last["to"].as_str().unwrap_or_default());
-            (Some(left), said)
-        }
-        Err(err) => (None, format!("whether the last rollback put every database back is not known: {err}")),
-    };
+    let (left, said) = look_left(data)?;
     eprintln!("pill-hub: warning: {said}");
     left
 }
 
+/// What [`say_left`] would say of the hub's folder `data`, for a person who
+/// makes a workspace in it: its record may be one a rollback did not put
+/// back. With paths and OS errors, so for whoever is at this machine alone.
+pub fn left_warning(data: &Path) -> Option<String> {
+    look_left(data).map(|(_, said)| said)
+}
+
+/// What a rollback left in `data`, and the words for it: the words alone
+/// where `last.json` cannot be read, and None where nothing was left.
+fn look_left(data: &Path) -> Option<(Option<pill_watchdog::RollbackLeft>, String)> {
+    match pill_watchdog::last_said(data) {
+        Ok(last) => {
+            let left = pill_watchdog::rollback_left(&last)?;
+            let said = left_words(&left, last["to"].as_str().unwrap_or_default());
+            Some((Some(left), said))
+        }
+        Err(err) => Some((None, format!("whether the last rollback put every database back is not known: {err}"))),
+    }
+}
+
 /// What [`say_left`] says of `left`, the last update having been to `to`.
+/// Only a snapshot that is there is one to copy.
 fn left_words(left: &pill_watchdog::RollbackLeft, to: &str) -> String {
     let mut said = if left.problems.is_empty() {
-        "an earlier rollback did not put everything back".to_owned()
+        "an earlier rollback did not finish cleanly".to_owned()
     } else {
-        format!("the rollback of the update to {to} did not put everything back: {}", left.problems.join("; "))
+        let what = if left.databases_failed() { "did not put every database back" } else { "did not finish cleanly" };
+        format!("the rollback of the update to {to} {what}: {}", left.problems.join("; "))
     };
-    if !left.snapshots.is_empty() {
-        let kept: Vec<String> = left.snapshots.iter().map(|dir| format!("{}{}", dir.display(), if dir.is_dir() { "" } else { " (not there any more)" })).collect();
-        said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", kept.join(", "));
+    // One that cannot be looked at may still be there.
+    let (gone, kept): (Vec<&PathBuf>, Vec<&PathBuf>) = left.snapshots.iter().partition(|dir| matches!(dir.try_exists(), Ok(false)));
+    let named = |dirs: &[&PathBuf]| dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(", ");
+    if !kept.is_empty() {
+        said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", named(&kept));
+    }
+    if !gone.is_empty() {
+        said += &format!(". A copy of the databases was kept for it, and is not there any more: {}", named(&gone));
     }
     said
 }
@@ -2561,8 +2581,9 @@ mod tests {
 
         let left = say_left(&w.dir).unwrap();
         let said = left_words(&left, "0.2.0");
-        assert!(said.starts_with("the rollback of the update to 0.2.0 did not put everything back: the databases: No space left"), "{said}");
-        assert!(said.contains(&copy.display().to_string()) && !said.contains("not there any more"), "{said}");
+        assert!(said.starts_with("the rollback of the update to 0.2.0 did not put every database back: the databases: No space left"), "{said}");
+        assert!(said.contains(&format!("are in {}: copy them somewhere safe", copy.display())) && !said.contains("not there any more"), "{said}");
+        assert_eq!(left_warning(&w.dir), Some(said));
         let Err(why) = crate::Hub::start(crate::Config::at(&w.dir), w.clock.clone()).await else { panic!("it started") };
         assert!(why.contains("no workspace has been made here yet, or it was lost to a failed update: not every database was put back"), "{why}");
         let name = copy.file_name().unwrap().to_str().unwrap();
@@ -2572,15 +2593,38 @@ mod tests {
         std::fs::remove_dir_all(&copy).unwrap();
         std::fs::write(w.last(), json!({ "result": "refused", "to": "0.3.0", "problems": [], "snapshots": [copy] }).to_string()).unwrap();
         let said = left_words(&say_left(&w.dir).unwrap(), "0.3.0");
-        assert!(said.starts_with("an earlier rollback") && !said.contains("0.3.0") && said.contains("not there any more"), "{said}");
+        assert!(said.starts_with("an earlier rollback did not finish cleanly. ") && !said.contains("0.3.0"), "{said}");
+        assert!(said.ends_with(&format!("not there any more: {}", copy.display())) && !said.contains("copy them"), "nothing is there to copy: {said}");
         // Nothing left where an update went through, none was made, or the
         // file cannot be read (said in the log).
         for clean in [json!({ "result": "done", "to": "0.3.0" }).to_string(), "{".into()] {
             std::fs::write(w.last(), clean).unwrap();
             assert_eq!(say_left(&w.dir), None);
         }
+        assert!(left_warning(&w.dir).unwrap().contains("is not known: "), "one that cannot be read is said");
         std::fs::remove_file(w.last()).unwrap();
-        assert_eq!(say_left(&w.dir), None);
+        assert_eq!((say_left(&w.dir), left_warning(&w.dir)), (None, None));
+    }
+
+    /// The log says a database was not put back only where one was not, and
+    /// to copy only the snapshots that are there.
+    #[test]
+    fn what_a_rollback_left_is_said_as_it_is() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-rollback-words-{}", std::process::id()));
+        let (kept, gone) = (dir.join("backups/pre-0.2.0"), dir.join("backups/pre-0.1.0"));
+        std::fs::create_dir_all(&kept).unwrap();
+        let words = |problem: &str, snapshots: &[&PathBuf]| {
+            let left = pill_watchdog::RollbackLeft { problems: vec![problem.into()], snapshots: snapshots.iter().map(|dir| dir.to_path_buf()).collect() };
+            left_words(&left, "0.2.0")
+        };
+        for beside in ["the rollback's marker (pending.json): denied", "the binaries: denied"] {
+            assert_eq!(words(beside, &[]), format!("the rollback of the update to 0.2.0 did not finish cleanly: {beside}"));
+        }
+        assert_eq!(words("the databases: denied", &[]), "the rollback of the update to 0.2.0 did not put every database back: the databases: denied");
+        let said = words("the databases: denied", &[&gone, &kept]);
+        assert!(said.contains(&format!("are in {}: copy them", kept.display())), "{said}");
+        assert!(said.ends_with(&format!("not there any more: {}", gone.display())), "{said}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The failed run's databases are read with what is only in their log,

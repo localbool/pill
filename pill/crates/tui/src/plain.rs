@@ -147,6 +147,7 @@ pub fn service(host: &Host, given: &Given, word: &str) -> Result<(), String> {
                         }
                         *failed.borrow_mut() = Some(why);
                     }
+                    setup::Said::Warned(warning) => say(&format!("Warning: {warning}")),
                     setup::Said::NeedsAdmin => say(&format!("To keep it running after you log out: {}", host.linger_command())),
                     _ => {}
                 },
