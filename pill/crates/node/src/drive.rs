@@ -12313,6 +12313,46 @@ mod tests {
         node.engine.shutdown().await;
     }
 
+    /// An old run's refusal is read by its thread only once its message was
+    /// asked for again, or was on its way to the engine again: the older turn
+    /// ends, and the message is still the newer one's to run. Marked answered
+    /// then, a node started again would never run it.
+    #[tokio::test]
+    async fn an_old_refusal_read_after_its_message_was_asked_for_again_answers_nothing_of_the_newer() {
+        let place = crate::node::test_node::Place::new("refused-read-late");
+        let node = place.node().await;
+        let mut ids = pill_proto::IdGen::new();
+        let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
+        for (own, let_go) in [(Some(&first), true), (Some(&first), false), (None, false)] {
+            for on_its_way in [false, true] {
+                let what = format!("{own:?}, let go: {let_go}, on its way: {on_its_way}");
+                let row = place.thread(node.store(), "read-late", None);
+                let thread = &row.thread;
+                crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
+                node.store().add_message(thread, &MessageRow { steer: false, turn_id: own.cloned(), ..steer_row("m1", "hi") }).unwrap();
+                // As [`watch_run`] says it, then as the newer start does. One
+                // runtime thread and nothing awaited between: the thread's
+                // own task reads none of it before all is said.
+                node.store().run_refused(thread, "m1").unwrap();
+                threads::note(&node, thread, threads::Note::NeverBegan { message: "m1".into(), why: Some("refused".into()), turn_id: own.cloned(), let_go });
+                if on_its_way {
+                    assert!(node.store().given_again(thread, "m1", Some(&second)).unwrap(), "{what}: the premise");
+                } else {
+                    node.store().turn_asked_again(thread, "m1", Some(&second)).unwrap();
+                }
+                threads::note(&node, thread, threads::Note::TurnWaits { message: "m1".into(), turn_id: Some(second.clone()) });
+                assert_eq!(turns_over(&node, thread), (0, false), "{what}: the premise");
+                let merge_of = || serde_json::from_str::<MergeState>(&node.store().thread(thread).unwrap().unwrap().merge).unwrap();
+                until(&format!("{what}: the older ends, the newer waits"), || turns_over(&node, thread) == (1, false) && merge_of().waiting_turn.as_ref() == Some(&second)).await;
+                assert_eq!((node.store().message_answered(thread, "m1").unwrap(), node.store().may_run_again(thread, "m1").unwrap()), (false, false), "{what}");
+                assert_eq!(turn_of(node.store(), thread, "m1").as_ref(), Some(&second), "{what}");
+                assert!(node.live_turns().unwrap().iter().any(|live| live.thread == *thread), "{what}: its hello says it is to run");
+                assert_eq!(merge_of().yet_to_begin, ["m1"], "{what}: the newer's to answer");
+            }
+        }
+        node.engine.shutdown().await;
+    }
+
     /// The engine says it applied a run a stop dropped before it began, as of
     /// one it began: its message stays marked to run again, or asked for once
     /// more it would be taken for answered and never run.
