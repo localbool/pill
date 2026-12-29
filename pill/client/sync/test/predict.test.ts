@@ -1641,8 +1641,9 @@ test("A thread made or moved is drawn on top of its list", () => {
   assert.deepEqual([standing(made), made.rev, made.created_rev], [[undefined, 41], 0, 0]);
   assert.deepEqual(standing(seenAs(bumpable(), [cmd("thread.move", { thread: T, project: "prj_b" })], `thread:${T}`)), [undefined, 41]);
   // Put somewhere by the member: only its rank says where.
-  const put = seenAs(bumpable(), [cmd("thread.send", { thread: T, text: "Hi" }), cmd("thread.reorder", { project: "prj_a", order: [TOP, T] })], `thread:${T}`)!;
-  assert.ok(typeof put.rank === "string" && put.rank > (seenAs(bumpable(), [cmd("thread.reorder", { project: "prj_a", order: [TOP, T] })], `thread:${TOP}`)!.rank as string));
+  const sentThenPut = [cmd("thread.send", { thread: T, text: "Hi" }), cmd("thread.reorder", { project: "prj_a", order: [TOP, T] })];
+  const [first, second] = [TOP, T].map((id) => seenAs(bumpable(), sentThenPut, `thread:${id}`)!.rank);
+  assert.ok(typeof first === "string" && typeof second === "string" && first < second, `${first} < ${second}`);
 });
 
 test("rankBetween orders as the record's Rank::between", async () => {
