@@ -71,8 +71,8 @@ const LISTEN_LOOK: Duration = Duration::from_secs(15);
 const REMOTE_PORTS: std::ops::Range<u16> = 20_000..60_000;
 /// How many ports are tried before an attach gives up.
 const PORT_TRIES: usize = 4;
-/// How many rounds a node may stay away, its tunnel up, before it is
-/// started again on its server.
+/// How many rounds due ([`UPKEEP_EVERY`]) a node may stay away, its tunnel
+/// up, before it is started again on its server.
 const AWAY_ROUNDS: u32 = 2;
 /// How long a server is given to be tidied once its node is let go.
 const TIDY_WITHIN: Duration = Duration::from_secs(30);
@@ -625,7 +625,7 @@ pub struct AgentNodes {
     /// One round at a time, what it carries out too: two that open the same
     /// tunnel would each keep the other from its ports.
     round: tokio::sync::Mutex<()>,
-    /// How many rounds each node has been away with its tunnel up.
+    /// How many rounds due each node has been away with its tunnel up.
     away: Mutex<HashMap<NodeId, u32>>,
     /// Attaches over SSH seen lost one round ([`AgentNodes::note_lost`]).
     suspect: Mutex<HashSet<EnrollmentId>>,
@@ -642,6 +642,9 @@ pub struct AgentNodes {
     joined: tokio::sync::Notify,
     /// Told when a round is wanted before the next is due.
     wanted: tokio::sync::Notify,
+    /// Tests only: how many rounds were planned, due or not.
+    #[cfg(test)]
+    rounds: std::sync::atomic::AtomicU32,
 }
 
 /// The folder in the hub's data its projects' Agent-Managed servers' SSH
@@ -667,6 +670,8 @@ impl AgentNodes {
             ready: tokio::sync::Notify::new(),
             joined: tokio::sync::Notify::new(),
             wanted: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            rounds: std::sync::atomic::AtomicU32::new(0),
         })
     }
 
@@ -1029,17 +1034,18 @@ impl AgentNodes {
     /// tunnels are ended first, whatever a round is waiting for. One at once
     /// too where the gateway came up and a tunnel leads to none, or a
     /// server's node joined; never for its coming up alone, nor for any
-    /// other machine's join, since rounds are counted ([`AWAY_ROUNDS`]).
+    /// other machine's join, which leave a round nothing to do. One that
+    /// comes before it is due counts no node away ([`AWAY_ROUNDS`]).
     pub async fn looked_after(self: Arc<Self>) {
         let rounds = async {
             let mut ticker = tokio::time::interval(UPKEEP_EVERY);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                tokio::select! {
-                    _ = ticker.tick() => {}
-                    () = self.wanted.notified() => {}
-                }
-                self.tick().await;
+                let due = tokio::select! {
+                    _ = ticker.tick() => true,
+                    () = self.wanted.notified() => false,
+                };
+                self.round(due).await;
             }
         };
         let moves = async {
@@ -1441,6 +1447,11 @@ impl AgentNodes {
         }
     }
 
+    /// One round that is due ([`AgentNodes::round`]).
+    pub async fn tick(self: &Arc<Self>) {
+        self.round(true).await;
+    }
+
     /// One round: a node attached by a thread since archived or removed is
     /// detached, unless it was attached to be kept; each kept tunnel is
     /// told its node once it joined, and is kept while its node's row is
@@ -1448,9 +1459,12 @@ impl AgentNodes {
     /// failing as "never joined" after); one that ended is opened again;
     /// its node is told the gateway's address through it while the hub
     /// keeps one; and a node away for [`AWAY_ROUNDS`] rounds with its
-    /// tunnel up is started again. Planned under the upkeep lock, carried
-    /// out after it: a detach never waits behind a server's SSH.
-    pub async fn tick(self: &Arc<Self>) {
+    /// tunnel up is started again. Only a round `due` counts for that: one
+    /// for a gateway or a join may come seconds after the last, and several
+    /// in a row, while a node is but briefly away. Planned under the upkeep
+    /// lock, carried out after it: a detach never waits behind a server's
+    /// SSH.
+    async fn round(self: &Arc<Self>, due: bool) {
         let Some(places) = self.places.upgrade() else { return };
         // Taken before the gateway is waited for: its coming up meanwhile
         // is looked at once this round has opened the tunnels anew
@@ -1462,7 +1476,7 @@ impl AgentNodes {
         }
         let mut plan = {
             let _one = self.upkeep.lock().await;
-            self.plan(&places).await
+            self.plan(&places, due).await
         };
         for spec in std::mem::take(&mut plan.tidy) {
             let me = self.clone();
@@ -1478,9 +1492,11 @@ impl AgentNodes {
         }
     }
 
-    /// [`AgentNodes::tick`]'s plan, under its lock: only what is quick (the
+    /// [`AgentNodes::round`]'s plan, under its lock: only what is quick (the
     /// record read, the kept tunnels, a tunnel closed) is done here.
-    async fn plan(&self, places: &Places) -> Plan {
+    async fn plan(&self, places: &Places, due: bool) -> Plan {
+        #[cfg(test)]
+        self.rounds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut plan = Plan::default();
         let (workspace, nodes, threads) = match places
             .record
@@ -1615,10 +1631,13 @@ impl AgentNodes {
                 continue;
             }
             // Away with its tunnel up (its server restarted, say): started
-            // again after a while. Not one first seen to have joined: this
-            // round may be for its join, its line not up yet.
+            // again after a while. Not one first seen to have joined: its
+            // line may not be up yet.
             if just_joined || online.contains(&node) {
                 Self::lock(&self.away).remove(&node);
+                continue;
+            }
+            if !due {
                 continue;
             }
             let rounds = {
@@ -2131,7 +2150,7 @@ mod tests {
     /// opened anew with a forward to it as soon as the gateway says it
     /// listens, with no round due; so is one opened without it just as it
     /// came up. A gateway that says so again, every tunnel leading to it,
-    /// starts no round: a node away would be started again the sooner.
+    /// starts no round.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_tunnel_opened_without_the_gateway_is_opened_anew_as_soon_as_the_gateway_is_ready() {
@@ -2211,17 +2230,15 @@ mod tests {
         let kept = nodes.kept().remove(&server.enrollment).expect("its tunnel is kept");
         assert!(kept.gateway_port.is_some() && kept.node.as_ref() == Some(&node), "{kept:?}");
 
-        // Said again, with nothing to open anew: no round, which would
-        // count the node, whose line is not up, as away.
+        // Said again, with nothing to open anew: no round.
         tokio::time::sleep(Duration::from_millis(300)).await;
         drop(nodes.round.lock().await);
-        let away = || AgentNodes::lock(&nodes.away).clone();
-        let before = away();
+        let before = rounds(nodes);
         for _ in 0..3 {
             nodes.gateway_ready();
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        assert_eq!(away(), before, "a round with nothing to open anew");
+        assert_eq!(rounds(nodes), before, "a round with nothing to open anew");
 
         // Opened without it, as by whoever looked just before it came up.
         nodes.open_tunnel(&kept, "127.0.0.1:7801", None).await.unwrap();
@@ -2382,6 +2399,24 @@ mod tests {
         });
     }
 
+    /// How many rounds `nodes` was looked after in, due or not.
+    #[cfg(unix)]
+    fn rounds(nodes: &AgentNodes) -> u32 {
+        nodes.rounds.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Waits until a round noted `node` on the kept tunnel of `enrollment`,
+    /// and is over.
+    #[cfg(unix)]
+    async fn until_noted(nodes: &AgentNodes, enrollment: &EnrollmentId, node: &NodeId) {
+        let by = std::time::Instant::now() + Duration::from_secs(8);
+        while nodes.kept().get(enrollment).and_then(|spec| spec.node.as_ref()) != Some(node) {
+            assert!(std::time::Instant::now() < by, "its tunnel was not told its node as it joined");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(nodes.round.lock().await);
+    }
+
     /// Waits until the tunnel of `enrollment` is open and leads to `gateway`.
     #[cfg(unix)]
     async fn until_led(nodes: &AgentNodes, enrollment: &EnrollmentId, gateway: &str, what: &str) {
@@ -2393,8 +2428,7 @@ mod tests {
     }
 
     /// The gateway comes up while a round waits for it: that round opens
-    /// the tunnel that led to none anew, and no other comes right after it,
-    /// which would count a server's node away twice over.
+    /// the tunnel that led to none anew, and no other comes right after it.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_gateway_that_comes_up_while_a_round_waits_for_it_starts_no_other() {
@@ -2426,7 +2460,8 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         drop(nodes.round.lock().await);
         let counted = AgentNodes::lock(&nodes.away).clone();
-        assert_eq!(counted, HashMap::from([(away.node.clone().unwrap(), 1)]), "another round came right after");
+        assert_eq!(counted, HashMap::from([(away.node.clone().unwrap(), 1)]));
+        assert_eq!(rounds(&nodes), 1, "another round came right after");
         assert!(began.elapsed() < UPKEEP_EVERY, "a round was due by then: this showed nothing");
 
         looked_after.abort();
@@ -2439,8 +2474,7 @@ mod tests {
     /// A server still to join whose tunnel was opened with no gateway up
     /// starts no round as the gateway comes up, nor does another machine
     /// that joins; its own node joining does, at once: its tunnel is told
-    /// its node and leads to the gateway. A node that round first sees is
-    /// not counted away, its line perhaps not up yet.
+    /// its node and leads to the gateway.
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_server_is_led_to_the_gateway_as_its_node_joins_and_no_round_comes_before() {
@@ -2453,17 +2487,16 @@ mod tests {
         away.gateway_port = Some(32002);
         let to_join = servers.attached("one to join", "203.0.113.8").await;
         // The hub's first round, at its start, is over: the next is due
-        // half a minute after it. Each counts the node that is away.
+        // half a minute after it.
         tokio::time::sleep(Duration::from_millis(500)).await;
         open_and_keep(nodes, &away, Some(&gateway)).await;
         open_and_keep(nodes, &to_join, None).await;
         let away_node = away.node.clone().unwrap();
-        let rounds = || AgentNodes::lock(&nodes.away).get(&away_node).copied().unwrap_or(0);
         let settled = || async {
             tokio::time::sleep(Duration::from_millis(400)).await;
             drop(nodes.round.lock().await);
         };
-        assert_eq!(rounds(), 0);
+        let first = rounds(nodes);
 
         // The gateway comes up, and says so again.
         let link = servers.gateway_link().await;
@@ -2478,14 +2511,14 @@ mod tests {
             nodes.gateway_ready();
             settled().await;
         }
-        assert_eq!(rounds(), 0, "a round for a server still to join as the gateway came up");
+        assert_eq!(rounds(nodes), first, "a round for a server still to join as the gateway came up");
 
         // A machine of the workspace's joins.
         let line = "a join line";
         servers.run("node.join_token", json!({ "multi": false, "digest": crate::keys::digest(line) })).await;
         let machine = servers.dials(line).await;
         settled().await;
-        assert_eq!(rounds(), 0, "a round for another machine's join");
+        assert_eq!(rounds(nodes), first, "a round for another machine's join");
         assert_eq!(nodes.kept().get(&to_join.enrollment), Some(&to_join), "it has not joined");
         assert!(nodes.tunnel_leads_to(&to_join.enrollment, None).await && nodes.tunnel_open(&to_join.enrollment).await);
 
@@ -2495,28 +2528,90 @@ mod tests {
         let kept = nodes.kept().remove(&to_join.enrollment).expect("its tunnel is kept");
         assert!(kept.node.is_some() && kept.gateway_port.is_some(), "{kept:?}");
         settled().await;
-        assert_eq!(rounds(), 1, "one round for its join, and no more");
+        assert_eq!(rounds(nodes), first + 1, "one round for its join, and no more");
 
         // One whose tunnel leads to the gateway already is told its node,
         // here one whose line never comes up.
-        AgentNodes::lock(&nodes.away).clear();
         let mut through = servers.attached("one led through", "203.0.113.10").await;
         through.gateway_port = Some(32003);
         open_and_keep(nodes, &through, Some(&gateway)).await;
         let joined = servers.joined("one led through").await;
         nodes.node_joined();
-        let by = std::time::Instant::now() + Duration::from_secs(8);
-        while nodes.kept().get(&through.enrollment).and_then(|spec| spec.node.as_ref()) != Some(&joined) {
-            assert!(std::time::Instant::now() < by, "its tunnel was not told its node as it joined");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        until_noted(nodes, &through.enrollment, &joined).await;
         settled().await;
-        assert_eq!(rounds(), 1, "one round for its join, and no more");
-        assert!(!AgentNodes::lock(&nodes.away).contains_key(&joined), "counted away as it joined");
+        assert_eq!(rounds(nodes), first + 2, "one round for its join, and no more");
+        assert!(!AgentNodes::lock(&nodes.away).contains_key(&away_node), "counted away by a round that was not due");
         assert!(servers.began.elapsed() < UPKEEP_EVERY, "a round was due by then: this showed nothing");
 
         drop((machine, server));
         for spec in [&away, &to_join, &through] {
+            nodes.close(&spec.enrollment).await;
+        }
+        servers.end(link).await;
+    }
+
+    /// Servers whose nodes join one right after another, each with a round
+    /// at once, count no other server's node away: one briefly away as they
+    /// do is not started again. It is by the next round due, which counts
+    /// each node away but one it first sees to have joined, whose line may
+    /// not be up yet.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_node_away_as_others_join_is_started_again_only_by_a_round_due() {
+        let _named = SSH_NAMED.lock().await;
+        let servers = Servers::start("away-joins").await;
+        let gateway = servers.gateway().to_string();
+        let link = servers.gateway_link().await;
+        link.set_listeners(vec![servers.gateway()], Vec::new());
+        // Tunnels the hub does not look after, so that the first round is
+        // begun here.
+        let nodes = AgentNodes::new(&servers.dir.join("apart"), Arc::downgrade(&servers.hub.places));
+        let mut away = servers.attached("one away", "203.0.113.9").await;
+        away.node = Some(servers.joined("one away").await);
+        away.gateway_port = Some(32002);
+        open_and_keep(&nodes, &away, Some(&gateway)).await;
+        let away_node = away.node.clone().unwrap();
+        let counted = || AgentNodes::lock(&nodes.away).clone();
+
+        let began = std::time::Instant::now();
+        let looked_after = tokio::spawn(nodes.clone().looked_after());
+        let by = began + Duration::from_secs(8);
+        while counted().is_empty() {
+            assert!(std::time::Instant::now() < by, "the first round did not count the node away");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let once = HashMap::from([(away_node.clone(), 1)]);
+        assert_eq!(counted(), once);
+
+        let mut specs = vec![away];
+        let mut expected = HashMap::from([(away_node, 0)]);
+        for n in 1..=3u16 {
+            let token = format!("one to join, {n}");
+            let mut spec = servers.attached(&token, &format!("203.0.113.{}", 20 + n)).await;
+            spec.gateway_port = Some(32010 + n);
+            open_and_keep(&nodes, &spec, Some(&gateway)).await;
+            let joined = servers.joined(&token).await;
+            nodes.node_joined();
+            until_noted(&nodes, &spec.enrollment, &joined).await;
+            assert_eq!((rounds(&nodes), counted()), (1 + u32::from(n), once.clone()), "the round for join {n} counted a node away");
+            expected.insert(joined, 1);
+            specs.push(spec);
+        }
+        assert!(began.elapsed() < UPKEEP_EVERY, "a round was due by then: this showed nothing");
+        looked_after.abort();
+
+        // One more joined, which the round due is the first to see.
+        let mut unseen = servers.attached("one unseen", "203.0.113.30").await;
+        unseen.gateway_port = Some(32020);
+        open_and_keep(&nodes, &unseen, Some(&gateway)).await;
+        let joined = servers.joined("one unseen").await;
+        nodes.tick().await;
+        assert_eq!(nodes.kept().get(&unseen.enrollment).and_then(|spec| spec.node.clone()), Some(joined));
+        // Counted anew from none: it was started again.
+        assert_eq!(counted(), expected);
+
+        specs.push(unseen);
+        for spec in &specs {
             nodes.close(&spec.enrollment).await;
         }
         servers.end(link).await;

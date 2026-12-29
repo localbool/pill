@@ -5306,7 +5306,8 @@ mod tests {
     /// A gateway started again for a loopback listener that could not have
     /// one either is not said to wait only for a need while the next start
     /// for one is held back: something that needs it would wait that out.
-    /// It is said again once that is over.
+    /// Nor where it had one meanwhile and lost it again. It is said again
+    /// once that is over.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_loopback_listener_held_back_after_a_try_is_not_said_to_wait_for_a_need() {
         use pill_gateway::link::{GatewayLink, LinkSettings};
@@ -5338,14 +5339,30 @@ mod tests {
         kept.loopback_may_be_needed();
         until_within(20, "it was not started again once its loopback listener was needed", || up(2)).await;
         let new = kept.tunnel_address().expect("another loopback port");
-        lost(new);
-        until("the hub never heard it", || kept.view().failed_optional.iter().any(|failed| failed.addr == new)).await;
-
-        // Needed no more, the next start for one a minute away.
+        // Needed no more, the next start for one a minute away. Before it is
+        // lost: [`lost_loopback`] then waits to be told to look again, not
+        // that minute, and so sees it come back below.
         needed.store(false, Ordering::SeqCst);
-        assert!(kept.listens.lacks_loopback() && !kept.listens.needs_loopback());
-        assert!(kept.listens.state().loopback_retry_at.is_some_and(|at| at > Instant::now()), "nothing holds the next start back");
-        assert!(!kept.loopback_deferred_until_needed(), "said to wait only for a need while the next start is held back");
+        let heard_lost = || kept.view().failed_optional.iter().any(|failed| failed.addr == new);
+        let held_back = |when: &str| {
+            assert!(kept.listens.lacks_loopback() && !kept.listens.needs_loopback(), "{when}");
+            assert!(kept.listens.state().loopback_retry_at.is_some_and(|at| at > Instant::now()), "nothing holds the next start back {when}");
+            assert!(!kept.loopback_deferred_until_needed(), "said to wait only for a need while the next start is held back {when}");
+        };
+        lost(new);
+        until("the hub never heard it", heard_lost).await;
+        held_back("after a try");
+
+        // It has it after all, for a while, and loses it again within that
+        // minute: the next start is held back as long.
+        link.set_listeners(vec![own, new], Vec::new());
+        until("the hub never heard it has one", || kept.tunnel_status() == Ok(format!("http://{new}"))).await;
+        assert!(!kept.loopback_deferred_until_needed(), "said to wait for a listener it has");
+        // The keeper looks at it too.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        lost(new);
+        until("the hub never heard it lost again", heard_lost).await;
+        held_back("after it came back and was lost again");
         // That over, only a need is waited for.
         kept.listens.state().loopback_retry_at = Some(Instant::now());
         assert!(kept.loopback_deferred_until_needed(), "not said to wait for a need once nothing else holds it back");
