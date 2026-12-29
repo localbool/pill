@@ -470,12 +470,13 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   // Expanded: the page's own height once it says it (180 to 2000), 560 until then.
   // The second design gives a mini-app its own height in the chat, to 560: its controls are the point of it.
   const h = () => (props.inline ? (cards2() ? Math.max(120, Math.min(height() ?? 220, 560)) : inlineHeight(height())) : height() !== null ? Math.max(180, Math.min(height()!, 2000)) : 560);
+  const cut = () => props.inline && (height() ?? 0) > h();
   return (
-    <div class={{ "iac-frame": true, inline: props.inline, "is-kit": !!props.kit }} style={{ height: `${h()}px` }}>
+    <div class={{ "iac-frame": true, inline: props.inline, "is-kit": !!props.kit, "is-cut": cut() }} style={{ height: `${h()}px` }}>
       <Show when={made()} keyed>
         {(m) => <iframe ref={(el) => mount(el, m)} name={name()} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>
-      <Show when={props.inline && (height() ?? 0) > h()}>
+      <Show when={cut()}>
         <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} data-tip={t("assistant.expand")} aria-label={t("assistant.card.expandWhat", { title: props.title })}>
           <Ic i="i-full" class="ic xs" />
         </button>

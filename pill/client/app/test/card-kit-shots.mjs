@@ -84,8 +84,10 @@ for (const d of [{ name: "desktop", width: 1440, height: 900 }, { name: "tablet"
       await app.send("Page.navigate", { url: `http://localhost:${app.port}/?mode=${mode}&heard` });
       await app.until(`typeof __pill !== 'undefined' && !!__pill.inApp && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
       await draw([...kitCards(EAR), pairCard(EAR)]);
-      for (const n of [71, 73, 74]) (await to(n), await wait(1500));
-      const said = await app.run(`__pill.inApp.cardActions()`);
+      // Each until it has said so: the list moves as its frames find their heights, and one far off it is not loaded yet.
+      let said = [];
+      for (const n of [71, 73, 74])
+        for (let i = 0; i < 20 && !said.some((a) => a.card === id(n)); i++) (await to(n), await wait(500), (said = await app.run(`__pill.inApp.cardActions()`)));
       for (const n of [71, 73, 74]) {
         const one = said.find((a) => a.card === id(n));
         if (!one) notes.push(`${tag}-${NAMES[n]}: its page said nothing`);

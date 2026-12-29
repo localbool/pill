@@ -138,8 +138,8 @@ t.addEventListener('change',function(){n++});t.setAttribute('value','2');var set
 f.removeAttribute('unit');f.setAttribute('currency','toString');f.setAttribute('value','10');
 return {bad:__bad,last:last,shorter:shorter,many:many,none:none,tall:c.querySelector('svg').style.height,set:set}})()`;
   assert.deepEqual(await asked(86, EACH, OWN, "ink"), { bad: [], last: "c|30", shorter: "b|\u22127", many: "b|20", none: false, tall: "140px", set: [2, "Three", "2", 0] });
-  const SIGN = `(function(){var f=document.getElementById('g');return [f.getAttribute('aria-label'),f.firstElementChild.textContent]})()`;
-  assert.deepEqual(await asked(87, `<body><pill-figure id="g" value="10" currency="toString"></pill-figure></body>`, SIGN), ["toString 10", "toString"]);
+  const SIGN = `(function(){var f=document.getElementById('g');return {said:f.getAttribute('aria-label'),code:f.firstElementChild.textContent}})()`;
+  assert.deepEqual(await asked(87, `<body><pill-figure id="g" value="10" currency="toString"></pill-figure></body>`, SIGN), { said: "toString 10", code: "toString" });
 });
 
 test("in an app that reads right to left the page does too, and its plot and figures still run to the right", { skip, timeout: 120_000 }, async () => {
