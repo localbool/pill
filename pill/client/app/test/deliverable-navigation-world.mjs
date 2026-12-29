@@ -178,9 +178,11 @@ export const PLACES = `(() => {
   const b = bar.getBoundingClientRect(), R = (v) => Math.round(v * 10) / 10;
   const at = (e) => { const r = e?.getClientRects().length ? e.getBoundingClientRect() : null; return r && r.width > 2 ? { l: R(r.left - b.left), r: R(r.right - b.left), t: R(r.top - b.top) } : null; };
   const rev = bar.querySelector(".dlv-rev"), word = rev && ([...rev.querySelectorAll(":scope>span")].find((e) => e.getClientRects().length) ?? rev);
+  // How far the chip's words are painted, not how wide their box is: words let past it are drawn past it.
+  const painted = (e) => { if (!e?.getClientRects().length) return null; const g = document.createRange(); g.selectNodeContents(e); const t = g.getBoundingClientRect(), k = e.getBoundingClientRect(), held = getComputedStyle(e).overflowX !== "visible"; return { l: R((held ? Math.max(t.left, k.left) : t.left) - b.left), r: R((held ? Math.min(t.right, k.right) : t.right) - b.left) }; };
   return {
     back: at(bar.querySelector('[data-step="-1"]')), close: at(bar.querySelector(".dlv-close")), name: at(bar.querySelector(".dlv-title")), more: at(bar.querySelector("[data-does=more]")),
-    count: at(bar.querySelector(".dlv-at")), rev: at(rev), word: at(word), cut: !!word && word.scrollWidth > word.clientWidth + 1, chip: word?.textContent.trim() ?? null, called: rev?.getAttribute("aria-label") ?? null,
+    count: at(bar.querySelector(".dlv-at")), rev: at(rev), word: at(word), words: painted(word), chevron: at(rev?.querySelector(":scope>.ic")), cut: !!word && word.scrollWidth > word.clientWidth + 1, chip: word?.textContent.trim() ?? null, called: rev?.getAttribute("aria-label") ?? null,
     save: at(bar.querySelector(".dlv-save")), actions: Math.min(...[...bar.querySelectorAll(".dlv-bar-slot[data-slot=right] button")].map(at).filter(Boolean).map((x) => x.l)), wide: R(b.width), height: R(b.height),
   };
 })()`;

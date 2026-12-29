@@ -1112,6 +1112,8 @@ html[data-u-platform="android"] .bd .app.r27:not(.phn)>.main.dlv-page{padding-bo
 .dlv-rev.dlv-rev-btn{display:inline-flex;align-items:center;gap:2px;height:var(--u-tap);padding-block:0;padding-inline:10px 6px;border:0;border-radius:var(--u-r-pill);background-color:transparent;color:var(--u-text-2);font:var(--u-t-small);line-height:normal;font-variant-numeric:tabular-nums;cursor:pointer;overflow:visible}
 /* What waits, in the revision's place: only where the pill is folded into it (the narrow bar with steps, below). */
 .dlv-rev-waits{display:none;font-weight:500}
+/* Beside Undo and Redo it gives way, never running on under the actions; at rest it is whole. */
+.dlv-bar:has(.dlv-nav-tools .dlv-tool-group) .dlv-rev-waits{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dlv-rev-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dlv-bar .dlv-rev-btn>.ic{width:14px;height:14px;stroke-width:var(--ic-w-s,2.25);flex:none}
 .dlv-rev-btn:is([aria-expanded=true],:active){background-color:var(--dlv-on);box-shadow:none;color:var(--u-text)}

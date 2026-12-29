@@ -6,8 +6,11 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { HUB } from "./deliverables-seed.mjs";
+import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 const J = JSON.stringify;
 const skip = (!existsSync(HUB) || !process.env.CHROME) && "needs target/release/pill-hub and CHROME";
@@ -364,17 +367,20 @@ test("a mouse: every host's bar, and what a step does there", { skip, timeout: 9
     await t.test("a pinned View: no × with the sidebar beside it, one with it folded; and no steps", async () => {
       const { rows } = await import("./deliverables-seed.mjs");
       const slug = rows(app.hub, "sidebar_page").find((r) => r.deliverable === w.files.md.deliverable).slug;
-      // From beside its thread, where it steps: the steps go, and nothing throws as they do. (A thread kept out of sight lets
-      // its file go as it is left, so the View may open it afresh.)
-      await go({ kind: "thread", id: w.thread });
-      const card = `.dlc[data-deliverable=${J(w.files.md.deliverable)}]`;
-      await app.until(`!!document.querySelector(${J(card)})`, 30_000);
-      await sleep(800);
-      await app.run(`(() => { const c = document.querySelector(${J(card)}); c.scrollIntoView({ block: "center" }); (c.querySelector(".dlc-crop") ?? c).click(); return true; })()`);
-      await shows(name("md"), "panel");
-      await app.until(`!!document.querySelector(${J(NEXT)})`, 10_000);
+      // From the file's own page, where it steps: the View takes the same mount and the steps go from it. (The View once
+      // before, so its screen is read and takes the file in time. A walk gone in the middle of a redraw: the last test.)
       await go({ kind: "view", slug });
       await shows(name("md"), "fullpage");
+      await go({ kind: "needs" });
+      await sleep(800);
+      await go({ kind: "deliverable", id: w.files.md.deliverable });
+      await shows(name("md"), "fullpage");
+      await app.until(`!!document.querySelector(${J(NEXT)})`, 10_000);
+      await app.run(`((${el(DLV)}).__mount = "page", true)`);
+      await go({ kind: "view", slug });
+      await app.until(`!!document.querySelector(".vw-pin section.dlv")`, 10_000);
+      await shows(name("md"), "fullpage");
+      assert.equal(await app.run(`(${el(DLV)}).__mount ?? null`), "page", "the same mount, handed on");
       await app.until(`!document.querySelector(${J(DLV + " [data-step]")})`, 5_000);
       assert.deepEqual(app.said.filter((x) => /REACTIVITY_HALTED|TypeError/.test(x.text) && !/WebAssembly/.test(x.text)).map((x) => x.text.slice(0, 200)), []);
       await go({ kind: "needs" });
@@ -444,6 +450,9 @@ test("a finger: ×, ‹ and › pressable at every width, both ways of reading; 
         }
       });
 
+    // The editor's own group stood in for: two of its 44px tools, where it draws them (`host.navMount`).
+    const undoRedo = () => app.run(`(() => { const g = document.createElement("span"); g.className = "dlv-tool-group"; g.dataset.stand = ""; g.innerHTML = '<button type="button" class="dlv-tool is-icon" aria-label="Undo"></button><button type="button" class="dlv-tool is-icon" aria-label="Redo"></button>'; document.querySelector(${J(`${DLV} .dlv-nav-tools`)}).append(g); return true; })()`);
+
     for (const width of [390, 360])
       await t.test(`${width}: Undo and Redo in the bar, Notes in More, the name still read`, async () => {
         await size(width, 844, true);
@@ -454,8 +463,7 @@ test("a finger: ×, ‹ and › pressable at every width, both ways of reading; 
         await go({ kind: "deliverable", id: w.files.docx.deliverable });
         await shows(w.files.docx.name);
         const rest = await app.run(MEASURE);
-        // The editor's own group stood in for: two of its 44px tools, where it draws them (`host.navMount`).
-        await app.run(`(() => { const g = document.createElement("span"); g.className = "dlv-tool-group"; g.dataset.stand = ""; g.innerHTML = '<button type="button" class="dlv-tool is-icon" aria-label="Undo"></button><button type="button" class="dlv-tool is-icon" aria-label="Redo"></button>'; document.querySelector(${J(`${DLV} .dlv-nav-tools`)}).append(g); return true; })()`);
+        await undoRedo();
         await sleep(200);
         const m = await app.run(MEASURE);
         sound(m, `${width} mid-edit`, { finger: true });
@@ -477,6 +485,8 @@ test("a finger: ×, ‹ and › pressable at every width, both ways of reading; 
       await sleep(300);
       await go({ kind: "deliverable", id });
       await shows(title);
+      // Its thread's files are read after it: the bar is measured with its steps in.
+      await app.until(`!!document.querySelector(${J(`${DLV} [data-step]`)})`, 20_000);
       return app.run(PLACES);
     };
     const near = (a, b, by, what) => assert.ok(!!a && !!b && Math.abs(a - b) <= by, `${what}: ${a} and ${b}`);
@@ -509,7 +519,17 @@ test("a finger: ×, ‹ and › pressable at every width, both ways of reading; 
           const p = await page(w.files[k].deliverable, w.files[k].name);
           console.log(`PLACES ${J({ width, k, p })}`);
           assert.deepEqual([p.chip, p.called.endsWith(`, ${waiting}`), p.count, p.cut], [chip, true, null, false], `${width} ${k}: ${J(p)}`);
-          assert.ok(p.rev.r <= p.actions + 0.5, `${width} ${k}: clear of the actions ${J(p)}`);
+          const clear = (x, what) => assert.ok(!!x.words && !!x.chevron && Math.max(x.rev.r, x.words.r, x.chevron.r) <= x.actions + 0.5, `${width} ${k}, ${what}: the words and their chevron clear of the actions ${J(x)}`);
+          clear(p, "at rest");
+          if (k !== "pdf") continue;
+          // Unsaved edits back after a reload: Undo and Redo beside Edit, the editor still closed. The words give way.
+          assert.equal(await app.run(`!!document.querySelector(${J(`${BAR} .dlv-nav-tools>.pdfe-toggle`)})?.getClientRects().length`), true, `${width}: Edit is in the bar`);
+          await undoRedo();
+          await sleep(200);
+          const beside = await app.run(PLACES);
+          console.log(`PLACES ${J({ width, k, beside })}`);
+          assert.equal(beside.chip, chip);
+          clear(beside, "beside Edit, Undo and Redo");
         }
         await page(w.files.xlsx.deliverable, w.files.xlsx.name);
         const save = `document.querySelector(${J(`${BAR} .dlv-save`)})`;
@@ -560,5 +580,65 @@ test("a finger: ×, ‹ and › pressable at every width, both ways of reading; 
   } finally {
     console.log(`MEASURED ${J(noted.splice(0))}`);
     await app.close();
+  }
+});
+
+// A file can leave its host's list while it is open (archived, filtered out), and the steps may then read a walk that was
+// there a moment before: one throw stops every redraw of the app ("reading 'total'"). When that falls between two reads is
+// the scheduler's to say and no press brings it about each time, so the steps are drawn alone, the walk gone after each
+// number of reads in turn.
+test("the walk gone between any two reads of the steps: nothing throws, and they go on being drawn", { skip: !process.env.CHROME && "needs CHROME", timeout: 180_000 }, async () => {
+  const { launchBrowser } = await import("./playwright-launch.mjs");
+  const { build } = await import("vite");
+  const solid = (await import("@solidjs/vite-plugin")).default;
+  const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const root = mkdtempSync(join(APP, "test/.steps-"));
+  let browser;
+  try {
+    writeFileSync(join(root, "index.html"), `<!doctype html><body><script type="module" src="./entry.tsx"></script>`);
+    writeFileSync(join(root, "entry.tsx"), `import { render } from "@solidjs/web";
+import { createSignal, flush } from "solid-js";
+import { FileLead } from ${J(join(APP, "src/deliverables/FileSteps.tsx"))};
+const walk = { at: 1, total: 5, counted: true, name: "b", before: "a", after: "c", onStep() {} };
+/** The steps over a walk there for \`first\` reads as they are drawn, then for \`next\` as they are drawn again. */
+(window as any).gone = (first: number, next: number) => {
+  let left = first;
+  const [again, setAgain] = createSignal(0);
+  const siblings = () => (again(), left-- > 0 ? walk : null);
+  const at = document.body.appendChild(document.createElement("div"));
+  const drawn = () => at.querySelectorAll("[data-step]").length;
+  const redraw = (reads: number) => { left = reads; setAgain((n) => n + 1); flush(); return drawn(); };
+  try {
+    render(() => <FileLead siblings={siblings()} onStep={() => {}} />, at);
+    flush();
+    redraw(next);
+    return [redraw(Infinity), redraw(0), redraw(Infinity)].join();
+  } catch (e) {
+    return String(e);
+  }
+};`);
+    await build({ configFile: false, root, logLevel: "error", plugins: [solid()], define: { __PILL_APP_VERSION__: J("") }, resolve: { alias: SYNC_ALIAS }, build: { outDir: join(root, "dist"), modulePreload: false } });
+    const js = readdirSync(join(root, "dist/assets")).filter((f) => f.endsWith(".js")).map((f) => readFileSync(join(root, "dist/assets", f), "utf8"));
+    browser = await launchBrowser();
+    const bad = [];
+    // Sixteen is past the most reads one drawing makes. A page each: a throw halts everything drawn on its page.
+    for (const how of ["drawn", "drawn again"]) {
+      for (let k = 0; k <= 16; k++) {
+        const page = await browser.newPage();
+        const said = [];
+        page.on("pageerror", (e) => said.push(String(e)));
+        page.on("console", (m) => m.type() === "error" && said.push(m.text()));
+        await page.setContent("<!doctype html><body></body>");
+        for (const content of js) await page.addScriptTag({ type: "module", content });
+        await page.waitForFunction(() => !!window.gone);
+        const got = await page.evaluate(([a, b]) => window.gone(a ?? Infinity, b ?? Infinity), how === "drawn" ? [k, null] : [null, k]);
+        if (got !== "2,0,2" || said.length) bad.push(`${how}, gone after ${k}: ${[got, ...said].join(" | ").slice(0, 200)}`);
+        await page.close();
+      }
+    }
+    assert.deepEqual(bad, []);
+  } finally {
+    await browser?.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
