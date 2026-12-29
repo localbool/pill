@@ -11576,8 +11576,9 @@ mod tests {
     /// The engine refuses a run after its turn was taken as begun. The last
     /// given for its message: the message is marked to run again, owes the
     /// note told with it, and its turn is ended, as the one it was asked for
-    /// in last, or with no name where whoever gave it let that turn go. One
-    /// the message was given again after, its new run watched yet or not:
+    /// in last, or with no name where whoever gave it let that turn go, and
+    /// never as another message's asked for since, which waits on. One the
+    /// message was given again after, its new run watched yet or not:
     /// nothing of the message's, the note's or the newer turn's changes.
     #[tokio::test]
     async fn a_refused_run_ends_its_own_turn_and_never_a_newer_runs() {
@@ -11586,7 +11587,7 @@ mod tests {
         let node = place.node().await;
         let mut ids = pill_proto::IdGen::new();
         let [first, second]: [TurnId; 2] = [ids.id(1), ids.id(2)];
-        for what in ["the last", "renamed since", "its turn let go", "given anew", "given anew and watched"] {
+        for what in ["the last", "renamed since", "its turn let go", "another asked for since", "given anew", "given anew and watched"] {
             let row = place.thread(node.store(), "refused", None);
             let thread = &row.thread;
             crate::node::test_node::chat_in_engine(&node, &row.chat, std::path::Path::new(&row.folder)).await;
@@ -11607,6 +11608,7 @@ mod tests {
                     node.shared.watched_runs.asked_in(thread, "m1", &second);
                 }
                 "its turn let go" => turn_gone(&node, thread, "m1", &first),
+                "another asked for since" => threads::note(&node, thread, threads::Note::TurnWaits { message: "m2".into(), turn_id: Some(second.clone()) }),
                 "given anew" | "given anew and watched" => {
                     // Its row names the newer turn before it is given.
                     asked(&second);
@@ -11618,11 +11620,20 @@ mod tests {
                 _ => {}
             }
             let waits = match what {
-                "the last" => Some(&first),
+                "the last" | "another asked for since" => Some(&first),
                 "its turn let go" => None,
                 _ => Some(&second),
             };
-            until_waiting(&node, thread, waits, what).await;
+            // The other message's turn, still to begin once this one is over.
+            let next = (what == "another asked for since").then_some(&second);
+            let waiting = (waits.cloned(), next.or(waits).cloned());
+            for _ in 0..400 {
+                if turns_waiting(&node, thread) == waiting {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(turns_waiting(&node, thread), waiting, "{what}");
             node.engine.leave_command(&row.chat, "cmd-1", Rejected);
             one.await.unwrap();
 
@@ -11654,7 +11665,7 @@ mod tests {
             let ended: String = node.store().hold_db_for_test().query_row("SELECT frame FROM spool WHERE thread = ?1 AND frame LIKE '%\"mark\":\"ended\"%'", [thread.as_str()], |row| row.get(0)).unwrap();
             let of = waits.map(|turn| turn.to_string());
             assert_eq!([&first, &second].into_iter().map(ToString::to_string).find(|turn| ended.contains(turn.as_str())), of, "{what}: {ended}");
-            assert_eq!(turns_waiting(&node, thread).1, None, "{what}");
+            assert_eq!(turns_waiting(&node, thread).1.as_ref(), next, "{what}");
             assert!(node.shared.watched_runs.runs().is_empty(), "{what}");
         }
         node.engine.shutdown().await;
