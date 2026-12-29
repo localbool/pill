@@ -362,7 +362,7 @@
       "At read-only, spend-request retrieve shows a request's status only: --include needs the standard level. As a second line of defence, card numbers and security codes are scrubbed from what a run prints in its JSON, YAML, TOON and Markdown output; never rely on it to show a card.",
       "Waiting for approval: poll with --interval 5 --timeout 100 (or --max-attempts 20) so a run ends before Pill's 120-second limit, then poll again if the member has not approved yet.",
       "Every spend request moves real money once the member approves it in the Link app: give an honest --context (at least 100 characters), the exact merchant and amount, and show the member the approval_url. An agent never approves its own request (--approve, --use-approval-policy and --approval-detail are blocked).",
-      "When a spend request's answer has pill_hold, never act on the status it printed, even approved: Pill could not confirm it, or it waits on the member. Tell the member instead of paying or asking again.",
+      "When a spend request's answer has pill_hold, never act on the status it printed, even approved: Pill could not confirm it, it waits on the member, or the member said no. Tell the member instead of paying or asking again.",
       "Each Link account is its own profile; pick a card inside an account with --payment-method-id (payment-methods list shows nicknames and the default).",
       "Signing in, signing out and widening access are the member's, in Pill's integration settings: auth login, logout and upgrade are blocked for agents, as are serve, mcp, skills, identity, demo, onboard, payment-methods add and spend-request simulate."
     ]
