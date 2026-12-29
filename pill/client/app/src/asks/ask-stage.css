@@ -23,7 +23,7 @@
 @media (pointer:coarse){.agl-r{min-height:44px}}
 /* No room for both on a line, a question never cut: the answer under it, and whose it is on the answer's own line. */
 @container agl (max-width:599.98px){
-  .agl-r{grid-template-columns:20px minmax(0,1fr) auto;row-gap:0;padding-block:8px}
+  .agl-r{grid-template-columns:20px minmax(0,1fr) auto;row-gap:0;padding-block:6px}
   .agl-q,.agl-a{white-space:normal;overflow-wrap:anywhere}
   .agl-n{align-self:start}
   .agl-q{grid-column:2/-1}
@@ -31,6 +31,8 @@
   .agl-s{grid-column:3;grid-row:2;align-self:start}
 }
 .bd .agl-send{justify-self:stretch;min-height:44px;margin-top:8px}
+/* The narrowest phone: the trail's last chevron would touch the stepper's first, so it is not drawn; its tap stays. */
+@container akv-pane (max-width:339.98px){.phn .main.akv>.pgh:has(>.akv-sp)>.u-cr>ol>li:last-child .u-cr-c{visibility:hidden}}
 
 /* ---- What was measured, read large on the page itself ---- */
 .bd .akl>.akl-kf>dd{max-width:none;container:akf-k/inline-size}

@@ -124,12 +124,25 @@ const partWith = (c, words) => `[...${c}.querySelectorAll('.pt')].find((p) => p.
 const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f), 'value').set; set.call(f, ${J(text)}); f.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
 const orangeish = `((c) => { const m = c.match(/\\d+(\\.\\d+)?/g)?.map(Number) ?? []; const [r, g, b] = m; return r > 180 && b < 120 && r - b > 90 && g > 60 && g < 200; })`;
 
+/** The app on a hub offering `features`, whatever the environment the suite runs in asks for. */
+async function openOn(features, opts) {
+  const had = process.env.PILL_DEMO_HUB_ENV;
+  process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: features });
+  try {
+    return await openApp(opts);
+  } finally {
+    if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+    else process.env.PILL_DEMO_HUB_ENV = had;
+  }
+}
+
+// Answered on the thread's own card, question by question, as a hub without `asks_notices_ux_v2` has it.
 for (const [width, height] of [
   [1440, 900],
   [390, 844],
 ]) {
   test(`branches and updates at ${width}: a follow-up shown as its option is picked, and an update that keeps what was typed`, async (t) => {
-    const app = await openApp({ width, height, signal: t.signal });
+    const app = await openOn("-asks_notices_ux_v2", { width, height, signal: t.signal });
     await app.listen();
     try {
       const project = app.world.projects[0];
@@ -280,15 +293,7 @@ for (const [width, height] of [
   [390, 844],
 ]) {
   test(`branches and updates at ${width}, on the short card: it follows what is picked and typed on the ask's page, and an update made meanwhile`, async (t) => {
-    const had = process.env.PILL_DEMO_HUB_ENV;
-    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "redpill" });
-    let app;
-    try {
-      app = await openApp({ width, height, signal: t.signal });
-    } finally {
-      if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
-      else process.env.PILL_DEMO_HUB_ENV = had;
-    }
+    const app = await openOn("redpill", { width, height, signal: t.signal });
     await app.listen();
     try {
       const project = app.world.projects[0];
