@@ -7,6 +7,9 @@
 //   link-failed    the same for Copy link
 //   elsewhere      not at the machine (Ruling 44), as it was: where to open Pill, and no Continue
 //
+// A phone is never at the machine (`isHere` in SetupSheet.tsx), so the first two are not a phone's to see: it has
+// `elsewhere` alone, and the set is 14 pictures.
+//
 //   CHROME=… node test/your-browser-step-failed-shots.mjs [out]    (needs pill/target/release/pill-hub and the stand-ins)
 
 import { execFileSync } from "node:child_process";
@@ -58,7 +61,7 @@ async function sheet(app, mode) {
 }
 
 for (const [view, width, height, finger] of VIEWS)
-  for (const at of [true, false]) {
+  for (const at of view === "phone" ? [false] : [true, false]) {
     const app = await openApp({ width, height, hover: !finger, plugins: true, studioOs: "macOS 26.1" });
     try {
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
