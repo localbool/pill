@@ -5628,6 +5628,9 @@ impl Runner {
         }
         self.tokens.clear_holds_work_for([thread]);
         self.slots_moved_away(thread);
+        // Nor is its word taken any more of a call made there between turns:
+        // it neither gives one up nor says one has its answer.
+        self.tools.ops().node_gone(thread);
         // Nor is anything noted as given to a turn of it there: what one
         // was made ready with, and never sent, included.
         self.skill_grants.give(&node, thread, None, &[]);

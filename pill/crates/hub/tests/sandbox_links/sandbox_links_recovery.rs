@@ -12,6 +12,9 @@
 //!   past its time to live it is let go with one note.
 //! - A sandbox that outlives a rollback of the hub's databases sends again
 //!   what the hub lost of its threads, and goes on from there.
+//! - A thread at rest whose sandbox is let go for good, and a helper that
+//!   ran over its link, is told what an `op_wait` it made there between
+//!   turns waited for or took, never only with its next turn.
 //! - A terminal's shell open in a sandbox with no turn has it reached again
 //!   after a hub restart too, its server never restarted for it.
 //!
@@ -35,7 +38,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
-use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome, HUB_RESTORE_RECENT_MS, THREAD_BASES_FEATURE, WIRE_VERSION};
+use pill_proto::wire::{Ack, Applied, AskHarness, Carries, EntryFrame, HarnessAnswer, Hello, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnEnd, TurnMark, TurnOutcome, CONSULT_DETACH_FEATURE, HUB_RESTORE_RECENT_MS, THREAD_BASES_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION};
 use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, TurnId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -124,8 +127,8 @@ struct Conn {
 /// The stand-in sandbox server: takes `/ws` only with the secret put in the
 /// sandbox its key names, and only while the provider is not `down`; says
 /// hello as a node does and hands each welcomed link to the test. It takes
-/// terminals where `shells` is beside it, and is of the release `version`
-/// there says, else the hub's.
+/// terminals where `shells` is beside it, consults' own entries where
+/// `consults` is, and is of the release `version` there says, else the hub's.
 async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     std::fs::write(here.join("port"), listener.local_addr().unwrap().port().to_string()).unwrap();
@@ -183,7 +186,7 @@ async fn sandboxd(here: &Path) -> mpsc::UnboundedReceiver<Conn> {
                     wire: WIRE_VERSION,
                     min_version: None,
                     max_version: None,
-                    features: ["gateway_tunnel", THREAD_BASES_FEATURE].into_iter().chain(here.join("shells").exists().then_some(TERMINAL_PTY_FEATURE)).map(str::to_owned).collect(),
+                    features: ["gateway_tunnel", THREAD_BASES_FEATURE].into_iter().chain(here.join("shells").exists().then_some(TERMINAL_PTY_FEATURE)).chain(here.join("consults").exists().then_some([THREAD_ENTRY_FEATURE, CONSULT_DETACH_FEATURE]).into_iter().flatten()).map(str::to_owned).collect(),
                     node: IdGen::new().id(1),
                     key: "a-sandbox-servers-own-key".into(),
                     engine: "stand-in".into(),
@@ -1553,6 +1556,161 @@ async fn a_link_helpers_turn_ends_when_its_link_is_let_go() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(s.hub.transcripts.view(&helper).is_some_and(|v| v.link.is_none()), "no longer its link's");
+}
+
+impl Conn {
+    /// `thread` calls the hub's `tool` over this link, as call `call`.
+    async fn tool(&mut self, thread: &ThreadId, call: &str, tool: &str, arguments: serde_json::Value) {
+        self.send(&NodeFrame::ToolCall(ToolCallFrame { call: call.to_owned(), thread: thread.clone(), tool: tool.to_owned(), arguments, at: now_ms() })).await;
+    }
+
+    /// The answer to `call`, nothing said of it to the hub.
+    async fn result(&mut self, call: &str) -> ToolResult {
+        self.until("the tool's answer", |f| match f {
+            HubFrame::ToolResult(result) if result.call == call => Some(result.clone()),
+            _ => None,
+        })
+        .await
+    }
+}
+
+/// A thread whose turn is over asks for the outcome of a consult it began in
+/// it, over its sandbox's link, with no turn running.
+struct Waits {
+    s: Setup,
+    _tick: tokio::task::JoinHandle<()>,
+    conn: Conn,
+    /// Whose sandbox it is.
+    thread: ThreadId,
+    /// Who waits: the thread, or its helper over the same link.
+    asker: ThreadId,
+    /// The machine the consult runs on, and its job there.
+    laptop: StandIn,
+    job: AskHarness,
+    consult: String,
+}
+
+/// `laptop` answers the consult's `job`.
+async fn settles(laptop: &mut StandIn, job: &AskHarness) {
+    let answer = HarnessAnswer { id: job.id.clone(), text: Some("Outer first.".into()), error: None, node_trouble: false, ..HarnessAnswer::default() };
+    laptop.send(&NodeFrame::HarnessAnswer(answer)).await;
+}
+
+const ASKED_MODEL: &str = "test-model-x";
+
+impl Waits {
+    /// `by_helper`: a helper of the thread's, run over its link, is who
+    /// asks and waits. No away wait of the link's comes within the test.
+    async fn open(name: &str, by_helper: bool) -> Waits {
+        let mut s = setup(name, |config| {
+            quick(config);
+            config.node_away_ms = 600_000;
+        })
+        .await;
+        let _tick = ticking(&s.clock);
+        std::fs::write(s.here.join("consults"), "").unwrap();
+        s.member.harness("claude-code");
+        s.member.done("account.add", json!({ "name": "Plain", "kind": "key", "provider": "custom", "format": "chat", "address": "https://models.example/v1", "credential": "plain-key", "models": {} }));
+        s.member.done("model.add", json!({ "name": ASKED_MODEL, "names": { "harnesses": [{ "harness": "claude-code", "name": ASKED_MODEL }] }, "accounts": ["Plain"] }));
+        let node: NodeId = IdGen::new().id(now_ms());
+        s.member.done("node.pair", json!({ "id": node, "name": "the laptop", "public_key": pill_hub::keys::digest("the laptop's key") }));
+        let mut laptop = StandIn::welcomed_asking(&format!("ws://{}", s.hub.node_address()), node.as_str(), "the laptop's key", &["claude-code"]).await;
+
+        let thread = s.thread("Waits at rest");
+        let (mut conn, seq) = s.turn_open(&thread, "Start").await;
+        let asker = if by_helper { link_helper(&s, &mut conn, &thread).await } else { thread.clone() };
+        conn.tool(&asker, "c-ask", "consult_model", json!({ "question": "Which lock first?", "model": ASKED_MODEL, "harness": "claude-code", "blocking": false })).await;
+        let asked = conn.result("c-ask").await;
+        assert_eq!(asked.error, None, "{asked:?}");
+        let said: serde_json::Value = serde_json::from_str(&asked.content).unwrap();
+        let consult = said["consult_id"].as_str().unwrap_or_else(|| panic!("no consult: {said}")).to_owned();
+        conn.send(&NodeFrame::Applied(Applied { id: asked.id.clone(), ok: true, error: None, stopped: false, rotated: false })).await;
+        let job = laptop
+            .until("the consult's job", |f| match f {
+                HubFrame::AskHarness(ask) if ask.id.starts_with("ask:consult:") => Some(ask.clone()),
+                _ => None,
+            })
+            .await;
+        if by_helper {
+            conn.finish(&asker, 1).await;
+        }
+        let last = conn.finish(&thread, seq).await;
+        s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+        wait_for("whoever asks to be at rest", || s.hub.transcripts.view(&asker).is_some_and(|v| !v.turn_open)).await;
+        let at_rest = tokio::time::Instant::now() + WITHIN;
+        while s.state(&asker) == "running" {
+            assert!(tokio::time::Instant::now() < at_rest, "the asker's turn was left running");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        conn.tool(&asker, "c-wait", "op_wait", json!({ "id": consult, "wait_ms": 120_000 })).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Waits { s, _tick, conn, thread, asker, laptop, job, consult }
+    }
+
+    /// The wait answers with the outcome, its node saying nothing of it, and
+    /// nothing is said into the thread.
+    async fn answered(&mut self) {
+        let result = self.conn.result("c-wait").await;
+        let said: serde_json::Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!((said["status"].as_str(), said["answer"].as_str()), (Some("done"), Some("Outer first.")), "{said}");
+        self.s.hub.settle().await;
+        let asker = self.asker.clone();
+        assert!(!self.s.queued(&asker).contains(&self.consult), "held for its node's word");
+    }
+}
+
+/// #88513 P2-1: a thread at rest whose sandbox is let go for good (its
+/// member stopped it, or its provider lost it) is told what an `op_wait` it
+/// made there between turns took, or still waited for: its link is no longer
+/// among what any away wait looks at, and nothing over it says so. Once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_between_turns_is_let_go_with_its_sandbox_and_its_thread_told() {
+    for (how, in_flight) in [("stopped", true), ("stopped", false), ("lost", true), ("lost", false)] {
+        let mut w = Waits::open(&format!("sbx-wait-{how}-{in_flight}"), false).await;
+        let (thread, sandbox) = (w.thread.clone(), w.conn.sandbox.clone());
+        if !in_flight {
+            settles(&mut w.laptop, &w.job).await;
+            w.answered().await;
+        }
+        if how == "stopped" {
+            w.s.member.done("sandbox.stop", json!({ "provider": w.s.provider.id, "sandbox": sandbox, "kill": true }));
+        } else {
+            let links = w.s.hub.sandbox_links.clone();
+            std::fs::remove_dir_all(w.s.here.join("boxes").join(&sandbox)).unwrap();
+            drop(w.conn);
+            wait_for("the dropped link to be seen", || links.live(&thread).is_none()).await;
+            assert!(links.redial_for_tests(&thread, &w.s.provider, EnsureOpts::default()).await.is_err(), "{how}: found gone");
+        }
+        assert!(w.s.hub.sandbox_links.binding(&thread).is_none_or(|b| b.sandbox_id != sandbox), "{how}: let go");
+        w.s.hub.settle().await;
+        if in_flight {
+            settles(&mut w.laptop, &w.job).await;
+        }
+        // Woken for it, in a sandbox made for that turn.
+        let mut fresh = w.s.dialled().await;
+        assert_ne!(fresh.sandbox, sandbox);
+        let (turn, last) = fresh.run(&thread).await;
+        assert!(turn.message.text.contains("Outer first.") && turn.message.text.contains(&w.consult), "{how}, in flight {in_flight}: {}", turn.message.text);
+        w.s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+        fresh.hands_no_turn_of(&thread, Duration::from_millis(1_500)).await;
+    }
+}
+
+/// #88513 P2-1: a helper that ran over the link, at rest, is told too as its
+/// thread's sandbox is let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_helpers_wait_between_turns_is_let_go_with_its_threads_sandbox() {
+    let mut w = Waits::open("sbx-wait-helper", true).await;
+    let (helper, sandbox) = (w.asker.clone(), w.conn.sandbox.clone());
+    w.s.member.done("sandbox.stop", json!({ "provider": w.s.provider.id, "sandbox": sandbox, "kill": true }));
+    assert!(w.s.hub.transcripts.view(&helper).is_some_and(|v| v.link.is_none()), "no longer its link's");
+    w.s.hub.settle().await;
+    settles(&mut w.laptop, &w.job).await;
+    let until = tokio::time::Instant::now() + WITHIN;
+    while !w.s.member.thread(helper.as_str()).0.to_string().contains("Outer first.") {
+        assert!(tokio::time::Instant::now() < until, "the helper was never told: {}", w.s.member.thread(helper.as_str()).0);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// Config for the drop-loop tests: the away wait comes a few seconds after

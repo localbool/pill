@@ -5760,6 +5760,17 @@ impl SandboxLinks {
         }
     }
 
+    /// `thread` is on no link any more, `link`, its own, let go for good. The
+    /// runner hears so where that is what ran it, a turn open or none
+    /// ([`Msg::LinkGone`]): of a thread at rest nothing else would tell it.
+    fn unlink(&self, thread: &ThreadId, link: &NodeId) {
+        let ran_there = self.transcripts.view(thread).and_then(|view| view.runner()).as_ref() == Some(link);
+        self.transcripts.set(thread, Meta::Link(None));
+        if ran_there {
+            let _ = self.runner.send(Msg::LinkGone { thread: thread.clone() });
+        }
+    }
+
     /// The helpers run over `link` are no longer its.
     /// A helper's turn running over it then (open, or handed and not
     /// begun) ends now, `why` its reason (HC-R2 FU-2 P2-A): nothing else
@@ -5780,7 +5791,7 @@ impl SandboxLinks {
                 let _ = self.runner.send(Msg::SandboxGone { thread: helper.clone(), turn, link: link.clone(), why: why.to_owned() });
             }
             if view.link.as_ref() == Some(link) {
-                self.transcripts.set(&helper, Meta::Link(None));
+                self.unlink(&helper, link);
             }
         }
         self.store.remove_helpers_of(link);
@@ -5840,7 +5851,7 @@ impl SandboxLinks {
             self.forget_upgrade_hold(&b.thread);
             let _ = self.keys.drop_secret(&b.secret_key);
             if self.transcripts.view(&b.thread).is_some_and(|v| v.link.as_ref() == Some(&b.link)) {
-                self.transcripts.set(&b.thread, Meta::Link(None));
+                self.unlink(&b.thread, &b.link);
             }
         }
         // What is `b`'s link's alone: it never comes back.
@@ -6038,7 +6049,7 @@ impl SandboxLinks {
         self.forget_reach_failures(thread);
         self.forget_stop_failed(thread);
         self.forget_upgrade_hold(thread);
-        self.transcripts.set(thread, Meta::Link(None));
+        self.unlink(thread, &b.link);
         self.forget_helpers(&b.link, end_turn.unwrap_or("the thread's sandbox is destroyed")).await;
         let _ = self.keys.drop_secret(&b.secret_key);
         if b.sandbox_id.is_empty() {

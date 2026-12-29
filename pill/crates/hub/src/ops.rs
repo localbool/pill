@@ -31,9 +31,10 @@
 //! or the call's turn ended with no word of it ([`HubOps::answer_dropped`],
 //! [`HubOps::turn_ended`]: the thread is told as it would have been). A call
 //! made between turns has no turn to end: what it took goes back too once
-//! its node is gone for good ([`HubOps::node_gone`]) or the work that made
-//! it is done ([`HubOps::work_done`]), so a thread at rest is told then,
-//! never only with its next turn. That is so of
+//! its node is gone for good, or back with no word of the thread
+//! ([`HubOps::node_gone`]), or the work that made it is done
+//! ([`HubOps::work_done`]), so a thread at rest is told then, never only
+//! with its next turn. That is so of
 //! - a job's end, not told yet or waiting in the thread's queue
 //!   (`hub.job_observed`);
 //! - a peer's answer the record queued as a message for its asker (its
@@ -69,7 +70,7 @@
 //! harness stops waiting in that very moment, or dies before it reads it, is
 //! not seen here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -611,7 +612,8 @@ enum CallTurn {
     /// ending gives it up, as one that may be that turn's.
     Unknown,
     /// None ran (a background sub-agent's, a call between turns): only its
-    /// thread parked or stopped gives it up, never a turn it was not in.
+    /// thread parked or stopped, or its node gone, gives it up, never a turn
+    /// it was not in.
     Between,
     /// This turn ran.
     In(TurnId),
@@ -829,7 +831,13 @@ impl HubOps {
     /// long as it may be: no call it made between turns is waited for there
     /// any more. Those in flight are given up, and what the answers on their
     /// way took goes back ([`Taken`]). A call made in a turn is left to that
-    /// turn's end, which the runner says itself.
+    /// turn's end, which the runner says itself; one whose turn could not be
+    /// read ([`CallTurn::Unknown`]) is not: whatever turn it was, its node is
+    /// gone.
+    ///
+    /// Said once the node has been away as long as it may, once it is back
+    /// with no word of the thread (started again), and as the thread leaves
+    /// a sandbox let go or a server for good.
     pub fn node_gone(&self, thread: &ThreadId) {
         let not_in_a_turn = |made: &CallTurn| !matches!(made, CallTurn::In(_));
         for ((of, _), call) in self.calls().iter() {
@@ -840,12 +848,27 @@ impl HubOps {
         self.give_back(thread, |_| false, not_in_a_turn);
     }
 
+    /// The threads with something [`HubOps::node_gone`] would let go of: a
+    /// call in flight not known to be a turn's, or what one's answer took.
+    pub fn resting(&self) -> HashSet<ThreadId> {
+        let in_a_turn = |made: &CallTurn| matches!(made, CallTurn::In(_));
+        // Calls first: one that answers meanwhile is found by its answer.
+        let mut resting: HashSet<ThreadId> = self.calls().iter().filter(|(_, call)| !in_a_turn(&call.turn)).map(|((of, _), _)| of.clone()).collect();
+        resting.extend(self.answered().iter().filter(|(_, answered)| !in_a_turn(&answered.turn) && !answered.taken.is_empty()).map(|((of, _), _)| of.clone()));
+        resting
+    }
+
     /// The background work `thread` held is done, and with it whoever made
-    /// its calls between turns: the node said so after its word of every
-    /// answer it handed one, so what an answer it said nothing of took goes
-    /// back ([`Taken`]). A call still in flight is left be: its node gives
-    /// it up itself, and it may be the first of a turn the record has not
-    /// started yet.
+    /// its calls between turns: what an answer the node has said nothing of
+    /// took goes back ([`Taken`]). A node says how its threads stand ahead
+    /// of its word of the answers it took, so that word may still be on its
+    /// way: the thread is then told what it had already, a duplicate being
+    /// better than a loss.
+    ///
+    /// A call still in flight is left be: its node gives it up itself, and
+    /// it may be the first of a turn the record has not started yet. So is
+    /// what one whose turn could not be read ([`CallTurn::Unknown`]) took:
+    /// it may be a running turn's, whose end gives it back.
     pub fn work_done(&self, thread: &ThreadId) {
         self.give_back(thread, |_| false, |made| *made == CallTurn::Between);
     }
@@ -868,6 +891,15 @@ impl HubOps {
         });
         // Given back with the answers' lock let go of.
         drop(back);
+    }
+
+    /// `thread`'s call `call`, made between turns and in flight for as long
+    /// as what this gives is kept: whether it was given up. Tests alone.
+    #[cfg(test)]
+    pub(crate) fn in_flight_between_turns(&self, thread: &ThreadId, call: &str) -> watch::Receiver<bool> {
+        let held = self.hold(thread, call);
+        self.calls().get_mut(&held.key).expect("kept").turn = CallTurn::Between;
+        held.rx.clone()
     }
 
     /// `thread`'s call `call` is done: what was kept of it goes.
@@ -2514,6 +2546,7 @@ mod tests {
             held
         };
         ops.answer_dropped(&thread, "c2");
+        drop((held, between));
         for over in ["node gone", "work done"] {
             let ends = |of: &ThreadId| if over == "node gone" { ops.node_gone(of) } else { ops.work_done(of) };
             let question = |what: &str| format!("{over}, {what}");
@@ -2524,10 +2557,13 @@ mod tests {
             ops.answers_with(&in_turn, Vec::new(), vec![Taken::Peer(take(&question("in a turn")))]);
             let unsaid = made("unsaid", CallTurn::Between);
             ops.answers_with(&unsaid, vec![LetGo::Peer("q".into())], vec![Taken::Peer(take(&question("unsaid")))]);
+            drop((had, in_turn, unsaid));
             ends(&other);
             assert_eq!((ops.answers_on_their_way(), back()), (2, vec![]), "{over}: another thread's");
+            assert_eq!(ops.resting(), HashSet::from([thread.clone()]), "an answer's of no turn, though its call is done");
             ends(&thread);
             assert_eq!((ops.answers_on_their_way(), back()), (2, vec![question("unsaid")]), "what the record holds may still be let go");
+            assert_eq!(ops.resting(), HashSet::new(), "{over}: nothing more to give back, a turn's own aside");
             ends(&thread);
             assert_eq!(back(), Vec::<String>::new(), "{over}: once");
             ops.answer_taken(&thread, "in a turn");
@@ -2656,6 +2692,7 @@ mod tests {
         let left = in_turn(&ops, &thread, "c6", CallTurn::Between);
         ops.node_gone(&other);
         assert!(!left.given_up() && !between.given_up(), "another thread's node");
+        assert_eq!(ops.resting(), HashSet::from([thread.clone()]), "a call in flight of no turn; {other}'s is its turn's");
         ops.node_gone(&thread);
         assert!(left.given_up() && between.given_up() && !in_next.given_up(), "nobody waits for them; a turn's own end is its own");
         ops.turn_ended(&thread, None);

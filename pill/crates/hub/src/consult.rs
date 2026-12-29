@@ -1002,7 +1002,7 @@ impl Op {
     fn detach(&self) -> Detach {
         let mut state = self.state();
         if let Some(outcome) = state.outcome.clone() {
-            state.had();
+            self.have(state);
             return Detach::Settled(outcome);
         }
         if state.stopping {
@@ -1010,6 +1010,20 @@ impl Op {
         }
         state.detached = true;
         Detach::Detached
+    }
+
+    /// Its outcome is had for certain ([`OpState::had`]), under the look
+    /// `state` that found it. Where it was nobody's, or an answer's on its
+    /// way, the settled consult waiting to say it looks again now, never
+    /// only once a waiter lets go. Whether whoever has it is the first to.
+    fn have(&self, mut state: std::sync::MutexGuard<'_, OpState>) -> bool {
+        let waited_on = matches!(state.delivery, Delivery::Open | Delivery::Held { .. });
+        let first = state.had();
+        drop(state);
+        if waited_on {
+            self.idle.notify_one();
+        }
+        first
     }
 
     /// Marks it stopping, where `blocking_only` asks for one whose call
@@ -1102,16 +1116,9 @@ impl Waiter {
     /// (taken by another waiter, or said into its thread): the first to
     /// take it delivers it, so it is never said twice.
     pub fn take(&self) -> Option<(Value, bool)> {
-        let mut state = self.op.state();
+        let state = self.op.state();
         let outcome = state.outcome.clone()?;
-        let held = matches!(state.delivery, Delivery::Held { .. });
-        let first = state.had();
-        drop(state);
-        // An answer held it: the settled consult waiting on that hold looks
-        // again now, not only once this waiter lets go.
-        if held {
-            self.op.idle.notify_one();
-        }
+        let first = self.op.have(state);
         Some((outcome, !first))
     }
 
@@ -1188,8 +1195,7 @@ impl TakenConsult {
     /// Its thread has it: it is never said into it too.
     pub fn delivered(mut self) {
         if let Some(op) = self.op.take() {
-            op.state().had();
-            op.idle.notify_one();
+            op.have(op.state());
         }
     }
 }
@@ -3923,6 +3929,28 @@ mod tests {
         let says = tokio::time::timeout(Duration::from_secs(5), delivering).await.expect("told by the take");
         assert!(!says, "had by the waiter: never said into the thread too");
         drop((held, waiter));
+    }
+
+    /// The same of one nobody had yet, by a waiter that stays attached or
+    /// by its own call's wait running out just as it settled.
+    #[tokio::test]
+    async fn an_outcome_taken_first_tells_the_consult_at_once() {
+        let a = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        for by_detach in [false, true] {
+            let op = op("cst_1", &a, false);
+            op.publish(json!({ "status": "done" }));
+            let waiter = op.attach();
+            let mut delivering = Box::pin(op.delivers_itself());
+            assert!(tokio::time::timeout(Duration::from_millis(50), &mut delivering).await.is_err(), "a waiter is attached: it waits");
+            if by_detach {
+                assert_eq!(op.detach(), Detach::Settled(json!({ "status": "done" })));
+            } else {
+                assert_eq!(waiter.take().map(|(_, already)| already), Some(false));
+            }
+            let says = tokio::time::timeout(Duration::from_secs(5), delivering).await.expect("told at once");
+            assert!(!says, "by detach {by_detach}: had, never said into the thread too");
+            drop(waiter);
+        }
     }
 
     /// A wait still attached as an outcome held is given back is woken for

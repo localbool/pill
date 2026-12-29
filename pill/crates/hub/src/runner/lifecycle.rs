@@ -3391,15 +3391,23 @@ impl Runner {
 
     /// A node that came back on `connection` has had its time to say again
     /// what its threads hold: what it said nothing of holds nothing there
-    /// now (its harness went with a restart, say), and is let go. On a
-    /// connection that has gone since, nothing: the next one, or its going
-    /// for good ([`Runner::on_away`]), settles it.
-    pub(super) fn on_word_due(&self, node: &NodeId, connection: u64) {
+    /// now (its harness went with a restart, say), and is let go. Nor does
+    /// anybody there wait for the calls such a thread made between turns:
+    /// they are given up, and what they took goes back
+    /// ([`crate::ops::HubOps::node_gone`]). On a connection that has gone
+    /// since, nothing: the next one, or its going for good
+    /// ([`Runner::on_away`]), settles it.
+    pub(super) fn on_word_due(&mut self, node: &NodeId, connection: u64) {
         if self.outbox.connection(node) != Some(connection) {
             return;
         }
         for thread in self.tokens.clear_unconfirmed(connection) {
             self.ask_again(&thread);
+        }
+        if self.resting_unsaid.get(node).is_some_and(|(on, _)| *on == connection) {
+            for thread in self.resting_unsaid.remove(node).into_iter().flat_map(|(_, resting)| resting) {
+                self.tools.ops().node_gone(&thread);
+            }
         }
     }
 

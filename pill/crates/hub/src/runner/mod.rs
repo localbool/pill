@@ -441,6 +441,12 @@ pub enum Msg {
     /// member killed it, or removed its provider): the turn ends, failed.
     /// Only `turn`, the one running when it went: never a newer one.
     SandboxGone { thread: ThreadId, turn: Option<pill_proto::TurnId>, link: NodeId, why: String },
+    /// The cloud sandbox link the thread ran over is let go for good, a turn
+    /// open there or none, and the thread is on it no longer: no away wait
+    /// of the link's finds it ([`Runner::on_away`]), so what its calls made
+    /// between turns took is given back now
+    /// ([`crate::ops::HubOps::node_gone`]).
+    LinkGone { thread: ThreadId },
     /// A harness's usage-limit watch looks again ([`crate::limit_watch`]):
     /// on its cadence (`periodic`, which arms the next look), or at once
     /// after a change in the record (`back`: an account or model said to
@@ -589,6 +595,7 @@ impl Msg {
             Msg::SandboxFailed { .. } => "msg:sandbox_failed",
             Msg::SandboxFull { .. } => "msg:sandbox_full",
             Msg::SandboxGone { .. } => "msg:sandbox_gone",
+            Msg::LinkGone { .. } => "msg:link_gone",
             Msg::LimitWatch { .. } => "msg:limit_watch",
             Msg::LimitProbe { .. } => "msg:limit_probe",
             Msg::LimitResume { .. } => "msg:limit_resume",
@@ -1093,6 +1100,11 @@ pub(crate) struct Runner {
     /// [`CLOSING_TTL`], whichever is first: never held longer. The flag is
     /// whether a withheld hand-over was said in the log yet (once each).
     pub closing_nodes: HashMap<NodeId, (tokio::time::Instant, bool)>,
+    /// Of each node back on a connection, its threads with a call made
+    /// between turns that it may have lost ([`crate::ops::HubOps::resting`]),
+    /// until it says there that one runs a turn or holds work, or its time
+    /// to say so is over ([`Runner::on_word_due`]).
+    pub resting_unsaid: HashMap<NodeId, (u64, std::collections::HashSet<ThreadId>)>,
     /// The cross-project pulse each of the owner's own threads outside
     /// projects was last handed, and when ([`cross_pulse_due`]). In memory
     /// only: a hub started again tells each one again on its next turn.
@@ -2008,7 +2020,17 @@ impl Runner {
                     // were set waiting as it was welcomed, before any frame
                     // of it was read, so a word it said before this was
                     // taken is never waited on again.
-                    if let Some(connection) = await_word_conn {
+                    // So are the calls its threads made between turns: a
+                    // node started again has nobody waiting for them, and
+                    // has nothing to say of those threads either.
+                    let resting: std::collections::HashSet<ThreadId> = self.tools.ops().resting().into_iter().filter(|thread| self.transcripts.view(thread).is_some_and(|view| view.held_by(&node))).collect();
+                    let word_conn = await_word_conn.or((!resting.is_empty()).then_some(conn));
+                    if resting.is_empty() {
+                        self.resting_unsaid.remove(&node);
+                    } else {
+                        self.resting_unsaid.insert(node.clone(), (conn, resting));
+                    }
+                    if let Some(connection) = word_conn {
                         if self.outbox.connection(&node) == Some(connection) {
                             let wait = WORD_SETTLE.min(Duration::from_millis(self.config.node_away_ms));
                             self.later(wait, Msg::WordDue { node: node.clone(), connection });
@@ -2180,6 +2202,7 @@ impl Runner {
                     if !self.outbox.connected(&node) {
                         self.closing_nodes.remove(&node);
                         self.back_live.remove(&node);
+                        self.resting_unsaid.remove(&node);
                         self.up_on.remove(&node);
                         self.spoken_on.remove(&node);
                         self.chunked.orphan_sweeps.remove(&node);
@@ -2299,6 +2322,14 @@ impl Runner {
                         // never says it: a thread with a process there may hold
                         // some, so it is held until that node is updated.
                         let holds_background = if self.holds_background_nodes.contains(&node) { frame.holds_background } else { frame.state != wire::LiveState::Asleep };
+                        // Whoever made its calls between turns may still
+                        // wait there: they are not let go of for its node
+                        // having come back.
+                        if frame.state == wire::LiveState::Running || frame.holds_work || holds_background {
+                            if let Some((_, resting)) = self.resting_unsaid.get_mut(&node) {
+                                resting.remove(&frame.thread);
+                            }
+                        }
                         // Work a node that keeps slots draining can leave
                         // draining (NH-3): a move over it is never held.
                         let drains = self.draining_nodes.contains(&node) && self.transcripts.runs_on_harness(&frame.thread).is_some_and(|harness| pill_proto::wire::drain_caps(&harness).can_drain());
@@ -2478,6 +2509,7 @@ impl Runner {
                     }
                 }
                 Msg::SandboxFull { thread, provider, limits, why } => Box::pin(self.on_sandbox_full(thread, provider, limits, why)).await,
+                Msg::LinkGone { thread } => self.tools.ops().node_gone(&thread),
                 // As a node that stays away: the turn's end, should its
                 // sandbox still send one, is this turn's alone, and the
                 // thread takes its next message in a fresh sandbox.

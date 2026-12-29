@@ -4159,7 +4159,8 @@ async fn a_row_written_with_no_events_is_still_asked_for_by_a_reconcile() {
 /// machine it lived on, where it last ran noted first for one from before
 /// that was kept. Taken up only after the thread was placed again (its row
 /// names the machine it is noted on), it takes nothing back; nor does one
-/// that let go of no machine (`node: false`).
+/// that let go of no machine (`node: false`). Freed, the calls it made there
+/// between turns are waited for no longer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     use crate::transcripts::Host;
@@ -4180,6 +4181,9 @@ async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     let view = || hub.transcripts.view(&thread).unwrap();
     assert_eq!((view().node, view().last_host), (Some(lives.clone()), None), "the premise: a thread from before `last_host`");
 
+    // A call it made there between turns still waits for its answer.
+    let waits = hub.tools.ops().in_flight_between_turns(&thread, "c-wait");
+
     // Placed again since: its row names the machine too.
     names(Some(&lives));
     moved(true);
@@ -4190,9 +4194,11 @@ async fn a_moves_let_go_frees_a_thread_unless_it_was_placed_again_since() {
     moved(false);
     hub.settle().await;
     assert_eq!(view().node, Some(lives.clone()), "only a target or folders were let go of");
+    assert!(!*waits.borrow(), "its machine still waits for it");
 
     moved(true);
     hub.settle().await;
+    assert!(*waits.borrow(), "given up: that machine's word of it is taken no more");
     assert_eq!((view().node, view().last_host), (None, Some(Host::Node(lives.clone()))));
     assert!(view().host_changed(&Host::Node(node('B'))), "its next machine makes it, its conversation carried");
     hub.stop().await;

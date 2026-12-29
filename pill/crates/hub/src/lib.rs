@@ -1487,6 +1487,7 @@ impl Hub {
             back_live: HashMap::new(),
             up_on: HashMap::new(),
             closing_nodes: HashMap::new(),
+            resting_unsaid: HashMap::new(),
             cross_pulse_sent: HashMap::new(),
             project_pulse_sent: HashMap::new(),
             project_pulses_pending: HashMap::new(),

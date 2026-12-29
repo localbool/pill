@@ -55,7 +55,8 @@
 //!     `op_wait` took is the thread's once its node has the answer: refused
 //!     there, or the turn over with no word of it, the consult says it into
 //!     the thread, once. So it does for a wait made between turns, once its
-//!     node is gone for good or the work that made it is done.
+//!     node is gone for good, or back with no word of it, or the work that
+//!     made it is done.
 //! 12. Phase 2 (warm sessions): on a node that says
 //!     `consult_warm_session`, a consult's job asks its session kept, in the
 //!     consults' own lane; a follow-up goes on in the session its node
@@ -1754,6 +1755,73 @@ async fn an_outcome_answered_between_turns_wakes_the_thread_once_its_node_is_gon
     let client = &mut w.client;
     wait("the outcome, told to the thread", SOON, || client.thread(thread.as_str()).0["queued"].to_string().contains("Outer first.").then_some(()));
     w.reconnect().await;
+    let woken = w.node.turn_of(&thread).await;
+    assert!(woken.message.text.contains("Outer first.") && woken.message.text.contains(&id), "{}", woken.message.text);
+    w.begin(&woken).await;
+    w.end().await;
+    w.node.none_delivered(&thread, &id, Duration::from_secs(2)).await;
+}
+
+/// 11. The same, its node started again and back well within its away wait,
+/// with nothing to say of the thread: nobody there waits any more, so the
+/// thread is told a little after, once. Where the node is the one that
+/// asked (its line alone dropped), it says the work is held still, and the
+/// answer is left to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outcome_answered_between_turns_wakes_the_thread_once_its_node_is_back_without_it() {
+    for started_again in [true, false] {
+        let features = [DETACHING, &[pill_proto::wire::HOLDS_BACKGROUND_FEATURE]].concat();
+        let mut w = World::open(&format!("consult-between-node-back-{started_again}"), &features).await;
+        let (id, result) = w.answered_between_turns().await;
+        let thread = w.thread.clone();
+        w.node.line.take().expect("connected").close().await;
+        w.reconnect().await;
+        if started_again {
+            let woken = w.node.turn_of(&thread).await;
+            assert!(woken.message.text.contains("Outer first.") && woken.message.text.contains(&id), "{}", woken.message.text);
+            w.begin(&woken).await;
+            w.end().await;
+        } else {
+            w.holds_work(true).await;
+            // Past the time it has to say so (`WORD_SETTLE`, 5 s).
+            w.node.none_delivered(&thread, &id, Duration::from_secs(8)).await;
+            w.node.stand().applied(&result.id).await;
+            w.holds_work(false).await;
+        }
+        w.node.none_delivered(&thread, &id, Duration::from_secs(2)).await;
+    }
+}
+
+/// 11. An `op_wait` made between turns still in flight as its node is
+/// started again: it is given up a little after, taking nothing, so what
+/// it waited for comes into the thread as it settles, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_between_turns_is_given_up_once_its_node_is_back_without_it() {
+    let mut w = World::open("consult-between-wait-node-back", DETACHING).await;
+    w.run("Plan the locking").await;
+    let thread = w.thread.clone();
+    // The consult runs on another machine: connected longer once the
+    // thread's own has come back, so a job any node may run goes to it.
+    let (other_id, other_key) = w.hub.pair("the desktop");
+    let mut other = Node { line: Some(hello(&w.hub, &other_id, &other_key, &w.features).await), held: Vec::new() };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    w.node.line.take().expect("connected").close().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    w.reconnect().await;
+    let call = w.consult(json!({ "question": "Which lock first?", "model": MODEL, "harness": "claude-code", "blocking": false })).await;
+    let id = w.answer_of(&call, QUICK).await["consult_id"].as_str().unwrap().to_owned();
+    let job = other.job().await;
+    w.end().await;
+    let wait = w.tool("op_wait", json!({ "id": id, "wait_ms": 120000 })).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    w.node.line.take().expect("connected").close().await;
+    w.reconnect().await;
+    let cut = w.node.result_unsaid(&wait, QUICK).await;
+    let said: Value = serde_json::from_str(&cut.content).unwrap();
+    assert_eq!(said["status"].as_str(), Some("still_running"), "given up long before its wait was over: {said}");
+    w.node.refuses(&cut).await;
+    other.answer(&job, Some("Outer first."), None).await;
     let woken = w.node.turn_of(&thread).await;
     assert!(woken.message.text.contains("Outer first.") && woken.message.text.contains(&id), "{}", woken.message.text);
     w.begin(&woken).await;
