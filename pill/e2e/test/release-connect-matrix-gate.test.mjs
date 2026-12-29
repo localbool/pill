@@ -23,6 +23,13 @@ const TIER1 = resolve(here, "../integration-connect-matrix.mjs");
 const MACOS = resolve(here, "../scripts/integration-matrix-macos.sh");
 const PILL = resolve(here, "../..");
 
+/** Whether the app says `words` (its English catalog's, placeholders as `{name}`) where `code` in `file` asks for `key`. */
+const appSays = (file, code, key, words) => {
+  const src = (f) => readFileSync(resolve(PILL, "client/app/src", f), "utf8");
+  assert.ok(src(`settings/integrations/${file}`).includes(`${code}t("settingsInline.${key}"`), `${file}: ${code}${key}`);
+  assert.ok(src("i18n/catalogs/en/settingsInline.ts").includes(`\n  ${JSON.stringify(key)}: ${JSON.stringify(words)},\n`), `${key}: ${words}`);
+};
+
 /** Shell programs in `dir` that anyone may run: each only fails, or is `body`. */
 const putBins = (dir, names, body = "exit 1") => {
   mkdirSync(dir, { recursive: true });
@@ -739,7 +746,7 @@ test("Tier 2 pairsAway: a phone says where to pair, and is a breach where it off
   assert.match(away({ pair: true }), /offers to pair from here/);
   for (const notes of [[], ["Something else."]]) assert.match(away({ notes }), /does not say where/);
   // The words are the app's own: changed there alone, every phone would be a breach.
-  assert.match(readFileSync(join(PILL, "client/app/src/settings/integrations/ExtensionPairSetup.tsx"), "utf8"), /awaySays = [^\n]*`Open Pill on \$\{machine\} to connect its \$\{browser\}\.`/);
+  appSays("ExtensionPairSetup.tsx", "awaySays = (machine: string, browser: string): string => ", "extensionPairSetup.openPillConnect", "Open Pill on {machine} to connect its {browser}.");
 });
 
 test("Tier 2 markSent/machineBlocked: a failed or missing read counts as blocked, a failed mark reads from 0", async () => {
@@ -1351,8 +1358,7 @@ test("Tier 2: options the sheet says did not load are asked for again, before an
   const raced = { ...clockPage(t, () => true), run: async (x) => !x.includes("click()") && !looks++ };
   assert.deepEqual(await optionsIn(raced, { pause: 0 }), { ms: 0, settled: true, retries: 0, lost: false });
   // The words are the app's own: changed there alone, the fault would be read as a form again.
-  const app = readFileSync(resolve(PILL, "client/app/src/settings/integrations/SetupSheet.tsx"), "utf8");
-  assert.ok(app.includes(`const lost = ${JSON.stringify(OPTIONS_LOST)};`));
+  appSays("SetupSheet.tsx", "const lost = () => ", "setupSheet.signOptionsDidNotLoad", OPTIONS_LOST);
 });
 
 test("Tier 2: options refused at once while the line to the hub is down are tried for 30 s, however fast each is refused", async (t) => {
