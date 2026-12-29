@@ -317,7 +317,8 @@ for (const [view, width, height, finger] of VIEWS) {
           await check(name, at, { says, never: [] });
           await whole(name, at);
           // The pair the mark is for, as a phone's line has it: each breaks after `archive/`, the one with a space too.
-          if (ask === clears && view === "phone") {
+          // Chrome's alone: WebKit's letters are wider (7.2px to 7), and there `archive/` starts the next row in both.
+          if (ask === clears && view === "phone" && page === app) {
             const broken = await page.run(`(() => { const lines = [...(${at}).querySelector('.rbk-code diffs-container').shadowRoot.querySelectorAll('[data-line]')]; const top = (l, i) => { const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT); let from = 0; while (w.nextNode()) { const n = w.currentNode; if (i < from + n.data.length) { const r = document.createRange(); r.setStart(n, i - from); r.setEnd(n, i - from + 1); return Math.round(r.getBoundingClientRect().top); } from += n.data.length; } }; return [0, 4].map((i) => { const l = lines[i], t = l.textContent, a = t.indexOf('archive/'); return [top(l, 3) === top(l, a + 7), top(l, a + 7) < top(l, t.indexOf('old.csv')), l.hasAttribute('data-breaks')]; }); })()`);
             if (J(broken) !== J([[true, true, true], [true, true, false]])) wrong.push(`${name}-${tag}: the two lines do not both break after archive/, the first alone marked: ${J(broken)}`);
           }

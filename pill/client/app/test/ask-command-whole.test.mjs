@@ -70,7 +70,7 @@ for (const [width, height] of [
             { kind: "code", title: "The probe it runs", path: "probe.sh", text: words[1] },
             { kind: "code", title: "What it runs", text: words[2] },
           ],
-          parts: [{ id: "run", kind: "choice", question: "Run this?", options: [{ id: "yes", label: "Run it" }, { id: "no", label: "Not now" }] }],
+          parts: [{ id: "run", kind: "choice", question: "Run this?", options: [{ id: "yes", label: "Run it", consequence: "The reports are exported, then the folder is cleared." }, { id: "no", label: "Not now", consequence: "Nothing changes." }] }],
         }),
         "ask",
       );
