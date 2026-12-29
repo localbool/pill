@@ -27,6 +27,8 @@ use pill_proto::reads::TimeRange;
 use pill_proto::*;
 use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection};
+use serde::de::{Error as _, IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use serde_json::{json, Value};
 
 use crate::ctx::{self, no, not_allowed, R};
@@ -388,4 +390,272 @@ pub(crate) fn list(conn: &Connection, actor: &Actor, a: &OutwardListArgs) -> R<V
 pub(crate) fn max_rev(conn: &Connection) -> R<u64> {
     let rev: i64 = conn.query_row("SELECT COALESCE(MAX(rev), 0) FROM r_outward_action WHERE gone = 0", [], |row| row.get(0))?;
     Ok(rev.max(0) as u64)
+}
+
+/// The first action recorded of `kind` whose first reference is `reference`,
+/// whoever may see it. Only the rows that may name that reference are read,
+/// each by itself: those that hold it as this hub writes it, and those that
+/// escape anything, as JSON may write it otherwise only so. SQLite is asked for
+/// no JSON of them, as it would fail on a row that is none. One that does not
+/// read as an action is passed over where it names no such reference, or says
+/// plainly that it is another, and else fails the look, as it may be this one.
+pub(crate) fn first_of(conn: &Connection, kind: &str, reference: &str) -> R<Option<OutwardAction>> {
+    let sql = format!("SELECT body FROM {} WHERE gone = 0 AND (instr(body, ?) > 0 OR instr(body, '\\') > 0) ORDER BY id", crate::schema::table(RowKind::OutwardAction));
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let mut rows = stmt.query([serde_json::to_string(reference)?])?;
+    let mut first = None;
+    while let Some(row) = rows.next()? {
+        let body = row.get_ref(0)?.as_bytes().map_err(rusqlite::Error::from)?;
+        match serde_json::from_slice::<OutwardAction>(body) {
+            Ok(action) if first.is_none() && action.kind == kind && action.references.first().is_some_and(|said| said == reference) => first = Some(action),
+            Ok(_) => {}
+            Err(err) if names(&String::from_utf8_lossy(body), reference) && !is_another(body, kind, reference) => return Err(err.into()),
+            Err(_) => {}
+        }
+    }
+    Ok(first)
+}
+
+/// Whether `body`, JSON or not, holds `reference` as a string of its own,
+/// however that is escaped.
+fn names(body: &str, reference: &str) -> bool {
+    // In UTF-16, as JSON escapes: a pair of them may be one character.
+    let mut said: Vec<u16> = Vec::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(at) = rest.find('\\') {
+        said.extend(rest[..at].encode_utf16());
+        rest = &rest[at + 1..];
+        let unit = rest.strip_prefix('u').and_then(|hex| hex.get(..4)).filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+        if let Some(unit) = unit.and_then(|hex| u16::from_str_radix(hex, 16).ok()) {
+            said.push(unit);
+            rest = &rest[5..];
+        } else if let Some(escaped) = rest.chars().next() {
+            let meant = match escaped {
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                itself => itself,
+            };
+            said.extend_from_slice(meant.encode_utf16(&mut [0; 2]));
+            rest = &rest[escaped.len_utf8()..];
+        }
+    }
+    said.extend(rest.encode_utf16());
+    let this: Vec<u16> = format!("\"{reference}\"").encode_utf16().collect();
+    said.windows(this.len()).any(|said| said == this)
+}
+
+/// Whether a row that does not read as an action says all the same that it is
+/// of another kind, or of another first reference. What it leaves out, or says
+/// in no way it could have been written, says nothing. Nor does one that says
+/// either twice, or is no object, say anything at all.
+fn is_another(body: &[u8], kind: &str, reference: &str) -> bool {
+    let other = |said: Option<&Value>, this: &str| said.and_then(Value::as_str).is_some_and(|said| said != this);
+    serde_json::from_slice::<SaidOnce>(body).is_ok_and(|said| other(said.kind.as_ref(), kind) || other(said.references.as_ref().and_then(|all| all.get(0)), reference))
+}
+
+/// What a row says of its kind and its references, each at most once. A
+/// [`Value`] would keep the last of two and tell nobody.
+#[derive(Default)]
+struct SaidOnce {
+    kind: Option<Value>,
+    references: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for SaidOnce {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = SaidOnce;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object that says its kind and its references once")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<SaidOnce, A::Error> {
+                let mut said = SaidOnce::default();
+                while let Some(field) = map.next_key::<String>()? {
+                    let once = match field.as_str() {
+                        "kind" => &mut said.kind,
+                        "references" => &mut said.references,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                            continue;
+                        }
+                    };
+                    if once.replace(map.next_value()?).is_some() {
+                        return Err(A::Error::custom(format_args!("`{field}` is said twice")));
+                    }
+                }
+                Ok(said)
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(n: u8) -> String {
+        format!("oac_01ARZ3NDEKTSV4RRFFQ69G5FA{n}")
+    }
+
+    fn row(n: u8, kind: &str, references: &[&str]) -> Value {
+        json!({
+            "id": id(n), "kind": kind, "counterparty": "Example Shop", "references": references, "summary": "An order", "status": "open", "created_at": 1, "updated_at": 1, "rev": 1, "created_rev": 1,
+        })
+    }
+
+    fn unreadable(mut body: Value) -> Value {
+        body["summary"] = json!(7);
+        body
+    }
+
+    fn keep(conn: &Connection, n: u8, body: &str, gone: bool) {
+        conn.execute("INSERT OR REPLACE INTO r_outward_action (id, rev, created_rev, gone, body) VALUES (?1, 1, 1, ?2, ?3)", rusqlite::params![id(n), gone, body]).unwrap();
+    }
+
+    fn found(conn: &Connection, reference: &str) -> Result<Option<String>, &'static str> {
+        first_of(conn, "payment", reference).map(|action| action.map(|action| action.id.to_string())).map_err(|_| "unread")
+    }
+
+    /// One action is found by its kind and its first reference alone. A row
+    /// that cannot be read is in the way of no other's look, and of its own
+    /// always, whether or not there is one beside it that can be.
+    #[test]
+    fn an_action_is_found_by_its_reference_beside_rows_that_cannot_be_read() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_outward_actions(&conn).unwrap();
+        let keep = |n: u8, body: &str, gone: bool| keep(&conn, n, body, gone);
+        let found = |reference: &str| found(&conn, reference);
+        let id = |n: u8| Ok(Some(id(n)));
+
+        assert_eq!(found("lsrq_1"), Ok(None));
+        keep(1, &row(1, "payment", &["lsrq_1", "25.00 USD"]).to_string(), true);
+        keep(2, &row(2, "email", &["lsrq_1"]).to_string(), false);
+        keep(3, &row(3, "payment", &["INV-1", "lsrq_1"]).to_string(), false);
+        keep(4, &row(4, "payment", &["lsrq_10"]).to_string(), false);
+        assert_eq!(found("lsrq_1"), Ok(None), "gone, of another kind, or of another reference");
+        keep(5, &row(5, "payment", &["lsrq_1", "25.00 USD"]).to_string(), false);
+        keep(6, &row(6, "payment", &["lsrq_1"]).to_string(), false);
+        assert_eq!((found("lsrq_1"), found("lsrq_10")), (id(5), id(4)), "the first recorded");
+        keep(7, &row(7, "payment", &["a \"quoted\" \\ é"]).to_string(), false);
+        assert_eq!((found("a \"quoted\" \\ é"), found("quoted"), found("")), (id(7), Ok(None), Ok(None)));
+
+        // None of these is that payment, whatever else they are.
+        for other in [unreadable(row(8, "booking", &["BK-1"])), unreadable(row(8, "email", &["lsrq_1"])), unreadable(row(8, "payment", &["INV-1", "lsrq_1"]))] {
+            keep(8, &other.to_string(), false);
+            assert_eq!(found("lsrq_1"), id(5), "{other}");
+        }
+        keep(8, "{ not JSON", false);
+        assert_eq!(found("lsrq_1"), id(5), "nothing in it names that one");
+
+        // Each of these may be.
+        let mut no_kind = row(8, "payment", &["lsrq_1"]);
+        no_kind.as_object_mut().unwrap().remove("kind");
+        let mut one_reference = row(8, "payment", &[]);
+        one_reference["references"] = json!("lsrq_1");
+        for may_be in [unreadable(row(8, "payment", &["lsrq_1"])).to_string(), no_kind.to_string(), one_reference.to_string(), "{ \"references\": [\"lsrq_1\"".to_owned()] {
+            keep(8, &may_be, false);
+            assert_eq!((found("lsrq_1"), found("lsrq_10")), (Err("unread"), id(4)), "{may_be}");
+        }
+        keep(8, &unreadable(row(8, "payment", &["lsrq_1"])).to_string(), true);
+        assert_eq!(found("lsrq_1"), id(5), "gone");
+    }
+
+    /// JSON says one string in many ways, and an action is found by any of them.
+    /// So is one that cannot be read, which is in the way of its own look; what
+    /// escapes something else, JSON or not, is in the way of none.
+    #[test]
+    fn an_action_is_found_by_its_reference_however_that_is_escaped() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_outward_actions(&conn).unwrap();
+        let escaped = |body: Value| body.to_string().replace("\"lsrq_1", "\"\\u006csrq_1");
+        let cut = |body: String| body.split_inclusive(']').next().unwrap().to_owned();
+
+        // None of these names it, and most cannot be read.
+        let others = [
+            "{ not JSON".to_owned(),
+            "{ not \\ JSON \\".to_owned(),
+            "{ \"summary\": \"a \\\"quoted\\\" \\u00".to_owned(),
+            escaped(unreadable(row(8, "payment", &["lsrq_10"]))),
+            escaped(unreadable(row(8, "email", &["lsrq_1"]))),
+            escaped(unreadable(row(8, "payment", &["INV-1", "lsrq_1"]))),
+            escaped(row(8, "email", &["lsrq_1"])),
+        ];
+        // Each of these may be it.
+        let may_be = [
+            escaped(unreadable(row(8, "payment", &["lsrq_1"]))),
+            escaped(unreadable(row(8, "payment", &["lsrq_1"]))).replace("references", "\\u0072eferences"),
+            cut(escaped(json!({ "references": ["lsrq_1"] }))),
+            escaped(unreadable(row(8, "payment", &["lsrq_1"]))).replacen('{', "{\"references\":[\"lsrq_other\"],", 1),
+            escaped(unreadable(row(8, "payment", &["lsrq_1"]))).replace("\"references\"", "\"references\":[\"\\u006csrq_1\"],\"kind\":\"email\",\"references\""),
+        ];
+        for beside in [None, Some(id(5))] {
+            if beside.is_some() {
+                let body = escaped(row(5, "payment", &["lsrq_1", "25.00 USD"]));
+                assert!(body.contains("\\u006csrq_1") && !body.contains("lsrq_1\""), "{body}");
+                keep(&conn, 5, &body, false);
+            }
+            for other in &others {
+                keep(&conn, 8, other, false);
+                assert_eq!(found(&conn, "lsrq_1"), Ok(beside.clone()), "{other}");
+            }
+            for may_be in &may_be {
+                keep(&conn, 8, may_be, false);
+                assert_eq!(found(&conn, "lsrq_1"), Err("unread"), "{may_be}");
+            }
+        }
+        conn.execute("UPDATE r_outward_action SET body = x'5cff22' WHERE id = ?1", [id(8)]).unwrap();
+        assert_eq!(found(&conn, "lsrq_1"), Ok(Some(id(5))), "no text at all");
+
+        let body = row(8, "payment", &["REF"]).to_string().replace("REF", "\\\"caf\\u00E9\\\" \\ud83d\\ude00 \\/ \\t");
+        keep(&conn, 8, &body, false);
+        assert_eq!(found(&conn, "\"café\" \u{1f600} / \t"), Ok(Some(id(8))), "{body}");
+        keep(&conn, 8, &body.replace("\"An order\"", "7"), false);
+        assert_eq!((found(&conn, "\"café\" \u{1f600} / \t"), found(&conn, "lsrq_1")), (Err("unread"), Ok(Some(id(5)))));
+    }
+
+    /// A row that says twice what it is, or of what, says neither: it is in the
+    /// way of a look for any it names, whichever it says last, and whether or not
+    /// there is one beside it that can be read. What else it says twice is no
+    /// doubt of that.
+    #[test]
+    fn a_row_that_says_twice_what_it_is_is_no_other_action() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create_outward_actions(&conn).unwrap();
+        let first = |body: Value, said: &str| body.to_string().replacen('{', &format!("{{{said},"), 1);
+        let last = |body: Value, said: &str| format!("{},{said}}}", body.to_string().strip_suffix('}').unwrap());
+        let (of_another, an_email, it) = (|| row(8, "payment", &["lsrq_other"]), || row(8, "email", &["lsrq_1"]), || row(8, "payment", &["lsrq_1"]));
+        let (names_it, a_payment) = ("\"references\":[\"lsrq_1\"]", "\"kind\":\"payment\"");
+        let twice = [
+            first(of_another(), names_it),
+            last(of_another(), names_it),
+            first(an_email(), a_payment),
+            last(an_email(), a_payment),
+            first(an_email(), "\"\\u006bind\":\"payment\""),
+            first(it(), names_it),
+            last(it(), a_payment),
+            // Of another kind too, but it is not to be trusted with that.
+            first(row(8, "email", &["lsrq_other"]), names_it),
+        ];
+        let others = [first(of_another(), "\"counterparty\":\"lsrq_1\""), last(an_email(), "\"summary\":\"Another\""), first(row(8, "booking", &["BK-1"]), "\"kind\":\"payment\"")];
+        for beside in [None, Some(id(5))] {
+            if beside.is_some() {
+                keep(&conn, 5, &row(5, "payment", &["lsrq_1"]).to_string(), false);
+            }
+            for twice in &twice {
+                keep(&conn, 8, twice, false);
+                assert_eq!(found(&conn, "lsrq_1"), Err("unread"), "{twice}");
+            }
+            for other in &others {
+                keep(&conn, 8, other, false);
+                assert_eq!(found(&conn, "lsrq_1"), Ok(beside.clone()), "{other}");
+            }
+        }
+    }
 }

@@ -7759,9 +7759,7 @@ async fn a_link_payment_never_made_is_made_of_its_payers_own_words_by_a_look_wit
     let mut w = link_world("integrations-proxy-link-payment-unmade").await;
     let [first, second] = link_two_projects(&mut w).await;
     w.thread = first.clone();
-    let recorded = w.call("outward_record", json!({ "kind": "booking", "counterparty": "Example Hotel", "references": ["BK-1"], "summary": "A room" })).await;
-    assert!(w.result(&recorded).await.error.is_none());
-    let booking = link_payments(&mut w, "BK-1").remove(0)["id"].as_str().unwrap().to_owned();
+    let booking = link_booking(&mut w).await;
     for (id, shop, untaken) in [("lsrq_580", Some("Example Shop"), false), ("lsrq_581", None, false), ("lsrq_582", Some("Example Shop"), true)] {
         let mut pending = link_pending(id, &json!(2_500), "usd");
         pending["payment_method_id"] = json!("csmrpd_card1");
@@ -7775,14 +7773,11 @@ async fn a_link_payment_never_made_is_made_of_its_payers_own_words_by_a_look_wit
         assert_eq!((asked["pill_ask_id"].is_string(), asked.get("pill_outward_id"), asked["pill_auto_resume"].as_bool()), (true, None, Some(true)), "{asked}");
         let look = link_looks(&mut w, id, "the follow's look").await;
 
-        // One row that cannot be read, and there is no saying whose payment it is.
+        // There may be a payment of it, and there is no saying whose.
         w.thread = second.clone();
-        let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
-        db.busy_timeout(Duration::from_secs(5)).unwrap();
-        let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [&booking], |row| row.get(0)).unwrap();
-        db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [&booking]).unwrap();
+        let unread = PaymentsUnread::at(&w, &booking, id);
         let told = link_call_with(&mut w, "work", "retrieve", id, json!({ "id": id, "status": "pending_approval", "merchant_name": "Another Shop" })).await;
-        db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [&booking, &kept]).unwrap();
+        unread.over();
         assert_eq!((&told["pill_ask_id"], told.get("pill_outward_id")), (&asked["pill_ask_id"], None), "{told}");
         link_ran(&mut w, &look, &pending).await;
         let look = link_looks(&mut w, id, "it is followed on").await;
@@ -8001,32 +7996,24 @@ async fn a_look_that_outlives_its_link_follow_puts_nothing_of_its_own_on_the_pay
     }
 }
 
-/// A payment that may be there and cannot be read, as another one in the record
-/// cannot, is never made a second time by the thread whose it is: its ask is
+/// A payment there is, beside a row that may be one of the same request and
+/// cannot be read, is never made a second time by the thread whose it is: its ask is
 /// settled by Link's yes all the same, and the one payment there is says so once
 /// it can be read again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_payment_that_cannot_be_read_is_never_made_again_by_its_own_thread() {
     let mut w = link_world("integrations-proxy-link-payment-own-unread").await;
-    let recorded = w.call("outward_record", json!({ "kind": "booking", "counterparty": "Example Hotel", "references": ["BK-1"], "summary": "A room" })).await;
-    assert!(w.result(&recorded).await.error.is_none());
-    let booking = link_payments(&mut w, "BK-1").remove(0)["id"].as_str().unwrap().to_owned();
     let id = "lsrq_598";
     let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
     let before = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
     assert_eq!(before["status"], "open", "{before}");
     link_left_alone(&mut w, "its watch ended at its first look").await;
 
-    let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
-    db.busy_timeout(Duration::from_secs(5)).unwrap();
-    // Counted in the file, as the hub cannot list them meanwhile.
-    let made = || db.query_row("SELECT count(*) FROM r_outward_action WHERE json_extract(body, '$.references[0]') = ?1", [id], |row| row.get::<_, i64>(0)).unwrap();
-    let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [&booking], |row| row.get(0)).unwrap();
-    db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [&booking]).unwrap();
+    let unread = PaymentsUnread::of(&mut w, id).await;
     let yes = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
     // It may be kept as ended, for all that can be read: the hub looks too.
     let told = link_call_looked_into(&mut w, "retrieve", id, yes.clone(), yes.clone()).await;
-    assert_eq!((made(), &told["pill_ask_id"], told.get("pill_outward_id")), (1, &asked["pill_ask_id"], None), "{told}");
+    assert_eq!((unread.made(id), &told["pill_ask_id"], told.get("pill_outward_id")), (1, &asked["pill_ask_id"], None), "{told}");
     assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
 
     // Sent again, a yes found while an end is owed being asked about twice.
@@ -8035,9 +8022,9 @@ async fn a_link_payment_that_cannot_be_read_is_never_made_again_by_its_own_threa
         link_ran(&mut w, &look, &yes).await;
     }
     let look = link_looks(&mut w, id, "its payment is owed its end still").await;
-    assert_eq!(made(), 1, "nor by the hub's look");
+    assert_eq!(unread.made(id), 1, "nor by the hub's look");
     assert_eq!(link_row(&mut w, "outward_action", &before["id"])["status"], "open", "not known to be there");
-    db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [&booking, &kept]).unwrap();
+    unread.over();
     link_ran(&mut w, &look, &yes).await;
     let look = link_looks(&mut w, id, "its payment is owed its end").await;
     link_ran(&mut w, &look, &yes).await;
@@ -8047,8 +8034,16 @@ async fn a_link_payment_that_cannot_be_read_is_never_made_again_by_its_own_threa
     assert_eq!(link_payments(&mut w, id).len(), 1, "the one there was");
 }
 
-/// While it is held, one outward action of the world's thread, of no Link
-/// request, cannot be read, and so no payment can be told from none.
+/// An outward action of the world's thread, of no Link request: its id.
+async fn link_booking(w: &mut World) -> String {
+    let recorded = w.call("outward_record", json!({ "kind": "booking", "counterparty": "Example Hotel", "references": ["BK-1"], "summary": "A room" })).await;
+    assert!(w.result(&recorded).await.error.is_none());
+    link_payments(w, "BK-1").remove(0)["id"].as_str().unwrap().to_owned()
+}
+
+/// While it is held, one outward action, a booking else, says it is the payment
+/// of one Link request and cannot be read, and so that request's payment can not
+/// be told from none.
 struct PaymentsUnread {
     db: rusqlite::Connection,
     booking: String,
@@ -8056,20 +8051,23 @@ struct PaymentsUnread {
 }
 
 impl PaymentsUnread {
-    async fn of(w: &mut World) -> Self {
-        let recorded = w.call("outward_record", json!({ "kind": "booking", "counterparty": "Example Hotel", "references": ["BK-1"], "summary": "A room" })).await;
-        assert!(w.result(&recorded).await.error.is_none());
-        let booking = link_payments(w, "BK-1").remove(0)["id"].as_str().unwrap().to_owned();
-        let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
-        db.busy_timeout(Duration::from_secs(5)).unwrap();
-        let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [&booking], |row| row.get(0)).unwrap();
-        db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [&booking]).unwrap();
-        PaymentsUnread { db, booking, kept }
+    async fn of(w: &mut World, id: &str) -> Self {
+        let booking = link_booking(w).await;
+        Self::at(w, &booking, id)
     }
 
-    /// The payments of `id`, counted in the file, as the hub cannot list them.
+    fn at(w: &World, booking: &str, id: &str) -> Self {
+        let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [booking], |row| row.get(0)).unwrap();
+        db.execute("UPDATE r_outward_action SET body = json_set(body, '$.kind', 'payment', '$.references', json_array(?2), '$.summary', 7) WHERE id = ?1", [booking, id]).unwrap();
+        PaymentsUnread { db, booking: booking.to_owned(), kept }
+    }
+
+    /// The payments of `id` beside that one, counted in the file, as the hub
+    /// cannot list them.
     fn made(&self, id: &str) -> i64 {
-        self.db.query_row("SELECT count(*) FROM r_outward_action WHERE json_extract(body, '$.references[0]') = ?1", [id], |row| row.get(0)).unwrap()
+        self.db.query_row("SELECT count(*) FROM r_outward_action WHERE json_extract(body, '$.references[0]') = ?1 AND id != ?2", [id, &self.booking], |row| row.get(0)).unwrap()
     }
 
     fn over(self) {
@@ -8084,8 +8082,9 @@ fn link_works_yes(id: &str) -> Value {
 }
 
 /// The world's thread, with the account `work`, brings `word`, that yes or one
-/// on its way, while no payment can be read, so the hub looks too: the ask is
-/// settled by the yes alone, and the thread is told of no payment.
+/// on its way, while what says it is the payment of `id` cannot be read, so the
+/// hub looks too: the ask is settled by the yes alone, and the thread is told of
+/// no payment.
 async fn link_word_unread(w: &mut World, id: &str, ask: &Value, word: &Value) {
     let call = w.call(EXEC_TOOL, json!({ "integration": "stripe-link", "profile": "work", "args": ["spend-request", "retrieve", id, "--format", "json"] })).await;
     w.studio_runs_for(&call, &json!([word]).to_string()).await;
@@ -8122,10 +8121,10 @@ async fn link_paid_as_the_firsts(w: &mut World, id: &str) -> Value {
 }
 
 /// A followed request whose payment the record took no write of, and another
-/// project's thread brings Link's yes while no payment can be read: whether the
-/// other may write it is not known, and it takes it from nobody, but the yes is
-/// owed all the same. Read again, the payment is made as the thread's that
-/// asked, once.
+/// project's thread brings Link's yes while what says it is that payment cannot
+/// be read: whether the other may write it is not known, and it takes it from
+/// nobody, but the yes is owed all the same. Read again, the payment is made as
+/// the thread's that asked, once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_yes_another_thread_brings_while_payments_cannot_be_read_is_owed_to_the_one_followed_for() {
     let mut w = link_world("integrations-proxy-link-payment-unread-followed").await;
@@ -8137,7 +8136,7 @@ async fn a_link_yes_another_thread_brings_while_payments_cannot_be_read_is_owed_
     assert_eq!(asked.get("pill_outward_id"), None, "{asked}");
     busy.over();
 
-    let unread = PaymentsUnread::of(&mut w).await;
+    let unread = PaymentsUnread::of(&mut w, id).await;
     w.thread = second;
     link_word_unread(&mut w, id, &asked["pill_ask_id"], &link_works_yes(id)).await;
     // The look out since before that says it waits, and ends nothing.
@@ -8156,9 +8155,9 @@ async fn a_link_yes_another_thread_brings_while_payments_cannot_be_read_is_owed_
 }
 
 /// A request nobody follows any more, its payment made and open, and `second`
-/// brings `word` with an account of its own while no payment can be read: none
-/// is made or written until it can be, and then the hub is told it once more.
-/// The payment as it was before, and its ask.
+/// brings `word` with an account of its own while another action that says it is
+/// that payment too cannot be read: none is made or written until it can be, and
+/// then the hub is told it once more. The payment as it was before, and its ask.
 async fn link_word_unread_of_a_payment_there_is(w: &mut World, id: &str, [first, second]: [ThreadId; 2], word: &Value) -> (Value, Value) {
     let mut pending = link_pending(id, &json!(2_500), "usd");
     pending["payment_method_id"] = json!("csmrpd_card1");
@@ -8168,7 +8167,7 @@ async fn link_word_unread_of_a_payment_there_is(w: &mut World, id: &str, [first,
     assert_eq!(before["references"], json!([id, "25.00 USD", "Link account Personal", "csmrpd_card1", format!("https://app.link.com/approve/{id}")]), "{before}");
     link_left_alone(w, "its watch ended at its first look").await;
 
-    let unread = PaymentsUnread::of(w).await;
+    let unread = PaymentsUnread::of(w, id).await;
     w.thread = second;
     link_word_unread(w, id, &asked["pill_ask_id"], word).await;
     link_word_again(w, id, word).await;
@@ -8198,19 +8197,19 @@ async fn link_yes_unread_of_a_payment_there_is(w: &mut World, id: &str, threads:
     link_stays_the_firsts(&paid, &before);
 }
 
-/// The same of a request on its way (`submitted`): its payment is told so, but
+/// The same of a request on its way (`way`: `submitted`, `settled`): its payment is told so, but
 /// its ask waits on, and so the hub follows it on, with the account that brought
 /// it. Look after look the payment stays as it is, until Link says `last`, which
 /// settles the ask (`answer`) and moves the payment on (`status`).
-async fn link_on_its_way_unread_of_a_payment_there_is(w: &mut World, id: &str, threads: [ThreadId; 2], last: &Value, answer: &str, status: &str) {
+async fn link_on_its_way_unread_of_a_payment_there_is(w: &mut World, id: &str, threads: [ThreadId; 2], way: &str, last: &Value, answer: &str, status: &str) {
     let mut word = link_works_yes(id);
-    word["status"] = json!("submitted");
+    word["status"] = json!(way);
     let (before, ask) = link_word_unread_of_a_payment_there_is(w, id, threads, &word).await;
 
     // Each look is sent out once what the one before it found is kept.
     let mut look = link_looks(w, id, "its ask waits still").await;
     let on = link_row(w, "outward_action", &before["id"]);
-    assert_eq!((&on["status"], &on["summary"]), (&json!("resolved"), &json!("Stripe Link spend request submitted, 25.00 USD, Example Shop")), "{on}");
+    assert_eq!((&on["status"], &on["summary"]), (&json!("resolved"), &json!(format!("Stripe Link spend request {way}, 25.00 USD, Example Shop"))), "{on}");
     link_stays_the_firsts(&on, &before);
     for n in 1..=3 {
         link_ran(w, &look, &word).await;
@@ -8258,8 +8257,10 @@ async fn a_link_yes_brought_while_payments_cannot_be_read_settles_another_projec
 async fn a_link_payment_on_its_way_is_never_written_over_by_a_later_look_of_the_one_who_said_so() {
     let mut w = link_world("integrations-proxy-link-payment-on-its-way-beside").await;
     let threads = link_one_project(&mut w).await;
-    let id = "lsrq_625";
-    link_on_its_way_unread_of_a_payment_there_is(&mut w, id, threads, &link_works_yes(id), "yes", "resolved").await;
+    for (id, way) in [("lsrq_625", "submitted"), ("lsrq_627", "settled")] {
+        w.thread = threads[0].clone();
+        link_on_its_way_unread_of_a_payment_there_is(&mut w, id, threads.clone(), way, &link_works_yes(id), "yes", "resolved").await;
+    }
 }
 
 /// The same, brought by a thread that may not, and it comes to nothing at Link:
@@ -8268,10 +8269,45 @@ async fn a_link_payment_on_its_way_is_never_written_over_by_a_later_look_of_the_
 async fn another_projects_link_payment_on_its_way_is_cancelled_by_a_later_look() {
     let mut w = link_world("integrations-proxy-link-payment-on-its-way-across").await;
     let threads = link_two_projects(&mut w).await;
-    let id = "lsrq_626";
-    let mut last = link_works_yes(id);
-    last["status"] = json!("canceled");
-    link_on_its_way_unread_of_a_payment_there_is(&mut w, id, threads, &last, "no", "cancelled").await;
+    for (id, way) in [("lsrq_626", "submitted"), ("lsrq_628", "settled")] {
+        w.thread = threads[0].clone();
+        let mut last = link_works_yes(id);
+        last["status"] = json!("canceled");
+        link_on_its_way_unread_of_a_payment_there_is(&mut w, id, threads.clone(), way, &last, "no", "cancelled").await;
+    }
+}
+
+/// Outward actions that cannot be read and are no payment of a request, one of
+/// them naming it, keep nothing of that request from the record: its payment is
+/// made, and once nobody follows it, found again and settled, as the one there
+/// is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_payment_is_kept_beside_other_actions_that_cannot_be_read() {
+    let mut w = link_world("integrations-proxy-link-payment-beside-unread").await;
+    let id = "lsrq_629";
+    let (booking, naming) = (link_booking(&mut w).await, {
+        let recorded = w.call("outward_record", json!({ "kind": "email", "counterparty": "Example Shop", "references": ["MSG-1", id], "summary": "Asked of the order" })).await;
+        assert!(w.result(&recorded).await.error.is_none());
+        link_payments(&mut w, "MSG-1").remove(0)["id"].as_str().unwrap().to_owned()
+    });
+    let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    for action in [&booking, &naming] {
+        db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [action]).unwrap();
+    }
+
+    let asked = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    assert!(asked["pill_ask_id"].is_string() && asked["pill_outward_id"].is_string(), "{asked}");
+    link_left_alone(&mut w, "its watch ended at its first look").await;
+    let told = link_call(&mut w, "retrieve", id, json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"], told.get("pill_hold")), (&asked["pill_ask_id"], &asked["pill_outward_id"], None), "{told}");
+    let paid = link_row(&mut w, "outward_action", &asked["pill_outward_id"]);
+    assert_eq!((&paid["status"], &paid["counterparty"]), (&json!("resolved"), &json!("Example Shop")), "{paid}");
+    assert_eq!(link_row(&mut w, "ask", &asked["pill_ask_id"])["parts"][0]["answer"]["value"]["kind"], "yes");
+    // Counted in the file, as the hub cannot list them.
+    let made: i64 = db.query_row("SELECT count(*) FROM r_outward_action WHERE json_extract(body, '$.references[0]') = ?1", [id], |row| row.get(0)).unwrap();
+    assert_eq!(made, 1, "one payment");
+    link_left_alone(&mut w, "nothing more is owed").await;
 }
 
 /// A look that outlives its follow, of a payment that is known: what the
@@ -12394,9 +12430,10 @@ async fn a_settled_link_payment_that_cannot_be_read_is_not_written_again() {
     assert_eq!((h.asks(id).await, h.payments().await), (asks, payments));
 }
 
-/// Nor is a yes of Link's for a request nothing was asked about, when no
-/// payment can be read and Link cannot be asked again: it may be one that was
-/// cancelled, so nothing is written of it, and its thread is told so.
+/// Nor is a yes of Link's for a request nothing was asked about, when what may
+/// be its payment cannot be read and Link cannot be asked again: it may be one
+/// that was cancelled, so nothing is written of it, and its thread is told so.
+/// Another request's that cannot be read is no such doubt: it is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_link_yes_that_can_be_held_against_nothing_writes_no_payment() {
     let h = LinkHub::start("integrations-link-yes-unread").await;
@@ -12408,9 +12445,18 @@ async fn a_link_yes_that_can_be_held_against_nothing_writes_no_payment() {
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     let action = payments[0].id.as_str();
     let kept: String = db.query_row("SELECT body FROM r_outward_action WHERE id = ?1", [action], |row| row.get(0)).unwrap();
-    db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [action]).unwrap();
+    db.execute("UPDATE r_outward_action SET body = json_set(body, '$.references[0]', 'lsrq_473', '$.summary', 7) WHERE id = ?1", [action]).unwrap();
     let told = h.says(1, "lsrq_473", "approved").await.unwrap();
     db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [action, &kept]).unwrap();
     assert_eq!(h.payments().await, payments, "nothing is written of it: {told:?}");
     assert_eq!((told.get("pill_hold"), told.get("pill_outward_id")), (Some(&json!("yes_unconfirmed")), None), "{told:?}");
+
+    db.execute("UPDATE r_outward_action SET body = json_set(body, '$.summary', 7) WHERE id = ?1", [action]).unwrap();
+    let told = h.says(1, "lsrq_630", "approved").await.unwrap();
+    db.execute("UPDATE r_outward_action SET body = ?2 WHERE id = ?1", [action, &kept]).unwrap();
+    let (firsts, made): (Vec<_>, Vec<_>) = h.payments().await.into_iter().partition(|payment| payment.id == payments[0].id);
+    assert_eq!(firsts, payments, "the other's is left as it was");
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!((made[0].references[0].as_str(), made[0].thread.as_ref(), made[0].status), ("lsrq_630", Some(&h.threads[1]), pill_proto::OutwardActionStatus::Resolved), "{made:?}");
+    assert_eq!((told.get("pill_hold"), told.get("pill_outward_id")), (None, Some(&json!(made[0].id))), "{told:?}");
 }

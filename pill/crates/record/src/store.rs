@@ -5088,6 +5088,14 @@ impl SqliteStore {
         )
     }
 
+    /// The first outward action recorded of `kind` whose first reference is
+    /// `reference`, whoever may see it: for the hub's own upkeep of one it
+    /// keeps, never what a caller is told. An action that cannot be read
+    /// fails the look only where it may be that one.
+    pub fn outward_action_of(&self, kind: &str, reference: &str) -> Result<Option<OutwardAction>, StoreError> {
+        refusable(crate::outward::first_of(&self.conn, kind, reference))
+    }
+
     /// Whether `actor` may see and change `action`: as `outward.record` holds
     /// its writes. No for one that may touch none (a contact's conversation).
     pub fn outward_may_touch(&self, actor: &Actor, action: &OutwardAction) -> Result<bool, StoreError> {
