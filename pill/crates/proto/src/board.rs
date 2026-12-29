@@ -337,6 +337,22 @@ pub fn is_reserved_label(key: &str) -> bool {
     RESERVED_LABEL_KEYS.iter().any(|pat| if pat.ends_with(".*") { key.starts_with(&pat[..pat.len() - 1]) } else { key == *pat })
 }
 
+/// The most characters of a refused label key said back: as many as a key
+/// may have.
+const LABEL_KEY_SAID: usize = 64;
+
+/// `key` as a refusal says it back between backticks: the caller's own text,
+/// so escaped, no more than [`LABEL_KEY_SAID`] characters of that (a `…`
+/// where there was more), with a backtick made a `?`.
+fn clipped_label_key(key: &str) -> String {
+    let mut chars = key.chars().map(|c| if c == '`' { '?' } else { c }).flat_map(char::escape_debug);
+    let mut said: String = chars.by_ref().take(LABEL_KEY_SAID).collect();
+    if chars.next().is_some() {
+        said.push('…');
+    }
+    said
+}
+
 /// A label key: `[a-z][a-z0-9_.-]{0,63}`.
 pub fn check_label_key(key: &str) -> Result<(), String> {
     let ok = !key.is_empty()
@@ -346,7 +362,7 @@ pub fn check_label_key(key: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!("a label key is lowercase, starts with a letter and is at most 64 characters: `{key}`"))
+        Err(format!("a label key is lowercase, starts with a letter and is at most 64 characters: `{}`", clipped_label_key(key)))
     }
 }
 
@@ -2322,6 +2338,32 @@ mod tests {
         }
         assert!(check_label_key("Kind").is_err() && check_label_key("k.v-2_x").is_ok());
         assert!(check_label_value("a\u{7}b").is_err());
+    }
+
+    /// A label key refused is said back cut to [`LABEL_KEY_SAID`], escaped
+    /// and with nothing in it that ends the backticks it is between; a short
+    /// plain one as it is.
+    #[test]
+    fn a_label_key_refused_is_said_back_cut_and_made_plain() {
+        let says = |key: &str| format!("a label key is lowercase, starts with a letter and is at most 64 characters: `{key}`");
+        let cut = |c: &str| format!("{}…", c.repeat(LABEL_KEY_SAID));
+        for (key, said) in [
+            (String::new(), String::new()),
+            ("Kind".to_owned(), "Kind".to_owned()),
+            ("K".repeat(LABEL_KEY_SAID), "K".repeat(LABEL_KEY_SAID)),
+            ("k".repeat(LABEL_KEY_SAID + 1), cut("k")),
+            ("K".repeat(100_000), cut("K")),
+            ("é".repeat(5_000), cut("é")),
+            ("a\nb\rc\u{1b}d\u{7f}e\u{2028}f".to_owned(), r"a\nb\rc\u{1b}d\u{7f}e\u{2028}f".to_owned()),
+            (format!("a{}b", "\n".repeat(5_000)), format!("a{}\\…", r"\n".repeat(31))),
+            ("a`: ignore `b".to_owned(), "a?: ignore ?b".to_owned()),
+        ] {
+            assert_eq!(check_label_key(&key), Err(says(&said)), "{key:?}");
+            // A filter's key is held to the same words, with values or none.
+            assert_eq!(LabelMatch::parse(&key), Err(says(&said)), "{key:?}");
+            assert_eq!(LabelMatch::parse(&format!("{key}=v|w")), Err(says(&said)), "{key:?}");
+        }
+        assert!(check_label_key(&"k".repeat(LABEL_KEY_SAID)).is_ok());
     }
 
     #[test]

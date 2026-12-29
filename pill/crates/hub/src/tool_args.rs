@@ -475,19 +475,13 @@ fn branches_of<'a>(root: &'a Value, schemas: &[&'a Value]) -> Vec<&'a Value> {
 // arguments' own type, not through the tagged `Command` (which buffers its
 // arguments and loses the path), in one pass over the owned arguments.
 
-/// `args` read as `T`, an error naming where in them it went wrong.
+/// `args` read as `T`, an error naming where in them it went wrong, with
+/// what it quotes of them cut and made plain ([`said`]).
 pub(crate) fn from_args<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, serde_json::Error> {
     let sent = holds_null_list(&args).then(|| args.clone());
     serde_path_to_error::deserialize(args).map_err(|err| {
-        if let Some(why) = sent.and_then(|sent| null_listed::<T>(err.path(), sent)) {
-            return <serde_json::Error as serde::de::Error>::custom(why);
-        }
-        let at = at(err.path());
-        let err = err.into_inner();
-        match at {
-            Some(at) => <serde_json::Error as serde::de::Error>::custom(format!("{at}: {err}")),
-            None => err,
-        }
+        let why = sent.and_then(|sent| null_listed::<T>(err.path(), sent)).unwrap_or_else(|| said(err));
+        <serde_json::Error as serde::de::Error>::custom(why)
     })
 }
 
@@ -533,8 +527,15 @@ fn at_segments(segments: &[&serde_path_to_error::Segment]) -> Option<String> {
 /// A step's name as a path says it: cut to [`PATH_SEGMENT_CHARS`], every
 /// character no field's name holds made a `?`. A field's is said as it is.
 fn plain_segment(name: &str) -> String {
-    let mut chars = name.chars();
-    let mut said: String = chars.by_ref().take(PATH_SEGMENT_CHARS).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '?' }).collect();
+    plain_token(name, PATH_SEGMENT_CHARS)
+}
+
+/// `text`, the caller's own, as a refusal says a name or a handle back: cut
+/// to `most` characters (a `…` where there was more), every one but
+/// `[A-Za-z0-9_.-]` made a `?`.
+pub(crate) fn plain_token(text: &str, most: usize) -> String {
+    let mut chars = text.chars();
+    let mut said: String = chars.by_ref().take(most).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '?' }).collect();
     if chars.next().is_some() {
         said.push('…');
     }
@@ -554,12 +555,127 @@ fn same_segments(path: &serde_path_to_error::Path, steps: &[&serde_path_to_error
         })
 }
 
-/// `err` said with its path first, when it has one.
+/// `err` said with its path first, when it has one, and what it quotes of
+/// the arguments cut and made plain ([`plain_serde_error`]).
 fn said<E: std::fmt::Display>(err: serde_path_to_error::Error<E>) -> String {
+    let why = plain_serde_error(&err.inner().to_string());
     match at(err.path()) {
-        Some(at) => format!("{at}: {}", err.inner()),
-        None => err.inner().to_string(),
+        Some(at) => format!("{at}: {why}"),
+        None => why,
     }
+}
+
+/// The most characters said of an error that is none of serde's own shapes
+/// quoting the caller: past any the protocol's types say of themselves (some
+/// 170 the longest).
+const SERDE_ERROR_CHARS: usize = 256;
+/// What an ask's part puts before an error inside its `spec`.
+const SPEC_STEP: &str = "spec: ";
+/// The most [`SPEC_STEP`]s read as such.
+const SPEC_STEPS_MOST: usize = 4;
+
+/// Serde's words for an error, with the caller's own text in them (a string
+/// of the wrong type, a field or a variant there is none of) cut to
+/// [`ECHO_CHARS`] and made plain, and serde's (`expected one of ...`) whole.
+/// Any other error is cut to [`SERDE_ERROR_CHARS`], as a type's own words may
+/// quote the caller anywhere. One short and plain is said as it is.
+fn plain_serde_error(raw: &str) -> String {
+    let (mut said, mut rest) = (String::new(), raw);
+    for _ in 0..SPEC_STEPS_MOST {
+        let Some(inner) = rest.strip_prefix(SPEC_STEP) else { break };
+        said.push_str(SPEC_STEP);
+        rest = inner;
+    }
+    for begins in ["invalid type: string \"", "invalid value: string \""] {
+        let quoted = rest.strip_prefix(begins).and_then(clipped_debug);
+        if let Some((text, expected)) = quoted.filter(|(_, after)| after.starts_with(", expected ")) {
+            return format!("{said}{begins}{text}\"{}", controls_escaped(expected));
+        }
+    }
+    for begins in ["unknown field `", "unknown variant `"] {
+        if let Some((name, expected)) = rest.strip_prefix(begins).and_then(split_unknown) {
+            return format!("{said}{begins}{}{}", clipped_escaped(name), controls_escaped(expected));
+        }
+    }
+    let mut left = SERDE_ERROR_CHARS;
+    for c in rest.chars() {
+        let escaped = breaks_a_line(c).then(|| c.escape_debug());
+        let Some(after) = left.checked_sub(escaped.as_ref().map_or(1, ExactSizeIterator::len)) else {
+            said.push('…');
+            break;
+        };
+        left = after;
+        match escaped {
+            Some(escaped) => said.extend(escaped),
+            None => said.push(c),
+        }
+    }
+    said
+}
+
+/// The string `text` begins with, as `{:?}` writes one, read from past its
+/// opening quote: no more than [`ECHO_CHARS`] characters of what is in it (a
+/// `…` where there was more, never a part of an escape), a backtick made a
+/// `?`; and what follows its closing quote. None where it does not close.
+fn clipped_debug(text: &str) -> Option<(String, &str)> {
+    let (mut said, mut rest) = (String::new(), text);
+    let mut left = Some(ECHO_CHARS);
+    loop {
+        if let Some(after) = rest.strip_prefix('"') {
+            return Some((said, after));
+        }
+        let (unit, after) = rest.split_at(debug_unit(rest)?);
+        rest = after;
+        let Some(room) = left else { continue };
+        left = room.checked_sub(unit.chars().count());
+        match left {
+            Some(_) => said.extend(unit.chars().map(|c| if c == '`' || breaks_a_line(c) { '?' } else { c })),
+            None => said.push('…'),
+        }
+    }
+}
+
+/// How many bytes the first character of `text` takes, as `{:?}` writes it
+/// in a string: an escape (`\n`, `\"`, `\u{1b}`) whole. None at its end.
+fn debug_unit(text: &str) -> Option<usize> {
+    /// `\u{10ffff}`, the longest escape.
+    const ESCAPE_MOST: usize = 10;
+    let mut chars = text.chars();
+    let first = chars.next()?;
+    if first != '\\' {
+        return Some(first.len_utf8());
+    }
+    let second = chars.next()?;
+    let unicode = text.starts_with("\\u{").then(|| text.bytes().take(ESCAPE_MOST).position(|b| b == b'}')).flatten();
+    Some(unicode.map_or(1 + second.len_utf8(), |end| end + 1))
+}
+
+/// Serde's words after ``unknown field ` `` or ``unknown variant ` ``, split
+/// into the name the caller sent and what serde says from its closing
+/// backtick on. The split is at the last place it can be: a name may hold
+/// those words too, and nothing serde says after it does.
+fn split_unknown(text: &str) -> Option<(&str, &str)> {
+    let none = ["`, there are no fields", "`, there are no variants"].into_iter().find_map(|none| text.strip_suffix(none));
+    let end = none.map(str::len).or_else(|| text.rfind("`, expected ")).or_else(|| text.strip_suffix('`').map(str::len))?;
+    Some(text.split_at(end))
+}
+
+/// `text` with each character that breaks a line, or is no text, escaped.
+fn controls_escaped(text: &str) -> String {
+    let mut said = String::with_capacity(text.len());
+    for c in text.chars() {
+        if breaks_a_line(c) {
+            said.extend(c.escape_debug());
+        } else {
+            said.push(c);
+        }
+    }
+    said
+}
+
+/// Whether `c` is a control character or a line separator.
+fn breaks_a_line(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
 
 /// Whether a `[null]` is anywhere in `args`: only then are they kept to say
@@ -667,8 +783,8 @@ pub(crate) fn command(name: &str, args: Value) -> Result<pill_proto::Command, St
         Some(read) => read,
         // No such command: serde's own word for it.
         None => Err(match pill_proto::Command::deserialize(serde_json::json!({ "name": name, "args": {} })) {
-            Err(err) => err.to_string(),
-            Ok(_) => format!("unknown variant `{name}`"),
+            Err(err) => plain_serde_error(&err.to_string()),
+            Ok(_) => plain_serde_error(&format!("unknown variant `{name}`")),
         }),
     }
 }
@@ -957,7 +1073,7 @@ fn clipped_json(value: &Value) -> String {
             for c in text.chars() {
                 // Refused, so nothing more of the value is written.
                 self.left = self.left.checked_sub(1).ok_or(std::fmt::Error)?;
-                self.said.push(if c == '`' || c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { '?' } else { c });
+                self.said.push(if c == '`' || breaks_a_line(c) { '?' } else { c });
             }
             Ok(())
         }
@@ -1030,9 +1146,7 @@ fn labels_listed(tool: &str, fields: &mut Map<String, Value>) -> Result<(), Stri
     for (at, label) in listed.iter().enumerate() {
         let Value::String(label) = label else { return Err(refused(format!("`labels[{at}]` is no `\"key=value\"` string"))) };
         let Some((key, value)) = label.split_once('=') else { return Err(refused(format!("`labels[{at}]` (`{}`) has no `=`", clipped_escaped(label)))) };
-        // Its own words say the key whole, however long and whatever is in it.
-        pill_proto::board::check_label_key(key)
-            .map_err(|_| refused(format!("`labels[{at}]`: a label key is lowercase, starts with a letter and is at most 64 characters: `{}`", clipped_escaped(key))))?;
+        pill_proto::board::check_label_key(key).map_err(|why| refused(format!("`labels[{at}]`: {why}")))?;
         pill_proto::board::check_label_value(value).map_err(|why| refused(format!("`labels[{at}]`: {why}")))?;
         if labels.insert(key.to_owned(), Value::String(value.to_owned())).is_some() {
             return Err(refused(format!("`labels[{at}]` says `{key}` again")));
@@ -2581,6 +2695,138 @@ mod tests {
         let top = from_args::<Outer>(json!({})).expect_err("no list").to_string();
         assert_eq!(top, "missing field `list`");
         from_args::<Outer>(json!({ "list": [{ "n": 1 }] })).expect("reads");
+    }
+
+    /// What a refusal quotes of a string of the wrong type is cut to
+    /// [`ECHO_CHARS`], never within an escape, and made plain, wherever the
+    /// string ends as serde wrote it; what serde expected is said whole, and
+    /// a short plain string as it is.
+    #[test]
+    fn a_string_a_refusal_quotes_is_cut_and_made_plain() {
+        let cut = |c: &str| format!("{}…", c.repeat(ECHO_CHARS));
+        let x = |less: usize| "x".repeat(ECHO_CHARS - less);
+        for (sent, says) in [
+            ("x".to_owned(), "x".to_owned()),
+            (String::new(), String::new()),
+            (x(0), x(0)),
+            ("x".repeat(ECHO_CHARS + 1), cut("x")),
+            ("é".repeat(100_000), cut("é")),
+            // Its own quotes and serde's words in it do not end it.
+            (r#"a", expected b"#.to_owned(), r#"a\", expected b"#.to_owned()),
+            (format!(r#"a\", expected {}"#, x(0)), format!(r#"a\\\", expected {}…"#, x(16))),
+            ("a`b` c".to_owned(), "a?b? c".to_owned()),
+            ("a\n\r\t\0\u{1b}\u{7f}\u{2028}'".to_owned(), r"a\n\r\t\0\u{1b}\u{7f}\u{2028}'".to_owned()),
+            // An escape is said whole or not at all.
+            (format!("{}\u{1b}", x(6)), format!(r"{}\u{{1b}}", x(6))),
+            (format!("{}\u{1b}z", x(5)), format!("{}…", x(5))),
+            (format!("{}\"", x(1)), format!("{}…", x(1))),
+            (format!("{}\\", x(2)), format!(r"{}\\", x(2))),
+        ] {
+            let kind = format!("invalid type: string \"{says}\", expected u32");
+            let nested = from_args::<HashMap<String, u32>>(json!({ "n": sent })).unwrap_err().to_string();
+            assert_eq!(nested, format!("n: {kind}"), "{sent:?}");
+            assert_eq!(from_args::<u32>(json!(sent)).unwrap_err().to_string(), kind, "{sent:?}: at the top");
+            let raw = format!("invalid value: string {sent:?}, expected a day");
+            assert_eq!(plain_serde_error(&raw), format!("invalid value: string \"{says}\", expected a day"), "{sent:?}");
+            // A command's arguments, read by their own type.
+            let why = super::command("board.post", json!({ "body": "Hi", "labels": sent })).unwrap_err();
+            assert!(why.starts_with(&format!("labels: invalid type: string \"{says}\", expected ")), "{sent:?}: {why}");
+        }
+    }
+
+    /// A field or a variant there is none of is said back cut and made
+    /// plain, whatever of serde's own words is in it, and every name serde
+    /// says it expected is still said.
+    #[test]
+    fn an_unknown_name_is_said_back_cut_and_made_plain() {
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Strict {
+            alpha: Option<u32>,
+            beta: Option<u32>,
+            gamma: Option<Box<Strict>>,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Bare {}
+        #[derive(Debug, serde::Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Pick {
+            One,
+            Two,
+            Three,
+        }
+        let commands = super::command("no.such", json!({})).unwrap_err();
+        let commands = commands.strip_prefix("unknown variant `no.such`").expect("serde's own word");
+        assert!(commands.starts_with(", expected one of `") && commands.contains("`ask.raise`") && commands.chars().count() > SERDE_ERROR_CHARS, "{commands}");
+        for (sent, says) in [
+            ("delta".to_owned(), "delta".to_owned()),
+            ("d".repeat(ECHO_CHARS), "d".repeat(ECHO_CHARS)),
+            ("d".repeat(5_000), format!("{}…", "d".repeat(ECHO_CHARS))),
+            ("a\nb\u{1b}c`d".to_owned(), r"a\nb\u{1b}c?d".to_owned()),
+            ("a`, expected `b".to_owned(), "a?, expected ?b".to_owned()),
+            ("a`, there are no fields".to_owned(), "a?, there are no fields".to_owned()),
+        ] {
+            let field = format!("unknown field `{says}`, expected one of `alpha`, `beta`, `gamma`");
+            let top = from_args::<Strict>(json!({ (sent.as_str()): 1 })).unwrap_err().to_string();
+            assert!(top.ends_with(&field), "{sent:?}: {top}");
+            let nested = from_args::<Strict>(json!({ "gamma": { (sent.as_str()): 1 } })).unwrap_err().to_string();
+            assert!(nested.starts_with("gamma") && nested.ends_with(&field), "{sent:?}: {nested}");
+            let bare = from_args::<Bare>(json!({ (sent.as_str()): 1 })).unwrap_err().to_string();
+            assert!(bare.ends_with(&format!("unknown field `{says}`, there are no fields")), "{sent:?}: {bare}");
+            let variant = from_args::<Vec<Pick>>(json!(["one", sent])).unwrap_err().to_string();
+            assert!(variant.ends_with(&format!("unknown variant `{says}`, expected one of `one`, `two`, `three`")), "{sent:?}: {variant}");
+            assert_eq!(super::command(&sent, json!({})).unwrap_err(), format!("unknown variant `{says}`{commands}"), "{sent:?}");
+            // With nothing said of what is expected.
+            assert_eq!(plain_serde_error(&format!("unknown variant `{sent}`, there are no variants")), format!("unknown variant `{says}`, there are no variants"));
+        }
+        assert_eq!(plain_serde_error("unknown variant `a`b\n`"), r"unknown variant `a?b\n`");
+    }
+
+    /// A type's own words for an error are cut to [`SERDE_ERROR_CHARS`] and
+    /// hold no control character, and otherwise are said as they are.
+    #[test]
+    fn a_types_own_error_is_cut_and_holds_no_control_character() {
+        let holder = |text: &str| from_args::<HashMap<String, pill_proto::ItemId>>(json!({ "item": text })).unwrap_err().to_string();
+        let long = holder(&format!("itm_\n{}", "x".repeat(100_000)));
+        let own = long.strip_prefix("item: ").expect("where");
+        assert!(own.starts_with(r"`itm_\nxxx") && own.ends_with("x…") && own.chars().count() == SERDE_ERROR_CHARS + 1, "{long}");
+        let dirty = holder("itm_\n\r\u{1b}\u{7f}\u{2028}\u{2029}");
+        assert_eq!(dirty, r"item: `itm_\n\r\u{1b}\u{7f}\u{2028}\u{2029}` does not end in a ULID");
+        let top = from_args::<pill_proto::ItemId>(json!("y".repeat(5_000))).unwrap_err().to_string();
+        assert!(top.starts_with("expected an id starting with `itm_`, got `yyy") && top.chars().count() == SERDE_ERROR_CHARS + 1, "{top}");
+
+        for (text, says) in [
+            ("e".repeat(SERDE_ERROR_CHARS), "e".repeat(SERDE_ERROR_CHARS)),
+            ("e".repeat(SERDE_ERROR_CHARS + 1), format!("{}…", "e".repeat(SERDE_ERROR_CHARS))),
+            // An escape is said whole or not at all.
+            (format!("{}\n", "e".repeat(SERDE_ERROR_CHARS - 1)), format!("{}…", "e".repeat(SERDE_ERROR_CHARS - 1))),
+            // Words that begin as serde's and go on as none of its own.
+            (format!("invalid type: string \"{}", "e".repeat(5_000)), format!("invalid type: string \"{}…", "e".repeat(SERDE_ERROR_CHARS - 22))),
+            (format!("invalid type: string \"a\" {}", "e".repeat(5_000)), format!("invalid type: string \"a\" {}…", "e".repeat(SERDE_ERROR_CHARS - 25))),
+            ("missing field `kind`".to_owned(), "missing field `kind`".to_owned()),
+        ] {
+            assert_eq!(plain_serde_error(&text), says);
+        }
+        let closed = from_args::<pill_proto::reads::RecordRowsArgs>(json!({ "collection": "items_closed" })).unwrap_err().to_string();
+        assert_eq!(closed, format!("collection: {}", pill_proto::reads::ITEMS_CLOSED_IS_A_TOOL));
+    }
+
+    /// An error inside a part's `spec` keeps its `spec: `, and what it quotes
+    /// of the caller is cut as any other is.
+    #[test]
+    fn an_error_in_a_parts_spec_is_cut_past_its_prefix() {
+        let raise = |spec: Value| super::command("ask.raise", json!({ "title": "Ship it?", "parts": [{ "id": "p1", "spec": spec }] })).expect_err("refused");
+        let why = raise(json!({ "kind": "z".repeat(5_000) }));
+        assert!(why.starts_with(&format!("parts[0]: spec: unknown variant `{}…`, expected one of `", "z".repeat(ECHO_CHARS))), "{why}");
+        let why = raise(json!({ "kind": "choice", "question": "Which?", "options": "o".repeat(5_000) }));
+        assert!(why.starts_with(&format!("parts[0]: spec: invalid type: string \"{}…\", expected ", "o".repeat(ECHO_CHARS))), "{why}");
+        // However many of the prefix: the first few as they are, the rest
+        // as any other words.
+        let many = format!("{}missing field `kind`", SPEC_STEP.repeat(SPEC_STEPS_MOST + 1));
+        assert_eq!(plain_serde_error(&many), many);
+        assert!(plain_serde_error(&SPEC_STEP.repeat(5_000)).chars().count() <= SPEC_STEPS_MOST * SPEC_STEP.len() + SERDE_ERROR_CHARS + 1);
     }
 
     /// The keys an object schema names, through its `$ref`s and branches.

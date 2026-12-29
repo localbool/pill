@@ -240,12 +240,7 @@ const HANDLE_CHARS: usize = 48;
 /// [`HANDLE_CHARS`] and every character no handle holds made a `?`. A real
 /// handle is said as it is.
 fn plain_handle(id: &str) -> String {
-    let mut chars = id.chars();
-    let mut said: String = chars.by_ref().take(HANDLE_CHARS).map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') { c } else { '?' }).collect();
-    if chars.next().is_some() {
-        said.push('…');
-    }
-    said
+    crate::tool_args::plain_token(id, HANDLE_CHARS)
 }
 
 /// How an `op_wait` is called, said where it named no operation.
