@@ -421,12 +421,19 @@ cloud sandbox that lacks it, and the update checks for the agent CLIs a node has
   finds it already absent, or when a listing of the repository's branches (`git_remote_refs`) no
   longer has it. So a branch someone else makes again under that name is never replaced or
   deleted by the line of work that pushed the old one. `git_remote_refs` lists the repository's
-  branches and tags, and `git_fetch` brings one into a thread's checkout, bundled from the same
-  cache (a thread that only reads may use both); only the Hive pushes a tag (never over one the
-  repository has) or deletes one (leased), through `git_tag`. A thread that only reads, a
-  contact's conversation, a thread a workspace routine holds, a routine's own thread (and any
-  thread started under it), a thread on a routine's own turn, and any thread carrying provenance
-  from a routine in test mode push nothing.
+  branches and tags, and `git_fetch` brings one, or a commit named by its full 40-hex id
+  (`commit`), into a thread's checkout, bundled from the same cache (a thread that only reads may
+  use both). A commit is given only if the forge serves it when asked, and lands, unless the
+  caller names another ref, on `refs/pill/handoffs/commits/<its first 12 hex>`, which says nothing
+  of a branch or tag. The forge may serve by its id a commit that none of the repository's
+  branches or tags has: GitHub, for one, may serve one from a fork or a pull request in the
+  repository's network. The hub does not check for that or warn of it. What bounds it is that the
+  caller must give the exact id and that the commit lands by default on that neutral ref: having
+  fetched a commit is no sign that it was ever merged or reviewed. Only the Hive pushes a tag
+  (never over one the repository has) or deletes one (leased), through `git_tag`. A thread that
+  only reads, a contact's conversation, a thread a workspace routine holds, a routine's own thread
+  (and any thread started under it), a thread on a routine's own turn, and any thread carrying
+  provenance from a routine in test mode push nothing.
   For a repository whose project sets `no_ai_attribution`, a push (to any branch, by
   anyone) whose own commits carry an AI commit trailer or an AI tool as author or committer is
   refused before anything is sent, naming each; nothing is pushed or kept and no commit changes. The account's key reaches Git on the hub alone, through a one-shot

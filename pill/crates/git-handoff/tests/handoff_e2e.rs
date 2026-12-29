@@ -2929,22 +2929,97 @@ fn a_commit_the_cache_holds_is_given_only_while_origin_has_it() {
     assert_eq!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap(), b0, "what it still has is given");
 }
 
+/// A commit fetched again and again is kept by one pin, its newest: every
+/// older one of its own goes, no other commit's does, and none goes before
+/// the new one is there.
+#[test]
+fn a_commit_fetched_again_is_kept_by_its_newest_pin_alone() {
+    let tmp = Dir::new("fetch-commit-again");
+    let git = Git::default();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
+    let cache = tmp.at("hub/cache.git");
+    let b1 = commit_file(&dev, "lib.txt", "past\n", "B1");
+    sh(&dev, &["push", "-q", "origin", "main"]);
+    for sha in [&b0, &b1] {
+        git.fetch_origin_commit(&cache, &remote, sha).unwrap();
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let pin = |at: u64, sha: &str| format!("refs/pill/dropped/{at}-{sha}");
+    let names = |sha: &str| sh(&cache, &["for-each-ref", "--format=%(refname)", &format!("refs/pill/dropped/*-{sha}")]);
+    for at in [now - 300, now - 20] {
+        sh(&cache, &["update-ref", &pin(at, &b0), &b0]);
+    }
+    sh(&cache, &["update-ref", &pin(now - 300, &b1), &b1]);
+    let others = names(&b1);
+    assert_eq!(others.lines().count(), 2);
+
+    for _ in 0..2 {
+        git.fetch_origin_commit(&cache, &remote, &b0).unwrap();
+        let kept = names(&b0);
+        let at: u64 = kept.strip_prefix("refs/pill/dropped/").and_then(|name| name.strip_suffix(&format!("-{b0}"))).and_then(|at| at.parse().ok()).unwrap_or_else(|| panic!("one alone: {kept}"));
+        assert!(at >= now, "its newest: {kept}");
+        assert_eq!(sh(&cache, &["rev-parse", &kept]), b0);
+        assert_eq!(names(&b1), others, "another's are left");
+    }
+    // One made later than this call's (by another, or by a clock since set
+    // back) is the one kept.
+    let later = pin(now + 5_000, &b0);
+    sh(&cache, &["update-ref", &later, &b0]);
+    git.fetch_origin_commit(&cache, &remote, &b0).unwrap();
+    assert_eq!(names(&b0), later);
+
+    // The new one cannot be made: what was there stays.
+    sh(&cache, &["pack-refs", "--all", "--prune"]);
+    let folder = cache.join("refs/pill/dropped");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(cache.join("refs/pill")).unwrap();
+    std::fs::write(&folder, "").unwrap();
+    let why = git.fetch_origin_commit(&cache, &remote, &b0).unwrap_err();
+    assert!(why.contains("git update-ref failed"), "{why}");
+    std::fs::remove_file(&folder).unwrap();
+    assert_eq!(names(&b0), later, "never without one");
+}
+
 /// One the cache holds with its history cut short is asked of origin, and
-/// fetched again whole.
+/// fetched again whole; or refused, where origin has it no more.
 #[test]
 fn a_commit_held_without_its_parent_is_fetched_again() {
     let tmp = Dir::new("fetch-commit-cut");
-    let git = Git::default();
-    let (bare, _dev, b0) = origin(&tmp);
+    let flaky = FlakyGit::new();
+    let git = flaky.git();
+    let (bare, dev, b0) = origin(&tmp);
+    let remote = local(&bare);
     let cache = tmp.at("hub/cache.git");
     git.ensure_cache(&cache).unwrap();
-    let raw = Command::new("git").args(["cat-file", "commit", &b0]).current_dir(&bare).output().unwrap().stdout;
-    std::fs::write(tmp.at("raw"), raw).unwrap();
-    assert_eq!(sh(&cache, &["hash-object", "-t", "commit", "-w", "--literally", tmp.at("raw").to_str().unwrap()]), b0);
-    assert!(!git.has_connected_commit(&cache, &b0));
-    assert_eq!(git.fetch_origin_commit(&cache, &local(&bare), &b0).unwrap(), b0);
+    // The commit itself alone: neither its files nor its parent.
+    let hold_cut = |sha: &str| {
+        let raw = Command::new("git").args(["cat-file", "commit", sha]).current_dir(&dev).output().unwrap().stdout;
+        std::fs::write(tmp.at("raw"), raw).unwrap();
+        assert_eq!(sh(&cache, &["hash-object", "-t", "commit", "-w", "--literally", tmp.at("raw").to_str().unwrap()]), sha);
+        assert!(git.has_commit(&cache, sha) && !git.has_connected_commit(&cache, sha));
+    };
+    hold_cut(&b0);
+    assert_eq!(git.fetch_origin_commit(&cache, &remote, &b0).unwrap(), b0);
     assert!(git.has_connected_commit(&cache, &b0));
-    assert_eq!((fetch_refs(&cache).as_str(), pinned(&cache)), ("", vec![b0]));
+    assert_eq!((fetch_refs(&cache).as_str(), pinned(&cache)), ("", vec![b0.clone()]));
+
+    // Force-pushed away on origin, and pruned there.
+    sh(&dev, &["checkout", "-q", "-b", "feat"]);
+    commit_file(&dev, "f.txt", "one\n", "F1");
+    let old = commit_file(&dev, "f.txt", "two\n", "F2");
+    sh(&dev, &["push", "-q", "origin", "feat"]);
+    sh(&dev, &["push", "-q", "--force", "origin", "main:feat"]);
+    prune(&bare);
+    assert!(!git.has_commit(&bare, &old));
+    hold_cut(&old);
+    let before = flaky.args("fetch").lines().count();
+    let why = git.fetch_origin_commit(&cache, &remote, &old).unwrap_err();
+    assert!(why.starts_with(&format!("origin has no commit `{old}`")), "{why}");
+    let args = flaky.args("fetch");
+    let asked: Vec<&str> = args.lines().skip(before).collect();
+    assert!(matches!(asked[..], [probe] if probe.contains("--depth=1") && probe.ends_with(&format!("+{old}:refs/pill/probe"))), "origin asked, once, and nothing fetched after it refused: {asked:?}");
+    assert_eq!((fetch_refs(&cache).as_str(), pinned(&cache)), ("", vec![b0]), "nothing of it is pinned");
 }
 
 /// An annotated tag's own id is never peeled to its commit, nor a tree's or
@@ -5572,7 +5647,7 @@ fn a_stack_is_taken_in_whole_only_while_it_stands_on_origin() {
     git.sync_cache(&cache, &remote).unwrap();
     assert!(git.is_on_origin(&cache, &stale).unwrap() && git.has_commit(&cache, &c1));
     let why = git.import_bundle_chain(&cache, &chain, taken).unwrap_err();
-    assert!(why.contains("not on origin") && why.contains("dropped or rewritten there") && why.contains(&c1[..12]), "{why}");
+    assert!(why.contains("not on origin") && why.contains("dropped or rewritten there") && why.contains("fetched by its commit id") && why.contains(&c1[..12]), "{why}");
     assert_eq!(git.resolve(&cache, taken), None);
     git.import_bundle(&cache, &first_bundle, "feat/s", taken, &c1).unwrap();
     let (whole, whole_bundle) = bundled(&git, &tmp, &dev, &stale);

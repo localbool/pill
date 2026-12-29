@@ -1379,6 +1379,12 @@ pub fn remove_packs_dir(path: &Path) {
     let _ = std::fs::remove_dir_all(path);
 }
 
+/// When the pin `name` ([`DROPPED_PREFIX`]) was made, in unix seconds; none
+/// when it does not say.
+fn pinned_at(name: &str) -> Option<u64> {
+    name.strip_prefix(DROPPED_PREFIX)?.split('-').next()?.parse().ok()
+}
+
 /// The time, in unix seconds.
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -3505,8 +3511,7 @@ impl Git {
         let dropped: HashSet<&str> = text.lines().map(str::trim).filter(|sha| asked.contains(sha)).collect();
         let mut edits: BTreeMap<String, String> = BTreeMap::new();
         for (sha, name) in &pins {
-            let since = name[DROPPED_PREFIX.len()..].split('-').next().and_then(|at| at.parse::<u64>().ok());
-            let over = since.is_none_or(|since| now.saturating_sub(since) > DROPPED_PIN_TTL.as_secs());
+            let over = pinned_at(name).is_none_or(|since| now.saturating_sub(since) > DROPPED_PIN_TTL.as_secs());
             // (One dropped again is pinned anew.)
             if over || !dropped.contains(sha.as_str()) || moved.contains(sha.as_str()) {
                 edits.insert(name.clone(), format!("delete {name}\n"));
@@ -3530,6 +3535,11 @@ impl Git {
     /// Pins `sha`, which origin had and a ref of the cache's is about to
     /// leave or just left, if the cache holds it. The next sync lets go of
     /// it where a branch of origin's has it still.
+    ///
+    /// Pinned again, it keeps its newest pin alone, and is never without
+    /// one: the new is made before any older is let go of, and the newest is
+    /// never let go of here, whichever call made it. (Letting go is best
+    /// effort: an older pin left is the next sync's to judge.)
     fn pin_dropped(&self, cache: &Path, sha: &str) -> Result<(), String> {
         if !self.has_commit(cache, sha) {
             return Ok(());
@@ -3537,6 +3547,14 @@ impl Git {
         let ran = self.hub_git(cache, &["update-ref", &format!("{DROPPED_PREFIX}{}-{sha}", unix_now()), sha])?;
         if !ran.ok {
             return Err(format!("git update-ref failed: {}", said(&ran.stderr)));
+        }
+        let pins = self.refs_under(cache, &[&format!("{DROPPED_PREFIX}*-{sha}")]).unwrap_or_default();
+        let mut pins: Vec<(Option<u64>, String)> = pins.into_iter().map(|(_, name)| (pinned_at(&name), name)).collect();
+        pins.sort();
+        pins.pop();
+        if !pins.is_empty() {
+            let edits: String = pins.iter().map(|(_, name)| format!("delete {name}\n")).collect();
+            let _ = self.hub_git_with(cache, &["update-ref", "--stdin"], Input::Bytes(edits.into_bytes()));
         }
         Ok(())
     }
@@ -3784,9 +3802,11 @@ impl Git {
     /// under the one pushed carry, none on a branch of origin's) when the
     /// cache, just synced, holds one. The cache is given commits by a sync
     /// or fetch of origin, and keeps those for a while once origin drops them
-    /// ([`DROPPED_PIN_TTL`]), and by a push or tag taken in: so origin had it
-    /// and dropped it, or a push of it failed. Which of them is not told, so
-    /// it never goes up unasked. One origin had and dropped between two
+    /// ([`DROPPED_PIN_TTL`]) or where they were fetched by their id
+    /// ([`Git::fetch_origin_commit`]), and by a push or tag taken in: so
+    /// origin had it and dropped it, gives it by its id with no branch at
+    /// it, or a push of it failed. Which of them is not told, so it never
+    /// goes up unasked. One origin had and dropped between two
     /// syncs, or dropped longer ago than it is kept (a handoff published
     /// since from an old checkout may still carry it), is not told from new
     /// work.
@@ -3795,7 +3815,7 @@ impl Git {
         match new.iter().find(|sha| held.contains(**sha)) {
             None => Ok(()),
             Some(dropped) => Err(format!(
-                "the handoff is stacked on commit {}, of an earlier handoff, which the hub's cache holds but which is not on origin: it was dropped or rewritten there, is on a tag alone, or an earlier push of it failed, so it is not put on origin along with this one: push the handoff that carries it first, by name (branch_push), if it belongs there; else fetch origin's default branch with `git_fetch`, replay your own changes alone onto it (`git rebase --onto` or `git cherry-pick`), publish again, and push",
+                "the handoff is stacked on commit {}, of an earlier handoff, which the hub's cache holds but which is not on origin: it was dropped or rewritten there, is on a tag alone, was fetched by its commit id with no branch there holding it, or an earlier push of it failed, so it is not put on origin along with this one: push the handoff that carries it first, by name (branch_push), if it belongs there; else fetch origin's default branch with `git_fetch`, replay your own changes alone onto it (`git rebase --onto` or `git cherry-pick`), publish again, and push",
                 dropped.get(..12).unwrap_or(dropped)
             )),
         }
@@ -4449,10 +4469,17 @@ impl Git {
     }
 
     /// What kind of object `name` is in `dir` (`commit`, `tag`, `tree` or
-    /// `blob`), an annotated tag never peeled; none when it is not there.
+    /// `blob`), an annotated tag never peeled; none only when git says it is
+    /// not there and nothing else. (It says the same of one it could not
+    /// read, after why: an error here, never none.)
     fn object_kind(&self, dir: &Path, name: &str) -> Result<Option<String>, String> {
-        let ran = self.hub_git(dir, &["cat-file", "-t", name])?;
-        Ok(ran.ok.then(|| ran.line()))
+        let ran = self.hub_git_with(dir, &["cat-file", "--batch-check=%(objecttype)"], Input::Bytes(format!("{name}\n").into_bytes()))?;
+        let line = ran.line();
+        match line.as_str() {
+            "commit" | "tag" | "tree" | "blob" if ran.ok => Ok(Some(line)),
+            _ if ran.ok && ran.stderr.trim().is_empty() && line == format!("{name} missing") => Ok(None),
+            _ => Err(format!("git cat-file failed: {}", if ran.stderr.trim().is_empty() { line } else { said(&ran.stderr) })),
+        }
     }
 
     /// Origin's default branch as the hub's cache last heard it from origin
@@ -6649,6 +6676,43 @@ mod tests {
         let plan = git.deepen_unshallow(&repo, &[], std::slice::from_ref(&tip), &receiver, None, BridgeLimits::single(100, 1 << 30), &out, Path::new(""), Tries::new(long)).unwrap();
         assert_eq!((plan.new_shallow_roots, plan.drop_shallow_roots, plan.commits), (Vec::new(), vec![tip], 3));
         assert!(out.exists());
+    }
+
+    /// What is not there is none; what git cannot tell of is an error, never
+    /// none, so a commit held is never taken for one that is not and fetched
+    /// with origin not asked for it first.
+    #[test]
+    fn an_object_git_cannot_read_is_an_error_and_never_missing() {
+        let (dir, repo) = repo("object-kind");
+        let c1 = commit(&repo, "a.txt", b"a\n", "C1");
+        sh(&repo, &["tag", "-a", "-m", "one", "v1"]);
+        let git = Git::default();
+        let kind = |name: &str| git.object_kind(&repo, name);
+        for (rev, is) in [("HEAD", "commit"), ("refs/tags/v1", "tag"), ("HEAD^{tree}", "tree"), ("HEAD:a.txt", "blob")] {
+            for name in [rev.to_owned(), sh(&repo, &["rev-parse", rev])] {
+                assert_eq!(kind(&name).unwrap().as_deref(), Some(is), "{name}");
+            }
+        }
+        for name in ["1".repeat(40).as_str(), "refs/pill/fetch/none"] {
+            assert_eq!(kind(name), Ok(None), "{name}");
+        }
+
+        // Its file garbled: git says it is missing, after why.
+        let object = repo.join(".git/objects").join(&c1[..2]).join(&c1[2..]);
+        std::fs::remove_file(&object).unwrap();
+        std::fs::write(&object, "garbled").unwrap();
+        let why = kind(&c1).unwrap_err();
+        assert!(why.starts_with("git cat-file failed: ") && why.contains(&c1), "{why}");
+        // The fetch ends there: origin, which is nowhere, is never asked.
+        let nowhere = Remote { url: format!("file://{}", dir.0.join("nowhere.git").display()), auth: None, allow_local: true };
+        assert_eq!(git.fetch_origin_commit(&repo.join(".git"), &nowhere, &c1).unwrap_err(), why);
+
+        // Git itself failing.
+        std::fs::write(repo.join(".git/config"), "[broken").unwrap();
+        for name in [c1.as_str(), &"1".repeat(40)] {
+            let why = kind(name).unwrap_err();
+            assert!(why.starts_with("git cat-file failed: ") && why.contains("config"), "{why}");
+        }
     }
 
     /// An object kept on disk as a delta is sized as its delta only when

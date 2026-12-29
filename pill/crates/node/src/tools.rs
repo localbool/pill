@@ -2075,7 +2075,7 @@ fn late(tool: &str, wait: Duration, phase: LinkPhase, waiting: usize, kind: Call
         // A fetch that went out may still land its ref: what to look at,
         // and where, before fetching again.
         ("branch_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`ref_name`, default `refs/pill/handoffs/<branch>`) in the fetched folder before retrying"),
-        ("git_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>` or `refs/tags/<tag>`) in the fetched folder before retrying"),
+        ("git_fetch", CallKind::MayRun) => format!("the hub did not answer within {seconds} seconds {stalled}: the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>`, `refs/tags/<tag>` or `refs/pill/handoffs/commits/<12 hex>`) in the fetched folder before retrying"),
         (_, CallKind::Command) if attempt.keyed => format!("the hub did not answer within {seconds} seconds {stalled}: the change may still be made; retrying with the same idempotency_key is safe (made once)"),
         // An upload that went out may have landed: where to look for it
         // before sending it again.
@@ -3378,7 +3378,7 @@ mod tests {
         );
         assert_eq!(
             late_of("git_fetch", sent),
-            "the hub did not answer within 630 seconds (phase=hub_unresponsive, node_waiting=1): the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>` or `refs/tags/<tag>`) in the fetched folder before retrying"
+            "the hub did not answer within 630 seconds (phase=hub_unresponsive, node_waiting=1): the call may still be running. Check the target ref (`target_ref`, default `refs/remotes/origin/<branch>`, `refs/tags/<tag>` or `refs/pill/handoffs/commits/<12 hex>`) in the fetched folder before retrying"
         );
         for tool in ["branch_fetch", "git_fetch"] {
             assert_eq!(
