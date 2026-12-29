@@ -432,7 +432,7 @@ function holdsAlong(cell: HTMLElement, table: HTMLElement, frozen: { rows: numbe
   return { across: on.across || stays(b.left, b.right, clear.left, clear.right), down: on.down || stays(b.top, b.bottom, clear.top, clear.bottom) };
 }
 /** How far a cell's list hangs from its button, and stays in from the window's edges, px. */
-const [LIST_GAP, LIST_EDGE] = [4, 8];
+const [LIST_GAP, LIST_EDGE] = [6, 8];
 const VALIGNS = [
   { id: "v-top", get label() { return tr("deliverables.ed.top"); }, icon: "i-v-top" },
   { id: "v-center", get label() { return tr("deliverables.ed.middle"); }, icon: "i-v-center" },
