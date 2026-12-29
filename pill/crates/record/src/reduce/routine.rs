@@ -118,9 +118,10 @@ pub(crate) fn check(
     settings: &RoutineSettings,
     gate: &Option<RoutineGate>,
 ) -> R<()> {
-    // Held for a thread, and for one applied as the member on his direct
-    // word (`setting::by_thread`): the thread's walls still hold.
-    let enforce_scope_wall = matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some();
+    // Held for a thread, and for one applied as the member, on their direct
+    // word or on a turn they started (`setting::by_thread`): the thread's
+    // walls still hold.
+    let enforce_scope_wall = answers_a_thread(ctx);
     check_in(ctx, scope, name, reads, when, does, settings, gate, enforce_scope_wall)
 }
 
@@ -560,7 +561,16 @@ fn runs_on_serves(ctx: &Ctx, project: Option<&Project>, runs_on: &RoutineRunsOn)
 /// sent it, or one whose command is applied as the member, on his direct
 /// word (`Ctx::directed`) or on the turn he started (`Ctx::in_turn`).
 fn answers_a_thread(ctx: &Ctx) -> bool {
-    matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some() || ctx.in_turn.is_some()
+    answered_thread(ctx).is_some()
+}
+
+/// The thread that reads what this command is refused with, if one does
+/// ([`answers_a_thread`]).
+pub(crate) fn answered_thread<'c>(ctx: &'c Ctx) -> Option<&'c ThreadId> {
+    match (&ctx.actor, &ctx.directed, &ctx.in_turn) {
+        (Actor::Thread { thread }, ..) | (_, Some((thread, _)), _) | (_, _, Some(thread)) => Some(thread),
+        _ => None,
+    }
 }
 
 /// Where a program runs, in words.
@@ -1711,9 +1721,10 @@ fn placements_serve(ctx: &Ctx, row: &Routine) -> R<Result<(), String>> {
     integrations_given_now(ctx, row)
 }
 
-/// Why a program may not run where it is pinned, as a thread is told it: the
-/// same for a machine or a place gone, revoked, a provider's sandbox or kept
-/// for other work, naming none and saying no id.
+/// Why a program may not run where it is pinned, as a thread is told it, and
+/// as it is kept where threads read it ([`serves_run`]): the same for a
+/// machine or a place gone, revoked, a provider's sandbox or kept for other
+/// work, naming none and saying no id.
 const PINNED_NOWHERE: &str = "what it is pinned to is not there, or does not serve this routine's work";
 
 /// Whether one program's place serves the routine's work now; the words
@@ -1730,6 +1741,42 @@ fn serves_now(ctx: &Ctx, row: &Routine, runs_on: &RoutineRunsOn) -> R<Result<(),
         Err(Stop::No(refused)) => Ok(Err(refused.to_string())),
         Err(other) => Err(other),
     }
+}
+
+/// [`serves_now`], for what is kept of a run or a watcher: by no name,
+/// whoever set it off ([`PINNED_NOWHERE`]). Every thread that sees the
+/// routine reads its runs, its watcher's state and the ask that it stopped,
+/// and none is told of a machine that no longer serves its work. The member
+/// is told which it is on turning the routine on, and by its settings.
+///
+/// Nor does a place serve it once the machine there is revoked or no machine
+/// of the workspace's (`Node::is_machine`), though its reach still does: the
+/// hub runs nothing there (`pill_hub::routines::place`), and would name the
+/// machine as it said so.
+fn serves_run(ctx: &Ctx, row: &Routine, runs_on: &RoutineRunsOn) -> R<Result<(), &'static str>> {
+    if serves_now(ctx, row, runs_on)?.is_err() {
+        return Ok(Err(PINNED_NOWHERE));
+    }
+    if let RoutineRunsOn::Place { place } = runs_on {
+        if let Some(node) = ctx.get::<Place>(place.as_str())?.and_then(|place| place.node) {
+            if !ctx.get::<Node>(node.as_str())?.is_some_and(|node| node.is_machine()) {
+                return Ok(Err(PINNED_NOWHERE));
+            }
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// What the hub or a node says went wrong with a program, as it is kept
+/// ([`serves_run`]): as said, while where it is pinned serves the routine's
+/// work. Once it does not, `else_said` and [`PINNED_NOWHERE`] alone: the
+/// hub's own words then name the machine or the place.
+fn said_of_program(ctx: &Ctx, row: &Routine, runs_on: Option<&RoutineRunsOn>, said: String, else_said: &str) -> R<String> {
+    let Some(runs_on) = runs_on else { return Ok(said) };
+    Ok(match serves_run(ctx, row, runs_on)? {
+        Ok(()) => said,
+        Err(why) => format!("{else_said}: {why}"),
+    })
 }
 
 /// Whether a change to a routine touches a program it runs: its watcher,
@@ -1760,9 +1807,10 @@ pub(crate) fn create_runs_scripts(a: &RoutineCreate) -> bool {
 }
 
 pub(crate) fn make(ctx: &mut Ctx, a: &RoutineCreate, state: RoutineState) -> R<Routine> {
-    // Held for a thread, and for one applied as the member on his direct
-    // word (`setting::by_thread`): the thread's walls still hold.
-    let enforce_scope_wall = matches!(ctx.actor, Actor::Thread { .. }) || ctx.directed.is_some();
+    // Held for a thread, and for one applied as the member, on their direct
+    // word or on a turn they started (`setting::by_thread`): the thread's
+    // walls still hold.
+    let enforce_scope_wall = answers_a_thread(ctx);
     make_in(ctx, a, state, enforce_scope_wall)
 }
 
@@ -5063,7 +5111,7 @@ fn begin(ctx: &mut Ctx, routine: &RoutineId, asked: bool, trigger: Option<RunTri
             end_run(ctx, &ended(&run, RunResult::Ok, summary, None), None, true)?;
             return Ok(Some(run));
         }
-        if let Err(why) = serves_now(ctx, &row, &gate.runs_on)? {
+        if let Err(why) = serves_run(ctx, &row, &gate.runs_on)? {
             fail_dispatch(ctx, &run, format!("its gate may no longer run there: {why}"))?;
             return Ok(Some(run));
         }
@@ -5087,7 +5135,9 @@ fn ended(run: &RunId, result: RunResult, summary: String, error: Option<String>)
 
 /// A run whose program may not run where it is pinned (a node revoked, a
 /// place or a compartment's reach changed) fails at once, at dispatch:
-/// nothing is asked of the hub.
+/// nothing is asked of the hub. `why` is kept on the run, for every thread
+/// that sees the routine to read: it names no machine and no place
+/// ([`serves_run`]).
 fn fail_dispatch(ctx: &mut Ctx, run: &RunId, why: String) -> R<()> {
     let end = ended(run, RunResult::Failed, String::new(), Some(why.clone()));
     end_run(ctx, &end, Some(RoutineRunOutcome::Error { stage: RoutineErrorStage::Dispatch, message: why }), true)?;
@@ -5120,7 +5170,7 @@ fn proceed(ctx: &mut Ctx, row: &Routine, run: &RunId, test: bool, given: Option<
             end_run(ctx, &ended(run, RunResult::Ok, summary, None), None, true)?;
             return Ok(());
         }
-        if let Err(why) = serves_now(ctx, row, runs_on)? {
+        if let Err(why) = serves_run(ctx, row, runs_on)? {
             return fail_dispatch(ctx, run, format!("its script may no longer run there: {why}"));
         }
         waits_on_hub(ctx, &row.id, RunStage::Script)?;
@@ -5303,7 +5353,8 @@ pub(crate) fn gate_finished(ctx: &mut Ctx, a: &RoutineGateFinished) -> R<Output>
                 abandon(ctx, run, row, &why, RunStage::Gate)?;
                 return Ok(Output::Done);
             }
-            let message = error_words(message);
+            let on = row.gate.as_ref().map(|gate| &gate.runs_on);
+            let message = said_of_program(ctx, &row, on, error_words(message), "its gate may no longer run there")?;
             // Failed for its node's or the hub's sake: nobody is woken for it.
             let woke = if a.infra { None } else { wake_on_error(ctx, &row, &message)? };
             // The hub's own words say "its gate ..." already.
@@ -5425,6 +5476,11 @@ pub(crate) fn script_finished(ctx: &mut Ctx, a: &RoutineScriptFinished) -> R<Out
         None if no_exit && a.infra => "its script failed".to_owned(),
         Some(said) => format!("its script {how}: {said}"),
         None => format!("its script {how}"),
+    };
+    // One that never ran is the hub's to say, not the script's own words.
+    let message = match &row.does {
+        RoutineDoes::Script { runs_on, .. } if no_exit => said_of_program(ctx, &row, Some(runs_on), message, "its script may no longer run there")?,
+        _ => message,
     };
     // Failed for its node's or the hub's sake: nobody is woken for it.
     let woke = if a.infra { None } else { wake_on_error(ctx, &row, &message)? };
@@ -5622,7 +5678,7 @@ pub(crate) fn trigger_event(ctx: &mut Ctx, a: &RoutineTriggerEvent) -> R<Output>
         }
         RoutineWhen::Watch(watch) => {
             not_from_a_routine(ctx, a.cause)?;
-            if let Err(why) = serves_now(ctx, &row, &watch.runs_on)? {
+            if let Err(why) = serves_run(ctx, &row, &watch.runs_on)? {
                 return conflict(format!("its watcher no longer runs where it may: {why}"));
             }
         }
@@ -5828,6 +5884,10 @@ fn cut_stalled_runs(ctx: &mut Ctx) -> R<()> {
     Ok(())
 }
 
+/// What is kept of a watcher whose machine or place no longer serves its
+/// work, before why ([`said_of_program`]).
+const WATCHER_PINNED: &str = "its watcher can never run where it is pinned";
+
 /// The node supervising a routine's watcher says how it stands. A
 /// failure backs off, longer each time; [`WATCH_CRASH_FAILURES`] within
 /// [`WATCH_CRASH_WINDOW_MS`] of the first and it has crashed: the routine
@@ -5843,6 +5903,10 @@ pub(crate) fn watch_state_changed(ctx: &mut Ctx, a: &RoutineWatchStateChanged) -
     if !live && !matches!(a.report, RoutineWatchReport::Stopped { .. }) {
         return conflict(format!("{} is {}: its watcher is not to run", row.name, if row.state == RoutineState::Off { "off" } else { "only proposed" }));
     }
+    let on = match &row.when {
+        RoutineWhen::Watch(watch) => Some(&watch.runs_on),
+        _ => None,
+    };
     let mut health = row.watch.clone().unwrap_or_default();
     let mut crashed: Option<String> = None;
     match &a.report {
@@ -5854,7 +5918,8 @@ pub(crate) fn watch_state_changed(ctx: &mut Ctx, a: &RoutineWatchStateChanged) -
         // stand as they were. A crash stays said until it is turned on.
         RoutineWatchReport::Waiting { node, reason } => {
             if !matches!(health.status, RoutineWatchStatus::Crashed { .. }) {
-                health.status = RoutineWatchStatus::Waiting { node: node.clone(), reason: truncate_utf8(reason.trim(), ROUTINE_ERROR_MAX).0.to_owned() };
+                let reason = said_of_program(ctx, &row, on, truncate_utf8(reason.trim(), ROUTINE_ERROR_MAX).0.to_owned(), WATCHER_PINNED)?;
+                health.status = RoutineWatchStatus::Waiting { node: node.clone(), reason };
             }
         }
         RoutineWatchReport::Stopped { .. } => {
@@ -5866,7 +5931,7 @@ pub(crate) fn watch_state_changed(ctx: &mut Ctx, a: &RoutineWatchStateChanged) -
             }
         }
         RoutineWatchReport::Failed { node, error, parked } => {
-            let error = error_words(error);
+            let error = said_of_program(ctx, &row, on, error_words(error), WATCHER_PINNED)?;
             let fresh = health.first_failure_at.is_none_or(|first| ctx.now - first > WATCH_CRASH_WINDOW_MS);
             if fresh {
                 health.consecutive_failures = 1;

@@ -178,3 +178,81 @@ async fn a_machines_home_is_the_members_to_read_and_no_threads() {
     assert_eq!(machine["node"], json!(node), "{machine}");
     assert!(machine.get("home").is_none() && !machine.to_string().contains("ana-the-owner"), "{machine}");
 }
+
+/// A machine taken away from the work it served (renamed, then kept for a
+/// sealed project) is named to no thread by the routines still pinned to it:
+/// a run refused there says so in its log by no name, and so does a watcher
+/// the hub can no longer place, in the routine's row and the ask that it
+/// stopped. The member is told which it is on turning one on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_log_names_no_machine_its_readers_are_not_told_of() {
+    const TAKEN: &str = "SECRET vault";
+    let scratch = Scratch::new("thread-run-log-machine");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let t0 = 1_900_000_000_000;
+    let clock = Arc::new(ManualClock::at(t0));
+    let mut config = Config::at(&data);
+    config.tick_ms = 50;
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let node: NodeId = IdGen::new().id(1);
+    let mut member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+    member.done("node.pair", json!({ "id": node, "name": "the studio", "public_key": pill_hub::keys::digest("the-key-this-node-was-given") }));
+    let vault = member.created("project.create", json!({ "name": "Client A" }));
+    let sealed = member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "title": "Errands" })).unwrap();
+    create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a Home thread's errands".into(), hidden: false, scope: None });
+    let home = match hub.record.apply(pill_proto::Envelope::new("run-log-home", pill_proto::Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap().output {
+        pill_proto::Output::Created { row } => row.id,
+        other => panic!("{other:?}"),
+    };
+    let mut thread = connect_thread(&hub, &ThreadId::parse(&home).unwrap(), t0);
+    let place = tokio::task::block_in_place(|| {
+        wait("the machine's place", SOON, || {
+            let places = member.get("rows", json!({ "kind": "place" }));
+            places.as_array()?.iter().find(|place| place["row"]["node"].as_str() == Some(node.as_str())).map(|place| place["row"]["id"].clone())
+        })
+    });
+
+    let on = json!({ "kind": "node", "node": node });
+    let script = json!({ "kind": "argv", "program": "sweep" });
+    let sweeps = json!({ "kind": "script", "script": script, "runs_on": on });
+    let turns = json!({ "kind": "turn", "text": "Look." });
+    let pinned = member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Sweep", "when": { "kind": "manual" }, "does": sweeps }));
+    let set = json!({ "ends": { "kind": "never" }, "target": format!("node:{node}") });
+    let turning = member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Digest", "when": { "kind": "manual" }, "does": turns, "settings": set }));
+    let watching = member.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Watch", "when": { "kind": "watch", "script": script, "runs_on": on }, "does": turns }));
+
+    member.done("node.rename", json!({ "node": node, "name": TAKEN }));
+    member.done("place.update", json!({ "place": place, "name": TAKEN }));
+    member.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [vault] }, "threads": { "kind": "none" } }, "force": true }));
+    for routine in [&pinned, &turning] {
+        member.created("routine.run_now", json!({ "routine": routine }));
+    }
+
+    let rows = |client: &mut Client, collection: &str| read_off(client, "record.rows", json!({ "collection": collection, "view": "full" })).expect("record.rows");
+    // The hub finds the watcher can run there no more, and it is turned off.
+    tokio::task::block_in_place(|| {
+        wait("the watcher to stop", SOON, || {
+            let routines = rows(&mut member, "routines");
+            let row = routines["rows"].as_array()?.iter().find(|row| row["id"] == json!(watching))?.clone();
+            (row["state"] == "off").then_some(())
+        })
+    });
+    let runs = rows(&mut thread, "runs");
+    let failed: Vec<&Value> = runs["rows"].as_array().unwrap().iter().filter(|run| run["result"] == "failed").collect();
+    assert_eq!(failed.len(), 2, "the thread reads both runs: {runs}");
+    assert!(failed.iter().all(|run| run["error"].as_str().is_some_and(|why| !why.is_empty()) && run["error"] == run["outcome"]["message"]), "{runs}");
+    let routines = rows(&mut thread, "routines");
+    let watcher = routines["rows"].as_array().unwrap().iter().find(|row| row["id"] == json!(watching)).expect("the thread sees the watcher").clone();
+    assert!(watcher["watch"].to_string().contains("its watcher can never run where it is pinned"), "{watcher}");
+    for (what, told) in [("runs", runs.clone()), ("routines", routines.clone()), ("asks", rows(&mut thread, "asks")), ("notices", rows(&mut thread, "notices"))] {
+        assert!(!told.to_string().contains(TAKEN), "{what}: {told}");
+    }
+    // The run log is kept so, whoever reads it; the member is told as he acts.
+    assert!(!rows(&mut member, "runs").to_string().contains(TAKEN));
+    let why = member.cmd("routine.turn_on", json!({ "routine": watching })).expect_err("it may not run there");
+    assert!(why.to_string().contains(TAKEN), "{why}");
+}
