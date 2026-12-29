@@ -2234,19 +2234,21 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
   const add = async () => {
     if (!tool) return;
     const gen = x.gen();
+    // One machine from the press to its end: the tool is installed, connected and spoken of there, and Runs on holds it.
+    const [at, hostName] = [x.stay(), x.hostName()];
     setAdding(true);
     setWhy("");
     x.say(t("settingsInline.setupKinds.adding2", { name: tool.name }));
-    const a = await x.whileInstalling(tool.name, () => install(tool.id, x.host()));
-    const made = a.ok ? await connect({ integration_id: tool.id, default_node: x.host() }) : undefined;
+    const a = await x.whileInstalling(tool.name, () => install(tool.id, at));
+    const made = a.ok ? await connect({ integration_id: tool.id, default_node: at }) : undefined;
     const k = made ?? a;
     // Made by this press (none was there as it began): this sheet's to take back if it is called off.
     if (made?.ok && asked) addedHere = made.output.id;
     if (!x.live(gen)) return;
     setAdding(false);
     // The install's failure is the tool's own (npm's reason); a refused connect is the hub's.
-    if (!k.ok) return void setWhy((a.ok ? x.words : x.toolWords)(k.reason, t("settingsInline.setupKinds.couldNotAdded", { name: tool.name, hostName: x.hostName() })));
-    x.say(t("settingsInline.setupKinds.added", { name: tool.name, hostName: x.hostName() }));
+    if (!k.ok) return void setWhy((a.ok ? x.words : x.toolWords)(k.reason, t("settingsInline.setupKinds.couldNotAdded", { name: tool.name, hostName })));
+    x.say(t("settingsInline.setupKinds.added", { name: tool.name, hostName }));
   };
   const open = () => {
     if (away() || !f.check()) return;
@@ -2262,6 +2264,7 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
     last: () => (away() && x.host() ? <Note>{t("settingsInline.setupKinds.openPillSign", { hostName: x.hostName(), who: x.who })}</Note> : null),
     // Not over a sign-in or an add begun before the window was narrowed to a phone's width: closing calls that off.
     onlyCloses: () => away() && !working(x) && !adding(),
+    holdsHost: adding,
     // Called off before it was done: the companion added for it goes first, then what the sheet made for itself.
     cancel: () => takeBackAdded(addedHere, disconnect),
     act: () => (working(x) || adding() || away() ? null : !has() && tool ? { label: t("settingsInline.deviceConnections.add", { name: tool.name }), on: () => void add() } : { label: t("settingsInline.setupKinds.openSignWindow"), icon: "i-open", on: open }),
@@ -2631,7 +2634,8 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       stream: true,
       mode: how,
       fields: () => ({}),
-      phase: (at) => at === "test" && setChecking(true),
+      // The wait for a code is counted from the sign-in's own start, never from the install before it.
+      phase: (at) => (at === "login" ? waits.begin() : at === "test" && setChecking(true)),
       // A new profile goes back when its check fails, and its session is left in Telegram; one signed in again keeps it.
       untested: x.again ? undefined : () => t("settingsInline.setupKinds.stillListsSignEndOpen", { app }),
       found: (next) => {
@@ -2817,6 +2821,10 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       </Show>
       <Show when={mode() === "phone" && x.installSlow()}>
         <SlowSetup x={x} />
+      </Show>
+      {/* Never "on its own screen", as another tool's QR may be: the machine signs in itself, and shows nothing there. */}
+      <Show when={waits.long()}>
+        <Note>{t("settingsInline.setupKinds.stillGettingCode", { hostName: cap(x.hostName()), app })}</Note>
       </Show>
       <Show when={asked() === "code"}>
         <Ask label={t("settingsInline.setupKinds.codeField")} value={typed()} onInput={setTyped} error={wrong()} hint={prompt()?.delivery} inputmode={/word|phrase/.test(prompt()?.delivery ?? "") ? "text" : "numeric"} autocomplete="one-time-code" />

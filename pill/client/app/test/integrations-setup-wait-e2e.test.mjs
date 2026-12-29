@@ -250,6 +250,76 @@ test("Telegram, on a real machine: no QR's place nor a scan while its tool insta
   }
 });
 
+test("Telegram's code late once its tool is there: said so after the wait, never while it installs, and gone as the code comes", { skip: why || false, timeout: 300_000 }, async (t) => {
+  offerInAppLogin();
+  const app = await openApp({ width: 1440, height: 900, plugins: true, signal: t.signal });
+  const NOTE = /Still getting a code\. .+ may be slow to reach Telegram\. Keep waiting, or stop and try again\./;
+  const hasNote = () => app.run(`!!document.querySelector('.u-sheet .um-int-tg .u-note')`);
+  let node;
+  try {
+    for (const source of [HOLD, RECORD, SHORT]) await app.send("Page.addScriptToEvaluateOnNewDocument", { source });
+    node = await telegramNode(app);
+    await load(app);
+    for (const [way, begin] of [["QR code", /^Show a QR code$/], ["Phone & code", /^Send code$/]])
+      await t.test(way, async () => {
+        node.scenario(way === "QR code" ? { qr: ["approve"], ttl: 30 } : { phone: "15555550100", code: CODE });
+        await telegramSheet(app, openSheet, { node: node.id });
+        await pressIn(app, way === "QR code" ? /^QR code$/ : /^Phone & code$/);
+        if (way !== "QR code") await type(app, "Phone number", PHONE);
+        await app.run(`(__long = 2000, __held.add("integration.install"), __held.add("integration.owner_step_start"), __heldSent = 0, __seen.length = 0, true)`);
+        assert.ok(await pressIn(app, begin));
+        await until(() => app.run("__heldSent > 0"));
+        // The install outlasts the long wait: it says it is still setting up, and nothing of a code.
+        await sleep(3200);
+        assert.match(await words(app), /Still setting up Telegram/);
+        for (const s of await seen(app)) assert.doesNotMatch(s.text ?? "", /Still getting a code/);
+        // The tool is there; the sign-in's own answer is held.
+        await app.run(`(() => { __release(); __held.add("integration.owner_step_start"); return true; })()`);
+        assert.ok(await until(() => app.run(`!document.querySelector('.u-setup')`), 10_000), await words(app));
+        const from = await app.run("Date.now()");
+        assert.ok(await until(hasNote, 15_000), `said once it is late: ${await words(app)}`);
+        const late = (await seen(app)).find((s) => NOTE.test(s.text ?? ""));
+        assert.ok(late && late.t - from > 1200, `${late?.t - from}ms from the sign-in's start: ${await words(app)}`);
+        assert.doesNotMatch(late.text, /own screen/);
+        assert.ok(await button(app, /^Stop waiting$/));
+        await app.run("(__release(), true)");
+        assert.ok(await until(() => (way === "QR code" ? app.run(`!!document.querySelector('.um-int-qr svg')`) : field(app, "Code")), 60_000), `the code's step: ${await words(app)}`);
+        assert.equal(await hasNote(), false, "there is nothing late left to say");
+        await pressIn(app, /^Stop waiting$/);
+        await closeSheet(app);
+      });
+  } finally {
+    await node?.stop();
+    await app.close();
+  }
+});
+
+test("Runs on is held while Web Browser is added to the machine it shows, and is the member's again after", { skip: why || false, timeout: 120_000 }, async (t) => {
+  const { app, studio } = await world(t);
+  const ON = `document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] select')`;
+  const on = () => app.run(`(() => { const s = ${ON}; return s && { value: s.value, name: s.selectedOptions[0]?.textContent, disabled: s.disabled, open: [...s.options].filter((o) => !o.disabled).length }; })()`);
+  try {
+    const k = KINDS.find((k) => k.id === "uber");
+    unseed(app.hub, k.id);
+    await openKind(app, k, studio.id);
+    const before = await on();
+    assert.ok(before && !before.disabled && before.open > 1, `another machine could be chosen: ${J(before)}`);
+    await hold(app, SLOW);
+    await press(app, k.press);
+    await sentAt(app);
+    assert.ok(await until(() => app.run(`!!document.querySelector('.u-setup')`), 5000), await words(app));
+    const during = await on();
+    assert.deepEqual([during.value, during.disabled], [before.value, true], J(during));
+    assert.ok((await app.run(`document.querySelector('.u-setup').textContent`)).replace(/\u00a0/g, " ").includes(before.name), `the wait names the same machine: ${await words(app)}`);
+    assert.ok(await until(() => button(app, /^Open sign-in window$/), 10_000), await words(app));
+    const after = await on();
+    assert.deepEqual([after.value, after.disabled], [before.value, false], "free again, on the machine it was added to");
+    await closeSheet(app);
+  } finally {
+    await app.close();
+  }
+});
+
 test("a harness's Install says it is setting up from the press until the hub answers", { skip: why || false, timeout: 120_000 }, async (t) => {
   const app = await openApp({ width: 390, height: 844, plugins: true, signal: t.signal });
   try {

@@ -30,8 +30,9 @@ test("a run is the tool first, then the sign-in: each part named as it begins, t
 });
 
 test("a code is waited on only once its step runs: the 45s are never counted from the press", () => {
-  assert.equal((KINDS.match(/waits\.begin\(\)/g) ?? []).length, 2, "a device code's and a QR's");
+  assert.equal((KINDS.match(/waits\.begin\(\)/g) ?? []).length, 3, "a device code's, a QR's and Telegram's");
   assert.equal((KINDS.match(/phase: \(p\) => p === "login" && waits\.begin\(\)/g) ?? []).length, 2, "each as the step begins");
+  assert.match(KINDS, /phase: \(at\) => \(at === "login" \? waits\.begin\(\) : at === "test" && setChecking\(true\)\)/, "Telegram's too");
   assert.doesNotMatch(KINDS, /Still setting up/);
 });
 
@@ -61,8 +62,20 @@ test("every kind that puts a tool on a machine draws its waits through SettingUp
   assert.equal((body("QrStage").match(/\{unseen\(\)\}/g) ?? []).length, 2, "before a code its words are laid out, never shown");
   assert.match(EXT, /<SettingUp x=\{x\} name=\{tool\} own>/);
   // The companion's and the helper's installs are held to the same clock as the sheet's own.
-  assert.match(body("BrowserKind"), /x\.whileInstalling\(tool\.name, \(\) => install\(tool\.id, x\.host\(\)\)\)/);
+  assert.match(body("BrowserKind"), /x\.whileInstalling\(tool\.name, \(\) => install\(tool\.id, at\)\)/);
   assert.match(EXT, /x\.whileInstalling\(tool, \(\) => install\(e\.id, x\.host\(\)\)\)/);
+});
+
+test("Telegram's late code is said once its sign-in has waited, and never as a code on the machine's own screen", () => {
+  const kind = KINDS.slice(KINDS.indexOf("function TelegramKind("), KINDS.indexOf("\n}\n", KINDS.indexOf("function TelegramKind(")));
+  assert.match(kind, /<Show when=\{waits\.long\(\)\}>\s*<Note>\{`Still getting a code\./);
+  assert.doesNotMatch(kind, /own screen, scan it there/);
+});
+
+test("Runs on is held while a companion is put on the machine it shows", () => {
+  const body = KINDS.slice(KINDS.indexOf("function BrowserKind("), KINDS.indexOf("\n}\n", KINDS.indexOf("function BrowserKind(")));
+  assert.match(body, /holdsHost: adding,/);
+  assert.match(SHEET, /value=\{host\(\)\}\s*disabled=\{\(ver\(\), parts\.holdsHost\?\.\(\) \?\? false\)\}/);
 });
 
 test("a dictation model says what it waits on until there is a percent to say", () => {

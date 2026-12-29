@@ -8,6 +8,8 @@
 //   telegram-2-getting   the tool there, the code on its way
 //   telegram-3-qr        the QR
 //   telegram-4-number    the same setup, by phone number
+//   telegram-5-late      the tool there, the code late (LONG_WAIT_MS, made short)
+//   telegram-6-late-number  the same, by phone number
 //   <kind>-setup         github, wacli, helm, resend, uber (its companion), your-browser, contabo (its longest form)
 //   dictation-list, dictation-page, dictation-percent
 //   harness-updating, harness-install
@@ -22,7 +24,7 @@ import { join, resolve } from "node:path";
 import { openApp } from "./browser.mjs";
 import { missing } from "./integrations-live-node.mjs";
 import { PHONE, offerInAppLogin, openSheet, press as pressIn, telegramNode, type, until } from "./integrations-telegram-live.mjs";
-import { HOLD, KINDS, closeSheet, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt } from "./integrations-setup-wait-lib.mjs";
+import { HOLD, KINDS, SHORT, closeSheet, load, openKind, press, sleep, standIn, telegramSheet, unseed, waitAt } from "./integrations-setup-wait-lib.mjs";
 
 const lack = missing();
 if (lack) {
@@ -116,6 +118,21 @@ async function telegram(app, node, tag, finger) {
   await app.run("(__release(), true)");
   await pressIn(app, /^Stop waiting$/);
   await closeSheet(app);
+  for (const [name, way, begin, waits] of [["telegram-5-late", /^QR code$/, /^Show a QR code$/, "Getting a code…"], ["telegram-6-late-number", /^Phone & code$/, /^Send code$/, "Asking for a code…"]]) {
+    await telegramSheet(app, openSheet, { node: node.id });
+    await pressIn(app, way);
+    if (name.endsWith("number")) await type(app, "Phone number", PHONE);
+    await app.run(`(globalThis.__long = 1500, __held.add("integration.owner_step_start"), true)`);
+    await pressIn(app, begin);
+    await until(() => app.run(`!!document.querySelector('.u-sheet .um-int-tg .u-note')`), 30_000);
+    await shot(app, name, tag, { finger, must: ["Still getting a code.", "may be slow to reach Telegram", waits, "Stop waiting"], never: ["Setting up", "own screen"] });
+    // All of the note is in the sheet's view, and none of it under the foot.
+    const seen = await app.run(`(() => { const n = document.querySelector('.u-sheet .um-int-tg .u-note'), b = n?.closest('.u-sheet-b'); if (!b) return null; const r = n.getBoundingClientRect(), v = b.getBoundingClientRect(); return { inView: r.top >= v.top - 0.5 && r.bottom <= v.bottom + 0.5, under: Math.round(v.bottom - r.bottom) }; })()`);
+    if (!seen?.inView) missed.push(`${name}-${tag}: the note is out of view ${J(seen)}`);
+    await app.run("(globalThis.__long = 0, __release(), true)");
+    await pressIn(app, /^Stop waiting$/);
+    await closeSheet(app);
+  }
 }
 
 /** The hub's dictation status as this says it, and a machine updating a harness. */
@@ -191,7 +208,7 @@ for (const [view, width, height, finger] of VIEWS) {
   let node;
   try {
     await coarse(live, finger);
-    await live.send("Page.addScriptToEvaluateOnNewDocument", { source: HOLD });
+    for (const source of [HOLD, SHORT]) await live.send("Page.addScriptToEvaluateOnNewDocument", { source });
     node = await telegramNode(live);
     for (const mode of MODES) {
       const tag = `${view}-${mode === "ink" ? "dark" : "light"}`;
@@ -225,6 +242,8 @@ for (const [view, width, height, finger] of VIEWS) {
           await press(app, k.press);
           await until(() => app.run(`!!document.querySelector('.u-setup')`), 10_000);
           await shot(app, `${k.id}-setup`, tag, { finger, ...SETUP(k.name) });
+          // Its companion's machine is held while it is put there.
+          if (k.id === "uber" && !(await app.run(`document.querySelector('.u-sheet .um-int-setup-on select')?.disabled === true`))) missed.push(`uber-setup-${tag}: Runs on can be changed`);
         } catch (e) {
           missed.push(`${k.id} ${tag}: ${said(e)}`);
         }

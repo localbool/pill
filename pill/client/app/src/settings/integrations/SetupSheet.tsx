@@ -139,6 +139,8 @@ export interface KindParts {
   expired?: () => string;
   /** A line under "Runs on" about what stays on that machine. */
   kept?: () => string;
+  /** While true, what is under way belongs to the machine on show (`Setup.stay`): Runs on shows it, and cannot be changed. */
+  holdsHost?: () => boolean;
   /** What the kind says under "Runs on", where it turns on the machine chosen. */
   last?: () => JSX.Element;
   /** The member closed the sheet before it was done. A promise where its step names what the sheet made: that is taken back after it. */
@@ -298,6 +300,11 @@ export interface Setup {
   level: () => Level | undefined;
   host: () => string;
   hostName: () => string;
+  /**
+   * Keeps the sheet on the machine it shows now, as the member's own pick of it would, and gives its id: work begun there
+   * is never said to be on another because the sheet's own choice moved on (that machine dropped for a moment).
+   */
+  stay: () => string;
   machine: () => Machine | undefined;
   /** The member is at the chosen machine (never on a phone: its screen is somewhere else). */
   here: () => boolean;
@@ -1949,6 +1956,11 @@ function Frame(props: FrameProps): JSX.Element {
       level,
       host,
       hostName,
+      stay: () => {
+        const at = host();
+        setPicked(at);
+        return at;
+      },
       machine,
       here: isHere,
       remote: e.tier === "remote" || k === "remote_mcp_oauth",
@@ -2308,6 +2320,7 @@ function Frame(props: FrameProps): JSX.Element {
           <Select
             aria-labelledby={runsKid}
             value={host()}
+            disabled={(ver(), parts.holdsHost?.() ?? false)}
             options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : bracketed(n.name, n.why ?? ""), disabled: !n.ok }))}
             onChange={(v) => {
               setPicked(v);

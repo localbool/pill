@@ -4232,7 +4232,7 @@ test("a sign-in, or Web Browser's add, under way as the window narrows to a phon
   const KW = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "./api": there, "../../kit": { phone: () => narrow } }, { ...DRAWS, tail: "export { BrowserKind };" });
   SOLID.createRoot((dispose) => {
     let parts;
-    KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => stage, gen: () => 0, live: () => true, say: () => {}, here: () => false, host: () => "m", hostName: () => "MacBook", values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async () => {}, installing: () => false, installSlow: () => false, whileInstalling: async (_n, work) => work(), Can: () => null } });
+    KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => stage, gen: () => 0, live: () => true, say: () => {}, here: () => false, host: () => "m", hostName: () => "MacBook", stay: () => "m", values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async () => {}, installing: () => false, installSlow: () => false, whileInstalling: async (_n, work) => work(), Can: () => null } });
     const add = parts.act();
     narrow = true;
     assert.equal(parts.onlyCloses(), true, "nothing begun");
@@ -4244,6 +4244,42 @@ test("a sign-in, or Web Browser's add, under way as the window narrows to a phon
     assert.equal(parts.onlyCloses(), false, "Web Browser on its way");
     dispose();
   });
+});
+
+test("Web Browser's add stays on the machine it was pressed for: installed, connected and spoken of there, and Runs on held meanwhile", async () => {
+  const entry = shipped("uber");
+  for (const refused of [false, true]) {
+    const calls = [];
+    const spoken = [];
+    let answer;
+    // The machine on show, which moves under the add as it goes (the sheet's own choice falling to another).
+    let shown = { id: "studio", name: "Studio Mac" };
+    const there = {
+      ...API_DRAWN,
+      install: (id, node) => (calls.push(["install", id, node]), new Promise((r) => (answer = r))),
+      connect: async (a) => (calls.push(["connect", a.integration_id, a.default_node]), { ok: true, output: { id: "icn_web" } }),
+    };
+    const KW = await loadTsx(`${DIR}/SetupKinds`, { ...drawnWith, "./api": there, "../../kit": { phone: () => false } }, { ...DRAWS, tail: "export { BrowserKind };" });
+    let parts;
+    let stop;
+    SOLID.createRoot((dispose) => {
+      stop = dispose;
+      KW.BrowserKind({ x: { entry, way: entry.setup, who: "Uber", again: undefined, catalog: () => CAT, stage: () => "idle", gen: () => 0, live: () => true, say: (w) => spoken.push(w), here: () => false, host: () => shown.id, hostName: () => shown.name, stay: () => shown.id, words: (r, w) => (spoken.push(w), w), toolWords: (r, w) => (spoken.push(w), w), values: () => ({}), detailsOf: () => "", use: (p) => (parts = p), run: async () => {}, installing: () => false, installSlow: () => false, whileInstalling: async (_n, work) => work(), Can: () => null } });
+    });
+    assert.equal(parts.holdsHost(), false, "nothing begun: the member chooses the machine");
+    parts.act().on();
+    SOLID.flush();
+    assert.equal(parts.holdsHost(), true, "on its way there: Runs on cannot be changed");
+    shown = { id: "mini", name: "Mac mini" };
+    answer(refused ? { ok: false, reason: "npm failed" } : { ok: true, output: {} });
+    await new Promise((r) => setTimeout(r, 0));
+    SOLID.flush();
+    assert.equal(parts.holdsHost(), false, "over: the machine is the member's to choose again");
+    assert.deepEqual(calls, [["install", "agent-browser", "studio"], ...(refused ? [] : [["connect", "agent-browser", "studio"]])]);
+    assert.match(spoken.at(-1), /Studio Mac/);
+    assert.ok(spoken.every((w) => !/Mac mini/.test(w)), JSON.stringify(spoken));
+    stop();
+  }
 });
 
 test("Docker: nothing to sign in to, but a profile is made for its machine, so its level is asked, never Admin unseen", () => {

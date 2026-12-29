@@ -626,6 +626,7 @@ export const settingsInline: Translated<typeof en> = {
   "setupKinds.gettingCode2": "正在取得 QR Code…",
   "setupKinds.newCodeS": "{left}秒後更換 QR Code",
   "setupKinds.gettingNewCode": "正在取得新的 QR Code…",
+  "setupKinds.stillGettingCode": "仍在取得。{hostName}連線到{app}可能較慢。請繼續等待，或停止等待後重試。",
   "setupKinds.phoneNumber": "手機號碼",
   "setupKinds.includeCountryCode": "請加上國碼。",
   "setupKinds.cloudPassword": "雲端密碼",
