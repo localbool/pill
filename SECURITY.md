@@ -1299,7 +1299,9 @@ these from a caller that shows the local key alone, and takes them only from a s
     `integration.profile_secret_import`, `integration.profile_secret_clear`), whether a value is pasted or a
     kept one named;
   - reading, adding or removing a plugin of your own (`integration.plugin_check`, `integration.plugin_add`,
-    `integration.plugin_remove`).
+    `integration.plugin_remove`);
+  - reading a wallet's cards, bank accounts and balance, which runs its program on the machine that keeps it
+    (`integration.wallet_list`).
   A refusal comes before any of it is read, kept or sent to a machine. A thread working from a message the local
   key sent is refused the setup steps too (installing, signing in, checking, setting or clearing secrets, and a
   plugin of your own), and is not told which of a profile's secrets are kept. You are asked instead when it would

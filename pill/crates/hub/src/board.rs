@@ -2782,6 +2782,12 @@ async fn answer_integration_catalog(with: &crate::registry::ReadWith<'_>, actor:
 /// A wallet's cards and accounts (`WALLET_LIST_READ`), for [`read_here`].
 async fn answer_wallet_list(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     let way = with.way.ok_or("a wallet is read through the hub")?;
+    // It runs Link's program on each account's machine and says its cards,
+    // bank accounts and balance: never for the hub's local key alone once a
+    // device is paired, no more than an integration's setup is.
+    if with.machines(&way.record, actor).await? != crate::registry::Machines::Any {
+        return Err(pill_record::DEVICE_ONLY.to_owned());
+    }
     crate::integrations::stripe_link::wallet_list(way, actor, &args).await
 }
 

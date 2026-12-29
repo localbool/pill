@@ -963,11 +963,11 @@ async fn answer(way: &WayIn, member: &MemberId, name: &str, args: &Value) -> Res
     Ok(Applied { revision: way.record.revision(), events: Vec::new(), output, replayed: false })
 }
 
-/// The integrations a sign-in may be started for: the owner's own, a
-/// plugin still in test too; for a thread, what agents see
+/// The integrations a sign-in may be started for, or a setup step run on:
+/// the owner's own, a plugin still in test too; for a thread, what agents see
 /// ([`crate::custom_plugins::CustomPlugins::for_agents`]), so one in test is
 /// neither reached nor told from one that is not there.
-fn known_to(way: &WayIn, thread: Option<&ThreadId>) -> crate::custom_plugins::Known {
+pub(crate) fn known_to(way: &WayIn, thread: Option<&ThreadId>) -> crate::custom_plugins::Known {
     match thread {
         Some(_) => way.custom_plugins.for_agents(),
         None => way.custom_plugins.for_owner(),

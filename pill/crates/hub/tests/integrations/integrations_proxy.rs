@@ -30,7 +30,7 @@ use pill_proto::integrations_exec::{
     INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_RUN_FOLDER_FEATURE, RunFolder, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_SECRET_CONFIG_FILE_FEATURE, INTEGRATION_SECRET_ENV_HELPER_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE,
 };
 use pill_proto::vm::{VmDriverKind, VmReport};
-use pill_proto::wire::{Carries, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult};
+use pill_proto::wire::{Carries, FilePiece, HarnessState, HubFrame, NodeFrame, StartTurn, ToolCallFrame, ToolResult, VolumesPage, FILES_AGENT_READS_FEATURE, FILES_FOLDER_POLICY_FEATURE, FILES_V2_FEATURE};
 use pill_proto::{CapabilityTier, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessVia, NodeId, SandboxProviderId, ThreadId};
 use serde_json::{json, Value};
 
@@ -3418,12 +3418,186 @@ async fn a_yes_to_a_plugin_holds_for_its_file_and_machine_alone() {
     let missing = w.refused("integration_plugin_approve", json!({ "plugin": "com.example.missing" })).await;
     assert!(hidden.contains(&format!("no plugin `{WEATHERDESK}` is added")), "{hidden}");
     assert_eq!(hidden.replace(WEATHERDESK, "com.example.missing"), missing, "as one that is not there");
+    let hidden = w.refused("integration_plugin_remove", json!({ "plugin": WEATHERDESK })).await;
+    let missing = w.refused("integration_plugin_remove", json!({ "plugin": "com.example.missing" })).await;
+    assert_eq!(hidden.replace(WEATHERDESK, "com.example.missing"), missing, "nor told apart by its removal");
     assert_eq!(asks(&w), before, "nothing asked");
     w.client.done("reach.set", json!({ "target": target, "reach": {} }));
     let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
     let ask = raised(w.result(&call).await);
     cmd(&w, "ask.answer", yes(&ask)).await.unwrap().unwrap();
     assert_eq!(plugins(&w)[0]["state"], "ok");
+}
+
+/// The folder the thread of [`a_threads_plugin_file_is_held_to_its_folders`]
+/// may use on the studio.
+const WEATHER_FOLDER: &str = "/home/sam/weatherdesk";
+
+/// The studio is asked to open `path` held to the thread's folders and walls
+/// (its home folder looked up first, where it is not known yet), and answers
+/// `error`, or that it did.
+async fn studio_opens(w: &mut World, path: &str, error: Option<&str>) {
+    let thread = w.thread.clone();
+    let order = tokio::time::timeout(QUICK, async {
+        loop {
+            match w.studio.until("a read", |f| matches!(f, HubFrame::ListVolumes(_) | HubFrame::ReadFile(_) | HubFrame::Integration(_)).then(|| f.clone())).await {
+                HubFrame::ListVolumes(order) => w.studio.send(&NodeFrame::VolumesPage(VolumesPage { id: order.id, os: "linux".into(), home: "/home/sam".into(), ..VolumesPage::default() })).await,
+                HubFrame::ReadFile(order) => return order,
+                other => panic!("asked {other:?} before the file was looked at"),
+            }
+        }
+    });
+    let order = order.await.expect("the studio is asked");
+    assert_eq!((order.path.as_str(), order.unrestricted, order.within.as_slice(), order.thread.as_ref()), (path, false, &[WEATHER_FOLDER.to_owned()][..], Some(&thread)));
+    assert!(order.allowed_threads.is_some_and(|seen| seen == [thread.to_string()]), "the walls hold as well");
+    let piece = FilePiece { id: order.id, path: order.path, size: 2, length: u64::from(error.is_none()), text: error.is_none().then(|| "{".into()), error: error.map(str::to_owned), ..FilePiece::default() };
+    w.studio.send(&NodeFrame::FilePiece(piece)).await;
+}
+
+/// Under fine-grained folder access a thread's check of a plugin's file, and
+/// its ask to add one, are held to the folders it may use on that machine, as
+/// its reads there are: outside them refused before the machine is asked, and
+/// inside, wherever a link leads, before anything of the file is told. The
+/// owner's own check is held to none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_plugin_file_is_held_to_its_folders() {
+    const OUTSIDE: &str = "/home/sam/private/pill-plugin.json";
+    const ALLOWED: &str = "is not inside a folder this thread is allowed";
+    const LEADS_OUT: &str = "that is not inside a place this request may read";
+    let plugins_too = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE, FILES_V2_FEATURE, FILES_AGENT_READS_FEATURE];
+    let mut features = plugins_too.to_vec();
+    features.push(FILES_FOLDER_POLICY_FEATURE);
+    let mut w = World::open("integrations-own-plugins-folders", &features, Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    let at = |file: &str| json!({ "file": file, "node": studio });
+    w.client.done("thread.allow_paths", json!({ "thread": w.thread, "paths": [WEATHER_FOLDER] }));
+    w.client.done("workspace.set_folder_access", json!({ "mode": "fine_grained" }));
+
+    for tool in ["integration_plugin_check", "integration_plugin_add"] {
+        // Outside, as written: the studio is asked for its home at most.
+        let call = w.call(tool, at(OUTSIDE)).await;
+        let asked = async {
+            loop {
+                match w.studio.until("anything of a file", |f| matches!(f, HubFrame::ListVolumes(_) | HubFrame::ReadFile(_) | HubFrame::Integration(_)).then(|| f.clone())).await {
+                    HubFrame::ListVolumes(order) => w.studio.send(&NodeFrame::VolumesPage(VolumesPage { id: order.id, os: "linux".into(), home: "/home/sam".into(), ..VolumesPage::default() })).await,
+                    other => return other,
+                }
+            }
+        };
+        let asked = tokio::time::timeout(Duration::from_millis(800), asked).await;
+        assert!(asked.is_err(), "{tool}: asked {asked:?}");
+        let why = w.result(&call).await.error.expect("refused");
+        assert!(why.contains(ALLOWED) && why.contains(WEATHER_FOLDER) && why.contains("`thread_allow_paths`"), "{tool}: {why}");
+
+        // A link in its folder that leads out: what it leads to is never read.
+        let call = w.call(tool, at(PLUGIN_FILE)).await;
+        studio_opens(&mut w, PLUGIN_FILE, Some(LEADS_OUT)).await;
+        let why = w.result(&call).await.error.expect("refused");
+        assert!(why.contains(ALLOWED), "{tool}: {why}");
+
+        // One pointed elsewhere once it was looked at: nothing of the file
+        // the studio read is told, nor where it is.
+        let call = w.call(tool, at(PLUGIN_FILE)).await;
+        studio_opens(&mut w, PLUGIN_FILE, None).await;
+        w.studio_answers(IntegrationResult::PluginChecked { manifest_json: own_plugin(WEATHERDESK).to_string(), canonical_file: OUTSIDE.into(), icon_svg: Some(ICON.into()) }).await;
+        studio_opens(&mut w, OUTSIDE, Some(LEADS_OUT)).await;
+        let why = w.result(&call).await.error.expect("refused");
+        assert!(why.contains(ALLOWED) && !why.contains(OUTSIDE) && !why.contains(WEATHERDESK) && !why.contains("Weatherdesk"), "{tool}: {why}");
+    }
+    assert_eq!(w.client.get("rows", json!({ "kind": "ask" })), json!([]), "nothing asked of the owner");
+
+    // In its folder, links followed: read as ever.
+    let call = w.call("integration_plugin_check", at(PLUGIN_FILE)).await;
+    studio_opens(&mut w, PLUGIN_FILE, None).await;
+    w.studio_answers(read_as(&own_plugin(WEATHERDESK))).await;
+    studio_opens(&mut w, PLUGIN_FILE, None).await;
+    let said = w.result(&call).await;
+    assert!(said.error.is_none() && said.content.contains(WEATHERDESK), "{said:?}");
+
+    // The owner's own, anywhere on his machine.
+    let mut client = w.hub.client();
+    let args = at(OUTSIDE);
+    let owners = tokio::task::spawn_blocking(move || client.cmd("integration.plugin_check", args));
+    let order = w.studio_answers(read_as(&own_plugin(WEATHERDESK))).await;
+    assert_eq!(order.op, IntegrationOp::PluginCheck { file: OUTSIDE.into() });
+    owners.await.unwrap().unwrap();
+    drop(w);
+
+    // A machine from before it could hold a read to folders is asked for none.
+    let mut old = World::open("integrations-own-plugins-folders-old", &plugins_too, Runs::Laptop).await;
+    let studio = old.studio_id.clone();
+    old.client.done("thread.allow_paths", json!({ "thread": old.thread, "paths": [WEATHER_FOLDER] }));
+    old.client.done("workspace.set_folder_access", json!({ "mode": "fine_grained" }));
+    let call = old.call("integration_plugin_check", json!({ "file": PLUGIN_FILE, "node": studio })).await;
+    let HubFrame::ListVolumes(order) = old.studio.until("its volumes", |f| matches!(f, HubFrame::ListVolumes(_)).then(|| f.clone())).await else { unreachable!() };
+    old.studio.send(&NodeFrame::VolumesPage(VolumesPage { id: order.id, os: "linux".into(), home: "/home/sam".into(), ..VolumesPage::default() })).await;
+    let why = old.result(&call).await.error.expect("refused");
+    assert!(why.contains("update pill.dev") && why.contains("fine-grained folder access"), "{why}");
+    assert!(tokio::time::timeout(Duration::from_millis(400), old.studio.until("an order", order_of)).await.is_err(), "never sent it");
+}
+
+/// A plugin still in test is the owner's alone: every setup tool and ask of a
+/// thread's that names one is answered word for word as for an id nothing has,
+/// and asks nothing of him or of any machine. Approved, it is told of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plugin_in_test_is_no_integration_to_a_threads_setup_tools() {
+    const HOSTED: &str = "com.example.hosteddesk";
+    const MISSING: &str = "com.example.missing";
+    let mut w = World::open("integrations-own-plugins-unseen", &[INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_CUSTOM_PLUGINS_FEATURE], Runs::Laptop).await;
+    let studio = w.studio_id.clone();
+    // A hosted server's, signed in to with an API key the hub keeps itself.
+    let mut hosted: Value = serde_json::from_str(&std::fs::read_to_string(plugins().join("integrations").join("browser-use-cloud").join("pill-plugin.json")).unwrap()).unwrap();
+    hosted["id"] = json!(HOSTED);
+    hosted["name"] = json!("Hosteddesk");
+    hosted["tier"] = json!("custom");
+    hosted["publisher"] = json!("Example");
+    hosted.as_object_mut().unwrap().remove("built_in");
+    for manifest in [own_plugin(WEATHERDESK), hosted] {
+        let mut client = w.hub.client();
+        let add = json!({ "file": PLUGIN_FILE, "node": studio });
+        let added = tokio::task::spawn_blocking(move || client.cmd("integration.plugin_add", add));
+        w.studio_answers(read_as(&manifest)).await;
+        added.await.unwrap().unwrap();
+    }
+    // The owner's own setup finds each.
+    let refused = refusal(w.client.cmd("integration.profile_test", json!({ "integration_id": WEATHERDESK, "profile_id": "work" })).unwrap_err());
+    assert!(refused.contains("Weatherdesk has no profile"), "{refused}");
+    let refused = refusal(w.client.cmd("integration.profile_test", json!({ "integration_id": HOSTED, "profile_id": "work" })).unwrap_err());
+    assert!(refused.contains("has no profile"), "{refused}");
+
+    let calls = |id: &str| {
+        [
+            ("integration_profile_test", json!({ "integration_id": id })),
+            ("integration_profile_test", json!({ "integration_id": id, "profile_id": "work" })),
+            ("integration_owner_step", json!({ "integration_id": id, "node_id": studio, "step": "probe" })),
+            ("integration_owner_step", json!({ "integration_id": id, "node_id": studio, "step": "open_privacy_pane" })),
+            ("integration_owner_step_start", json!({ "integration_id": id, "node_id": studio, "step": "login" })),
+            ("integration_extension_pair", json!({ "integration": id, "step": "poll" })),
+            ("integration_remote_mcp_oauth_start", json!({ "integration_id": id, "profile_id": "work", "callback_origin": "https://hub.tail" })),
+            ("integration_profile_secrets_status", json!({ "integration_id": id, "profile_id": "work" })),
+            ("integration_install", json!({ "integration_id": id, "node_id": studio })),
+            ("integration_profile_secret_set", json!({ "integration_id": id, "profile_id": "work", "field": "token" })),
+            ("integration_profile_secret_clear", json!({ "integration_id": id, "profile_id": "work", "keys": ["token"] })),
+            ("integration_profile_add", json!({ "integration_id": id, "name": "Work", "provider": "no-such-way" })),
+            ("integration_request_access", json!({ "integration": id, "reason": "Read the weather" })),
+            ("integration_request_access", json!({ "integration": id, "profile": "work", "tier": "admin", "reason": "Read the weather" })),
+        ]
+    };
+    for (n, (tool, args)) in calls(MISSING).into_iter().enumerate() {
+        let absent = w.refused(tool, args).await;
+        for id in [WEATHERDESK, HOSTED] {
+            let (_, args) = calls(id)[n].clone();
+            let hidden = w.refused(tool, args.clone()).await;
+            assert_eq!(hidden.replace(id, MISSING), absent, "{tool} {args}: told apart from one not there");
+        }
+    }
+    let asks = w.client.get("rows", json!({ "kind": "ask" }));
+    assert_eq!(asks, json!([]), "nothing asked");
+    assert!(tokio::time::timeout(Duration::from_millis(400), w.studio.until("an order", order_of)).await.is_err(), "the studio is asked nothing");
+
+    w.client.done("integration.plugin_approve", json!({ "plugin": WEATHERDESK }));
+    let said = w.refused("integration_profile_test", json!({ "integration_id": WEATHERDESK, "profile_id": "work" })).await;
+    assert!(said.contains("Weatherdesk has no profile"), "approved, it is one: {said}");
 }
 
 /// A machine from before plugins of one's own is never sent a file to read:

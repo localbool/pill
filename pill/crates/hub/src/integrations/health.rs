@@ -1484,13 +1484,14 @@ pub(crate) fn remote_test_row(store: &SqliteStore, integration: &str, named: &st
 /// server's profile found, run on the hub ([`remote_check`]: no machine
 /// keeps it) and kept as a background check is: none for any other
 /// runtime, which its machine checks. Asked by a thread's own
-/// `integration_profile_test` (`by`), a profile the thread does not see is
-/// told as one not there, before anything is checked.
+/// `integration_profile_test` (`by`), a profile the thread does not see, or
+/// one of a plugin still in test, is told as one not there, before anything
+/// is checked.
 pub async fn manual_remote_test(way: &WayIn, args: &Value, by: Option<&pill_proto::ThreadId>) -> Result<Option<pill_proto::Output>, pill_proto::Rejected> {
     use pill_proto::{Output, Rejected};
     let Some(integration) = super::opt_text(args, "integration_id")? else { return Ok(None) };
     let integration = integration.to_lowercase();
-    let Some(entry) = way.custom_plugins.for_owner().get(&integration).cloned() else { return Ok(None) };
+    let Some(entry) = crate::remote_mcp_oauth::known_to(way, by).get(&integration).cloned() else { return Ok(None) };
     if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp {
         return Ok(None);
     }

@@ -1645,7 +1645,7 @@ impl WayIn {
         // A profile's way in and values, checked against its integration's
         // manifest before they are kept (A3b-2 Review 2).
         if matches!(envelope.command, Command::IntegrationProfileAdd(_) | Command::IntegrationProfileUpdate(_)) {
-            built_on_heap(|| self.check_profile_values(&envelope.command)).await?;
+            built_on_heap(|| self.check_profile_values(&envelope.actor, &envelope.command)).await?;
         }
         // A new profile whose way in signs in to anything starts unchecked,
         // whoever sent it: never said to be signed in (or used) until a check
@@ -1906,8 +1906,10 @@ impl WayIn {
     /// an update's as they would be once applied, what it clears cleared
     /// and what it leaves kept, and never another account's over what a
     /// profile's folder holds ([`crate::integrations::seeded_profile_update_ok`]).
-    /// An update that touches neither is left to the record.
-    async fn check_profile_values(&self, command: &Command) -> Result<(), Rejected> {
+    /// An update that touches neither is left to the record. A thread's new
+    /// profile of a plugin still in test is left to it too, as one of an
+    /// integration that is not there is.
+    async fn check_profile_values(&self, actor: &Actor, command: &Command) -> Result<(), Rejected> {
         use pill_proto::IntegrationProfileField;
         // The way in this command moves the profile to, where it names one.
         let (integration, provider, fields, chosen) = match command {
@@ -1934,8 +1936,12 @@ impl WayIn {
         };
         let provider = provider.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
         // The owner's own setup: the built-ins and every plugin of the
-        // owner's, in test or approved.
-        let known = self.custom_plugins.for_owner();
+        // owner's, in test or approved; for a thread, those approved alone.
+        let by = match actor {
+            Actor::Thread { thread } => Some(thread),
+            _ => None,
+        };
+        let known = crate::remote_mcp_oauth::known_to(self, by);
         if let Some(entry) = known.get(&integration).filter(|_| chosen) {
             crate::integrations::way_offered(self.offers_feature(crate::integrations::IN_APP_LOGIN), entry, provider.as_deref()).map_err(Rejected::invalid)?;
         }

@@ -102,10 +102,12 @@ pub fn kept_key(key: &str, url: &str) -> Result<RemoteMcpTokens, String> {
 
 /// The profile `args` names (`integration_id`, `profile_id`), where its
 /// integration is a hosted server and its way in an API key: `None` for any
-/// other, left to the machine that keeps it.
-pub async fn key_target(way: &WayIn, args: &Value) -> Result<Option<KeyTarget>, Rejected> {
+/// other, left to the machine that keeps it. Asked for a thread (`by`), a
+/// plugin still in test is told as one that is not there
+/// ([`crate::remote_mcp_oauth::known_to`]).
+pub async fn key_target(way: &WayIn, args: &Value, by: Option<&pill_proto::ThreadId>) -> Result<Option<KeyTarget>, Rejected> {
     let Some(integration) = crate::integrations::opt_text(args, "integration_id")?.map(|id| id.to_lowercase()) else { return Ok(None) };
-    let Some(entry) = way.custom_plugins.for_owner().get(&integration).cloned() else { return Ok(None) };
+    let Some(entry) = crate::remote_mcp_oauth::known_to(way, by).get(&integration).cloned() else { return Ok(None) };
     if entry.manifest.runtime.mode != RuntimeMode::RemoteMcp || !entry.manifest.auth.uses(AuthFlow::ApiKeyGuided) {
         return Ok(None);
     }
@@ -144,7 +146,7 @@ pub async fn setup(way: &WayIn, _actor: &Actor, name: &str, args: &Value) -> Res
     if ![SECRET_SET_COMMAND, SECRET_CLEAR_COMMAND, TEST_COMMAND].contains(&name) {
         return Ok(None);
     }
-    let Some(target) = key_target(way, args).await? else { return Ok(None) };
+    let Some(target) = key_target(way, args, None).await? else { return Ok(None) };
     let output = match name {
         SECRET_SET_COMMAND => {
             let Some(Value::Object(given)) = args.get("secrets") else { return Err(Rejected::invalid("`secrets` is an object of each secret's name to its value")) };
@@ -357,7 +359,7 @@ async fn tested(way: &WayIn, target: &KeyTarget) -> Tested {
 /// profile: `{ "keys": { <name>: <kept> } }`, never a value; `None` for any
 /// other.
 pub async fn secrets_status(way: &WayIn, args: &Value) -> Result<Option<Value>, String> {
-    let Some(target) = key_target(way, args).await.map_err(|why| why.to_string())? else { return Ok(None) };
+    let Some(target) = key_target(way, args, None).await.map_err(|why| why.to_string())? else { return Ok(None) };
     let held = store(way).holds(&sign_in_key(&target));
     Ok(Some(json!({ "keys": { target.key.secret.clone(): held } })))
 }
@@ -429,7 +431,7 @@ mod tests {
         send("integration.profile_add", json!({ "integration_id": "browser-use-cloud", "name": "Work", "slug": "work", "capability_tier": "read_only" })).await.expect("added");
         let named = json!({ "integration_id": "browser-use-cloud", "profile_id": "work", "secrets": { "api_key": "bu_0123456789abcdef" } });
         setup(&hub.way, &owner, SECRET_SET_COMMAND, &named).await.expect("kept").expect("the hub's own");
-        let mut target = key_target(&hub.way, &named).await.unwrap().expect("a hosted server's key");
+        let mut target = key_target(&hub.way, &named, None).await.unwrap().expect("a hosted server's key");
         // Its list alone: the check's one call is proved elsewhere.
         target.key.test_tool = None;
         assert_eq!(tested(&hub.way, &target).await, Tested::Passed(2));

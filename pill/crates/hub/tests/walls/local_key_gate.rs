@@ -1384,7 +1384,8 @@ async fn refused_the_local_key(hub: &Hub, client: &mut Client, held: &[(&str, Va
 /// Once a device is paired an integration is set up from one alone: none is
 /// connected, changed, given to anyone, installed, checked or signed in to by
 /// the local key, no browser paired nor its checklist read, and no plugin file
-/// read, added or removed, by a member's word or an outside caller's. It is
+/// read, added or removed, nor a wallet's cards and balance read, by a
+/// member's word or an outside caller's. It is
 /// refused before what was sent is read: no machine is asked, and no secret
 /// kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1401,6 +1402,11 @@ async fn once_a_device_is_paired_the_local_key_sets_no_integration_up() {
     let why = cmd_as(&mut client, "integration.plugin_check", file.clone()).await.unwrap_err();
     assert!(!why.contains(PAIRED), "{why}");
     there.was_asked("integration", "before any device").await;
+    // Nor is the wallet held yet.
+    let wallet = json!({ "integration_id": "stripe-link" });
+    if let Err(why) = read_as(&mut client, "integration.wallet_list", wallet.clone()).await {
+        assert!(!why.contains(PAIRED), "{why}");
+    }
 
     client.done("device.pair", a_device("a-token-of-his-phone"));
     let mut phone = Screen::signed_in(&mut client, "a-token-of-his-phone").await;
@@ -1467,6 +1473,14 @@ async fn once_a_device_is_paired_the_local_key_sets_no_integration_up() {
     let checklist = json!({ "integration": "your-browser", "step": "poll", "node": studio });
     let why = read_as(&mut client, "integration.extension_pair", checklist.clone()).await.unwrap_err();
     assert!(why.contains(PAIRED) && why.contains("reset-devices --data"), "{why}");
+    // Link's cards, bank accounts and balance, read by its program on each
+    // account's machine: held whatever is asked for.
+    for args in [wallet.clone(), json!({}), json!({ "integration_id": "stripe-link", "profile_id": "work" }), json!({ "integration_id": "github" })] {
+        for (who, client) in [("the owner", &mut client), ("a script", &mut outside)] {
+            let why = read_as(client, "integration.wallet_list", args.clone()).await.unwrap_err();
+            assert!(why.contains(PAIRED), "{args} from {who}: {why}");
+        }
+    }
     hub.settle().await;
     assert_eq!((here.asked(), there.asked()), (Vec::<String>::new(), Vec::new()), "neither is ever asked");
     assert_eq!((rows(&mut client), hub.keys.secret_names()), (was, kept), "nothing of it was done");
@@ -1479,6 +1493,9 @@ async fn once_a_device_is_paired_the_local_key_sets_no_integration_up() {
     }
     there.was_asked("integration", "from a paired device").await;
     if let Err(why) = phone.read("integration.extension_pair", checklist).await {
+        assert!(!why.contains(PAIRED), "{why}");
+    }
+    if let Err(why) = phone.read("integration.wallet_list", wallet).await {
         assert!(!why.contains(PAIRED), "{why}");
     }
     phone.done("integration.profile_update", json!({ "profile": profile, "node": own })).await;

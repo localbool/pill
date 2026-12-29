@@ -6432,8 +6432,10 @@ pub fn long_poll(tool: &str, arguments: &Value) -> bool {
         crate::integrations::outward_email_cal::OUTWARD_SEND_TOOL => true,
         // A file carried into the thread's folder may take minutes.
         _ if SAVES_TO_FOLDER.contains(&tool) => true,
-        // A sign-in the hub runs, finished on its poll, waits for its trade.
-        crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
+        // A sign-in the hub runs waits on its vendor as it starts (where to
+        // sign in read, a client registered) and as its poll ends it (its
+        // trade).
+        crate::integrations::REMOTE_MCP_OAUTH_START_TOOL | crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL => true,
         // A branch bundled, carried and fetched (a bridge built first, a
         // first fetch of origin into the hub's cache) may take minutes.
         crate::git_handoff::PUBLISH | crate::git_handoff::FETCH | crate::git_handoff::PUSH | crate::git_handoff::DELETE | crate::git_handoff::REMOTE_REFS | crate::git_handoff::GIT_FETCH | crate::git_handoff::GIT_TAG => true,
@@ -11125,6 +11127,12 @@ pub(crate) mod tests {
             assert!(WORKER_TOOLS.contains(&tool) && crate::integrations::TOOLS.contains(&tool), "{tool}");
         }
         assert!(!READS_ONLY_HELD.contains(&crate::integrations::appdrop::DROPS_TOOL) && !READS_ONLY_HELD.contains(&crate::integrations::appdrop::CRASHES_TOOL));
+        // A sign-in the hub runs: a slow vendor holds no short call's turn as
+        // it starts, nor as its poll ends it. Calling one off asks no vendor.
+        for tool in [crate::integrations::REMOTE_MCP_OAUTH_START_TOOL, crate::integrations::REMOTE_MCP_OAUTH_POLL_TOOL] {
+            assert_eq!(Held::of(tool, &json!({})), Held::Waits, "{tool}");
+        }
+        assert!(!long_poll(crate::integrations::REMOTE_MCP_OAUTH_CANCEL_TOOL, &json!({ "flow_id": "rmo_1" })));
         // A pull request's card (NI-W2): offered to workers, deferred, held
         // from a thread that only reads (each commits a revision).
         for tool in crate::integrations::git_forge::TOOLS {
