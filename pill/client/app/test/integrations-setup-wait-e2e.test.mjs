@@ -294,7 +294,7 @@ test("Telegram's code late once its tool is there: said so after the wait, never
   }
 });
 
-test("Runs on is held while Web Browser is added to the machine it shows, and is the member's again after", { skip: why || false, timeout: 120_000 }, async (t) => {
+test("Runs on is held while Web Browser is added to the machine it shows: the member's again if that fails, that machine's once it is there", { skip: why || false, timeout: 120_000 }, async (t) => {
   const { app, studio } = await world(t);
   let mini;
   const ON = `document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] select')`;
@@ -308,16 +308,27 @@ test("Runs on is held while Web Browser is added to the machine it shows, and is
     await openKind(app, k, studio.id);
     const before = await on();
     assert.ok(before && !before.disabled && before.open > 1, `another machine could be chosen: ${J(before)}`);
-    await hold(app, SLOW);
-    await press(app, k.press);
-    await sentAt(app);
-    assert.ok(await until(() => app.run(`!!document.querySelector('.u-setup')`), 5000), await words(app));
-    const during = await on();
-    assert.deepEqual([during.value, during.disabled], [before.value, true], J(during));
-    assert.ok((await app.run(`document.querySelector('.u-setup').textContent`)).replace(/\u00a0/g, " ").includes(before.name), `the wait names the same machine: ${await words(app)}`);
+    const added = async () => {
+      await hold(app, SLOW);
+      await press(app, k.press);
+      await sentAt(app);
+      assert.ok(await until(() => app.run(`!!document.querySelector('.u-setup')`), 5000), await words(app));
+      const during = await on();
+      assert.deepEqual([during?.value, during?.disabled], [before.value, true], J(during));
+      assert.ok((await app.run(`document.querySelector('.u-setup').textContent`)).replace(/\u00a0/g, " ").includes(before.name), `the wait names the same machine: ${await words(app)}`);
+    };
+    // Refused: nothing is there, so the machine is the member's to choose again.
+    await app.run(`(globalThis.__wbFail["integration.install"] = "The download did not finish.", true)`);
+    await added();
+    assert.ok(await until(async () => (await on())?.disabled === false, 10_000), `free again: ${await words(app)}`);
+    assert.equal((await on()).value, before.value, "and where it was");
+    assert.ok(await button(app, k.press), `to be tried again: ${await words(app)}`);
+    await app.run(`(delete globalThis.__wbFail["integration.install"], true)`);
+    // Added: the sign-in's window opens where Web Browser is, so Runs on is that machine's name, with nothing to change.
+    await added();
     assert.ok(await until(() => button(app, /^Open sign-in window$/), 10_000), await words(app));
-    const after = await on();
-    assert.deepEqual([after.value, after.disabled], [before.value, false], "free again, on the machine it was added to");
+    assert.equal(await on(), null, "no other machine to choose");
+    assert.equal(await app.run(`document.querySelector('.u-sheet .um-int-setup-on [data-k="on"] .um-int-v')?.textContent`), before.name, "the machine it was added to");
     assert.equal(rows(app.hub, "integration_connection").find((c) => c.integration_id === "agent-browser")?.default_node_id, studio.id, "and connected there");
     await closeSheet(app);
   } finally {
