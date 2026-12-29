@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { load, random, randomHex } from "./appearance-lib.mjs";
 
 const C = await load("appearance/color.ts");
@@ -194,4 +195,26 @@ test("any theme at all: its shade is never lighter than its page, and a fault th
     for (const s of surfaces) assert.ok(contrast(m.fault, s) >= 4.5, `${i}: ${m.fault} on ${s}`);
   }
   assert.ok(kept >= 1000, `${kept} of 1200 keep their own fault`);
+});
+
+test("the page's stylesheet: what goes by a theme's ground is said only where that is not its mode's tone", () => {
+  const css = readFileSync(new URL("../src/design/unified.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].map(([, sel, body]) => [sel.trim(), body]).filter(([sel, body]) => sel.includes("data-ground") && /--_sheet-edge:|--shade:|box-shadow:|var\(--u-scrim\)/.test(body) && !sel.includes(".u-toast"));
+  assert.equal(rules.length, 6, "the block is there, whole");
+  // A selector's commas, never one inside `:is(…)`.
+  const heads = rules.flatMap(([sel]) => sel.split(/,(?![^(]*\))/).map((s) => s.trim()));
+  assert.equal(heads.length, 14);
+  for (const s of heads) {
+    const [, ground, mode] = /^html\[data-ground="(ink|paper)"\]\[data-mode="(ink|paper)"\]/.exec(s) ?? [];
+    assert.ok(ground && mode && ground !== mode, `${s}: a ground and the other mode`);
+    // A part that says its own mode says the root's: the rule it stands over does.
+    for (const [, own] of s.matchAll(/data-mode="(\w+)"/g)) assert.equal(own, mode, s);
+  }
+  // Both ways round, each part: a dark page in Light is edged, a light one in Dark is not; both dim by the scrim.
+  const of = (ground, part) => rules.filter(([sel]) => sel.split(/,(?![^(]*\))/).some((s) => s.includes(`data-ground="${ground}"`) && s.includes(part))).map(([, body]) => body).join("");
+  for (const part of [".u-sheet-in", ".pcf"]) {
+    assert.match(of("ink", part), /box-shadow: inset 0 0 0 1px var\(--u-rule\), var\(--u-shadow-window\)/, part);
+    assert.match(of("paper", part), /box-shadow: var\(--u-shadow-window\)/, part);
+  }
+  for (const ground of ["ink", "paper"]) for (const part of [".pdk", ".srw .veil"]) assert.match(of(ground, part), /background: var\(--u-scrim\)/, `${ground} ${part}`);
 });
