@@ -92,6 +92,7 @@ test("history: then what is drawn as sent, then the member's own queue; never on
     { id: "q3", text: "waiting my turn", by: { kind: "member", member: ME } },
     { id: "q4", text: "a check-in", by: { kind: "hub" } },
     { id: "q5", text: "someone else's", by: { kind: "member", member: OTHER } },
+    { id: "failed-1", text: "put back, shown already", by: { kind: "member", member: ME }, in_transcript: true },
   ];
   const out = H.collectThreadHistory({ thread: THR, member: ME, turns, sentAhead, queued, ahead: "q2" });
   assert.deepEqual(out, ["in the transcript", "drawn as sent", "waiting my turn"]);

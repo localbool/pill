@@ -407,6 +407,12 @@ const putBack = (id: string) => id.startsWith("folded-") || id.startsWith("faile
  * again itself once what refused it is over (an account signed in again), so nobody need send it a second time.
  */
 export const heldFailed = (row: Row | null | undefined): boolean => ((row?.queued as Row[] | null | undefined) ?? []).some((q) => String(q.id).startsWith("failed-"));
+/**
+ * Whether the transcript shows a queued message already (`in_transcript`: put back once the turn that wrote it there
+ * failed). The turn that takes it again writes no copy, so none is looked for, no bubble stands for it, and it is no
+ * other message's of the same words: the queue lists it until that turn takes it.
+ */
+const shownAlready = (q: Row) => q.in_transcript === true;
 /** How the hub joins the words of steers it puts back together (`fold_runs`). */
 const JOIN = "\n\n";
 /** A `pill-attached` block as the hub writes it (its body on one line), ending the words or a joined message's part. */
@@ -924,6 +930,9 @@ function answeredFor(thread: string, id: string, copy: Turn | undefined, seenAt:
  * ended too (`delivered`); one written before is an earlier message's of the same words (`takenCopy`). `unsaid`:
  * `taking` is only a guess (`turnUnsaid`), which leaves no lasting mark. With no turn running, one answered before this
  * device looked is left out for longer than the beat (`answered`, as `pendingFor` last read it).
+ *
+ * One the transcript shows already (`shownAlready`) is listed for as long as it waits, whatever copy is there, and left
+ * out while a turn takes it, or may be.
  */
 export function aheadOfQueue(thread: string, turns: Turn[], queued: Row[], now = Date.now(), taking: string | null = null, runningSince = 0, unsaid = false): string | null {
   tick();
@@ -932,6 +941,7 @@ export function aheadOfQueue(thread: string, turns: Turn[], queued: Row[], now =
   if (!head || !text) return null;
   const seenAt = noteSeen(thread, turns, now);
   const id = String(head.id);
+  if (shownAlready(head)) return id === taking ? id : null;
   if (alreadyDelivered(thread, id, text)) return id;
   const took = id === taking && !unsaid;
   const at = Number(head.at) || 0;
@@ -956,10 +966,11 @@ export function aheadOfQueue(thread: string, turns: Turn[], queued: Row[], now =
 /**
  * Whether a queued message is one the thread draws as sent. By the words alone only for a bubble that knows no command
  * of its own (`cmd`): one that does binds by it (`pendingFor`), so a later message of the same words is never hidden.
+ * Never by the words where the transcript shows it already (`shownAlready`): that bubble is another message's.
  */
 export function drawnAsSent(drawn: Pending[], q: Row): boolean {
   const id = String(q.id);
-  return drawn.some((x) => !x.steer && (x.qid === id || (!x.qid && !x.cmd && sameQueued(q, x))));
+  return drawn.some((x) => !x.steer && (x.qid === id || (!x.qid && !x.cmd && !shownAlready(q) && sameQueued(q, x))));
 }
 
 /**
@@ -1131,6 +1142,8 @@ export function pendingFor(
   const holding = running || unknown;
   const mine = all().filter((x) => x.thread === thread);
   const inQueue = new Map(queued.map((q) => [String(q.id), q]));
+  // Those a message drawn here may stand for: never one the transcript shows already.
+  const unshown = [...inQueue].filter(([, q]) => !shownAlready(q));
   // The command a queued message came with, where it is named: the device's own entry's (`cmd`), else the row's.
   const sentBy = (id: string, q: Row) => (typeof q.cmd === "string" ? q.cmd : typeof sentWith?.[id] === "string" ? (sentWith[id] as string) : undefined);
   const was = seen.get(thread);
@@ -1146,14 +1159,14 @@ export function pendingFor(
   // one already beside it.
   const swapped = new Map<string, string>();
   if (was) {
-    for (const [id, q] of inQueue) {
+    for (const [id, q] of unshown) {
       const cmd = sentBy(id, q);
       if (cmd && cmd !== id && was.has(cmd) && !inQueue.has(cmd) && !dropped.has(cmd)) (swapped.set(cmd, id), predicted.delete(cmd));
     }
     const named = new Set(swapped.values());
     // One named with another command is that command's, never taken for this one by its words.
     const unnamed = (id: string, q: Row) => (sentBy(id, q) ?? id) === id;
-    const hubs = [...inQueue].filter(([id, q]) => !predicted.has(id) && !named.has(id) && unnamed(id, q));
+    const hubs = unshown.filter(([id, q]) => !predicted.has(id) && !named.has(id) && unnamed(id, q));
     const free = hubs.filter(([id]) => !was.has(id)).concat(hubs.filter(([id]) => was.has(id)));
     for (const [id, q] of was) {
       if (swapped.has(id)) continue;
@@ -1190,7 +1203,7 @@ export function pendingFor(
   // nothing is tried), and each leaves the list as a bubble takes it: no later run takes it too (#5465 m1).
   const merged = new Set<Pending>();
   const open = mine.filter((x) => x.steer && !x.copy && !x.qid);
-  const backs = open.length ? [...inQueue].filter(([id, q]) => putBack(id) && byMember(q) && !q.via && !mine.some((y) => y.qid === id)) : [];
+  const backs = open.length ? unshown.filter(([id, q]) => putBack(id) && byMember(q) && !q.via && !mine.some((y) => y.qid === id)) : [];
   for (let i = 0; i < open.length && backs.length; i++) {
     for (let j = open.length; j > i; j--) {
       const run = open.slice(i, j);
@@ -1242,7 +1255,7 @@ export function pendingFor(
         const by = x.cmd ? sentBy(id, q) : undefined;
         return by !== undefined ? by === x.cmd : mayCarryAttached(q) && !!readAttached(textOf(q));
       };
-      const own = landed ? undefined : [...inQueue].find(([id, q]) => byMember(q) && ours(id, q) && !mine.some((y) => y.qid === id));
+      const own = landed ? undefined : unshown.find(([id, q]) => byMember(q) && ours(id, q) && !mine.some((y) => y.qid === id));
       if (landed) ((x.copy = landed.key), used.add(landed.key));
       // The device's own copy (`predict.ts`, named with this send's command) is in the composer's words, not the hub's:
       // the bubble stands for it, never listed beside it, but keeps what it draws (`shown`) and how its copy is known
@@ -1253,7 +1266,7 @@ export function pendingFor(
     }
     // One known by its command (`cmd`) is never another command's message of the same words.
     const other = (id: string, q: Row) => !!x.cmd && sentBy(id, q) !== undefined && sentBy(id, q) !== x.cmd;
-    if (!x.qid && !x.steer) for (const [id, q] of inQueue) if (sameQueued(q, x) && !other(id, q) && !mine.some((y) => y.qid === id)) (x.qid = id);
+    if (!x.qid && !x.steer) for (const [id, q] of unshown) if (sameQueued(q, x) && !other(id, q) && !mine.some((y) => y.qid === id)) (x.qid = id);
     if (x.copy || x.since < 0) continue;
     const c = turns.find((t) => t.kind === "me" && isFree(t.key, x) && after(t, x) && sameWords(t, x));
     if (c) (x.copy = c.key), used.add(c.key);
@@ -1265,7 +1278,8 @@ export function pendingFor(
   // A bubble's copy came while the queue still lists its message.
   for (const x of liveMine) {
     const qid = x.steer ? undefined : hubQid(x);
-    if (x.copy && qid && inQueue.has(qid)) noteDelivered(thread, x.copy, qid, textOf(inQueue.get(qid)!));
+    const q = qid ? inQueue.get(qid) : undefined;
+    if (x.copy && qid && q && !shownAlready(q)) noteDelivered(thread, x.copy, qid, textOf(q));
   }
   // A queued message's copy, in the transcript already (the queue behind it), unless that is a steer's or taken for
   // another queued message: read anew each time, as each copy found is taken.
@@ -1278,7 +1292,7 @@ export function pendingFor(
 
   // The message the next turn takes: the oldest the transcript does not have yet.
   const replied = answered.get(thread);
-  const oldest = queued.find((q) => !alreadyDelivered(thread, String(q.id), textOf(q)) && !(replied && replied.until > now && replied.id === String(q.id) && replied.text === textOf(q)));
+  const oldest = queued.find((q) => shownAlready(q) || (!alreadyDelivered(thread, String(q.id), textOf(q)) && !(replied && replied.until > now && replied.id === String(q.id) && replied.text === textOf(q))));
   const head = oldest ? String(oldest.id) : null;
   const idle = state === "warm" || state === "asleep";
   const rests = (id: string) => rested.has(restKey(thread, id));
@@ -1317,7 +1331,7 @@ export function pendingFor(
       ...(ran ? { ran } : {}),
       ...(over !== undefined ? { over } : {}),
       ...(carriedCopy(q) ? { carried: true } : {}),
-      ...(q.in_transcript === true ? { inTranscript: true } : {}),
+      ...(shownAlready(q) ? { inTranscript: true } : {}),
       ...(q.local === true ? { local: true } : last?.local ? { acked: now } : last?.acked ? { acked: last.acked } : {}),
     });
   }
@@ -1384,7 +1398,7 @@ export function pendingFor(
   // Nor one this device has alone still (`local`) while the thread is being read: nothing says yet what it waits for. Read,
   // it is `held` unless it waits for more than the hub (an ask, its machine, one before it), which the queue shows.
   const settled = (x: Pending) =>
-    !x.taken && !x.held && !(x.local && unknown) && now - clock(x) > beat(x.qid) && (takenOff(x) || (x.qid ? inQueue.has(x.qid) : [...inQueue.values()].some((q) => sameQueued(q, x))));
+    !x.taken && !x.held && !(x.local && unknown) && now - clock(x) > beat(x.qid) && (takenOff(x) || (x.qid ? inQueue.has(x.qid) : unshown.some(([, q]) => sameQueued(q, x))));
   // Its turn failed and the hub put it back under an id of its own: the queue's to show, never drawn beside it.
   const returned = (x: Pending) =>
     !x.steer && !!x.taken && !!x.qid && !holding && !inQueue.has(x.qid) && [...inQueue].some(([id, q]) => id.startsWith("failed-") && byMember(q) && sameQueued(q, x) && !mine.some((y) => y.qid === id));
@@ -1431,7 +1445,8 @@ export function pendingFor(
     // A settled thread written in while it still held messages from before comes back with them all queued, and the
     // member's new one is never drawn as sent only to go back to the queue once that turn takes the oldest.
     for (const [id, q] of inQueue) {
-      if (id !== head) continue;
+      // One the transcript shows already is the queue's until a turn takes it.
+      if (id !== head || shownAlready(q)) continue;
       const text = textOf(q);
       // One sent while its files uploaded is drawn by the upload's own bubble until the hub answers (`heldForUpload`).
       if (!text || byOther(kindOf(q)) || heldForUpload(q) || out.some((x) => x.qid === id || (!x.steer && sameQueued(q, x)))) continue;
@@ -1452,7 +1467,8 @@ export function pendingFor(
   }
   // The member's message the running turn took, on its way to the node: drawn as sent, as it was while no turn ran.
   const took = running && taking ? inQueue.get(taking) : undefined;
-  let landed = !!took && !!taking && alreadyDelivered(thread, taking, textOf(took));
+  // One the transcript shows already is drawn there: this turn writes no copy of it.
+  let landed = !!took && !!taking && (shownAlready(took) || alreadyDelivered(thread, taking, textOf(took)));
   if (took && taking && textOf(took) && !byOther(kindOf(took)) && !landed) {
     // Its copy is written once that turn began: one of the same words from before is an earlier message's. A turn whose
     // message is only guessed (`unsaid`) leaves no lasting mark: it may take none of the queue.
@@ -1477,7 +1493,7 @@ export function pendingFor(
   const first = ready ? queued[0] : undefined;
   const words = first ? textOf(first) : "";
   let over: { id: string; text: string; until: number } | undefined;
-  if (first && words && !byOther(kindOf(first))) {
+  if (first && words && !byOther(kindOf(first)) && !shownAlready(first)) {
     const id = String(first.id);
     const at = Number(first.at) || 0;
     const bubble = liveMine.some((x) => !x.steer && !x.copy && x.qid === id);
@@ -1829,7 +1845,7 @@ export function inlinePendingFor(
   const inQueue = new Set(queued.map((q) => String(q.id)));
   // One the transcript shows already (`in_transcript`: put back by the hub once the turn that wrote it there failed) is
   // its row there, never drawn a second time while it waits, nor kept for a copy once a turn takes it: none comes.
-  const live = queued.map((q) => ({ id: String(q.id), text: textOf(q), x: q.in_transcript === true ? null : inlineTurn(q, thread, now) }));
+  const live = queued.map((q) => ({ id: String(q.id), text: textOf(q), x: shownAlready(q) ? null : inlineTurn(q, thread, now) }));
   // The wakes drawn ahead of the hub the queue holds now (`Ahead`), by id.
   const aheadNow = new Map<string, Ahead>();
   // Where the transcript stood when each was first seen (read: only once the transcript is): kept while it is queued.

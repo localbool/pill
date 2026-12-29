@@ -2233,7 +2233,8 @@ test("put back shown already (in_transcript): listed while it waits, no bubble o
     const t = `t-shown-${shown}`;
     const back = more("failed-1", shown);
     assert.deepEqual(await lookAt(t, turns, [back], "warm", now + 40_000), { drawn: [], listed: ["failed-1"] }, "the strip's, to edit, move or remove");
-    await lookAt(t, turns, [back], "running", now + 41_000, { taking: "failed-1", since: now + 40_900 });
+    const taking = await lookAt(t, turns, [back], "running", now + 41_000, { taking: "failed-1", since: now + 40_900 });
+    assert.deepEqual(taking, { drawn: shown ? [] : [TEXT], listed: [] }, "no turn's to list; drawn only where its copy is still to come");
     const taken = await lookAt(t, turns, [], "running", now + 42_000);
     assert.deepEqual(taken.drawn, shown ? [] : [TEXT], shown ? "its turn writes no copy: no ghost of it" : "one never shown is drawn until its copy comes");
     await clear(t);
@@ -2244,6 +2245,65 @@ test("put back shown already (in_transcript): listed while it waits, no bubble o
   await lookAt(u, turns, [{ ...more("failed-2", false), text: "plan it twice" }], "queued", now + 41_000);
   assert.deepEqual((await lookAt(u, turns, [], "running", now + 42_000)).drawn, ["plan it twice"]);
   await clear(u);
+});
+
+test("put back shown already, its copy in view: listed for as long as it waits, in neither place while a turn takes it, nor after", async () => {
+  const now = Date.now();
+  const copy = { ...at(2, TEXT), at: now + 1_000 };
+  const turns = [ag(1), copy, over(3, now + 2_000)];
+  // Stamped as it was first sent, or as it was put back.
+  for (const stamp of [now, now + 2_100]) {
+    for (const unsaid of [false, true]) {
+      const t = `t-shown-in-view-${stamp - now}-${unsaid}`;
+      const back = { ...byMe("failed-1", TEXT, stamp), in_transcript: true };
+      const listed = { drawn: [], listed: ["failed-1"] };
+      // From the first look, within the beat a copy ahead of its queue is left out for, and long past it.
+      for (const ms of [2_200, 2_300, 5_000, 60_000]) {
+        assert.deepEqual(await lookAt(t, turns, [back], "warm", now + ms, { takes: true }), listed, `waiting, at ${ms}`);
+        assert.deepEqual(await lookAt(t, turns, [back], "queued", now + ms + 50), listed, `waiting for room, at ${ms}`);
+      }
+      const since = now + 70_000;
+      for (const ms of [70_100, 85_000, 105_000]) assert.deepEqual(await lookAt(t, turns, [back], "running", now + ms, { taking: "failed-1", since, unsaid }), NOTHING, `taken, however slow its start: ${ms}`);
+      assert.deepEqual(await lookAt(t, turns, [], "running", now + 106_000, { since }), NOTHING, "out of the queue");
+      const answered = [...turns, over(5, now + 107_000)];
+      assert.deepEqual(await lookAt(t, answered, [], "warm", now + 107_100, { takes: true }), NOTHING, "answered");
+      await clear(t);
+    }
+  }
+  // Its turn could not start: it waits again under the same id, and is listed again.
+  const u = "t-shown-refused";
+  const back = { ...byMe("failed-1", TEXT, now), in_transcript: true };
+  await lookAt(u, turns, [back], "running", now + 3_000, { taking: "failed-1", since: now + 2_900 });
+  assert.deepEqual(await lookAt(u, turns, [back], "warm", now + 4_000, { takes: true }), { drawn: [], listed: ["failed-1"] });
+  await clear(u);
+});
+
+test("put back shown already: the same words sent anew are a message of their own, and never hide it", async () => {
+  const t = "t-shown-same-words";
+  const now = Date.now();
+  const turns = [ag(1), { ...at(2, TEXT), at: now - 9_000 }, over(3, now - 8_000)];
+  const back = { ...byMe("failed-1", TEXT, now - 8_000), in_transcript: true };
+  assert.deepEqual(await lookAt(t, turns, [back], "warm", now, { takes: true }), { drawn: [], listed: ["failed-1"] });
+  sentNow(t, TEXT, []);
+  await settle();
+  // Sent, its own row not here yet: drawn as sent, and the one put back still listed.
+  assert.deepEqual(await lookAt(t, turns, [back], "warm", now + 100, { takes: true }), { drawn: [TEXT], listed: ["failed-1"] });
+  // Its row: behind the one put back, which the turn takes first.
+  const fresh = byMe("h5", TEXT, now + 50);
+  await lookAt(t, turns, [back, fresh], "warm", now + 200, { takes: true });
+  assert.ok((await lookAt(t, turns, [back, fresh], "warm", now + 300, { takes: true })).listed.includes("failed-1"), "still listed");
+  // The turn takes the one put back, then the new one, whose copy comes.
+  const since = now + 1_000;
+  await lookAt(t, turns, [back, fresh], "running", now + 1_100, { taking: "failed-1", since });
+  const behind = await lookAt(t, turns, [fresh], "running", now + 9_000, { since });
+  assert.equal(behind.drawn.length + behind.listed.length, 1, `the new one in one place: ${J(behind)}`);
+  const answered = [...turns, over(5, now + 10_000)];
+  const next = now + 10_200;
+  const taken = await lookAt(t, answered, [fresh], "running", now + 10_300, { taking: "h5", since: next });
+  assert.deepEqual(taken, { drawn: [TEXT], listed: [] }, "its own turn takes it: drawn until its copy comes");
+  const landed = [...answered, { ...at(6, TEXT), at: now + 10_400 }];
+  assert.deepEqual(await lookAt(t, landed, [], "running", now + 10_500, { since: next }), NOTHING);
+  await clear(t);
 });
 
 test("lag: two of the same words, both copies in before the row says the first is taken: each keeps its own (n1)", async () => {

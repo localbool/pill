@@ -239,6 +239,8 @@ export function collectThreadHistoryPage(src: HistorySource): HistoryPage {
     .filter((p) => ownPending(p, src.member))
     .map((p) => ({ text: p.text, at: p.at, may: carries({ ...p, kind: "me" }) }));
   for (const q of src.queued ?? []) {
+    // Put back once the turn that wrote it into the transcript failed: read there already.
+    if (q.in_transcript === true) continue;
     if (!ownQueued(q, src.member) || drawnAsSent(drawn as Pending[], q) || String(q.id) === src.ahead || isInlineQueued(q, src.thread)) continue;
     tail.push({ text: typeof q.text === "string" ? q.text : "", at: Number(q.at), may: carries(q) });
   }
