@@ -540,6 +540,11 @@ fn register_with_cap(ctx: &mut Ctx, a: &DeliverableRegister, cap: i64, warn_at: 
     source.check().or_else(invalid)?;
     let source = match source {
         DeliverableSource::Node { node, place, path } => {
+            // A machine's files are the owner's: another member who named one
+            // here would read it, and write over it, through the deliverable.
+            if matches!(ctx.actor, Actor::Member { .. }) {
+                ctx.owner("deliverable.register", "registers a file on a machine")?;
+            }
             // A thread held to an Isolated VM (its running turn's or its
             // last's, whatever it is set to since, or that of the thread it
             // helps: `targets::caller_in_vm`) names no file on a machine: not
@@ -759,6 +764,11 @@ pub(crate) fn commit_revision(ctx: &mut Ctx, a: &DeliverableCommitRevision) -> R
     }
     a.content_ref.check().or_else(invalid)?;
     if let RevisionContentRef::NodeSnapshot { node, path, .. } = &a.content_ref {
+        // It names what a machine's file holds now, which a thread that sees
+        // the deliverable then reads on the member's word: the owner's to say.
+        if matches!(ctx.actor, Actor::Member { .. }) {
+            ctx.owner("deliverable.commit_revision", "commits a file as it is on a machine")?;
+        }
         node_reached(ctx, &who, node)?;
         // The deliverable's own file alone: never another machine's, nor
         // another path, whoever commits it.

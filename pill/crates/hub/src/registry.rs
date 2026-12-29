@@ -86,6 +86,23 @@ pub(crate) enum Machines {
     /// no node: all that the hub's local key alone reads on once a device is
     /// paired.
     HubsOwn(Option<NodeId>),
+    /// None: a machine's own files, and what is found on it, are the
+    /// workspace's owner's, and the caller is another member
+    /// ([`Machines::owners`]).
+    OwnersAlone,
+}
+
+/// What a member who is no owner is told of a read of a machine's own files
+/// or of what is on it.
+pub const MACHINES_OWNER_ONLY: &str = "only the workspace's owner looks at a machine's files and what is on it";
+
+/// Whether `actor` is a member who does not own the workspace, or did and
+/// was removed. A thread is held to its own reach, not to a member's.
+pub(crate) async fn is_other_member(record: &Record, actor: &Actor) -> Result<bool, String> {
+    let Actor::Member { member } = actor else { return Ok(false) };
+    let id = member.clone();
+    let row = record.read_fast(move |store| store.find::<Member>(id.as_str())).await.map_err(|err| err.to_string())?;
+    Ok(!row.is_some_and(|row| row.role == pill_proto::MemberRole::Owner && !row.revoked))
 }
 
 impl Machines {
@@ -114,7 +131,17 @@ impl Machines {
             Machines::Any => Ok(()),
             Machines::HubsOwn(own) if own.as_ref() == Some(node) => Ok(()),
             Machines::HubsOwn(_) => Err(DEVICE_ONLY.to_owned()),
+            Machines::OwnersAlone => Err(MACHINES_OWNER_ONLY.to_owned()),
         }
+    }
+
+    /// These, or none where `actor` is a member who does not own the
+    /// workspace: for a read of a machine's own files, or of what is found
+    /// on it, by any path a caller names. What is a thread's (its changes,
+    /// its deliverables, the files kept with it) is its members' as the
+    /// thread is, and is not weighed by this.
+    pub(crate) async fn owners(self, record: &Record, actor: &Actor) -> Result<Machines, String> {
+        Ok(if is_other_member(record, actor).await? { Machines::OwnersAlone } else { self })
     }
 
     /// Refuses a read of a machine, whichever it would be, where there is
@@ -122,6 +149,7 @@ impl Machines {
     pub(crate) fn allow_some(&self) -> Result<(), String> {
         match self {
             Machines::HubsOwn(None) => Err(DEVICE_ONLY.to_owned()),
+            Machines::OwnersAlone => Err(MACHINES_OWNER_ONLY.to_owned()),
             _ => Ok(()),
         }
     }
@@ -131,6 +159,12 @@ impl ReadWith<'_> {
     /// The machines this read may be answered from.
     pub(crate) async fn machines(&self, record: &Record, actor: &Actor) -> Result<Machines, String> {
         Machines::of(record, &self.shown, actor).await
+    }
+
+    /// [`ReadWith::machines`], for a read of a machine's own files or of
+    /// what is found on it ([`Machines::owners`]).
+    pub(crate) async fn owners_machines(&self, record: &Record, actor: &Actor) -> Result<Machines, String> {
+        self.machines(record, actor).await?.owners(record, actor).await
     }
 }
 

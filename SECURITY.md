@@ -590,11 +590,24 @@ dials nothing you did not ask for.
   (this machine, or one on your local network) could read them and tell your hub apart from others.
   `/healthz` says whether the hub is healthy, its phase, its version and, when the web app it serves
   is stamped with one, the version that app was built as (`app_version`).
+- **Which pages may open a line.** A browser says which site a page is from when it opens a WebSocket, and
+  the hub refuses (`403`) any site but the app's own (`app.pill.link`, `pill.link`, `secrets.pill.link`, the
+  desktop and phone apps), a page on this machine, and the hub's own addresses: the one the page dialed
+  (as a proxy in front says it too, in `X-Forwarded-Host`), and those in **Settings** (your own address, the
+  tailnet's, the local network's). A program that isn't a browser says no site and is weighed by its token
+  alone, as ever. A machine's line (`PILL_HUB_NODES`) is never a page's: one that says any site is refused.
+- **Before the hub knows who is there.** A connection that hasn't shown a paired device's token, or a
+  paired machine's key, takes one of a bounded number of places, counted by address, before anything is
+  spent on it. With none free, the one that has been there longest without saying who it is gives its place
+  up, so nobody who only holds connections open keeps you out. It has a few seconds to say who it is, and
+  is read no further than a hello (64 KiB for a machine). Made-up pairing links, join tokens and secret form
+  links are counted and told to wait past a bound; one that is good is never kept out by them.
 - **Files over plain HTTP, by ticket.** A screen that reaches the hub on this machine or over your
   tailnet reads a file's raw bytes at `/files/stream/<ticket>` (with byte ranges, so videos seek and
   downloads aren't held in the page's memory). That address answers only a peer on this machine (a
   screen here, or a TLS proxy here such as `tailscale serve`) or on the tailnet (WireGuard, so
-  encrypted on the way). Any other peer, the local network included, is told it isn't there,
+  encrypted on the way), which the hub tells by the interface the connection came in on: an internet
+  provider may give its customers the same `100.64.0.0/10` addresses, in the clear. Any other peer, the local network included, is told it isn't there,
   before any ticket is looked up, so a ticket and a file are never sent in the clear over the
   local network. No device token is ever put in a URL. Only you can ask for a ticket, over your own
   signed-in line (`files.stream_ticket`; never a thread's tool), and the hub decides then whether
@@ -1230,11 +1243,46 @@ key) in your Vault instead of in a file or a chat. Every hub offers it, unless i
 - **An older hub.** Put back in front of the same data, a hub from before this keeps Home's own keys
   from every project rather than opening them to all.
 
+## Members who don't own the workspace
+
+A member who isn't an owner works in its projects and threads, but the machines and the hub are the
+owner's. The hub refuses these to anyone else, whatever they are sent by:
+
+- naming, pausing, turning off or removing a machine, making a join token, and running work on the hub's
+  machine or not (a member may pair a machine of their own, `node.pair`); pausing, turning off or moving the
+  hub, and how screens reach it; updates, their channel, and whether they are automatic;
+- what is set on a machine: its remote commands, computer use, which folders threads reach there or on every
+  machine, its skills and MCP servers, what it keeps on its disk, and a Mac's Spotlight exclusions;
+- running a program on a machine or the hub: a job on a machine, or one in a cloud sandbox that takes its folder
+  from a machine or brings files back to it (`job.start`); adding, changing, trying or removing an MCP server;
+  adding, changing, ordering or removing a sandbox provider; and attaching a plugin or checking one. Each is
+  refused before a pasted key is kept or anything is run. A job in a cloud sandbox that touches no machine is
+  any member's when it names a sandbox;
+- a machine's own files and what is found on it: every read of a file or folder by its path, every `files.`
+  read, a stream ticket or a download link for one, a past session kept there, and what is installed, signed in
+  or kept there (`git.detect`, `memory.detect`, `node.detect_local_skills`). So is making a deliverable of a
+  file on a machine, and reading or saving that file through one. What the hub keeps with a thread (files sent
+  in it, pictures its replies showed, the revisions of its deliverables the hub holds, what a turn changed) is
+  its members' to open;
+- a harness's own sign-in on a machine, a terminal, and a metered integration session's live view and frames;
+- ending another member's pairing link or join token, or renaming their device.
+
+This is about what a member does themselves. A thread is held to its own walls (its folders, its project, what
+asks first), whoever started it, so a thread another member starts on a machine still runs commands there, and
+so does a job such a thread asks for and they say yes to.
+
+For now three things above are still open to any member: making a routine or a connection that runs a script;
+setting which folders a project's threads reach on a machine (`project.set_folder_access` with a machine named),
+which goes before what the owner set there; and installing or updating a plugin whose package is already on the
+hub (`plugin.install`, `plugin.update`), whose program the hub then runs for its channel (`channel.check`), held to
+the permissions they gave it.
+
 ## The hub's local socket, and paired devices
 
 `pill-hub cmd` and the other subcommands talk to the hub on `<data>/hub.sock`, open to the hub's own
 user alone, and show it `<data>/local.key`. Any program that runs as that user can read that file, so
-it proves less than a paired device's token does. Once an owner has a device paired, the hub refuses
+it proves less than a paired device's token does. A request is one line, of at most 36 MiB: a longer one is
+refused and the connection closed. Once an owner has a device paired, the hub refuses
 these from a caller that shows the local key alone, and takes them only from a signed-in device:
 
 - pairing a device by its token alone, with no link and no waiting screen to approve (`device.pair`);

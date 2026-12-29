@@ -993,16 +993,27 @@ pub struct Front {
 impl Front {
     /// Answers the plain requests on a connection to the clients' address,
     /// one after another while it is kept open (HTTP/1.1 keep-alive),
-    /// from the peer the connection came from.
-    pub async fn serve(&self, mut stream: TcpStream) {
-        let peer = stream.peer_addr().ok().map(|addr| addr.ip());
-        self.answer_from(&mut stream, peer).await
+    /// from the peer the connection came from. `knock` is its place among
+    /// those not known, and how long it may keep it ([`crate::knocks`]): one
+    /// that shows a file's ticket is let in, and is not cut from then on.
+    pub async fn serve(&self, mut stream: TcpStream, knock: Option<(crate::knocks::Place, crate::knocks::Turn)>) {
+        // A file's bytes go in the clear to the tailnet alone, so a peer with
+        // an address of its is one only where it came in over it.
+        let local = stream.local_addr().ok().map(|addr| addr.ip());
+        let peer = stream.peer_addr().ok().and_then(|addr| crate::file_stream::peer_taken_on(addr.ip(), local));
+        match knock {
+            Some((place, mut turn)) => tokio::select! {
+                () = turn.is_over() => {}
+                () = self.answer_from(&mut stream, peer, Some(place)) => {}
+            },
+            None => self.answer_from(&mut stream, peer, None).await,
+        }
     }
 
     /// Answers the request on `stream` as from this machine.
     #[cfg(test)]
     async fn answer<S: AsyncRead + AsyncWrite + Unpin>(&self, stream: &mut S) {
-        self.answer_from(stream, Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))).await
+        self.answer_from(stream, Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)), None).await
     }
 
     /// Answers the requests on `stream` from `peer` (none: not known):
@@ -1012,8 +1023,9 @@ impl Front {
     /// `connection: close` and the connection is closed gracefully
     /// ([`graceful_close`]). A connection idle [`KEEP_ALIVE_IDLE`], or
     /// closed by the peer, ends without a word. A stop of the hub ends it
-    /// with its task.
-    async fn answer_from<S: AsyncRead + AsyncWrite + Unpin>(&self, stream: &mut S, peer: Option<std::net::IpAddr>) {
+    /// with its task. `place` is let go of at the first request that shows a
+    /// file's ticket.
+    async fn answer_from<S: AsyncRead + AsyncWrite + Unpin>(&self, stream: &mut S, peer: Option<std::net::IpAddr>, mut place: Option<crate::knocks::Place>) {
         // Buffered, so a head is not read a byte at a time; whatever of a
         // body was read with it stays in the buffer for the file stream.
         let mut stream = BufReader::new(stream);
@@ -1026,6 +1038,11 @@ impl Front {
             if served > 1 && head.is_upgrade() {
                 let _ = write_response(&mut stream, 426, "text/plain", &[("upgrade", "websocket")], b"", false, false).await;
                 return graceful_close(&mut stream).await;
+            }
+            // A member's app, by the ticket it was given: its download, or the
+            // file it sends, is never cut to make room.
+            if place.is_some() && self.streams.as_ref().is_some_and(|streams| streams.knows(&head, peer)) && !place.take().is_none_or(crate::knocks::Place::let_in) {
+                return;
             }
             let keep_alive = wants_keep_alive(&head, served);
             let written = self.answer_one(&head, peer, &mut stream, keep_alive).await;
@@ -1971,7 +1988,7 @@ mod tests {
             let (mut client, mut server) = tokio::io::duplex(64 * 1024);
             client.write_all(get(method, &format!("/files/stream/{ticket}")).as_bytes()).await.unwrap();
             let _ = client.shutdown().await;
-            front.answer_from(&mut server, Some(peer.parse().unwrap())).await;
+            front.answer_from(&mut server, Some(peer.parse().unwrap()), None).await;
             drop(server);
             let mut all = String::new();
             client.read_to_string(&mut all).await.unwrap();
@@ -3091,7 +3108,7 @@ mod tests {
         });
         // One connection, accepted once, answers every request.
         let (served, _) = listener.accept().await.unwrap();
-        front.serve(served).await;
+        front.serve(served, None).await;
         let (said, after) = asking.await.unwrap();
         assert!(after.is_empty(), "closed after the last answer, nothing more");
         let bodies: [&[u8]; 6] = [b"<html>", &br, &raw, b"", &pill_json, &raw];
@@ -3128,7 +3145,7 @@ mod tests {
             });
             let (served, _) = listener.accept().await.unwrap();
             let serving = front.clone();
-            tokio::spawn(async move { serving.serve(served).await });
+            tokio::spawn(async move { serving.serve(served, None).await });
             let all = asking.await.unwrap();
             let answers = answers_in(&all);
             assert_eq!(answers.len(), 1, "{encoding}");

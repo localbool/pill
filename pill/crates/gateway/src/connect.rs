@@ -19,21 +19,25 @@
 
 use std::time::Duration;
 
-use hyper_util::client::legacy::connect::HttpConnector;
+use crate::guard::{Guarded, Names};
 
-/// The TCP connector every client of the gateway reaches an address with.
+/// hyper's connector, its names looked up by [`Names`].
+type HttpConnector = hyper_util::client::legacy::connect::HttpConnector<Names>;
+
+/// The TCP connector every client of the gateway reaches an address with:
+/// never a cloud's metadata or a link-local one ([`crate::guard`]).
 #[cfg(not(windows))]
-pub(crate) type Tcp = HttpConnector;
+pub(crate) type Tcp = Guarded<HttpConnector>;
 
 #[cfg(windows)]
-pub(crate) use windows::Tcp;
+pub(crate) type Tcp = Guarded<windows::Tcp>;
 
 /// A connector that gives up on an address after `connect`, with no delay
 /// on what it sends, and TCP keep-alive after `keepalive` idle where one is
 /// given.
 #[cfg(not(windows))]
 pub(crate) fn tcp(connect: Duration, keepalive: Option<Duration>) -> Tcp {
-    hyper(connect, keepalive)
+    Guarded::new(hyper(connect, keepalive))
 }
 
 /// A connector that gives up on an address after `connect`, with no delay
@@ -41,12 +45,12 @@ pub(crate) fn tcp(connect: Duration, keepalive: Option<Duration>) -> Tcp {
 /// given; a loopback address that refuses is told at once.
 #[cfg(windows)]
 pub(crate) fn tcp(connect: Duration, keepalive: Option<Duration>) -> Tcp {
-    Tcp::new(hyper(connect, keepalive), connect, keepalive)
+    Guarded::new(windows::Tcp::new(hyper(connect, keepalive), connect, keepalive))
 }
 
 /// hyper's connector, with those settings.
 fn hyper(connect: Duration, keepalive: Option<Duration>) -> HttpConnector {
-    let mut http = HttpConnector::new();
+    let mut http = HttpConnector::new_with_resolver(Names::default());
     http.enforce_http(false);
     http.set_nodelay(true);
     http.set_connect_timeout(Some(connect));
@@ -124,7 +128,6 @@ mod windows {
     use std::time::Duration;
 
     use hyper::Uri;
-    use hyper_util::client::legacy::connect::HttpConnector;
     use hyper_util::rt::TokioIo;
     use socket2::{Domain, Protocol, SockRef, Socket, TcpKeepalive, Type};
     use tokio::net::{TcpSocket, TcpStream};
@@ -134,7 +137,7 @@ mod windows {
         TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS, TCP_INITIAL_RTO_PARAMETERS,
     };
 
-    use super::loopback;
+    use super::{loopback, HttpConnector};
 
     type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -288,6 +291,7 @@ mod windows {
         use std::time::Instant;
 
         use super::*;
+        use crate::guard::Names;
 
         /// A loopback port bound and not listening: a connect to it is
         /// refused (a RST), and nothing else can take it meanwhile.
@@ -328,7 +332,7 @@ mod windows {
             let listener = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
             let at = listener.local_addr().unwrap();
             runtime().block_on(async {
-                let mut http = HttpConnector::new();
+                let mut http = HttpConnector::new_with_resolver(Names::default());
                 http.enforce_http(false);
                 let mut tcp = Tcp::new(http, Duration::from_secs(2), None);
                 for uri in [
@@ -347,7 +351,7 @@ mod windows {
             let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
             let at = listener.local_addr().unwrap();
             runtime().block_on(async {
-                let mut http = HttpConnector::new();
+                let mut http = HttpConnector::new_with_resolver(Names::default());
                 http.enforce_http(false);
                 let mut tcp = Tcp::new(http, Duration::from_secs(2), Some(Duration::from_secs(30)));
                 let uri: Uri = format!("http://localhost:{}/v1/messages", at.port())

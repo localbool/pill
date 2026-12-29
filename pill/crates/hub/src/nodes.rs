@@ -29,6 +29,8 @@ use pill_proto::{Millis, NodeId, ThreadId};
 use serde::Serialize;
 use tokio::net::TcpSocket;
 use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
@@ -307,6 +309,8 @@ struct Inner {
     /// guess at a token is turned away here, before the record is asked.
     join_from: crate::limit::Attempts,
     join_all: crate::limit::Attempts,
+    /// Those with a token that lets machines in now, by the token.
+    join_live: crate::limit::Attempts,
     /// Where usage nodes import from transcripts is kept.
     usage: std::sync::OnceLock<Arc<crate::usage::Requests>>,
     /// The rollout of updates, told what nodes say of theirs.
@@ -595,6 +599,15 @@ const CUA_WATCH_EVERY: Duration = Duration::from_secs(1);
 /// Why a node from before computer use has none.
 pub const TOO_OLD_FOR_CUA: &str = "This machine runs a version of pill without computer use: update it there";
 const JOIN_ALL: usize = 60;
+/// Joins let through in [`JOIN_WINDOW`] with one token that lets machines in,
+/// from wherever: a fleet may join at once from one address.
+const JOIN_PER_TOKEN: usize = 60;
+/// The most of a connection read before it is let in: a hello. What a node
+/// says there is ids, names and versions (one with hundreds of turns under
+/// way, jobs and skills says some 50 KiB).
+const HELLO_MOST: usize = 64 << 10;
+/// And what opens its WebSocket, beside it.
+const HANDSHAKE_MOST: usize = 16 << 10;
 const JOIN_WINDOW: Duration = Duration::from_secs(60);
 
 /// The most of a machine's name or system a node's hello is taken for.
@@ -1880,6 +1893,7 @@ impl Nodes {
                 gap_closes: Mutex::default(),
                 join_from: crate::limit::Attempts::new(JOIN_PER_ADDRESS, JOIN_WINDOW),
                 join_all: crate::limit::Attempts::new(JOIN_ALL, JOIN_WINDOW),
+                join_live: crate::limit::Attempts::new(JOIN_PER_TOKEN, JOIN_WINDOW),
                 usage: std::sync::OnceLock::new(),
                 fleet: std::sync::OnceLock::new(),
                 staging: std::sync::OnceLock::new(),
@@ -2222,22 +2236,40 @@ impl Nodes {
         if let Some(mcp) = inner.mcp.get() {
             mcp.note_listening();
         }
+        let knocks = crate::knocks::Knocks::new("nodes not let in yet", crate::knocks::NODES);
         let taking = async move {
             loop {
                 let Ok((stream, peer)) = listener.accept().await else {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 };
+                // Before anything is spent on it: closed at once while too many
+                // are open that are no node the hub knows yet.
+                let Some((place, mut turn)) = knocks.enter(peer.ip()) else { continue };
                 let _ = stream.set_nodelay(true);
                 let inner = inner.clone();
                 tokio::spawn(async move {
-                    // A paired node fetching a release file the hub holds.
+                    // A paired node fetching a release file the hub holds: it
+                    // shows its key in the head read here, and keeps its place
+                    // until that key is checked.
                     if let Some(fleet) = inner.fleet.get() {
-                        if crate::front::peek_head(&stream).await.is_some_and(|head| !head.is_upgrade() && head.path.starts_with("/fleet/artifact/")) {
-                            return fleet.relay(stream, &inner.keys, inner.record.get()).await;
+                        let head = tokio::select! {
+                            () = turn.is_over() => return,
+                            head = crate::front::peek_head(&stream) => head,
+                        };
+                        if head.is_some_and(|head| !head.is_upgrade() && head.path.starts_with("/fleet/artifact/")) {
+                            return tokio::select! {
+                                () = turn.is_over() => {}
+                                () = fleet.relay(stream, &inner.keys, inner.record.get(), || place.let_in()) => {}
+                            };
                         }
                     }
-                    inner.serve(Box::new(stream), peer.ip().to_string()).await
+                    // Never cut half way once it is let in: its place is let
+                    // go of then, and only one that has it is put out.
+                    tokio::select! {
+                        () = turn.is_over() => {}
+                        () = inner.serve_held(Box::new(stream), peer.ip().to_string(), Some(place)) => {}
+                    }
                 });
             }
         };
@@ -2840,6 +2872,30 @@ async fn door(record: Option<&crate::record::Record>, keys: &Keys, hello: &Hello
     }
 }
 
+/// Whether the join token of this digest lets a machine in now: a look, with
+/// nothing written. One that fails says no, and the attempt is counted as any
+/// other.
+async fn lets_in(record: &crate::record::Record, digest: &str) -> bool {
+    let (digest, now) = (digest.to_owned(), record.now());
+    let live = record.read_fast(move |store| {
+        let ws = store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?;
+        Ok(ws.is_some_and(|ws| ws.enrollments.iter().any(|e| e.kind == pill_proto::EnrollKind::Node && e.digest.eq_ignore_ascii_case(&digest) && e.usable(now).is_ok())))
+    });
+    live.await.unwrap_or(false)
+}
+
+/// The answer to a WebSocket opened on the nodes' address: a node is never a
+/// page in a browser, so one that says an `Origin` is refused, whatever it is.
+#[allow(clippy::result_large_err)]
+fn no_page(request: &Request, response: Response) -> Result<Response, ErrorResponse> {
+    if !request.headers().contains_key("origin") {
+        return Ok(response);
+    }
+    let mut refused = ErrorResponse::new(Some("a page may not open a node's line".to_owned()));
+    *refused.status_mut() = StatusCode::FORBIDDEN;
+    Err(refused)
+}
+
 /// Whether a hello said nothing of its machine that goes on its row.
 fn says_nothing(said: &pill_proto::command::NodeReported) -> bool {
     said.os.is_empty() && said.sandbox.is_none() && said.capacity.is_none() && said.threads_dir.is_none() && said.home.is_none()
@@ -2879,28 +2935,42 @@ impl Inner {
 
     /// Pairs the machine of a hello that shows a join token, if the record
     /// finds the token lets one more in. The token itself is never kept:
-    /// only its digest is shown to the record.
-    async fn join(&self, hello: &Hello, from: &str) -> Result<(), String> {
+    /// only its digest is shown to the record. `place`, the connection's among
+    /// those not known, is let go of before a good token is spent.
+    async fn join(&self, hello: &Hello, from: &str, place: &mut Option<crate::knocks::Place>) -> Result<(), String> {
         let Some(record) = self.record.get() else {
             return Err("this hub takes no join tokens".into());
         };
-        // Counted before anything is written: one address, then all.
-        if !self.join_from.allow(from) || !self.join_all.allow("all") {
+        // Counted before anything is written: one that lets machines in now,
+        // by itself, so tokens made up elsewhere never keep its machines out;
+        // any other, by its address, then all together.
+        let token = hello.join.as_deref().unwrap_or("").trim();
+        let shown = crate::keys::digest(token);
+        let live = lets_in(record, &shown).await;
+        let allowed = match live {
+            true => self.join_live.allow(&shown),
+            false => self.join_from.allow(from) && self.join_all.allow("all"),
+        };
+        if !allowed {
             return Err(TOO_MANY_JOINS.into());
         }
-        let token = hello.join.as_deref().unwrap_or("").trim();
         if hello.key.trim().len() < 32 {
             return Err("a joining node shows a key of its own, at least 32 characters".into());
         }
         let name = hello.machine.as_deref().map(said).filter(|m| !m.is_empty()).unwrap_or_else(|| "A machine".into());
         let joined = pill_proto::command::NodeJoined {
-            digest: crate::keys::digest(token),
+            digest: shown,
             id: Some(hello.node.clone()),
             name,
             os: hello.os.as_deref().map(said).unwrap_or_default(),
             public_key: crate::keys::digest(&hello.key),
         };
         let id = format!("node-joined:{}", hello.node);
+        // A good token, about to be spent: the connection is not cut from here
+        // on. Its place given to another already, the token is left as it is.
+        if live && place.take().is_some_and(|place| !place.let_in()) {
+            return Err(format!("{CHECK_AGAIN} (too many machines at once)"));
+        }
         match record.hub(id, pill_proto::Command::HubNodeJoined(joined)).await {
             Ok(_) => {
                 // The refresh may fail (what is held is then marked stale);
@@ -3289,6 +3359,12 @@ impl Inner {
     /// Serves one node's connection. `from` names where it came from (the
     /// remote address, or `local`), for the limit on join attempts.
     async fn serve(self: Arc<Self>, stream: Box<dyn Line>, from: String) {
+        self.serve_held(stream, from, None).await
+    }
+
+    /// As [`Inner::serve`], `place` its place among the connections of no
+    /// node known yet ([`crate::knocks`]), let go of once it is let in.
+    async fn serve_held(self: Arc<Self>, stream: Box<dyn Line>, from: String, mut place: Option<crate::knocks::Place>) {
         // Numbered before its WebSocket opens, and so before it can say
         // hello. A node has one connection at a time and may give this one
         // up at any point after that, its welcome not come in time or never
@@ -3300,8 +3376,11 @@ impl Inner {
         // writes are timed, and how a large frame arriving slowly is told
         // from silence.
         let (stream, progress) = Tracked::new(stream);
-        let stream: Box<dyn Line> = Box::new(stream);
-        let socket = match tokio::time::timeout(self.hello, tokio_tungstenite::accept_async(stream)).await {
+        // Read no further than a handshake and a hello until it is let in:
+        // nobody unknown has the hub hold a node's frame's worth of bytes.
+        let gate = Arc::new(pill_sync::gate::Gate::new(HELLO_MOST + HANDSHAKE_MOST));
+        let stream: Box<dyn Line> = Box::new(pill_sync::gate::Metered::new(stream, gate.clone()));
+        let socket = match tokio::time::timeout(self.hello, tokio_tungstenite::accept_hdr_async(stream, no_page)).await {
             Ok(Ok(socket)) => socket,
             _ => {
                 self.refuse(None, "it did not open a WebSocket");
@@ -3322,6 +3401,12 @@ impl Inner {
             }
         })
         .await;
+        if gate.spent() {
+            let why = format!("its hello is over {} KiB", HELLO_MOST >> 10);
+            self.refuse(None, &why);
+            close(&mut sink, &why).await;
+            return;
+        }
         let read_at = Instant::now();
         let live: Option<Vec<ThreadId>>;
         let hello: Hello = match first {
@@ -3368,7 +3453,7 @@ impl Inner {
             // A machine not paired yet that shows a join token: paired if
             // the record finds the token lets it in.
             Door::Join => {
-                if let Err(why) = self.join(&hello, &from).await {
+                if let Err(why) = self.join(&hello, &from, &mut place).await {
                     self.refuse(Some(node), &why);
                     close(&mut sink, &why).await;
                     return;
@@ -3385,6 +3470,13 @@ impl Inner {
                 return;
             }
         }
+        // Known: it takes no place among those that are not, and its frames
+        // are as large as a node's may be from now on. Its place given to
+        // another meanwhile, it is on its way out: it dials again.
+        if place.is_some_and(|place| !place.let_in()) {
+            return;
+        }
+        gate.open();
         // Held up here while the node dials again, all that follows of its
         // hello is an older connection's word.
         #[cfg(test)]
@@ -7597,6 +7689,50 @@ mod silent_cut_tests {
             "version": crate::config::VERSION,
         })
         .to_string()
+    }
+
+    /// SEC-3A H-3: a connection closed to make room for another never takes a
+    /// join token with it: it is let in before the token is spent, and where
+    /// its place was given away already the token is left for its next dial.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_join_token_is_spent_only_on_a_connection_let_in() {
+        use crate::knocks::{Knocks, Room, GRACE};
+        let world = World::start("join-let-in").await;
+        let (record, inner) = (&world.hub.record, &world.nodes.inner);
+        let token = "pm_a-good-token";
+        let digest = crate::keys::digest(token);
+        let made = pill_proto::command::NodeJoinToken { multi: false, expires: None, max_uses: None, digest: digest.clone() };
+        record.apply(Envelope::new("token", Actor::Member { member: world.owner.clone() }, Command::NodeJoinToken(made))).await.unwrap();
+        let joining: Hello = {
+            let mut said: serde_json::Value = serde_json::from_str(&hello(&pill_proto::IdGen::new().id(5))).unwrap();
+            said["key"] = "the joining machine's own key, long enough".into();
+            said["join"] = token.into();
+            serde_json::from_value(said).unwrap()
+        };
+
+        let knocks = Knocks::new("tests", Room { each: 1, elsewhere: 1, here: 1 });
+        let peer = "192.0.2.7".parse().unwrap();
+        let (given_away, _) = knocks.enter(peer).unwrap();
+        tokio::time::sleep(GRACE + Duration::from_millis(100)).await;
+        let (kept, mut turn) = knocks.enter(peer).expect("the first gives way");
+        let why = inner.join(&joining, "192.0.2.7", &mut Some(given_away)).await.unwrap_err();
+        assert!(why.starts_with(CHECK_AGAIN), "told to dial again: {why}");
+        assert!(lets_in(record, &digest).await, "the token was spent");
+
+        let mut place = Some(kept);
+        inner.join(&joining, "192.0.2.7", &mut place).await.expect("its next dial joins");
+        assert!(place.is_none(), "let in as it joined");
+        assert!(!lets_in(record, &digest).await, "used once");
+        let (_next, _) = knocks.enter(peer).expect("its place is free");
+        assert!(tokio::time::timeout(Duration::from_millis(50), turn.is_over()).await.is_err(), "and it is never put out");
+
+        // A made-up token lets nobody in: its connection keeps its place.
+        let made_up = Hello { join: Some("pm_made-up".into()), ..joining };
+        let other = Knocks::new("tests", Room { each: 1, elsewhere: 1, here: 1 });
+        let mut place = Some(other.enter(peer).unwrap().0);
+        inner.join(&made_up, "192.0.2.7", &mut place).await.unwrap_err();
+        assert!(place.is_some());
+        world.end().await;
     }
 
     /// One WebSocket frame read off the raw line, below tungstenite, so a

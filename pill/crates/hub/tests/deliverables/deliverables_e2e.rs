@@ -2472,3 +2472,51 @@ async fn a_large_file_registered_is_not_read_whole() {
     }
     w.hub.stop().await;
 }
+
+/// SEC-3A H-1: a deliverable's file on a machine is read and written over by
+/// the owner alone, though the deliverable is every member's to see: asked by
+/// another, the machine is asked nothing. What the hub keeps of one is theirs
+/// to open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deliverables_file_on_a_machine_is_no_other_members_to_read_or_write() {
+    let mut w = world("dl-other-member").await;
+    let book = workbook();
+    let (plan, revision) = w.register_node_file(&book);
+    let (kept, _) = w.register_artifact(&book);
+    let link = pill_proto::command::ReviewPairing { digest: Some(pill_hub::keys::digest("a reviewer link")), member: String::new(), days: 30, max_uses: 1 };
+    w.hub.record.hub("a-second-member", pill_proto::Command::HubReviewPairing(link)).await.unwrap();
+    let bea = w.hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap().into_iter().find(|row| row.role == pill_proto::MemberRole::Member).expect("a member who is no owner").id;
+    let mut hers = Client::connect(&w.hub.config.socket, json!({ "kind": "member", "member": bea.to_string(), "key": w.hub.keys.local_key() }));
+    let before = asked_of(&w.machine);
+    let ticket = |id: &str, revision: Option<&str>| {
+        let mut target = json!({ "kind": "deliverable_revision", "deliverable": id });
+        if let Some(revision) = revision {
+            target["revision"] = json!(revision);
+        }
+        json!({ "target": target })
+    };
+
+    for revision in [None, Some(revision.as_str())] {
+        let refused = read(&mut hers, "files.stream_ticket", ticket(&plan, revision)).unwrap_err();
+        assert!(refused.contains(pill_hub::registry::MACHINES_OWNER_ONLY), "{refused}");
+    }
+    let deliverable = w.deliverable(&plan).await;
+    let source = HubByteSource::new(Arc::downgrade(&w.hub.way));
+    let her = Actor::Member { member: bea };
+    let content = RevisionContentRef::NodeSnapshot { node: w.node.clone(), path: PATH.into(), snapshot_id: None };
+    for refused in [
+        source.read_source(&her, &deliverable).await.map(drop),
+        source.read_content(&her, &deliverable, &content).await.map(drop),
+        source.write_back(&her, &deliverable, b"mine now", &sha(&book), None).await.map(drop),
+    ] {
+        assert!(matches!(&refused, Err(ByteSourceError::Refused(why)) if why.contains("only the workspace's owner")), "{refused:?}");
+    }
+    assert_eq!((asked_of(&w.machine), w.file()), (before, book.clone()), "the machine was asked nothing");
+
+    // Kept by the hub, it opens for her; and the owner reads the machine's.
+    read(&mut hers, "files.stream_ticket", ticket(&kept, None)).expect("what the hub keeps");
+    let owner = w.hub.record.read(|store| store.all::<pill_proto::Member>()).await.unwrap().into_iter().find(|row| row.role == pill_proto::MemberRole::Owner).unwrap().id;
+    assert_eq!(source.read_source(&Actor::Member { member: owner }, &deliverable).await.unwrap(), book);
+    assert_eq!(w.streamed(&plan, None).await.1, book);
+    w.hub.stop().await;
+}

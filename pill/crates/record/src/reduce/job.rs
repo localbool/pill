@@ -1666,8 +1666,26 @@ pub(crate) fn start(ctx: &mut Ctx, a: &JobStart) -> R<Output> {
         }
         _ => None,
     };
+    // Sent by the member himself, that is: a job a thread asked for and he said
+    // yes to, or one a thread starts on his word, is the thread's own, held to
+    // its walls (`remote::exec_walls`).
+    if approved.is_none() && ctx.directed.is_none() && ctx.in_turn.is_none() {
+        owners_machine(ctx, a)?;
+    }
     let from_routine = super::routine::routine_mark(ctx, &ctx.actor.clone())?.or(approved.as_ref().and_then(|(_, routine)| routine.clone()));
     start_with(ctx, a, None, approved.map(|(ask, _)| ask), from_routine)
+}
+
+/// Refuses a job a member who is no owner starts himself, where it runs on a
+/// machine, or sends a folder from one or brings files back to one: a shell
+/// there is the owner's alone, as a terminal and the machine's files are.
+/// Weighed by what the job asks for, never by where its thread is now: it may
+/// wait for its turn while the thread moves.
+fn owners_machine(ctx: &Ctx, a: &JobStart) -> R<()> {
+    if matches!(ctx.actor, Actor::Member { .. }) && a.sandbox.as_ref().is_none_or(JobSandbox::on_machine) {
+        ctx.owner("job.start", "runs a command on a machine, sends its files to a cloud sandbox or brings files back to it")?;
+    }
+    Ok(())
 }
 
 /// [`start`], under `minted` when the record minted the job's id and

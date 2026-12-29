@@ -236,9 +236,11 @@ async fn a_machine_joins_with_a_token_once_and_a_multi_machine_token_until_it_is
     assert_eq!(places["hub_host"]["os"].as_str().map(|os| !os.is_empty()), Some(true), "{places}");
 }
 
-/// Join attempts are counted in memory before the record is asked: past
-/// ten a minute from one address, even a good token is turned away. What
-/// a joining machine says of itself is cut to 128 characters.
+/// Join attempts are counted in memory before the record is written: past
+/// ten a minute from one address, a token that lets nothing in is told to
+/// wait. One that does is never kept out by them (SEC-3A H-3): made-up ones,
+/// from there or from everywhere, were a way to keep every machine from
+/// joining. What a joining machine says of itself is cut to 128 characters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn join_attempts_are_limited_and_what_a_machine_says_is_cut_short() {
     let scratch = Scratch::new("places-join-limit");
@@ -252,12 +254,179 @@ async fn join_attempts_are_limited_and_what_a_machine_says_is_cut_short() {
     assert_eq!(node["name"].as_str().map(|n| n.chars().count()), Some(128), "{node}");
     assert_eq!(node["os"].as_str().map(|o| o.chars().count()), Some(128), "{node}");
 
-    for n in 0..9 {
+    for n in 0..10 {
         let wrong = join(&hub.address(), "pm_not-a-token", "Guess", "Linux").await.expect_err("a wrong token");
         assert!(!wrong.contains("too many join attempts"), "attempt {n} was limited: {wrong}");
     }
-    let limited = join(&hub.address(), &shared, "Eleventh", "Linux").await.expect_err("past the limit");
+    let limited = join(&hub.address(), "pm_not-one-either", "Guess", "Linux").await.expect_err("past the limit");
     assert!(limited.contains("too many join attempts"), "{limited}");
+    join(&hub.address(), &shared, "Eleventh", "Linux").await.expect("a good token is counted apart");
+    // One revoked lets nothing in, and is counted with the rest.
+    client.done("token.revoke", json!({ "enrollment": multi["enrollment"] }));
+    let limited = join(&hub.address(), &shared, "Twelfth", "Linux").await.expect_err("revoked");
+    assert!(limited.contains("too many join attempts"), "{limited}");
+}
+
+/// SEC-3A H-3: what the nodes' address takes before it knows who sends it: a
+/// hello, never a node's frame's worth of bytes, and nothing from a page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stranger_is_read_no_further_than_a_hello_and_a_page_is_no_node() {
+    let scratch = Scratch::new("places-pre-auth");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_TAILSCALE_URL", TAILNET), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let token = client.done("node.join_token", json!({}))["output"]["token"].as_str().unwrap().to_owned();
+    // A machine with a great deal to say of itself: hundreds of turns, jobs
+    // and skills. Its hello is let in, joining and dialled again.
+    let much = |hello: &mut Hello| {
+        let mut ids = IdGen::new();
+        let mut at = 1_900_000_000_000;
+        let mut next = || {
+            at += 1;
+            at
+        };
+        hello.live = Some((0..300).map(|n| pill_proto::wire::LiveTurn { thread: ids.id(next()), turn: Some(format!("msg_{n:026}")), running: true }).collect());
+        hello.jobs = (0..200).map(|_| ids.id(next())).collect();
+        hello.carries.skills = (0..300).map(|n| format!("a-skill-with-a-long-name-{n}")).collect();
+    };
+    let node: NodeId = IdGen::new().id(now_ms());
+    dial(&hub.address(), &node, |hello| {
+        hello.join = Some(token);
+        hello.machine = Some("Studio".into());
+        much(hello);
+        let bytes = serde_json::to_string(&hello).unwrap().len();
+        assert!((40 << 10..64 << 10).contains(&bytes), "the premise: large, and a hello: {bytes}");
+    })
+    .await
+    .expect("a large hello joins");
+    dial(&hub.address(), &node, much).await.expect("and is welcomed again");
+
+    // Past a hello, a connection is cut, whoever it says it is.
+    let stranger: NodeId = IdGen::new().id(now_ms());
+    let cut = dial(&hub.address(), &stranger, |hello| hello.machine = Some("N".repeat(1 << 20))).await.expect_err("too large");
+    assert!(!cut.contains("not paired"), "never read as a hello: {cut}");
+    // Nor is one whose frame only says it is large held to be sent the rest.
+    let mut raw = tokio_tungstenite::connect_async(hub.address()).await.unwrap().0;
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let io = match raw.get_mut() {
+            tokio_tungstenite::MaybeTlsStream::Plain(io) => io,
+            _ => unreachable!(),
+        };
+        // A masked text frame of 15 MiB, under the most a frame may be.
+        io.write_all(&[0x81, 0xff, 0, 0, 0, 0, 0, 0xf0, 0, 0, 0, 0, 0, 0]).await.unwrap();
+        let piece = vec![b' '; 32 << 10];
+        let mut sent = 0usize;
+        while sent < 15 << 20 && io.write_all(&piece).await.is_ok() {
+            sent += piece.len();
+        }
+        let mut rest = Vec::new();
+        let ended = tokio::time::timeout(QUICK, io.read_to_end(&mut rest)).await;
+        assert!(ended.is_ok(), "the connection was still open after {sent} bytes");
+    }
+
+    // A page in a browser is no node, whatever its site: not the hub's own.
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    for origin in ["https://evil.example", "https://app.pill.link", "http://127.0.0.1", "null"] {
+        let mut request = hub.address().into_client_request().unwrap();
+        request.headers_mut().insert("origin", origin.parse().unwrap());
+        match tokio_tungstenite::connect_async(request).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(refused)) => assert_eq!(refused.status(), 403, "{origin}"),
+            other => panic!("a page at {origin} was not refused: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+/// SEC-3A H-3: a page of another site opens no line to the hub, the app's own
+/// does; and connections that never say who they are hold no more than their
+/// places, let go of as they end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_screens_line_is_opened_by_the_apps_pages_alone_and_strangers_are_bounded() {
+    use tokio::io::AsyncReadExt;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let scratch = Scratch::new("places-origins");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off"), ("PILL_HUB_TAILSCALE_URL", TAILNET)]);
+    let mut client = hub.client();
+    let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
+    // Before a device is paired: from then on it is one's to change.
+    client.done("workspace.set_connection", json!({ "custom": "https://hub.example.com" }));
+    let token = hub.cli(&["device", "A phone"])["token"].as_str().unwrap().to_owned();
+    let open = |origin: Option<&str>, path: &str| {
+        let mut request = format!("ws://{address}{path}").into_client_request().unwrap();
+        if let Some(origin) = origin {
+            request.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        tokio_tungstenite::connect_async(request)
+    };
+    let own = format!("http://{address}");
+    for origin in [None, Some("capacitor://localhost"), Some("tauri://localhost"), Some("https://app.pill.link"), Some(TAILNET), Some("https://hub.example.com"), Some(own.as_str())] {
+        let (line, _) = open(origin, "/").await.unwrap_or_else(|err| panic!("{origin:?}: {err}"));
+        let mut feed = Feed { line };
+        feed.say(json!({ "t": "hello", "token": token })).await;
+        feed.until("a welcome", |f| matches!(f, FeedFrame::Welcome(_)).then_some(())).await;
+    }
+    for origin in ["https://evil.example", "https://hub.example.com.evil.example", "null"] {
+        for path in ["/", "/e2e"] {
+            match open(Some(origin), path).await {
+                Err(tokio_tungstenite::tungstenite::Error::Http(refused)) => assert_eq!(refused.status(), 403, "{origin} {path}"),
+                other => panic!("a page at {origin} was let in at {path}: {:?}", other.map(|_| ())),
+            }
+        }
+    }
+
+    // Connections that say nothing: as many as there are places, and the next
+    // is closed at once.
+    let mut silent = Vec::new();
+    for _ in 0..pill_hub::knocks::SCREENS.here {
+        silent.push(tokio::net::TcpStream::connect(&address).await.unwrap());
+    }
+    let mut over = tokio::net::TcpStream::connect(&address).await.unwrap();
+    let read = tokio::time::timeout(Duration::from_secs(5), over.read(&mut [0u8; 1])).await.expect("closed, not kept waiting");
+    assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+    // Past their grace, they keep nobody out: a screen signs in while they
+    // are all still there, and the hub says how it is.
+    tokio::time::sleep(pill_hub::knocks::GRACE + Duration::from_millis(200)).await;
+    let (line, _) = open(None, "/").await.expect("the oldest gave way");
+    let mut feed = Feed { line };
+    feed.say(json!({ "t": "hello", "token": token })).await;
+    feed.until("a welcome", |f| matches!(f, FeedFrame::Welcome(_)).then_some(())).await;
+    let mut health = tokio::net::TcpStream::connect(&address).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut health, b"GET /healthz HTTP/1.1\r\nhost: hub\r\nconnection: close\r\n\r\n").await.unwrap();
+    let mut said = String::new();
+    tokio::time::timeout(QUICK, health.read_to_string(&mut said)).await.expect("answered").unwrap();
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+    // Gone, their places are free, and a screen signs in.
+    drop(silent);
+    let deadline = tokio::time::Instant::now() + QUICK;
+    loop {
+        if let Ok((line, _)) = open(None, "/").await {
+            let mut feed = Feed { line };
+            feed.say(json!({ "t": "hello", "token": token })).await;
+            feed.until("a welcome", |f| matches!(f, FeedFrame::Welcome(_)).then_some(())).await;
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the places were never let go of");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// SEC-3A H-3: made-up pairing links past an address's bound never keep a real
+/// one from there out (one address is every screen behind a proxy).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn made_up_pairing_links_never_keep_a_real_one_out() {
+    let scratch = Scratch::new("places-pair-flood");
+    let hub = HubProcess::start(&scratch.dir, &[("PILL_HUB_CLIENTS", "127.0.0.1:0"), ("PILL_HUB_LOCAL_NODE", "off")]);
+    let mut client = hub.client();
+    let address = client.get("status", json!({}))["clients_address"].as_str().unwrap().to_owned();
+    let link = client.done("device.pair_link", json!({}))["output"].clone();
+    let (token, key) = (link["token"].as_str().unwrap(), link["hub_key"].as_str().unwrap());
+    let mut shut = false;
+    for n in 0..40 {
+        shut = pair_at_once(&address, &format!("pd_{n:0>36}"), key, "Junk").await.expect_err("no such link").contains("too many pairing tries");
+    }
+    assert!(shut, "the premise: this address is past its bound");
+    let (mut feed, waiting) = Feed::show(&address, token, key).await.expect("the real link waits for its yes");
+    client.done("device.approve_pairing", json!({ "request": waiting.request }));
+    feed.answer().await.expect("paired");
 }
 
 /// As little of a client as the test needs, on the feed.

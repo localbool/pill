@@ -613,6 +613,11 @@ async fn node_file_most(way: &WayIn, actor: &Actor, node: &pill_proto::NodeId, p
         Actor::Thread { thread } => Some(thread.clone()),
         _ => return Err(ByteSourceError::Refused("only the member, the hub or a thread reads a deliverable's file".into())),
     };
+    // A machine's own files are the owner's: another member opens what the hub
+    // keeps of a deliverable, never the file on its machine.
+    if crate::registry::is_other_member(&way.record, actor).await.map_err(ByteSourceError::Unavailable)? {
+        return Err(ByteSourceError::Refused(crate::registry::MACHINES_OWNER_ONLY.into()));
+    }
     if secret_path(path) {
         return Err(ByteSourceError::Refused(format!("{} holds secrets, which are never read", path.trim())));
     }

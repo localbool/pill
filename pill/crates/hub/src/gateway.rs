@@ -6292,7 +6292,7 @@ mod tests {
                 answer
             });
             let (served, _) = listener.accept().await.unwrap();
-            front.serve(served).await;
+            front.serve(served, None).await;
             let answer = asking.await.unwrap();
             serde_json::from_str(answer.split_once("\r\n\r\n").map(|(_, body)| body).unwrap_or_default()).unwrap_or_else(|err| panic!("{err}: {answer}"))
         }

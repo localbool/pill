@@ -685,6 +685,9 @@ pub(crate) fn route_output(thread: &ThreadId, reach: OutputReach, in_sandbox: bo
     Ok(OutputDestination { node, authority: WriteAuthority::Scoped { roots, thread: Some(thread.clone()) }, folder, sandbox: false })
 }
 
+/// Why another member saves nothing on a machine.
+pub const OWNER_ONLY: &str = "only the workspace's owner saves files on a machine";
+
 /// The hub's saves of files, on [`Files`]: `files.writes()`.
 pub struct Writes<'a> {
     pub(crate) files: &'a Files,
@@ -692,7 +695,8 @@ pub struct Writes<'a> {
 }
 
 impl Writes<'_> {
-    /// What `actor` may write: the member anything its machines' user may;
+    /// What `actor` may write: the owner anything its machines' user may,
+    /// and no other member anything;
     /// a thread of the owner's that may write only its own folder and the
     /// folder it was given ([`writable_roots`]); anyone else, a contact's
     /// conversation, a thread that only reads or one archived, nothing.
@@ -702,7 +706,13 @@ impl Writes<'_> {
     async fn granted(&self, record: &Record, way: Option<&crate::way_in::WayIn>, actor: &Actor, asked: Option<&ThreadId>, place: Option<&PlaceId>, session: Option<&str>) -> Result<Granted, FileWriteFailure> {
         let key = session_actor_key(actor, session).map_err(refused)?.ok_or_else(|| refused("only the member or a thread saves files on a machine"))?;
         let (thread, member) = match actor {
-            Actor::Member { .. } => (asked.cloned(), true),
+            Actor::Member { .. } => {
+                // A machine's files are the owner's, to write as to read.
+                if crate::registry::is_other_member(record, actor).await.map_err(refused)? {
+                    return Err(refused(OWNER_ONLY));
+                }
+                (asked.cloned(), true)
+            }
             Actor::Thread { thread } => {
                 let Some(way) = way else { return Err(refused("files are saved on the hub")) };
                 if let crate::attachments::Sender::Contact(_) = way.sender_of(actor).await {

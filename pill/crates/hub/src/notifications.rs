@@ -566,10 +566,7 @@ impl HttpsRelay {
         self.client
             .get_or_init(|| {
                 let tls = pill_gateway::tls::client_config(&[])?;
-                let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
-                http.enforce_http(false);
-                http.set_connect_timeout(Some(Duration::from_secs(5)));
-                Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(hyper_rustls::HttpsConnector::from((http, tls))))
+                Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(hyper_rustls::HttpsConnector::from((crate::decisions::reaching(Duration::from_secs(5)), tls))))
             })
             .as_ref()
             .map_err(Clone::clone)

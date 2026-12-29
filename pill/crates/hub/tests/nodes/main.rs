@@ -16,6 +16,7 @@ mod hub;
 mod hub_node;
 mod job_receipts;
 mod job_wakes;
+mod machine_owner_gate;
 mod machine_reach_dispatch;
 mod node_lanes;
 mod node_spotlight;

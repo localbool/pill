@@ -60,7 +60,7 @@ pub(crate) fn refresh_checked(ctx: &Ctx, a: &OnNode) -> R<()> {
 }
 
 pub(crate) fn node_spotlight_configure(ctx: &mut Ctx, a: &NodeSpotlightConfigure) -> R<Output> {
-    ctx.member("node.spotlight_configure")?;
+    ctx.owner("node.spotlight_configure", "changes a Mac's Spotlight exclusions")?;
     let (mut row, want) = wanted(ctx, a)?;
     if want == row.spotlight {
         return skipped("it is set that way already");
@@ -87,7 +87,7 @@ pub(crate) fn home_of(row: &Node) -> Option<&str> {
 /// it first for one that is away or runs a Pill without it
 /// (`pill_hub::places`).
 pub(crate) fn node_spotlight_refresh(ctx: &mut Ctx, a: &OnNode) -> R<Output> {
-    ctx.member("node.spotlight_refresh")?;
+    ctx.owner("node.spotlight_refresh", "looks again at a Mac's Spotlight exclusions")?;
     mac(ctx, &a.node)?;
     Ok(Output::Done)
 }

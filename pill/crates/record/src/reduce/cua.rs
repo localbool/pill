@@ -22,7 +22,7 @@ fn machine(ctx: &Ctx, node: &NodeId) -> R<Node> {
 }
 
 pub(crate) fn node_cua_configure(ctx: &mut Ctx, a: &NodeCuaConfigure) -> R<Output> {
-    ctx.member("node.cua_configure")?;
+    ctx.owner("node.cua_configure", "changes computer use on a machine")?;
     let mut row = machine(ctx, &a.node)?;
     let want = a.applied_to(row.cua);
     if let Err(why) = want.check() {

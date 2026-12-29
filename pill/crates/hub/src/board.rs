@@ -2646,7 +2646,7 @@ async fn answer_skill_get_file(record: &Record, with: &crate::registry::ReadWith
 async fn answer_node_detect_local_skills(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     crate::reads::held_from_thread(record, actor, name, crate::reads::Held::Sealed).await?;
     crate::reads::held_from_vm(record, actor, name).await?;
-    crate::skills::detect_local_skills(with.way, record, actor, &with.machines(record, actor).await?, args).await
+    crate::skills::detect_local_skills(with.way, record, actor, &with.owners_machines(record, actor).await?, args).await
 }
 
 /// `git.detect` and `git.verify`, for [`read_here`].
@@ -2658,7 +2658,7 @@ async fn answer_git(record: &Record, with: &crate::registry::ReadWith<'_>, actor
     // Either may have a machine's own CLI asked who is signed in.
     crate::reads::held_from_vm(record, actor, name).await?;
     let way = with.way.ok_or("Git accounts are checked on the hub")?;
-    crate::git_setup::read(way, actor, &with.machines(record, actor).await?, name, args).await
+    crate::git_setup::read(way, actor, &with.owners_machines(record, actor).await?, name, args).await
 }
 
 /// `memory.detect` and `memory.import_sessions`, for [`read_here`].
@@ -2669,14 +2669,14 @@ async fn answer_memory(record: &Record, with: &crate::registry::ReadWith<'_>, ac
         crate::reads::held_from_vm(record, actor, name).await?;
     }
     let way = with.way.ok_or("Memory is filled on the hub")?;
-    crate::memory_import::read(way, actor, &with.machines(record, actor).await?, name, args).await
+    crate::memory_import::read(way, actor, &with.owners_machines(record, actor).await?, name, args).await
 }
 
 /// `files.list_on_node` and `files.read_from_node` and `files.grep` and `files.volumes` and `files.find` and `files.recent` and `files.reveal`, for [`read_here`].
 async fn answer_node_files(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let way = with.way.ok_or("files on a node are read on the hub")?;
     let files = way.files.get().ok_or("this hub reads no files yet")?;
-    let machines = with.machines(record, actor).await?;
+    let machines = with.owners_machines(record, actor).await?;
     // On the heap: its walls and its answers stay out of every read's future.
     built_on_heap(|| files.agent_read_with(record, Some(way), actor, &machines, name, args, None)).await
 }

@@ -82,24 +82,34 @@ fn set_state(ctx: &mut Ctx, id: &NodeId, state: NodeState) -> R<Output> {
 }
 
 pub(crate) fn node_pause(ctx: &mut Ctx, a: &OnNode) -> R<Output> {
-    ctx.member("node.pause")?;
+    ctx.owner("node.pause", "pauses a machine")?;
     set_state(ctx, &a.node, NodeState::Paused)
 }
 
 pub(crate) fn node_resume(ctx: &mut Ctx, a: &OnNode) -> R<Output> {
-    ctx.member("node.resume")?;
+    ctx.owner("node.resume", "resumes a machine")?;
     set_state(ctx, &a.node, NodeState::Running)
 }
 
 pub(crate) fn node_turn_off(ctx: &mut Ctx, a: &OnNode) -> R<Output> {
-    ctx.member("node.turn_off")?;
+    ctx.owner("node.turn_off", "turns a machine off")?;
     set_state(ctx, &a.node, NodeState::Off)
+}
+
+/// `workspace.set_hub_node`: a member's is the owner's alone, as switching
+/// the hub's machine on and off by name is ([`node_enable_on_hub`],
+/// [`node_disable_on_hub`]).
+pub(crate) fn set_hub_node(ctx: &mut Ctx, a: &HubSetNode) -> R<Output> {
+    if matches!(ctx.actor, Actor::Member { .. }) {
+        ctx.owner("workspace.set_hub_node", "says whether work runs on the hub's machine")?;
+    }
+    hub_set_node(ctx, a)
 }
 
 /// A standalone hub becomes a hub with a node: the node on its machine runs
 /// threads (made, as a place, if there is none yet).
 pub(crate) fn node_enable_on_hub(ctx: &mut Ctx, a: &NodeEnableOnHub) -> R<Output> {
-    ctx.member("node.enable_on_hub")?;
+    ctx.owner("node.enable_on_hub", "runs work on the hub's machine")?;
     let local = workspace(ctx)?.local_node;
     let mut changed = false;
     if let Some(node) = &local {
@@ -121,7 +131,7 @@ pub(crate) fn node_enable_on_hub(ctx: &mut Ctx, a: &NodeEnableOnHub) -> R<Output
 /// A hub with a node becomes a standalone hub: the node on its machine is
 /// paused or turned off. The hub keeps running.
 pub(crate) fn node_disable_on_hub(ctx: &mut Ctx, a: &NodeDisableOnHub) -> R<Output> {
-    ctx.member("node.disable_on_hub")?;
+    ctx.owner("node.disable_on_hub", "stops work on the hub's machine")?;
     let state = match a.mode {
         NodeStop::Pause => NodeState::Paused,
         NodeStop::Off => NodeState::Off,
@@ -156,17 +166,17 @@ fn set_hub_state(ctx: &mut Ctx, state: HubState) -> R<Output> {
 }
 
 pub(crate) fn pause_hub(ctx: &mut Ctx) -> R<Output> {
-    ctx.member("workspace.pause_hub")?;
+    ctx.owner("workspace.pause_hub", "pauses the hub")?;
     set_hub_state(ctx, HubState::Paused)
 }
 
 pub(crate) fn resume_hub(ctx: &mut Ctx) -> R<Output> {
-    ctx.member("workspace.resume_hub")?;
+    ctx.owner("workspace.resume_hub", "resumes the hub")?;
     set_hub_state(ctx, HubState::Running)
 }
 
 pub(crate) fn turn_off_hub(ctx: &mut Ctx) -> R<Output> {
-    ctx.member("workspace.turn_off_hub")?;
+    ctx.owner("workspace.turn_off_hub", "turns the hub off")?;
     set_hub_state(ctx, HubState::Off)
 }
 
@@ -273,7 +283,7 @@ pub(crate) fn connection_found(ctx: &mut Ctx, a: &ConnectionFound) -> R<Output> 
 }
 
 pub(crate) fn set_connection(ctx: &mut Ctx, a: &SetConnection) -> R<Output> {
-    ctx.member("workspace.set_connection")?;
+    ctx.owner("workspace.set_connection", "changes how screens reach the hub")?;
     let mut row = workspace(ctx)?;
     let before = row.connection.clone();
     if let Some(on) = a.tailscale {
@@ -471,7 +481,7 @@ fn make_enrollment_for(ctx: &mut Ctx, kind: EnrollKind, digest: &str, multi: boo
 }
 
 pub(crate) fn node_join_token(ctx: &mut Ctx, a: &NodeJoinToken) -> R<Output> {
-    ctx.member("node.join_token")?;
+    ctx.owner("node.join_token", "lets a machine join")?;
     let lasts = match (a.multi, a.expires) {
         (false, None | Some(Expiry::Minutes15)) => JOIN_TOKEN_MS,
         (false, Some(_)) => return invalid("a token for one machine lasts 15 minutes; turn on `multi` for one that lasts longer"),
@@ -539,10 +549,17 @@ pub(crate) fn token_revoke(ctx: &mut Ctx, a: &OnEnrollment) -> R<Output> {
     let Some(at) = row.enrollments.iter().position(|e| e.id == a.enrollment) else {
         return invalid("no such token: it may have expired and been dropped");
     };
-    // A reviewer link is the review hub's: the reviewers it pairs (no
-    // owners) never end it for one another.
-    if row.enrollments[at].review && !is_owner(ctx, &member)? {
-        return not_allowed("only an owner revokes a reviewer pairing link");
+    // A token is its maker's to end, or an owner's. A reviewer link is the
+    // review hub's, though it names the reviewer it pairs screens as (no
+    // owner): the reviewers never end it for one another.
+    let e = &row.enrollments[at];
+    if !is_owner(ctx, &member)? {
+        if e.review {
+            return not_allowed("only an owner revokes a reviewer pairing link");
+        }
+        if e.by.as_ref() != Some(&member) {
+            return not_allowed("only an owner, or the member who made it, revokes a token");
+        }
     }
     let e = &mut row.enrollments[at];
     if e.revoked {
@@ -1425,7 +1442,7 @@ fn provider_named(name: &str) -> R<()> {
 }
 
 pub(crate) fn sandbox_provider_add(ctx: &mut Ctx, a: &SandboxProviderAdd) -> R<Output> {
-    ctx.member("sandbox_provider.add")?;
+    ctx.owner("sandbox_provider.add", "adds a sandbox provider")?;
     let plugin = a.plugin.trim();
     named(plugin, "the provider's plugin")?;
     let (name, fields) = match a.kind {
@@ -1504,7 +1521,7 @@ pub(crate) fn sandbox_provider_add(ctx: &mut Ctx, a: &SandboxProviderAdd) -> R<O
 /// heavy jobs go to it. Its id stays, so every target that names it still
 /// does.
 pub(crate) fn sandbox_provider_update(ctx: &mut Ctx, a: &SandboxProviderUpdate) -> R<Output> {
-    ctx.member("sandbox_provider.update")?;
+    ctx.owner("sandbox_provider.update", "changes a sandbox provider")?;
     if a.key.is_some() {
         return invalid("a pasted key is kept by the hub, from Settings");
     }
@@ -1811,7 +1828,7 @@ pub(crate) fn named_image(asked: &str, field: &str) -> R<Option<String>> {
 /// dropped or added here, and each keeps all it is (its name, key, fields,
 /// plan and whether it takes heavy jobs).
 pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder) -> R<Output> {
-    ctx.member("sandbox_provider.reorder")?;
+    ctx.owner("sandbox_provider.reorder", "reorders the sandbox providers")?;
     let mut row = workspace(ctx)?;
     // How many sandboxes, threads' and jobs', run at once across every
     // provider: limits alone, the order stays as it is.
@@ -1882,7 +1899,9 @@ pub(crate) fn sandbox_provider_reorder(ctx: &mut Ctx, a: &SandboxProviderReorder
 /// A plugin the member built, attached once the hub checked it whole: a
 /// cloud sandbox provider, or an installed channel plugin.
 pub(crate) fn plugin_attach(ctx: &mut Ctx, a: &PluginAttach) -> R<Output> {
-    ctx.member("plugin.attach")?;
+    // A sandbox plugin attached is a sandbox provider added, and either kind
+    // is a program the hub runs: the owner's, as `sandbox_provider.add` is.
+    ctx.owner("plugin.attach", "attaches a plugin")?;
     if a.key.is_some() {
         return invalid("a pasted key is kept by the hub, from Settings");
     }
@@ -1940,7 +1959,7 @@ pub(crate) fn plugin_attach(ctx: &mut Ctx, a: &PluginAttach) -> R<Output> {
 }
 
 pub(crate) fn sandbox_provider_remove(ctx: &mut Ctx, a: &OnSandboxProvider) -> R<Output> {
-    ctx.member("sandbox_provider.remove")?;
+    ctx.owner("sandbox_provider.remove", "removes a sandbox provider")?;
     let mut row = workspace(ctx)?;
     let before = row.sandbox_providers.len();
     row.sandbox_providers.retain(|p| p.id != a.provider);

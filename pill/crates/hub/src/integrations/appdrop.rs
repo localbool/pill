@@ -268,10 +268,7 @@ enum Auth<'a> {
 async fn request(method: hyper::Method, path: &str, auth: Auth<'_>, body: Option<Vec<u8>>, most: usize) -> Result<Answer, String> {
     use hyper::header::{HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
     let tls = pill_gateway::tls::client_config(&[])?;
-    let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
-    http.enforce_http(false);
-    http.set_connect_timeout(Some(CONNECT_WITHIN));
-    let client: crate::decisions::Https = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(hyper_rustls::HttpsConnector::from((http, tls)));
+    let client: crate::decisions::Https = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(hyper_rustls::HttpsConnector::from((crate::decisions::reaching(CONNECT_WITHIN), tls)));
     let url = format!("{}{path}", origin());
     let mut builder = hyper::Request::builder().method(method).uri(&url).header(ACCEPT, HeaderValue::from_static("application/json"));
     if body.is_some() {
