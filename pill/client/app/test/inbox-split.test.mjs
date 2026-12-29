@@ -131,8 +131,8 @@ test("what is opened from the Inbox stands beside its list, from 1240; from a th
     assert.equal(alone.way, "Plan the move");
 
     // A narrower window: the open one takes the list's place, as before.
-    await app.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 900, deviceScaleFactor: 0, mobile: false });
-    await app.until(`innerWidth === 1200 && !matchMedia('(min-width: 1240px)').matches`, 5_000);
+    // Past the frames the app hears of its new width in: a row pressed before then opens beside the list.
+    await size(app, 1200, 900);
     await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "needs" } })`);
     await app.until(`!!${ROW(boxes)}`, 10_000);
     await app.run(`${FACE(boxes)}.click()`);
