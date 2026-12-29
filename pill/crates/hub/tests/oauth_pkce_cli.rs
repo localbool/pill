@@ -347,6 +347,18 @@ impl World {
         self.hub.record.read(move |store| store.find::<IntegrationProfileRow>(&id)).await.unwrap().unwrap()
     }
 
+    /// The profile once the owner's assistant is told of its incident: told
+    /// here as the hub's own health pass tells it, which writes the row. That
+    /// pass runs when it will, before this or a minute later, and tells an
+    /// incident once whoever told it, so a `rev` read after this is moved by
+    /// no telling.
+    async fn told(&self) -> IntegrationProfileRow {
+        assert!(pill_hub::integrations::health::tell_profile(&self.hub.record, &self.work.parse().unwrap(), "Zoho Cliq".into(), None).await, "the incident is told");
+        let row = self.profile().await;
+        assert_eq!(row.health_notified_epoch, row.health_incident_epoch, "marked told");
+        row
+    }
+
     /// The profile's sign-in found to have ended, as a check of it would.
     async fn ended(&self) {
         let found = pill_proto::Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(self.work.parse().unwrap(), ProfileAuthState::Expired, None));
@@ -584,7 +596,7 @@ async fn a_renewal_refused_for_its_scopes_asks_for_a_sign_in_and_keeps_the_one_i
     assert_eq!(good.auth_state, ProfileAuthState::Ok);
     *w.zoho.refuse_refresh.lock().unwrap() = Some("invalid_scope".into());
     pill_hub::integrations::oauth_pkce::refresh_all(&w.hub.way).await;
-    let told = w.profile().await;
+    let told = w.told().await;
     assert_eq!((told.auth_state, told.auth_reason.as_deref()), (ProfileAuthState::Expired, Some(pill_hub::integrations::oauth_pkce::SIGNED_OUT_REASON)));
     assert_eq!(told.health_incident_epoch, good.health_incident_epoch + 1, "an incident, so the owner's assistant is told");
 
@@ -710,7 +722,7 @@ async fn a_scope_refusal_never_has_a_renewal_mend_a_profile_broken_another_way()
         for _ in 0..2 {
             let said = w.member.done("integration.profile_test", json!({ "integration_id": "zoho-cliq", "profile_id": w.work }))["output"].clone();
             assert!(said["ok"] == false && said["error"].as_str().unwrap().contains("invalid_scope"), "{said}");
-            let told = w.profile().await;
+            let told = w.told().await;
             assert_eq!((told.auth_state, told.auth_reason.as_deref()), (ProfileAuthState::Expired, refused), "{broken:?}");
             revs.push(told.rev);
         }
