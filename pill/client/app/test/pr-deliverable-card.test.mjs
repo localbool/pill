@@ -324,11 +324,28 @@ describe("Compare", () => {
     assert.deepEqual(T.prDeltas(b, gone).find((r) => r.key === "mergeable"), { key: "mergeable", label: "Merge", before: ["Blocked"], after: ["\u2014"], changed: true });
   });
 
+  test("Reviews moved where a reviewer or their verdict did, though every count is as it was; never for their order or time", () => {
+    const of = (...l) => ({ ...GITHUB_R2, reviews: l.map(([author, verdict, at = null]) => ({ author, verdict, at })) });
+    const moved = (b, a) => T.prDeltas(b, a).filter((d) => d.changed).map((d) => d.key);
+    const was = of(["ana", "approved"], ["ben", "commented"]);
+    assert.deepEqual(moved(was, of(["ana", "commented"], ["ben", "approved"])), ["reviews"], "two swap verdicts");
+    assert.deepEqual(moved(was, of(["cy", "approved"], ["ben", "commented"])), ["reviews"], "one in another's place, with the same verdict");
+    assert.deepEqual(moved(was, of(["ben", "commented"], ["ana", "approved"])), [], "the same, in another order");
+    assert.deepEqual(moved(was, of(["ana", "approved", 5], ["ben", "commented", 9])), [], "the same, left again later");
+    assert.deepEqual(moved(was, of(["ana", "approved"])), ["reviews"], "one went");
+    assert.deepEqual(moved(of(["ana", "approved"]), was), ["reviews"], "one came");
+    assert.deepEqual(moved(of(), of()), []);
+    const names = (b, a) => T.reviewsMoved(b.reviews, a.reviews).map((r) => r.author);
+    const both = of(["ben", "approved"], ["dee", "approved"], ["ana", "commented"]);
+    assert.deepEqual([names(of(["ana", "approved"], ["ben", "commented"], ["dee", "approved"]), both), names(both, both)], [["ana", "ben"], []], "whoever stayed is not among them");
+  });
+
   test("a tile for each field that moved, both sides in words to a reader, wired to Compare's stepper", () => {
     const c = code("deliverables/pullRequest/PrCompare.tsx");
     assert.match(c, /<section class="fpr-delta" data-kind="pull-request" aria-label="What changed">/);
     assert.match(c, /<ul class="fpr-moves">/);
-    assert.match(c, /<span class="u-sr">\{props\.d\.key === "mergeable" \? \[held\(\), merges\(\)\]\.filter\(Boolean\)\.join\(", "\) : props\.d\[props\.side\]\.join\(", "\)\}<\/span>\s*<span class="fpr-side-g" aria-hidden="true">/, "the drawing's words beside it");
+    assert.match(c, /if \(props\.d\.key === "mergeable"\) return \[held\(\), merges\(\)\]\.filter\(Boolean\)\.join\(", "\);\s*if \(props\.d\.key === "reviews"\) return reviewWords\(props\.before, props\.after, props\.d\)\[props\.side\];\s*return props\.d\[props\.side\]\.join\(", "\);/, "each field's words");
+    assert.match(c, /<span class="u-sr">\{words\(\)\}<\/span>\s*<span class="fpr-side-g" aria-hidden="true">/, "the drawing's words beside it");
     assert.match(c, /prDeltas\(props\.before, props\.after\)\.filter\(\(d\) => d\.changed\)/, "only what moved");
     const a = code("deliverables/pullRequest/PullRequestAdapter.tsx");
     assert.match(a, /prDeltas\(b, a\)\.filter\(\(d\) => d\.changed\)/);

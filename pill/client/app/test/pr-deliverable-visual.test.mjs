@@ -81,6 +81,16 @@ describe("how it stands", () => {
     assert.equal(V.mergeHeld(GITLAB_DRAFT, { ...GITHUB_R2, state: "closed" }), "", "neither has one");
   });
 
+  test("Compare's Reviews reads its counts; where both sides' say the same, who moved", () => {
+    const of = (...l) => ({ ...GITHUB_R2, reviews: l.map(([author, verdict]) => ({ author, verdict, at: null })) });
+    const words = (b, a) => V.reviewWords(b, a, T.prDeltas(b, a).find((d) => d.key === "reviews"));
+    const was = of(["ana", "approved"], ["ben", "changes_requested"], ["dee", "approved"]);
+    assert.deepEqual(words(was, of(["ana", "changes_requested"], ["ben", "approved"], ["dee", "approved"])), { before: "ana: Approved, ben: Changes requested", after: "ana: Changes requested, ben: Approved" }, "a swap; who stayed is left out");
+    assert.deepEqual(words(was, of(["cy", "approved"], ["ben", "changes_requested"], ["dee", "approved"])), { before: "ana: Approved", after: "cy: Approved" }, "one in another's place");
+    assert.deepEqual(words(was, of(["ana", "approved"], ["dee", "approved"])), { before: "2 approved, 1 changes requested", after: "2 approved" }, "the counts moved: they say it");
+    assert.deepEqual(words(of(), was), { before: "None", after: "2 approved, 1 changes requested" });
+  });
+
   test("Compare's reviewers past three: who moved is drawn first, in one order on both sides; three or fewer stay as sent", () => {
     const of = (says) => says.split(" ").map((x) => ({ author: x.slice(0, -1), verdict: { "+": "approved", "-": "changes_requested", "?": "commented" }[x.at(-1)], at: null }));
     const seats = (b, a) => { const s = V.reviewSides(of(b), a ? of(a) : [], 3); return [s.before, s.after].map((l) => l.map((r) => r.author).join("")); };

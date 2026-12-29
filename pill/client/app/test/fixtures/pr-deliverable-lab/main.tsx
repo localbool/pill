@@ -6,7 +6,7 @@
 //             screen) | compare (rev 1 against rev 2) | inbox (an ask's page in Inbox) | card (the ask's card in a thread)
 //   &state=   github (open, rev 2, blocked) | github-r1 (clean, its checks still out) | github-ready (nothing in its way) | gitlab (a draft merge request) | gitlab-open (that one, ready) | forgejo
 //             (merged) | balanced (as much out as in, one check) | picture (balanced, then a picture added: a file more, no line) | crowded (seven reviewers, sixty checks, a hundred files, long names and branches) | fork, fork-ready (another
-//             repository's branch under a long name, blocked and ready) | behind (behind its base, then a check failed too) | caught-up (behind, then not, a check failed on both) | grown (a short diff, then a long one) | jury (seven reviewers, the last of whom changes their verdict) | bad (a link that is not on its host: no card)
+//             repository's branch under a long name, blocked and ready) | behind (behind its base, then a check failed too) | caught-up (behind, then not, a check failed on both) | grown (a short diff, then a long one) | jury (seven reviewers, the last of whom changes their verdict) | swap (two reviewers, who swap verdicts) | bad (a link that is not on its host: no card)
 //   &mode=    ink | paper;  &compose=1 (Request changes opened);  &reject=1 (the hub refuses the next action)
 //   &spoof=1  (the ask's pin is a file kept under the pull request's media type, an Artifact: no pull request actions)
 //   &untyped=1 (the ask's pin declares no media type: read by its deliverable's own row)
@@ -107,6 +107,10 @@ const SNAPS: Record<string, Snap[]> = {
     { ...GITHUB_READY, reviews: JURY } as unknown as Snap,
     { ...GITHUB_READY, reviews: JURY.map((r, i) => (i === JURY.length - 1 ? { ...r, verdict: "changes_requested" } : r)), revision: 2, fetched_at: GITHUB_READY.fetched_at + 60_000 } as unknown as Snap,
   ],
+  swap: [["approved", "commented"], ["commented", "approved"]].map(
+    ([ines, dana], i) =>
+      ({ ...GITHUB_READY, reviews: [{ author: "ines", verdict: ines, at: null }, { author: "dana-okafor", verdict: dana, at: null }], revision: i + 1, fetched_at: GITHUB_READY.fetched_at + i * 60_000 }) as unknown as Snap,
+  ),
   bad: [{ ...GITHUB_R2, url: "https://evil.example/acme/atlas/pull/4182" }],
 };
 const snaps = SNAPS[state] ?? SNAPS.github!;

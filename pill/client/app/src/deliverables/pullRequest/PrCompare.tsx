@@ -8,7 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import { DiffFigure, Disc, Faces, Ribbon, Ring, StatePill, TONE_HUE, Tally, type Mark } from "./prParts";
 import { addedToken, prDeltas, removedToken, shortSha, type PrDelta, type PullRequestSnapshotV1 } from "./prTypes";
-import { checkTallies, gateWord, mergeHeld, mergeWords, peopleHues, peopleOn, prTone, reviewSides, sizeTallies, type PrTone } from "./prVisual";
+import { checkTallies, gateWord, mergeHeld, mergeWords, peopleHues, peopleOn, prTone, reviewSides, reviewWords, sizeTallies, type PrTone } from "./prVisual";
 import "../../i18n/catalogs/en/deliverables";
 import { t } from "../../i18n/t";
 
@@ -45,9 +45,15 @@ function Drawn(props: Sides & { d: PrDelta; side: Side; hues: ReadonlyMap<string
   const merges = () => mergeWords(props.before, props.after, props.d)[props.side];
   /** The gate's own word where both sides' say the same: the forge's words then stand under it. */
   const held = () => mergeHeld(props.before, props.after);
+  /** The side in words, for a reader. */
+  const words = () => {
+    if (props.d.key === "mergeable") return [held(), merges()].filter(Boolean).join(", ");
+    if (props.d.key === "reviews") return reviewWords(props.before, props.after, props.d)[props.side];
+    return props.d[props.side].join(", ");
+  };
   return (
     <span class="fpr-side" data-side={props.side}>
-      <span class="u-sr">{props.d.key === "mergeable" ? [held(), merges()].filter(Boolean).join(", ") : props.d[props.side].join(", ")}</span>
+      <span class="u-sr">{words()}</span>
       <span class="fpr-side-g" aria-hidden="true">
         <Switch>
           <Match when={props.d.key === "state"}>

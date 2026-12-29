@@ -2,7 +2,7 @@
 // run round the ring, how many of them count, the shares of a diff, a map of its files by weight and the words each
 // place on it has room for, a person's letters and hue. Pure: no page, no Solid, so the tests read it as it is.
 
-import { checkCount, addedToken, checkRollup, checksOut, commitsToken, filesToken, mergeableFault, mergeableNotable, mergeableSaid, mergeableToken, prClear, prReady, removedToken, shortSha, type PrCheckSnapshot, type PrCheckState, type PrFileSnapshot, type PrReviewSnapshot, type PrVerdict, type PullRequestSnapshotV1 } from "./prTypes";
+import { checkCount, addedToken, checkRollup, checksOut, commitsToken, filesToken, mergeableFault, mergeableNotable, mergeableSaid, mergeableToken, prClear, prReady, removedToken, reviewsMoved, shortSha, verdictLabel, type PrCheckSnapshot, type PrCheckState, type PrFileSnapshot, type PrReviewSnapshot, type PrVerdict, type PullRequestSnapshotV1 } from "./prTypes";
 import "../../i18n/catalogs/en/deliverables";
 import "../../i18n/catalogs/en/files";
 import { t } from "../../i18n/t";
@@ -49,6 +49,15 @@ export function mergeWords(before: PullRequestSnapshotV1, after: PullRequestSnap
 export function mergeHeld(before: PullRequestSnapshotV1, after: PullRequestSnapshotV1): string {
   const word = gateWord(before);
   return word === gateWord(after) ? word : "";
+}
+
+/** How the two sides of Compare's Reviews read: their counts; where those say the same, who moved, each with their verdict on that side. */
+export function reviewWords(before: PullRequestSnapshotV1, after: PullRequestSnapshotV1, counts: { before: string[]; after: string[] }): { before: string; after: string } {
+  const join = t("deliverables.list.join");
+  const [b, a] = [counts.before.join(join), counts.after.join(join)];
+  if (b !== a) return { before: b, after: a };
+  const who = (of: PullRequestSnapshotV1, other: PullRequestSnapshotV1) => reviewsMoved(of.reviews, other.reviews).map((r) => t("deliverables.list.is", { name: r.author, value: verdictLabel(r.verdict) })).join(join);
+  return { before: who(before, after), after: who(after, before) };
 }
 
 /** The capsule's words, for a reader: the drawing said whole. */

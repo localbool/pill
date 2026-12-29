@@ -300,6 +300,16 @@ describe("at a desk", () => {
     assert.deepEqual(await desk.run(LAB_AUDIT), []);
   });
 
+  test("Compare: two reviewers swap verdicts, every count as it was: Reviews is drawn and says who moved", async () => {
+    await open(desk, { surface: "compare", state: "swap" });
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-k")), ["Reviews"]);
+    assert.deepEqual(await desk.run(texts(".fpr-move .fpr-side > .u-sr")), ["ines: Approved, dana-okafor: Commented", "ines: Commented, dana-okafor: Approved"]);
+    const faces = (side) => desk.run(`[...document.querySelectorAll('.fpr-move .fpr-side[data-side=${side}] .fpr-face')].map((f) => f.title)`);
+    assert.deepEqual(await faces("before"), ["ines: Approved", "dana-okafor: Commented"]);
+    assert.deepEqual(await faces("after"), ["ines: Commented", "dana-okafor: Approved"]);
+    assert.deepEqual(await desk.run(LAB_AUDIT), []);
+  });
+
   test("the file list's bars end before the figures, all on one measure", async () => {
     for (const state of ["balanced", "github-ready"]) {
       await open(desk, { surface: "fullpage", state });
