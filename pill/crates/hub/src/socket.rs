@@ -947,11 +947,29 @@ impl Socket {
                     true => Err(format!("`{name}` is locked by the Vault password: change it in Settings \u{2192} Vault")),
                     false => Ok(()),
                 };
+                // One under a password manager's names is let go here only
+                // where no source has it (`keep_items`), as `secret.delete`
+                // lets it go: its manager's names held until its policy is
+                // gone too, so a pull that takes the name next is granted
+                // nothing of it. A source's own is refused: dropped here
+                // alone, its manager is owed no delete, and the next pull
+                // brings it back.
                 if request["drop"].as_bool() == Some(true) {
                     let gone = async {
-                        let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
-                        unsealed()?;
-                        self.keys.drop_secret(name)
+                        let provider = pill_proto::vault::VaultProvider::of_name(name);
+                        let _names = crate::vault_sync::names_held(&self.keys, provider.into_iter().collect()).await;
+                        if provider.is_some() && self.way.is_a_sources_item(name).await.map_err(|why| why.to_string())? {
+                            return Err(format!("`{name}` is synced from a password manager: delete it in Settings \u{2192} Vault"));
+                        }
+                        let was = {
+                            let _writing = self.way.vault_writing().await.map_err(|why| why.to_string())?;
+                            unsealed()?;
+                            self.keys.drop_secret(name)?
+                        };
+                        if provider.is_some() {
+                            self.way.clear_policies_as_owner(&[name.to_owned()]).await;
+                        }
+                        Ok(was)
                     };
                     return match self.way.one_secret(name, Box::pin(gone)).await {
                         Ok(was) => ok(json!({ "name": name, "dropped": was })),

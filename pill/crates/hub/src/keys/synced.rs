@@ -40,8 +40,9 @@ const DISPOSITION: &str = "vault_source_let_go:";
 pub(crate) enum Disposition {
     /// They go with it.
     Drop,
-    /// They are the owner's own from then on, but for `valueless`, which have
-    /// no value here to keep, and go.
+    /// They are the owner's own from then on, but for `valueless`, which go:
+    /// those with no value here to keep, and those deleted already, here or
+    /// upstream, which are never kept with the rest.
     Keep { valueless: Vec<String> },
 }
 
@@ -106,6 +107,21 @@ pub struct QueuedWriteback {
     pub queued_at: Millis,
     pub attempts: u32,
     pub last_error: Option<String>,
+}
+
+/// One source's write-backs, oldest first, as [`writeback_from`] reads them.
+const SELECT_WRITEBACKS: &str = "SELECT source_id, name, op, payload_hash, queued_at, attempts, last_error FROM vault_sync_queue WHERE source_id = ?1 ORDER BY queued_at, name";
+
+fn writeback_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedWriteback> {
+    Ok(QueuedWriteback {
+        source_id: row.get(0)?,
+        name: row.get(1)?,
+        op: row.get(2)?,
+        payload_hash: row.get(3)?,
+        queued_at: row.get(4)?,
+        attempts: row.get::<_, i64>(5)?.max(0) as u32,
+        last_error: row.get(6)?,
+    })
 }
 
 const SELECT_PROVENANCE: &str = "m.source_id, m.external_id, m.external_hash, m.synced_hash, m.external_updated_at, m.synced_at, m.read_only, m.sync_state, m.tombstoned_at, m.field_hashes, m.vault, m.upstream_meta";
@@ -327,24 +343,25 @@ impl Keys {
             .map_err(|err| err.to_string())
     }
 
-    /// The write-backs owed to a source, oldest first.
+    /// The write-backs owed to a source, oldest first; one that cannot be
+    /// read is left out.
     pub fn writebacks(&self, source_id: &str) -> Vec<QueuedWriteback> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare("SELECT source_id, name, op, payload_hash, queued_at, attempts, last_error FROM vault_sync_queue WHERE source_id = ?1 ORDER BY queued_at, name") else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map([source_id], |row| {
-            Ok(QueuedWriteback {
-                source_id: row.get(0)?,
-                name: row.get(1)?,
-                op: row.get(2)?,
-                payload_hash: row.get(3)?,
-                queued_at: row.get(4)?,
-                attempts: row.get::<_, i64>(5)?.max(0) as u32,
-                last_error: row.get(6)?,
-            })
-        });
+        let Ok(mut stmt) = conn.prepare(SELECT_WRITEBACKS) else { return Vec::new() };
+        let rows = stmt.query_map([source_id], writeback_from);
         rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// [`Keys::writebacks`], or why any of them could not be read: for a
+    /// caller that must never take "not read" for "none owed".
+    pub(crate) fn try_writebacks(&self, source_id: &str) -> Result<Vec<QueuedWriteback>, String> {
+        let read = || -> rusqlite::Result<Vec<QueuedWriteback>> {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(SELECT_WRITEBACKS)?;
+            let rows = stmt.query_map([source_id], writeback_from)?;
+            rows.collect()
+        };
+        read().map_err(|err| format!("keys.db: {err}"))
     }
 
     /// A write-back done (or owed no longer).
@@ -449,6 +466,26 @@ mod tests {
         let conn = keys.file();
         let text: String = conn.query_row("SELECT group_concat(COALESCE(meta_json, '') || COALESCE(external_hash, '') || COALESCE(synced_hash, ''), '|') FROM secret_meta", [], |row| row.get::<_, Option<String>>(0)).unwrap().unwrap_or_default();
         assert!(!text.contains("s3cret-value"), "{text}");
+    }
+
+    /// One write-back that cannot be read is said to be, never taken for none
+    /// owed; [`Keys::writebacks`] leaves it out.
+    #[test]
+    fn a_writeback_that_cannot_be_read_is_never_none_owed() {
+        let dir = scratch("unread-writeback");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        assert_eq!(keys.try_writebacks("vs_a").unwrap(), []);
+        keys.queue_writeback("vs_a", "1p/one", "delete", None, 10).unwrap();
+        keys.queue_writeback("vs_a", "1p/two", "upsert", Some("h1:bb"), 11).unwrap();
+        keys.queue_writeback("vs_b", "1p/three", "upsert", None, 12).unwrap();
+        assert_eq!(keys.try_writebacks("vs_a").unwrap(), keys.writebacks("vs_a"));
+        assert_eq!(keys.writebacks("vs_a").len(), 2);
+        keys.file().execute("UPDATE vault_sync_queue SET attempts = X'ff' WHERE name = '1p/one'", []).unwrap();
+        assert!(keys.try_writebacks("vs_a").unwrap_err().starts_with("keys.db: "));
+        assert_eq!(keys.writebacks("vs_a").len(), 1);
+        assert_eq!(keys.try_writebacks("vs_b").unwrap().len(), 1, "another source's is no matter");
+        keys.file().execute("DROP TABLE vault_sync_queue", []).unwrap();
+        assert!(keys.try_writebacks("vs_b").is_err() && keys.writebacks("vs_b").is_empty());
     }
 
     /// The migration runs again on a store that has it, adding nothing.
