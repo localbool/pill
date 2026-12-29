@@ -133,9 +133,8 @@ fn left_words(left: &pill_watchdog::RollbackLeft, to: &str) -> String {
         let what = if left.databases_failed() { "did not put every database back" } else { "did not finish cleanly" };
         format!("the rollback of the update to {to} {what}: {}", left.problems.join("; "))
     };
-    // One that cannot be looked at may still be there.
-    let (gone, kept): (Vec<&PathBuf>, Vec<&PathBuf>) = left.snapshots.iter().partition(|dir| matches!(dir.try_exists(), Ok(false)));
-    let named = |dirs: &[&PathBuf]| dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(", ");
+    let (kept, gone) = left.kept_and_gone();
+    let named = |dirs: &[&Path]| dirs.iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>().join(", ");
     if !kept.is_empty() {
         said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", named(&kept));
     }

@@ -446,8 +446,8 @@ pub struct HubEntry {
     /// None when it was not, or the reason given is only fit for the log.
     /// With it, what the rollback did not put back and the snapshot kept for
     /// that, if any ([`pill_watchdog::RollbackLeft::detail`]): `fleet.status`
-    /// says that much in any state, until an update goes through
-    /// ([`Fleet::hub_shown`]).
+    /// says that much in any state, by what is on the disk when asked, until
+    /// an update goes through ([`Fleet::hub_shown`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -3411,11 +3411,16 @@ impl Fleet {
     /// with the update it is of, but a snapshot an earlier rollback left is
     /// needed until an update goes through: said for as long as `last.json`
     /// names it, whatever became of the updates since (refused, timed out,
-    /// not downloaded).
-    fn hub_shown(&self, mut hub: HubEntry) -> HubEntry {
+    /// not downloaded). The `detail` of a rolled back update to `target` is
+    /// read anew too: the book's names the snapshots there were as the hub
+    /// started, and one may be gone since.
+    fn hub_shown(&self, mut hub: HubEntry, target: &str) -> HubEntry {
+        // One that cannot be read is said in the log as the hub starts.
+        let Ok(last) = pill_watchdog::last_said(&self.data) else { return hub };
         if hub.detail.is_none() {
-            // One that cannot be read is said in the log as the hub starts.
-            hub.detail = pill_watchdog::last_said(&self.data).ok().and_then(|last| pill_watchdog::rollback_left(&last)).map(|left| left.detail());
+            hub.detail = pill_watchdog::rollback_left(&last).map(|left| left.detail());
+        } else if hub.state == NodeUpdateState::RolledBack && last["result"] == "rolled_back" && same_version(last["to"].as_str().unwrap_or_default(), target) {
+            hub.detail = rolled_back_detail(&last);
         }
         hub
     }
@@ -3477,7 +3482,7 @@ impl Fleet {
             "channel": channel,
             "available": available,
             "rollout": rollout,
-            "hub": self.hub_shown(if of_rollout { book.hub } else { HubEntry::default() }),
+            "hub": self.hub_shown(if of_rollout { book.hub } else { HubEntry::default() }, &book.target),
             // Whether the desktop app updates this hub, and whether the hub
             // swaps itself: neither, it is updated by hand.
             "desktop_managed": self.desktop_managed,
@@ -4800,11 +4805,19 @@ pub(crate) mod tests {
             let dir = scratch("rolled-back-in-part");
             let fleet = Fleet::new(&dir, FROM);
             swapping(&fleet, TO);
+            std::fs::create_dir_all(dir.join("backups/pre-0.2.0")).unwrap();
             let last = json!({ "from": FROM, "to": TO, "result": "rolled_back", "reason": reason, "problems": ["the databases: No space left on device (os error 28)"], "snapshots": [dir.join("backups/pre-0.2.0")] });
             std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
             fleet.settle_hub();
             let hub = fleet.lock().hub.clone();
             assert_eq!((hub.state, hub.detail.as_deref()), (NodeUpdateState::RolledBack, Some(detail.as_str())));
+            assert_eq!(fleet.hub_shown(hub.clone(), TO), hub);
+            // Gone since the hub started: no longer said to be kept, though
+            // the book still names it. Another update's words are not its.
+            std::fs::remove_dir_all(dir.join("backups/pre-0.2.0")).unwrap();
+            let gone = detail.strip_suffix("; the databases from before the update are kept in backups/pre-0.2.0").unwrap();
+            assert_eq!(fleet.hub_shown(hub.clone(), TO).detail.as_deref(), Some(gone));
+            assert_eq!(fleet.hub_shown(hub.clone(), "0.9.9"), hub);
             let (rollout, mut book) = hub_turn();
             book.hub = hub;
             let (_, progress) = hub_step(&mut book, &rollout, crate::now_ms());
@@ -4814,7 +4827,7 @@ pub(crate) mod tests {
     }
 
     /// The snapshot a rollback left is shown until an update goes through,
-    /// not only until the next one is refused.
+    /// not only until the next one is refused, and only while it is there.
     #[tokio::test]
     async fn a_snapshot_a_rollback_left_is_shown_until_an_update_goes_through() {
         let dir = scratch("left-shown");
@@ -4822,22 +4835,26 @@ pub(crate) mod tests {
         swapping(&fleet, TO);
         let says = |last: Value| std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
         let args = pill_proto::fleet::FleetStatusArgs::default();
+        std::fs::create_dir_all(dir.join("backups/pre-0.1.9")).unwrap();
         says(json!({ "from": FROM, "to": TO, "result": "refused", "reason": "the new hub's self-check failed", "problems": [], "snapshots": [dir.join("backups/pre-0.1.9")] }));
         fleet.settle_hub();
         let hub = fleet.lock().hub.clone();
         assert_eq!((hub.state, hub.code), (NodeUpdateState::Failed, Some(FailureCode::SwapFailed)));
         let left = "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.1.9";
         for state in [NodeUpdateState::Failed, NodeUpdateState::Staging, NodeUpdateState::Current] {
-            let shown = fleet.hub_shown(HubEntry { state, ..hub.clone() });
+            let shown = fleet.hub_shown(HubEntry { state, ..hub.clone() }, TO);
             assert_eq!((shown.state, shown.detail.as_deref()), (state, Some(left)));
         }
         assert_eq!(fleet.status(&args, None).await["hub"]["detail"], json!(left));
         // Why the last one was rolled back is not written over.
         let why = HubEntry { detail: Some("it exited (1) before it was healthy".into()), ..hub.clone() };
-        assert_eq!(fleet.hub_shown(why.clone()), why);
+        assert_eq!(fleet.hub_shown(why.clone(), TO), why);
+        // Copied elsewhere and deleted by hand: not said to be kept.
+        std::fs::remove_dir_all(dir.join("backups/pre-0.1.9")).unwrap();
+        assert_eq!(fleet.status(&args, None).await["hub"]["detail"], json!("an earlier rollback did not finish cleanly"));
 
         says(json!({ "from": FROM, "to": TO, "result": "done", "reason": "" }));
-        assert_eq!(fleet.hub_shown(hub).detail, None);
+        assert_eq!(fleet.hub_shown(hub, TO).detail, None);
         assert!(fleet.status(&args, None).await["hub"].get("detail").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
