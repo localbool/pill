@@ -4161,8 +4161,10 @@ impl McpHub {
         // From here on, the message is this opening's of the session alone:
         // what comes back for it never touches one opened since under the
         // same key. An `initialize` begins a new one, whether or not the
-        // session is held already. One opened to be spoken to another way
-        // since `era` was read is not this message's to go in.
+        // session is held already, and another as its answer is kept, below:
+        // a message sent between the two still goes in the server's session
+        // from before it. One opened to be spoken to another way since `era`
+        // was read is not this message's to go in.
         let held = self.state().remote.get_mut(key).filter(|bound| opening || bound.era == era).map(|bound| {
             if opening {
                 bound.instance = RemoteInstance::next();
@@ -4788,6 +4790,9 @@ impl McpHub {
             if let Some(bound) = state.remote_of(key, instance) {
                 bound.last = Instant::now();
                 if opening {
+                    // What was sent while it was under way went in the
+                    // session before it, and says nothing of this one.
+                    bound.instance = RemoteInstance::next();
                     bound.era = opened_as;
                     bound.mcp_session = posted.session_id.clone();
                     bound.protocol = if opened_as.stateless() { Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.to_owned()) } else { None }.or_else(|| shaped_answer.as_ref().and_then(|(answer, _)| answer.pointer("/result/protocolVersion")).and_then(Value::as_str).filter(|version| version.len() <= 32 && version.bytes().all(|b| b.is_ascii_graphic())).map(str::to_owned));
@@ -14242,6 +14247,121 @@ mod tests {
                 assert_eq!(script.seen().iter().filter(|request| request.method == "POST").count(), 2, "{what}: it and the opening, nothing more");
                 let _ = std::fs::remove_dir_all(&dir);
             }
+        }
+    }
+
+    /// Nor does what is answered late to a message sent while its session was
+    /// being opened again in place, which still went in the server's session
+    /// from before: a `404` ends nothing, and the old id said again (with the
+    /// old tools) is not put in the new one's place. The opened session's own
+    /// `404` ends it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_sent_as_its_session_is_opened_again_never_changes_the_one_opened() {
+        let other = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+        let listed = serde_json::json!({ "jsonrpc": "2.0", "id": 7, "result": tools() }).to_string();
+        let cases = [("lost", other(), 404, String::new(), false), ("the old id again", list_of(7), 200, listed, true)];
+        for (n, (what, message, status, body, answers)) in cases.into_iter().enumerate() {
+            let (dir, hub, script, plan, key, node, opening, open) = holding(&format!("mcp-proxy-mid-opening-{n}")).await;
+            // One attempt of each, never a second beside it.
+            hub.set_remote_list_attempt_timeout(Duration::from_secs(10));
+            let send = |message: serde_json::Value| {
+                let (hub, key, plan, node) = (hub.clone(), key.clone(), plan.clone(), node.clone());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            let initialize = send(open_with("2025-06-18"));
+            within("the opening sent", opening.notified()).await;
+            let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+            *script.hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+            let late = send(message);
+            within("sent as it opens", reached.notified()).await;
+
+            let opened = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": served("initialize") });
+            script.on("POST", REMOTE, 200, &[("content-type", "application/json"), ("mcp-session-id", "srv-2")], opened.to_string());
+            open.notify_one();
+            let got = within("opened", initialize).await.unwrap();
+            assert!(matches!(got, Exchanged::Answer(_)), "{what}: {got:?}");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-2"), "{what}");
+            let since = hub.state().remote[&key].instance;
+
+            script.on("POST", REMOTE, status, &[("content-type", "application/json"), ("mcp-session-id", "srv-1")], body);
+            release.notify_one();
+            let got = within("answered", late).await.unwrap();
+            assert!(if answers { matches!(got, Exchanged::Answer(_)) } else { matches!(got, Exchanged::Gone) }, "{what}: {got:?}");
+            let posts: Vec<_> = script.seen().into_iter().filter(|request| request.method == "POST").collect();
+            assert_eq!(posts.iter().map(|request| request.header("mcp-session-id")).collect::<Vec<_>>(), [None, Some("srv-1")], "{what}: it went in the one before");
+            assert!(hub.holds_remote(&key, since), "{what}: the one opened stands");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-2"), "{what}");
+            assert!(hub.state().remote[&key].tools.is_none(), "{what}: listed for the one before");
+
+            // Its own is another matter.
+            script.on("POST", REMOTE, 404, &[], String::new());
+            let got = hub.remote_exchange(&key, &plan, &other(), &node).await;
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert_eq!(hub.remote_sessions(), 0, "{what}: let go");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A message still waiting to be sent as its session is opened again, to
+    /// be spoken to another way, is said gone and never sent, for its caller
+    /// to send in the new one, which stands.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_whose_session_is_opened_another_way_as_it_waits_is_never_sent() {
+        let other = || serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "resources/list" });
+        let modern = || (None, Some(crate::remote_mcp::STATELESS_PROTOCOL_VERSION.to_owned()));
+        for to_stateless in [true, false] {
+            let what = format!("to 2026-07-28: {to_stateless}");
+            let (dir, hub, script, plan, key, node, ..) = holding(&format!("mcp-proxy-era-waits-{to_stateless}")).await;
+            *script.hold.lock().unwrap() = None;
+            // It waits until told, never on for want of time.
+            hub.set_remote_initialized_wait(Duration::from_secs(60));
+            let (initialized, waited_on) = tokio::sync::watch::channel(());
+            {
+                let mut state = hub.state();
+                let bound = state.remote.get_mut(&key).unwrap();
+                bound.initialized = Some(waited_on);
+                if !to_stateless {
+                    bound.era = McpEra::Stateless2026;
+                    (bound.mcp_session, bound.protocol) = modern();
+                }
+            }
+            let waiting = {
+                let (hub, key, plan, node, message) = (hub.clone(), key.clone(), plan.clone(), node.clone(), other());
+                tokio::spawn(async move { hub.remote_exchange(&key, &plan, &message, &node).await })
+            };
+            within("it waits on the session's opening", async {
+                while initialized.receiver_count() < 2 {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+            .await;
+
+            let since = if to_stateless {
+                // Its server speaks 2026-07-28 alone by now, and answers no
+                // `server/discover` (a `404`, unscripted).
+                let refused = serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32022, "message": "no", "data": { "supported": ["2026-07-28"] } } });
+                script.on("POST", REMOTE, 400, &[("content-type", "application/json")], refused.to_string());
+                let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+                assert!(matches!(got, Exchanged::Answer(_)), "{what}: {got:?}");
+                hub.state().remote[&key].instance
+            } else {
+                reopened(&hub, &script, &plan, &key, &node, "srv-2", true).await
+            };
+            let kept = if to_stateless { modern() } else { a_session("srv-2") };
+            assert_eq!(hub.state().remote[&key].era.stateless(), to_stateless, "{what}");
+            assert_eq!(kept_session(&hub, &key), kept, "{what}");
+            assert!(!waiting.is_finished(), "{what}: it still waits");
+
+            let posts = || script.seen().iter().filter(|request| request.method == "POST").count();
+            let before = posts();
+            drop(initialized);
+            let got = within("gone", waiting).await.unwrap();
+            assert!(matches!(got, Exchanged::Gone), "{what}: {got:?}");
+            assert_eq!(posts(), before, "{what}: never sent");
+            assert!(script.seen().iter().all(|request| !String::from_utf8_lossy(&request.body).contains("resources/list")), "{what}: never sent");
+            assert!(hub.holds_remote(&key, since), "{what}: the one opened since stands");
+            assert_eq!(kept_session(&hub, &key), kept, "{what}");
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
