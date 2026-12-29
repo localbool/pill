@@ -81,6 +81,9 @@
 //! 28. The node's line drops while an `op_wait` holds on a job, and the job
 //!     ends meanwhile: its end still waits to wake the thread, once the
 //!     node is back.
+//! 29. An `any` wait sent right after one that answered a job's end waits
+//!     for the rest, though the record has yet to write that end down as
+//!     told.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
@@ -1564,13 +1567,17 @@ async fn an_answer_its_node_dropped_lets_nothing_go() {
     let mut o = Ops::open_in_process("ops-answer-dropped").await;
     let asker = o.asker.clone();
     let (job, op) = both_queued(&mut o).await;
-    for round in ["first", "again"] {
+    for (round, cancelled) in [("first", false), ("again", true)] {
         let call = o.call(&asker, "op_wait", json!({ "ids": [job, op], "mode": "all", "wait_ms": 60_000 })).await;
         let result = o.node.result_unsaid(&call, QUICK).await;
         both_nobodys_yet(&serde_json::from_str(&result.content).unwrap());
         assert_eq!(o.hub().tools.ops().answers_on_their_way(), 1, "{round}: kept until the node says");
         both_still_wait(&mut o, "nothing goes before the node has the answer");
-        o.node.stand.send(&NodeFrame::CancelToolCall(CancelToolCall { call: call.clone(), thread: asker.clone() })).await;
+        if cancelled {
+            // Its node's word that it gave the call up is enough.
+            o.node.stand.send(&NodeFrame::CancelToolCall(CancelToolCall { call: call.clone(), thread: asker.clone() })).await;
+            wait("the answer to a call given up, let go of", QUICK, || (o.hub().tools.ops().answers_on_their_way() == 0).then_some(()));
+        }
         let refused = Applied { id: result.id, ok: false, error: Some(format!("nothing waits for call {call}: it was answered before, or not in time")), stopped: false, rotated: false };
         o.node.stand.send(&NodeFrame::Applied(refused)).await;
         wait("the dropped answer, let go of", QUICK, || (o.hub().tools.ops().answers_on_their_way() == 0).then_some(()));
@@ -1703,5 +1710,56 @@ async fn a_job_that_ends_while_its_waits_node_is_away_still_wakes_the_thread() {
     o.node.stand.send(&NodeFrame::Entry(mark_piece(&asker, seq, ended(TurnOutcome::Completed)))).await;
     let woken = o.node.turn_of(&asker).await;
     assert!(woken.message.text.contains(job.as_str()), "{}", woken.message.text);
+    o.stop().await;
+}
+
+/// 29. A job's end is let go in the record after its node has the answer,
+/// so an `any` wait sent right after may read that end as nobody's yet: it
+/// is no reason to be back at once. Held here with the writer, it waits for
+/// the other job all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_any_wait_right_after_one_that_told_a_jobs_end_waits_for_the_rest() {
+    let mut o = Ops::open_in_process("ops-any-again").await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Build it and test it").await;
+    let (built, tested) = (o.job(&asker, "cargo build").await, o.job(&asker, "cargo test").await);
+    let ended = || JobOutKind::Ended { exit_code: Some(0), stopped: false };
+    o.says(&built, vec![JobOutKind::Started, ended()]).await;
+    o.says(&tested, vec![JobOutKind::Started]).await;
+    wait("the build's end, waiting to tell the asker", QUICK, || queued_as(&o.client.thread(asker.as_str()).0, "job-ended:").map(|_| ()));
+    let any = json!({ "ids": [built, tested], "mode": "any", "wait_ms": 120_000 });
+    let call = o.call(&asker, "op_wait", any.clone()).await;
+    let first = o.node.result_unsaid(&call, QUICK).await;
+    let said: Value = serde_json::from_str(&first.content).unwrap();
+    assert_eq!((said["ops"][0]["already_delivered"].as_bool(), said["ops"][1]["status"].as_str()), (Some(false), Some("still_running")), "{said}");
+
+    let (inside, entered) = tokio::sync::oneshot::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let record = o.hub().record.clone();
+    let holding = tokio::spawn(async move {
+        let hold = move |_: &pill_record::SqliteStore| {
+            let _ = inside.send(());
+            let _ = gone.recv();
+            Ok(())
+        };
+        record.maintain(hold).await
+    });
+    entered.await.expect("the writer held");
+    o.node.stand.applied(&first.id).await;
+    let call = o.call(&asker, "op_wait", any).await;
+    let back = |frame: &HubFrame| match frame {
+        HubFrame::ToolResult(result) if result.call == call => Some(result.content.clone()),
+        _ => None,
+    };
+    o.node.none("the wait, back with the writer held", Duration::from_secs(1), back).await;
+    assert!(queued_as(&o.client.thread(asker.as_str()).0, "job-ended:").is_some(), "the premise: the end is not written down as told yet");
+    go.send(()).unwrap();
+    holding.await.unwrap().unwrap();
+    o.node.none("the wait, back with nothing new", Duration::from_secs(2), back).await;
+
+    o.says(&tested, vec![ended()]).await;
+    let said = o.answer_of(&call, QUICK).await;
+    let of = |at: usize| (said["ops"][at]["status"].as_str(), said["ops"][at]["already_delivered"].as_bool());
+    assert_eq!((of(0), of(1)), ((Some("done"), Some(true)), (Some("done"), Some(false))), "{said}");
     o.stop().await;
 }

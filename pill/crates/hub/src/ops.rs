@@ -53,7 +53,8 @@
 //!   lets it go, marking the turn, before the answer is given
 //!   ([`HubOps::let_go_marking`]): a node that gives the call up from then
 //!   until it has the answer leaves it unsaid. Not where the calling turn
-//!   carries that mark already.
+//!   carries that routine's mark already (the local key's always goes first:
+//!   a member's steer takes it off a turn that runs).
 //! - A consult's outcome is its waiter's as it is taken
 //!   ([`crate::consult::Waiter::take`]), and is not given back.
 //! - The node says it has the answer as it hands it to the waiting call. One
@@ -885,11 +886,15 @@ impl HubOps {
 
     /// Waits until the record has applied what was let go before now (or
     /// `held`'s call is given up), so what still waits for the thread is
-    /// read as it is.
+    /// read as it is. In the lane those let-goes went in, in order after
+    /// them, and never a [`crate::record::Record::barrier`]: that would hold
+    /// back every member's command sent after it. A record that takes no
+    /// writes (frozen, stopped) is not waited on: what it still holds is
+    /// told again.
     async fn caught_up(&self, held: &Held<'_>) {
         let Some(way) = &self.way else { return };
         tokio::select! {
-            () = way.record.barrier() => {}
+            _ = way.record.maintain(|_| Ok(())) => {}
             () = held.gone() => {}
         }
     }
@@ -1428,9 +1433,11 @@ impl HubOps {
         };
         let cancelling = json!({ "status": "cancelling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true });
         let settling = json!({ "status": "settling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": false });
+        // It came back, and is not said to this call ([`HubOps::may_answer`]).
+        let waits_its_turn = || json!({ "status": "settling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": false, "note": PEER_WAITS_ITS_TURN });
         if !held.given_up() {
             if let Some(taken) = peer.watch.take() {
-                return Ok(self.peer_answer(thread, &peer.question, taken, held).await.map_or(settling, |said| settled(said, false)));
+                return Ok(self.peer_answer(thread, &peer.question, taken, held).await.map_or_else(waits_its_turn, |said| settled(said, false)));
             }
         }
         let Some(way) = self.way.clone() else { return Err(no_such(id)) };
@@ -1457,7 +1464,7 @@ impl HubOps {
                 taken.delivered();
                 Ok(json!({ "status": "cancelled", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true }))
             }
-            Some(taken) => Ok(self.peer_answer(thread, &peer.question, taken, held).await.map_or(settling, |said| settled(said, false))),
+            Some(taken) => Ok(self.peer_answer(thread, &peer.question, taken, held).await.map_or_else(waits_its_turn, |said| settled(said, false))),
             None if withdrawn => Ok(json!({ "status": "cancelled", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true })),
             None => Ok(settling),
         }
@@ -1491,9 +1498,10 @@ impl HubOps {
                 self.refresh(thread, handle, false).await?;
             }
             none_gone(&handles)?;
-            let settled = handles.iter().filter(|handle| handle.settled()).count();
-            let enough = settled == handles.len() || (asked.mode == Mode::Any && handles.iter().any(Handle::undelivered));
-            if enough || held.given_up() {
+            if handles.iter().all(Handle::settled) || held.given_up() {
+                break;
+            }
+            if asked.mode == Mode::Any && self.any_undelivered(thread, &mut handles, held).await? {
                 break;
             }
             let pending: Vec<_> = handles.iter().filter_map(Handle::pending).collect();
@@ -1517,6 +1525,29 @@ impl HubOps {
             "running": answers.len() - settled,
             "ops": answers,
         }))
+    }
+
+    /// Whether one of `handles` settled with its outcome still nobody's. A
+    /// job's end reads so too while its let-go is still in the record's
+    /// queue (a call just before this one answered it), so one that does is
+    /// read again once the record has caught up: never the reason a wait on
+    /// several is back at once, with nothing new to say. Only then, so a
+    /// wait on what still runs never waits on the writer first.
+    async fn any_undelivered(&self, thread: &ThreadId, handles: &mut [Handle], held: &Held<'_>) -> Result<bool, String> {
+        if handles.iter().any(|handle| !matches!(handle, Handle::Job(_)) && handle.undelivered()) {
+            return Ok(true);
+        }
+        if !handles.iter().any(Handle::undelivered) {
+            return Ok(false);
+        }
+        self.caught_up(held).await;
+        for handle in handles.iter_mut().filter(|handle| handle.undelivered()) {
+            if let Handle::Job(job) = handle {
+                self.read_again(thread, job).await?;
+            }
+        }
+        none_gone(handles)?;
+        Ok(held.given_up() || handles.iter().any(Handle::undelivered))
     }
 
     /// What a wait answers of each operation: its outcome, taken (and
@@ -2430,6 +2461,64 @@ mod tests {
     async fn an_answer_whose_marks_cannot_be_read_is_not_said() {
         let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
         assert_eq!(waits_to_tell_in(&crate::record::Record::stopped(), &thread, "q1", None).await, None);
+    }
+
+    /// A call that catches up with the record waits for the hub's writes
+    /// sent before it, and holds back no member's command sent after it: a
+    /// person's still goes ahead of them all.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_call_catching_up_never_holds_back_a_members_command() {
+        use pill_proto::Envelope;
+        use std::sync::atomic::AtomicBool;
+        let dir = std::env::temp_dir().join(format!("pill-hub-ops-catching-up-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let config = crate::Config::at(&dir);
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let ops = hub.tools.ops();
+        let held = ops.hold(&ThreadId::parse("thr_01JD0000000000000000000041").unwrap(), "c1");
+
+        let (inside, entered) = tokio::sync::oneshot::channel();
+        let (go, gone) = std::sync::mpsc::channel::<()>();
+        let record = hub.record.clone();
+        let holding = tokio::spawn(async move {
+            let hold = move |_: &pill_record::SqliteStore| {
+                let _ = inside.send(());
+                let _ = gone.recv();
+                Ok(())
+            };
+            record.maintain(hold).await
+        });
+        entered.await.expect("the writer held");
+
+        // Sent one after the other, each as it is first polled.
+        let wrote = Arc::new(AtomicBool::new(false));
+        let writes = wrote.clone();
+        let mut hubs = Box::pin(hub.record.maintain(move |store| {
+            writes.store(true, Ordering::SeqCst);
+            Ok(store.all::<Thread>()?.iter().any(|row| json!(row).to_string().contains("Sent by a member")))
+        }));
+        let mut catching = Box::pin(async {
+            ops.caught_up(&held).await;
+            wrote.load(Ordering::SeqCst)
+        });
+        let create = Command::ThreadCreate(serde_json::from_value(json!({ "title": "Sent by a member" })).unwrap());
+        let mut members = Box::pin(hub.record.apply(Envelope::new("a-members", Actor::Member { member: owner }, create)));
+        let brief = Duration::from_millis(50);
+        assert!(tokio::time::timeout(brief, &mut hubs).await.is_err());
+        assert!(tokio::time::timeout(brief, &mut catching).await.is_err());
+        assert!(tokio::time::timeout(brief, &mut members).await.is_err());
+        go.send(()).unwrap();
+        let (members_first, caught_up, applied) = tokio::join!(hubs, catching, members);
+        applied.unwrap();
+        assert!(members_first.unwrap(), "the member's command ran ahead of the hub's write sent before it");
+        assert!(caught_up, "and the call waited for that write");
+        holding.await.unwrap().unwrap();
+        drop(held);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An answer that came back and is not said to a call says so: nothing

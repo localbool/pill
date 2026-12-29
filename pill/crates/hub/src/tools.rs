@@ -7625,8 +7625,7 @@ impl Tools {
         // today's, which reads every shape).
         let (frame, via) = unwrapped(frame, &|name: &str| self.known_tool(name), &|name: &str| name != TOOL_FIND && self.stoppable(name), NodeReads::EveryShape);
         let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &via, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
-        // Answered here itself: no node says it has the answer.
-        self.ops.answer_taken(thread, &frame.call);
+        self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
 
@@ -8367,8 +8366,11 @@ impl Tools {
     /// any call that has not started its work ([`CallStart`]): a command
     /// still waiting for its turn or being checked is never sent. A command
     /// that started (an `op_wait` too) is let finish as it would have, its
-    /// answer kept (and sent, for nobody to read). A cancel from a node that does not hold the
-    /// thread, or for a call answered already or never had, changes nothing.
+    /// answer kept (and sent, for nobody to read). Of a call answered
+    /// already, whose answer is still on its way, nothing is let go
+    /// ([`crate::ops::HubOps::answer_dropped`]): its node stopped waiting
+    /// for it. A cancel from a node that does not hold the thread, or for a
+    /// call never had, changes nothing.
     pub fn cancel(&self, node: &NodeId, cancel: &CancelToolCall) {
         if !self.holds(node, &cancel.thread) {
             return;
@@ -8419,8 +8421,11 @@ impl Tools {
                 drop(kept);
                 self.log_call(format!("pill-hub: thread {}'s call {} is no longer waited for by its node: a command, it is let finish ({stood})", cancel.thread, cancel.call));
             }
-            None => {}
+            None => drop(kept),
         }
+        // After the give-up, so an answer made meanwhile is either not held
+        // for the node's word at all or let go of here.
+        self.ops.answer_dropped(&cancel.thread, &cancel.call);
     }
 
     /// `node` says what became of a frame it was sent. Of a call's answer
@@ -8439,6 +8444,24 @@ impl Tools {
         } else {
             self.ops.answer_dropped(&thread, call);
         }
+    }
+
+    /// `thread`'s call `call` is answered by this hub itself, with no node
+    /// to say it has the answer: its thread has what it answered, unless it
+    /// was refused.
+    fn answered_here(&self, thread: &ThreadId, call: &str, answered: bool) {
+        if answered {
+            self.ops.answer_taken(thread, call);
+        } else {
+            self.ops.answer_dropped(thread, call);
+        }
+    }
+
+    /// The id of an answer to `frame` that says nothing of its call: one of
+    /// its own each time, so the node's word of it is never taken for its
+    /// word of the call's answer ([`answered_by`]).
+    pub(crate) fn transient_id(&self, frame: &ToolCallFrame) -> String {
+        format!("{}{TRANSIENT}{}", result_id(frame), self.way.fresh_ulid())
     }
 
     /// Whether `thread` lives on `node`.
@@ -8530,7 +8553,7 @@ impl Tools {
         // itm_01MAG1TKSCJ538VP4VX1DKNATX) would pass over the real answer to
         // the same call sent again. The thread stays the id's second part,
         // where a sandbox's link reads whose it is (`nodes::link_scope`).
-        let id = if transient { format!("{}{TRANSIENT}{}", result_id(&frame), self.way.fresh_ulid()) } else { result_id(&frame) };
+        let id = if transient { self.transient_id(&frame) } else { result_id(&frame) };
         let (text, content, error, images) = bounded_result_with_id(&frame, id, content, error, images);
         if error.is_some() {
             // The node is sent an error (its answer was too large, say), not
@@ -9375,8 +9398,7 @@ impl Tools {
         self.kept().socket.insert(serial, SocketFlight { thread: thread.clone(), turn, since: std::time::Instant::now() });
         let _held = SocketCall { tools: self, serial };
         let Ran { content, error, .. } = Box::pin(self.timed_run(&frame, &Via::Direct, Arc::new(crate::record::CallTiming::new()), &CallStart::default())).await;
-        // Answered on the socket itself: no node says it has the answer.
-        self.ops.answer_taken(thread, &frame.call);
+        self.answered_here(thread, &frame.call, error.is_none());
         (content, error)
     }
 
@@ -17358,7 +17380,9 @@ pub(crate) mod tests {
             let (said, error) = hub.tools.ops.call(&asker, tool, tool, &AssistantCaller::Work, &json!({ "id": asked["op"] })).await;
             assert_eq!(error, None, "{tool}");
             assert!(!said.contains("8443"), "{tool}: {said}");
-            assert_eq!(serde_json::from_str::<Value>(&said).unwrap()["status"], status, "{tool}: {said}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(said["status"], status, "{tool}: {said}");
+            assert!(said["note"].as_str().is_some_and(|note| note.contains("by itself")), "{tool}: it says it comes, and not to wait on it: {said}");
         }
         let of = asker.clone();
         let row = hub.record.read(move |store| store.find::<pill_proto::Thread>(of.as_str())).await.unwrap().unwrap();

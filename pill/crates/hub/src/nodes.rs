@@ -5049,8 +5049,10 @@ impl Inner {
                 self.outbox.ack(node, piece.thread, piece.seq);
             }
             NodeFrame::ToolCall(call) => {
-                // Under the id every answer to the call goes under.
-                let id = format!("tool-result:{}:{}", call.thread, call.call);
+                // Under an id of its own: the call may be one answered
+                // before and sent again, and a node that takes this says
+                // nothing of having that answer.
+                let id = self.tools.transient_id(&call);
                 let error = Some("that thread does not live on this node".to_owned());
                 self.outbox.send(node, &HubFrame::ToolResult(ToolResult { id, call: call.call, thread: call.thread, content: String::new(), error, images: Vec::new() }));
             }

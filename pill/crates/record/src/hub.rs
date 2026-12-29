@@ -4932,10 +4932,11 @@ pub enum PeerAnswerWaits {
     /// Nothing of it waits: a turn took it, or it was never queued.
     No,
     /// It waits, and the call's turn may read it as it stands: it marks no
-    /// turn, or that turn carries its mark already.
+    /// turn, or that turn carries its routine's mark already.
     Free,
     /// It waits, and marks the turn that reads it (invariant 9): the record
     /// lets it go, marking the turn, before it is read (`hub.peer_observed`).
+    /// One sent with the local key alone always does.
     Marks,
 }
 
@@ -4954,9 +4955,12 @@ fn peer_answer_waits_on(row: &Thread, question: &str, turn: Option<&TurnId>) -> 
     if holding.is_empty() {
         return PeerAnswerWaits::No;
     }
-    // The turn the call was made in runs, so the row's marks are its own.
+    // The turn the call was made in runs, so the row's marks are its own. A
+    // routine's stays for as long as it runs; the local key's does not (a
+    // member's steer takes it off, `direct::heard`), so an answer that
+    // carries that one is never read on the strength of it.
     let its_turn = turn.is_some() && row.state == ThreadState::Running && row.turn.as_ref() == turn;
-    let carried = |message: &QueuedMessage| its_turn && (message.from_routine.is_none() || message.from_routine == row.turn_routine) && (!message.local_key || row.local_key);
+    let carried = |message: &QueuedMessage| its_turn && !message.local_key && message.from_routine == row.turn_routine;
     let free = holding.iter().map(|&at| &row.queued[at]).all(|message| !marks_its_reader(message) || carried(message));
     if free {
         PeerAnswerWaits::Free
@@ -23630,14 +23634,16 @@ mod peer_answers_waiting {
     }
 
     /// An answer that marks no turn is anyone's to read; a routine's run's,
-    /// or one sent with the local key alone, only a turn's that carries the
-    /// same mark already, and that the call was made in.
+    /// only a turn's that carries the same mark already, and that the call
+    /// was made in. One sent with the local key alone is no turn's: a
+    /// member's steer takes that mark off a turn that runs.
     #[test]
-    fn a_marked_answer_is_free_to_the_turn_that_carries_its_mark_alone() {
+    fn a_routines_answer_is_free_to_the_turn_that_carries_its_mark_alone() {
         let (turn, later): (TurnId, TurnId) = (TURN.parse().unwrap(), "trn_01JD0000000000000000000002".parse().unwrap());
         let (plain, routine, key) = (json!({}), json!({ "from_routine": ROUTINE }), json!({ "local_key": true }));
         let both = json!({ "from_routine": ROUTINE, "local_key": true });
         let (its, keyed) = (json!({ "turn_routine": ROUTINE }), json!({ "local_key": true }));
+        let twice = json!({ "turn_routine": ROUTINE, "local_key": true });
         let another = json!({ "turn_routine": "rtn_01JD0000000000000000000009" });
         let (clean, at_rest) = (json!({}), json!({ "turn_routine": ROUTINE, "state": "warm", "turn": null }));
         use PeerAnswerWaits::{Free, Marks};
@@ -23651,8 +23657,9 @@ mod peer_answers_waiting {
             ("a run's, to a call between turns", &its, &routine, None, Marks),
             ("a run's, to a turn over", &at_rest, &routine, Some(&turn), Marks),
             ("the local key's, to a clean turn", &clean, &key, Some(&turn), Marks),
-            ("the local key's, to a turn of its own", &keyed, &key, Some(&turn), Free),
+            ("the local key's, to a turn of its own", &keyed, &key, Some(&turn), Marks),
             ("both, to a turn with one", &its, &both, Some(&turn), Marks),
+            ("both, to a turn with both", &twice, &both, Some(&turn), Marks),
         ] {
             assert_eq!(peer_answer_waits_on(&asker(row.clone(), answer.clone()), "q1", turn), waits, "{what}");
         }

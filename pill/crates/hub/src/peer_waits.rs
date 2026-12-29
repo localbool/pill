@@ -28,7 +28,9 @@
 //! watching it instead. Should that wait be dropped before it answers it
 //! (its node gave it up, or a wait on several was cut short), the last
 //! watch to go hands the outcome back to the runner, which steers it as it
-//! would have ([`PeerWaits::set_fallback`]): never lost.
+//! would have ([`PeerWaits::set_fallback`]): never lost. So does one that
+//! answered with it, where its node has not the answer: it refused it, gave
+//! the call up, or said nothing by the turn's end ([`TakenPeer`]).
 //!
 //! The record closes a question before the runner settles it here. So the
 //! questions asked through this hub and not settled yet are kept too
@@ -95,7 +97,8 @@ pub const SETTLED_KEPT: usize = 512;
 pub const ASKED_KEPT: usize = 512;
 
 /// What the runner would have steered into the asking turn, handed back to
-/// it when the `op_wait` that took it instead is dropped before it answers.
+/// it when the `op_wait` (or `op_cancel`) that took it instead is dropped
+/// before it answers, or its node has not the answer ([`TakenPeer`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PeerFallback {
     pub asker: ThreadId,
@@ -491,9 +494,10 @@ impl PeerOpWatch {
 
     /// Its outcome once settled, and whether its thread had it already: the
     /// first to take it delivers it. What it takes from the runner is held
-    /// in the [`TakenPeer`] until the call answers it
-    /// ([`TakenPeer::delivered`]); dropped before then (the call aborted),
-    /// the runner steers it after all.
+    /// in the [`TakenPeer`] until the node of the call that answers with it
+    /// has that answer ([`TakenPeer::delivered`]); dropped before then (the
+    /// call aborted, its answer refused, its turn over), the runner steers
+    /// it after all.
     pub fn take(&self) -> Option<TakenPeer> {
         let mut inner = self.waits.inner();
         let settled = inner.settled.get_mut(&self.key)?;
