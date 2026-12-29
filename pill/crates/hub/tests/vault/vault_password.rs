@@ -2291,6 +2291,121 @@ async fn a_login_whose_kind_cannot_be_read_is_never_written_over() {
     h.hub.stop().await;
 }
 
+/// An ask's `secret` part for `name`, of `kind`.
+fn secret_part(name: &str, kind: &str) -> Value {
+    json!({ "id": "k", "kind": "secret", "name": name, "what": "What the booking signs in with", "secret_kind": kind })
+}
+
+/// The owner's answer to [`secret_part`], written over what is kept.
+fn written_over(ask: &str, value: &str) -> Value {
+    json!({ "ask": ask, "part": "k", "value": { "kind": "given", "secret": value, "replace": true }, "through": "web" })
+}
+
+/// A login as the ask's form gives it: no notes, no TOTP key.
+fn form_login(username: &str, password: &str) -> String {
+    json!({ "username": username, "password": password, "urls": ["https://bank.example.com"] }).to_string()
+}
+
+/// A kept login with what no form shows of it: its TOTP key and notes.
+async fn bank_kept(h: &Hubbed) -> String {
+    let totp = format!("otpauth://totp/Bank:me?secret={SEED}&issuer=Bank");
+    let value = json!({ "username": "me", "password": "first-0123", "urls": ["https://bank.example.com"], "totp_uri": totp, "notes": "PIN hint: the old house" });
+    h.send("secret.save", json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": value.to_string() })).await.expect("kept");
+    totp
+}
+
+/// The login kept as `name`: its username, password, TOTP key and notes.
+fn login_kept(h: &Hubbed, name: &str) -> [String; 4] {
+    let kept: Value = serde_json::from_str(&h.hub.keys.test_secret(name).expect("kept, and open").0).unwrap();
+    ["username", "password", "totp_uri", "notes"].map(|key| kept[key].as_str().unwrap_or_default().to_owned())
+}
+
+/// A login written over by an ask's answer keeps the notes and TOTP key the
+/// ask's form never shows. Only a login's over a login: a new one has none,
+/// one given its own keeps those, and another kind is written as given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_written_over_by_an_answer_keeps_its_notes_and_totp_key() {
+    let h = start_hub("vp-ask-keeps").await;
+    let (_, thread) = h.project_and_thread();
+    let mut agent = h.thread(&thread);
+    let totp = bank_kept(&h).await;
+    let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+    h.send("ask.answer", written_over(&ask, &form_login("new-me", "second-0123"))).await.expect("written over");
+    assert_eq!(login_kept(&h, "BANK"), ["new-me", "second-0123", totp.as_str(), "PIN hint: the old house"]);
+    let meta = listed(&h.list(None), "BANK")["meta"].clone();
+    assert_eq!((meta["has_totp"].as_bool(), meta["username"].as_str()), (Some(true), Some("new-me")), "{meta}");
+
+    // Given its own, those are kept.
+    let ask = raise(&mut agent, secret_part("BANK", "password")).unwrap();
+    let own = json!({ "username": "me", "password": "third-0123", "notes": "A new note" }).to_string();
+    h.send("ask.answer", written_over(&ask, &own)).await.expect("written over");
+    assert_eq!(login_kept(&h, "BANK"), ["me", "third-0123", totp.as_str(), "A new note"]);
+
+    // A new login has nothing carried into it.
+    let ask = raise(&mut agent, secret_part("SHOP", "password")).unwrap();
+    h.send("ask.answer", json!({ "ask": ask, "part": "k", "value": { "kind": "given", "secret": form_login("me", "shop-0123") }, "through": "web" })).await.expect("kept");
+    assert_eq!(login_kept(&h, "SHOP"), ["me", "shop-0123", "", ""]);
+
+    // Nor has a login over another kind, or another kind over a login.
+    h.send("secret.save", json!({ "name": "OPS", "kind": "api_key", "value": API_KEY })).await.expect("kept");
+    let ask = raise(&mut agent, secret_part("OPS", "password")).unwrap();
+    h.send("ask.answer", written_over(&ask, &form_login("me", "ops-0123"))).await.expect("written over");
+    assert_eq!(login_kept(&h, "OPS"), ["me", "ops-0123", "", ""]);
+    let ask = raise(&mut agent, secret_part("BANK", "api_key")).unwrap();
+    h.send("ask.answer", written_over(&ask, API_KEY)).await.expect("written over");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap().0, API_KEY);
+    h.hub.stop().await;
+}
+
+/// An answer over a login whose kind cannot be read is refused as failed
+/// with nothing written, and the ask left open: the same answer sent again
+/// once it reads is taken, with the login's notes and TOTP key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_never_writes_over_a_login_whose_kind_cannot_be_read() {
+    let h = start_hub("vp-ask-unread").await;
+    let (_, thread) = h.project_and_thread();
+    let totp = bank_kept(&h).await;
+    let first = h.hub.keys.test_secret("BANK").unwrap();
+    let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
+    let answer = written_over(&ask, &form_login("me", "second-0123"));
+
+    // Its value still reads; what is noted of it does not.
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let noted: String = db.query_row("SELECT meta_json FROM secret_meta WHERE name = 'BANK'", [], |row| row.get(0)).unwrap();
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = x'00' WHERE name = 'BANK'", []).unwrap(), 1);
+    let refused = h.send("ask.answer", answer.clone()).await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("could not be kept") && error.contains("keys.db")), "{refused:?}");
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), first, "nothing was written, its version included");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+
+    assert_eq!(db.execute("UPDATE secret_meta SET meta_json = ?1 WHERE name = 'BANK'", [&noted]).unwrap(), 1);
+    h.send("ask.answer", answer).await.expect("written over");
+    assert_eq!(login_kept(&h, "BANK"), ["me", "second-0123", totp.as_str(), "PIN hint: the old house"]);
+    h.hub.stop().await;
+}
+
+/// Locked by the Vault password, a login's notes and TOTP key cannot be
+/// read, and an answer opens nothing: it is refused, the login left as it
+/// was, and picked as saved instead. Another kind is written over as before
+/// (`what_is_kept_while_locked_is_locked`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_never_writes_over_a_locked_login() {
+    let h = start_hub("vp-ask-locked").await;
+    let (_, thread) = h.project_and_thread();
+    let totp = bank_kept(&h).await;
+    h.enable().await;
+    assert!(h.hub.keys.test_secret("BANK").is_none(), "the premise: locked");
+    let ask = raise(&mut h.thread(&thread), secret_part("BANK", "password")).unwrap();
+    let refused = h.refused("ask.answer", written_over(&ask, &form_login("me", "never-0123"))).await;
+    assert!(refused.contains("locked by the Vault password") && refused.contains("could not be read"), "{refused}");
+    assert_eq!(h.client().ask_row(&ask)["state"], "open");
+    h.send("ask.answer", json!({ "ask": ask, "part": "k", "value": { "kind": "given", "saved": "BANK" }, "through": "web" })).await.expect("picked by its name");
+    h.output("vault.password_disable", json!({ "password": PASSWORD })).await;
+    assert_eq!(login_kept(&h, "BANK"), ["me", "first-0123", totp.as_str(), "PIN hint: the old house"]);
+    h.hub.stop().await;
+}
+
 /// Gap 3, P2-8: a spend raised outside any thread is its project's: any of
 /// its threads pays with it by naming the ask, and no other project's. One
 /// nothing could use is told so before a password is asked for.

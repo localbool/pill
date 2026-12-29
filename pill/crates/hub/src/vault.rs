@@ -1753,6 +1753,34 @@ impl WayIn {
         Ok(())
     }
 
+    /// `parsed`, about to be written over what is kept under `name`
+    /// (`prior`; None: locked by the Vault password, so not opened), given
+    /// what the owner's client is never shown of it: a login's notes and TOTP
+    /// key, left out or blank, stay the kept ones, as a synced login's do
+    /// (VS-1R4). Only a login's over a login: another kind's fields are none
+    /// of them. Refused, with nothing written, where they cannot be told.
+    pub(crate) fn unshown_kept(&self, name: &str, prior: Option<&str>, parsed: &mut Parsed) -> Result<(), Rejected> {
+        if parsed.typed.kind != SecretKind::Password {
+            return Ok(());
+        }
+        // One whose kind could not be read is not one that is no login:
+        // nothing is written, or what is kept of it would be lost.
+        let typed = self.keys.try_secret_typed(name).map_err(|error| Rejected::Failed { error: format!("the secret could not be kept: {error}") })?;
+        if typed.is_none_or(|typed| typed.kind != SecretKind::Password) {
+            return Ok(());
+        }
+        let Some(prior) = prior else {
+            return Err(Rejected::not_allowed(format!(
+                "`{name}` is a login locked by the Vault password: its notes and TOTP key could not be read, so it is not written over here; change it in Settings, Vault, then pick it as saved"
+            )));
+        };
+        if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
+            parsed.value = value;
+            parsed.typed.meta = Some(meta);
+        }
+        Ok(())
+    }
+
     /// `key`: the vault's, of the owner's own unlocked screen that saves it.
     async fn secret_save(&self, save: v::SecretSave, value: Option<Zeroizing<String>>, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let value = value.ok_or_else(|| Rejected::invalid("give the secret's `value`"))?;
@@ -1777,19 +1805,8 @@ impl WayIn {
         if prior.as_deref().is_some_and(|prior| crate::signed_in::Held::is_held(prior)) {
             return Err(Rejected::invalid(format!("`{name}` holds a sign-in: it is never written over here")));
         }
-        // A login's notes and TOTP key are never shown to the owner's client:
-        // left out (or blank), the kept ones stay, as a synced login's do
-        // (VS-1R4). Only a login's: another kind's fields are none of them.
         if let Some(prior) = prior.as_deref().filter(|_| changes_login) {
-            // One whose kind could not be read is not one that is no login:
-            // nothing is written, or what is kept of it would be lost.
-            let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?;
-            if typed.is_some_and(|typed| typed.kind == SecretKind::Password) {
-                if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
-                    parsed.value = value;
-                    parsed.typed.meta = Some(meta);
-                }
-            }
+            self.unshown_kept(&name, Some(prior), &mut parsed)?;
         }
         drop(prior);
         let _writing = self.vault_writing().await?;

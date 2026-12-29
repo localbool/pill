@@ -1258,7 +1258,14 @@ impl WayIn {
                     (None, None) => return Err(Rejected::not_allowed(SECRET_OWNER_UNKNOWN)),
                 };
                 let (kind, label, fields) = typed_part.unwrap_or_default();
-                let parsed = crate::vault::parse(kind, &value, label.as_deref(), &fields).map_err(Rejected::invalid)?;
+                let mut parsed = crate::vault::parse(kind, &value, label.as_deref(), &fields).map_err(Rejected::invalid)?;
+                // The ask's form never shows a login's notes and TOTP key, so
+                // the member cannot know they would go: they stay.
+                match &prior {
+                    Some(Prior::Value(kept)) => self.unshown_kept(&name, Some(kept), &mut parsed)?,
+                    Some(Prior::Locked) => self.unshown_kept(&name, None, &mut parsed)?,
+                    None => {}
+                }
                 self.stale_policy_dropped(&name).await?;
                 let infra = crate::reads::secret_infra_while_locked(&self.record, &self.keys).await.map_err(|error| Rejected::Failed { error })?;
                 self.keys.put_typed_secret_over(&name, &parsed.value, now, owner, &parsed.typed, false, infra.as_ref()).and_then(|before| before.ok_or_else(|| "it was not written".to_owned()))
