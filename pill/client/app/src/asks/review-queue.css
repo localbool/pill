@@ -12,7 +12,8 @@
 .bd .rq-bar>.rq-exit{margin-inline-start:-8px}
 .bd .rq-bar>.rq-snz{margin-inline-start:4px}
 .bd .rq-name{margin-inline-start:8px;color:var(--u-text-2);font:var(--u-t-ui);white-space:nowrap}
-.bd .rq-pos{min-width:0;margin-inline-start:8px;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:start;white-space:nowrap}
+/* It places its own screen reader's `Ask` and `of` (`.sr`), beside the count they are about (test/asks-sr-in-card.test.mjs). */
+.bd .rq-pos{position:relative;min-width:0;margin-inline-start:8px;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:start;white-space:nowrap}
 /* (It reads left to right by itself, so its own start is the left: in a row right to left its room is on the right.) */
 .bd .rq-pos:is([dir=rtl] *){margin-inline:0 8px}
 .bd .rq-step{display:inline-flex;flex:none;align-items:center;gap:0}
