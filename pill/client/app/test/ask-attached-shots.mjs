@@ -5,9 +5,8 @@
 // recordings (one with a two-line note), a clip this browser cannot play, a picture, a Deliverable, an untitled PDF, a
 // text file and a web link; it is read in full (Inbox), its rows played. Held, in every cell:
 //
-//   - the Attached label at most 16px above the first row (beside it, on its first name's line: a captioned name's or
-//     a picture's top, or a captionless name on its tile's centre line, read on a second ask whose first row has no
-//     caption);
+//   - the Attached label over its rows, never beside them, at most 16px above the first row, a captionless name on
+//     its tile's centre line (both read on a second ask whose first row has no caption);
 //   - a picture row reached by Tab tinted past its rest, never outlined; a picture the hub cannot give says so in two
 //     words (Preview unavailable), and a clip that cannot be played says Playback unavailable; a recording that cannot
 //     be played, read again as another type in the same row, lets those words go and plays;
@@ -220,9 +219,9 @@ export const FOOT_CLEARANCE = 16;
 /** An iPad's home-indicator room (`--u-safe-b`), simulated in the `safe` state: a headless browser reports no safe area. */
 export const IPAD_SAFE_B = 20;
 
-/** With an iPad's safe area (#24394 P2-1): the bar's buttons stand its own 16px foot and the safe area clear of its foot. */
+/** With an iPad's safe area (#24394 P2-1): the bar's buttons stand clear of its foot by 12px or the safe area, whichever is more. */
 export function judgeSafe(end, safe = IPAD_SAFE_B) {
-  return [["the bar's buttons stand 16px + the safe area above its foot (±1px)", !!end && end.actsBottom !== null && end.actsBottom <= end.barBottom - 16 - safe + 1, J(end)]];
+  return [["the bar's buttons stand 12px or the safe area, whichever is more, above its foot (±1px)", !!end && end.actsBottom !== null && Math.abs(end.barBottom - end.actsBottom - Math.max(12, safe)) <= 1, J(end)]];
 }
 
 /** What the ask's foot must hold (FOOT's three readings); each a [name, ok, detail]. */
@@ -662,15 +661,15 @@ async function runCell(engine, browser, demo, s, cell, report, emit) {
     });
 
     await phase("captionless", async () => {
-      // The first row with no caption: the label beside it stands on its name, on the tile's centre line (18px in).
+      // The first row with no caption: its name on the tile's centre line (18px in), the label over the rows.
       await readInFull(s.bare);
       await until(`!document.querySelector('.isgc, .gate')`, 30_000);
       const g = await run(GEOMETRY(`document.querySelector('.main.akv .lge.akl-at')`));
       rec.geometry.captionless = g;
       check("captionless: the first row has no caption", g?.first === "bare", J(g?.first));
       check("captionless: its name on the tile's centre line (±2px)", (g?.centred ?? []).length > 0 && g.centred.every((x) => Math.abs(x) <= 2), J(g?.centred));
-      if (!device.finger) check("captionless: on a desktop, the label beside the rows", g?.labelAxis !== null && g?.labelAxis !== undefined, J(g?.labelAxis));
-      if (g?.labelAxis !== null && g?.labelAxis !== undefined) check("captionless: the label on the first name's line (±2px)", Math.abs(g.labelAxis) <= 2, J(g.labelAxis));
+      // `labelAxis` is read only of a label beside the rows, and a gap under 0 is a label not over them.
+      check("captionless: the label over the rows, never beside them", g?.label === true && g.labelAxis === null && g.attachedGap >= 0, J({ label: g?.label, labelAxis: g?.labelAxis, attachedGap: g?.attachedGap }));
       check("captionless: the Attached label at most 16px above the first row", g?.attachedGap !== null && g?.attachedGap <= 16, J(g?.attachedGap));
       // A short ask: its last row (notes.md) at least 16px above the bar under it.
       await foot("captionless");
