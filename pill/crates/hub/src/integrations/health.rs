@@ -426,8 +426,20 @@ const TRANSIENT: &[&str] = &[
 
 /// Words of a rate limit or a passing block, in lower case: a 403 beside one
 /// (Google's `rateLimitExceeded`, "blocked, try again later") refuses the
-/// moment, never the sign-in.
-const RATE_LIMITED: &[&str] = &["rate limit", "ratelimit", "rate-limit", "rate_limit", "too many requests", "try again"];
+/// moment, never the sign-in. Never a bare "try again", which a refused key
+/// says too ("Check it and try again"); "try again in 5 minutes" is read by
+/// [`says_wait`].
+const RATE_LIMITED: &[&str] = &["rate limit", "ratelimit", "rate-limit", "rate_limit", "too many requests", "try again later"];
+
+/// Whether `said` (in lower case) asks to try again after a time ("try again
+/// in 30s", "try again in a few minutes"): never "try again in Settings".
+fn says_wait(said: &str) -> bool {
+    const TIMES: &[&str] = &["second", "minute", "moment", "hour", "day"];
+    said.split("try again in ").skip(1).any(|after| {
+        let mut words = after.split_whitespace().take(3);
+        after.starts_with(|c: char| c.is_ascii_digit()) || words.any(|word| TIMES.iter().any(|time| word.starts_with(time)))
+    })
+}
 
 /// Words a server answers with after it took the sign-in: the account is
 /// signed in and only the connection behind it failed. Microsoft's IMAP
@@ -479,7 +491,7 @@ fn says_401(said: &str) -> bool {
 /// Whether `said` (in lower case) gives `status` as an HTTP answer outright,
 /// right beside `http`, `status`, `code` or `error`: `http 401`,
 /// `http/1.1 401`, `status_code=401`, `"code": 401`, `error 401`,
-/// `(401 status)`. Narrower than
+/// `(401 status)`, `401 error`, `401 client error`. Narrower than
 /// [`says_401`], which finds HTTP's words anywhere in the line: never "https://
 /// … timed out after 401 ms".
 fn answered(said: &str, status: &str) -> bool {
@@ -494,9 +506,30 @@ fn answered(said: &str, status: &str) -> bool {
         // `http/1.1`'s version is no part of the word.
         let unversioned = before.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').strip_suffix('/').unwrap_or(before);
         let marked = |text: &str| MARKS.iter().any(|mark| text.strip_suffix(mark).is_some_and(|head| !head.ends_with(|c: char| c.is_ascii_alphanumeric())));
-        let after = &said[end..];
-        marked(before) || marked(unversioned) || [" http", " status"].iter().any(|mark| after.strip_prefix(mark).is_some_and(|rest| !in_word(rest.as_bytes().first())))
+        let follows = |marks: &[&str]| marks.iter().any(|mark| said[end..].strip_prefix(mark).is_some_and(|rest| !in_word(rest.as_bytes().first())));
+        // `401 error`, but never a port's or a line's (`host:401 error connecting`).
+        let numbered = said[..at].ends_with(':');
+        marked(before) || marked(unversioned) || follows(&[" http", " status"]) || (!numbered && follows(&[" error", " client error"]))
     })
+}
+
+/// Whether `said` (in lower case) gives `429` as an HTTP answer: as
+/// [`answered`] reads one, in brackets, after a word that gives an answer
+/// (`answered 429`, `failed: 429`), or standing alone beside a rate limit's
+/// words (`429 Too Many Requests`). Never a number of something else
+/// (`project 429 not found`).
+fn says_429(said: &str) -> bool {
+    const GIVES: &[&str] = &["answered", "returned", "responded with", "got", "received", "failed", "failed with"];
+    let bytes = said.as_bytes();
+    let limited = says_wait(said) || RATE_LIMITED.iter().any(|word| said.contains(word));
+    answered(said, "429")
+        || said.match_indices("429").any(|(at, _)| {
+            if in_word(at.checked_sub(1).and_then(|i| bytes.get(i))) || in_word(bytes.get(at + 3)) {
+                return false;
+            }
+            let before = said[..at].trim_end_matches([' ', ':']);
+            limited || (said[..at].ends_with('(') && said[at + 3..].starts_with(')')) || GIVES.iter().any(|word| before.ends_with(word))
+        })
 }
 
 /// Whether `said` tells of a sign-in that expired: `expired` beside a
@@ -617,9 +650,9 @@ pub fn classify_reason(entry: &Entry, provider: Option<&str>, reason: &str, back
     // 401"). A 403 only in the member's own test: a service answers one for
     // a rate limit or a firewall too, and no background check signs a
     // profile out on that. One that says so itself is a passing outage in
-    // any check.
+    // any check, as a 429 is.
     let forbidden = answered(&said, "403");
-    let rate_limited = forbidden && has(RATE_LIMITED);
+    let rate_limited = says_429(&said) || (forbidden && (has(RATE_LIMITED) || says_wait(&said)));
     if answered(&said, "401") || (!background && forbidden && !rate_limited) {
         return (ProfileAuthState::Expired, false);
     }
@@ -2132,6 +2165,8 @@ mod tests {
             "unable to connect: {\"statusCode\": 401}",
             "failed to connect (401 status)",
             "failed to connect: error 401",
+            "failed to connect: 401 error",
+            "failed to connect: 401 Client Error for url: https://dojo.example.com/api/v2/",
             "Failed to connect to MCP server: Error: 401",
         ];
         let dojo = entry("defectdojo");
@@ -2145,7 +2180,14 @@ mod tests {
         }
         // A 403 with no other word, in the member's own test: not to use until one passes, a connection's words beside
         // it or not. In the background, and beside a rate limit's words, it signs nobody out.
-        for line in ["its test failed: DefectDojo answered HTTP 403", "Failed to connect to MCP server: HTTP 403"] {
+        for line in [
+            "its test failed: DefectDojo answered HTTP 403",
+            "Failed to connect to MCP server: HTTP 403",
+            "failed to connect: 403 error",
+            // "try again" of a refused key, not of a passing block.
+            "HTTP 403: Your key was rejected. Check it and try again.",
+            "HTTP 403: Your key was rejected. Paste it and try again in Settings.",
+        ] {
             assert_eq!(classify_reason(&dojo, None, line, false), (ProfileAuthState::Expired, false), "{line}");
             assert_eq!(classify_reason(&dojo, None, line, true), (ProfileAuthState::Unreachable, true), "{line}");
         }
@@ -2158,13 +2200,27 @@ mod tests {
                 "its test failed: HTTP 403: rate_limit_exceeded",
                 "its test failed: HTTP 403: Too Many Requests",
                 "its test failed: HTTP 403: blocked, try again later",
+                "its test failed: HTTP 403: blocked, try again in 30s",
+                "its test failed: HTTP 403: blocked. Please try again in a few minutes.",
+                // A 429 is a passing outage by itself.
+                "its test failed: HTTP 429",
+                "its test failed: 429",
+                "its test failed: 429 Too Many Requests",
+                "its test failed: Request failed with status code 429",
+                "its test failed: requests.exceptions.HTTPError: 429 Client Error for url: https://dojo.example.com/api/v2/",
+                "its test failed: DefectDojo refused the request (429)",
+                "https://dojo.example.com/mcp answered 429",
             ] {
                 assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Unreachable, true), "{line}");
             }
             // A refused key stays one, a rate limit's words beside it or not.
-            for line in ["its test failed: HTTP 401: too many requests with a bad key", "its test failed: Invalid API key (HTTP 403), try again"] {
+            for line in ["its test failed: HTTP 401: too many requests with a bad key", "its test failed: Invalid API key (HTTP 403), try again", "its test failed: HTTP 429: invalid api key"] {
                 assert_eq!(classify_reason(&dojo, None, line, background), (ProfileAuthState::Expired, false), "{line}");
             }
+        }
+        // A number that is no status is no rate limit.
+        for line in ["its test failed: project 429 not found", "its test failed: https://dojo.example.com/projects/429 not found", "its test failed: request 4291 refused"] {
+            assert_eq!(classify_reason(&dojo, None, line, false), (ProfileAuthState::Expired, false), "{line}");
         }
     }
 
@@ -2179,10 +2235,10 @@ mod tests {
 
     #[test]
     fn a_status_is_an_answer_only_right_beside_https_words() {
-        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error", "error 401", "error: 401", "error (401)"] {
+        for said in ["http 401", "(http 401)", "http/1.1 401 x", "http/2 401", "status=401", "status_code: 401", "\"statuscode\":401", "code (401)", "401 status", "401 http error", "error 401", "error: 401", "error (401)", "401 error", "failed: 401 error: no", "401 client error"] {
             assert!(answered(said, "401"), "{said}");
         }
-        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", "connecterror 401", "error after 401 ms", ""] {
+        for said in ["timed out after 401 ms", "https://a.example.com timed out after 401 ms", "http://a.example.com:401/x", "http panicked at src/http.rs:401:5", "request id 4401:5ab3:401b", "barcode 401", "(401)", "http 4010", "http 403", "connecterror 401", "error after 401 ms", "401 errors", "dial a.example.com:401 error connecting", ""] {
             assert!(!answered(said, "401"), "{said}");
         }
     }
