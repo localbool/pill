@@ -17,8 +17,9 @@
 //! - An open ask keeps a helper waited on only when it blocks it: one that
 //!   ends its turn with a non-blocking ask still open has settled. Under
 //!   `wake_on_blocked`, its harness's own ask is a block too, though never
-//!   marked blocking, while the turn that asked waits on it. The line of one
-//!   that settled names the asks it left open.
+//!   marked blocking, while the turn that asked waits on it, or the
+//!   background work that asked between turns. The line of one that settled
+//!   names the asks it left open.
 //! - `thread.wait_helpers` is held to the rules of any command that changes
 //!   a thread; a helper it names that the caller may not see reads as no
 //!   thread, one that is no helper of it is refused.
@@ -2919,7 +2920,7 @@ fn hub_asks(w: &mut World, thread: &ThreadId, part: Value) -> AskId {
     let raised = w.hub(command("ask.raise", json!({ "thread": thread, "title": "Approve command", "blocking": false, "parts": [part] }))).unwrap();
     let Output::Raised { ask } = raised.output else { panic!("no ask was raised: {:?}", raised.output) };
     assert!(!ask.blocking && ask.state == AskState::Open && ask.from == AskFrom::Harness, "the premise: {ask:?}");
-    assert_eq!(ask.turn, row(w, thread).turn, "the premise: raised in its running turn");
+    assert_eq!(ask.turn, row(w, thread).turn, "the premise: raised in the turn it runs, if any");
     ask.id
 }
 
@@ -3152,5 +3153,92 @@ fn a_timed_out_wait_says_a_helper_its_harness_holds_up_is_blocked() {
         let wanted = s.w.hub(wants(&errand)).unwrap().output;
         let runs = row(&s.w, &errand).state == ThreadState::Running;
         assert_eq!(runs, !blocking, "blocking {blocking}: {wanted:?}");
+    }
+}
+
+/// Its harness asks between turns too, for work it holds in the background
+/// (an agent of its own, say): while it holds that work the ask holds its
+/// helper up, for a wait set on it, told once, and a wait that times out
+/// alike. With that work gone it does for neither.
+#[test]
+fn a_harness_ask_raised_between_turns_holds_a_helper_up_while_it_holds_work() {
+    for holds in [true, false] {
+        let mut s = shop();
+        assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+        let errand = started_errand(&mut s, "The audit");
+        holds_work(&mut s.w, &errand, true);
+        if !holds {
+            // Still waited on once that work is gone.
+            wakes_later(&mut s.w, &errand);
+        }
+        ended(&mut s.w, &errand);
+        let asked = harness_asks(&mut s.w, &errand);
+        assert_eq!(s.w.store.find::<Ask>(asked.as_str()).unwrap().unwrap().turn, None, "the premise: raised in no turn");
+        if !holds {
+            holds_work(&mut s.w, &errand, false);
+        }
+        let helper = row(&s.w, &errand);
+        assert_eq!((helper.state, helper.turn, helper.holds_work), (ThreadState::Warm, None, holds), "the premise: at rest");
+        assert!(told(&s.w, &s.first).is_empty(), "the premise: {:?}", told(&s.w, &s.first));
+
+        for _ in 0..2 {
+            s.w.ok(World::agent(&s.first), wait_helpers(json!({ "helpers": [errand], "wake_on_blocked": true, "timeout_ms": 60_000 })));
+            let text = said(&s.w, &s.first);
+            assert_eq!(text.matches("is blocked").count(), usize::from(holds), "told once, or never: {text}");
+            assert_eq!(text.contains(asked.as_str()), holds, "{text}");
+            assert_eq!(row(&s.w, &s.first).waits_on_helpers, vec![errand.clone()], "still waited on");
+        }
+
+        assert_eq!(wait_times_out(&mut s.w, &s.first).output, Output::Done);
+        assert!(ask_open(&s.w, &asked));
+        let text = said(&s.w, &s.first);
+        assert_eq!(text.contains(" is warm, blocked on an ask."), holds, "{text}");
+        assert_eq!(text.contains(" is warm."), !holds, "{text}");
+    }
+}
+
+/// The hub says whether `thread`'s harness holds background work.
+fn holds_work(w: &mut World, thread: &ThreadId, holds: bool) {
+    w.hub(Command::HubThreadHoldsWork(ThreadHoldsWork { thread: thread.clone(), holds_work: holds, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+}
+
+/// An ask left open by a turn that is over holds up no later one: neither
+/// its harness's, nor one for a machine's files raised a moment ago. One
+/// raised in the turn that runs does.
+#[test]
+fn an_ask_of_an_earlier_turn_holds_up_no_later_one() {
+    for asks in [harness_asks, host_file_asks] {
+        let mut s = shop();
+        assert_eq!(s.w.hub(wants(&s.first)).unwrap().output, Output::Started);
+        let errand = started_errand(&mut s, "The audit");
+        let stale = asks(&mut s.w, &errand);
+        ended(&mut s.w, &errand);
+        tasks(&mut s, &errand, "Audit the second module too");
+        s.w.hub(wants(&errand)).unwrap();
+        delivered(&mut s.w, &errand);
+        let helper = row(&s.w, &errand);
+        assert_eq!(helper.state, ThreadState::Running, "the premise: its second turn runs");
+        let raised_in = s.w.store.find::<Ask>(stale.as_str()).unwrap().unwrap().turn;
+        assert_eq!(raised_in, Some(last_turn(&s.w, &errand)), "the premise: raised in its first");
+        assert_ne!(raised_in, helper.turn);
+
+        let wait = || wait_helpers(json!({ "helpers": [errand], "wake_on_blocked": true, "timeout_ms": 5_000 }));
+        s.w.ok(World::agent(&s.first), wait());
+        let text = said(&s.w, &s.first);
+        assert!(!text.contains("is blocked"), "{text}");
+        assert!(row(&s.w, &s.first).helper_blocks_told.is_empty());
+
+        s.w.pass(5_000);
+        let due = s.w.hub(Command::HubDelegation(Delegation { note: DelegationNote::WaitTimedOut { thread: s.first.clone() } })).unwrap();
+        assert_eq!(due.output, Output::Done);
+        assert!(ask_open(&s.w, &stale), "the premise: still open");
+        let text = said(&s.w, &s.first);
+        assert!(text.contains(" is running.") && !text.contains("blocked on an ask"), "{text}");
+
+        let fresh = harness_asks(&mut s.w, &errand);
+        s.w.ok(World::agent(&s.first), wait());
+        let text = said(&s.w, &s.first);
+        assert_eq!(text.matches("is blocked").count(), 1, "{text}");
+        assert_eq!(row(&s.w, &s.first).helper_blocks_told, vec![format!("ask:{fresh}")]);
     }
 }

@@ -3876,18 +3876,25 @@ fn is_host_file_ask(ask: &Ask) -> bool {
 }
 
 /// Whether an open ask holds its thread `child` up now: a blocking one, or
-/// its harness's own, never marked blocking, while the turn that asked still
-/// runs and waits on it. One for a machine's files is waited on only so long
-/// ([`pill_proto::ask::HOST_FILE_WAIT_MS`]): still open after, it holds
+/// its harness's own, never marked blocking, while what asked still waits on
+/// it. That is the turn it was raised in, so long as that turn runs, or,
+/// raised between turns, the work its harness holds in the background
+/// ([`Thread::holds_work`]). One for a machine's files is waited on only so
+/// long ([`pill_proto::ask::HOST_FILE_WAIT_MS`]): still open after, it holds
 /// nothing up.
 fn ask_holds_up_thread(ask: &Ask, child: &Thread, now: Millis) -> bool {
     if ask.blocking {
         return true;
     }
-    if ask.from != AskFrom::Harness || child.state != ThreadState::Running {
+    if ask.from != AskFrom::Harness {
         return false;
     }
-    if child.turn.is_none() || ask.turn != child.turn {
+    let waited_on = match &ask.turn {
+        Some(turn) => child.state == ThreadState::Running && child.turn.as_ref() == Some(turn),
+        // Asked between turns, by work its harness holds in the background.
+        None => child.turn.is_none() && child.holds_work,
+    };
+    if !waited_on {
         return false;
     }
     if is_host_file_ask(ask) {
@@ -3896,9 +3903,13 @@ fn ask_holds_up_thread(ask: &Ask, child: &Thread, now: Millis) -> bool {
     true
 }
 
-/// Whether an open ask stays open past the turn it was raised in. Its
-/// harness's own does not: the hub withdraws it just after that turn ends.
-/// One for a machine's files does, for the same call made again.
+/// Whether an open ask is named to the parent of a thread whose turn ended
+/// ([`HelperReport`]), as one that stays open past it. What its harness
+/// prompted for is not: the hub withdraws that just after the turn ends. One
+/// for a machine's files is, kept for the same call made again. The few
+/// other asks the hub raises for a thread (to promote a web deploy, say)
+/// also read as [`AskFrom::Harness`], and are left out though they stay
+/// open.
 fn outlives_its_turn(ask: &Ask) -> bool {
     ask.from != AskFrom::Harness || is_host_file_ask(ask)
 }
