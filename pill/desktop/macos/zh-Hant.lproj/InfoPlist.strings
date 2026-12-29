@@ -1,0 +1,15 @@
+/* Why macOS asks, in Traditional Chinese, for Hong Kong and Macao too, by the glossary (wiki
+   architecture/i18n-chinese-localization/glossary). Apps and folders have the names macOS gives them. In a build with
+   PILL_I18N_CHINESE=1 alone (chinese/tauri.macos.json). */
+NSAppleEventsUsageDescription = "你提出要求時，Pill 的代理會使用這台 Mac 上的「訊息」、「備忘錄」和其他應用程式。";
+NSMicrophoneUsageDescription = "語音輸入時，Pill 會使用這台 Mac 的麥克風。";
+NSCalendarsUsageDescription = "你提出要求時，Pill 的代理會讀取和新增這台 Mac 上的行事曆行程。";
+NSCalendarsFullAccessUsageDescription = "你提出要求時，Pill 的代理會讀取和新增這台 Mac 上的行事曆行程。";
+NSRemindersUsageDescription = "你提出要求時，Pill 的代理會讀取和新增這台 Mac 上的提醒事項。";
+NSRemindersFullAccessUsageDescription = "你提出要求時，Pill 的代理會讀取和新增這台 Mac 上的提醒事項。";
+NSContactsUsageDescription = "你提出要求時，Pill 的代理會查詢這台 Mac 上的聯絡人。";
+NSDesktopFolderUsageDescription = "對話串在這台 Mac 的「桌面」資料夾中工作時，Pill 的代理會讀取和更改其中的檔案。";
+NSDocumentsFolderUsageDescription = "對話串在這台 Mac 的「文件」資料夾中工作時，Pill 的代理會讀取和更改其中的檔案。";
+NSDownloadsFolderUsageDescription = "對話串在這台 Mac 的「下載項目」資料夾中工作時，Pill 的代理會讀取和更改其中的檔案。";
+NSRemovableVolumesUsageDescription = "對話串在連接到這台 Mac 的外接磁碟上工作時，Pill 的代理會讀取和更改其中的檔案。";
+NSNetworkVolumesUsageDescription = "對話串在連接到這台 Mac 的網路磁碟上工作時，Pill 的代理會讀取和更改其中的檔案。";

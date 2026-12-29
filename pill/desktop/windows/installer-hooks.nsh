@@ -18,6 +18,13 @@ AllowSkipFiles off
 
 !macro NSIS_HOOK_POSTINSTALL
   Delete "$INSTDIR\pill-files.part.json"
+  ; The uninstaller speaks the language kept here, and asks for one where none is.
+  ; NSIS keeps it as its last page closes, which a silent installation has none
+  ; of. Only an installer with Chinese in it (chinese/tauri.windows.json) has a
+  ; language to ask for.
+  !ifdef LANG_SIMPCHINESE
+    WriteRegStr ${MUI_LANGDLL_REGISTRY_ROOT} "${MUI_LANGDLL_REGISTRY_KEY}" "${MUI_LANGDLL_REGISTRY_VALUENAME}" $LANGUAGE
+  !endif
 !macroend
 
 ; Left by an installation a person stopped.

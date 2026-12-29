@@ -1,0 +1,15 @@
+/* Why macOS asks, in Info.plist's own words. macOS picks a language from the .lproj folders there are, so a bundle with
+   Chinese has English here too, or an English Mac could be asked in Chinese. In a build with PILL_I18N_CHINESE=1 alone
+   (chinese/tauri.macos.json). src/i18n.rs's tests hold all three to Info.plist and to the glossary. */
+NSAppleEventsUsageDescription = "Pill's agents use Messages, Notes and other apps on this Mac when you ask them to.";
+NSMicrophoneUsageDescription = "Pill uses the microphone on this Mac for dictation.";
+NSCalendarsUsageDescription = "Pill's agents read and add calendar events on this Mac when you ask them to.";
+NSCalendarsFullAccessUsageDescription = "Pill's agents read and add calendar events on this Mac when you ask them to.";
+NSRemindersUsageDescription = "Pill's agents read and add reminders on this Mac when you ask them to.";
+NSRemindersFullAccessUsageDescription = "Pill's agents read and add reminders on this Mac when you ask them to.";
+NSContactsUsageDescription = "Pill's agents look up your contacts on this Mac when you ask them to.";
+NSDesktopFolderUsageDescription = "Pill's agents read and change files in your Desktop folder on this Mac when a thread works there.";
+NSDocumentsFolderUsageDescription = "Pill's agents read and change files in your Documents folder on this Mac when a thread works there.";
+NSDownloadsFolderUsageDescription = "Pill's agents read and change files in your Downloads folder on this Mac when a thread works there.";
+NSRemovableVolumesUsageDescription = "Pill's agents read and change files on external drives connected to this Mac when a thread works there.";
+NSNetworkVolumesUsageDescription = "Pill's agents read and change files on network drives connected to this Mac when a thread works there.";

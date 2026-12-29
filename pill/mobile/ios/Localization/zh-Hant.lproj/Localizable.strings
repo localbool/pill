@@ -117,7 +117,7 @@
 /* The page a browser is left on after a sign-in, and its language as HTML names it. */
 "html.lang" = "zh-Hant";
 "Sign-in received" = "已收到登入資訊";
-"Sign-in cancelled" = "登入已取消";
+"Sign-in cancelled" = "已取消登入";
 "Sign-in failed" = "登入失敗";
-"You can close this tab and return to Pill." = "你可以關閉此分頁，返回 Pill。";
-"You can close this tab and try again in Pill." = "你可以關閉此分頁，在 Pill 中再試一次。";
+"You can close this tab and return to Pill." = "可以關閉此分頁，返回 Pill。";
+"You can close this tab and try again in Pill." = "可以關閉此分頁，在 Pill 中再試一次。";

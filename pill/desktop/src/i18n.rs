@@ -15,6 +15,13 @@
 //! is kept (`tray::Prefs::locale`), so the next launch opens in it.
 //! `PILL_I18N_CHINESE=1`, as the phones' builds take it, opens a shell with
 //! nothing kept in the system's language instead, until the page says its own.
+//!
+//! What macOS asks for Pill (`Info.plist`'s reasons) and what the Windows
+//! installer says are not said by the shell but by the system, in its own
+//! language, so Chinese is in them only in a bundle made with it:
+//! `cargo tauri build --config chinese/tauri.macos.json` (`macos/*.lproj`) or
+//! `chinese/tauri.windows.json` (`windows/*Chinese.nsh`), where
+//! `PILL_I18N_CHINESE` is `1`. No other bundle has any of it.
 
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -497,20 +504,26 @@ mod tests {
     fn the_chinese_is_written_by_the_glossary() {
         for key in T::ALL {
             for locale in [ZhCn, ZhTw] {
-                let said = key.of(locale);
-                for no in ["您", "！", "——", "～", "成功", "进行", "進行", "一下", "哦", "啦", "\"", "'", "...", " {", "} "] {
-                    assert!(!said.contains(no), "{key:?} {locale:?}: {no}");
-                }
-                let chars: Vec<char> = said.chars().collect();
-                for pair in chars.windows(2) {
-                    let (a, b) = (pair[0], pair[1]);
-                    let joined = (is_hanzi(a) && b.is_ascii_alphanumeric()) || (a.is_ascii_alphanumeric() && is_hanzi(b));
-                    assert!(!joined, "{key:?} {locale:?}: a space goes between {a} and {b}");
-                    assert!(!(is_hanzi(a) && matches!(b, ',' | '.' | ':' | ';' | '?' | '!' | '(')), "{key:?} {locale:?}: {b} is half-width");
-                    let full = |c: char| "，。：；？！（）".contains(c);
-                    assert!(!((full(a) && b == ' ') || (a == ' ' && full(b))), "{key:?} {locale:?}: a space beside {a}{b}");
-                }
+                by_the_glossary(&format!("{key:?}"), locale, key.of(locale));
             }
+        }
+    }
+
+    fn by_the_glossary(key: &str, locale: DesktopLocale, said: &str) {
+        for no in ["您", "！", "——", "～", "成功", "进行", "進行", "一下", "哦", "啦", "\"", "'", "...", " {", "} "] {
+            assert!(!said.contains(no), "{key} {locale:?}: {no}");
+        }
+        for no in if locale == ZhTw { ['“', '”'] } else { ['「', '」'] } {
+            assert!(!said.contains(no), "{key} {locale:?}: {no} is the other region's");
+        }
+        let chars: Vec<char> = said.chars().collect();
+        for pair in chars.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let joined = (is_hanzi(a) && b.is_ascii_alphanumeric()) || (a.is_ascii_alphanumeric() && is_hanzi(b));
+            assert!(!joined, "{key} {locale:?}: a space goes between {a} and {b}");
+            assert!(!(is_hanzi(a) && matches!(b, ',' | '.' | ':' | ';' | '?' | '!' | '(')), "{key} {locale:?}: {b} is half-width");
+            let full = |c: char| "，。：；？！（）、“”「」".contains(c);
+            assert!(!((full(a) && b == ' ') || (a == ' ' && full(b))), "{key} {locale:?}: a space beside {a}{b}");
         }
     }
 
@@ -522,18 +535,21 @@ mod tests {
 
     #[test]
     fn no_word_or_character_is_the_other_regions() {
-        let pairs: Vec<(char, char)> = PAIRS.split(' ').map(|pair| (pair.chars().next().unwrap(), pair.chars().nth(1).unwrap())).filter(|(cn, tw)| cn != tw).collect();
         for key in T::ALL {
-            let (cn, tw) = (key.of(ZhCn), key.of(ZhTw));
-            for (said, words, where_) in [(cn, NOT_IN_CN, "zh-CN"), (tw, NOT_IN_TW, "zh-TW")] {
-                for word in words.split(' ') {
-                    assert!(!said.contains(word), "{key:?}: {word} is not said in {where_}: {said}");
-                }
+            for locale in [ZhCn, ZhTw] {
+                of_its_region(&format!("{key:?}"), locale, key.of(locale));
             }
-            for (simplified, traditional) in &pairs {
-                assert!(!cn.contains(*traditional), "{key:?}: {traditional} in zh-CN: {cn}");
-                assert!(!tw.contains(*simplified), "{key:?}: {simplified} in zh-TW: {tw}");
-            }
+        }
+    }
+
+    fn of_its_region(key: &str, locale: DesktopLocale, said: &str) {
+        for word in if locale == ZhTw { NOT_IN_TW } else { NOT_IN_CN }.split(' ') {
+            assert!(!said.contains(word), "{key}: {word} is not said in {locale:?}: {said}");
+        }
+        for pair in PAIRS.split(' ') {
+            let (simplified, traditional) = (pair.chars().next().unwrap(), pair.chars().nth(1).unwrap());
+            let other = if locale == ZhTw { simplified } else { traditional };
+            assert!(simplified == traditional || !said.contains(other), "{key}: {other} in {locale:?}: {said}");
         }
     }
 
@@ -555,6 +571,126 @@ mod tests {
             assert_eq!((key.of(ZhCn), key.of(ZhTw)), (cn, tw), "{key:?}");
         }
         assert!(T::Running.of(ZhCn).contains("工作中") && T::Waiting.of(ZhTw).contains("等待中"));
+    }
+
+    /// A `.strings` file's pairs, in order: its one comment, then a pair to a line.
+    fn strings(text: &str) -> Vec<(&str, &str)> {
+        let (comment, pairs) = text.split_once("*/\n").expect("a comment first");
+        assert!(comment.starts_with("/*") && !pairs.contains("/*"));
+        pairs.lines().map(|line| line.strip_suffix("\";").and_then(|line| line.split_once(" = \"")).unwrap_or_else(|| panic!("not a pair: {line}"))).collect()
+    }
+
+    const MACOS_ASKS: [(DesktopLocale, &str); 3] = [
+        (En, include_str!("../macos/en.lproj/InfoPlist.strings")),
+        (ZhCn, include_str!("../macos/zh-Hans.lproj/InfoPlist.strings")),
+        (ZhTw, include_str!("../macos/zh-Hant.lproj/InfoPlist.strings")),
+    ];
+
+    #[test]
+    fn macos_asks_for_each_thing_in_every_language() {
+        let plist = include_str!("../Info.plist");
+        let reasons: Vec<(&str, &str)> = plist
+            .split("<key>")
+            .filter_map(|part| part.split_once("</key>"))
+            .filter(|(key, _)| key.ends_with("UsageDescription"))
+            .map(|(key, rest)| (key, rest.split_once("<string>").unwrap().1.split_once("</string>").unwrap().0))
+            .collect();
+        assert!(reasons.len() >= 12);
+        for (locale, file) in MACOS_ASKS {
+            let asks = strings(file);
+            if locale == En {
+                assert_eq!(asks, reasons, "the English is Info.plist's own");
+                continue;
+            }
+            assert_eq!(asks.iter().map(|(key, _)| *key).collect::<Vec<_>>(), reasons.iter().map(|(key, _)| *key).collect::<Vec<_>>(), "{locale:?}");
+            for (key, said) in asks {
+                assert!(said.contains("Pill") && said.contains("Mac") && said.ends_with('。') && !said.contains('\\'), "{key} {locale:?}: {said}");
+                by_the_glossary(key, locale, said);
+                // Two folders by the names macOS gives them in Taiwan: a word the glossary keeps from files and projects.
+                let said = match (locale, key) {
+                    (ZhTw, "NSDocumentsFolderUsageDescription") => said.replace("「文件」", ""),
+                    (ZhTw, "NSDownloadsFolderUsageDescription") => said.replace("「下載項目」", ""),
+                    _ => said.to_owned(),
+                };
+                of_its_region(key, locale, &said);
+            }
+        }
+    }
+
+    /// What Tauri's installer asks a language file for: the names in tauri-bundler's `nsis/languages/English.nsh`
+    /// (2.11.0, which the CLI the release takes brings). One left out would be said as nothing.
+    const INSTALLER_SAYS: &str = "addOrReinstall alreadyInstalled alreadyInstalledLong appRunning noPermissionToCloseApp appRunningOkKill chooseMaintenanceOption chooseHowToInstall createDesktop dontUninstall dontUninstallDowngrade failedToKillApp installingWebview2 newerVersionInstalled older olderOrUnknownVersionInstalled silentDowngrades unableToUninstall uninstallApp uninstallBeforeInstalling unknown webview2AbortError webview2DownloadError webview2DownloadSuccess webview2Downloading webview2InstallError webview2InstallSuccess deleteAppData";
+
+    #[test]
+    fn the_windows_installer_says_everything_in_both_chineses() {
+        for (locale, lang, older, file) in [
+            (ZhCn, "SIMPCHINESE", "旧", include_str!("../windows/SimpChinese.nsh")),
+            (ZhTw, "TRADCHINESE", "舊", include_str!("../windows/TradChinese.nsh")),
+        ] {
+            let mut names = Vec::new();
+            for line in file.lines().filter(|line| !line.starts_with(';')) {
+                let (name, said) = line
+                    .strip_prefix("LangString ")
+                    .and_then(|line| line.strip_suffix('"'))
+                    .and_then(|line| line.split_once(&format!(" ${{LANG_{lang}}} \"")))
+                    .unwrap_or_else(|| panic!("not a word of the installer's: {line}"));
+                names.push(name);
+                for (names, held) in [
+                    // Filled in as it runs, by this very text (Tauri's `process.nsh`).
+                    (["appRunning", "appRunningOkKill", "failedToKillApp", "noPermissionToCloseApp"].as_slice(), "{{product_name}}"),
+                    (&["alreadyInstalledLong", "chooseHowToInstall", "newerVersionInstalled", "olderOrUnknownVersionInstalled", "uninstallApp"], "${PRODUCTNAME}"),
+                    (&["alreadyInstalledLong"], "${VERSION}"),
+                    (&["olderOrUnknownVersionInstalled"], "$ExistingVersionKind"),
+                    (&["webview2DownloadError"], "$Webview2DownloadResult"),
+                    (&["webview2InstallError"], "$Webview2InstallExitCode"),
+                ] {
+                    assert_eq!(said.matches(held).count(), usize::from(names.contains(&name)), "{name} {locale:?}: {held}");
+                }
+                let mut read = said.to_owned();
+                for (held, with) in [("{{product_name}}", "Pill"), ("${PRODUCTNAME}", "Pill"), ("${VERSION}", "1.0.0"), ("$ExistingVersionKind", older), ("$Webview2DownloadResult", "x"), ("$Webview2InstallExitCode", "1"), ("$\\n", "")] {
+                    read = read.replace(held, with);
+                }
+                assert!(!read.contains(['$', '{', '\\']) && read.chars().any(is_hanzi), "{name} {locale:?}: {read}");
+                by_the_glossary(name, locale, &read);
+                of_its_region(name, locale, &read);
+            }
+            assert_eq!(names, INSTALLER_SAYS.split(' ').collect::<Vec<_>>(), "{locale:?}");
+        }
+    }
+
+    #[test]
+    fn a_bundle_has_the_systems_chinese_only_when_it_is_made_with_it() {
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let macos = read(include_str!("../chinese/tauri.macos.json"));
+        assert_eq!(
+            macos["bundle"],
+            serde_json::json!({ "macOS": { "files": {
+                "Resources/en.lproj/InfoPlist.strings": "macos/en.lproj/InfoPlist.strings",
+                "Resources/zh-Hans.lproj/InfoPlist.strings": "macos/zh-Hans.lproj/InfoPlist.strings",
+                "Resources/zh-Hant.lproj/InfoPlist.strings": "macos/zh-Hant.lproj/InfoPlist.strings",
+            } } }),
+            "English too: without it a Mac in English could be asked in Chinese"
+        );
+        let windows = read(include_str!("../chinese/tauri.windows.json"));
+        assert_eq!(
+            windows["bundle"],
+            // English first, for a system in neither. Then Traditional: a Chinese system NSIS has no language for
+            // (Hong Kong's, Macao's) takes the first Chinese there is.
+            serde_json::json!({ "windows": { "nsis": {
+                "languages": ["English", "TradChinese", "SimpChinese"],
+                "customLanguageFiles": { "TradChinese": "windows/TradChinese.nsh", "SimpChinese": "windows/SimpChinese.nsh" },
+            } } })
+        );
+        // A silent installation shows no page, so NSIS keeps no language for the uninstaller but by the hook, and that
+        // is in an installer with Chinese alone.
+        let hooks = include_str!("../windows/installer-hooks.nsh");
+        let kept = "  !ifdef LANG_SIMPCHINESE\n    WriteRegStr ${MUI_LANGDLL_REGISTRY_ROOT} \"${MUI_LANGDLL_REGISTRY_KEY}\" \"${MUI_LANGDLL_REGISTRY_VALUENAME}\" $LANGUAGE\n  !endif\n!macroend";
+        let after = hooks.split_once("!macro NSIS_HOOK_POSTINSTALL\n").unwrap().1;
+        assert!(after[..after.find("!macroend").unwrap() + "!macroend".len()].ends_with(kept));
+        // What every bundle is made with names none of it.
+        for config in [include_str!("../tauri.conf.json"), include_str!("../tauri.macos.conf.json"), include_str!("../tauri.windows.conf.json"), include_str!("../tauri.linux.conf.json")] {
+            assert!(!config.contains("lproj") && !config.contains("Chinese") && !config.contains("\"languages\""));
+        }
     }
 
     #[test]

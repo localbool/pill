@@ -1,0 +1,14 @@
+/* Why macOS asks, in Simplified Chinese, by the glossary (wiki architecture/i18n-chinese-localization/glossary). Apps and
+   folders have the names macOS gives them. In a build with PILL_I18N_CHINESE=1 alone (chinese/tauri.macos.json). */
+NSAppleEventsUsageDescription = "你提出要求时，Pill 的智能体会使用这台 Mac 上的“信息”、“备忘录”和其他应用。";
+NSMicrophoneUsageDescription = "语音输入时，Pill 会使用这台 Mac 的麦克风。";
+NSCalendarsUsageDescription = "你提出要求时，Pill 的智能体会读取和添加这台 Mac 上的日历日程。";
+NSCalendarsFullAccessUsageDescription = "你提出要求时，Pill 的智能体会读取和添加这台 Mac 上的日历日程。";
+NSRemindersUsageDescription = "你提出要求时，Pill 的智能体会读取和添加这台 Mac 上的提醒事项。";
+NSRemindersFullAccessUsageDescription = "你提出要求时，Pill 的智能体会读取和添加这台 Mac 上的提醒事项。";
+NSContactsUsageDescription = "你提出要求时，Pill 的智能体会查找这台 Mac 上的联系人。";
+NSDesktopFolderUsageDescription = "会话在这台 Mac 的“桌面”文件夹中工作时，Pill 的智能体会读取和更改其中的文件。";
+NSDocumentsFolderUsageDescription = "会话在这台 Mac 的“文稿”文件夹中工作时，Pill 的智能体会读取和更改其中的文件。";
+NSDownloadsFolderUsageDescription = "会话在这台 Mac 的“下载”文件夹中工作时，Pill 的智能体会读取和更改其中的文件。";
+NSRemovableVolumesUsageDescription = "会话在连接到这台 Mac 的外置磁盘上工作时，Pill 的智能体会读取和更改其中的文件。";
+NSNetworkVolumesUsageDescription = "会话在连接到这台 Mac 的网络磁盘上工作时，Pill 的智能体会读取和更改其中的文件。";

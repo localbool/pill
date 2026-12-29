@@ -156,9 +156,12 @@ set -euo pipefail
 echo "$*" >>"$FAKE/cargo.args"; pwd >"$FAKE/cargo.pwd"; env >"$FAKE/cargo.env"
 [ "$1 $2" = "tauri bundle" ]
 kind="$(printf '%s\n' "$@" | sed -n '/^--bundles$/{n;p;}')"
-conf="$(printf '%s\n' "$@" | sed -n '/^--config$/{n;p;}')"
-jq -s '.[0] * .[1]' tauri.windows.conf.json "$conf" >"$FAKE/$kind.json"
+# Every --config over the one before, as Tauri merges them.
+mapfile -t confs < <(printf '%s\n' "$@" | sed -n '/^--config$/{n;p;}')
+jq -s 'reduce .[1:][] as $more (.[0]; . * $more)' tauri.windows.conf.json "${confs[@]}" >"$FAKE/$kind.json"
 conf="$FAKE/$kind.json"
+# Tauri reads each language's file from the app's folder.
+while IFS= read -r from; do [ -f "$from" ] || { echo "no language file $from" >&2; exit 1; }; done < <(jq -r '.bundle.windows.nsis.customLanguageFiles // {} | .[]' "$conf")
 [ -f ../crates/release/Cargo.toml ] && [ -f ../Cargo.toml ] || { echo "failed to load manifest" >&2; exit 1; }
 mapfile -t sign < <(jq -r '.bundle.windows.signCommand | .cmd, .args[]' "$conf")
 sign() { "${sign[@]/#%1/$1}"; }
@@ -441,7 +444,8 @@ if [ "$part" != files ]; then
 mkdir -p "$repo/pill/scripts" "$repo/pill/desktop/windows" "$repo/pill/desktop/target" "$repo/pill/desktop/resources" "$repo/pill/packaging" "$repo/pill/crates"
 cp "$here"/{sign-windows-release.py,sign-windows-file.py,sign-windows-file.ps1,check-windows-crt.py,windows-files-list.py,package.sh} "$repo/pill/scripts/"
 cp "$pill/desktop/tauri.windows.conf.json" "$pill/desktop/Cargo.toml" "$repo/pill/desktop/"
-cp "$pill/desktop/windows/installer-hooks.nsh" "$repo/pill/desktop/windows/"
+cp "$pill/desktop/windows/"*.nsh "$repo/pill/desktop/windows/"
+cp -R "$pill/desktop/chinese" "$repo/pill/desktop/"
 cp "$pill/packaging/WRITTEN_OFFER.txt" "$repo/pill/packaging/"
 cp "$pill/Cargo.toml" "$repo/pill/"
 for c in release platform; do mkdir -p "$repo/pill/crates/$c/src"; cp "$pill/crates/$c/Cargo.toml" "$repo/pill/crates/$c/"; echo '//' >"$repo/pill/crates/$c/src/lib.rs"; done
@@ -538,6 +542,22 @@ cp -R "$out" "$tmp/first"
 release "the same again" 0 --
 holds "  ... the same bytes" diff -r "$tmp/first" "$out"
 holds "the plugins are build-windows-desktop.sh's" grep -qF "for plugin in $(sed -n 's/^PLUGINS = (\(.*\))$/\1/p' "$here/sign-windows-release.py" | tr -d '",'); do" "$here/build-windows-desktop.sh"
+
+# The installer's languages, as build-windows-desktop.sh has them.
+one_config() { [ "$(grep -o -- '--config' "$fake/cargo.args" | wc -l | tr -d ' ')" = "$1" ]; }
+says_languages() { [ "$(jq -c '.bundle.windows.nsis.languages' "$fake/nsis.json")" = "$1" ]; }
+holds "with PILL_I18N_CHINESE unset, the installer is in English alone" says_languages null
+holds "  ... each of the two made with one configuration, as ever" one_config 2
+for off in 0 true; do
+  release "with PILL_I18N_CHINESE=$off" 0 PILL_I18N_CHINESE="$off" -- --targets nsis
+  holds "  ... the installer is in English alone" says_languages null
+  holds "  ... made with one configuration, as ever" one_config 1
+done
+release "with PILL_I18N_CHINESE=1" 0 PILL_I18N_CHINESE=1 --
+holds "  ... the installer is in English and both Chineses" says_languages '["English","TradChinese","SimpChinese"]'
+holds "  ... by the copy's own files" grep -qE -- "--bundles nsis .*--config $tmp/work/[^ ]*/pill/desktop/chinese/tauri.windows.json" "$fake/cargo.args"
+holds "  ... signed as ever" valid "$out/$app.exe"
+holds "  ... and the .msi as it was" test "$(grep -- '--bundles msi' "$fake/cargo.args" | grep -c chinese)|$(jq -c .bundle.windows.nsis "$fake/msi.json")" = "0|$(jq -c .bundle.windows.nsis "$pill/desktop/tauri.windows.conf.json")"
 
 release "the installer alone" 0 -- --targets nsis
 holds "  ... and no .msi" test -f "$out/$app.exe" -a ! -e "$out/$app.msi"

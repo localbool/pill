@@ -36,7 +36,8 @@ if (otaChannel == "redpill") {
 
 // The native shell's Chinese (`src/chinese/res`: values-zh-rCN and values-zh-rTW). Android picks words by the phone's language
 // alone, so they are in a build only when it asks for them, until `i18n_chinese` is out (wiki
-// `architecture/i18n-chinese-localization` §1): PILL_I18N_CHINESE=1, or the Gradle property pillI18nChinese.
+// `architecture/i18n-chinese-localization` §1): PILL_I18N_CHINESE=1, or the Gradle property pillI18nChinese. So is the list of
+// languages Android 13's settings offer for Pill alone (`src/chinese/AndroidManifest.xml`, `res/xml/locales_config.xml`).
 val chinese: Boolean = setting("PILL_I18N_CHINESE", "pillI18nChinese") == "1"
 
 /** The channel's root (`pill/crates/release/keys`), its JSON on one line. */
@@ -192,6 +193,8 @@ abstract class GoogleNotices : DefaultTask() {
         }
     }
 }
+
+if (chinese) androidComponents.onVariants { variant -> variant.sources.manifests.addStaticManifestFile("src/chinese/AndroidManifest.xml") }
 
 // In the play flavor alone, and never under `public/`: an in-app UI update brings a web client of its own, which has none of
 // this, so the app reads the text out to the page itself (`BuildNotices`).

@@ -1,0 +1,33 @@
+; The Windows installer's own words in Simplified Chinese, by the glossary (wiki
+; architecture/i18n-chinese-localization/glossary), in place of Tauri's: the same
+; names as its languages/English.nsh, all of them (src/i18n.rs's tests hold the
+; list). {{product_name}} is filled in as the installer runs. In a build with
+; PILL_I18N_CHINESE=1 alone (chinese/tauri.windows.json).
+LangString addOrReinstall ${LANG_SIMPCHINESE} "添加组件或重新安装"
+LangString alreadyInstalled ${LANG_SIMPCHINESE} "已安装"
+LangString alreadyInstalledLong ${LANG_SIMPCHINESE} "${PRODUCTNAME} ${VERSION} 已安装。选择要执行的操作，然后点击“下一步”。"
+LangString appRunning ${LANG_SIMPCHINESE} "{{product_name}} 正在运行。请先关闭，然后重试。"
+LangString noPermissionToCloseApp ${LANG_SIMPCHINESE} "权限不足，未能关闭 {{product_name}}。请先手动关闭，然后重试。"
+LangString appRunningOkKill ${LANG_SIMPCHINESE} "{{product_name}} 正在运行。$\n点击“确定”将其关闭。"
+LangString chooseMaintenanceOption ${LANG_SIMPCHINESE} "选择要执行的操作。"
+LangString chooseHowToInstall ${LANG_SIMPCHINESE} "选择 ${PRODUCTNAME} 的安装方式。"
+LangString createDesktop ${LANG_SIMPCHINESE} "创建桌面快捷方式"
+LangString dontUninstall ${LANG_SIMPCHINESE} "不卸载"
+LangString dontUninstallDowngrade ${LANG_SIMPCHINESE} "不卸载（此安装程序要求先卸载才能安装旧版本）"
+LangString failedToKillApp ${LANG_SIMPCHINESE} "未能关闭 {{product_name}}。请先手动关闭，然后重试。"
+LangString installingWebview2 ${LANG_SIMPCHINESE} "正在安装 WebView2…"
+LangString newerVersionInstalled ${LANG_SIMPCHINESE} "已安装较新版本的 ${PRODUCTNAME}。不建议安装旧版本。如果仍要安装，最好先卸载当前版本。选择要执行的操作，然后点击“下一步”。"
+LangString older ${LANG_SIMPCHINESE} "旧"
+LangString olderOrUnknownVersionInstalled ${LANG_SIMPCHINESE} "已安装$ExistingVersionKind版本的 ${PRODUCTNAME}。建议先卸载当前版本，再安装。选择要执行的操作，然后点击“下一步”。"
+LangString silentDowngrades ${LANG_SIMPCHINESE} "此安装程序不能静默安装旧版本。请改用图形界面安装。$\n"
+LangString unableToUninstall ${LANG_SIMPCHINESE} "未能卸载。"
+LangString uninstallApp ${LANG_SIMPCHINESE} "卸载 ${PRODUCTNAME}"
+LangString uninstallBeforeInstalling ${LANG_SIMPCHINESE} "先卸载再安装"
+LangString unknown ${LANG_SIMPCHINESE} "未知"
+LangString webview2AbortError ${LANG_SIMPCHINESE} "未能安装 WebView2。应用需要它才能运行。请重新打开安装程序。"
+LangString webview2DownloadError ${LANG_SIMPCHINESE} "未能下载 WebView2：$Webview2DownloadResult"
+LangString webview2DownloadSuccess ${LANG_SIMPCHINESE} "已下载 WebView2 安装程序"
+LangString webview2Downloading ${LANG_SIMPCHINESE} "正在下载 WebView2 安装程序…"
+LangString webview2InstallError ${LANG_SIMPCHINESE} "未能安装 WebView2，错误代码：$Webview2InstallExitCode"
+LangString webview2InstallSuccess ${LANG_SIMPCHINESE} "已安装 WebView2"
+LangString deleteAppData ${LANG_SIMPCHINESE} "删除应用数据"

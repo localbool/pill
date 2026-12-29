@@ -752,6 +752,7 @@ cp "$pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md" "$mapp/Contents/Resources
 # Tauri merges pill/desktop/Info.plist into the app's own: the stand-in's is
 # that file, so its purposes are checked where they are written.
 cp "$pill/desktop/Info.plist" "$mapp/Contents/Info.plist"
+unset PILL_I18N_CHINESE # the release's own, which says what its app has
 check "macos app: Helpers, Resources, nothing in MacOS" "$bash_bin" "$here/check-macos-app.sh" "$mapp"
 for key in NSAppleEventsUsageDescription NSMicrophoneUsageDescription NSCalendarsUsageDescription NSCalendarsFullAccessUsageDescription NSRemindersUsageDescription NSRemindersFullAccessUsageDescription NSContactsUsageDescription NSDesktopFolderUsageDescription NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription NSRemovableVolumesUsageDescription NSNetworkVolumesUsageDescription; do
   sed "s#<key>$key</key>#<key>Nothing</key>#" "$pill/desktop/Info.plist" >"$mapp/Contents/Info.plist"
@@ -775,6 +776,24 @@ exits "macos app: a cua-driver that is not executable fails" 1 "$bash_bin" "$her
 chmod +x "$mapp/Contents/Helpers/cua-driver"
 rm "$mapp/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md"
 exits "macos app: no THIRD_PARTY_NOTICES-cua-driver.md fails" 1 "$bash_bin" "$here/check-macos-app.sh" "$mapp"
+cp "$pill/packaging/cua-driver.THIRD_PARTY_NOTICES.md" "$mapp/Contents/Resources/THIRD_PARTY_NOTICES-cua-driver.md"
+# Its reasons in Chinese: there when the build says so, and only then.
+in_chinese() { env PILL_I18N_CHINESE="$1" "$bash_bin" "$here/check-macos-app.sh" "$mapp"; }
+exits "macos app: PILL_I18N_CHINESE=1 with no Chinese in it fails" 1 in_chinese 1
+[ "$(grep -c '^FAIL Contents/Resources/.*\.lproj/InfoPlist.strings is missing' "$tmp/err")" = 3 ] && ok "  ... for each of the three" || bad "  ... for each of the three: $(cat "$tmp/err")"
+cp -R "$pill/desktop/macos/"*.lproj "$mapp/Contents/Resources/"
+check "macos app: PILL_I18N_CHINESE=1 with all three languages" in_chinese 1
+for off in "" 0 true; do
+  exits "macos app: Chinese in it with PILL_I18N_CHINESE='$off' fails" 1 in_chinese "$off"
+  [ "$(grep -c '^FAIL Contents/Resources/.*\.lproj is there' "$tmp/err")" = 3 ] && ok "  ... for each of the three" || bad "  ... for each of the three: $(cat "$tmp/err")"
+done
+rm -r "$mapp/Contents/Resources/en.lproj"
+exits "macos app: PILL_I18N_CHINESE=1 with no English fails" 1 in_chinese 1
+cp -R "$pill/desktop/macos/en.lproj" "$mapp/Contents/Resources/"
+sed '/^NSContactsUsageDescription/d' "$pill/desktop/macos/zh-Hant.lproj/InfoPlist.strings" >"$mapp/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"
+exits "macos app: PILL_I18N_CHINESE=1 with a reason left out fails" 1 in_chinese 1
+grep -qF 'FAIL Contents/Resources/zh-Hant.lproj/InfoPlist.strings is missing, or does not say: NSContactsUsageDescription' "$tmp/err" && ok "  ... named" || bad "  ... named: $(cat "$tmp/err")"
+rm -r "$mapp/Contents/Resources/"*.lproj
 exits "macos app: not an app" 2 "$bash_bin" "$here/check-macos-app.sh" "$tmp/mac/none.app"
 
 # -------------------------------------------- install.sh: safe_tarball

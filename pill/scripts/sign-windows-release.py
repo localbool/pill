@@ -53,6 +53,8 @@ Needs bash and GNU tar (Git for Windows has both), 7z, the Tauri CLI
 msiexec unpacks the .msi, or msiextract where there is none. The checkout's text
 must be as in Git (core.autocrlf false).
 
+  PILL_I18N_CHINESE                               1: the installer (NSIS) speaks Chinese too, as
+                                                  build-windows-desktop.sh's does; else English alone
   PILL_WIN_BASH, PILL_WIN_7Z, PILL_WIN_MPCMDRUN   the programs, where they are not found
   PILL_READOBJ                                    llvm-readobj, for check-windows-crt.py
 """
@@ -464,9 +466,11 @@ class Release:
         }
         if self.backend != "command":
             env["TAURI_WINDOWS_SIGNTOOL_PATH"] = signer.signtool()
+        # The languages, as build-windows-desktop.sh has them: the installer is made again here.
+        chinese = ["--config", os.path.join(desktop, "chinese", "tauri.windows.json")] if nsis and os.environ.get("PILL_I18N_CHINESE") == "1" else []
         # --no-binary-patching: as in build-windows-desktop.sh. `bundle` compiles nothing.
         self.run(
-            [signer.tool("PILL_WIN_CARGO", "cargo"), "tauri", "bundle", "--ci", "--target", TARGET, "--bundles", kind, "--no-binary-patching", "--config", more_file],
+            [signer.tool("PILL_WIN_CARGO", "cargo"), "tauri", "bundle", "--ci", "--target", TARGET, "--bundles", kind, "--no-binary-patching", "--config", more_file, *chinese],
             f"Tauri made no {name}", env=env, cwd=desktop, limit=3600,
         )
         folder = os.path.join(release, "bundle", kind)

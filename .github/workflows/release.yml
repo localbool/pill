@@ -176,6 +176,10 @@ env:
   RUSTUP_TOOLCHAIN: "1.101.0"
   NODE_VERSION: "24.22.3"
   TAURI_CLI_VERSION: "2.13.0"
+  # 1: the apps' native parts in Chinese too, where the system picks the words:
+  # here, macOS's permission prompts (pill/desktop/chinese). Off until
+  # `i18n_chinese` is out.
+  PILL_I18N_CHINESE: "0"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "4"
@@ -1543,7 +1547,10 @@ jobs:
           # linuxdeploy's patchelf, kept off the static sidecars: an rpath set
           # on a static-pie program (pill-node on x86_64) breaks it.
           export PATCHELF="$GITHUB_WORKSPACE/pill/scripts/appimage-patchelf.sh"
-          cargo tauri build --target "$TARGET" --bundles "$bundles" --config "{\"version\":\"$VERSION\"}" -- --locked
+          # Expanded as it is for macOS's bash 3.2, where an empty list is unset.
+          chinese=()
+          if [ "$RUNNER_OS" = macOS ] && [ "${PILL_I18N_CHINESE:-}" = 1 ]; then chinese=(--config chinese/tauri.macos.json); fi
+          cargo tauri build --target "$TARGET" --bundles "$bundles" --config "{\"version\":\"$VERSION\"}" ${chinese[@]+"${chinese[@]}"} -- --locked
       - name: Inspect the macOS app
         if: runner.os == 'macOS'
         env:

@@ -22,6 +22,7 @@ pill="$(cd "$here/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-node-app-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
 trap 'rm -rf "$tmp"' EXIT
+unset PILL_I18N_CHINESE # the release's own: Pill.app's stand-in here is in English alone
 failed=0 passed=0
 ok() { passed=$((passed + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
@@ -168,6 +169,7 @@ exits "check: an Info.plist with CRLF line ends passes" 0 bash "$here/check-maco
 # A node runs in Pill.app too: the same twelve purposes, by its own Info.plist.
 pillapp="$tmp/pill/Pill.app"
 mkdir -p "$tmp/pill"; cp -R "$app" "$pillapp"
+rm -r "$pillapp/Contents/Resources/en.lproj" # PillNode.app's own
 cp "$pill/desktop/Info.plist" "$pillapp/Contents/Info.plist"
 exits "check: Pill.app passes with its own Info.plist" 0 bash "$here/check-macos-app.sh" "$pillapp"
 for key in $purposes; do
