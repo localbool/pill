@@ -650,3 +650,137 @@ fn a_models_switch_on_a_400_model_provider_is_quick() {
     eprintln!("account.set_model on 400 models: median {:?}, slowest {:?}", took[20], took[39]);
     assert!(took[20] < std::time::Duration::from_secs(2), "{:?}", took[20]);
 }
+
+fn account(w: &World, name: &str) -> Account {
+    w.store.find::<Account>(name).unwrap().unwrap()
+}
+
+/// A provider's list told to the record.
+fn lists(w: &mut World, name: &str, models: &[FoundModel]) {
+    w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: name.into(), models: models.to_vec(), error: None, hidden: Vec::new() })).unwrap();
+}
+
+fn listing(n: usize) -> Vec<FoundModel> {
+    (0..n).map(|n| format!("model-{n:04}")).map(|name| FoundModel { id: name.clone(), name, context_window: Some(200_000), supports_tools: Some(true), ..Default::default() }).collect()
+}
+
+fn account_set(name: &str, model: &str, enabled: bool) -> Command {
+    Command::AccountSetModel(AccountSetModel { account: name.into(), model: model.into(), id: None, enabled: Some(enabled), caps: None, display_name: None })
+}
+
+fn harness_set(harness: &str, models: &[&str]) -> Command {
+    Command::HarnessSetModels(HarnessSetModels { harness: harness.into(), source: None, models: models.iter().map(|m| ((*m).to_owned(), Some(true))).collect() })
+}
+
+/// A provider that lists more models than may be named by hand (OpenRouter's
+/// 491): each is kept, the last ones too, and one turned on for a harness is
+/// saved wherever the list has it.
+#[test]
+fn a_model_far_down_a_long_list_is_kept_and_saved() {
+    let mut w = World::new();
+    every_harness(&mut w);
+    w.ok(w.member(), api_provider("Router", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &[]));
+    let mut found = listing(491);
+    for (at, id) in [(10, "deepseek/deepseek-v3.2"), (450, "openai/gpt-4.1-mini")] {
+        found[at] = FoundModel { name: id.into(), id: id.into(), ..Default::default() };
+    }
+    lists(&mut w, "Router", &found);
+    let row = account(&w, "Router");
+    assert_eq!((row.catalog.models.len(), row.catalog.discovered_count()), (491, 491));
+    let discovery = row.catalog.discovery.as_ref().unwrap();
+    assert_eq!((discovery.ok, discovery.found, discovery.total), (true, 491, None));
+    assert!(row.models.is_empty(), "offered, off");
+
+    // As Add models saves them: each said to the provider first (off for every harness), then on for the harness.
+    let both = ["openai/gpt-4.1-mini", "deepseek/deepseek-v3.2"];
+    w.send(w.member(), account_set("Router", both[0], false)).unwrap();
+    w.ok(w.member(), harness_set("opencode", &both));
+    assert_eq!(account(&w, "Router").models.keys().map(String::as_str).collect::<Vec<_>>(), ["deepseek/deepseek-v3.2", "openai/gpt-4.1-mini"]);
+    for model in both {
+        let made = thread_with(&mut w, model, Some("opencode")).unwrap_or_else(|e| panic!("{model}: {e}"));
+        assert_eq!(harness_of(&w, &made).as_deref(), Some("opencode"));
+    }
+}
+
+/// A provider that lists more than a catalog keeps: how many it listed is
+/// said, and what it lists never takes the place of a model named by hand,
+/// however that is added, nor drops one at the next look.
+#[test]
+fn a_provider_past_the_bound_still_takes_models_named_by_hand() {
+    use pill_proto::catalog::{CATALOG_MOST, DISCOVERED_MOST};
+    let mut w = World::new();
+    every_harness(&mut w);
+    w.ok(w.member(), api_provider("Huge", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &[]));
+    let found = listing(DISCOVERED_MOST + 150);
+    lists(&mut w, "Huge", &found);
+    let said = |w: &World| {
+        let catalog = account(w, "Huge").catalog;
+        let discovery = catalog.discovery.clone().unwrap();
+        (catalog.discovered_count(), catalog.custom_count(), discovery.found, discovery.total)
+    };
+    let (most, listed) = (DISCOVERED_MOST as u32, DISCOVERED_MOST as u32 + 150);
+    assert_eq!(said(&w), (DISCOVERED_MOST, 0, most, Some(listed)));
+
+    // Add models: one named by hand and one listed, both on for the harness.
+    w.ok(w.member(), account_set("Huge", "custom/my-model-v2", false));
+    w.ok(w.member(), harness_set("opencode", &["custom/my-model-v2", "model-0010"]));
+    let models = account(&w, "Huge").models;
+    assert!(models.contains_key("custom/my-model-v2") && models.contains_key("model-0010"), "{models:?}");
+    // The provider's own Add a model, either way it is asked.
+    w.ok(w.member(), account_set("Huge", "custom/direct-model", true));
+    w.ok(w.member(), Command::ApiProviderSetModel(ApiProviderSetModel { name: "Huge".into(), model: "custom/api-model".into(), id: String::new(), caps: None }));
+    // The model's own row naming the provider.
+    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "unlisted".into(), names: ModelNames::default(), efforts: Vec::new(), accounts: Vec::new() }));
+    w.ok(w.member(), Command::ModelUpdate(ModelUpdate { model: "unlisted".into(), names: None, efforts: None, accounts: Some(vec!["Huge".into()]) }));
+    // One it lists past the bound, named by hand: enriched by the next look.
+    let past = format!("model-{:04}", DISCOVERED_MOST + 100);
+    w.ok(w.member(), account_set("Huge", &past, true));
+    let on = ["custom/api-model", "custom/direct-model", "custom/my-model-v2", "model-0010", past.as_str(), "unlisted"];
+    assert_eq!(account(&w, "Huge").models.keys().map(String::as_str).collect::<Vec<_>>(), on);
+
+    // Looked at again: all still there, and on.
+    lists(&mut w, "Huge", &found);
+    assert_eq!(said(&w), (DISCOVERED_MOST, 5, most + 1, Some(listed)), "the one named by hand that it lists is taken too");
+    let row = account(&w, "Huge");
+    assert_eq!(row.models.keys().map(String::as_str).collect::<Vec<_>>(), on);
+    assert_eq!((row.catalog.models[&past].source, row.catalog.models[&past].caps.context_window), (pill_proto::catalog::ModelSource::Custom, Some(200_000)));
+
+    // As many named by hand as there may be, beside all it lists; not one more, whichever way.
+    for n in 5..CATALOG_MOST {
+        w.ok(w.member(), account_set("Huge", &format!("by-hand-{n:03}"), false));
+    }
+    assert_eq!((said(&w).0, said(&w).1), (DISCOVERED_MOST, CATALOG_MOST));
+    let why = Rejected::Invalid { reason: "an account has at most 400 custom models".into() };
+    assert_eq!(w.refused(w.member(), account_set("Huge", "one-more", false)), why);
+    assert_eq!(w.refused(w.member(), Command::ApiProviderSetModel(ApiProviderSetModel { name: "Huge".into(), model: "one-more".into(), id: String::new(), caps: None })), why);
+    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "one-more".into(), names: ModelNames::default(), efforts: Vec::new(), accounts: Vec::new() }));
+    w.ok(w.member(), Command::ModelUpdate(ModelUpdate { model: "one-more".into(), names: None, efforts: None, accounts: Some(vec!["Huge".into()]) }));
+    assert!(!account(&w, "Huge").catalog.models.contains_key("one-more"));
+    // One it has, listed or named by hand, is still changed.
+    w.ok(w.member(), account_set("Huge", "model-0011", true));
+    w.ok(w.member(), account_set("Huge", "by-hand-005", true));
+}
+
+/// [`a_models_switch_on_a_400_model_provider_is_quick`], of as many found
+/// models as a catalog holds.
+#[test]
+fn a_models_switch_on_a_provider_at_the_bound_is_quick() {
+    let mut w = World::new();
+    every_harness(&mut w);
+    let on: Vec<String> = (0..199).map(|n| format!("model-{n:04}")).collect();
+    w.ok(w.member(), api_provider("Big", pill_proto::api::ApiWire::OpenaiCompatible, Some(&["opencode"]), &on.iter().map(String::as_str).collect::<Vec<_>>()));
+    let found = listing(pill_proto::catalog::DISCOVERED_MOST);
+    let start = std::time::Instant::now();
+    lists(&mut w, "Big", &found);
+    let looked = start.elapsed();
+    let mut took: Vec<std::time::Duration> = (0..20)
+        .map(|n| {
+            let start = std::time::Instant::now();
+            w.ok(w.member(), account_set("Big", "model-0999", n % 2 == 0));
+            start.elapsed()
+        })
+        .collect();
+    took.sort();
+    eprintln!("{} models: listed in {looked:?}; account.set_model median {:?}, slowest {:?}", found.len(), took[10], took[19]);
+    assert!(took[10] < std::time::Duration::from_secs(2), "{:?}", took[10]);
+}

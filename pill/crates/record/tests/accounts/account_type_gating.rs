@@ -660,3 +660,31 @@ fn a_refusal_quoting_codexs_own_hidden_name_for_a_model_is_learned_under_it() {
     assert_eq!((entry.id.as_str(), entry.enabled, entry.learned_hidden), ("codex-terra", false, true), "{entry:?}");
     assert!(thread_with(&mut w, "gpt-6.1-terra", Some("codex")).is_err());
 }
+
+/// One kept only for its refusal is not a member's, and counts as none of
+/// those named by hand: made theirs, it does, so not past as many as there
+/// may be.
+#[test]
+fn a_learned_hidden_refusal_is_not_made_a_members_past_as_many_as_there_may_be() {
+    let mut w = world();
+    named_for_codex(&mut w);
+    router(&mut w);
+    codex_sign_in(&mut w, &["gpt-6-sol"]);
+    discovered_hiding(&mut w, &["gpt-6-sol"], &["gpt-6.1-terra"]);
+    let terra: ThreadId = made(&thread_with(&mut w, "gpt-6.1-terra", Some("codex")).unwrap());
+    fails(&mut w, &terra, REFUSED);
+    // Its models cannot be listed now, so they are named by hand: as many as there may be.
+    w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: "Codex".into(), models: Vec::new(), error: Some("no answer".into()), hidden: Vec::new() })).unwrap();
+    let by_hand: Vec<String> = (0..pill_proto::catalog::CATALOG_MOST).map(|n| format!("by-hand-{n:03}")).collect();
+    models_set(&mut w, &by_hand.iter().map(String::as_str).chain(["gpt-6-sol"]).collect::<Vec<_>>());
+    let was = account(&w, "Codex").catalog;
+    assert_eq!((was.custom_count(), was.models["gpt-6.1-terra"].learned_hidden), (pill_proto::catalog::CATALOG_MOST, true));
+    let turn_on = Command::AccountSetModel(AccountSetModel { account: "Codex".into(), model: "gpt-6.1-terra".into(), id: None, enabled: Some(true), caps: None, display_name: None });
+    assert_eq!(w.refused(w.member(), turn_on.clone()), Rejected::Invalid { reason: "an account has at most 400 custom models".into() });
+    assert_eq!(account(&w, "Codex").catalog, was);
+    // One fewer: it is the member's from then.
+    w.ok(w.member(), Command::AccountRemoveModel(AccountRemoveModel { account: "Codex".into(), model: "by-hand-000".into() }));
+    w.ok(w.member(), turn_on);
+    let entry = &account(&w, "Codex").catalog.models["gpt-6.1-terra"];
+    assert!(entry.enabled && !entry.learned_hidden, "{entry:?}");
+}

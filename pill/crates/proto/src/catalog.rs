@@ -22,15 +22,22 @@
 //! subscription serves, else the workspace's default model
 //! ([`auto_model`]), at `low` for naming and `medium` for memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::Millis;
 
-/// The most models one account's catalog holds.
+/// The most models named by hand one account's catalog holds, the most a
+/// harness's own list gives, and the most hidden slugs kept
+/// ([`Discovery::hidden`]). What a provider lists is kept beside them, under
+/// a bound of its own ([`DISCOVERED_MOST`]).
 pub const CATALOG_MOST: usize = 400;
+/// The most models found in a provider's own list one account's catalog
+/// holds ([`ModelSource::Discovered`]). They never take the place of one
+/// named by hand ([`CATALOG_MOST`]).
+pub const DISCOVERED_MOST: usize = 1000;
 /// The longest display name kept.
 pub const DISPLAY_NAME_MOST: usize = 120;
 /// The largest context window taken, in tokens.
@@ -303,9 +310,13 @@ pub struct Discovery {
     /// Why it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<String>,
-    /// How many models were listed.
+    /// How many of the models listed the catalog took.
     #[serde(default)]
     pub found: u32,
+    /// How many models were listed, where that is more than the catalog
+    /// took (`found`, bounded by [`DISCOVERED_MOST`]). None: it took each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
     /// The models the subscription listed but hides from its pickers
     /// (Codex's `visibility: hide`), by name: never offered here, but its
     /// plan serves them, so a harness on the sign-in is not kept from one
@@ -322,6 +333,15 @@ pub struct Catalog {
     /// The last look for its models. None: never looked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<Discovery>,
+}
+
+/// What [`Catalog::merge_counted`] made of a list, each model counted once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MergeStats {
+    /// Those the catalog took: found, or named by hand and listed too.
+    pub kept: usize,
+    /// Those listed.
+    pub listed: usize,
 }
 
 /// The longest refusal kept with a model ([`CatalogModel::refused`]).
@@ -556,10 +576,11 @@ impl Catalog {
     /// [`REFUSED_MOST`] characters): named by hand, so a later listing,
     /// which leaves hidden models out, keeps it. Whether anything changed:
     /// a model the catalog has ([`Self::refuse`] is for that), an `id` the
-    /// plan does not hide, and a catalog that is full change nothing.
+    /// plan does not hide, and a catalog with [`CATALOG_MOST`] models named
+    /// by hand, those kept so among them, change nothing.
     pub fn refuse_hidden(&mut self, name: &str, id: &str, why: &str, format: &str) -> bool {
         let hidden = self.discovery.as_ref().is_some_and(|d| d.hidden.iter().any(|h| h == id));
-        if !hidden || self.models.contains_key(name) || self.models.len() >= CATALOG_MOST {
+        if !hidden || self.models.contains_key(name) || self.models.values().filter(|m| m.source == ModelSource::Custom).count() >= CATALOG_MOST {
             return false;
         }
         let mut m = entry(id, ModelSource::Custom, false, None, format);
@@ -567,6 +588,19 @@ impl Catalog {
         m.learned_hidden = true;
         self.models.insert(name.to_owned(), m);
         true
+    }
+
+    /// How many of its models were found in its provider's own list: at most
+    /// [`DISCOVERED_MOST`].
+    pub fn discovered_count(&self) -> usize {
+        self.models.values().filter(|m| m.source == ModelSource::Discovered).count()
+    }
+
+    /// How many of its models a member named by hand: at most
+    /// [`CATALOG_MOST`]. One kept only for its refusal
+    /// ([`CatalogModel::learned_hidden`]) is not a member's.
+    pub fn custom_count(&self) -> usize {
+        self.models.values().filter(|m| m.source == ModelSource::Custom && !m.learned_hidden).count()
     }
 
     /// What the account serves: each model that is on, by its name there.
@@ -628,24 +662,50 @@ impl Catalog {
     /// ([`CatalogModel::learned_hidden`]) that it lists is listed from then.
     /// A provider's name kept that would show two models alike is dropped
     /// ([`Catalog::named_apart`]). An empty list changes nothing.
+    ///
+    /// At most [`DISCOVERED_MOST`] found models are kept, the first listed
+    /// ([`Self::merge_counted`] says how many were left out).
     pub fn merge(&mut self, found: &[FoundModel], subscription: bool, format: &str) {
+        self.merge_counted(found, subscription, format);
+    }
+
+    /// [`Self::merge`], and how many models were listed and taken. A
+    /// provider's model named by hand takes none of the
+    /// [`DISCOVERED_MOST`] places and is never left out, wherever it is
+    /// listed; a subscription's listed past them stays named by hand, as it
+    /// was.
+    pub fn merge_counted(&mut self, found: &[FoundModel], subscription: bool, format: &str) -> MergeStats {
         if found.is_empty() {
-            return;
+            return MergeStats::default();
         }
-        // Each found model under the name it has here.
+        // The first model here of each id, by name.
+        let mut by_id: HashMap<&str, &str> = HashMap::with_capacity(self.models.len());
+        for (name, m) in &self.models {
+            by_id.entry(m.id.as_str()).or_insert(name.as_str());
+        }
+        // Each found model under the name it has here, those past the bound
+        // left out.
+        let mut listed: HashSet<String> = HashSet::with_capacity(found.len());
         let mut named: Vec<(String, &FoundModel, String)> = Vec::new();
-        for f in found.iter().take(CATALOG_MOST) {
+        let mut discovered = 0;
+        for f in found {
             let id = if f.id.trim().is_empty() { f.name.clone() } else { f.id.clone() };
-            let name = if self.models.contains_key(&f.name) {
-                f.name.clone()
-            } else {
-                self.models.iter().find(|(_, m)| m.id == id).map(|(n, _)| n.clone()).unwrap_or_else(|| f.name.clone())
-            };
-            if !named.iter().any(|(n, _, _)| *n == name) {
-                named.push((name, f, id));
+            let name = if self.models.contains_key(&f.name) { f.name.as_str() } else { by_id.get(id.as_str()).copied().unwrap_or(f.name.as_str()) };
+            if !listed.insert(name.to_owned()) {
+                continue;
             }
+            let by_hand = !subscription && self.models.get(name).is_some_and(|m| m.source == ModelSource::Custom);
+            if !by_hand {
+                if discovered >= DISCOVERED_MOST {
+                    continue;
+                }
+                discovered += 1;
+            }
+            named.push((name.to_owned(), f, id));
         }
-        self.models.retain(|name, m| m.source == ModelSource::Custom || named.iter().any(|(n, _, _)| n == name));
+        let stats = MergeStats { kept: named.len(), listed: listed.len() };
+        let kept: HashSet<&str> = named.iter().map(|(name, ..)| name.as_str()).collect();
+        self.models.retain(|name, m| m.source == ModelSource::Custom || kept.contains(name.as_str()));
         for (name, f, id) in named {
             let display = f.display_name.as_deref().map(|d| d.chars().take(DISPLAY_NAME_MOST).collect::<String>()).filter(|d| !d.trim().is_empty());
             let fresh = found_entry(f, &id, display.clone(), format);
@@ -701,9 +761,6 @@ impl Catalog {
                     }
                 }
                 None => {
-                    if self.models.len() >= CATALOG_MOST {
-                        continue;
-                    }
                     let mut fresh = fresh;
                     fresh.enabled = subscription;
                     self.models.insert(name, fresh);
@@ -711,6 +768,7 @@ impl Catalog {
             }
         }
         self.named_apart();
+        stats
     }
 
     /// A discovered model's display name that would show it like another
@@ -722,10 +780,18 @@ impl Catalog {
     /// named by hand) is never dropped.
     fn named_apart(&mut self) {
         let fold = |s: &str| s.trim().to_lowercase();
-        let all: Vec<(String, String, String, Option<String>)> = self.models.iter().map(|(n, m)| (n.clone(), fold(n), fold(&m.id), m.display_name.as_deref().map(fold).filter(|d| !d.is_empty()))).collect();
-        for (name, model) in self.models.iter_mut().filter(|(_, m)| m.source == ModelSource::Discovered) {
-            let Some(shown) = model.display_name.as_deref().map(fold).filter(|d| !d.is_empty()) else { continue };
-            if all.iter().filter(|(n, ..)| n != name).any(|(_, n, id, d)| *n == shown || *id == shown || d.as_ref() == Some(&shown)) {
+        let shown = |m: &CatalogModel| m.display_name.as_deref().map(fold).filter(|d| !d.is_empty());
+        // How many models each name, id and display name is of: one that is
+        // two of these for the same model counts once.
+        let mut of: HashMap<String, usize> = HashMap::with_capacity(self.models.len() * 2);
+        for (name, m) in &self.models {
+            for said in HashSet::from([Some(fold(name)), Some(fold(&m.id)), shown(m)]).into_iter().flatten() {
+                *of.entry(said).or_default() += 1;
+            }
+        }
+        for model in self.models.values_mut().filter(|m| m.source == ModelSource::Discovered) {
+            // One of them is this model's own.
+            if shown(model).is_some_and(|d| of.get(&d).is_some_and(|n| *n > 1)) {
                 model.display_name = None;
             }
         }
@@ -1692,7 +1758,7 @@ mod tests {
         let mut catalog = Catalog::seeded(&BTreeMap::from([("gpt-6-sol".to_owned(), String::new())]), ModelSource::Discovered, "responses");
         // Nothing hidden yet: nothing to keep.
         assert!(!catalog.refuse_hidden("gpt-6.1-terra", "gpt-6.1-terra", REFUSED_BY_PLAN, "responses"));
-        catalog.discovery = Some(Discovery { at: 1, ok: true, cause: None, found: 1, hidden: vec!["codex-terra".into()] });
+        catalog.discovery = Some(Discovery { at: 1, ok: true, cause: None, found: 1, total: None, hidden: vec!["codex-terra".into()] });
         // A slug the plan does not hide, and a model the catalog has, are not kept this way.
         assert!(!catalog.refuse_hidden("spoofed", "spoofed", REFUSED_BY_PLAN, "responses"));
         assert!(!catalog.refuse_hidden("gpt-6-sol", "codex-terra", REFUSED_BY_PLAN, "responses"));
@@ -1721,7 +1787,7 @@ mod tests {
 
     #[test]
     fn a_refused_hidden_model_is_dropped_on_sign_in_by_who_kept_it_not_by_what_is_hidden_now() {
-        let hiding = |slugs: &[&str]| Some(Discovery { at: 1, ok: true, cause: None, found: 1, hidden: slugs.iter().map(|s| (*s).to_owned()).collect() });
+        let hiding = |slugs: &[&str]| Some(Discovery { at: 1, ok: true, cause: None, found: 1, total: None, hidden: slugs.iter().map(|s| (*s).to_owned()).collect() });
         // Learned, and the plan no longer hides it by sign-in: still dropped, never opened in the pickers.
         let mut learned = Catalog::seeded(&BTreeMap::from([("gpt-6-sol".to_owned(), String::new())]), ModelSource::Discovered, "responses");
         learned.discovery = hiding(&["codex-terra"]);
@@ -1766,6 +1832,148 @@ mod tests {
         assert!(provider.refuse_hidden("gpt-6.1-terra", "codex-terra", REFUSED_BY_PLAN, "responses"));
         provider.merge(&[FoundModel { name: "codex-terra".into(), ..FoundModel::default() }], false, "responses");
         assert!(!provider.models["gpt-6.1-terra"].learned_hidden);
+    }
+
+    fn listing(n: usize) -> Vec<FoundModel> {
+        (0..n).map(|i| found(&format!("model-{i:04}"))).collect()
+    }
+
+    #[test]
+    fn a_long_list_is_kept_whole() {
+        let mut c = Catalog::default();
+        assert_eq!(c.merge_counted(&listing(491), false, "responses"), MergeStats { kept: 491, listed: 491 });
+        assert_eq!((c.discovered_count(), c.custom_count(), c.models.len()), (491, 0, 491));
+        // Listed again, one of them twice: each counted once.
+        let mut again = listing(491);
+        again.push(found("model-0007"));
+        assert_eq!(c.merge_counted(&again, false, "responses"), MergeStats { kept: 491, listed: 491 });
+        assert_eq!(c.merge_counted(&[], false, "responses"), MergeStats::default());
+        assert_eq!(c.discovered_count(), 491, "an empty list changes nothing");
+    }
+
+    #[test]
+    fn a_list_past_the_bound_never_takes_the_place_of_a_model_named_by_hand() {
+        let mut c = Catalog::default();
+        let past = format!("model-{:04}", DISCOVERED_MOST + 50);
+        // One it lists past the bound (under a name of the member's), one
+        // it lists within it, one it does not list, and one of its caps set.
+        c.models.insert("mine".into(), entry(&past, ModelSource::Custom, true, None, "responses"));
+        c.models.insert("model-0003".into(), entry("model-0003", ModelSource::Custom, false, Some("Three".into()), "responses"));
+        c.models.insert("elsewhere".into(), entry("custom/elsewhere", ModelSource::Custom, true, None, "responses"));
+        let set = format!("model-{:04}", DISCOVERED_MOST + 60);
+        let mut by_member = entry(&set, ModelSource::Custom, true, None, "responses");
+        by_member.apply_patch(&ModelCapsPatch { context_window: Some(64_000), ..Default::default() });
+        c.models.insert(set.clone(), by_member);
+        let elsewhere = c.models["elsewhere"].clone();
+
+        let mut list = listing(DISCOVERED_MOST + 150);
+        for f in &mut list {
+            f.display_name = Some(format!("Shown {}", f.name));
+            f.context_window = Some(123_456);
+            f.efforts = vec!["low".into(), "high".into()];
+        }
+        // The three listed that are named by hand take no place.
+        for _ in 0..2 {
+            assert_eq!(c.merge_counted(&list, false, "responses"), MergeStats { kept: DISCOVERED_MOST + 3, listed: DISCOVERED_MOST + 150 });
+            assert_eq!((c.discovered_count(), c.custom_count()), (DISCOVERED_MOST, 4));
+        }
+        let mine = &c.models["mine"];
+        assert_eq!((mine.source, mine.enabled, mine.id.as_str(), mine.caps.context_window), (ModelSource::Custom, true, past.as_str(), Some(123_456)));
+        assert_eq!((mine.display_name.clone(), mine.efforts.clone()), (Some(format!("Shown {past}")), vec!["low".to_owned(), "high".to_owned()]));
+        assert!(!c.models.contains_key(&past), "it is the one named by hand");
+        let three = &c.models["model-0003"];
+        assert_eq!((three.source, three.enabled, three.display_name.as_deref(), three.caps.context_window), (ModelSource::Custom, false, Some("Three"), Some(123_456)));
+        assert_eq!((c.models[&set].caps.context_window, c.models[&set].efforts.len()), (Some(64_000), 2), "caps a member set stay");
+        assert_eq!(c.models["elsewhere"], elsewhere);
+        // The first listed are the ones kept: one place on for the one named by hand among them.
+        assert!(c.models.contains_key(&format!("model-{DISCOVERED_MOST:04}")) && !c.models.contains_key(&format!("model-{:04}", DISCOVERED_MOST + 1)));
+
+        // None named by hand is listed: kept is the bound.
+        let mut bare = Catalog::default();
+        bare.models.insert("elsewhere".into(), elsewhere);
+        assert_eq!(bare.merge_counted(&list, false, "responses"), MergeStats { kept: DISCOVERED_MOST, listed: DISCOVERED_MOST + 150 });
+        assert_eq!((bare.discovered_count(), bare.custom_count()), (DISCOVERED_MOST, 1));
+    }
+
+    #[test]
+    fn a_subscriptions_list_past_the_bound_leaves_a_model_named_by_hand_as_it_was() {
+        let mut c = Catalog::default();
+        let past = format!("model-{:04}", DISCOVERED_MOST + 50);
+        for name in ["model-0003", past.as_str()] {
+            c.models.insert(name.into(), entry(name, ModelSource::Custom, true, None, "responses"));
+        }
+        let was = c.models[&past].clone();
+        assert_eq!(c.merge_counted(&listing(DISCOVERED_MOST + 150), true, "responses"), MergeStats { kept: DISCOVERED_MOST, listed: DISCOVERED_MOST + 150 });
+        assert_eq!(c.models["model-0003"].source, ModelSource::Discovered, "listed within it: its own from then");
+        assert_eq!(c.models[&past], was);
+        assert_eq!((c.discovered_count(), c.custom_count()), (DISCOVERED_MOST, 1));
+    }
+
+    #[test]
+    fn a_look_says_how_many_were_listed_only_where_some_were_left_out() {
+        let whole = Discovery { at: 1, ok: true, cause: None, found: 491, total: None, hidden: Vec::new() };
+        let json = serde_json::to_value(&whole).unwrap();
+        assert_eq!(json, serde_json::json!({ "at": 1, "ok": true, "found": 491 }));
+        assert_eq!(serde_json::from_value::<Discovery>(json).unwrap(), whole, "one written before there was a total reads as whole");
+        let cut = Discovery { found: 1000, total: Some(1200), ..whole };
+        let json = serde_json::to_value(&cut).unwrap();
+        assert_eq!(json["total"], 1200);
+        assert_eq!(serde_json::from_value::<Discovery>(json).unwrap(), cut);
+    }
+
+    #[test]
+    fn found_models_never_keep_a_hidden_ones_refusal_out() {
+        let mut c = Catalog::default();
+        c.merge(&listing(DISCOVERED_MOST), true, "responses");
+        assert_eq!(c.discovered_count(), DISCOVERED_MOST);
+        c.discovery = Some(Discovery { at: 1, ok: true, cause: None, found: 1, total: None, hidden: vec!["codex-terra".into(), "codex-luna".into()] });
+        assert!(c.refuse_hidden("terra", "codex-terra", REFUSED_BY_PLAN, "responses"));
+        assert_eq!(c.custom_count(), 0, "not a member's");
+        // As many named by hand as there may be, that one among them: no more.
+        for i in 1..CATALOG_MOST {
+            c.models.insert(format!("by-hand-{i}"), entry("m", ModelSource::Custom, true, None, ""));
+        }
+        assert!(!c.refuse_hidden("luna", "codex-luna", REFUSED_BY_PLAN, "responses"));
+    }
+
+    #[test]
+    fn a_name_is_dropped_only_where_another_model_has_it() {
+        // Each model held against every other, as it is said to be.
+        let by_pairs = |c: &Catalog| -> BTreeMap<String, Option<String>> {
+            let fold = |s: &str| s.trim().to_lowercase();
+            let clashes = |name: &str, shown: &str| c.models.iter().filter(|(n, _)| n.as_str() != name).any(|(n, m)| fold(n) == shown || fold(&m.id) == shown || m.display_name.as_deref().map(fold).as_deref() == Some(shown));
+            c.models
+                .iter()
+                .map(|(n, m)| {
+                    let drop = m.source == ModelSource::Discovered && m.display_name.as_deref().map(fold).filter(|d| !d.is_empty()).is_some_and(|d| clashes(n, &d));
+                    (n.clone(), m.display_name.clone().filter(|_| !drop))
+                })
+                .collect()
+        };
+        let mut c = Catalog::default();
+        for (name, id, shown, source) in [
+            ("a", "id-a", Some(" B "), ModelSource::Discovered),        // another's name
+            ("b", "id-b", Some("ID-C"), ModelSource::Discovered),       // another's id
+            ("c", "id-c", Some("Twin"), ModelSource::Discovered),       // another's display name
+            ("d", "id-d", Some("twin"), ModelSource::Discovered),       // and that one
+            ("e", "id-e", Some("E"), ModelSource::Discovered),          // its own name
+            ("f", "id-f", Some("ID-F"), ModelSource::Discovered),       // its own id
+            ("g", "g", Some("g"), ModelSource::Discovered),             // all three its own
+            ("h", "id-h", Some("Alone"), ModelSource::Discovered),      // no one's
+            ("i", "id-i", Some("  "), ModelSource::Discovered),         // blank
+            ("j", "id-j", Some("  "), ModelSource::Discovered),         // blank too
+            ("k", "id-k", None, ModelSource::Discovered),               // none
+            ("l", "id-l", Some("a"), ModelSource::Custom),              // a member's: another's name
+            ("m", "id-m", Some("My M"), ModelSource::Custom),           // a member's
+            ("n", "id-n", Some("my m"), ModelSource::Discovered),       // a member's display name
+        ] {
+            c.models.insert(name.into(), entry(id, source, true, shown.map(str::to_owned), "responses"));
+        }
+        let wanted = by_pairs(&c);
+        c.named_apart();
+        assert_eq!(c.models.iter().map(|(n, m)| (n.clone(), m.display_name.clone())).collect::<BTreeMap<_, _>>(), wanted);
+        let dropped: Vec<&str> = c.models.iter().filter(|(_, m)| m.display_name.is_none()).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(dropped, ["a", "b", "c", "d", "k", "n"]);
     }
 
     #[test]

@@ -206,7 +206,7 @@ pub(crate) fn model_accounts_changed(ctx: &mut Ctx, model: &Model, served_by: &[
             }
             Some(entry) => entry.enabled = false,
             None if given => {
-                if full || row.catalog.models.len() >= pill_proto::catalog::CATALOG_MOST || no_hand_added(before, [name]).is_err() {
+                if full || row.catalog.custom_count() >= pill_proto::catalog::CATALOG_MOST || no_hand_added(before, [name]).is_err() {
                     continue;
                 }
                 let by_hand: BTreeMap<String, String> = [(name.to_owned(), named)].into();
@@ -2856,8 +2856,14 @@ fn set_model(ctx: &mut Ctx, row: &Account, model: &str, id: Option<String>, enab
         None => None,
     };
     let mut catalog = catalog_of(row);
+    // What its provider lists never counts: only the models named by hand.
+    let full = catalog.custom_count() >= pill_proto::catalog::CATALOG_MOST;
+    let too_many = || invalid(format!("an account has at most {} custom models", pill_proto::catalog::CATALOG_MOST));
     match catalog.models.get_mut(model) {
         Some(entry) => {
+            if entry.learned_hidden && full {
+                return too_many();
+            }
             // A member's change makes one kept only for its provider's
             // refusal of a hidden model theirs: kept on a sign-in again.
             entry.learned_hidden = false;
@@ -2880,8 +2886,8 @@ fn set_model(ctx: &mut Ctx, row: &Account, model: &str, id: Option<String>, enab
         }
         None => {
             no_hand_added(row, [model])?;
-            if catalog.models.len() >= pill_proto::catalog::CATALOG_MOST {
-                return invalid(format!("an account has at most {} models", pill_proto::catalog::CATALOG_MOST));
+            if full {
+                return too_many();
             }
             let id = match id {
                 Some(id) => id,
@@ -3519,8 +3525,10 @@ pub(crate) fn hub_harness_models_discovered(ctx: &mut Ctx, a: &HarnessModelsDisc
 }
 
 /// What an account's subscription or provider listed, merged into its
-/// catalog: a subscription's on, a provider's offered off. A failure keeps
-/// the models it has, and says why.
+/// catalog: a subscription's on, a provider's offered off, and how many it
+/// listed said where the catalog holds no more
+/// ([`pill_proto::catalog::DISCOVERED_MOST`]). A failure keeps the models it
+/// has, and says why.
 pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Output> {
     let Some(row) = ctx.get::<Account>(&a.account)? else {
         return skipped("it is gone");
@@ -3531,7 +3539,6 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
         .iter()
         .filter(|f| !f.name.trim().is_empty() && f.name.trim() == f.name && f.name.chars().count() <= 200 && !f.name.chars().any(char::is_control))
         .filter(|f| f.id.trim().is_empty() || pill_proto::api::check_model_id(&f.id).is_ok())
-        .take(pill_proto::catalog::CATALOG_MOST)
         .cloned()
         .collect();
     let error = match (&a.error, found.is_empty()) {
@@ -3546,7 +3553,7 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
             let mut row = row;
             // What was hidden before is kept with the models: still served.
             let hidden = row.catalog.discovery.as_ref().map(|d| d.hidden.clone()).unwrap_or_default();
-            row.catalog.discovery = Some(Discovery { at: now, ok: false, cause: Some(cause.clone()), found: 0, hidden });
+            row.catalog.discovery = Some(Discovery { at: now, ok: false, cause: Some(cause.clone()), found: 0, total: None, hidden });
             ctx.put(&mut row)?;
             ctx.emit(EventKind::AccountUpdated, ctx::row_ref(&row), json!({ "discovery": row.catalog.discovery }));
             Ok(Output::Done)
@@ -3559,7 +3566,7 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
             }
             // A sign-in's subscription lists what it serves (on); an API
             // provider or key account only offers (off).
-            catalog.merge(&found, row.kind == AccountKind::SignIn && row.api.is_none(), &format);
+            let stats = catalog.merge_counted(&found, row.kind == AccountKind::SignIn && row.api.is_none(), &format);
             let mut hidden: Vec<String> = a
                 .hidden
                 .iter()
@@ -3569,8 +3576,8 @@ pub(crate) fn hub_models_discovered(ctx: &mut Ctx, a: &ModelsDiscovered) -> R<Ou
             hidden.sort();
             hidden.dedup();
             hidden.truncate(pill_proto::catalog::CATALOG_MOST);
-            catalog.discovery = Some(Discovery { at: now, ok: true, cause: None, found: found.len() as u32, hidden });
-            let said = json!({ "found": found.len(), "on": catalog.enabled().len() });
+            catalog.discovery = Some(Discovery { at: now, ok: true, cause: None, found: stats.kept as u32, total: (stats.listed > stats.kept).then_some(stats.listed as u32), hidden });
+            let said = json!({ "found": stats.kept, "on": catalog.enabled().len() });
             let before = catalog_of(&row);
             let out = match change_catalog(ctx, &row.name, catalog, said)? {
                 Output::Skipped { .. } => Output::Done,
