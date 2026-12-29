@@ -165,6 +165,7 @@ const EXEMPT = new Map([
   ["design/chat.css :: .s10k .rn[data-cont]>.by", "a continued message's sender, at its row's start"],
   ['design/composer-next.css :: .bd .app.r27>.th[data-pw~="le389.98"]:not([data-pw~="le359.98"])>.cmp>form.comp>.comp-bar:has(>.comp-r>.u-mp-chip)>.sendc>.snd-st>.snd-l', "a narrow pane's Steer beside a model's chip, its word given way to its arrow"],
   ["design/composer-superpowers.css :: .phn .pm-a>.pm-rm>span", "the phone paste editor's Remove, its word beside its icon"],
+  ["design/mobile-bar-line.css :: .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]>.sy-st", "the narrowest phone's sync word on Home's Queue, before All projects, never at its bar's end"],
   ["design/places.css :: .plc .ppw", "Places' table words at a width"],
   ["design/places.css :: .plc .ptb:is(.nds,.dev) thead", "Places' table head at a width"],
   ["design/places.css :: .plc .ptb.sbx thead", "Places' table head at a width"],
