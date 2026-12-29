@@ -2679,8 +2679,10 @@ mod tests {
     #[tokio::test]
     async fn a_hub_whose_record_was_not_put_back_says_so_as_it_refuses_to_start() {
         let mut w = World::new("left").await;
-        w.record = Record::stopped();
+        // Copied first: a record let go of closes its databases in its own
+        // time, and their `-wal` could go from under the copy.
         let (copy, copy_at) = w.copied();
+        w.record = Record::stopped();
         let aside = pill_watchdog::failed_folder(&w.dir, "0.2.0", copy_at + 1);
         let pending: pill_watchdog::Pending = serde_json::from_value(json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [], "snapshot": copy, "at": copy_at })).unwrap();
         let marked = pill_watchdog::rollback_marker(&pending, "/healthz said nothing", &aside, || "r0".into());
