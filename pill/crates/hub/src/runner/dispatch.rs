@@ -469,6 +469,10 @@ pub(crate) struct DispatchPreps {
     /// What is kept for turns that wait to be sent, none of them in
     /// `flight`: only where something was held.
     waiting: HashMap<ThreadId, Waiting>,
+    /// The threads whose turn the record had only then started (`fresh`) as
+    /// it ran out of looks ([`UNREAD_MOST`]): the next look at it, whatever
+    /// asks for it, is told so, once.
+    rested_fresh: std::collections::HashSet<ThreadId>,
     pub(super) hops: HashMap<ThreadId, TurnHops>,
     /// Rises with each preparation: one done late, let go of since, is
     /// told apart from the one under way.
@@ -487,6 +491,7 @@ impl Default for DispatchPreps {
         DispatchPreps {
             flight: HashMap::new(),
             waiting: HashMap::new(),
+            rested_fresh: std::collections::HashSet::new(),
             hops: HashMap::new(),
             generation: 0,
             room: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -533,6 +538,11 @@ impl DispatchPreps {
         };
         held.push(HeldEvent { event, on_disk: None });
         None
+    }
+
+    /// `thread`'s turn ended: the next is not the one that rested.
+    pub(super) fn rested_turn_ended(&mut self, thread: &ThreadId) {
+        self.rested_fresh.remove(thread);
     }
 
     /// The turn kept here for `thread`, and whether its node was sent it
@@ -2550,6 +2560,10 @@ impl Runner {
     /// lease or a sandbox come, a reconcile, a retry) reads nothing and
     /// starts nothing: the one under way answers for both.
     pub(super) async fn dispatch(&mut self, thread: &ThreadId, runs: Option<Runs>, fresh: bool) {
+        // Taken by whatever looks first, never brought by the look its rest
+        // ends in: that one may come once another handed the turn, and
+        // would then end it as one the record started with nothing to run.
+        let fresh = self.chunked.preps.rested_fresh.remove(thread) || fresh;
         if self.chunked.preps.join(thread, runs.as_ref(), fresh) {
             return;
         }
@@ -2873,6 +2887,9 @@ impl Runner {
         ask.unread += 1;
         if ask.unread > UNREAD_MOST {
             eprintln!("pill-hub: thread {thread}'s turn could not be made ready {UNREAD_MOST} times ({why}); looked at again in {} s", UNREAD_REST.as_secs());
+            if ask.fresh {
+                self.chunked.preps.rested_fresh.insert(thread.clone());
+            }
             self.later(look_wait(thread, UNREAD_REST), Msg::LookAgain { thread: thread.clone() });
             return Err(Box::new(ask));
         }

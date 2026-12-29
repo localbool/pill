@@ -3128,6 +3128,7 @@ impl Runner {
                 }
                 if event.kind == EventKind::TurnEnded {
                     crate::rewinds::turn_ended(thread);
+                    self.chunked.preps.rested_turn_ended(thread);
                 }
                 // The turn it was being prepared for is over, or the thread
                 // put away: nothing of it is sent.

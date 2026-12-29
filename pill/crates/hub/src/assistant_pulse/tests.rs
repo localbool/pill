@@ -202,8 +202,12 @@ impl World {
     }
 
     fn went_out(&mut self, thread: &ThreadId, to: ChannelAddress, text: &str) {
+        self.went_out_on(LINE, thread, to, text);
+    }
+
+    fn went_out_on(&mut self, line: &str, thread: &ThreadId, to: ChannelAddress, text: &str) {
         let n = self.n;
-        let delivered = ChannelDelivered { channel: LINE.into(), thread: Some(thread.clone()), send: format!("s{n}"), sent: 1, to: Some(to), ids: vec![format!("m{n}")], previews: vec![text.into()] };
+        let delivered = ChannelDelivered { channel: line.into(), thread: Some(thread.clone()), send: format!("s{n}"), sent: 1, to: Some(to), ids: vec![format!("m{n}")], previews: vec![text.into()] };
         self.apply(&Actor::Hub, Command::HubChannelDelivered(delivered));
     }
 
@@ -775,6 +779,86 @@ async fn a_send_from_the_owners_own_chat_to_someone_out_of_view_counts_as_writte
         w.says("Owner", "Owner", "and lunch?").await;
         w.answers("Owner", "Lunch at one").await;
         has(&w.told("Tara"), &["Lunch at one"]);
+    }
+}
+
+/// What the owner is sent on a line of his own is sent to him, though his
+/// contact does not name his address there: his In-app line, one that
+/// reaches only his and says no address but its own, one added since his
+/// contact was made. It keeps nothing back, and is told as his answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_to_the_owner_on_any_line_of_his_keeps_nothing_back() {
+    for line in [LINE, "In-app", "Speaker", "Second"] {
+        let mut w = World::new(&format!("own-line-{line}"));
+        let me = w.me.clone();
+        w.apply(&Actor::Hub, Command::HubPluginBuiltIn(crate::in_app::install()));
+        let speaker = PluginOffers { audience: Audience::SelfOnly, addresses: vec!["phone".into()], ..PluginOffers::default() };
+        w.apply(&Actor::Hub, Command::HubPluginBuiltIn(PluginInstall { id: "dev.pill.speaker".into(), name: "Speaker".into(), package: "/hub/plugins/dev.pill.speaker".into(), offers: speaker, ..crate::in_app::install() }));
+        for (name, plugin, own, his) in [("In-app", IN_APP_PLUGIN_ID, None, None), ("Speaker", "dev.pill.speaker", Some("+15550888"), None), ("Second", "dev.pill.sendblue", Some("+15550889"), Some("+15550101"))] {
+            w.apply(&me, Command::ChannelAdd(ChannelAdd { name: name.into(), plugin: Some(plugin.into()), assistant: true, own_address: own.map(phone), member_address: his.map(phone), ..ChannelAdd::default() }));
+        }
+        let row = w.store.find::<Channel>(line).unwrap().unwrap();
+        assert_eq!(row.member_address.is_none(), line == "Speaker", "the premise: {row:?}");
+        let to = row.member_address.or(row.own_address).unwrap();
+        let named = w.store.all::<Contact>().unwrap().iter().any(|c| c.tier() == Tier::Owner && c.addresses.iter().any(|at| at.channel == line));
+        assert_eq!(named, line == LINE, "the premise: his contact names {line}");
+
+        let mine = w.talk("Owner").id;
+        w.says("Owner", "Owner", "what time is dinner?").await;
+        w.went_out_on(line, &mine, to, "Dinner is at eight");
+        w.answers("Owner", "(told him, working notes only)").await;
+        w.now += 10 * MIN;
+        w.says("Owner", "Owner", "and lunch?").await;
+        w.answers("Owner", "Lunch is at one").await;
+        for reader in ["Tara", "Uma"] {
+            let told = w.told(reader);
+            has(&told, &["You: \"Dinner is at eight\"", "You: \"Lunch is at one\""]);
+            lacks(&told, &["working notes only"]);
+        }
+    }
+}
+
+/// Never so on another member's line, his In-app one or any other, nor at
+/// an address another contact is reached at there, though the line gives it
+/// as the owner's: what went there went to someone out of view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_another_members_line_or_to_anothers_address_counts_as_written_to() {
+    for case in ["In-app", "Sam's", "taken"] {
+        let mut w = World::new(&format!("others-line-{case}"));
+        let me = w.me.clone();
+        let sam: MemberId = IdGen::new().id(5);
+        w.apply(&Actor::Hub, Command::HubPluginBuiltIn(crate::in_app::install()));
+        // No command makes a second member: written into the record itself.
+        let Actor::Member { member } = &me else { panic!("a member") };
+        let row = Member { id: sam.clone(), name: "Sam".into(), role: MemberRole::Member, ..w.store.find::<Member>(member.as_str()).unwrap().unwrap() };
+        let raw = rusqlite::Connection::open(w.dir.join("record.db")).unwrap();
+        raw.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        raw.execute("INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) VALUES (?1, 1, 1, 0, ?2, 0)", rusqlite::params![sam.as_str(), serde_json::to_string(&row).unwrap()]).unwrap();
+        let sams = Actor::Member { member: sam.clone() };
+        let (line, to) = match case {
+            "In-app" => {
+                w.apply(&sams, Command::ChannelAdd(ChannelAdd { name: "Sam's app".into(), plugin: Some(IN_APP_PLUGIN_ID.into()), ..ChannelAdd::default() }));
+                ("Sam's app", w.store.find::<Channel>("Sam's app").unwrap().unwrap().member_address.unwrap())
+            }
+            "Sam's" => {
+                w.apply(&sams, Command::ChannelAdd(ChannelAdd { name: "Sam's".into(), plugin: Some("dev.pill.sendblue".into()), assistant: true, member_address: Some(phone("+15550102")), ..ChannelAdd::default() }));
+                ("Sam's", phone("+15550102"))
+            }
+            _ => {
+                w.apply(&me, serde_json::from_value(serde_json::json!({ "name": "channel.update", "args": { "channel": LINE, "member_address": phone(&number("Pia")) } })).unwrap());
+                (LINE, phone(&number("Pia")))
+            }
+        };
+        let row = w.store.find::<Channel>(line).unwrap().unwrap();
+        assert_eq!((row.member.as_ref() == Some(&sam), row.member_address.as_ref()), (case != "taken", Some(&to)), "the premise: {case}");
+
+        let mine = w.talk("Owner").id;
+        w.says("Owner", "Owner", "tell them dinner is off").await;
+        w.went_out_on(line, &mine, to, "canary-sent");
+        w.answers("Owner", "Told them: canary-off").await;
+        let told = w.told("Tara");
+        has(&told, &["tell them dinner is off"]);
+        lacks(&told, &["canary"]);
     }
 }
 

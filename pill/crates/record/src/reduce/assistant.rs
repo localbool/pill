@@ -188,8 +188,12 @@ fn workspace_routine_owns(conn: &rusqlite::Connection, routine: &RoutineId, at: 
 /// whose role is `Owner`, the lowest id among them, so it is the same one
 /// every time. None while there is none.
 pub(crate) fn owner_member(ctx: &Ctx) -> R<Option<MemberId>> {
-    Ok(ctx
-        .list::<Member>("revoked = 0", &[])?
+    owner_member_on(ctx.conn)
+}
+
+/// [`owner_member`], read straight from the record.
+fn owner_member_on(conn: &rusqlite::Connection) -> R<Option<MemberId>> {
+    Ok(ctx::list::<Member>(conn, "revoked = 0", &[])?
         .into_iter()
         .filter(|member| !member.revoked && member.role == MemberRole::Owner)
         .map(|member| member.id)
@@ -6208,6 +6212,9 @@ pub struct HiveView {
     /// side as above; for a contact's, itself and its circle
     /// ([`circle_of`]), the owner's own contact among them.
     pub contacts: std::collections::HashMap<ContactId, Contact>,
+    /// Where the owner is written to on each of his own lines
+    /// ([`owners_own_addresses`]), on his contact or not.
+    pub owners_own: Vec<Address>,
     /// For a contact's turn, the conversations active lately that it may be
     /// told nothing of: with a contact out of its view (read only, private,
     /// blocked, sealed in, out of its circle), or sealed in themselves; one
@@ -6320,7 +6327,36 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
         }
     }
     let members = ctx::list::<Member>(conn, "1", &[])?.into_iter().map(|m| (m.id.clone(), m)).collect();
-    Ok(Some(HiveView { owners: owners_side, siblings, contacts, walled, members }))
+    Ok(Some(HiveView { owners: owners_side, siblings, contacts, owners_own: owners_own_addresses(conn)?, walled, members }))
+}
+
+/// Where a send to the member (`channel.send` to `member`) goes on each of
+/// the owner's own lines: his address there, or, where none is known on a
+/// line that reaches only his, the line's own. His contact may lack it: a
+/// line added since (his In-app one, always) is not put on it.
+///
+/// Only his lines: never another member's (one that names no member is his,
+/// as in `channel::senders_notice_to`). Nor an address another contact is
+/// reached at on that line, which stays theirs (`channel::owner_moved`).
+fn owners_own_addresses(conn: &rusqlite::Connection) -> R<Vec<Address>> {
+    let owner = owner_member_on(conn)?;
+    let others: Vec<Contact> = ctx::list::<Contact>(conn, "1", &[])?.into_iter().filter(|c| c.tier() != Tier::Owner).collect();
+    let mut own = Vec::new();
+    for line in ctx::list::<Channel>(conn, "1", &[])? {
+        if line.member.is_some() && line.member != owner {
+            continue;
+        }
+        let at = match (line.member_address, line.own_address, &line.plugin) {
+            (Some(his), _, _) => his,
+            (None, Some(lines_own), Some(plugin)) if ctx::get::<Plugin>(conn, plugin)?.is_some_and(|plugin| plugin.offers.audience == Audience::SelfOnly) => lines_own,
+            _ => continue,
+        };
+        if others.iter().any(|c| c.addresses.iter().any(|theirs| theirs.channel == line.name && same_handle_text(&theirs.address, &at.address))) {
+            continue;
+        }
+        own.push(Address { channel: line.name, address: at.address, kind: Some(at.kind) });
+    }
+    Ok(own)
 }
 
 /// What decides whose words an assistant thread may be told, as one number
@@ -6330,7 +6366,8 @@ pub(crate) fn hive_view(conn: &rusqlite::Connection, me: &Thread, live: &dyn Fn(
 /// compartment and which of those are sealed, with which of the assistant's
 /// conversations are outside every project (one moved into a project, sealed
 /// or not, or archived, leaves the hive mind), and with whose each line is
-/// (its `member_address`, by which a group's people resolve to the owner).
+/// (its member, and their address there, by which a group's people and what
+/// was sent resolve to the owner).
 /// Never with a thread's words or turns, nor with any other thread: one of
 /// Home's, a helper, a routine's run. A turn prepared on another value
 /// is never handed what was read for it. Zero, at the cost of one row read,
@@ -6375,11 +6412,11 @@ pub(crate) fn access_print(conn: &rusqlite::Connection, row: &Thread) -> R<u64> 
         count += 1;
     }
     said.push_str(&format!("|{count}:{outside}"));
-    let mut stmt = conn.prepare_cached("SELECT id, json_extract(body, '$.member_address') FROM r_channel WHERE gone = 0 ORDER BY id")?;
+    let mut stmt = conn.prepare_cached("SELECT id, COALESCE(json_extract(body, '$.member_address'), json_extract(body, '$.own_address')), json_extract(body, '$.member') FROM r_channel WHERE gone = 0 ORDER BY id")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let (line, whose): (String, Option<String>) = (row.get(0)?, row.get(1)?);
-        said.push_str(&format!("|{line}:{}", whose.unwrap_or_default()));
+        let (line, at, member): (String, Option<String>, Option<String>) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        said.push_str(&format!("|{line}:{}:{}", at.unwrap_or_default(), member.unwrap_or_default()));
     }
     Ok(fnv1a64(said.as_bytes()).max(1))
 }

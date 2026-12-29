@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use pill_proto::transcript::{EntryBody, MessageFrom};
 use pill_proto::wire::{EntryFrame, TurnMark, TurnOutcome};
 use pill_proto::{
-    untrusted, Actor, AssistantNoteId, AssistantNoteListArgs, AssistantNoteRow, AssistantNoteScope, AssistantNoteStatus, ChannelAddress, Contact, ContactId, MemberRole, Millis, Revision, SentMessage, Thread, ThreadId, ThreadOrigin,
+    untrusted, Actor, Address, AssistantNoteId, AssistantNoteListArgs, AssistantNoteRow, AssistantNoteScope, AssistantNoteStatus, ChannelAddress, Contact, ContactId, MemberRole, Millis, Revision, SentMessage, Thread, ThreadId, ThreadOrigin,
     ThreadState, Tier, REDACTED_RECORD_TEXT, SENT_MOST,
 };
 use pill_record::{HiveSibling, HiveView, RecordStore, SqliteStore, StoreError};
@@ -159,7 +159,17 @@ fn address(kind: Option<&str>, at: &str) -> ChannelAddress {
 
 /// Whether `contact` is reached at `to` on `channel`.
 fn reached_at(contact: &Contact, channel: &str, to: &ChannelAddress) -> bool {
-    contact.addresses.iter().any(|at| at.channel == channel && (at.kind.as_deref() == Some("group_id")) == (to.kind == "group_id") && pill_proto::same_handle(&address(at.kind.as_deref(), &at.address), to))
+    among(&contact.addresses, channel, to)
+}
+
+/// Whether a message to `to` on `channel` went to the owner: at an address
+/// of his contact's, or his own on one of his lines.
+fn to_the_owner(view: &HiveView, channel: &str, to: &ChannelAddress) -> bool {
+    among(&view.owners_own, channel, to) || view.contacts.values().any(|c| c.tier() == Tier::Owner && reached_at(c, channel, to))
+}
+
+fn among(addresses: &[Address], channel: &str, to: &ChannelAddress) -> bool {
+    addresses.iter().any(|at| at.channel == channel && (at.kind.as_deref() == Some("group_id")) == (to.kind == "group_id") && pill_proto::same_handle(&address(at.kind.as_deref(), &at.address), to))
 }
 
 /// A name as it is quoted: one line, safe, short.
@@ -226,7 +236,7 @@ fn speaker(view: &HiveView, sibling: &HiveSibling, entry: &EntryBody) -> Speaker
 fn to_its_own(view: &HiveView, sibling: &HiveSibling, sent: &SentMessage) -> bool {
     match &sibling.contact {
         Some(contact) => reached_at(contact, &sent.channel, &sent.to),
-        None => view.contacts.values().any(|c| c.tier() == Tier::Owner && reached_at(c, &sent.channel, &sent.to)),
+        None => to_the_owner(view, &sent.channel, &sent.to),
     }
 }
 
@@ -352,7 +362,7 @@ fn walled_spoke(transcripts: &Transcripts, view: &HiveView, back: Millis) -> Vec
     // Past the most read, each as if it had spoken up to its last word.
     spans.extend(walled.iter().skip(SIBLINGS_MOST).map(|(last, _)| (back, *last)));
     spans.extend(view.walled.iter().flat_map(|row| wrote_to(row, back, |_| true)));
-    let in_view = |sent: &SentMessage| view.contacts.values().any(|c| reached_at(c, &sent.channel, &sent.to));
+    let in_view = |sent: &SentMessage| to_the_owner(view, &sent.channel, &sent.to) || view.contacts.values().any(|c| reached_at(c, &sent.channel, &sent.to));
     spans.extend(view.siblings.iter().filter(|sibling| sibling.contact.is_none()).flat_map(|sibling| wrote_to(&sibling.row, back, |sent| !in_view(sent))));
     spans
 }

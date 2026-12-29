@@ -2166,6 +2166,52 @@ async fn a_turn_that_ran_out_of_looks_is_looked_at_again_after_a_rest() {
     stopped(hub, dir).await;
 }
 
+/// The record lets a thread in on words a stop kept, and its row then cannot
+/// be read for longer than its looks last: the look after its rest still
+/// knows the turn for one only then started, so the words stay held. So
+/// where anything else looks first; and none of it is taken for the next
+/// turn, which runs as ever once the owner writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_words_stay_held_when_their_turn_ran_out_of_looks() {
+    let (hub, owner, dir) = hub_that_runs("unread-held").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    for looked_at in [false, true] {
+        let thread = resting_thread(&hub, &owner, &format!("Held {looked_at}")).await;
+        let gate = dispatch::prep_gate::hold(&thread);
+        say(&hub, &owner, &thread, "begin").await;
+        reading(&gate, 1).await;
+        steer(&hub, &owner, &thread, "and this").await;
+        stop(&hub, &owner, &thread).await;
+        preps(&hub).await;
+        gate.release();
+        node.caught_up(&hub).await;
+        let kept = || hub.transcripts.view(&thread).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept);
+        assert!(kept() && heads(&row_of(&hub, &thread).await) == ["and this"], "the premise: held until someone acts");
+
+        dispatch::prep_gate::hurry(&thread);
+        let looks = usize::from(dispatch::UNREAD_MOST) + 1;
+        dispatch::prep_gate::unreadable(&thread, looks);
+        let wanted = pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: false, move_up_only_if_queued: false };
+        hub.record.hub(format!("let-in-{thread}"), Command::HubTurnWanted(wanted)).await.unwrap();
+        assert!(row_of(&hub, &thread).await.turn.is_some(), "the premise: the record started it");
+        if looked_at {
+            within("its looks run out", || async { (dispatch::prep_gate::unreadable_left(&thread) == 0).then_some(()) }).await;
+            tell(&hub, Msg::Reconcile { node: None, conn: None });
+        }
+        within("its turn is over", || async { row_of(&hub, &thread).await.turn.is_none().then_some(()) }).await;
+        node.caught_up(&hub).await;
+        assert_eq!(dispatch::prep_gate::unreadable_left(&thread), 0);
+        assert!(kept(), "held still");
+        assert_eq!(heads(&row_of(&hub, &thread).await), ["and this"]);
+        assert!(node.starts(&thread).is_empty(), "nothing runs: {:?}", node.told(&thread));
+
+        say(&hub, &owner, &thread, "go on").await;
+        node.started(&thread, 1).await;
+        assert_eq!(node.told(&thread).last().map(String::as_str), Some("start and this"));
+    }
+    stopped(hub, dir).await;
+}
+
 /// A stop as a turn is being prepared stops what the thread's earlier
 /// harnesses still drain, as any stop does: their leases go, and its node
 /// is told.
