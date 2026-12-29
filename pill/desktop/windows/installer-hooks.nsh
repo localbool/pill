@@ -9,8 +9,10 @@ AllowSkipFiles off
 
 ; The list of what is put in, first of all: an installation cut short is undone
 ; by it (pill/desktop/src/shipped.rs). The one that stays, pill-files.json, is
-; among the app's own files; this one goes once they are all there.
-!define PILL_FILES_LIST "${__FILEDIR__}/../resources/pill-files.json"
+; among the app's own files; this one goes once they are all there. Its path has
+; backslashes: makensis on Windows (sign-windows-release.py) finds no file by a
+; slash, and on Linux it takes either.
+!define PILL_FILES_LIST "${__FILEDIR__}\..\resources\pill-files.json"
 
 !macro NSIS_HOOK_PREINSTALL
   File "/oname=pill-files.part.json" "${PILL_FILES_LIST}"

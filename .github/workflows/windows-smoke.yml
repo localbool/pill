@@ -14,6 +14,11 @@ name: windows-smoke
 # that each of the first four ran and passed, so one renamed or left out is a
 # red run too.
 #
+# And the installer's hooks (pill/desktop/windows/installer-hooks.nsh), in a job
+# of their own: compiled by makensis as it is on Windows, and run on a folder
+# with a junction, symbolic links and read-only files in it, none of what the
+# links lead to touched.
+#
 # GitHub's hosted runner alone, so only while the repository is public (Boat
 # has no Windows): private, the job is skipped. It holds no secret and only
 # reads, so a fork's pull request and a bot's run it too.
@@ -32,6 +37,8 @@ on:
       - "pill/desktop/src/update.rs"
       - "pill/desktop/src/win_swap.rs"
       - "pill/crates/platform/src/process/windows.rs"
+      - "pill/desktop/windows/installer-hooks.nsh"
+      - "pill/scripts/tests/build-windows-desktop.sh"
       - "pill/desktop/Cargo.toml"
       - "pill/desktop/Cargo.lock"
       - ".github/workflows/windows-smoke.yml"
@@ -47,6 +54,8 @@ on:
       - "pill/desktop/src/update.rs"
       - "pill/desktop/src/win_swap.rs"
       - "pill/crates/platform/src/process/windows.rs"
+      - "pill/desktop/windows/installer-hooks.nsh"
+      - "pill/scripts/tests/build-windows-desktop.sh"
       - "pill/desktop/Cargo.toml"
       - "pill/desktop/Cargo.lock"
       - ".github/workflows/windows-smoke.yml"
@@ -127,3 +136,21 @@ jobs:
           PILL_REQUIRE_REAL_WINDOWS: "1"
         run: |
           cargo test --locked --manifest-path pill/desktop/Cargo.toml -- win_swap:: swap_dir:: shipped:: single_instance::
+
+  installer:
+    name: Installer hooks (real Windows)
+    if: ${{ !github.event.repository.private }}
+    # NSIS is on this image, and not on windows-latest's (Windows Server 2025).
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      # As above: what is compiled is what is committed.
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What the uninstaller removes, and what it leaves
+        env:
+          PILL_REQUIRE_NSIS_LINKS: "1"
+        run: bash pill/scripts/tests/build-windows-desktop.sh --hooks-only

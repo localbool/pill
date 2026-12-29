@@ -4,7 +4,8 @@
 # folder or a tarball, whatever its case; so does what cannot be read, what
 # names no DLL, a path with no program in it, and another reading by
 # llvm-readobj (stood in for; the real one where LLVM_READOBJ names it). And
-# --check-versioninfo: a program of Pill's that does not say so fails.
+# --check-versioninfo: a program of Pill's that does not say so fails, and with
+# --expected-version one that says another version than the release's.
 #
 #   bash pill/scripts/tests/check-windows-crt.sh
 set -uo pipefail
@@ -164,6 +165,50 @@ open(sys.argv[2], "wb").write(b)
 PY
 exits "a version resource that goes on past its end" 1 --check-versioninfo "$v/pill-new.exe"
 says "  ... said" "a version resource cut short"
+
+# The version it was built for: as a sidecar says it (win_versioninfo.rs, and
+# pill-vm-net's winres), and as Tauri has Pill.exe say it.
+e="$tmp/e"; mkdir -p "$e"
+sidecar() { pe "$e/pill-hub.exe" "${made[@]}" --says "FileDescription=Pill Hub" --says OriginalFilename=pill-hub.exe --says "FileVersion=$1" --says "ProductVersion=$2" KERNEL32.dll; }
+shell() { pe "$e/Pill.exe" "${made[@]}" --says FileDescription=Pill --says "FileVersion=$1" --says "ProductVersion=$2" KERNEL32.dll; }
+for want in 1.2.3 1.2.3-redpill.1; do
+  sidecar 1.2.3.0 "$want"; shell "$want" "$want"
+  exits "programs of $want, held to it" 0 --check-versioninfo --expected-version "$want" "$e"
+  says "  ... said" "2 programs say Pill made them, what they are and their version, $want"
+  exits "  ... given with a v, and first" 0 --expected-version "v$want" --check-versioninfo "$e"
+  tar -czf "$tmp/e.tar.gz" -C "$tmp" e
+  exits "  ... and in a tarball" 0 --check-versioninfo --expected-version "$want" "$tmp/e.tar.gz"
+done
+of() { # name what-it-says version
+  exits "$1" 1 --check-versioninfo --expected-version "$3" "$e"
+  says "  ... said" "$2"
+}
+of "a prerelease's programs are not the release's" "pill-hub.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3'" 1.2.3
+says "  ... Pill.exe neither" "Pill.exe: says its FileVersion is '1.2.3-redpill.1', not '1.2.3.0'"
+of "nor another prerelease's" "pill-hub.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3-redpill.2'" 1.2.3-redpill.2
+says "  ... Pill.exe neither" "Pill.exe: says its ProductVersion is '1.2.3-redpill.1', not '1.2.3-redpill.2'"
+shell 1.2.3 1.2.3
+sidecar 0.0.1.0 1.2.3
+of "a FileVersion left from another build" "pill-hub.exe: says its FileVersion is '0.0.1.0', not '1.2.3.0'" 1.2.3
+exits "  ... and not asked for, passes" 0 --check-versioninfo "$e"
+sidecar 1.2.3.0 0.0.1
+of "a ProductVersion left from another build" "pill-hub.exe: says its ProductVersion is '0.0.1', not '1.2.3'" 1.2.3
+sidecar 1.2.3.1 1.2.3
+of "a FileVersion with a fourth number" "pill-hub.exe: says its FileVersion is '1.2.3.1'" 1.2.3
+pe "$e/pill-hub.exe" "${whole[@]}" KERNEL32.dll
+of "no ProductVersion" "pill-hub.exe: says its ProductVersion is None, not '1.2.3'" 1.2.3
+sidecar 1.2.3.0 1.2.3
+shell 0.0.1 0.0.1
+of "a Pill.exe left from another build" "Pill.exe: says its FileVersion is '0.0.1', not '1.2.3.0'" 1.2.3
+shell 1.2.3 1.2.3
+for no in "" v 1.2 1.2.3.0 1.2.3- 1.2.3+abc "1.2.3 " 01.2.3 1.2.70000 x --check-versioninfo; do
+  exits "--expected-version '$no' is no version" 1 --check-versioninfo --expected-version "$no" "$e"
+  says "  ... said" "--expected-version is MAJOR.MINOR.PATCH"
+done
+exits "--expected-version with none" 1 --check-versioninfo --expected-version
+says "  ... said" "--expected-version needs a version"
+exits "--expected-version alone is refused" 1 --expected-version 1.2.3 "$e"
+says "  ... said" "is read with --check-versioninfo alone"
 
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

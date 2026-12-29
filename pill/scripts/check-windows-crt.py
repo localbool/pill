@@ -2,7 +2,7 @@
 """Checks the programs and libraries shipped for Windows: none needs a C runtime
 DLL, and none is one Pill never ships.
 
-    python3 -I pill/scripts/check-windows-crt.py [--readobj <llvm-readobj>] [--check-versioninfo] <path>...
+    python3 -I pill/scripts/check-windows-crt.py [--readobj <llvm-readobj>] [--check-versioninfo [--expected-version <version>]] <path>...
 
 A clean Windows has no Visual C++ Redistributable: a program that imports
 VCRUNTIME140.dll does not start there (0xC0000135). So everything shipped for
@@ -33,6 +33,12 @@ that does not say Pill made it (CompanyName, ProductName), what it is
 .exe is held to it but Cua's own, the installer and what NSIS puts in it, and
 those too when <path> names the file itself. A run that held no program to it
 fails.
+
+--expected-version, with it alone, also holds each one to the release it is
+packed in, so none left from an earlier build is shipped: MAJOR.MINOR.PATCH and
+an optional -pre, a leading v dropped. ProductVersion is that version, whole.
+FileVersion is its three numbers and a 0 (1.2.3.0, prerelease or not), as the
+programs beside the app have it, or that version whole, as Tauri gives Pill.exe.
 """
 
 import os
@@ -53,6 +59,8 @@ NEVER = re.compile(r"^(claude|codex|bwrap|bubblewrap|(lib)?gst(reamer)?)([-_.0-9
 PROGRAM = (".exe", ".dll")
 # What a program of Pill's says of itself (pill/crates/win_versioninfo.rs).
 MADE_BY = {"CompanyName": "Pill Technologies O\u00dc", "ProductName": "Pill"}
+# The versions a build is stamped with (pill/crates/build_version.rs), each part in Windows' 16 bits.
+VERSION = re.compile(r"v?((0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)", re.A)
 # Programs others make: Cua Driver, and NSIS' installer and what it puts in one.
 OTHERS = re.compile(r"^(cua-driver|uninstall|pill-desktop-v.*|Pill_.*-setup)\.exe$|^\$PLUGINSDIR$", re.I)
 
@@ -194,12 +202,24 @@ def version_strings(b):
         raise NotRead(f"its version resource cannot be read ({err})") from err
 
 
-def wrong_versioninfo(name, said):
-    """All that is wrong in what the program `name` says of itself."""
+def release_version(text):
+    """The version `text` gives, with no leading v; None when it is none a build is stamped with."""
+    found = VERSION.fullmatch(text)
+    return found[1] if found and all(int(part) <= 0xFFFF for part in found.group(2, 3, 4)) else None
+
+
+def wrong_versioninfo(name, said, version=None):
+    """All that is wrong in what the program `name` says of itself, built for `version` when one is given."""
     if said is None:
         return ["has no version resource: it does not say who made it"]
     bad = [f"says its {key} is {said.get(key)!r}, not {want!r}" for key, want in MADE_BY.items() if said.get(key) != want]
     bad += [f"says no {key}" for key in ("FileDescription", "FileVersion") if not said.get(key)]
+    if version:
+        numbers = version.split("-")[0] + ".0"
+        if said.get("FileVersion") and said["FileVersion"] not in (numbers, version):
+            bad.append(f"says its FileVersion is {said['FileVersion']!r}, not {numbers!r}: it is not of version {version}")
+        if said.get("ProductVersion") != version:
+            bad.append(f"says its ProductVersion is {said.get('ProductVersion')!r}, not {version!r}")
     file = said.get("OriginalFilename")
     if file and file.lower() != name.lower():
         bad.append(f"says it is {file}")
@@ -250,16 +270,24 @@ def programs(path):
 
 
 def main(args):
-    readobj, versioninfo = None, False
-    while args[:1] in (["--readobj"], ["--check-versioninfo"]):
+    readobj, versioninfo, version = None, False, None
+    while args[:1] in (["--readobj"], ["--check-versioninfo"], ["--expected-version"]):
         if args[0] == "--check-versioninfo":
             versioninfo, args = True, args[1:]
             continue
         if len(args) < 2:
-            sys.exit("check-windows-crt.py: --readobj needs a program")
-        readobj, args = args[1], args[2:]
+            sys.exit(f"check-windows-crt.py: {args[0]} needs a {'program' if args[0] == '--readobj' else 'version'}")
+        if args[0] == "--readobj":
+            readobj = args[1]
+        else:
+            version = release_version(args[1])
+            if not version:
+                sys.exit(f"check-windows-crt.py: --expected-version is MAJOR.MINOR.PATCH with an optional -pre, not {args[1]!r}")
+        args = args[2:]
     if not args or args[0].startswith("-"):
-        sys.exit("usage: check-windows-crt.py [--readobj <llvm-readobj>] [--check-versioninfo] <file, folder or .tar.gz>...")
+        sys.exit("usage: check-windows-crt.py [--readobj <llvm-readobj>] [--check-versioninfo [--expected-version <version>]] <file, folder or .tar.gz>...")
+    if version and not versioninfo:
+        sys.exit("check-windows-crt.py: --expected-version is read with --check-versioninfo alone: without it no version would be checked")
     bad = 0
 
     def wrong(name, why):
@@ -295,7 +323,7 @@ def main(args):
                 if versioninfo and name.lower().endswith(".exe") and (itself or not any(OTHERS.match(part) for part in re.split(r"[/\\]", name))):
                     held += 1
                     try:
-                        for why in wrong_versioninfo(os.path.basename(name), version_strings(data)):
+                        for why in wrong_versioninfo(os.path.basename(name), version_strings(data), version):
                             wrong(name, why)
                     except NotRead as err:
                         wrong(name, err)
@@ -317,7 +345,7 @@ def main(args):
         sys.exit(1)
     print(f"check-windows-crt.py: none of {total} programs and libraries needs a C runtime DLL, or is one never shipped" + (", as llvm-readobj reads them too" if readobj else ""))
     if versioninfo:
-        print(f"check-windows-crt.py: {held} programs say Pill made them, what they are and their version")
+        print(f"check-windows-crt.py: {held} programs say Pill made them, what they are and their version" + (f", {version}" if version else ""))
 
 
 main(sys.argv[1:])

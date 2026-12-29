@@ -254,6 +254,20 @@ export const CLIENT_LICENSES = "pill/scripts/client-licenses.mjs";
 /** The brand icon gate every release runs, and the list of drawings that may stay outside the sprite, file by file. */
 export const BRAND_ICONS = "pill/scripts/check-brand-icons.mjs";
 export const BRAND_ICONS_OUTSIDE = "assets/brand/icon-system/inventory/outside-sprite.json";
+/**
+ * The Windows desktop installer's test (offline, with stand-ins for Tauri), and what it reads that is no script of its
+ * own name: the installer's hooks and configurations, the offer of source, and the scripts the build runs.
+ */
+export const WINDOWS_DESKTOP_TEST = "pill/scripts/tests/build-windows-desktop.sh";
+export const WINDOWS_DESKTOP_SURFACE = Object.freeze([
+  "pill/desktop/windows/",
+  "pill/desktop/tauri.windows.conf.json",
+  "pill/desktop/chinese/tauri.windows.json",
+  "pill/packaging/WRITTEN_OFFER.txt",
+  "pill/scripts/check-windows-crt.py",
+  "pill/scripts/windows-files-list.py",
+  "pill/scripts/tests/fake-pe.py",
+]);
 const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2 }; // unlabelled ranks 3, p3 and lower after it
 /** Labels a coordinator puts on a root to keep it out of a batch for now. */
 export const HOLD_LABELS = Object.freeze(["hold", "release_hold", "release_gate", "merge_after"]);
@@ -1514,6 +1528,11 @@ export function planVerification(files, fs, plan = {}) {
     if (!m) continue;
     const test = `pill/scripts/tests/${m[1]}.sh`;
     if (fs.exists(test)) add({ name: `pill/scripts: ${m[1]}.sh`, cwd: ".", cmd: `bash ${sh(test)}`, keys: [`scripts:${m[1]}`] });
+  }
+
+  // Beside a change to the build script or the test itself, planned above by its name.
+  if (files.some((f) => WINDOWS_DESKTOP_SURFACE.some((s) => (s.endsWith("/") ? f.startsWith(s) : f === s))) && fs.exists(WINDOWS_DESKTOP_TEST)) {
+    add({ name: "pill/scripts: build-windows-desktop.sh", cwd: ".", cmd: `bash ${sh(WINDOWS_DESKTOP_TEST)}`, keys: ["scripts:build-windows-desktop"] });
   }
 
   // COMPILED_IN_ELSEWHERE's drift guard, on its own: a Rust change can add an include (or #[path]) from

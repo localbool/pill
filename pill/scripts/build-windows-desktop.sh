@@ -13,11 +13,17 @@
 #
 # Called by build-release.sh, which has put the tools in place (cargo-xwin and
 # its CRT and SDK pins, Clang, the Tauri CLI, makensis, 7z) and set the
-# target's rustflags (+crt-static). Every program in <bin-dir> is required:
-# an installer never holds a placeholder. Once built it is unpacked, and what
-# is in it must be those files, byte for byte, and nothing else but the
-# installer's own (its uninstaller and plugins): so it holds the notices/ its
-# configuration names, and no program they say nothing of.
+# target's rustflags (+crt-static) and path maps. PILL_SRC_LINK is its link to
+# this checkout, at the same path on every machine: cargo is run through it, so
+# Pill.exe is the same bytes whatever folder it is built in. Unset, cargo is
+# given the checkout's own path, and Pill.exe differs from one to another.
+# Every program in <bin-dir> is required: an installer never holds a
+# placeholder. Once built it is unpacked, and what is in it must be those
+# files, byte for byte, and nothing else but the installer's own (its
+# uninstaller and plugins): so it holds the notices/ its configuration names,
+# and no program they say nothing of. Pill.exe and every program of Pill's
+# beside it says that Pill made it and that it is of <version>
+# (check-windows-crt.py): one left from another build is not packed.
 #
 # Beside those it packs two files made here: pill-files.json, the list of what
 # it installs and how large each file is, which an installed Pill updates itself
@@ -66,6 +72,11 @@ for tool in jq python3 makensis 7z cargo-tauri cargo-xwin; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is needed"
 done
 [ -f "$app_dist/index.html" ] || fail "$app_dist has no index.html"
+src="$repo"
+if [ -n "${PILL_SRC_LINK:-}" ]; then
+  [ "$(cd "$PILL_SRC_LINK" 2>/dev/null && pwd -P)" = "$(cd "$repo" && pwd -P)" ] || fail "PILL_SRC_LINK, $PILL_SRC_LINK, does not lead to this checkout, $repo"
+  src="$PILL_SRC_LINK"
+fi
 
 # --- What the bundle's configuration names, put where it looks. ---
 # Each one fresh: nothing left from an earlier build or placeholders.sh.
@@ -121,11 +132,13 @@ bash "$work/list.sh" || fail "no list could be made of what the installer holds"
 # --no-binary-patching: Tauri would write the bundle's kind into the Pill.exe it
 # packs and then put the first one back, so what is installed would not be what
 # was built. On Windows only Tauri's own updater reads it, and Pill has its own.
+# --manifest-path, for cargo: Tauri runs it in this folder, whose path the system
+# gives with every link in it followed, so a cd into the link would not do.
 bundle="$desktop/target/$target/release/bundle/nsis"
 rm -rf "$bundle"
 chinese=()
 [ "${PILL_I18N_CHINESE:-}" != 1 ] || chinese=(--config "$desktop/chinese/tauri.windows.json")
-(cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --no-binary-patching --config "$work/more.json" ${chinese[@]+"${chinese[@]}"} -- --locked)
+(cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --no-binary-patching --config "$work/more.json" ${chinese[@]+"${chinese[@]}"} -- --locked --manifest-path "$src/pill/desktop/Cargo.toml")
 setup="$bundle/Pill_${version}_x64-setup.exe"
 [ -f "$setup" ] || fail "Tauri made no ${setup##*/} in $bundle: $(ls "$bundle" 2>/dev/null | tr '\n' ' ')"
 [ -f "$shell" ] || fail "Tauri made no Pill.exe"
@@ -171,7 +184,9 @@ if [ "${#wrong[@]}" -gt 0 ]; then
   printf '  holds %s\n' "${wrong[@]:0:40}" >&2
   fail "${setup##*/} is not what was built: ${#wrong[@]} wrong in it (above)"
 fi
-python3 -I "$here/check-windows-crt.py" ${PILL_READOBJ:+--readobj "$PILL_READOBJ"} "$setup" "$work/in" || fail "a program in the desktop app cannot ship (above)"
+# The installer itself says no maker (Tauri's template gives it none): what is in it does.
+python3 -I "$here/check-windows-crt.py" ${PILL_READOBJ:+--readobj "$PILL_READOBJ"} "$setup" || fail "the installer cannot ship (above)"
+python3 -I "$here/check-windows-crt.py" ${PILL_READOBJ:+--readobj "$PILL_READOBJ"} --check-versioninfo --expected-version "$version" "$work/in" || fail "a program in the desktop app cannot ship (above)"
 echo "build-windows-desktop.sh: notices in it: $(grep '^notices/' "$work/known" | paste -sd' ' -)" >&2
 
 name="pill-desktop-v$version-windows-x86_64.exe"

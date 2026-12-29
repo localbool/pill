@@ -80,7 +80,9 @@
 # checkout, CARGO_HOME and RUSTUP_HOME paths are remapped out of the
 # binaries (rustc's, for the host's proc macros too, and the C and C++
 # compilers'), cargo builds through a link at one fixed path
-# (/tmp/pill-release-src), one codegen unit, no incremental state.
+# (/tmp/pill-release-src), one codegen unit, no incremental state. The same for
+# every os, Windows' desktop app too; its installer is packed by Tauri, whose
+# bytes differ from one run to the next around the same files.
 #
 # Two knobs make an internal Redpill build fast (pill-redpill-release
 # --include-macos sets both; neither is taken for a version that is not
@@ -281,10 +283,9 @@ rustup_home="$(trim_slash "${RUSTUP_HOME:-$HOME/.rustup}")"
 # path, from outside its root: from another checkout path each of them, and
 # pill-node, came out with other names and another layout. So cargo is run
 # through a link at one fixed path, the same on every machine (src_link,
-# made below), and that path is remapped like the checkout. Not on windows
-# (not in v1), which keeps the checkout's own path.
-src_link=""
-[ "$os" = windows ] || src_link=/tmp/pill-release-src
+# made below), and that path is remapped like the checkout. The desktop app
+# (pill/desktop, built here for windows) is such a workspace too.
+src_link=/tmp/pill-release-src
 # On macOS, Cargo's `strip = "symbols"` runs `strip` after `ld`, so Apple's
 # linker hashes pre-strip N_OSO debug map entries (object paths, rustc random
 # temp dirs, and mtimes) into LC_UUID before strip drops them, leaving every
@@ -297,7 +298,7 @@ if [ "$os" = macos ]; then
   export ZERO_AR_DATE=1
   macos_ld_flags="-C link-arg=-Wl,-S -C link-arg=-Wl,-reproducible"
 fi
-RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build ${src_link:+--remap-path-prefix=$src_link=/build }--remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
+RUSTFLAGS="--remap-path-prefix=$(native "$repo")=/build --remap-path-prefix=$src_link=/build --remap-path-prefix=$(native "$cargo_home")=/cargo --remap-path-prefix=$(native "$rustup_home")=/rustup ${macos_ld_flags:+$macos_ld_flags }${PILL_EXTRA_RUSTFLAGS:-}"
 export RUSTFLAGS
 
 case "$os" in
@@ -337,10 +338,9 @@ for t in "${targets[@]}"; do node_targets+=("$(node_target_of "$t")"); done
 # (gcc 8, clang 10). Each map goes in CFLAGS_<target> and CXXFLAGS_<target>,
 # which cc-rs adds after its own defaults (-O3, -fPIC, ...) and after any
 # CFLAGS, TARGET_CFLAGS or CFLAGS_<target> already set, which are kept
-# ahead of it; no Makefile or other compiler sees them. MSVC (windows) has
-# no such flag. (A CFLAGS_<target> set turns off cc-rs's default -Wall
-# -Wextra: warnings alone, the code is the same.)
-c_prefix_maps="-ffile-prefix-map=$repo=/build ${src_link:+-ffile-prefix-map=$src_link=/build }-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$rustup_home=/rustup"
+# ahead of it; no Makefile or other compiler sees them. (A CFLAGS_<target> set
+# turns off cc-rs's default -Wall -Wextra: warnings alone, the code is the same.)
+c_prefix_maps="-ffile-prefix-map=$repo=/build -ffile-prefix-map=$src_link=/build -ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$rustup_home=/rustup"
 # On Linux the node's target is musl's, beside the hub's glibc one (which
 # the Isolated VM's helpers, libkrun's C among them, are built for too):
 # both triples are given the maps, the musl one the Zig toolchain's folder
@@ -360,6 +360,13 @@ if [ "$os" != windows ]; then
       export "$var=${!var:+${!var} }$maps"
     done
   done
+else
+  # cargo-xwin writes CFLAGS_<target> and CXXFLAGS_<target> itself, over any
+  # that are set: its own flags, then CL_FLAGS, which it alone reads. Its
+  # compiler is clang-cl, which hands on to Clang what /clang: is before. And
+  # the folder Microsoft's headers are unpacked in, as __FILE__ names them.
+  xwin_cache="$(trim_slash "${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}")"
+  export CL_FLAGS="${CL_FLAGS:+$CL_FLAGS }/clang:${c_prefix_maps// -ffile/ /clang:-ffile} /clang:-ffile-prefix-map=$xwin_cache=/xwin"
 fi
 
 # Static musl, for the node's Linux programs alone: +crt-static goes in the
@@ -545,17 +552,16 @@ if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
   echo "cua-driver provenance: $cua_sigstore"
   if [ "$os" = windows ]; then
     echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=$CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+    echo "CL_FLAGS=$CL_FLAGS"
     echo "desktop installer: pill-desktop-v$version-windows-x86_64.exe"
   else
     echo "RUSTFLAGS=$RUSTFLAGS"
-  fi
-  if [ "$os" != windows ]; then
     for t in "${targets[@]}" ${c_flag_targets[@]+"${c_flag_targets[@]}"}; do
       for v in CFLAGS CXXFLAGS; do var="${v}_${t//-/_}"; echo "$var=${!var}"; done
     done
-    echo "host rustc: the same maps, through RUSTC_WRAPPER (then ${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-rustc itself}})"
-    echo "cargo runs through: $src_link (a link to the checkout)"
   fi
+  echo "host rustc: the same maps, through RUSTC_WRAPPER (then ${RUSTC_WRAPPER:-${CARGO_BUILD_RUSTC_WRAPPER:-rustc itself}})"
+  echo "cargo runs through: $src_link (a link to the checkout)"
   if [ "$os" = linux ]; then
     for nt in "${node_targets[@]}"; do
       T="$(printf '%s' "${nt//-/_}" | tr '[:lower:]' '[:upper:]')"
@@ -572,6 +578,13 @@ if [ "${PILL_RELEASE_PLAN_ONLY:-0}" = 1 ]; then
   exit 0
 fi
 
+# Every program for Windows is held to this version once it is built
+# (check-windows-crt.py, below): one that would say another is said now.
+if [ "$os" = windows ]; then
+  stamped="${PILL_BUILD_VERSION:-$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' "$pill/Cargo.toml")}"
+  [ "$stamped" = "$version" ] || { echo "build-release.sh: the Windows programs would say they are $stamped, not $version: set PILL_BUILD_VERSION=$version; nothing was built" >&2; exit 2; }
+fi
+
 # Proc macros and build scripts are built for the host, and with --target
 # cargo gives the host's rustc no RUSTFLAGS: they were built with the raw
 # paths in them. A proc macro (serde_derive, thiserror-impl, clap_derive, ...)
@@ -580,9 +593,8 @@ fi
 # differently from one checkout to another. So every rustc that cargo runs,
 # the host's and the targets' alike, is given the three maps by a wrapper,
 # which hands on to a RUSTC_WRAPPER (or CARGO_BUILD_RUSTC_WRAPPER) already
-# set (sccache). Cargo runs RUSTC_WRAPPER as a program; windows (not in v1)
-# keeps RUSTFLAGS alone. Joining parts runs no rustc.
-if [ "$os" != windows ] && [ "$mac_part" != join ]; then
+# set (sccache). Joining parts runs no rustc.
+if [ "$mac_part" != join ]; then
   # No folder, no build: never a trap that removes an empty or unknown path.
   remap_dir="$(mktemp -d "${TMPDIR:-/tmp}/pill-rustc-remap.XXXXXX")" || exit 1
   [ -n "$remap_dir" ] || exit 1
@@ -683,7 +695,7 @@ if [ "$os" != windows ] && [ "$mac_part" != join ]; then
 case " $* " in
   *" --crate-name "*)
     set -- "$@" "--remap-path-prefix=$PILL_REMAP_REPO=/build" \
-      ${PILL_REMAP_SRC:+"--remap-path-prefix=$PILL_REMAP_SRC=/build"} \
+      "--remap-path-prefix=$PILL_REMAP_SRC=/build" \
       "--remap-path-prefix=$PILL_REMAP_CARGO_HOME=/cargo" \
       "--remap-path-prefix=$PILL_REMAP_RUSTUP_HOME=/rustup"
     ;;
@@ -700,7 +712,7 @@ fi
 # Where cargo reads the sources from: the link, given as an absolute
 # --manifest-path (cargo takes it as it is; a cd into the link would be
 # the checkout's own path again).
-src="${src_link:-$repo}"
+src="$src_link"
 
 # No crate of OpenSSL's is built at all: TLS is rustls. The lockfiles say so
 # before anything is compiled; the Linux programs' links are checked once all
@@ -730,7 +742,7 @@ if [ "$os" = windows ]; then
     export "$v=$pin"
   done
   export XWIN_ACCEPT_LICENSE=1 XWIN_ARCH=x86_64
-  export XWIN_CACHE_DIR="${PILL_XWIN_CACHE:-$HOME/.cache/pill-xwin}/vs$XWIN_VERSION-crt$XWIN_CRT_VERSION-sdk$XWIN_SDK_VERSION"
+  export XWIN_CACHE_DIR="$xwin_cache/vs$XWIN_VERSION-crt$XWIN_CRT_VERSION-sdk$XWIN_SDK_VERSION"
   llvm_bin="${PILL_LLVM_BIN:-/usr/lib/llvm-19/bin}"
   export PATH="$llvm_bin:$PATH" PILL_READOBJ="$llvm_bin/llvm-readobj"
   [ -x "$PILL_READOBJ" ] || { echo "build-release.sh: no llvm-readobj in $llvm_bin to read what the Windows programs import" >&2; exit 1; }
@@ -908,7 +920,7 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
     fi
   fi
   # Before what cargo built is copied out to be packed.
-  if [ -n "$src_link" ]; then check_src_link || exit 1; fi
+  check_src_link || exit 1
   a="$(arch_of "$t")"
   stage_bins "$t" "$nt" "$a"
   # The node's Linux programs static, each one built (a dry run packs what
@@ -1099,9 +1111,9 @@ fi
 
 # Nothing for Windows needs a C runtime DLL: what was built, and Cua Driver,
 # which was not. And each program built says that Pill made it, what it is and
-# its version (pill/crates/win_versioninfo.rs).
+# that it is of this version (pill/crates/win_versioninfo.rs).
 if [ "$os" = windows ]; then
-  python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo "$out/bin/x86_64" || exit 1
+  python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo --expected-version "$version" "$out/bin/x86_64" || exit 1
 fi
 
 for a in "${arches[@]}"; do
@@ -1117,10 +1129,12 @@ done
 if [ "$os" = windows ]; then
   tarball="pill-v$version-windows-x86_64.tar.gz" installer="pill-desktop-v$version-windows-x86_64.exe"
   rm -f "$out/dist/$installer"
-  if ! bash "$here/build-windows-desktop.sh" "$version" "$out/bin/x86_64" "$app_dist" "$out/dist"; then
+  if ! PILL_SRC_LINK="$src_link" bash "$here/build-windows-desktop.sh" "$version" "$out/bin/x86_64" "$app_dist" "$out/dist"; then
     [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
     echo "build-release.sh: warning: no Windows installer; left out (dry run)" >&2
   fi
+  # Pill.exe was built through the link as well.
+  check_src_link || { rm -f "$out/dist/$installer"; exit 1; }
   (
     cd "$out/dist"
     echo "# updates from ${PILL_DESKTOP_RELEASES_BASE:-https://releases.pill.dev}"

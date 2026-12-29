@@ -9,8 +9,13 @@
 # too, it takes a folder away whole and (Wine 10 or so) leaves what a junction
 # or a symbolic link in it leads to.
 #
-#   bash pill/scripts/tests/build-windows-desktop.sh
+#   bash pill/scripts/tests/build-windows-desktop.sh [--hooks-only]
+#
+# --hooks-only tests installer-hooks.nsh alone, on Windows itself too, in Git's
+# bash (.github/workflows/windows-smoke.yml). PILL_REQUIRE_NSIS_LINKS=1: what is
+# skipped where makensis, Wine or Windows' own links are missing fails instead.
 set -uo pipefail
+case "$*" in '' | --hooks-only) ;; *) echo "usage: build-windows-desktop.sh [--hooks-only]" >&2; exit 2 ;; esac
 here="$(cd "$(dirname "$0")/.." && pwd)"
 pill="$(cd "$here/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-windows-desktop-test.XXXXXX")" || exit 1
@@ -22,6 +27,109 @@ bad() { failed=$((failed + 1)); echo "FAIL $1" >&2; }
 holds() { local name="$1"; shift; if "$@"; then ok "$name"; else bad "$name"; fi; }
 says() { if grep -qF -- "$2" "$tmp/out"; then ok "$1"; else bad "$1: '$2' not in: $(cat "$tmp/out")"; fi; }
 pe() { python3 -I "$here/tests/fake-pe.py" "$@"; }
+
+# What was asked for and is not here to be tested: left out, unless
+# PILL_REQUIRE_NSIS_LINKS=1 says that all of it is.
+skip() { if [ "${PILL_REQUIRE_NSIS_LINKS:-}" = 1 ]; then bad "$1 (PILL_REQUIRE_NSIS_LINKS=1)"; else echo "skip $1"; fi; }
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) windows=1 ;; *) windows=0 ;; esac
+hooks_tests() {
+  local hooks n old links f
+  # A hidden shell started by an installer is what Microsoft Defender looks for.
+  hooks="$pill/desktop/windows/installer-hooks.nsh"
+  holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
+  # makensis on Windows, where a signed installer is packed, finds no file by a path with a slash in it.
+  holds "  ... and name the file they pack as Windows does" grep -qxF '!define PILL_FILES_LIST "${__FILEDIR__}\..\resources\pill-files.json"' "$hooks"
+  if command -v makensis >/dev/null 2>&1; then
+    n="$tmp/nsis"
+    mkdir -p "$n/windows" "$n/resources"
+    cp "$hooks" "$n/windows/"; echo '{}' >"$n/resources/pill-files.json"
+    # The folder to remove is $PILL_REMOVE.
+    cat >"$n/remove.nsi" <<'NSI'
+Unicode true
+!include MUI2.nsh
+!include FileFunc.nsh
+!include "windows\installer-hooks.nsh"
+Name remove
+OutFile remove.exe
+RequestExecutionLevel user
+SilentInstall silent
+Var UpdateMode
+Section
+  StrCpy $INSTDIR $EXEDIR
+  SetOutPath $INSTDIR
+  !insertmacro NSIS_HOOK_PREINSTALL
+  !insertmacro NSIS_HOOK_POSTINSTALL
+  ReadEnvStr $R0 PILL_REMOVE
+  StrCpy $0 zero
+  StrCpy $4 four
+  Push below
+  !insertmacro PILL_REMOVE_FOLDER "$R0"
+  Pop $R1
+  ; What was in the registers and on the stack is there after.
+  ${If} "$0 $4 $R1" != "zero four below"
+    SetErrorLevel 3
+  ${EndIf}
+SectionEnd
+Section un.x
+  !insertmacro NSIS_HOOK_PREUNINSTALL
+  !insertmacro NSIS_HOOK_POSTUNINSTALL
+SectionEnd
+NSI
+    if (cd "$n" && makensis -V2 remove.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
+    if [ ! -f "$n/remove.exe" ]; then
+      skip "what the hooks remove: nothing was compiled"
+    elif [ "$windows" = 1 ] || command -v wine >/dev/null 2>&1; then
+      export LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+      # Windows' own programs, on Windows itself or in Wine. Git's bash would
+      # take an argument like /d for a path, and write it as Windows has it.
+      if [ "$windows" = 1 ]; then
+        win() { cygpath -w "$1"; }
+        run() { MSYS2_ARG_CONV_EXCL='*' timeout 120 "$@" >/dev/null 2>&1; }
+      else
+        win() { printf 'Z:%s' "$1" | tr / '\\'; }
+        run() { timeout 120 wine "$@" >/dev/null 2>&1; }
+      fi
+      remove() { (cd "$n" && PILL_REMOVE="$(win "$1")" run ./remove.exe); }
+      # Windows' own links, which Wine makes from 10 or so on: a Unix one is no
+      # link to it (a file's reads as the file it leads to).
+      link() { run cmd /d /c mklink "$@"; }
+      old="$n/app/.Pill Ünï.pill-old"
+      mkdir -p "$old/a/b/c" "$old/empty" "$old/z" "$n/kept/deep"
+      echo x | tee "$old/1" "$old/a/2" "$old/a/b/c/3.txt" "$old/a/b/c/.hidden" "$old/z/4 \$INSTDIR" "$n/kept/deep/file" "$n/app/beside" >/dev/null
+      chmod a-w "$old/a/2" "$old/a/b/c/3.txt"
+      if [ "$windows" = 1 ]; then
+        for f in "$old/a/2" "$old/a/b/c/3.txt"; do holds "a file made read-only, as Windows has it" run attrib +R "$(win "$f")"; done
+      fi
+      links=1
+      link /J "$(win "$old/a/junction")" "$(win "$n/kept")" && link /D "$(win "$old/zz-link")" "$(win "$n/kept")" \
+        && link "$(win "$old/a/b/link")" "$(win "$n/kept/deep/file")" && link /J "$(win "$n/app/link")" "$(win "$n/kept")" || links=0
+      # Said to be made is not made: each is there, by whatever name Wine gives it.
+      [ -n "$(compgen -G "$old/a/junction*")" ] && [ -n "$(compgen -G "$old/zz-link*")" ] && [ -n "$(compgen -G "$old/a/b/link*")" ] && [ -n "$(compgen -G "$n/app/link*")" ] || links=0
+      holds "a folder is removed, its registers put back" remove "$old"
+      holds "  ... with all in it" test ! -e "$old"
+      holds "  ... nothing beside it" test -f "$n/app/beside"
+      if [ "$links" = 1 ]; then
+        holds "  ... and nothing the links in it lead to" test -f "$n/kept/deep/file"
+        holds "a link to a folder is left alone" remove "$n/app/link"
+        holds "  ... it" test -n "$(compgen -G "$n/app/link*")"
+        holds "  ... and what it leads to" test -f "$n/kept/deep/file"
+      else
+        skip "links in it: this Wine makes none"
+      fi
+      holds "a folder that is not there" remove "$n/app/none"
+    else
+      skip "what the hooks remove: no Wine here"
+    fi
+  else
+    skip "compiling the installer's hooks: no makensis here"
+  fi
+}
+if [ "$#" -gt 0 ]; then
+  hooks_tests
+  echo "$passed passed, $failed failed"
+  [ "$failed" -eq 0 ]
+  exit
+fi
 
 # A repository of its own: the script writes into desktop/.
 repo="$tmp/repo"
@@ -47,7 +155,10 @@ while IFS= read -r name; do
   name="${name#binaries/}"
   to="$tmp/bin/$name.exe"
   [ "$name" != cua-driver ] || to="$tmp/bin/cua/cua-driver.exe"
-  pe "$to" KERNEL32.dll; echo "$name" >>"$to"
+  # As the real ones: each says it is Pill's and of this release, but Cua's own.
+  says=(--says "CompanyName=Pill Technologies OÜ" --says ProductName=Pill --says "FileDescription=Pill $name" --says FileVersion=1.2.3.0 --says ProductVersion=1.2.3 --says "OriginalFilename=$name.exe")
+  [ "$name" != cua-driver ] || says=()
+  pe "$to" ${says[@]+"${says[@]}"} KERNEL32.dll; echo "$name" >>"$to"
 done < <(jq -r '.bundle.externalBin[]' "$repo/pill/desktop/tauri.windows.conf.json")
 for f in krun.dll libkrunfw.dll; do pe "$tmp/bin/$f" KERNEL32.dll; echo "$f" >>"$tmp/bin/$f"; done
 for f in lib/LICENSE-libkrun lib/NOTICE-libkrun LICENSES-pill-vm-net.txt; do echo "text of $f" >"$tmp/bin/$f"; done
@@ -69,7 +180,12 @@ while IFS= read -r from; do [ -f "$from" ] || { echo "no language file $from" >&
 while IFS= read -r from; do [ -e "$from" ] || { echo "no resource $from" >&2; exit 1; }; done < <(jq -r '.bundle.resources | keys[]' "$FAKE/conf.json")
 rel=target/x86_64-pc-windows-msvc/release
 rm -rf "$FAKE/held"; mkdir -p "$rel/bundle/nsis" "$FAKE/held/\$PLUGINSDIR"
-python3 -I "$FAKE_PE" "$rel/Pill.exe" KERNEL32.dll
+# What it says of itself is the configuration's, as tauri-build has it.
+says=(--says "CompanyName=$(jq -r '.bundle.publisher // "pill"' "$FAKE/conf.json")" --says ProductName=Pill --says FileDescription=Pill)
+version="${SHELL_VERSION:-$(jq -r .version "$FAKE/conf.json")}"
+says+=(--says "FileVersion=$version" --says "ProductVersion=$version")
+[ -z "${SHELL_SAYS_NOTHING:-}" ] || says=()
+python3 -I "$FAKE_PE" "$rel/Pill.exe" ${says[@]+"${says[@]}"} KERNEL32.dll
 printf '__TAURI_BUNDLE_TYPE_VAR_UNK' >>"$rel/Pill.exe"
 case " $* " in
   *" --no-binary-patching "*) cp "$rel/Pill.exe" "$FAKE/held/Pill.exe" ;;
@@ -102,7 +218,7 @@ build() { # name exit-code change
   local got=0
   rm -rf "$tmp/dist"
   FAKE="$tmp" FAKE_PE="$here/tests/fake-pe.py" CHANGE="${3:-}" PATH="$tmp/tools:$PATH" \
-    env -u PILL_READOBJ PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" \
+    env -u PILL_READOBJ PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" PILL_SRC_LINK="${SRC_LINK:-}" \
     bash "$repo/pill/scripts/build-windows-desktop.sh" 1.2.3 "$tmp/bin" "$tmp/app" "$tmp/dist" >"$tmp/out" 2>&1 || got=$?
   if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: exit $got, not $2: $(cat "$tmp/out")"; fi
   [ "$2" = 0 ] || holds "  ... nothing to publish" test ! -e "$tmp/dist/pill-desktop-v1.2.3-windows-x86_64.exe"
@@ -110,7 +226,10 @@ build() { # name exit-code change
 
 build "an installer holding what was built" 0
 holds "  ... under a release's name" test -s "$tmp/dist/pill-desktop-v1.2.3-windows-x86_64.exe"
-holds "  ... Tauri told to leave Pill.exe as built" grep -q -- '--no-binary-patching .*-- --locked$' "$tmp/args"
+holds "  ... Tauri told to leave Pill.exe as built" grep -q -- '--no-binary-patching .*-- --locked ' "$tmp/args"
+real="$(cd "$repo" && pwd)"
+holds "  ... cargo given this checkout" grep -qF -- "-- --locked --manifest-path $real/pill/desktop/Cargo.toml" "$tmp/args"
+says "  ... every program of Pill's in it of this version" "$(jq '.bundle.externalBin | length' "$pill/desktop/tauri.windows.conf.json") programs say Pill made them, what they are and their version, 1.2.3"
 says "  ... its notices named" "notices/LICENSE notices/LICENSE-cua-driver notices/LICENSE-libkrun notices/LICENSES-pill-vm-net.txt notices/NOTICE notices/NOTICE-libkrun notices/THIRD_PARTY_NOTICES-cua-driver.md notices/THIRD_PARTY_NOTICES.md notices/WRITTEN_OFFER.txt"
 holds "  ... the offer of source naming this release" grep -qxF '  Subject: OSS Source Request — Pill 1.2.3' "$tmp/held/notices/WRITTEN_OFFER.txt"
 holds "  ... in the words it was given in" cmp -s "$tmp/held/notices/WRITTEN_OFFER.txt" <(sed 's/<RELEASE_VERSION>/1.2.3/' "$pill/packaging/WRITTEN_OFFER.txt")
@@ -144,6 +263,14 @@ done
 for base in http://127.0.0.1:80@example.com http://example.com http://127.0.0.1 http://127.0.0.1.example.com:80 https://u@example.com ftp://x 'https://x y'; do
   BASE="$base" TEST_BUILD=1 build "nor ever at $base" 1
 done
+# The link build-release.sh builds every checkout through.
+ln -s "$repo" "$tmp/link"; ln -s "$tmp/bin" "$tmp/other"
+SRC_LINK="$tmp/link" build "a build through a link to this checkout" 0
+holds "  ... cargo given the link, not where it leads" grep -qF -- "-- --locked --manifest-path $tmp/link/pill/desktop/Cargo.toml" "$tmp/args"
+for link in other none; do
+  SRC_LINK="$tmp/$link" build "a link that leads elsewhere ($link)" 1
+  says "  ... said" "does not lead to this checkout"
+done
 holds "  ... no plugin's tests in it" test ! -e "$tmp/held/plugins/linq/tests"
 build "a Pill.exe Tauri wrote into" 1 'printf x >>Pill.exe'
 says "  ... said" "holds another Pill.exe than the one built"
@@ -156,6 +283,23 @@ says "  ... all counted" "5 wrong in it"
 says "  ... the list no longer true of it too" "holds a list that says pill-node.exe is"
 build "a program that needs the C runtime's DLLs" 1 'python3 -I "$FAKE_PE" "\$PLUGINSDIR/bad.dll" VCRUNTIME140.dll'
 says "  ... said" "needs the C runtime's DLLs (VCRUNTIME140.dll)"
+# Who made Pill.exe, and its version: Tauri's to write, and held to all the same.
+SHELL_SAYS_NOTHING=1 build "a Pill.exe that says nothing of itself" 1
+says "  ... said" "Pill.exe: has no version resource"
+SHELL_VERSION=0.0.1 build "a Pill.exe left from another build" 1
+says "  ... said" "Pill.exe: says its ProductVersion is '0.0.1', not '1.2.3'"
+SHELL_VERSION=1.2.3-redpill.1 build "a prerelease's Pill.exe in a release" 1
+says "  ... said" "Pill.exe: says its FileVersion is '1.2.3-redpill.1', not '1.2.3.0'"
+conf="$repo/pill/desktop/tauri.windows.conf.json"
+cp "$conf" "$tmp/conf.kept"; jq 'del(.bundle.publisher)' "$tmp/conf.kept" >"$conf"
+build "a configuration with no publisher" 1
+says "  ... said" "Pill.exe: says its CompanyName is 'pill', not 'Pill Technologies OÜ'"
+cp "$tmp/conf.kept" "$conf"
+cp "$tmp/bin/pill-hub.exe" "$tmp/kept"
+pe "$tmp/bin/pill-hub.exe" --says "CompanyName=Pill Technologies OÜ" --says ProductName=Pill --says "FileDescription=Pill Hub" --says FileVersion=0.0.1.0 --says ProductVersion=0.0.1 KERNEL32.dll
+build "a program beside it left from another build" 1
+says "  ... said" "pill-hub.exe: says its FileVersion is '0.0.1.0', not '1.2.3.0'"
+mv "$tmp/kept" "$tmp/bin/pill-hub.exe"
 mv "$tmp/bin/pill-vm-krun.exe" "$tmp/kept"
 build "a program that was not built" 1
 says "  ... named" "pill-vm-krun.exe is not built"
@@ -164,80 +308,7 @@ sed -i.bak 's/ --no-binary-patching//' "$repo/pill/scripts/build-windows-desktop
 build "without the flag, Tauri's own patch is caught" 1
 says "  ... said" "holds another Pill.exe than the one built"
 
-# A hidden shell started by an installer is what Microsoft Defender looks for.
-hooks="$pill/desktop/windows/installer-hooks.nsh"
-holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
-if command -v makensis >/dev/null 2>&1; then
-  n="$tmp/nsis"
-  mkdir -p "$n/windows" "$n/resources"
-  cp "$hooks" "$n/windows/"; echo '{}' >"$n/resources/pill-files.json"
-  # The folder to remove is $PILL_REMOVE.
-  cat >"$n/remove.nsi" <<'NSI'
-Unicode true
-!include MUI2.nsh
-!include FileFunc.nsh
-!include "windows\installer-hooks.nsh"
-Name remove
-OutFile remove.exe
-RequestExecutionLevel user
-SilentInstall silent
-Var UpdateMode
-Section
-  StrCpy $INSTDIR $EXEDIR
-  SetOutPath $INSTDIR
-  !insertmacro NSIS_HOOK_PREINSTALL
-  !insertmacro NSIS_HOOK_POSTINSTALL
-  ReadEnvStr $R0 PILL_REMOVE
-  StrCpy $0 zero
-  StrCpy $4 four
-  Push below
-  !insertmacro PILL_REMOVE_FOLDER "$R0"
-  Pop $R1
-  ; What was in the registers and on the stack is there after.
-  ${If} "$0 $4 $R1" != "zero four below"
-    SetErrorLevel 3
-  ${EndIf}
-SectionEnd
-Section un.x
-  !insertmacro NSIS_HOOK_PREUNINSTALL
-  !insertmacro NSIS_HOOK_POSTUNINSTALL
-SectionEnd
-NSI
-  if (cd "$n" && makensis -V2 remove.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
-  if command -v wine >/dev/null 2>&1 && [ -f "$n/remove.exe" ]; then
-    export LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
-    win() { printf 'Z:%s' "$1" | tr / '\\'; }
-    remove() { (cd "$n" && PILL_REMOVE="$(win "$1")" timeout 120 wine remove.exe >/dev/null 2>&1); }
-    # Windows' own links, which Wine makes from 10 or so on: a Unix one is no
-    # link to it (a file's reads as the file it leads to).
-    link() { timeout 60 wine cmd /d /c mklink "$@" >/dev/null 2>&1; }
-    old="$n/app/.Pill Ünï.pill-old"
-    mkdir -p "$old/a/b/c" "$old/empty" "$old/z" "$n/kept/deep"
-    echo x | tee "$old/1" "$old/a/2" "$old/a/b/c/3.txt" "$old/a/b/c/.hidden" "$old/z/4 \$INSTDIR" "$n/kept/deep/file" "$n/app/beside" >/dev/null
-    chmod a-w "$old/a/2" "$old/a/b/c/3.txt"
-    links=1
-    link /J "$(win "$old/a/junction")" "$(win "$n/kept")" && link /D "$(win "$old/zz-link")" "$(win "$n/kept")" \
-      && link "$(win "$old/a/b/link")" "$(win "$n/kept/deep/file")" && link /J "$(win "$n/app/link")" "$(win "$n/kept")" || links=0
-    # Said to be made is not made: each is there, by whatever name Wine gives it.
-    [ -n "$(compgen -G "$old/a/junction*")" ] && [ -n "$(compgen -G "$old/zz-link*")" ] && [ -n "$(compgen -G "$old/a/b/link*")" ] && [ -n "$(compgen -G "$n/app/link*")" ] || links=0
-    holds "a folder is removed, its registers put back" remove "$old"
-    holds "  ... with all in it" test ! -e "$old"
-    holds "  ... nothing beside it" test -f "$n/app/beside"
-    if [ "$links" = 1 ]; then
-      holds "  ... and nothing the links in it lead to" test -f "$n/kept/deep/file"
-      holds "a link to a folder is left alone" remove "$n/app/link"
-      holds "  ... it" test -n "$(compgen -G "$n/app/link*")"
-      holds "  ... and what it leads to" test -f "$n/kept/deep/file"
-    else
-      echo "skip links in it: this Wine makes none"
-    fi
-    holds "a folder that is not there" remove "$n/app/none"
-  else
-    echo "skip what the hooks remove: no Wine here"
-  fi
-else
-  echo "skip compiling the installer's hooks: no makensis here"
-fi
+hooks_tests
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]
