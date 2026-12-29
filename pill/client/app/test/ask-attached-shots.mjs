@@ -310,12 +310,15 @@ const attached = (page) => [
   { kind: "link", at: "https://example.com/brand/voice", title: "Brand voice guide" },
 ];
 
+/** Frame 13 as it was kept (the picture, and bytes of its own after its end, so no other is kept by its hash). */
+const FRAME_BYTES = Buffer.concat([Buffer.from(PNG, "base64"), Buffer.from("frame 13")]);
 /**
- * A third ask: a file that is a picture by a hash the hub does not keep, so it cannot be read (askMedia's own words for
+ * A third ask: a file that is a picture by a hash the hub no longer keeps (`seed` lets it go once the ask is raised: the
+ * hub refuses an ask that names one it does not keep), so it cannot be read (askMedia's own words for
  * it), its name longer than its 240px shape; and a picture where its thread runs that is not there yet (so its name, a
  * button, takes its place). `file`s, not legacy `picture`s: those say only "A picture" whatever went wrong.
  */
-const FRAME = { kind: "file", at: `sha256:${"0f".repeat(32)}`, title: "Frame 13, the opening shot of the first cut before the grade", note: "The frame from the first cut" };
+const FRAME = { kind: "file", at: `sha256:${createHash("sha256").update(FRAME_BYTES).digest("hex")}`, title: "Frame 13, the opening shot of the first cut before the grade", note: "The frame from the first cut" };
 const LATER = { kind: "file", at: "out/frame-14.png", title: "Frame 14", note: "The frame after the cut" };
 const faults = () => [FRAME, LATER];
 
@@ -399,6 +402,8 @@ function seed(demo) {
   const bareAsk = rows(demo.hub, "ask").find((a) => a.title === bareTitle && a.state === "open");
   if (!bareAsk) throw new Error("the captionless ask was not raised");
   const faultTitle = "Which frame opens the cut";
+  const frameAt = cmd(demo.hub, "picture.upload", { data: FRAME_BYTES.toString("base64") })?.result?.output?.at;
+  if (frameAt !== FRAME.at) throw new Error(`Frame 13 was not kept by its hash: ${J(frameAt)}`);
   cmd(demo.hub, "ask.raise", {
     thread: discussion.id,
     title: faultTitle,
@@ -409,6 +414,8 @@ function seed(demo) {
   });
   const faultAsk = rows(demo.hub, "ask").find((a) => a.title === faultTitle && a.state === "open");
   if (!faultAsk) throw new Error("the faults ask was not raised");
+  // Gone from the hub now, as its ask says. Not there to remove: this throws, never a picture that could be read.
+  rmSync(join(demo.hub, "pictures", FRAME.at.slice("sha256:".length)));
   const rawTitle = "Whether the raw take is good enough";
   cmd(demo.hub, "ask.raise", {
     thread: discussion.id,
