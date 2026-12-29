@@ -1278,7 +1278,7 @@ test("overlapping-controls: the Desk's band laid over the thread's foot (.desk-b
   }
 });
 
-test("the copy floor passes a time zone as it is said, and no mid-dot, a zone's own among them", async () => {
+test("the copy floor passes a time zone as it is said, and no mid-dot, a zone's own among them", BROWSER, async () => {
   const p = await page();
   try {
     const found = async (words) => {
@@ -1531,7 +1531,7 @@ test("browser.mjs's run and a page()'s run keep the page's exceptionDetails on w
   // try of its own: what it throws is still the reply's exceptionDetails.
   assert.ok(text.includes("const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;"), "seenOnly leaves the expression whole");
   for (const [name, session] of [["run", "sessionId"], ["runOn", "s"]]) {
-    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), `), `const ${name} in browser.mjs is evalInSession's`);
+    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), { signal: opts?.signal });`), `const ${name} in browser.mjs is evalInSession's, with nothing after it`);
   }
   // No evaluator there throws the details away: every guard on a reply's exceptionDetails, whatever its name and
   // however its throw is laid out (on its line, the next, or in a block), throws an error that keeps them, or pageThrew's.
