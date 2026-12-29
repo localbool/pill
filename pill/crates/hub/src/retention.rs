@@ -466,6 +466,18 @@ impl Matcher {
         names.filter(|name| !name.is_empty()).any(|name| ['\'', '"', '`'].iter().any(|quote| code.contains(&format!("{quote}{name}{quote}"))))
     }
 
+    /// One profile's: whether `run` is one of it, `written` telling whether
+    /// the script says the profile, for a run whose profile it works out.
+    fn run_is(&self, run: &script::Run<'_>, written: impl FnOnce() -> bool) -> bool {
+        use script::Named;
+        run.integration == self.integration_id
+            && match run.profile {
+                Named::None => self.profile_named(None),
+                Named::Said(named) => self.profile_named(Some(named)),
+                Named::WorkedOut => written(),
+            }
+    }
+
     /// One profile's: whether `script` names one of its servers (a comment
     /// is no call), or makes a run of it that is the profile's. A run whose
     /// profile the script works out is the profile's where some string of the
@@ -474,21 +486,13 @@ impl Matcher {
     /// their own call are told together, by all the script says outside the
     /// ones that are.
     fn script(&self, script: &script::Script<'_>) -> bool {
-        use script::Named;
         // All the script says, so the same for each run: read once, where
         // one needs it.
         let written = LazyCell::new(|| {
             let texts = script.texts.iter().copied().filter(|text| !text.is_empty());
             texts.chain(said(&script.rest, "profile").into_iter().flatten()).any(|named| self.profile_named(Some(named)))
         });
-        let ran = |run: &script::Run<'_>| {
-            run.integration == self.integration_id
-                && match run.profile {
-                    Named::None => self.profile_named(None),
-                    Named::Said(named) => self.profile_named(Some(named)),
-                    Named::WorkedOut => *written,
-                }
-        };
+        let ran = |run: &script::Run<'_>| self.run_is(run, || *written);
         if self.names_server(&script.rest) || script.runs.iter().any(ran) {
             return true;
         }
@@ -501,11 +505,11 @@ impl Matcher {
     }
 
     /// One profile's, of `code` (in lowercase) that cannot be read as a
-    /// script: by what follows each run ([`Self::runs_say`]) and, where one
-    /// is not given its arguments in its own call (`integration_exec(a)`),
-    /// by all that is said outside the calls that are, since any of it may
-    /// be what that run was given. A sibling's run, its arguments its own,
-    /// stays.
+    /// script: by what follows each run ([`Self::runs_say`]), by the
+    /// arguments of each given them in its own call and, where one is not
+    /// (`integration_exec(a)`), by all that is said outside the calls that
+    /// are, since any of it may be what that run was given. A sibling's run,
+    /// its arguments its own, stays.
     fn words(&self, code: &str) -> bool {
         if self.runs_say(code) {
             return true;
@@ -513,11 +517,15 @@ impl Matcher {
         if !code.contains(&self.integration_id) {
             return false;
         }
-        let Some(rest) = script::left_unread(code) else { return false };
+        let Some(script::Unreadable { runs, rest, unread }) = script::left_unread(code) else { return false };
+        let written = LazyCell::new(|| self.quoted(&rest) || said(&rest, "profile").into_iter().flatten().any(|named| self.profile_named(Some(named))));
+        if runs.iter().any(|run| self.run_is(run, || *written)) {
+            return true;
+        }
         // The bare one's is an object of the integration that names none.
         let id = Some(self.integration_id.as_str());
-        let bare = || rest.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && said(object, "profile").is_empty());
-        self.quoted(&rest) || said(&rest, "profile").into_iter().flatten().any(|named| self.profile_named(Some(named))) || (self.include_bare && bare())
+        let bare = || rest.split(['{', '}']).any(|object| said(object, "integration").contains(&id) && values(object, "profile").all(|value| value.is_some_and(nothing)));
+        unread && (*written || (self.include_bare && bare()))
     }
 
     /// One profile's: whether `code` (in lowercase) names one of its
@@ -602,17 +610,31 @@ fn named_under(server: &str, base: &str) -> bool {
 /// Each `key` a script says (an argument's or a variable's), by the string
 /// it is given there; none for one given anything else.
 fn said<'a>(code: &'a str, key: &str) -> Vec<Option<&'a str>> {
-    let within = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-');
-    code.match_indices(key)
-        .filter(|(at, _)| !code[..*at].ends_with(within) && !code[at + key.len()..].starts_with(within))
-        .map(|(at, _)| {
-            // The key's own closing quote, and those of a script in a string.
-            let rest = code[at + key.len()..].trim_start_matches(['\\', '"', '\'', '`']).trim_start();
-            let rest = rest.strip_prefix([':', '='])?.trim_start().trim_start_matches('\\');
-            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
-            rest[1..].split(quote).next().map(|named| named.trim_end_matches('\\').trim())
-        })
-        .collect()
+    let string = |value: &'a str| {
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\'' | '`'))?;
+        value[1..].split(quote).next().map(|named| named.trim_end_matches('\\').trim())
+    };
+    values(code, key).map(|value| value.and_then(string)).collect()
+}
+
+/// Each `key` a script says, by all that follows its `:` or `=`; none for
+/// one with neither (`{ key }`).
+fn values<'a, 'k>(code: &'a str, key: &'k str) -> impl Iterator<Item = Option<&'a str>> + use<'a, 'k> {
+    let whole = move |(at, key): &(usize, &str)| !code[..*at].ends_with(in_name) && !code[at + key.len()..].starts_with(in_name);
+    code.match_indices(key).filter(whole).map(move |(at, key)| {
+        // The key's own closing quote, and those of a script in a string.
+        let rest = code[at + key.len()..].trim_start_matches(['\\', '"', '\'', '`']).trim_start();
+        Some(rest.strip_prefix([':', '='])?.trim_start().trim_start_matches('\\'))
+    })
+}
+
+/// Whether a value ([`values`]) is `null` or `undefined`: as good as none.
+fn nothing(value: &str) -> bool {
+    ["null", "undefined"].iter().any(|word| value.strip_prefix(word).is_some_and(|rest| !rest.starts_with(in_name)))
+}
+
+fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-')
 }
 
 /// The server an MCP tool's name calls (`mcp:<server>:<tool>`, or

@@ -108,39 +108,51 @@ impl<'a> Script<'a> {
     }
 }
 
-/// `code` (in lowercase), one [`Script::read`] cannot read, with what each
-/// `integration_exec` run in it writes out in its own call blanked: what
-/// says the arguments of its other runs. None where it has no other: every
-/// run writes out its own, and none is called by its name as a string
-/// (`call('integration_exec', {…})`, which may be the script's own `call`)
-/// in a script that says `profile` elsewhere.
-pub(super) fn left_unread(code: &str) -> Option<String> {
-    let (mut unread, mut by_name) = (false, false);
+/// A script [`Script::read`] cannot read, by the `integration_exec` runs in
+/// it that write out their arguments in their own calls.
+#[derive(Debug)]
+pub(super) struct Unreadable<'a> {
+    pub runs: Vec<Run<'a>>,
+    /// The script with what the arguments of each of [`Self::runs`] say
+    /// blanked.
+    pub rest: String,
+    /// Whether [`Self::rest`] may say another run's arguments: one does not
+    /// write out its own, or is called by its name as a string
+    /// (`call('integration_exec', {…})`, which may be the script's own
+    /// `call`) in a script that says `profile` elsewhere.
+    pub unread: bool,
+}
+
+/// `code` (in lowercase), one [`Script::read`] cannot read, by its runs.
+pub(super) fn left_unread(code: &str) -> Option<Unreadable<'_>> {
+    let (mut own, mut unread, mut by_name) = (Vec::new(), false, false);
     let mut rest = code.as_bytes().to_vec();
     let mut runs = code.match_indices(EXEC).map(|(at, _)| at).peekable();
     while let Some(at) = runs.next() {
+        // One within a longer name is no run, and is told before the name is
+        // read back to its start: once for each name, however many it holds.
+        let within = code[at + EXEC.len()..].starts_with(in_word);
         // Up to the next, so all of them are read in one pass.
         let after = &code[at + EXEC.len()..runs.peek().copied().unwrap_or(code.len())];
-        let Some((named, blank)) = own_call(&code[..at], after) else {
+        let Some((run, named, blank)) = (!within).then(|| own_call(&code[..at], after)).flatten() else {
             unread = true;
             continue;
         };
+        own.push(run);
         by_name |= named;
         for gone in blank {
             rest[at + EXEC.len() + gone.start..at + EXEC.len() + gone.end].fill(b' ');
         }
     }
     let rest = String::from_utf8(rest).ok()?;
-    (unread || (by_name && rest.contains("profile"))).then_some(rest)
+    let unread = unread || (by_name && rest.contains("profile"));
+    Some(Unreadable { runs: own, rest, unread })
 }
 
-/// Whether the run named between `before` and `after` is called by its name
-/// as a string, and what of `after` its arguments write out, as
+/// The run named between `before` and `after`, whether it is called by its
+/// name as a string, and what of `after` its arguments write out, as
 /// [`Words::given`] and [`Words::run`] read them; none where they do not.
-fn own_call(before: &str, after: &str) -> Option<(bool, Vec<Range<usize>>)> {
-    if after.starts_with(in_word) {
-        return None;
-    }
+fn own_call<'a>(before: &str, after: &'a str) -> Option<(Run<'a>, bool, Vec<Range<usize>>)> {
     let word = before.rfind(|c| !in_word(c)).map_or(before, |at| before[at..].trim_start_matches(|c| !in_word(c)));
     if normalized_name(&format!("{word}{EXEC}"), &served) != EXEC {
         return None;
@@ -167,10 +179,10 @@ fn own_call(before: &str, after: &str) -> Option<(bool, Vec<Range<usize>>)> {
     let (tokens, _) = tokens(next, false)?;
     let words = Words { code: next, tokens };
     let (fields, end) = words.object(0)?;
-    words.run(&fields)?;
+    let run = words.run(&fields)?;
     let from = after.len() - next.len();
     let ends = next[words.span(0..end).end..].trim_start();
-    ends.starts_with([')', ',', '}']).then(|| (by_name, words.said_by(0, &fields, end).into_iter().map(|gone| from + gone.start..from + gone.end).collect()))
+    ends.starts_with([')', ',', '}']).then(|| (run, by_name, words.said_by(0, &fields, end).into_iter().map(|gone| from + gone.start..from + gone.end).collect()))
 }
 
 struct Words<'a> {
@@ -234,12 +246,15 @@ impl<'a> Words<'a> {
     }
 
     /// Every name the script may give a function of its own: each it has
-    /// anywhere but as a call given a string or a `{ key: … }` first, which
-    /// is no declaration's.
+    /// anywhere but as a call given a string or a `{ key: … }` first. A
+    /// declaration (`function`, a method's, a generator's) is given no
+    /// string, there or as that key's, and its body or type follows its `)`.
     fn own(&self) -> HashSet<&'a str> {
+        let text = |at: usize| matches!(self.tokens.get(at).map(|token| token.kind), Some(Kind::Text { .. }));
+        let declared = |open: usize| self.closes(open).is_some_and(|end| self.mark(end + 1, b'{') || self.mark(end + 1, b':'));
         let called = |at: usize| {
-            let written = matches!(self.tokens.get(at + 2).map(|token| token.kind), Some(Kind::Text { .. })) || (self.mark(at + 2, b'{') && self.mark(at + 4, b':'));
-            self.mark(at + 1, b'(') && written && at.checked_sub(1).is_none_or(|before| self.text(before) != "function")
+            let keyed = self.mark(at + 2, b'{') && self.mark(at + 4, b':');
+            self.mark(at + 1, b'(') && (text(at + 2) || (keyed && (text(at + 5) || !declared(at + 1))))
         };
         (0..self.tokens.len()).filter(|at| matches!(self.tokens[*at].kind, Kind::Word | Kind::Text { .. }) && !called(*at)).map(|at| self.text(at)).collect()
     }
@@ -339,6 +354,15 @@ impl<'a> Words<'a> {
             }
         }
         None
+    }
+
+    /// What closes the bracket at `open`.
+    fn closes(&self, open: usize) -> Option<usize> {
+        let mut end = self.value_end(open + 1)?;
+        while self.mark(end, b',') {
+            end = self.value_end(end + 1)?;
+        }
+        Some(end)
     }
 
     /// `fields` as a run's arguments, where they write out its integration.
