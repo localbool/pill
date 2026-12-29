@@ -7907,10 +7907,10 @@ impl DocHost {
                     .await;
                 // One only for the running turn never falls back to a
                 // dispatch, which is what takes the mark a Stop left on a
-                // send it cancelled: refused, its own goes here, or it would
+                // send it cancelled: refused, or failed, its own goes here, or it would
                 // drop the hub's later send of it under the same id (one it
                 // carries into the next turn, or has in the queue).
-                if *only_if_running && matches!(outcome, Ok((SessionCommandStatus::Rejected, _))) {
+                if *only_if_running && matches!(outcome, Ok((SessionCommandStatus::Rejected, _)) | Err(_)) {
                     sessions.forget_cancelled_command(chat_id, &entry.id);
                 }
                 outcome
@@ -11435,7 +11435,7 @@ mod sent_message_tests {
                 rig.send(&first);
                 assert_eq!(rig.resolved("c-1").await, (SessionCommandStatus::Applied, None));
             }
-            rig.until("the run is spent", || !rig.marked("c-1")).await;
+            rig.until("the mark is spent", || !rig.marked("c-1")).await;
             rig.until("the first runs", || rig.was_told("first") == 1).await;
             // What it began is the Stop's to end.
             assert!(rig.core.sessions.interrupt(CHAT).await.unwrap());
@@ -11471,8 +11471,35 @@ mod sent_message_tests {
         });
         assert_eq!(rig.resolved("c-1").await.0, SessionCommandStatus::Applied);
         assert_eq!(rig.resolved("c-stop").await.0, SessionCommandStatus::Applied);
-        rig.until("the run is spent", || !rig.marked("c-1")).await;
+        rig.until("the mark is spent", || !rig.marked("c-1")).await;
         rig.runs_again("m-1", "again").await;
+        rig.close().await;
+    }
+
+    /// A steer only for the running turn that fails on its way, a Stop having
+    /// marked it just before, is dispatched by nobody: its mark goes with it,
+    /// and that of another command that sends the same message stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_steer_only_for_the_running_turn_leaves_no_cancelled_mark() {
+        let chat = "chat-failed-steer-mark";
+        let rig = Rig::on(chat, Some(Arc::new(tokio::sync::Notify::new())));
+        rig.send(&Rig::run("c-1", "m-1", "hold: first"));
+        rig.until("the turn runs", || rig.was_told("hold: first") == 1 && rig.core.sessions.turn_in_flight(chat)).await;
+        let mut live = pending_steer("c-live", "m-live", true);
+        let SessionCommandPayload::Steer { keep_if_orphaned, .. } = &mut live.payload else { unreachable!() };
+        *keep_if_orphaned = false;
+        crate::sessions::as_a_steers_write_fails(chat, "m-live", {
+            let sessions = rig.core.sessions.clone();
+            move || {
+                for command in ["c-live", "c-again"] {
+                    sessions.cancel_sent_command(chat, command, "m-live");
+                }
+            }
+        });
+        assert!(rig.host().execute(&rig.core.sessions, &rig.handle, &live).await.is_err(), "the premise");
+        let marked = |command: &str| rig.core.sessions.cancelled_with_command(chat, command).is_some();
+        assert!(!marked("c-live"), "its mark went with it");
+        assert!(marked("c-again"), "another's is left for its own dispatch");
         rig.close().await;
     }
 
