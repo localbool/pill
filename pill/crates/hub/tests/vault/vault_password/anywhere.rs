@@ -1094,6 +1094,177 @@ async fn an_unlock_whose_item_could_not_be_read_is_tried_again() {
     h.hub.stop().await;
 }
 
+/// Nor is a link that was not read itself said to have expired: what it was
+/// made with, or by whom. Its look-ups count as no failed tries of whoever
+/// showed it, and it is as good as it was once it reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_link_that_was_not_read_is_tried_again() {
+    use pill_hub::secret_intake::{Intake, EXPIRED, FAILED_MOST};
+    const UNREAD: &str = "the hub could not read this request: try again";
+    let h = start_hub("va-link-itself-unread").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let link = unlock_link(&mut h.thread(&thread), "DEPLOY_KEY", "secret_env");
+    let was = link_shows(&h, &link).await;
+    let digest = pill_hub::keys::digest(&link);
+
+    let intake = Intake::new(h.hub.way.clone());
+    let look = |token: &str| intake.answer(SecretIntake::GetSpec { token: token.to_owned(), hub_key: None }, Some("203.0.113.9".to_owned()));
+    let read_again = not_read(&h, "secret_intake_token", "spec", ("digest", &digest));
+    assert_eq!(link_refused(&h, &link).await, UNREAD);
+    for _ in 0..=FAILED_MOST {
+        assert_eq!(look(&link).await.error.as_deref(), Some(UNREAD));
+    }
+    read_again();
+    assert_eq!(look(&format!("sit_{}", "ab".repeat(32))).await.error.as_deref(), Some(EXPIRED), "the first failed try from there");
+
+    let read_again = not_read(&h, "secret_intake_token", "minter", ("digest", &digest));
+    assert_eq!(link_refused(&h, &link).await, UNREAD);
+    read_again();
+
+    assert_eq!(link_shows(&h, &link).await, was, "as good as it was");
+    let wrong = h.answer(submit(&link, "a wrong password")).await.spec.expect("good for its other tries");
+    assert_eq!(wrong.attempts_remaining, Some(2), "no try was counted before");
+    assert!(h.answer(submit(&link, PASSWORD)).await.kept.is_some_and(|kept| kept.unlocked_until.is_some()), "unlocked");
+    assert_eq!(link_refused(&h, &link).await, EXPIRED, "spent, and said so");
+    h.hub.stop().await;
+}
+
+/// The last wrong password uses its link up, whether or not the link can be
+/// read then: its form is not shown again, as one with tries left is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_not_read_after_its_last_try_shows_no_form() {
+    let h = start_hub("va-link-last-try-unread").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let link = unlock_link(&mut h.thread(&thread), "DEPLOY_KEY", "secret_env");
+    // Reads until its last try is counted, and not from then on.
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER last_try AFTER UPDATE OF attempts ON secret_intake_token WHEN NEW.attempts = 3 \
+         BEGIN UPDATE secret_intake_token SET spec = x'ff' WHERE digest = NEW.digest; END;",
+    )
+    .unwrap();
+    for left in [2, 1] {
+        assert_eq!(h.answer(submit(&link, "a wrong password")).await.spec.expect("good still").attempts_remaining, Some(left));
+    }
+    let last = h.answer(submit(&link, "a wrong password")).await;
+    assert!(!last.ok && last.spec.is_none() && last.error.as_deref().is_some_and(|why| why.contains("this link is used up")), "{last:?}");
+    assert_eq!(link_refused(&h, &link).await, "the hub could not read this request: try again", "the premise: it was not read, nor let go of");
+    h.hub.stop().await;
+}
+
+/// A link whose tries are used up, kept still as it could not be let go of
+/// then (the hub was moving), is refused as a spent one, its form shown by
+/// nothing; and where its tries are not read, it is asked for again, never
+/// said to have them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_used_up_link_still_kept_shows_no_form() {
+    let h = start_hub("va-link-used-up-kept").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let link = unlock_link(&mut h.thread(&thread), "DEPLOY_KEY", "secret_env");
+    let was = link_shows(&h, &link).await;
+    let digest = pill_hub::keys::digest(&link);
+    let had = |tries: u32| {
+        let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(db.execute("UPDATE secret_intake_token SET attempts = ?2 WHERE digest = ?1", rusqlite::params![digest, tries]).unwrap(), 1);
+    };
+
+    had(3);
+    assert_eq!(link_refused(&h, &link).await, pill_hub::secret_intake::EXPIRED);
+    let read_again = not_read(&h, "secret_intake_token", "attempts", ("digest", &digest));
+    assert_eq!(link_refused(&h, &link).await, "the hub could not read this request: try again");
+    read_again();
+    had(2);
+    assert_eq!(link_shows(&h, &link).await, was, "its last try is good");
+    assert!(h.answer(submit(&link, PASSWORD)).await.kept.is_some_and(|kept| kept.unlocked_until.is_some()), "unlocked");
+    h.hub.stop().await;
+}
+
+/// A link found spent as its try is counted, or as it is let go of, shows no
+/// form either, though it is not read just then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_spent_as_it_is_answered_shows_no_form() {
+    let h = start_hub("va-link-spent-meanwhile").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let link = unlock_link(&mut h.thread(&thread), "DEPLOY_KEY", "secret_env");
+    let was = link_shows(&h, &link).await;
+    let digest = pill_hub::keys::digest(&link);
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let spec: String = db.query_row("SELECT spec FROM secret_intake_token WHERE digest = ?1", [&digest], |row| row.get(0)).unwrap();
+    let no = SecretIntake::Submit { token: link.clone(), hub_key: None, label: None, payload: Value::Null, deny: true, use_recovery_key: false };
+
+    for (write, frame) in [("UPDATE OF attempts", submit(&link, PASSWORD)), ("DELETE", submit(&link, PASSWORD)), ("DELETE", no)] {
+        // The write finds nothing of it, as of one spent, and no read after
+        // it reads.
+        db.execute_batch(&format!(
+            "CREATE TRIGGER spent BEFORE {write} ON secret_intake_token \
+             BEGIN UPDATE secret_intake_token SET spec = x'ff' WHERE digest = OLD.digest; SELECT RAISE(IGNORE); END;"
+        ))
+        .unwrap();
+        let reply = h.answer(frame).await;
+        assert!(!reply.ok && reply.spec.is_none() && reply.kept.is_none(), "{write}: {reply:?}");
+        assert_eq!(reply.error.as_deref(), Some(pill_hub::secret_intake::EXPIRED), "{write}");
+        assert_eq!(link_refused(&h, &link).await, "the hub could not read this request: try again", "{write}, the premise: it is not read");
+        db.execute_batch("DROP TRIGGER spent;").unwrap();
+        assert_eq!(db.execute("UPDATE secret_intake_token SET spec = ?2 WHERE digest = ?1", [&digest, &spec]).unwrap(), 1);
+    }
+    assert_eq!(link_shows(&h, &link).await, was, "nothing was answered by any");
+    h.hub.stop().await;
+}
+
+/// What an unlock would be for, not read though its item was: the form,
+/// which may be shown, asks to be tried again in the same words, with none of
+/// why, before any password is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_whose_use_could_not_be_read_is_tried_again() {
+    let h = start_hub("va-link-use-unread").await;
+    let (project, _) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut member = h.client();
+    member.harness("a-harness");
+    let role = member.created("role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Buyer", "harness": "a-harness" }));
+    // A project's own work: the hub starts it, never the member.
+    let mut create: pill_proto::command::ThreadCreate = serde_json::from_value(json!({ "project": project, "title": "Sign in", "role": role })).unwrap();
+    create.origin = Some(pill_proto::ThreadOrigin::Hub { why: "a role's work".into(), hidden: false, scope: None });
+    let made = h.hub.record.apply(pill_proto::Envelope::new("a-buyers-thread", Actor::Hub, pill_proto::Command::ThreadCreate(create))).await.unwrap();
+    let pill_proto::Output::Created { row } = made.output else { panic!("{:?}", made.output) };
+    let thread = row.id;
+    let link = unlock_link(&mut h.thread(&thread), "GH_LOGIN", "login_fill");
+    let was = link_shows(&h, &link).await;
+    // Whether its thread runs in an Isolated VM is told by its role, which
+    // nothing else of the link reads.
+    let set_role = |body: &str| {
+        let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        let was: String = db.query_row("SELECT body FROM r_role WHERE id = ?1", [&role], |row| row.get(0)).unwrap();
+        assert_eq!(db.execute("UPDATE r_role SET body = ?2 WHERE id = ?1", [&role, body]).unwrap(), 1);
+        was
+    };
+
+    let body = set_role("{}");
+    assert_eq!(link_shows(&h, &link).await, was, "the premise: the item, and that it may be told of, are read");
+    for typed in ["", "a wrong password", PASSWORD] {
+        let reply = h.answer(submit(&link, typed)).await;
+        assert!(!reply.ok && reply.kept.is_none(), "{reply:?}");
+        assert_eq!(reply.error.as_deref(), Some("the hub could not read this request: try again"));
+        assert_eq!(reply.spec.expect("the form, still good").attempts_remaining, Some(3), "no try was counted");
+    }
+    set_role(&body);
+    assert!(h.answer(submit(&link, PASSWORD)).await.kept.is_some_and(|kept| kept.unlocked_until.is_some()), "unlocked");
+    h.hub.stop().await;
+}
+
 /// A hidden card's purchase, its project sealed since: the assistant's link
 /// is refused as any is, and the owner's tells no more of the card than the
 /// asker's own does. Listed, the owner's shows it.
@@ -1170,6 +1341,17 @@ async fn an_assistants_unlock_link_is_refused_once_its_ask_is_sealed() {
         let refused = link_refused(&h, link).await;
         assert!(refused.contains("sealed compartment") && !refused.contains("CASE_"), "{refused}");
     }
+    // Their items not read just then, the wall is still what is said: never
+    // to try again, which only those inside it are told.
+    let read_again = ["CASE_KEY", "CASE_CARD"].map(|name| not_read(&h, "secret_meta", "kind", ("name", name)));
+    for link in &outside {
+        let refused = link_refused(&h, link).await;
+        assert!(refused.contains("sealed compartment") && !refused.contains("CASE_"), "{refused}");
+    }
+    for link in [&own, &owners] {
+        assert_eq!(link_refused(&h, link).await, "the hub could not read this request: try again");
+    }
+    read_again.into_iter().for_each(|read| read());
     for ask in [&key, &bought] {
         assert_eq!(member.ask_row(ask)["state"], "open", "unanswered");
     }

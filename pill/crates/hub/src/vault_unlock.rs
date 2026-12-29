@@ -3048,7 +3048,7 @@ mod tests {
         // What a link has of it: whether it is good, and the tries it had.
         let link_now = |token: &str| {
             let digest = crate::keys::digest(token);
-            (hub.keys.intake_spec(&digest, NOW).is_some(), hub.keys.intake_tries(&digest))
+            (hub.keys.intake_spec(&digest, NOW).unwrap().is_some(), hub.keys.intake_tries(&digest).unwrap().unwrap_or(0))
         };
         let frozen_out = |told: Result<(), String>, what: &str| {
             let refused = told.expect_err(what);
@@ -3138,7 +3138,7 @@ mod tests {
         moved(&hub, &owner, &dir).await;
         let refused = on_a_form(hub.way.clone(), token.clone(), "a vault password", false).await.expect_err("moved");
         assert!(refused.contains("moved to another machine"), "{refused}");
-        assert!(hub.keys.intake_spec(&crate::keys::digest(&token), NOW).is_some() && !hub.keys.vault_lock_on());
+        assert!(hub.keys.intake_spec(&crate::keys::digest(&token), NOW).unwrap().is_some() && !hub.keys.vault_lock_on());
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -3155,7 +3155,7 @@ mod tests {
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let owner = Actor::Member { member: owner };
-        let good = |token: &str| hub.keys.intake_spec(&crate::keys::digest(token), NOW).is_some();
+        let good = |token: &str| hub.keys.intake_spec(&crate::keys::digest(token), NOW).unwrap().is_some();
         let link = async |name: &str| a_link(&hub, &owner, serde_json::json!({ "name": name, "secret_kind": "api_key" })).await;
 
         let token = link("stale").await;

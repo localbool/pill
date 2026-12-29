@@ -478,6 +478,51 @@ async fn a_hub_with_cards_off_offers_makes_and_takes_no_approval_link() {
     assert_eq!(given(&off, &ask).await, None);
 }
 
+/// A link not read just then is asked for again, never taken for one that is
+/// spent: as its form opens, and as its answer is given, which would let every
+/// link to the share go. Its share waits, and it is as good as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_that_was_not_read_lets_none_go() {
+    const UNREAD: &str = "the hub could not read this request: try again";
+    let (s, _, worker, ask) = waiting("card-form-unread").await;
+    let token = link(&s, by(&worker), &ask).await.unwrap();
+    let other = link(&s, by(&worker), &ask).await.unwrap();
+    let form = std::sync::Arc::new(intake(&s));
+    shown(&form, &token).await;
+    let db = keys_db(&s);
+    let digest = pill_hub::keys::digest(&token);
+    let spec: String = db.query_row("SELECT spec FROM secret_intake_token WHERE digest = ?1", [&digest], |row| row.get(0)).unwrap();
+    let put = |spec: &dyn rusqlite::ToSql| assert_eq!(db.execute("UPDATE secret_intake_token SET spec = ?2 WHERE digest = ?1", rusqlite::params![digest, spec]).unwrap(), 1);
+
+    put(&vec![0xffu8]);
+    assert_eq!(look(&form, &token).await.error.as_deref(), Some(UNREAD));
+    assert_eq!(send(&form, &token, choice("allow_once")).await.error.as_deref(), Some(UNREAD));
+    put(&spec);
+
+    // Read as the answer comes in, and not once its password is hashed: the
+    // hashes ahead of it hold it between the two.
+    let ahead: Vec<_> = (0..40).map(|_| tokio::spawn(pill_hub::cards::secret::hash_password("a password ahead".into()))).collect();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let answering = tokio::spawn({
+        let (form, token) = (form.clone(), token.clone());
+        async move { send(&form, &token, with_password("allow_once", PASSWORD)).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    put(&vec![0xffu8]);
+    let unread = answering.await.unwrap();
+    assert!(!unread.ok && unread.kept.is_none(), "{unread:?}");
+    assert_eq!(unread.error.as_deref(), Some(UNREAD));
+    put(&spec);
+    for ahead in ahead {
+        ahead.await.unwrap().unwrap();
+    }
+
+    assert_eq!(given(&s, &ask).await, None, "unanswered");
+    shown(&form, &other).await;
+    let kept = send(&form, &token, with_password("allow_once", PASSWORD)).await;
+    assert!(kept.ok, "{kept:?}");
+}
+
 /// #84908 P2-2: a link to a share that is over is let go as it is looked at,
 /// but never while a hub's move copies `keys.db`, nor on the copy the move
 /// left behind: nothing answers it there either way.

@@ -260,6 +260,16 @@ pub(crate) const MOVED: &str = "the hub moved to another machine: this copy's Va
 /// The same, while its move copies it.
 const COPYING: &str = "the hub is being copied for its move: try again in a moment";
 
+/// How a secret `keys.db` did not read just then is told ([`is_unread_err`]).
+const UNREAD: &str = "keys.db: not read just now";
+
+/// Whether [`Keys::try_secret_raw`] failed because `keys.db` did not read
+/// the secret just then, so the same may be asked again: never because it is
+/// locked, or was read and does not open.
+pub(crate) fn is_unread_err(why: &str) -> bool {
+    why.starts_with(UNREAD)
+}
+
 /// Reads one row of `keys.db`: what a helper that only reads takes, given
 /// the connection to read with ([`Reading`]) or a write's own.
 trait Reads {
@@ -1304,23 +1314,23 @@ impl Keys {
     }
 
     /// The spec kept with an intake token's digest, while it is good:
-    /// unspent and unlapsed. With when it lapses.
-    pub(crate) fn intake_spec(&self, digest: &str, now: Millis) -> Option<(String, Millis)> {
+    /// unspent and unlapsed. With when it lapses. One that could not be read
+    /// is an error, never a link that is no longer good.
+    pub(crate) fn intake_spec(&self, digest: &str, now: Millis) -> Result<Option<(String, Millis)>, String> {
         self.conn()
             .query_row("SELECT spec, expires_at FROM secret_intake_token WHERE digest = ?1 AND expires_at > ?2", params![digest, now], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()
-            .ok()
-            .flatten()
+            .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Who made the link of an intake token's digest, while it is good (a
-    /// thread, or the member): as [`Keys::put_intake_token`] was told.
-    pub(crate) fn intake_minter(&self, digest: &str, now: Millis) -> Option<String> {
+    /// thread, or the member): as [`Keys::put_intake_token`] was told. An
+    /// error where it could not be read, as [`Keys::intake_spec`]'s.
+    pub(crate) fn intake_minter(&self, digest: &str, now: Millis) -> Result<Option<String>, String> {
         self.conn()
             .query_row("SELECT minter FROM secret_intake_token WHERE digest = ?1 AND expires_at > ?2", params![digest, now], |row| row.get(0))
             .optional()
-            .ok()
-            .flatten()
+            .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Spends an intake token, once: its spec when it was good and is
@@ -1782,7 +1792,9 @@ impl Keys {
     /// refused: for the vault itself (a TOTP code, a card's field), the
     /// answer path's put-back, and what notes a secret's sign-in. Never
     /// for a value handed on. One the Vault password locks is refused
-    /// ([`vault_lock::is_vault_locked_err`]), never read as it is sealed.
+    /// ([`vault_lock::is_vault_locked_err`]), never read as it is sealed; one
+    /// `keys.db` did not read just then says so ([`is_unread_err`]), apart
+    /// from one that was read and does not open.
     pub(crate) fn try_secret_raw(&self, name: &str) -> Result<Option<(String, u64)>, String> {
         Ok(match self.read_secret(name, None)? {
             PillRouterKey::Found((mut value, version)) => Some((std::mem::take(&mut *value), version)),
@@ -1803,7 +1815,7 @@ impl Keys {
                 |row| Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`")), row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? != 0, row.get::<_, Option<String>>(3)?)),
             )
             .optional()
-            .map_err(|err| format!("keys.db: {err}"))?;
+            .map_err(|err| format!("{UNREAD}: {err}"))?;
         let Some((sealed, version, locked, bound)) = row else { return Ok(PillRouterKey::Missing) };
         if bound_to.is_some() && bound.as_deref() != bound_to {
             return Ok(PillRouterKey::WrongAddress);
@@ -2837,7 +2849,7 @@ mod tests {
             keys.put_intake_token(digest, &spec, digest, 1, 100).unwrap();
         }
         assert_eq!(keys.burn_card_approve_links(&ask(1)), Ok(2));
-        let left: Vec<&str> = ["a", "b", "other", "unlock", "torn"].into_iter().filter(|digest| keys.intake_spec(digest, 2).is_some()).collect();
+        let left: Vec<&str> = ["a", "b", "other", "unlock", "torn"].into_iter().filter(|digest| keys.intake_spec(digest, 2).unwrap().is_some()).collect();
         assert_eq!(left, ["other", "unlock", "torn"]);
         assert_eq!(keys.burn_card_approve_links(&ask(1)), Ok(0));
         let _ = std::fs::remove_dir_all(&dir);

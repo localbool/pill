@@ -449,9 +449,12 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<
     let command = format!("card-approve:{}", secret::new_token()?);
     let _one = cards.approving.lock().await;
     // A link spent, burned or lapsed while this waited gives no answer: not
-    // even to an ask open again since (its first answer taken back).
-    if a.link.as_ref().is_some_and(|link| way.keys.intake_spec(link, way.clock.now()).is_none()) {
-        return Err(crate::secret_intake::EXPIRED.into());
+    // even to an ask open again since (its first answer taken back). Nor
+    // does one that could not be read, which may be as good as it was.
+    if let Some(link) = &a.link {
+        if way.keys.intake_spec(link, way.clock.now()).map_err(crate::secret_intake::unread)?.is_none() {
+            return Err(crate::secret_intake::EXPIRED.into());
+        }
     }
     waits(way, actor, &a.ask).await?;
     let open = match hash {

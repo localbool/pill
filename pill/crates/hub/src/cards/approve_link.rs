@@ -173,7 +173,7 @@ pub(crate) async fn links_for(way: &WayIn, channel: &str, to: &ChannelAddress, t
     let cards = way.cards()?;
     let mut good = Vec::with_capacity(ids.len());
     for id in ids {
-        let (spec, expires_at) = way.keys.intake_spec(&row_of(&id), now).ok_or(NO_GOOD)?;
+        let (spec, expires_at) = way.keys.intake_spec(&row_of(&id), now).map_err(|why| format!("this approval link's placeholder could not be read ({why}): send it again. Nothing was sent"))?.ok_or(NO_GOOD)?;
         let ticket: Ticket = serde_json::from_str(&spec).map_err(|_| NO_GOOD)?;
         let Some(ask) = ticket.ask.filter(|_| ticket.mode == SecretIntakeMode::CardApprove) else { return Err(NO_GOOD.into()) };
         let Some(waiting) = super::app::waiting(way, &cards, &ask).await? else {
@@ -350,7 +350,7 @@ mod tests {
         let now = hub.way.clock.now();
         hub.keys.put_intake_token("a-digest", "{}", "me", now, now + 60_000).unwrap();
         let links = || Links { wire: vec![("a placeholder".into(), "an address".into())], tokens: vec!["a-digest".into()] };
-        let kept = || hub.keys.intake_spec("a-digest", now).is_some();
+        let kept = || hub.keys.intake_spec("a-digest", now).unwrap().is_some();
         hub.record.freeze(true).await;
         links().drop_unsent(&hub.way).await;
         links().drop_but(&hub.way, &["other words".into()]).await;

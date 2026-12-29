@@ -772,7 +772,7 @@ impl Keys {
                 Ok((sealed_of(row.get_ref(0)?, &format!("secret `{name}`")), row.get::<_, i64>(1)? as u64, row.get::<_, i64>(2)? != 0, row.get::<_, Option<Vec<u8>>>(3)?))
             })
             .optional()
-            .map_err(|err| format!("keys.db: {err}"))?;
+            .map_err(|err| format!("{}: {err}", super::UNREAD))?;
         let Some((sealed, version, locked, vpk)) = row else { return Ok(None) };
         if locked && vpk.is_some_and(|vpk| vpk != vsk.public()) {
             return Err(vault_locked_err(name));
@@ -1089,9 +1089,10 @@ impl Keys {
         let _ = self.conn_to_write().map(|conn| conn.execute("UPDATE secret_intake_token SET attempts = attempts - 1 WHERE digest = ?1 AND attempts > 0", [digest]));
     }
 
-    /// How many tries an unlock link's token has had.
-    pub(crate) fn intake_tries(&self, digest: &str) -> u32 {
-        self.conn().query_row("SELECT attempts FROM secret_intake_token WHERE digest = ?1", [digest], |row| row.get(0)).optional().ok().flatten().unwrap_or(0)
+    /// How many tries an unlock link's token has had: none when it is kept no
+    /// more, and an error, never "no tries yet", where it could not be read.
+    pub(crate) fn intake_tries(&self, digest: &str) -> Result<Option<u32>, String> {
+        self.conn().query_row("SELECT attempts FROM secret_intake_token WHERE digest = ?1", [digest], |row| row.get(0)).optional().map_err(|err| format!("keys.db: {err}"))
     }
 }
 
@@ -1833,7 +1834,7 @@ mod tests {
             let _ = keys.burn_intake_token("form", 2);
             keys.put_intake_token("form", r#"{"name":"A"}"#, "m", 1, 100).unwrap();
         };
-        let left = |digest: &str| keys.intake_spec(digest, 2).is_some();
+        let left = |digest: &str| keys.intake_spec(digest, 2).unwrap().is_some();
         links();
         let (row, vsk, ..) = lock(&keys, &[]);
         assert!(!left("setup") && left("form"));
@@ -1893,7 +1894,7 @@ mod tests {
         assert_eq!(keys.intake_try("d", 3, 2).unwrap(), Some(2));
         keys.intake_try_back("d");
         assert_eq!((0..5).map(|_| keys.intake_try("d", 3, 2).unwrap()).collect::<Vec<_>>(), [Some(2), Some(1), Some(0), None, None]);
-        assert_eq!(keys.intake_tries("d"), 3);
+        assert_eq!((keys.intake_tries("d"), keys.intake_tries("none")), (Ok(Some(3)), Ok(None)));
         assert_eq!(keys.intake_try("d", 9, 100).unwrap(), None, "lapsed");
         assert_eq!(keys.intake_try("none", 3, 2).unwrap(), None);
     }

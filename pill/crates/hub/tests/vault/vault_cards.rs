@@ -411,6 +411,18 @@ async fn a_typed_part_takes_a_saved_secret_only_of_its_own_kind() {
     let saved = |name: &str| json!({ "ask": ask.id, "part": "card", "value": { "kind": "given", "saved": name }, "through": "the app" });
     let wrong = h.feed("pick-wrong", "ask.answer", saved("A_PASSWORD")).await;
     assert!(format!("{wrong:?}").contains("card"), "{wrong:?}");
+    // Its kind, or its value, not read just then is not another kind, nor a
+    // secret that never opens: the same answer is taken once it reads.
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    for (n, (table, column)) in [("secret_meta", "kind"), ("secret", "version")].into_iter().enumerate() {
+        let was: rusqlite::types::Value = db.query_row(&format!("SELECT {column} FROM {table} WHERE name = 'TRAVEL_CARD'"), [], |row| row.get(0)).unwrap();
+        let put = |value: &rusqlite::types::Value| assert_eq!(db.execute(&format!("UPDATE {table} SET {column} = ?1 WHERE name = 'TRAVEL_CARD'"), [value]).unwrap(), 1);
+        put(&rusqlite::types::Value::Blob(vec![0xff]));
+        let unread = h.feed(&format!("pick-unread-{n}"), "ask.answer", saved("TRAVEL_CARD")).await;
+        assert!(matches!(&unread, Err(Rejected::Failed { error }) if error.contains("keys.db")), "{column}: {unread:?}");
+        put(&was);
+    }
     h.feed("pick-card", "ask.answer", saved("TRAVEL_CARD")).await.expect("a card picks a card");
     h.hub.stop().await;
 }

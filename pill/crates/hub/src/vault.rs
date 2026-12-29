@@ -24,7 +24,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::files::{FillUnanswered, NotSent};
 use crate::keys::vault_lock::{is_vault_locked_err, vault_locked_err, VaultSecretKey};
-use crate::keys::{ApprovedUse, Keys, SecretOwner, Typed};
+use crate::keys::{is_unread_err, ApprovedUse, Keys, SecretOwner, Typed};
 use crate::vault_store::VaultWorks;
 use crate::vault_unlock::{Ended, FillLeaseGuard, LeaseId, Material, Place, Use};
 use crate::way_in::WayIn;
@@ -1741,7 +1741,8 @@ impl WayIn {
         }
         for card in cards {
             let refused = || Rejected::invalid(format!("no card is kept under `{card}` that this ask's work reaches: name one `secrets_list` lists"));
-            if self.keys.secret_typed(card).is_none_or(|typed| typed.kind != SecretKind::Card) || self.hub_keeps(card) {
+            let typed = self.keys.try_secret_typed(card);
+            if matches!(&typed, Ok(typed) if typed.as_ref().is_none_or(|typed| typed.kind != SecretKind::Card)) || self.hub_keeps(card) {
                 return Err(refused());
             }
             if let Actor::Thread { thread } = actor {
@@ -1749,6 +1750,9 @@ impl WayIn {
                     return Err(refused());
                 }
             }
+            // Not read is not "not kept": said once it is known to be one
+            // the thread reaches, so a refusal tells of no other.
+            typed.map_err(|error| Rejected::Failed { error })?;
         }
         Ok(())
     }
@@ -1800,6 +1804,10 @@ impl WayIn {
             // Locked by the Vault password, it is no sign-in (none is ever
             // locked), and is written over with nothing opened.
             Err(why) if is_vault_locked_err(&why) => None,
+            // Not read just now, the same save may be sent again: under a
+            // new name it would be a second login, without what is kept of
+            // the first.
+            Err(error) if is_unread_err(&error) => return Err(Rejected::Failed { error }),
             Err(_) => return Err(Rejected::invalid(format!("the secret kept under `{name}` could not be read, so it is never written over: keep this one under a new name"))),
         };
         if prior.as_deref().is_some_and(|prior| crate::signed_in::Held::is_held(prior)) {

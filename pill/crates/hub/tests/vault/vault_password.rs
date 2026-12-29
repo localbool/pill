@@ -192,6 +192,18 @@ fn submit(token: &str, payload: &str) -> SecretIntake {
     SecretIntake::Submit { token: token.to_owned(), hub_key: None, label: None, payload: json!(payload), deny: false, use_recovery_key: false }
 }
 
+/// Makes `column` of the row of `keys.db`'s `table` that `row` picks hold what
+/// it never does, so a read of it fails as a fault of the disk would make it.
+/// What is given back makes it read again.
+fn not_read(h: &Hubbed, table: &str, column: &str, (key, id): (&str, &str)) -> impl FnOnce() + use<> {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(Duration::from_secs(10)).unwrap();
+    let was: rusqlite::types::Value = db.query_row(&format!("SELECT {column} FROM {table} WHERE {key} = ?1"), [id], |row| row.get(0)).unwrap();
+    let (put, id) = (format!("UPDATE {table} SET {column} = ?2 WHERE {key} = ?1"), id.to_owned());
+    assert_eq!(db.execute(&put, rusqlite::params![id, vec![0xffu8]]).unwrap(), 1);
+    move || assert_eq!(db.execute(&put, rusqlite::params![id, was]).unwrap(), 1)
+}
+
 fn on_disk(data: &std::path::Path, value: &str) -> Vec<String> {
     fn walk(dir: &std::path::Path, value: &[u8], found: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -2288,6 +2300,56 @@ async fn a_login_whose_kind_cannot_be_read_is_never_written_over() {
     h.output("secret.save", second).await;
     let kept: Value = serde_json::from_str(&h.hub.keys.test_secret("BANK").unwrap().0).unwrap();
     assert_eq!((kept["password"].as_str(), kept["totp_uri"].as_str(), kept["notes"].as_str()), (Some("second-0123"), Some(totp.as_str()), Some("PIN hint: the old house")));
+    h.hub.stop().await;
+}
+
+/// One whose value was not read just then is refused as failed too, never
+/// told to be kept under a new name, which would make a second login without
+/// its notes and TOTP key. One that was read and does not open still is told
+/// so: no other try reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_login_whose_value_was_not_read_is_saved_again_not_anew() {
+    let h = start_hub("vp-save-value-unread").await;
+    let save = |password: &str| json!({ "name": "BANK", "kind": "password", "label": "Bank", "value": json!({ "username": "me", "password": password, "urls": ["https://bank.example.com"] }).to_string(), "replace": true });
+    h.send("secret.save", save("first-0123")).await.expect("kept");
+    let first = h.hub.keys.test_secret("BANK").unwrap();
+
+    let read_again = not_read(&h, "secret", "version", ("name", "BANK"));
+    let refused = h.send("secret.save", save("second-0123")).await.expect_err("never written over unread");
+    assert!(matches!(&refused, Rejected::Failed { error } if error.contains("keys.db") && !error.contains("new name")), "{refused:?}");
+    read_again();
+    assert_eq!(h.hub.keys.test_secret("BANK").unwrap(), first, "nothing was written");
+
+    let opens_again = not_read(&h, "secret", "value", ("name", "BANK"));
+    let refused = h.send("secret.save", save("second-0123")).await.expect_err("it does not open");
+    assert!(matches!(&refused, Rejected::Invalid { reason } if reason.contains("under a new name")), "{refused:?}");
+    opens_again();
+    h.output("secret.save", save("second-0123")).await;
+    assert!(h.hub.keys.test_secret("BANK").unwrap().0.contains("second-0123"));
+    h.hub.stop().await;
+}
+
+/// A purchase naming a card that was not read just then is not told that no
+/// card is kept, and is raised once it reads. A card the asker does not reach
+/// is refused as one never kept, read or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purchase_whose_card_was_not_read_is_asked_again() {
+    let h = start_hub("vp-spend-unread").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let elsewhere = h.client().created("project.create", json!({ "name": "Elsewhere" }));
+    h.send("secret.save", json!({ "name": "THEIR_CARD", "kind": "card", "value": CARD, "owner": format!("project:{elsewhere}") })).await.expect("kept");
+    let mut agent = h.thread(&thread);
+    let theirs = || over(spend(25000), json!({ "card": "THEIR_CARD" }));
+    let read = raise(&mut agent, theirs()).expect_err("another project's");
+    assert!(read.contains("no card is kept"), "{read}");
+
+    let read_again = ["TRAVEL_CARD", "THEIR_CARD"].map(|card| not_read(&h, "secret_meta", "kind", ("name", card)));
+    let unread = raise(&mut agent, spend(25000)).expect_err("not read");
+    assert!(unread.contains("keys.db") && !unread.contains("no card is kept"), "{unread}");
+    assert_eq!(raise(&mut agent, theirs()).expect_err("another project's"), read, "told no more of it");
+    read_again.into_iter().for_each(|read| read());
+    raise(&mut agent, spend(25000)).expect("raised");
     h.hub.stop().await;
 }
 

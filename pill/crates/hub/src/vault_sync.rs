@@ -43,7 +43,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::keys::authored::Before;
 use crate::keys::synced::{Disposition, ItemSource, Provenance, QueuedWriteback, SyncedItems, UnreadItem};
 use crate::keys::vault_lock::{is_vault_locked_err, VaultSecretKey};
-use crate::keys::{Keys, Typed};
+use crate::keys::{is_unread_err, Keys, Typed};
 use crate::way_in::WayIn;
 
 /// How often the hub looks for a source due (a pull, a write-back, a
@@ -1105,7 +1105,16 @@ pub(crate) fn reconcile(keys: &Keys, source: &VaultSource, pulled: &PulledItems<
                     Err(why) if is_vault_locked_err(&why) => None,
                     Err(why) => return Err(why),
                 };
-                let typed = keys.secret_typed(&name).unwrap_or_default();
+                // Nor is it known where what is noted of it is not read:
+                // left as it is for the next pull, never made a conflict.
+                let typed = match keys.try_secret_typed(&name) {
+                    Ok(typed) => typed.unwrap_or_default(),
+                    Err(why) => {
+                        eprintln!("pill-hub: what is noted of `{name}`, synced by source `{}`, could not be read, and it is left as it is: {why}", source.id);
+                        unread.insert(name.clone());
+                        continue;
+                    }
+                };
                 let local_hash = local.as_deref().and_then(|text| item_of(text, &upstream.external_id, &typed)).map(|item| vs::item_hash(salt, &item));
                 if local_hash.as_deref() == Some(upstream_hash.as_str()) {
                     // Both sides made the same change: settled.
@@ -2109,9 +2118,12 @@ impl WayIn {
                     let local = match self.keys.secret_for_upkeep(&name, key) {
                         Ok(local) => local,
                         Err(why) if is_vault_locked_err(&why) => None,
+                        Err(error) if is_unread_err(&error) => return Err(Rejected::Failed { error }),
+                        // Read, and does not open: asked again, it is no
+                        // different.
                         Err(why) => return Err(Rejected::invalid(why)),
                     };
-                    let typed = self.keys.secret_typed(&name).unwrap_or_default();
+                    let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?.unwrap_or_default();
                     let local_hash = local.as_deref().and_then(|text| item_of(text, &prov.external_id, &typed)).map(|item| vs::item_hash(&opened.salt, &item));
                     let mut kept = prov.clone();
                     kept.synced_hash = local_hash;
@@ -2212,7 +2224,7 @@ impl WayIn {
         if !save.replace {
             return Err(Rejected::invalid(format!("`{name}` is kept already: say `replace` to change it")));
         }
-        let typed = self.keys.secret_typed(&name).unwrap_or_default();
+        let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?.unwrap_or_default();
         if typed.kind != SecretKind::Password || save.kind != SecretKind::Password {
             return Err(Rejected::invalid("only a synced login is changed here"));
         }
@@ -2241,7 +2253,7 @@ impl WayIn {
         // Its label left out: the one kept now, read under the lock, so a
         // rename a pull just took is never written back over (VS-1R3).
         if parsed.typed.label.is_none() {
-            parsed.typed.label = self.keys.secret_typed(&name).and_then(|typed| typed.label);
+            parsed.typed.label = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?.and_then(|typed| typed.label);
         }
         // Its notes and TOTP key are never shown to the owner's client: left
         // out (or blank), the kept ones stay, and are owed upstream as
@@ -2261,7 +2273,7 @@ impl WayIn {
         // and not the other. Not of one gone upstream and not settled yet:
         // nothing of it is sent until the owner says so, which asks then.
         if let Some(wanted) = wanted.as_ref().filter(|_| prov.external_hash.is_some() || prov.sync_state != SyncState::Conflict) {
-            let typed = self.keys.secret_typed(&name).unwrap_or_default();
+            let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?.unwrap_or_default();
             let before = kept_raw.as_deref().and_then(|text| item_of(text, &prov.external_id, &typed));
             manager_takes_edit(&source, &name, &prov, &opened.salt, before.as_ref().unwrap_or(wanted), wanted)?;
         }

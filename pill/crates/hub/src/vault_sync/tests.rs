@@ -1226,6 +1226,113 @@ async fn a_pull_leaves_an_item_it_cannot_read_as_it_is() {
     assert!(value(&names[0]).contains("mine"));
 }
 
+/// What is noted of an item (its kind and label) not read, whether both sides
+/// made the same change is not known: a pull leaves it as it is, its edit
+/// still owed, rather than make a conflict of it. Read again, it is settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_makes_no_conflict_of_an_item_it_cannot_read() {
+    let h = Hub::start("unread-both").await;
+    let (id, names) = synced_vault(&h, "UnreadBoth", &["Agreed"]).await;
+    let keys = &h.hub.way.keys;
+    edit(&h, &names[0], "ours").await.unwrap();
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let ours = item_of(&keys.try_secret_raw(&names[0]).unwrap().unwrap().0, "UnreadBoth-Agreed", &keys.secret_typed(&names[0]).unwrap()).unwrap();
+    adapters().onepassword.put_upstream(&salt, ours.with(|i| i.vault = Some("UnreadBoth".into())));
+
+    let read_again = noted_unread(&h, &names[0]);
+    let ran = sync(&h, &id, "pull").await;
+    assert_eq!((ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(0), Some(STORE_FAILED)), "{ran}");
+    assert_eq!((keys.provenance(&names[0]).unwrap().sync_state, owed(&h, &id)), (SyncState::Pending, vec![(names[0].clone(), 0)]));
+    read_again();
+    let ran = sync(&h, &id, "pull").await;
+    assert_eq!((ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(0), None), "{ran}");
+    assert_eq!((keys.provenance(&names[0]).unwrap().sync_state, owed(&h, &id)), (SyncState::Synced, vec![]), "the same change on both sides");
+}
+
+/// Makes what is noted of `name` (its kind and label) unreadable in `keys.db`,
+/// where it came from still read; what is given back makes it read again.
+fn noted_unread(h: &Hub, name: &str) -> impl FnOnce() + use<> {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let was: rusqlite::types::Value = db.query_row("SELECT kind FROM secret_meta WHERE name = ?1", [name], |row| row.get(0)).unwrap();
+    let name = name.to_owned();
+    let put = move |value: rusqlite::types::Value| assert_eq!(db.execute("UPDATE secret_meta SET kind = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    put(rusqlite::types::Value::Blob(vec![0xff]));
+    move || put(was)
+}
+
+/// A synced login changed here while where it came from, or what is noted of
+/// it, is not read is refused as failed: never kept as the owner's own, its
+/// write-back never owed, nor told to be no login. Sent again, it is owed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_synced_login_not_read_is_changed_once_it_is() {
+    let h = Hub::start("unread-save").await;
+    let (id, names) = synced_vault(&h, "UnreadSave", &["Bank"]).await;
+    let name = &names[0];
+    let before = h.hub.way.keys.try_secret_raw(name).unwrap();
+    let refused = async |what: &str, says: &str| {
+        let refused = edit(&h, name, "ours").await.expect_err(what);
+        assert!(matches!(&refused, Rejected::Failed { error } if error.contains(says)), "{what}: {refused:?}");
+        assert_eq!(h.hub.way.keys.try_secret_raw(name).unwrap(), before, "{what}: as it was");
+        assert_eq!(owed(&h, &id), [], "{what}");
+    };
+    provenance_reads(&h, name, false);
+    refused("where it came from", "was synced from could not be read").await;
+    provenance_reads(&h, name, true);
+    let read_again = noted_unread(&h, name);
+    refused("what is noted of it", "keys.db").await;
+    read_again();
+    edit(&h, name, "ours").await.unwrap();
+    assert_eq!(owed(&h, &id), [(name.clone(), 0)]);
+}
+
+/// A conflict is settled neither way while its item is not read: it stays
+/// one, both sides as they were, its edit owed, until it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_conflict_not_read_is_settled_once_it_is() {
+    let h = Hub::start("unread-settle").await;
+    let (id, names) = synced_vault(&h, "UnreadSettle", &["Bank"]).await;
+    let (keys, name) = (&h.hub.way.keys, &names[0]);
+    edit(&h, name, "ours").await.unwrap();
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    adapters().onepassword.put_upstream(&salt, login("UnreadSettle-Bank", "Bank", "theirs").with(|i| i.vault = Some("UnreadSettle".into())));
+    assert_eq!(sync(&h, &id, "pull").await["conflicts"], 1, "the premise");
+    let before = keys.provenance(name).unwrap();
+    let settle = async |how: &str| h.owner("vault.conflict_resolve", json!({ "name": name, "resolution": how })).await;
+    let refused = async |what: &str, says: &str| {
+        for how in ["keep_upstream", "push_local"] {
+            let refused = settle(how).await.expect_err(what);
+            assert!(matches!(&refused, Rejected::Failed { error } if error.contains(says)), "{what}, {how}: {refused:?}");
+        }
+    };
+
+    let read_again = noted_unread(&h, name);
+    refused("what is noted of it", "keys.db").await;
+    read_again();
+    provenance_reads(&h, name, false);
+    refused("where it came from", "was synced from could not be read").await;
+    provenance_reads(&h, name, true);
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let version: i64 = db.query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get(0)).unwrap();
+    let put = |version: &dyn rusqlite::ToSql| assert_eq!(db.execute("UPDATE secret SET version = ?2 WHERE name = ?1", rusqlite::params![name, version]).unwrap(), 1);
+    put(&vec![0xffu8]);
+    refused("its value", "keys.db").await;
+    put(&version);
+    // One that was read and does not open is no better asked again.
+    let value: Vec<u8> = db.query_row("SELECT value FROM secret WHERE name = ?1", [name], |row| row.get(0)).unwrap();
+    let put = |value: &[u8]| assert_eq!(db.execute("UPDATE secret SET value = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    put(&[0xff]);
+    let damaged = settle("keep_upstream").await.expect_err("damaged");
+    assert!(matches!(&damaged, Rejected::Invalid { .. }), "{damaged:?}");
+    put(&value);
+
+    assert_eq!((keys.provenance(name).unwrap(), owed(&h, &id).len()), (before, 1), "as it was");
+    assert!(keys.try_secret_raw(name).unwrap().unwrap().0.contains("ours"));
+    settle("push_local").await.unwrap();
+    assert_eq!((keys.provenance(name).unwrap().sync_state, upstream_password("UnreadSettle", "Bank").as_str()), (SyncState::Synced, "ours"));
+}
+
 /// SEC-7A: what a pull could not read is still told after a later write-back
 /// of another item goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -1178,6 +1178,8 @@ impl WayIn {
         let prior = match self.keys.try_secret_raw(&name) {
             Ok(found) => found.map(|(value, _)| Prior::Value(value)),
             Err(why) if crate::keys::vault_lock::is_vault_locked_err(&why) => Some(Prior::Locked),
+            // Not read just now, the same answer may be given again.
+            Err(error) if crate::keys::is_unread_err(&error) => return Err(Rejected::Failed { error }),
             Err(_) => return Err(Rejected::invalid(format!("the secret kept under `{name}` could not be read, so it is never written over or handed to an ask: keep this one under a new name"))),
         };
         if matches!(&prior, Some(Prior::Value(value)) if crate::signed_in::Held::is_held(value)) {
@@ -1230,8 +1232,9 @@ impl WayIn {
         if pasted.is_none() {
             if let Some((kind, _, _)) = &typed_part {
                 // A plain part (`generic`, `api_key`) takes either plain kind,
-                // so a key kept before kinds were is still picked.
-                let kept = self.keys.secret_typed(&name).map(|typed| typed.kind);
+                // so a key kept before kinds were is still picked. A kind not
+                // read is not another kind: the answer may be given again.
+                let kept = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?.map(|typed| typed.kind);
                 let fits = if kind.is_plain() { kept.is_some_and(|kept| kept.is_plain()) } else { kept == Some(*kind) };
                 if !fits {
                     return Err(Rejected::invalid(format!("`{name}` is not a kept {} secret: pick one of that kind, or paste one", kind.as_str())));
