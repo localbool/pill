@@ -753,6 +753,7 @@
       "Destructive: s3 rm / rb --force, s3 sync --delete, ec2 terminate-instances, rds delete-db-instance, dynamodb delete-table, lambda delete-function, cloudformation delete-stack, iam delete-*, kms schedule-key-deletion, route53 change-resource-record-sets (DELETE), and any delete-* or terminate-* operation. Confirm first.",
       "Production changes: cloudformation deploy / update-stack, ecs deploy / update-service, lambda update-function-code and iam put-*-policy / attach-*-policy change live infrastructure or permissions.",
       "aws iam create-access-key prints a new secret; do not echo it back. aws configure get, list, list-profiles and export-credentials are refused: they would read the node user's own ~/.aws files.",
+      "Give --cli-input-json and --cli-input-yaml their text inline: with file:///dev/stdin they always fail, as the CLI reads the pipe twice. To pipe a script or template in stdin, name file:///dev/stdin on the operation's own flag: aws ssm send-command --parameters file:///dev/stdin, or aws cloudformation validate-template --template-body file:///dev/stdin.",
       "eks update-kubeconfig and ecr get-login-password piped to docker write to the node user's shared ~/.kube and ~/.docker files."
     ],
     "agent_managed_node": {

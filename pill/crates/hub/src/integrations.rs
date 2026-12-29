@@ -13137,7 +13137,8 @@ pub(crate) mod tests {
     /// hub; and a run that may be given standard input names it by exactly
     /// `file:///dev/stdin`: at Standard on macOS, Linux or a machine that says
     /// nothing of its system, never on Windows, at Read-only or at a level
-    /// not known.
+    /// not known. The path check alone is tried: it lets the word by behind
+    /// any flag, `--cli-input-json` too, which AWS CLI cannot read a pipe by.
     #[test]
     fn a_proxied_remote_script_and_a_calls_own_input_pass_and_no_host_file_does() {
         let catalog = bundled();

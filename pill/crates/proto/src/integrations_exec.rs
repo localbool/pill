@@ -1878,9 +1878,11 @@ pub struct IntegrationRunSpec {
     /// a CLI whose manifest does not opt in
     /// (`runtime.allow_read_only_stdin`), since a tool reading a script or
     /// a request body from its standard input would otherwise act on words
-    /// no `tier_subcommands.read_only` prefix ever saw. The hub refuses such
+    /// no `tier_subcommands.read_only` prefix ever saw; and a routine's gate
+    /// at any level, which is never given any. The hub refuses such
     /// a call before it reaches the node; the node refuses it again on any
-    /// `stdin`, an empty one included. Left out (`false`) by an older hub.
+    /// `stdin`, an empty one included, and neither lets its words name one
+    /// ([`DEV_STDIN`]). Left out (`false`) by an older hub.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disallow_stdin: bool,
     /// The run may be given no files at all (`input_files`, `input_spool`):
@@ -8767,7 +8769,7 @@ pub struct EscapeOptions {
 pub const DEV_STDIN: &str = "file:///dev/stdin";
 
 /// Whether `word`, byte for byte, is [`DEV_STDIN`] or a long flag's `=` value
-/// of it (`--cli-input-json=file:///dev/stdin`, its name one
+/// of it (`--template-body=file:///dev/stdin`, its name one
 /// [`non_path_flag_ok`] takes). No other spelling is: another case, a blank, a
 /// tab or a line break anywhere in it, a longer path, `/dev/fd/0`, a short
 /// flag's attached value or a shorthand `key@=` are all held to the full check.
@@ -17778,7 +17780,9 @@ mod tests {
     /// Exactly `file:///dev/stdin`, a word of its own or a long flag's `=`
     /// value, passes where the run may be given standard input: on no Windows
     /// host, at no level that takes none, for no program whose coder paths are
-    /// blocked, through no held browser, and never by default.
+    /// blocked, through no held browser, and never by default. The check reads
+    /// the word, not the flag before it: that it passes says nothing of
+    /// whether the CLI can read a pipe there (`--cli-input-json` cannot).
     #[test]
     fn a_runs_own_standard_input_is_named_by_one_exact_word_alone() {
         let rules = aws_non_path_flags();

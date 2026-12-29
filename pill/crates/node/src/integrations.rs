@@ -11317,6 +11317,8 @@ esac
         assert!(older.contains("`workingDirectory=/opt/kafka` names a path outside this run's own folder"), "an older hub's run, no rules: {older}");
         run.non_path_flags = vec![NonPathFlagRule { subcommand: Some(words(&["ssm", "send-command"])), flag: "--parameters".into(), ..NonPathFlagRule::default() }];
         let opts = |run: &IntegrationRunSpec| EscapeOptions::of_run_on(run, cfg!(windows));
+        // What the path check lets by, whatever the flag: AWS CLI itself reads
+        // `--cli-input-json` twice and so fails on a pipe there.
         let own_input: [&[&str]; 4] = [
             &["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"],
             &["ssm", "send-command", "--parameters", "file:///dev/stdin"],
@@ -11358,10 +11360,11 @@ esac
     }
 
     /// Real enforcement: a program held in the OS's own sandbox opens
-    /// `/dev/stdin` by its name, as AWS CLI does for `file:///dev/stdin`, and
-    /// reads what the call piped, byte for byte, or nothing where it piped
-    /// none; a file outside its folders, its standard output's and any other
-    /// descriptor's name are no way out, and on Linux `/dev` is not listed.
+    /// `/dev/stdin` by its name, once, as AWS CLI does for `--parameters
+    /// file:///dev/stdin`, and reads what the call piped, byte for byte, or
+    /// nothing where it piped none; a file outside its folders, its standard
+    /// output's and any other descriptor's name are no way out, and on Linux
+    /// `/dev` is not listed.
     /// Its `/bin/sh` reads with builtins alone, so it is the program itself
     /// that opens the file.
     #[tokio::test]

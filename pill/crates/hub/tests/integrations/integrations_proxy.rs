@@ -1542,10 +1542,9 @@ async fn an_aws_resource_key_from_elsewhere_is_sent_and_a_host_path_behind_it_is
 }
 
 /// AWS from another machine with what it is to read piped to it: a remote
-/// script in `--parameters`, and a template or a request named as exactly
-/// `file:///dev/stdin`, go to the host word for word with the call's own
-/// `stdin`; any other address, and that one at Read-only, is refused before
-/// any machine is asked.
+/// script in `--parameters`, and exactly `file:///dev/stdin` behind any flag,
+/// go to the host word for word with the call's own `stdin`; any other
+/// address, and that one at Read-only, is refused before any machine is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_aws_call_from_elsewhere_reads_its_own_input_by_name_and_no_host_file() {
     let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE];
@@ -1561,6 +1560,8 @@ async fn an_aws_call_from_elsewhere_reads_its_own_input_by_name_and_no_host_file
     for (asked, stdin) in [
         (&["ssm", "send-command", "--document-name", "AWS-RunShellScript", "--parameters", script][..], None),
         (&["ssm", "send-command", "--parameters", "file:///dev/stdin"], Some(script)),
+        // The path check lets the word by; AWS CLI itself reads this flag's
+        // value twice, so it fails on a pipe (the manifest's notes say so).
         (&["ssm", "get-parameter", "--cli-input-json", "file:///dev/stdin"], Some("{\"Name\":\"/a\"}")),
         (&["cloudformation", "validate-template", "--template-body", "file:///dev/stdin"], Some(template)),
         (&["cloudformation", "create-change-set", "--stack-name", "s", "--change-set-name", "c", "--template-body=file:///dev/stdin"], Some(template)),
