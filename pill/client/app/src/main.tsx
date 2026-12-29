@@ -324,9 +324,6 @@ async function main() {
   if (typeof c === "string" || "link" in c) {
     // Opened from a pairing link, this page's own address is asked meanwhile (below).
     const own = typeof c === "string" ? Promise.resolve(c) : shouldProbeOwnOrigin() ? askOwn() : Promise.resolve<Fault>("missing");
-    // On a device in Chinese the answer is waited for a moment, as it may say which language the page opens in.
-    if (typeof c !== "string" && resolveLocale(null, deviceLanguages()) !== "en") await Promise.race([own, new Promise((r) => setTimeout(r, 1500))]);
-    const [{ Pairing, SignIn, linkIn }] = await Promise.all([signInPage(), localeSettled()]);
     // The address it was opened from gives it no hub: the sign-in page, until one does; from a pairing link, the
     // pairing screen first. A phone's page as the window is now, and again whenever it crosses the width.
     const narrow = window.matchMedia("(max-width: 600px)");
@@ -369,16 +366,27 @@ async function main() {
       const link = openedLink();
       if (link) pairAnew(link);
     };
+    // Heard before anything below is awaited, and looked for once now, as one may have come while the config was read: a
+    // newer link is never missed, nor its secret left in the address.
     window.addEventListener("hashchange", opened);
+    opened();
     // The phone app opened at a pairing link (a QR code scanned by the camera, a link tapped elsewhere): the pairing
     // screen, which asks before anything pairs. Any other link waits for a hub.
     const platform = getPlatform();
     const pairFrom = (t: DeepLinkTarget | null) => {
-      const got = t?.kind === "pair" ? linkIn(t.link) : null;
-      if (got) pairAnew(got.link, got.at);
+      if (t?.kind !== "pair") return;
+      const read = ({ linkIn }: Awaited<ReturnType<typeof signInPage>>) => {
+        const got = linkIn(t.link);
+        if (got) pairAnew(got.link, got.at);
+      };
+      // Read by the sign-in page's own code, which may still be on its way.
+      void signInPage().then(read, () => {});
     };
     void platform.links.launch().then(pairFrom, () => {});
     const offLinks = platform.links.onOpen(pairFrom);
+    // On a device in Chinese the answer is waited for a moment, as it may say which language the page opens in.
+    if (typeof c !== "string" && resolveLocale(null, deviceLanguages()) !== "en") await Promise.race([own, new Promise((r) => setTimeout(r, 1500))]);
+    const [{ Pairing, SignIn }] = await Promise.all([signInPage(), localeSettled()]);
     const signedIn = (got: Config) => {
       if (finished) return;
       finished = true;

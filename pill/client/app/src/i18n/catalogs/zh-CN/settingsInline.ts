@@ -1181,6 +1181,7 @@ export const settingsInline: Translated<typeof en> = {
   "vmWhy.agentNotSetUp": "Pill 仍在设置此机器上 VM 镜像中的智能体。如果一直如此，请在此机器上重启 Pill",
   "vmWhy.tooDeep": "此机器上 Pill 文件夹的路径过长，无法用于隔离 VM",
   "vmWhy.notHere": "此系统不支持隔离 VM",
+  "vmWhy.x64Only": "Windows 上的隔离 VM 仅支持 x86_64 处理器",
   "sync.onlyCount": "仅{n}个",
   "sync.neverCount": "排除{n}个",
   "sync.cloud": "云端 24/7",

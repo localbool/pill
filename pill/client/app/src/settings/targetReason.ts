@@ -1,6 +1,6 @@
 // Why a target takes no run now, in the app's language. The hub says it in English beside the target (`places.targets`
 // `reason`: `proto/src/targets.rs` `node_blocked`, `hub/src/targets.rs`, `hub/src/sandboxes.rs` `program_of`), and a
-// machine why it runs no Isolated VM (`node/src/vm`), so each is known by its words there, which
+// machine why it runs no Isolated VM (`node/src/vm`, `platform/src/vm.rs`), so each is known by its words there, which
 // `test/i18n-wave-i8a.test.mjs` holds to the source. In English, and for one it does not know (a plugin's own), it is as
 // the hub wrote it.
 
@@ -8,8 +8,8 @@ import { localeNow } from "../i18n/current";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/settingsInline";
 
-/** A name, never past the `; ` that parts one provider's reason from the next's. */
-const reason = (words: string): RegExp => new RegExp(`^${words.replace("NAME", "((?:(?!; ).)+)")}$`, "s");
+/** A name, never past the `; ` that parts one provider's reason from the next's, and the shortest that reads: an operator's own words may hold the same ones again. */
+const reason = (words: string): RegExp => new RegExp(`^${words.replace("NAME", "((?:(?!; ).)+?)")}$`, "s");
 const REASONS: ReadonlyArray<readonly [RegExp, (m: RegExpExecArray) => string]> = [
   [reason("the hub is paused"), () => t("settingsInline.target.hubPaused")],
   [reason("this thread runs on NAME and stays there"), (m) => t("settingsInline.target.stays", { name: m[1]! })],
@@ -47,6 +47,7 @@ const MACHINE: Readonly<Record<string, () => string>> = {
   "The guest image on this machine carries an agent that Pill is still setting up. If this stays, restart Pill on this machine": () => t("settingsInline.vmWhy.agentNotSetUp"),
   "pill's folder on this machine is too deep for an Isolated VM": () => t("settingsInline.vmWhy.tooDeep"),
   "Isolated VMs are not available on this system": () => t("settingsInline.vmWhy.notHere"),
+  "Isolated VMs on Windows are built for x86_64 only": () => t("settingsInline.vmWhy.x64Only"),
 };
 
 const one = (reason: string): string | undefined => {
@@ -65,7 +66,8 @@ function each(reason: string): string | undefined {
   let held = "";
   for (const part of reason.split("; ")) {
     held = held ? `${held}; ${part}` : part;
-    const m = /^([^:]+): (.+)$/s.exec(held);
+    // Nor is a `: ` within them the end of a name.
+    const m = /^((?:(?! is paused by its operator \()[^:])+): (.+)$/s.exec(held);
     const why = m ? one(m[2]!) : undefined;
     if (why === undefined) continue;
     out.push(t("settingsInline.target.of", { name: m![1]!, why }));

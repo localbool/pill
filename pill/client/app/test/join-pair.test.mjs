@@ -228,6 +228,43 @@ test("paired and not kept: said, taken up again with no link, never paired again
   assert.deepEqual([seen.lines.length, got.length], [1, 1]);
 });
 
+test("the other hub's word on the app's languages comes before every fault is said, never after a Cancel; the connect screen ends it at each", async () => {
+  const answers = globalThis.fetch;
+  const told = (globalThis.__unpaired = []);
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ url: "/", i18n_chinese: true }), { status: 200, headers: { "content-type": "application/json" } });
+    // As the connect screen does (`Join.tsx`).
+    const own = () => told.push("own");
+    const p = U.usePairing({ paired: () => {}, failed: own });
+    const held = lineOf();
+    p.start(link(), AT);
+    await tick();
+    held[0].refuse("this screen was denied");
+    await tick();
+    assert.deepEqual([p.fault(), told.splice(0)], ["denied", [true, "own"]]);
+    p.start(link("b"), AT);
+    await tick();
+    assert.equal(p.cancel(), true);
+    assert.deepEqual(told.splice(0), [true], "a Cancel is the screen's own to end");
+    // Called off before the hub answered: its answer says nothing any more.
+    let answer;
+    globalThis.fetch = () => new Promise((r) => (answer = () => r(new Response(JSON.stringify({ url: "/", i18n_chinese: true }), { status: 200, headers: { "content-type": "application/json" } }))));
+    p.start(link("c"), AT);
+    await tick();
+    p.cancel();
+    answer();
+    await tick();
+    assert.deepEqual(told, []);
+  } finally {
+    globalThis.fetch = answers;
+    delete globalThis.__unpaired;
+  }
+  const join = readFileSync(new URL("../src/onboarding/flow/Join.tsx", import.meta.url), "utf8");
+  assert.match(join, /const ownWords = \(\) => offerUnpaired\(false\);\s*const p = usePairing\(\{\s*failed: ownWords,/);
+  assert.match(join, /if \(!p\.cancel\(e\)\) return;\s*ownWords\(\);/, "Cancel");
+  assert.match(join, /yes\.leave\(\);\s*ownWords\(\);\s*\}\);/, "the screen going");
+});
+
 test("an address in place of a link: found, it asks for the link; a phone's own address is never asked", async () => {
   reset();
   const { p } = machine();

@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cmd, openApp, rows } from "./browser.mjs";
+import { deskShell } from "./desk-shell.mjs";
 
 const J = JSON.stringify;
 const DIST = resolve(fileURLToPath(new URL(".", import.meta.url)), "../dist");
@@ -93,6 +94,41 @@ test("a hub that offers it: the sign-in page is in the device's language from it
         assert.deepEqual(await page.run(kept), []);
       }));
   } finally {
+    await app.close();
+  }
+});
+
+test("the desktop app with no Pill chosen: connecting to one that offers it is in Chinese, and called off or gone wrong the screen is in English again", { timeout: 180_000 }, async (t) => {
+  const { app, address } = await hubWith(t, "i18n_chinese");
+  const shell = await deskShell(`http://${address}`);
+  shell.state.mode = "choosing";
+  // The other Pill: it answers `/pill.json`, and its line says what the test has it say.
+  const other = `(() => { const real = window.fetch; window.fetch = (u, o) => (String(u?.url ?? u).startsWith('https://studio.example/') ? Promise.resolve(new Response('{"url":"/","i18n_chinese":true}', { headers: { 'content-type': 'application/json' } })) : real(u, o)); window.__lines = []; window.WebSocket = class { constructor() { __lines.push(this); } close() {} send() {} }; })();`;
+  const page = await app.page(`${shell.at()}/#/onboarding/join`, { script: `${device(["zh-CN"])};${shell.script}${other}` });
+  const STANDS = `({ lang: document.documentElement.lang, head: document.querySelector('.ofl #onb-h')?.textContent, kept: ${kept} })`;
+  const REST = { lang: "en", head: "Connect to another device", kept: [] };
+  const connect = async (token) => {
+    await page.run(`(() => { const i = document.querySelector('.ofl-link input'); i.value = 'https://studio.example/#k=hpk_0123456789abcdef0123&t=${token}'; i.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`);
+    await page.until(`document.querySelector('.ofl button[type=submit]')?.getAttribute('aria-disabled') === null`);
+    await page.run(`(document.querySelector('#ofl-join').requestSubmit(), true)`);
+    await page.until(`document.documentElement.lang === 'zh-Hans' && [...document.querySelectorAll('.ofl button')].some((b) => b.textContent.trim() === '取消')`, 20_000);
+  };
+  try {
+    await page.until(`!!document.querySelector('.ofl-link input')`, 20_000);
+    assert.deepEqual(await page.run(STANDS), REST);
+    await connect("pd_one");
+    // Later than a second click on Connect would be.
+    await new Promise((r) => setTimeout(r, 700));
+    await page.run(`([...document.querySelectorAll('.ofl button')].find((b) => b.textContent.trim() === '取消').click(), true)`);
+    await page.until(`document.documentElement.lang === 'en'`, 20_000);
+    assert.deepEqual(await page.run(STANDS), REST, "called off");
+    await connect("pd_two");
+    await page.run(`(__lines.at(-1).onerror({}), true)`);
+    await page.until(`document.documentElement.lang === 'en' && document.querySelector('#ofl-join-s')?.textContent.startsWith('No answer')`, 20_000);
+    assert.deepEqual(await page.run(STANDS), REST, "gone wrong");
+  } finally {
+    await page.close();
+    await shell.close();
     await app.close();
   }
 });

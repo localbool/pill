@@ -12,6 +12,7 @@ import type { Config, OwnFault } from "../../home/pair";
 import { PairAt, RelayConfirm, linkIn } from "../../home/SignIn";
 import { secretAddress } from "../../home/relayLink";
 import { usePairing } from "../../home/usePairing";
+import { offerUnpaired } from "../../i18n/store";
 import { Sweep } from "../../kit/Making";
 import { after, less } from "../../craft/clock";
 import { capital, thisWord } from "../../shell/workspace";
@@ -61,7 +62,10 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
     failed: (why) => p.fail(why),
     broke: "notSaved",
   });
+  /** With no pairing under way the other Pill's word on the app's languages is over (no hub is behind this screen's own). */
+  const ownWords = () => offerUnpaired(false);
   const p = usePairing({
+    failed: ownWords,
     paired: (config) => {
       yes.hold(config);
       // Spent, and a secret.
@@ -76,6 +80,7 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
     tried = "";
     props.onLanded(false);
     yes.leave();
+    ownWords();
   });
 
   const at = () => p.stage().at;
@@ -117,6 +122,7 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
   /** Called off: the link was spent as it waited, so none is left in the field. */
   const off = (e?: MouseEvent) => {
     if (!p.cancel(e)) return;
+    ownWords();
     setText("");
     requestAnimationFrame(() => {
       const on = document.activeElement;

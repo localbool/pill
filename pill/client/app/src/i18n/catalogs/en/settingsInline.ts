@@ -1183,6 +1183,7 @@ export const settingsInline = english("settingsInline", {
   "vmWhy.agentNotSetUp": "The guest image on this machine carries an agent that Pill is still setting up. If this stays, restart Pill on this machine",
   "vmWhy.tooDeep": "pill's folder on this machine is too deep for an Isolated VM",
   "vmWhy.notHere": "Isolated VMs are not available on this system",
+  "vmWhy.x64Only": "Isolated VMs on Windows are built for x86_64 only",
   "sync.onlyCount": "Only {n}",
   "sync.neverCount": "Never {n}",
   "sync.cloud": "Cloud 24/7",

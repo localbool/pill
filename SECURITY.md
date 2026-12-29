@@ -585,7 +585,8 @@ dials nothing you did not ask for.
 - **What any web page can read.** `/pill.json` and `/healthz` answer any origin (CORS
   `access-control-allow-origin: *`, never with credentials), so app.pill.link and the screens can
   check a hub from where they were loaded. `/pill.json` says where the feed is, the hub's `hpk_` key,
-  and, only while you keep the relay on, its relay key. These are public keys, not secrets, but
+  and, only while you keep the relay on, its relay key. Where the hub offers the app in Chinese it says
+  that too (`"i18n_chinese": true`), for a screen not paired yet. The keys are public, not secrets, but
   they are a stable ID for your hub: a website you visit from a machine that can reach your hub
   (this machine, or one on your local network) could read them and tell your hub apart from others.
   `/healthz` says whether the hub is healthy, its phase, its version and, when the web app it serves

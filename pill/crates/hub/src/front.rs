@@ -42,7 +42,9 @@
 //!   way it has not used. Any page can read them, so they are a stable id
 //!   of this hub to any site a screen on its network visits; the relay key
 //!   is left out while the relay is off so it says no more than it must
-//!   (`SECURITY.md`). Never a token: a screen is paired with a pairing link, or
+//!   (`SECURITY.md`). Where the hub offers the app in Chinese it says so
+//!   too (`"i18n_chinese":true`, left out otherwise), for a screen not
+//!   paired yet. Never a token: a screen is paired with a pairing link, or
 //!   by the desktop app. Any origin may read it
 //!   (`access-control-allow-origin: *`, and an `OPTIONS` preflight
 //!   answered): app.pill.link's page asks a hub's address for it from its
@@ -1789,7 +1791,8 @@ mod tests {
         flag.store(false, Ordering::Relaxed);
         let (_, body) = asked(&front, &get("GET", "/healthz")).await;
         assert_eq!(said(&body), false, "stopped: {body}");
-        // Never on `/pill.json`, which says keys alone.
+        // Never on `/pill.json`, which says its keys and whether the app is
+        // offered in Chinese, alone.
         flag.store(true, Ordering::Relaxed);
         let (_, body) = asked(&front, &get("GET", "/pill.json")).await;
         assert!(!body.contains("local_node"), "{body}");

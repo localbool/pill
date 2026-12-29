@@ -157,6 +157,9 @@ test("why a target takes no run now: each reason the hub gives, by its words in 
     for (const [words, said] of Object.entries(SAYS)) assert.equal(R.reasonSaid(words), said);
     assert.equal(R.reasonSaid("quota exceeded for org 12"), "quota exceeded for org 12", "a plugin's own words stand");
     for (const half of ["Lab: quota exceeded; Cloud: Cloud is paused by its operator (quota)", "Lab: its plugin cannot be run on the hub's machine (/opt/lab); Cloud: quota exceeded"]) assert.equal(R.reasonSaid(half), half, "never half in one language");
+    // An operator's words that hold the same ones again: the name is the target's own, and the rest is left out whole.
+    for (const nested of ["Lab is paused by its operator (create: is paused by its operator (x))", "Lab is paused by its operator (create: Cloud is paused by its operator (x))", "Lab is paused by its operator (a; b: Cloud is paused by its operator (x))"]) assert.equal(R.reasonSaid(nested), "Lab 已被运营方暂停", nested);
+    assert.equal(R.reasonSaid("Lab: Lab is paused by its operator (create: Cloud is paused by its operator (x))"), "Lab：Lab 已被运营方暂停");
   });
   // Worded otherwise there, it would be English here: told by this.
   const hub = ["proto/src/targets.rs", "hub/src/targets.rs", "hub/src/sandboxes.rs"].map((f) => readFileSync(join(SRC, "../../../crates", f), "utf8")).join("\n");
@@ -168,8 +171,13 @@ test("why a machine runs no Isolated VM: each sentence of the node's, as its sou
   const { settingsInline: en } = await load("i18n/catalogs/en/settingsInline.ts");
   const whys = Object.entries(en).filter(([k]) => k.startsWith("vmWhy.")).map(([, words]) => words);
   const node = ["driver", "darwin", "krun", "linux", "image", "mod"].map((f) => readFileSync(join(SRC, "../../../crates/node/src/vm", `${f}.rs`), "utf8")).join("\n");
-  assert.ok(whys.length >= 21, String(whys.length));
-  for (const words of whys) assert.ok(node.includes(JSON.stringify(words)), words);
+  // What this build cannot do on the machine's own system, which the node's drivers pass on.
+  const platform = readFileSync(join(SRC, "../../../crates/platform/src/vm.rs"), "utf8");
+  assert.ok(whys.length >= 22, String(whys.length));
+  for (const words of whys) assert.ok(node.includes(JSON.stringify(words)) || platform.includes(JSON.stringify(words)), words);
+  const ceilings = [...platform.matchAll(/reason: Some\("([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(ceilings.length >= 1);
+  for (const words of ceilings) assert.ok(whys.includes(words), words);
   // Every reason the node names as a constant and says when it looks is one of them.
   for (const [, words] of node.matchAll(/^pub const (?:NOT_ANSWERING|CANNOT_HERE|NO_HARDWARE|NOT_ALLOWED|NO_SHARING|NO_RUNTIME|NO_WHP|NO_CONFINEMENT|NOT_INSTALLED|OTHER_ARCH|INCOMPLETE|NO_BZIMAGE|DOWNLOADING_\w+|\w+_NOT_DOWNLOADED|NO_GUEST_HARNESS|HARNESS_NOT_SET_UP): &str = "([^"]+)";$/gm)) assert.ok(whys.includes(words), words);
   for (const words of whys) assert.equal(R.reasonSaid(words), words, "in English, as the node wrote it");

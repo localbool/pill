@@ -280,6 +280,35 @@ test("Cancel on the pairing screens", async (t) => {
         assert.deepEqual(await page.run(stands), first);
       }));
 
+    await t.test("a newer link opened before the page is drawn, its own address still asked: taken from the address at once, and the one that pairs", async () => {
+      // On a device in Chinese the page waits a moment for that answer (main.tsx). Opened as soon as it is asked.
+      const early = `(() => {
+        Object.defineProperty(navigator, 'languages', { get: () => ['zh-CN'] });
+        const look = () => { if (!__net.own.length) return void setTimeout(look); setTimeout(() => { __open('pd_two'); __net.early = { drawn: !!document.querySelector('.gate'), hash: location.hash }; }); };
+        look();
+      })();`;
+      const page = await app.page(`http://127.0.0.1:${app.port}/?holdown=1&auto=1#k=${KEY}&t=pd_one`, { script: NET + early });
+      try {
+        await page.until(pairing("waiting"), 20_000);
+        assert.deepEqual(await page.run(`__net.early`), { drawn: false, hash: "" });
+        assert.deepEqual(await page.run(`__net.lines.map((l) => l.sent.map((f) => f.token))`), [["pd_two"]], "the first was never tried");
+      } finally {
+        await page.close();
+      }
+    });
+
+    await t.test("a link opened while the page still asks its own address, with nobody to hear it yet: found once that is answered", async () => {
+      const page = await app.page(`http://127.0.0.1:${app.port}/?holdown=1&auto=1`, { script: NET });
+      try {
+        await page.until(`__net.own.length === 1`, 20_000);
+        await page.run(`(__open("pd_two"), __net.own[0].answer("", 404), true)`);
+        await page.until(pairing("waiting"), 20_000);
+        assert.deepEqual(await page.run(`({ hash: location.hash, tokens: __net.lines.map((l) => l.sent.map((f) => f.token)) })`), { hash: "", tokens: [["pd_two"]] });
+      } finally {
+        await page.close();
+      }
+    });
+
     await t.test("a refusal nobody cancelled is still said", () =>
       waiting("", async (page) => {
         await page.run(`(__net.lines[0].deny(), true)`);
