@@ -70,6 +70,13 @@ test("the folds in order, each under its switch; Settled as before", () => {
   assert.match(sb, /<Threads project=\{projectId\(\)\} half=\{halfCtl\.discussions\} hidden=\{layout\.hidden\} sections=\{layout\.sections\} \/>/);
 });
 
+test("a fold's mark is its id's, in whatever language it is named: a ring, a pause, a clock, a check", () => {
+  assert.match(sb, /const FOLD_ICONS = \{ working: "i-ring", waiting: "i-pause", snoozed: "i-clock", settled: "i-check" \} as const;/);
+  assert.match(fn(sb, "FoldHead"), /<Ic i=\{FOLD_ICONS\[props\.id\]\} class="ic s fh-ic" \/>/);
+  assert.match(fn(sb, "Fold"), /<FoldHead id=\{props\.id\} name=\{props\.name\}/, "a list's folds");
+  assert.match(fn(sb, "Outcomes"), /<FoldHead id="settled" name="Settled"/, "Settled under Outcomes");
+});
+
 test("only jobs under way and pending wakes are read, only while Waiting is on; the split is the pure splitSidebarThreads", () => {
   for (const state of ["queued", "running"]) {
     assert.match(threads, new RegExp(`usePicks\\(\\(\\) => \\(sections\\(\\)\\.waiting \\? \\{ kind: "job", where: \\{ notify_on_end: true, state: "${state}" \\} \\} : null\\), \\["notify_thread", "thread"\\]\\)`), state);

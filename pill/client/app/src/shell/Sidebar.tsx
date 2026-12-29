@@ -1262,17 +1262,18 @@ function HeldRow(props: {
   );
 }
 
-/** Each fold's outline mark, on the column's start edge before its name. */
-const FOLD_ICONS: Readonly<Record<string, string>> = { Working: "i-ring", Waiting: "i-pause", Snoozed: "i-clock", Settled: "i-check" };
+/** Each fold's outline mark, on the column's start edge before its name: by its id, as its name is in the app's language. */
+const FOLD_ICONS = { working: "i-ring", waiting: "i-pause", snoozed: "i-clock", settled: "i-check" } as const;
+type FoldId = keyof typeof FOLD_ICONS;
 
 /**
  * A fold's head, the whole width of the column: its mark on the start edge, its name, then its count and the chevron
  * on the end edge. Open, its rows hang under it on a hairline rail (`.tfl-body`), their words on its name's.
  */
-function FoldHead(props: { name: string; count: number; open: boolean; controls?: string; onClick: () => void }): JSX.Element {
+function FoldHead(props: { id: FoldId; name: string; count: number; open: boolean; controls?: string; onClick: () => void }): JSX.Element {
   return (
     <button type="button" class="fh" aria-expanded={props.open ? "true" : "false"} aria-controls={props.controls} onClick={() => props.onClick()}>
-      <Ic i={FOLD_ICONS[props.name] ?? "i-chev"} class="ic s fh-ic" />
+      <Ic i={FOLD_ICONS[props.id]} class="ic s fh-ic" />
       <span class="fh-lbl">{props.name}</span>
       <Show when={props.count > 0}>
         <span class="rc num">{props.count}</span>
@@ -1296,7 +1297,7 @@ const rowTall = (): number => (phone() || (typeof matchMedia === "function" && m
  * `peek`: the thread on screen (`keptRow`). While the fold is closed and holds it, its row alone stays drawn under the
  * head, so the list always shows where the member is; the rest stay folded.
  */
-function Fold(props: { id: "working" | "waiting" | "snoozed" | "settled"; name: string; count: number; keys: string[]; peek?: string | null; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
+function Fold(props: { id: FoldId; name: string; count: number; keys: string[]; peek?: string | null; page?: PageHandle; held?: (id: string) => boolean; scope?: string | null; children: (key: string, at: RowAt) => JSX.Element }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const id = `fold-${props.id}`;
   const paged = () => !!props.page?.active();
@@ -1393,7 +1394,7 @@ function Fold(props: { id: "working" | "waiting" | "snoozed" | "settled"; name: 
         }}
       >
         <h3 class="cl">
-          <FoldHead name={props.name} count={count()} open={open()} controls={id} onClick={toggle} />
+          <FoldHead id={props.id} name={props.name} count={count()} open={open()} controls={id} onClick={toggle} />
         </h3>
         <For each={peeked()}>
           {(key) => (
@@ -2617,7 +2618,7 @@ function Outcomes(props: { project: string; half?: HalfCtl; hidden?: () => Hidde
         <Show when={done().length > 0 && !hideSettled()}>
           <div class="tfl">
             <h4 class="cl">
-              <FoldHead name={t("common.settled")} count={done().length} open={showDone()} onClick={() => setShowDone((v) => !v)} />
+              <FoldHead id="settled" name={t("common.settled")} count={done().length} open={showDone()} onClick={() => setShowDone((v) => !v)} />
             </h4>
             <Show when={showDone()}>
               <div class="tfl-body">
