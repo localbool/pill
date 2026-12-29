@@ -8127,11 +8127,15 @@ fn plugin_pin(args: &Value) -> Result<Option<String>, pill_proto::Rejected> {
 /// A connection of the custom tier whose plugin the hub keeps nothing of
 /// (not a built-in's, not one of the owner's kept, passing or not): left by
 /// a plugins file lost or unreadable as a whole. Listed to the owner and
-/// removable ([`crate::custom_plugins::orphan_row`]).
+/// removable ([`crate::custom_plugins::orphan_row`]). Never a forge's: another
+/// forge's Git account is on a custom-tier `git` connection with no plugin
+/// behind it ([`pill_proto::git_integration_tier`]), listed as its account,
+/// and no plugin can have that id (a plugin's is reverse-DNS).
 fn orphaned(way: &WayIn, connection: &IntegrationConnectionRow) -> bool {
     let id = connection.integration_id.trim().to_lowercase();
     let built_in = catalog().get(&id).is_some() || catalog().iter().any(|entry| entry.manifest.id == id);
-    connection.tier == pill_proto::IntegrationTier::Custom && !built_in && way.custom_plugins.kept_as(&id).is_none()
+    let forge = pill_proto::git_forge_of(&id).is_some();
+    connection.tier == pill_proto::IntegrationTier::Custom && !built_in && !forge && way.custom_plugins.kept_as(&id).is_none()
 }
 
 /// Reads the plugin file a command names (`file`, on `node`) on its
@@ -17894,6 +17898,37 @@ pub(crate) mod tests {
         let pill_proto::Output::Created { row: account } = send_wiped(hub, actor, id, add).await else { panic!("no account") };
         let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "github").expect("its profile");
         (account.id, row)
+    }
+
+    /// Another forge's Git account is on a custom-tier `git` connection no
+    /// plugin is behind: never listed to the owner as a plugin the hub lost,
+    /// nor disconnected as one, while a connection whose plugin is lost is
+    /// both still.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn another_forges_git_account_is_never_a_lost_plugin() {
+        const LOST: &str = "com.example.lost";
+        let (dir, hub, actor, node) = connected_hub("git-account-other-forge").await;
+        let sign_in = json!({ "kind": "cli", "node": node, "program": "git" });
+        let add = json!({ "name": "git_account.add", "args": { "forge": "other", "base_url": "https://forge.example.net/git", "login": "pill", "sign_in": sign_in } });
+        send_wiped(&hub, &actor, "git-add", add).await;
+        send_wiped(&hub, &actor, "connect-lost", json!({ "name": "integration.connect", "args": { "integration_id": LOST, "tier": "custom", "default_node": node } })).await;
+        let tier_of = |id: &'static str| {
+            let hub = &hub;
+            async move { hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().into_iter().find(|row| row.integration_id == id).map(|row| row.tier) }
+        };
+        assert_eq!(tier_of("git").await, Some(pill_proto::IntegrationTier::Custom), "where the account moved");
+
+        let listed = client_catalog(&hub.way, &actor, &json!({})).await.unwrap();
+        let ids: Vec<&str> = listed["plugins"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [LOST]);
+
+        let refused = plugin_command(&hub.way, &actor, PLUGIN_REMOVE_COMMAND, &json!({ "plugin": "git" })).await.unwrap_err();
+        assert!(refused.to_string().contains("no plugin"), "{refused}");
+        assert!(tier_of("git").await.is_some(), "still connected");
+        plugin_command(&hub.way, &actor, PLUGIN_REMOVE_COMMAND, &json!({ "plugin": LOST })).await.unwrap();
+        assert_eq!(tier_of(LOST).await, None);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A Git account removed, by its owner or by his yes to a thread's ask:
