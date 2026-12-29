@@ -59,7 +59,7 @@ import { noticePinModel, noticePinsKey, pinsComing } from "./askPin";
 import { EMPTY_SETTLE_MS, noticePreviewParts, noticesCounted } from "./mobileInbox";
 import type { InboxTab } from "./mobileInbox";
 import { NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
-import { noticeAttachLine, noticeLinks } from "./noticeAttachments";
+import { noticeAttachLine, noticeLinks, noticePrimaryLink } from "./noticeAttachments";
 import { dropNotices, heldNotices, nameNoticesWith, noticeAbout } from "./noticeDismiss";
 import { useNoticeProject } from "./noticeProject";
 import { AccessRequestGroup, answerRequests, answeringRequests, inboxRequests } from "../settings/integrations/AccessRequestCard";
@@ -496,7 +496,8 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
   const pin = () => pins()?.[0] ?? null;
   // Whether it delivers files, known from its row before they are read: opened at once, it never opens without them.
   const hasPins = () => !!pin() || pinsComing(n());
-  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
+  // The one link a notice is for is not said here: the row opens the notice, which has it as its first action.
+  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
   // With the reading pane, every notice opens beside the list, in the Inbox shown; else one with files on its own
   // screen and any other in its sheet.
   // Beside the list, over whatever was open there (`switchesBeside`): closing it and then Back leaves the Inbox.

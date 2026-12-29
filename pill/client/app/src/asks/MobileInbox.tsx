@@ -62,7 +62,7 @@ import { chooseTab, emptyWords, landingTab, metaWords, noticePreviewParts, picke
 import { shortAgo } from "../shell/threadOrder";
 import type { InboxTab } from "./mobileInbox";
 import { Mark, NoticeDetailSheet, useNoticeFrom, useNoticePins } from "./NoticeDetailSheet";
-import { noticeAttachLine, noticeLinks } from "./noticeAttachments";
+import { noticeAttachLine, noticeLinks, noticePrimaryLink } from "./noticeAttachments";
 import { InboxScopePicker } from "./InboxScopePicker";
 import { inboxPlace, isHomeScope } from "./inboxScope";
 import type { InboxScopeId } from "./inboxScope";
@@ -677,7 +677,8 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
   const hasPins = () => !!pin() || pinsComing(n());
   // The notice's own title alone: one with no words (links only) is "Open notice", never "Open notice: Notice".
   const noticeTitleWords = () => parts().title;
-  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
+  // The one link a notice is for is not said here: the row opens the notice, which has it as its first action.
+  const att = createMemo(() => noticeAttachLine({ files: pins(), links: noticePrimaryLink(n()) ? [] : noticeLinks(n()), cardWord: pin() ? noticePinModel({ pin: pin()! }).cardWord : "" }));
   const focus = () => go(inboxPlace(isHomeScope(props.where) ? props.where : props.project || null, { notice: id() }));
   const open = () => (hasPins() ? focus() : props.onRead(id()));
   return (

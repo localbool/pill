@@ -13,7 +13,7 @@
 //      identity (SSN) step-up (`requires_action`), one Link approved in a currency that could not be read, held, and one
 //      denied here that Link let through all the same, and one Link approved for another amount. The pending, held, changed
 //      and denied ones carry the hub's own title and Why. Then answered ones (denied, cancelled, expired), and the notice
-//      of the denied one Link did not cancel, in the Inbox and open.
+//      of the denied one Link did not cancel, in the Inbox and open. Last, an answered one in its thread.
 //
 //   CHROME=… node test/stripe-link-shots.mjs <folder>      (SHOTS_VIEWS=desktop,tablet,phone  SHOTS_MODES=ink,paper)
 //   SHOTS_ONLY=1-detail-wallet-desktop-dark,…  takes those alone; SHOTS_WEBP=85 writes WebP at that quality, small
@@ -22,7 +22,7 @@
 //
 // Needs what every real-hub picture needs (demo/run.mjs): `pill/target/release/pill-hub` and the stand-in node
 // (`npm -C ../sync run stand-in`), and the built app (`npm run build`). What the record holds is seeded through the
-// hub's own commands (the connection, two profiles, a project's access, and nine spend asks raised as the
+// hub's own commands (the connection, two profiles, a project's access, and ten spend asks raised as the
 // hub raises them from an agent's request, and what became of those denied here: its seat, `--as-hub`, under
 // PILL_HUB_DEMO_SEATS=1);
 // the wallet, which a real hub reads from `link-cli` on the account's machine, is given to the page in the hub's
@@ -152,6 +152,10 @@ const ENDED = [
   ["Northside Audio", "Two microphones", 18000, "lsrq_9Yy2Example", "5-inbox-spend-answered-expired", "expired"],
 ];
 
+/** Answered, in the thread it was asked in: its payee and its request. The hub raises a payment alone, and an ask with every
+ *  part answered leaves its thread, so this one has a question beside the payment that is still open. */
+const IN_THREAD = ["Riverside Florist", "lsrq_0Zz3Example"];
+
 /** The held ask's title: seeded, opened and looked for in the list by it. */
 const HELD_TITLE = "Pay 86.00 USD to Lakeside Print";
 
@@ -168,7 +172,7 @@ const [WHY, HELD, NOT_CANCELLED, CHANGED] = (() => {
   ];
 })();
 
-/** Seeds the record as a member makes it, and nine spend asks as the hub raises them from an agent's call. */
+/** Seeds the record as a member makes it, and ten spend asks as the hub raises them from an agent's call. */
 function seed(app) {
   const hub = app.hub;
   const nodes = rows(hub, "node").filter((n) => !n.revoked && !n.sandbox);
@@ -191,6 +195,18 @@ function seed(app) {
   const asks = {};
   if (thread) {
     const base = { kind: "spend", currency: "usd", how_often: "once", integration_id: "stripe-link", profile: "Personal", profile_id: personal, payment_method: "Visa •••• 4242" };
+    // First, so the Inbox lists it last: only its card in the thread is pictured.
+    tryCmd(hub, "ask answered in its thread", "ask.raise", {
+      thread,
+      title: `Pay 64.00 USD to ${IN_THREAD[0]}`,
+      context: WHY,
+      parts: [
+        { ...base, id: "spend", vendor: IN_THREAD[0], item: "Flowers for the booth", amount: 6400, approval_url: `https://app.link.com/spend-requests/${IN_THREAD[1]}`, spend_request_id: IN_THREAD[1], approval_status: "pending_approval" },
+        { id: "when", kind: "text", question: "Which morning should they arrive?" },
+      ],
+    }, thread, true);
+    const inThread = rows(hub, "ask").find((a) => a.title.endsWith(` to ${IN_THREAD[0]}`))?.id;
+    if (inThread) tryCmd(hub, `deny ${IN_THREAD[1]}`, "ask.answer", { ask: inThread, part: "spend", value: { kind: "no" }, through: "the app" });
     tryCmd(hub, "ask pending", "ask.raise", {
       thread,
       title: "Pay 480.00 USD to Example Events",
@@ -199,7 +215,7 @@ function seed(app) {
     }, thread, true);
     tryCmd(hub, "ask step-up", "ask.raise", {
       thread,
-      title: "Pay Harbor Hotels $612.40",
+      title: "Pay 612.40 USD to Harbor Hotels",
       context: "Three nights near the venue, refundable until a week before.",
       parts: [
         {
@@ -217,7 +233,7 @@ function seed(app) {
     }, thread, true);
     tryCmd(hub, "ask identity step-up", "ask.raise", {
       thread,
-      title: "Pay Northwind Rentals $1,250.00",
+      title: "Pay 1250.00 USD to Northwind Rentals",
       context: "A van for the booth, the week of Build Week.",
       parts: [
         {
@@ -265,8 +281,8 @@ function seed(app) {
       if (a.title === HELD_TITLE) asks.held = a.id;
       if (a.title === "Pay 480.00 USD to Example Events") asks.pending = a.id;
       if (a.title === "Pay 140.00 USD to Corner Catering") asks.denied = a.id;
-      if (a.title === "Pay Harbor Hotels $612.40") asks.stepUp = a.id;
-      if (a.title === "Pay Northwind Rentals $1,250.00") asks.identity = a.id;
+      if (a.title === "Pay 612.40 USD to Harbor Hotels") asks.stepUp = a.id;
+      if (a.title === "Pay 1250.00 USD to Northwind Rentals") asks.identity = a.id;
     }
     // Denied here, and then what became of each at Link, as the hub writes it after the no.
     const deny = (ask, request, approval_status, next_action) => {
@@ -419,7 +435,7 @@ async function walk(app, tag, w) {
     await shot(app, "6-inbox-notice", `(() => { const r = ${row}?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, tag);
     // Its face, never its Dismiss: a phone's row has that one first.
     await app.run(`(${row}?.querySelector('button[data-notice]')?.click(), true)`);
-    await shot(app, "6-notice-open", `[...document.querySelectorAll('.rbk-link')].some((a) => a.getClientRects().length && a.textContent.includes('Open in Link'))`, tag);
+    await shot(app, "6-notice-open", `[...document.querySelectorAll('.akn-actions a.btn.pri, .mbi-sheet a.u-btn.pri')].some((a) => a.getClientRects().length && a.textContent.includes('Open in Link'))`, tag);
     await closeSheets(app);
   } else missed.push(`6-inbox-notice-${tag}: no notice was posted`);
   if (w.thread) {
@@ -436,6 +452,7 @@ async function walk(app, tag, w) {
     };
     await card("5-thread-spend-pending", '.spa[data-request-id="lsrq_1NqP7Example"]');
     await card("5-thread-spend-held", '.spa[data-request-id="lsrq_4Tt6Example"]');
+    await card("5-thread-spend-answered", `.spa[data-request-id="${IN_THREAD[1]}"][data-status="denied"]`);
   }
 }
 

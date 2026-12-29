@@ -375,6 +375,8 @@ html[data-u-at="phone"] .akp-req-acts>.btn{flex:1 1 0}
 .akn-links>.rbk-link{max-width:none}
 @media (pointer:coarse){.akn-links>.rbk-link{min-height:44px}}
 .akn-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+/* The one link a notice is for (`noticePrimaryLink`), its first action: its icon beside its words. */
+.akn-actions>a.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .akn-actions .btn:disabled{opacity:var(--u-dim);cursor:default}
 /* A phone's column: the file's tray (its one Send) in the page's foot, over Dismiss and the rest, so the send is in view
    at once. Drawn by the file's surface into this box; with nothing waiting it holds nothing and takes no room. */

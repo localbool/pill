@@ -25,6 +25,13 @@ test("a spend approved in Link says what it is for: its title has the amount and
   // No words were given: the hub names the request by its id, which nobody reads.
   assert.equal(gistOf(ask({ ...link, item: "Stripe Link spend request lsrq_4Tt6Example" }, titled), sum), "USD 8600 to Lakeside Print");
   assert.equal(gistOf(ask({ ...link, item: "" }, titled), sum), "USD 8600 to Lakeside Print");
+  // Changed while it waits (`spend-request update --amount`): the title keeps the old amount, so the row says the new one.
+  const said = (n, c) => `${(n / 100).toFixed(2)} ${c}`;
+  assert.equal(gistOf(ask({ ...link, amount: 86000 }, titled), said), "860.00 USD to Lakeside Print");
+  assert.equal(gistOf(ask({ ...link, currency: "EUR" }, titled), said), "86.00 EUR to Lakeside Print");
+  assert.equal(gistOf(ask({ ...link, vendor: "Quayside Signs" }, titled), said), "86.00 USD to Quayside Signs");
+  assert.equal(gistOf(ask(link, { title: "Pay 186.00 USD to Lakeside Print" }), said), "86.00 USD to Lakeside Print", "never by the end of another amount");
+  assert.equal(gistOf(ask(link, { title: "Pay 86.00 USD to Lakeside Printers" }), said), "86.00 USD to Lakeside Print");
   // Any other spend's title is its asker's own: how much and to whom stays.
   assert.equal(gistOf(ask({ kind: "spend", amount: 8600, currency: "USD", vendor: "Lakeside Print", item: "Forty badges" }, titled), sum), "USD 8600 to Lakeside Print");
 });

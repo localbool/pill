@@ -26,7 +26,7 @@ import { Ic, ProjectIcon, cap, str } from "../ui";
 import { finger, pinsOfNotice, samePins } from "./NoticeView";
 import { pinsComing } from "./askPin";
 import { LinkCard } from "./LinkCard";
-import { noticeLinks } from "./noticeAttachments";
+import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCommentBox";
 import { metaWords, noticeSheetParts } from "./mobileInbox";
 import { dayClock, fullTime, isoTime } from "../times";
@@ -118,8 +118,10 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
   // Its title in the head, and its words under it less that line: nothing said twice (`noticeSheetParts`).
   const parts = createMemo(() => noticeSheetParts(str(n()?.text)));
   const body = () => parts().body;
-  // Its links, as link cards under its words: only `https://` and `http://` (`noticeLinks`).
-  const links = createMemo(() => noticeLinks(n()));
+  // The one link it is for, where Pill wrote it (`noticePrimaryLink`): the foot's first action, Dismiss then a plain one.
+  const primary = createMemo(() => noticePrimaryLink(n()));
+  // Its links, as link cards under its words: only `https://` and `http://` (`noticeLinks`); none when the foot has it.
+  const links = createMemo(() => (primary() ? [] : noticeLinks(n())));
   /** Where notes on a picture in its words go: the draft of the thread it came from, while that thread takes messages. */
   const fromId = () => str((n()?.from as { thread?: unknown } | undefined)?.thread) || str(n()?.thread) || null;
   const fromRow = useRow("thread", fromId);
@@ -191,9 +193,18 @@ export function NoticeDetailSheet(props: { notice: Row | null; project: string; 
           </Show>
           <Show when={!past() && props.onDismiss} fallback={<Btn onClick={props.onClose}>{t("asks.w.close")}</Btn>}>
             {(dismiss) => (
-              <Btn kind={replies() && comment.draft().trim() ? undefined : "pri"} onClick={() => n() && dismiss()(str(n()!.id))}>
+              <Btn kind={primary() || (replies() && comment.draft().trim()) ? undefined : "pri"} onClick={() => n() && dismiss()(str(n()!.id))}>
                 {t("asks.w.dismiss")}
               </Btn>
+            )}
+          </Show>
+          {/* Last, where a sheet's primary stands: a phone's foot is drawn from its end, so it is on top there. */}
+          <Show when={primary()}>
+            {(l) => (
+              <a class="u-btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">
+                <Ic i="i-open" class="u-ic" />
+                <span>{linkName(l())}</span>
+              </a>
             )}
           </Show>
         </>

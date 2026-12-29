@@ -3,6 +3,7 @@
 // `MobileInbox`), Notice Focus (`NoticeView`) and the notice's sheet (`NoticeDetailSheet`) alike.
 
 import type { Row } from "@pill/sync";
+import { pinsComing } from "./askPin";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
 
@@ -43,6 +44,17 @@ export function noticeLinks(notice: Row | null | undefined): Row[] {
   const all = (notice as { links?: unknown } | null | undefined)?.links;
   if (!Array.isArray(all)) return [];
   return all.filter((l): l is Row => !!l && typeof l === "object" && safeWeb((l as Row).url) !== null).slice(0, NOTICE_LINKS_MOST);
+}
+
+/**
+ * The one link that is what a notice is for, drawn as its first action in place of a link card: the only link, by name,
+ * of an active notice Pill itself wrote for the member (`for_member`), with no file (a payment Link did not cancel: Open
+ * in Link). Never a link of anyone else's notice, an agent's least of all: that stays a card, its address said.
+ */
+export function noticePrimaryLink(notice: Row | null | undefined): Row | null {
+  if (!notice || notice.past || notice.for_member !== true || (notice.from as { kind?: unknown } | undefined)?.kind !== "hub" || pinsComing(notice)) return null;
+  const links = noticeLinks(notice);
+  return links.length === 1 && text(links[0]!.title).trim() ? links[0]! : null;
 }
 
 /** What a link is called on one line: its title, else its host, else its address. */

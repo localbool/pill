@@ -3,7 +3,7 @@
 // request and settles the part itself once Link says approved, denied, expired or cancelled (the asking thread wakes
 // then). Here, the pure reading of such a part: whether it is one, its facts, its status and its step-up. Pure.
 
-import { currencyCode, minorWords } from "./currency";
+import { currencyCode, minorDecimal, minorWords } from "./currency";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
 
@@ -116,6 +116,19 @@ export function linkSpendFor(spec: unknown): string {
   return requestId && item.includes(requestId) ? "" : item;
 }
 
+/** The longest title the hub gives a Link spend's ask (`stripe_link.rs` `raise_ask`). */
+const TITLE_MOST = 120;
+
+/** Whether an ask's title still says how much its Link spend is, and to whom, as the hub titled it (`Pay 86.00 USD to
+ *  Lakeside Print`). A request changed while it waits (`spend-request update --amount`) moves the part and never the title. */
+export function linkSpendTitled(spec: unknown, title: string): boolean {
+  const { amount, currency, vendor } = readLinkSpend(spec);
+  const sum = amount === null ? "" : minorDecimal(amount, currency);
+  if (!sum || !currency || !vendor) return false;
+  const line = (v: string) => v.replace(/\s+/g, " ").trim();
+  return line(title) === line([...`Pay ${sum} ${currency} to ${vendor}`].slice(0, TITLE_MOST).join(""));
+}
+
 /** The statuses that end a request: nothing more comes of it. */
 export const SETTLED = new Set(["approved", "denied", "expired", "cancelled", "canceled", "completed", "settled", "failed"]);
 
@@ -156,11 +169,11 @@ export const HELD_WORD = (): string => t("inbox.notConfirmed");
 export const SPEND_PART_HEADING = (): string => t("inbox.spend.heading");
 /** The same, once Link approved it and Pill could not take that as a yes. */
 export const HELD_PART_HEADING = (): string => t("inbox.spend.heldHeading");
-/** The same, answered: nothing is left to approve, whichever way it went. */
+/** The same, answered or its ask dismissed: nothing is left to approve, whichever way it went. */
 export const DONE_PART_HEADING = (): string => t("inbox.spend.doneHeading");
 /** A Link spend's heading: approve it while it waits, check it while Link's yes is held (after a no too, till Link cancels
- *  it), and only what it is once answered. */
-export const spendHeading = (part: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING() : o(part).answer ? DONE_PART_HEADING() : SPEND_PART_HEADING());
+ *  it), and only what it is once answered, or once its ask was dismissed or withdrawn (`state`). */
+export const spendHeading = (part: unknown, state?: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING() : o(part).answer || state === "withdrawn" ? DONE_PART_HEADING() : SPEND_PART_HEADING());
 
 /** What a check says it found, in passing. A step-up or a held yes is only "Checked": the hub's answer says the same status
  *  for both, and the card says which. So is an ending the ask did not take (`settled` false): it still waits. */

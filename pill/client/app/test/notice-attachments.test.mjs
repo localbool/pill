@@ -17,6 +17,40 @@ const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 const A = await load("asks/noticeAttachments");
 
+describe("the one link a notice is for", () => {
+  const link = { url: "https://app.link.com/spend-requests/lsrq_1", title: "Open in Link" };
+  const told = { from: { kind: "hub" }, for_member: true, past: false, pinned_deliverables_count: 0, links: [link] };
+  const view = code(read("asks/NoticeView.tsx"));
+  const sheet = code(read("asks/NoticeDetailSheet.tsx"));
+
+  test("Pill's own, for the member, with one named link: its first action", () => {
+    assert.equal(A.noticePrimaryLink(told), link);
+    const { pinned_deliverables_count: _, ...older } = told;
+    assert.equal(A.noticePrimaryLink(older), link, "a row that says nothing of files");
+  });
+
+  test("never anyone else's link, nor where there is a choice of what to open", () => {
+    for (const from of [{ kind: "thread", thread: "thr_a" }, { kind: "routine" }, { kind: "outside", name: "Pill" }, { kind: "member" }, undefined]) {
+      assert.equal(A.noticePrimaryLink({ ...told, from }), null, JSON.stringify(from));
+    }
+    for (const more of [{ for_member: false }, { for_member: undefined }, { past: true }, { pinned_deliverables_count: 1 }, { links: [] }, { links: [link, link] }, { links: [{ url: link.url }] }, { links: [{ ...link, title: "  " }] }, { links: [{ ...link, url: "javascript:alert(1)" }] }]) {
+      assert.equal(A.noticePrimaryLink({ ...told, ...more }), null, JSON.stringify(more));
+    }
+    assert.equal(A.noticePrimaryLink(null), null);
+  });
+
+  test("the sheet and Notice Focus draw it once, as the one filled button; any other notice keeps its card and a filled Dismiss", () => {
+    assert.match(sheet, /const links = createMemo\(\(\) => \(primary\(\) \? \[\] : noticeLinks\(n\(\)\)\)\);/);
+    assert.match(view, /const links = createMemo\(\(\) => \(primary\(\) \? \[\] : noticeLinks\(notice\(\)\)\)\);/);
+    assert.match(sheet, /<Btn kind=\{primary\(\) \? undefined : "pri"\} onClick=\{\(\) => n\(\) && dismiss\(\)/);
+    assert.match(view, /class=\{sendsBack\(\) \|\| primary\(\) \? "btn" : "btn pri"\} onClick=\{dismiss\}/);
+    // After Dismiss in the sheet's foot (a phone draws it from its end), before it on the page.
+    const at = (src, a, b) => assert.ok(src.indexOf(a) > 0 && src.indexOf(a) < src.indexOf(b), `${a} before ${b}`);
+    at(sheet, 'kind={primary() ? undefined : "pri"}', '<a class="u-btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">');
+    at(view, '<a class="btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">', "onClick={dismiss}");
+  });
+});
+
 describe("a notice's links", () => {
   test("only web addresses are drawn, in the order posted, twelve at most", () => {
     const links = [
@@ -163,7 +197,7 @@ describe("every surface reads every file and the links (source)", () => {
     ]) {
       assert.match(src, /const pins = useNoticePins\(id, \(\) => noticePinsKey\(n\(\)\)\);/);
       // The files as read, undefined while they are: no line until they are known (never a link, then a file).
-      assert.match(src, /noticeAttachLine\(\{ files: pins\(\), links: noticeLinks\(n\(\)\),/);
+      assert.match(src, /noticeAttachLine\(\{ files: pins\(\), links: noticePrimaryLink\(n\(\)\) \? \[\] : noticeLinks\(n\(\)\),/);
       assert.match(src, new RegExp(`<span class="${cls}-s">\\s*<bdi>\\{a\\(\\)\\.meta\\}</bdi>\\s*</span>`));
       assert.match(src, /props\.onRead\(id\(\)\)/);
     }

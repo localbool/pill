@@ -22,6 +22,15 @@ export function currencyCode(v: unknown): string {
   return typeof v === "string" && v.length <= CODE_MOST && /^ *[A-Za-z]{3,5} *$/.test(v) ? v.trim().toUpperCase() : "";
 }
 
+/** An amount in minor units as the hub writes it in words (`crates/proto/src/currency.rs` `minor_decimal`): `25.00`,
+ *  `5000`, `1.250`; "" for one that is no whole number above zero. */
+export function minorDecimal(amount: number, currency: string): string {
+  if (!Number.isSafeInteger(amount) || amount <= 0) return "";
+  const digits = minorDigits(currency);
+  const figures = String(amount).padStart(digits + 1, "0");
+  return digits ? `${figures.slice(0, -digits)}.${figures.slice(-digits)}` : figures;
+}
+
 /** An amount in minor units, in its currency: `$25.00`. With no currency, the figure alone. */
 export function minorWords(amount: number, currency: string): string {
   const code = currency.trim().toUpperCase();

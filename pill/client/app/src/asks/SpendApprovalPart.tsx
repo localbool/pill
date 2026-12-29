@@ -179,13 +179,14 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
     );
 
   return (
-    <section class={{ spa: true, "spa-inl": !!props.inline, "u-on-panel": !!props.inline }} id={id} data-part={pid()} data-kind="spend" data-status={status() || undefined} data-request-id={x().requestId || undefined} aria-labelledby={props.heading ? `${id}-h` : undefined} aria-label={props.heading ? undefined : spendHeading(props.part)}>
+    <section class={{ spa: true, "spa-inl": !!props.inline, "u-on-panel": !!props.inline }} id={id} data-part={pid()} data-kind="spend" data-status={status() || undefined} data-request-id={x().requestId || undefined} aria-labelledby={props.heading ? `${id}-h` : undefined} aria-label={props.heading ? undefined : spendHeading(props.part, props.ask.state)}>
       <Show when={props.heading}>
-        <H>{spendHeading(props.part)}</H>
+        <H>{spendHeading(props.part, props.ask.state)}</H>
       </Show>
       <div class="spa-amount">
         <strong class="num">{amountWords(x().amount, x().currency)}</strong>
-        <Chip class={word().fault ? "slink-fault" : undefined}>{word().word}</Chip>
+        {/* Quiet beside a step that has a fault of its own: the member's no is no fault, that it was not cancelled is. */}
+        <Chip class={word().fault && !step() ? "slink-fault" : undefined}>{word().word}</Chip>
         <Show when={left()}>
           <Chip class={left() === t("inbox.expired") ? "slink-fault" : undefined}>
             <Ic i="i-clock" class="u-ic" />
@@ -221,7 +222,8 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
                 <Chip class={n().kind === "not_cancelled" ? "slink-fault" : undefined}>{actionWord(n().kind)}</Chip>
               </Show>
             </div>
-            <Show when={n().message}>
+            {/* Not cancelled: the heading and Open in Link say what to do already. */}
+            <Show when={n().message && n().kind !== "not_cancelled"}>
               <p class="spa-step-m">{n().message}</p>
             </Show>
             <Show when={props.live && n().url}>
@@ -237,15 +239,7 @@ export function SpendApprovalPart(props: SpendApprovalPartProps): JSX.Element {
       <Show
         when={!answer()}
         fallback={
-          <Show
-            when={unsettled()}
-            fallback={
-              <p class="spa-done">
-                <Ic i={word().fault || str((answer()?.value as Row | undefined)?.kind) === "no" ? "i-minus" : "i-check"} class="ic s" />
-                <Chip class={word().fault ? "slink-fault" : undefined}>{word().word}</Chip>
-              </p>
-            }
-          >
+          <Show when={unsettled()}>
             <div class="spa-acts">
               <Show when={x().approvalUrl}>
                 <Btn kind="pri" icon="i-open" onClick={() => open(x().approvalUrl)}>

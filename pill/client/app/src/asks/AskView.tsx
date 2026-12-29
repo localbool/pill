@@ -1850,7 +1850,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
                   <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
                     <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
-                    <span class="akv-q">{spendHeading(p())}</span>
+                    <span class="akv-q">{spendHeading(p(), ask()?.state)}</span>
                   </h2>
                   <div class="akq-b">
                     <SpendApprovalPart ask={ask()!} part={p()} heading={false} live={partLive(p())} checks={member()} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />

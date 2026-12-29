@@ -266,6 +266,9 @@ test("a yes the hub holds is told apart, by the hub's own word for it", () => {
   for (const [kind, status] of [["no", "canceled"], ["no", "pending_approval"], ["no", "expired"], ["yes", "approved"]]) {
     assert.equal(S.spendHeading({ spec: { ...SPEND, approval_status: status }, answer: { value: { kind } } }), "Spend in Link", `${kind}, ${status}`);
   }
+  // Dismissed or withdrawn with no answer: nor then. One Link approved is still to be looked at there.
+  assert.deepEqual([S.spendHeading({ spec: SPEND }, "withdrawn"), S.spendHeading({ spec: SPEND }, "open"), S.spendHeading(part, "withdrawn")], ["Spend in Link", "Approve this spend in Link", "Check this spend in Link"]);
+  assert.match(code("asks/AskView.tsx"), /<span class="akv-q">\{spendHeading\(p\(\), ask\(\)\?\.state\)\}<\/span>/, "the ask's page says how it stands");
   assert.deepEqual(R.rowAnswer({ parts: [part] }, () => ({})), { ok: false, why: R.LINK_HELD_ROW() });
   assert.equal(R.LINK_HELD_ROW(), "Check in Link");
   const view = code("asks/SpendApprovalPart.tsx");
@@ -273,6 +276,31 @@ test("a yes the hub holds is told apart, by the hub's own word for it", () => {
   assert.match(view, /ticking = createMemo\(\(\) => [^\n]*&& !held\(\) &&/, "no clock runs hidden on it");
   assert.match(view, /held = \(\) => !answer\(\) && heldYes\(\{ status: status\(\), next: x\(\)\.next \}\)/, "by what a check just said, before the row itself moves on");
   assert.match(view, /answer\(\) \? heldYes\(x\(\)\) : !settled\(status\(\)\)/, "why it is held stays after a no");
+});
+
+test("a title that still says how much and to whom is told from one the request moved on from, as the hub writes it", () => {
+  const spec = (more) => ({ ...SPEND, ...more });
+  assert.ok(S.linkSpendTitled(SPEND, "Pay 25.00 USD to Example Shop") && S.linkSpendTitled(SPEND, " Pay 25.00 USD  to Example Shop "));
+  for (const title of ["Pay 250.00 USD to Example Shop", "Pay 25.00 EUR to Example Shop", "Pay 25.00 USD to Another Shop", "Pay Example Shop $25.00", "Approve 25.00 USD to Example Shop", ""]) assert.ok(!S.linkSpendTitled(SPEND, title), title);
+  // The hub's own title: its words and its cut (`raise_ask`), and its decimals, currency for currency.
+  const rs = readFileSync(new URL("../../../crates/hub/src/integrations/stripe_link.rs", import.meta.url), "utf8");
+  assert.ok(rs.includes('format!("Pay {} to {merchant}", request.amount_said())') && rs.includes("title.chars().take(120)"));
+  for (const { currency, minor, said } of JSON.parse(readFileSync(new URL("../../../crates/proto/fixtures/link-spend-amounts.json", import.meta.url), "utf8"))) {
+    assert.ok(S.linkSpendTitled(spec({ currency, amount: minor }), `Pay ${said} ${currency} to Example Shop`), `${said} ${currency}`);
+  }
+  assert.ok(S.linkSpendTitled(spec({ amount: 7 }), "Pay 0.07 USD to Example Shop"));
+  const long = `Ünïcödé ${"x".repeat(112)}`;
+  assert.ok(S.linkSpendTitled(spec({ vendor: long }), [...`Pay 25.00 USD to ${long}`].slice(0, 120).join("")), "a long payee's title is cut");
+  // Nothing to tell by: never taken as the same.
+  for (const more of [{ amount: undefined }, { amount: 0 }, { currency: "" }, { vendor: "" }]) assert.ok(!S.linkSpendTitled(spec(more), "Pay 25.00 USD to Example Shop"), JSON.stringify(more));
+});
+
+test("an answered card says its state once, and one not cancelled has one red word and no instruction twice", () => {
+  const view = code("asks/SpendApprovalPart.tsx");
+  assert.ok(!view.includes("spa-done") && !source("design/stripe-link.css").includes("spa-done"));
+  assert.equal(view.match(/\{word\(\)\.word\}/g).length, 1);
+  assert.match(view, /<Chip class=\{word\(\)\.fault && !step\(\) \? "slink-fault" : undefined\}>\{word\(\)\.word\}<\/Chip>/);
+  assert.match(view, /<Show when=\{n\(\)\.message && n\(\)\.kind !== "not_cancelled"\}>/, "the other held kinds keep their words");
 });
 
 test("a check says what it found, and never an ending the ask did not take", () => {

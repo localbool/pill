@@ -77,7 +77,7 @@ import { CommentButton, NoticeCommentBox, createNoticeComment } from "./NoticeCo
 import { dismissNotice, noticeAboutNamed, noticeTitle } from "./noticeDismiss";
 import { noticeSheetParts } from "./mobileInbox";
 import { LinkCard } from "./LinkCard";
-import { noticeLinks } from "./noticeAttachments";
+import { linkName, noticeLinks, noticePrimaryLink, safeWeb } from "./noticeAttachments";
 import { dayClock, fullTime, isoTime } from "../times";
 import { fetchNotice, isPastNotice, keptNotice } from "./noticeRow";
 import "./ask-view.css";
@@ -269,8 +269,10 @@ export function NoticeView(props: { id: string }): JSX.Element {
     const f = fetched();
     return f && str(f.id) === props.id ? f : seeking() ? undefined : null;
   };
-  /** Its links (`notice_post` `links`), drawn as link cards: only `https://` and `http://` (`noticeLinks`). */
-  const links = createMemo(() => noticeLinks(notice()));
+  /** The one link it is for, where Pill wrote it (`noticePrimaryLink`): the foot's first action, Dismiss then a plain one. */
+  const primary = createMemo(() => noticePrimaryLink(notice()));
+  /** Its links (`notice_post` `links`), drawn as link cards: only `https://` and `http://` (`noticeLinks`); none when the foot has it. */
+  const links = createMemo(() => (primary() ? [] : noticeLinks(notice())));
   const at = () => Number(notice()?.at ?? 0) || null;
   /** No longer active (dismissed, withdrawn or superseded): read only, opened from Inbox History or an old link. */
   const past = () => isPastNotice(notice());
@@ -673,9 +675,17 @@ export function NoticeView(props: { id: string }): JSX.Element {
         }}
       </Show>
       <div class="akn-actions" role="group" aria-label={t("asks.notice")}>
+        <Show when={primary()}>
+          {(l) => (
+            <a class="btn pri" href={safeWeb(l().url)!} target="_blank" rel="noopener noreferrer">
+              <Ic i="i-open" class="ic s" />
+              {linkName(l())}
+            </a>
+          )}
+        </Show>
         {/* A past notice (dismissed, withdrawn or superseded, opened from Inbox History) is read only: nothing to dismiss. */}
         <Show when={!past()}>
-          <button type="button" class={sendsBack() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
+          <button type="button" class={sendsBack() || primary() || (line && !!comment.draft().trim()) ? "btn" : "btn pri"} onClick={dismiss}>
             {t("asks.w.dismiss")}
           </button>
         </Show>

@@ -1,14 +1,14 @@
 // What an ask's row says under its title, so it can be decided from the list (Inbox, a project's overview, Home): what
 // the answer it offers does, in the asker's own words. An approve says what it does, a choice what its recommended
-// option means, a draft who it goes to and what it says, a spend how much and to whom (one approved in Link, whose title
-// says that already, what it is for); an ask with none of those, its question or the first sentence of its context. One
+// option means, a draft who it goes to and what it says, a spend how much and to whom (one approved in Link, while
+// its title says that already, what it is for); an ask with none of those, its question or the first sentence of its context. One
 // line, plain words, never a repeat of the title. Pure.
 
 import type { Row } from "@pill/sync";
 import { isCardApprovalPart } from "./cardApprovalKind";
 import { contextOf } from "./lead";
 import { openAsked } from "./quick";
-import { isLinkSpendSpec, linkSpendFor } from "./spendApproval";
+import { isLinkSpendSpec, linkSpendFor, linkSpendTitled } from "./spendApproval";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
@@ -47,8 +47,8 @@ const same = (a: string, b: string): boolean => {
 /** A spend's amount as the ask page says it (`Questions.tsx` `spendAmount`): given, so this stays pure. */
 export type Amount = (amount: unknown, currency: string) => string;
 
-/** What answering `part` as offered does, in words; empty when its kind has nothing to say. */
-function effectOf(part: Row, amount?: Amount): string {
+/** What answering `part` as offered does, in words; empty when its kind has nothing to say. `title`: its ask's. */
+function effectOf(part: Row, title: string, amount?: Amount): string {
   const s = obj(part.spec);
   switch (text(s.kind)) {
     case "approve":
@@ -62,7 +62,8 @@ function effectOf(part: Row, amount?: Amount): string {
       return text(s.recipient) && text(s.text) ? labelled(t("inbox.gist.to", { who: text(s.recipient) }), text(s.text)) : text(s.recipient) ? t("inbox.gist.to", { who: text(s.recipient) }) : text(s.text);
     case "spend": {
       // The hub titles a Link spend `Pay 86.00 USD to Lakeside Print` itself: the amount and payee again would say nothing.
-      const what = isLinkSpendSpec(s) ? linkSpendFor(s) : "";
+      // Unless the request was changed since: the title keeps the old amount, so the row says the one it is for now.
+      const what = isLinkSpendSpec(s) && linkSpendTitled(s, title) ? linkSpendFor(s) : "";
       if (what) return what;
       const sum = amount ? amount(s.amount, text(s.currency)) : "";
       return [sum, text(s.vendor) && t("inbox.gist.toVendor", { who: text(s.vendor) })].filter(Boolean).join(" ");
@@ -81,7 +82,7 @@ export function gistOf(ask: Row, amount?: Amount): string {
   // A share's title, and what its row says in the answer's place, say it all: what allowing it does is the title again.
   if (isCardApprovalPart(part)) return "";
   const s = obj(part?.spec);
-  const says = [part ? effectOf(part, amount) : "", firstSentence(plain(contextOf(ask))), text(s.question)];
+  const says = [part ? effectOf(part, text(ask.title), amount) : "", firstSentence(plain(contextOf(ask))), text(s.question)];
   const line = says.map(plain).find((w) => w && !same(w, title));
   return line ? cut(line) : "";
 }
