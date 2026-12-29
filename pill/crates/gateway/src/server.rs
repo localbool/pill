@@ -59,6 +59,10 @@ const IDLE_BEAT: Duration = Duration::from_millis(500);
 const RECHECK: Duration = Duration::from_secs(1);
 /// How long the hub is given to take what was recorded, when asked for.
 const SETTLE: Duration = Duration::from_secs(5);
+/// How long the hub is given, as the gateway stops, to hear that it listens
+/// nowhere before its ports are let go of. With [`SETTLE`], less than the
+/// hub gives a gateway to stop before it kills it.
+const WITHDRAW: Duration = Duration::from_secs(2);
 
 /// How the gateway is set up.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1113,6 +1117,17 @@ impl Gateway {
         if std::mem::replace(&mut self.stopped, true) {
             return;
         }
+        // The hub stops sending requests here before any port is free for
+        // another program to take: an accept thread ends, and its listener
+        // with it, at the first connection once `stopping` is set.
+        if let Some(link) = &self.link {
+            if !link.withdraw_listeners(WITHDRAW) {
+                eprintln!(
+                    "pill-gateway: WARNING: the hub did not hear within {} s that the gateway stops; stopping all the same",
+                    WITHDRAW.as_secs()
+                );
+            }
+        }
         self.core.stopping.store(true, Ordering::Relaxed);
         self.core.watch.wake();
         // Each accept thread is waiting in `accept`: a connection wakes it.
@@ -1153,6 +1168,10 @@ fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 
 fn listen(addr: SocketAddr) -> io::Result<TcpListener> {
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
+    // On Unix it lets a port be had again while old connections to it end.
+    // On Windows it would let the gateway listen on an address another
+    // program already listens on, and say it has it.
+    #[cfg(unix)]
     socket.set_reuse_address(true)?;
     socket.bind(&addr.into())?;
     socket.listen(1024)?;

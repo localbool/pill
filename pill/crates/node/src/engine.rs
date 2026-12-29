@@ -199,7 +199,8 @@ pub trait RunHook: Send + Sync + 'static {
     /// mid-turn (the engine's run credential): a harness told at its start
     /// which wire its model is served in (Pi's `PILL_MODEL_FORMAT`) is
     /// started again once the hub serves it in another, rather than send
-    /// every request in the old one.
+    /// every request in the old one; and any harness told the gateway's
+    /// address, once the gateway is at another.
     ///
     /// Given only where no account of the engine's would give its own:
     /// one given here is the run's credential, ahead of any account's.
@@ -1771,7 +1772,7 @@ impl RunEnvironment for Hooked {
 
     async fn credential(&self, harness: zeron_engine::HarnessId, chat_id: Option<&str>) -> Option<String> {
         let harness = serde_json::to_value(harness).ok().and_then(|v| v.as_str().map(str::to_owned))?;
-        // A harness the node never fingerprints (all but Pi): no blocking task for it.
+        // A harness that never reaches the gateway has none: no blocking task for it.
         if !self.hook.has_run_fingerprint(&harness) {
             return None;
         }

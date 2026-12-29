@@ -808,17 +808,9 @@ impl Places {
         let places = self.clone();
         tokio::spawn(async move {
             // Agent-Managed nodes are looked after on rounds of their own
-            // (`agent_managed_nodes::UPKEEP_EVERY`), never behind a slow
-            // provider's count, and stop with these.
-            let agents = places.agent_nodes.clone();
-            let upkeep = tokio::spawn(async move {
-                let mut ticker = tokio::time::interval(crate::agent_managed_nodes::UPKEEP_EVERY);
-                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                loop {
-                    ticker.tick().await;
-                    agents.tick().await;
-                }
-            });
+            // (`AgentNodes::looked_after`), never behind a slow provider's
+            // count, and stop with these.
+            let upkeep = tokio::spawn(places.agent_nodes.clone().looked_after());
             struct StopsWith(tokio::task::JoinHandle<()>);
             impl Drop for StopsWith {
                 fn drop(&mut self) {

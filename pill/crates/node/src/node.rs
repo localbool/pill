@@ -1047,13 +1047,17 @@ impl RunHook for Shared {
         }
     }
 
-    /// Pi's: the wire its run's model is served in, which it is told once
-    /// as it starts (`PILL_MODEL_FORMAT`) and registers its provider for.
+    /// The gateway's address, which a harness is told once as it starts,
+    /// and Pi's wire: the one its run's model is served in
+    /// (`PILL_MODEL_FORMAT`), which it registers its provider for
+    /// ([`settings::gateway_fingerprint`]). So a process parked when the hub
+    /// moved its gateway to another port is replaced before its next turn.
     /// Only for a thread's run through the gateway: a system job's run is
-    /// one turn, and a run on Pi's own account never reads it (nor would
-    /// this stand before its account's credential).
+    /// one turn, and a run on the harness's own account never reads either
+    /// (nor would this stand before its account's credential).
     fn has_run_fingerprint(&self, harness: &str) -> bool {
-        pill_proto::api::harness_id(harness) == "pi"
+        let settings = self.settings.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        settings::for_harness(&settings, harness).is_some_and(|table| [crate::grants::RunAuth::Api, crate::grants::RunAuth::Account].into_iter().any(|mode| settings::reaches_gateway(table, mode)))
     }
 
     fn run_fingerprint(&self, harness: &str, chat: Option<&str>) -> Option<String> {
@@ -1070,7 +1074,7 @@ impl RunHook for Shared {
         if !settings::reaches_gateway(table, row.run_auth.unwrap_or_default()) {
             return None;
         }
-        Some(settings::wire_fingerprint(&settings, table, row.model.as_deref()))
+        Some(settings::gateway_fingerprint(&settings, table, row.model.as_deref()))
     }
 
     fn before_run(&self, harness: &str, chat: Option<&str>) -> Result<RunExtras, String> {
@@ -3807,6 +3811,78 @@ mod tests {
         };
         shared.store.add_thread(&row).unwrap();
         (dir, shared, row)
+    }
+
+    /// A process parked between turns that was started for the gateway is
+    /// replaced before its next turn once the hub's gateway is at another
+    /// address (its run credential is then another), and not while it is
+    /// at the same one, whatever else of the settings changed. One on its
+    /// own account, which never asks the gateway, is left as it is. Behind
+    /// an address of the node's own the harness sees no change, and nor
+    /// does its credential.
+    #[tokio::test]
+    async fn a_process_parked_with_the_gateways_old_address_is_not_kept() {
+        use pill_proto::wire::{AccountSettings, HarnessSettings};
+        use zeron_engine::HarnessId::{ClaudeCode, Muse, Pi};
+        let (dir, shared, row) = shared_with_agy_thread("moved", "chat-agy");
+        for (chat, harness, run_auth) in [("chat-api", "claude-code", Some(crate::grants::RunAuth::Api)), ("chat-own", "claude-code", Some(crate::grants::RunAuth::Account)), ("chat-pi", "pi", Some(crate::grants::RunAuth::Api)), ("chat-muse", "muse", None)] {
+            shared.store.add_thread(&crate::store::ThreadRow { thread: IdGen::new().id(2), chat: chat.into(), harness: harness.into(), run_auth, ..row.clone() }).unwrap();
+        }
+        let gateway_env = |name: &str| BTreeMap::from([(name.to_owned(), "{address}".to_owned())]);
+        let settings = |address: &str| Settings {
+            address: Some(address.into()),
+            harnesses: vec![
+                HarnessSettings {
+                    harness: "claude-code".into(),
+                    env: gateway_env("ANTHROPIC_BASE_URL"),
+                    account: Some(AccountSettings { drop_env: vec!["ANTHROPIC_BASE_URL".into()], ..AccountSettings::default() }),
+                    ..HarnessSettings::default()
+                },
+                HarnessSettings { harness: "pi".into(), env: gateway_env("PILL_GATEWAY"), ..HarnessSettings::default() },
+                HarnessSettings { harness: "muse".into(), ..HarnessSettings::default() },
+            ],
+            ..Settings::default()
+        };
+        let shared = Arc::new(shared);
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(crate::engine::Hooked::new(shared.clone())));
+        let credentials = || async {
+            let of = |harness, chat| registry.run_credential(harness, Some(chat));
+            [of(ClaudeCode, "chat-api").await, of(Pi, "chat-pi").await, of(ClaudeCode, "chat-own").await, of(Muse, "chat-muse").await]
+        };
+
+        shared.set_settings(settings("http://127.0.0.1:4100"));
+        let before = credentials().await;
+        assert!(before[0].is_some() && before[1].is_some(), "{before:?}");
+        assert_eq!(before[2..], [None, None], "a harness that never asks the gateway was given a credential of the gateway's");
+
+        // The settings changed, the gateway where it was: the same.
+        shared.set_settings(Settings { id: "another".into(), ..settings("http://127.0.0.1:4100") });
+        assert_eq!(credentials().await, before);
+
+        // The gateway moved: another, for those it serves alone.
+        shared.set_settings(settings("http://127.0.0.1:4200"));
+        let after = credentials().await;
+        assert!(after[0].is_some() && after[0] != before[0], "{after:?}");
+        assert!(after[1].is_some() && after[1] != before[1], "{after:?}");
+        assert_eq!(after[2..], [None, None]);
+
+        // Pi's wire still counts beside the address.
+        let mut wired = settings("http://127.0.0.1:4200");
+        wired.harnesses[1].models.insert("default".into(), "m".into());
+        wired.model_formats.insert("m".into(), "chat".into());
+        shared.set_settings(wired);
+        let chat = credentials().await;
+        assert_eq!(chat[0], after[0], "a model's wire is Pi's alone");
+        assert!(chat[1].is_some() && chat[1] != after[1], "{chat:?}");
+
+        // Runs reach the gateway by an address of the node's own: the hub's
+        // moved, and theirs did not.
+        *shared.gateway_override.write().unwrap() = Some("http://127.0.0.1:9".into());
+        let own = credentials().await;
+        shared.set_settings(settings("http://127.0.0.1:4300"));
+        assert_eq!(credentials().await[0], own[0]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A process still up is ended before its thread's next turn once the

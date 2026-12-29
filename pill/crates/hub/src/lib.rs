@@ -749,6 +749,7 @@ impl Hub {
                     more: config.gateway_settings.clone(),
                     drain_most: gateway::DRAIN_MOST,
                     probation_most: gateway::PROBATION_MOST,
+                    port_retry: gateway::PORT_RETRY,
                 };
                 let kept = gateway::Kept::start(keeping, feed)?;
                 // `/healthz` says where its replacement after an update is
@@ -1118,7 +1119,7 @@ impl Hub {
         // nodes. Their model requests reach this hub's gateway, on this
         // machine, through the sandbox's link: always on loopback, wherever
         // else the gateway listens.
-        let sandbox_gateway = sandbox_gateway_of(gateway.as_ref().map(|g| (g.address(), g.tunnel_address())), config.models_address.as_deref());
+        let sandbox_gateway = sandbox_gateway_of(gateway.as_ref().map(|g| g.tunnel_status()), config.models_address.as_deref());
         let sandbox_links = sandbox_links::SandboxLinks::new(
             sandbox_links::LinksConfig::of(&config, sandbox_gateway),
             &config.data,
@@ -1133,16 +1134,34 @@ impl Hub {
             way.ids.clone(),
         )?;
         // The hub's own gateway says where it listens as it starts, and
-        // again each time it is started: a loopback listener it could not
-        // have (another program holds the port) is sent nothing, and one a
-        // gateway started again has is sent requests again, by every link.
+        // again each time it is started: until it does, and once it is gone
+        // (another program may hold the port), nothing is sent there, and
+        // one started again that has it is sent requests again, by every
+        // link.
         if let Some(kept) = &gateway {
+            sandbox_links.set_kept_gateway(kept);
             let links = Arc::downgrade(&sandbox_links);
             kept.on_tunnel_status(move |status| {
                 if let Some(links) = links.upgrade() {
                     links.set_tunnel(status);
                 }
             });
+            // Moved to another port (another program took the one it had):
+            // no Agent-Managed server's tunnel leads there any more.
+            let agent_nodes = places.agent_nodes.clone();
+            kept.on_address(move |_| agent_nodes.gateway_moved());
+            // And it is at another address for every node too, unless they
+            // reach it by one of their own: told at once.
+            if config.models_address.is_none() {
+                let (settings, outbox) = (settings.clone(), outbox.clone());
+                kept.on_address(move |address| {
+                    if settings.address(Some(format!("http://{address}"))).is_some() {
+                        for node in outbox.nodes() {
+                            settings.send(&outbox, &node);
+                        }
+                    }
+                });
+            }
         }
         // Git accounts, pull requests and the keys a CLI gives for seeding a
         // sandbox: made before any sandbox is, so none is seeded without.
@@ -3458,15 +3477,14 @@ async fn backfill_origins(record: &Record, transcripts: &Transcripts, uploads: s
 }
 
 /// Where cloud sandboxes' tunnelled model requests go: the hub's own
-/// gateway's loopback address (`managed`: where it listens, and on
-/// loopback), else, where the hub keeps none, the gateway it was told of
+/// gateway's loopback address (`managed`: [`gateway::Kept::tunnel_status`]),
+/// else, where the hub keeps none, the gateway it was told of
 /// (`PILL_HUB_MODELS_ADDRESS`) where that is on loopback or a wildcard
 /// ([`gateway_tunnel::tunnel_base`]). Err says why there is none: the
 /// sandboxes' threads then have no model access, and the hub says so.
-pub(crate) fn sandbox_gateway_of(managed: Option<(std::net::SocketAddr, Option<std::net::SocketAddr>)>, external: Option<&str>) -> Result<String, String> {
+pub(crate) fn sandbox_gateway_of(managed: Option<Result<String, String>>, external: Option<&str>) -> Result<String, String> {
     match (managed, external) {
-        (Some((_, Some(tunnel))), _) => Ok(format!("http://{tunnel}")),
-        (Some((address, None)), _) => Err(format!("the hub's gateway listens on {address} and on no loopback address")),
+        (Some(status), _) => status,
         (None, Some(external)) => gateway_tunnel::tunnel_base(external),
         (None, None) => Err("the hub keeps no gateway for model requests and was told of none (PILL_HUB_MODELS_ADDRESS)".into()),
     }
@@ -3580,21 +3598,17 @@ mod startup_stage_tests {
 mod sandbox_gateway_tests {
     use super::sandbox_gateway_of;
 
-    fn at(text: &str) -> std::net::SocketAddr {
-        text.parse().unwrap()
-    }
-
     #[test]
     fn sandboxes_reach_the_managed_gateway_on_its_loopback_address() {
-        // Loopback, a wildcard, and one tailnet IP with its loopback listener.
-        assert_eq!(sandbox_gateway_of(Some((at("127.0.0.1:7422"), Some(at("127.0.0.1:7422")))), None).unwrap(), "http://127.0.0.1:7422");
-        assert_eq!(sandbox_gateway_of(Some((at("0.0.0.0:7422"), Some(at("127.0.0.1:7422")))), None).unwrap(), "http://127.0.0.1:7422");
-        assert_eq!(sandbox_gateway_of(Some((at("[::]:7422"), Some(at("[::1]:7422")))), None).unwrap(), "http://[::1]:7422");
-        assert_eq!(sandbox_gateway_of(Some((at("100.64.0.10:7422"), Some(at("127.0.0.1:7422")))), Some("http://100.64.0.10:7422")).unwrap(), "http://127.0.0.1:7422");
-        // The managed gateway wins over an address the nodes are told.
-        assert_eq!(sandbox_gateway_of(Some((at("127.0.0.1:1"), Some(at("127.0.0.1:1")))), Some("http://127.0.0.1:2")).unwrap(), "http://127.0.0.1:1");
-        let why = sandbox_gateway_of(Some((at("100.64.0.10:7422"), None)), Some("http://127.0.0.1:2")).unwrap_err();
-        assert!(why.contains("100.64.0.10:7422"), "{why}");
+        // Where the managed gateway said it listens, over an address the
+        // nodes are told.
+        let up = || Some(Ok("http://127.0.0.1:7422".to_owned()));
+        assert_eq!(sandbox_gateway_of(up(), None).unwrap(), "http://127.0.0.1:7422");
+        assert_eq!(sandbox_gateway_of(up(), Some("http://127.0.0.1:2")).unwrap(), "http://127.0.0.1:7422");
+        // One that has not said it listens is sent nothing, and nor is the
+        // address the nodes are told in its stead.
+        let why = sandbox_gateway_of(Some(Err("the gateway has not said it listens".into())), Some("http://127.0.0.1:2")).unwrap_err();
+        assert!(why.contains("has not said"), "{why}");
     }
 
     #[test]
