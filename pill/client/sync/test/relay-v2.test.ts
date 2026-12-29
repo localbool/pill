@@ -16,10 +16,15 @@ import {
   MAX_FRAGMENT,
   MAX_FRAGMENT_V2,
   MAX_SEALED_V2,
+  MessageOpener,
+  Opener,
   PillLinkTunnel,
+  Sealer,
   base64urlEncode,
   concat,
+  sealMessage,
 } from "../src/pill_link/tunnel.js";
+import { e2eSocket, ownBuffer } from "../src/relay.js";
 
 const text = new TextEncoder();
 type Bytes = Uint8Array<ArrayBuffer>;
@@ -182,6 +187,84 @@ test("version 2: AES-256-GCM both ways, a 1 MiB message in 512 KiB fragments, in
   // Hello, then 3 frames of the 1 MiB message (2 full, 1 of 7 bytes), then 1 of the second.
   assert.deepEqual(dials[0]!.heard.map((f) => f.length), [41, ...Array(2).fill(MAX_SEALED_V2), 1 + 7 + 16, 1 + 8 + 16]);
   tunnel.close();
+});
+
+test("a message sent is copied once, before send returns: the caller's bytes are its own again, a part of a larger buffer too", async () => {
+  for (const [hub, version] of [[await madeUpHub(), 2], [await madeUpHub({ v1Only: true }), 1]] as const) {
+    const heard: Uint8Array[] = [];
+    const { WebSocket } = wiresTo(hub, async (answered, frame) => {
+      if (answered.v2) heard.push(await answered.open(frame));
+      else heard.push(frame);
+    });
+    const tunnel = await PillLinkTunnel.connectUrl(URL_, hub.hubKey, { WebSocket });
+    assert.equal(tunnel.version, version);
+    // A view that begins and ends inside its buffer, two fragments long.
+    const size = tunnel.fragment + 1_000;
+    const buffer = new Uint8Array(size + 64).fill(0xee);
+    const view = buffer.subarray(32, 32 + size);
+    for (let i = 0; i < size; i++) view[i] = (i * 31) & 255;
+    const before = buffer.slice();
+    tunnel.send(view);
+    assert.deepEqual(buffer, before, "never written to");
+    buffer.fill(0);
+    for (let i = 0; i < 200 && heard.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(heard.length, 2);
+    if (version === 2) {
+      assert.deepEqual(heard.map((f) => f[0]), [KIND_MORE, KIND_FINAL]);
+      assert.deepEqual(concat(...heard.map((f) => f.subarray(1))), before.subarray(32, 32 + size), "what it was when sent");
+    }
+    tunnel.close();
+  }
+});
+
+test("version 1: what is sealed is what the bytes were when sent, from a part of a larger buffer", () => {
+  const key = new Uint8Array(32).fill(9);
+  const buffer = new Uint8Array(MAX_FRAGMENT + 300).map((_, i) => i & 255);
+  const view = buffer.subarray(100, 100 + MAX_FRAGMENT + 50);
+  const was = view.slice();
+  const frames = sealMessage(new Sealer(key), view);
+  buffer.fill(0);
+  const opener = new MessageOpener(new Opener(key));
+  assert.equal(opener.push(frames[0]!), null);
+  const got = opener.push(frames[1]!);
+  assert.ok(got?.type === "message");
+  assert.deepEqual(got.data, was);
+});
+
+test("a message received whole in its own buffer is handed on as that buffer; a part of one is copied, and no more than it", async () => {
+  const own = new Uint8Array([1, 2, 3]);
+  assert.equal(ownBuffer(own), own.buffer, "no copy");
+  const buffer = new Uint8Array([9, 1, 2, 3, 9]);
+  for (const part of [buffer.subarray(1, 4), buffer.subarray(1), buffer.subarray(0, 4)]) {
+    const got = ownBuffer(part);
+    assert.notEqual(got, buffer.buffer);
+    assert.deepEqual(new Uint8Array(got), new Uint8Array(part));
+  }
+  assert.equal(ownBuffer(buffer.subarray(2, 2)).byteLength, 0);
+
+  // Through the socket: one frame's message (its data begins after the kind byte), and one of two frames.
+  const hub = await madeUpHub();
+  const short = Uint8Array.from([1, 0, 123, 125]);
+  const long = Uint8Array.from({ length: MAX_FRAGMENT_V2 + 9 }, (_, i) => (i * 7) & 255);
+  const { WebSocket } = wiresTo(hub, async (answered, _frame, wire) => {
+    assert.ok(answered.v2);
+    wire.deliver(await answered.seal(KIND_FINAL, short));
+    wire.deliver(await answered.seal(KIND_MORE, long.subarray(0, MAX_FRAGMENT_V2)));
+    wire.deliver(await answered.seal(KIND_FINAL, long.subarray(MAX_FRAGMENT_V2)));
+  });
+  const socket = new (e2eSocket(hub.hubKey, { WebSocket }))(URL_);
+  const got: ArrayBuffer[] = [];
+  socket.onmessage = (e) => got.push(e.data as ArrayBuffer);
+  await new Promise<void>((done, fail) => {
+    socket.onopen = () => done();
+    socket.onclose = (e) => fail(new Error(e.reason));
+  });
+  socket.send(new Uint8Array([1]));
+  for (let i = 0; i < 200 && got.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(got.every((data) => data instanceof ArrayBuffer), "as a WebSocket gives them");
+  assert.deepEqual(got.map((data) => new Uint8Array(data)), [short, long]);
+  socket.onclose = null;
+  socket.close();
 });
 
 test("version 2: the hub's way limits the fragment (here 64 KiB), and the device holds to it", async () => {

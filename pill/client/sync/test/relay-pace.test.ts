@@ -15,12 +15,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { DICTATION_CHUNK_MOST } from "../src/dictation.js";
-import { VERSION } from "../src/frames.js";
+import { FLAG_DEFLATE, VERSION } from "../src/frames.js";
 import type { Have } from "../src/frames.js";
 import type { Disk, First, Waiting } from "../src/disk.js";
 import { startLocal } from "../src/local.js";
 import { RELAY_MESSAGE_MOST, TOO_LARGE_FOR_RELAY } from "../src/pace.js";
 import { Sealer, sealMessage } from "../src/pill_link/tunnel.js";
+import { inflate } from "../src/wire.js";
 import { until } from "./hub.js";
 import { sleep } from "./util.js";
 
@@ -83,7 +84,7 @@ function relayHub(opts: { transcribeMs?: number; readMs?: Record<string, number>
     }
     send(data: Uint8Array) {
       if (this.readyState !== 1) throw new Error("closed");
-      const said = JSON.parse(decoder.decode(data.subarray(2))) as Said;
+      const said = JSON.parse(decoder.decode(data[1] === FLAG_DEFLATE ? inflate(data.subarray(2)) : data.subarray(2))) as Said;
       if (said.t === "hello") {
         setTimeout(() => this.say({ t: "welcome", member: "m", rev: 0, batch_ms: 10, screenful: 10, warm_most: 1, version: VERSION }), 0);
         return;
@@ -192,10 +193,23 @@ function outboxDisk(outbox: Waiting[]): Disk & { dropped: number[]; put: string[
   };
 }
 
-/** `n` bytes of base64. */
-const b64 = (n: number, c = "A") => c.repeat(n);
+/**
+ * Base64 of a file or a recording that takes `n` bytes (and a few in a hundred more) on the line: of random bytes (`c` seeds them), which a frame
+ * deflates to three quarters of its characters, so a third more characters than that.
+ */
+function b64(n: number, c = "A"): string {
+  const out = Buffer.alloc(n);
+  let x = c.charCodeAt(0) * 2_654_435_761;
+  for (let i = 0; i < n; i++) {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    out[i] = x >>> 24;
+  }
+  return out.toString("base64");
+}
 
-test("through a relay, uploads, a long dictation, reads and messages made at once never pass 1 MiB held; all arrive in order", async () => {
+test("through a relay, uploads, a long dictation, reads and messages made at once never pass 1 MiB held; the messages go ahead of the pieces that wait", async () => {
   const { hub, socket } = relayHub({ transcribeMs: 150 });
   const { pill, engine, close } = await startLocal({ url: "wss://relay.example.com/line", token: "t", socket, relay: RELAY, locks: null, ...quick });
   try {
@@ -211,9 +225,10 @@ test("through a relay, uploads, a long dictation, reads and messages made at onc
     assert.deepEqual(await read, { read: "places.list" });
     assert.equal(hub.closes, 0, "never closed");
     assert.ok(hub.peak <= RELAY_MESSAGE_MOST, `held at most ${hub.peak}`);
-    // Commands reach the hub in the order they were made.
+    // The pieces reach the hub in the order made, and so do the messages, which wait for none but the first.
     const cmds = hub.got.filter((g) => g.t === "cmd").map((g) => (g.name === "thread.send" ? String(g.args?.text) : `piece ${Number(g.args?.offset) / (512 * KiB)}`));
-    assert.deepEqual(cmds, ["piece 0", "piece 1", "piece 2", "piece 3", "message 0", "message 1", "message 2"]);
+    assert.deepEqual(cmds, ["piece 0", "message 0", "message 1", "message 2", "piece 1", "piece 2", "piece 3"]);
+    assert.ok(hub.got.findIndex((g) => g.name === "places.list") < hub.got.findIndex((g) => g.args?.offset === 512 * KiB), "nor does the read");
     const relay = (engine.stats() as unknown as { relay: { on: boolean; inFlight: number; waiting: number } }).relay;
     assert.deepEqual(relay, { on: true, inFlight: 0, waiting: 0 });
   } finally {
@@ -337,6 +352,32 @@ test("a message typed while a long transcription waits for its answer is not hel
   }
 });
 
+test("an upload's small last piece, and a short message after a long one in the same thread, keep their places through a relay", async () => {
+  const { hub, socket } = relayHub();
+  const { pill, engine, close } = await startLocal({ url: "wss://relay.example.com/line", token: "t", socket, relay: RELAY, locks: null, ...quick });
+  try {
+    await until(() => pill.status.line === "open" && engine.welcomes >= 1, 5_000, "the line open");
+    const [one, two] = ["thr_03100000000000000000000000", "thr_03100000000000000000000001"];
+    const piece = (i: number, done: boolean, n: number) => pill.send("attachment.upload", { upload_id: "ul_9", offset: i, done, data: b64(n, String(i)) });
+    const sent = [
+      piece(0, false, 600 * KiB),
+      piece(1, false, 600 * KiB),
+      piece(2, true, 1 * KiB),
+      pill.send("thread.send", { thread: one, text: b64(200 * KiB, "L") }),
+      pill.send("thread.send", { thread: one, text: "after the long one" }),
+      pill.send("thread.rename", { thread: two, title: "elsewhere" }),
+    ];
+    const answers = await Promise.all(sent.map((s) => s.answer));
+    assert.ok(answers.every((a) => a.ok));
+    const said = hub.got.map((g) => (g.name === "attachment.upload" ? `piece ${g.args?.offset}` : g.name === "thread.rename" ? "elsewhere" : String(g.args?.text).length > 100 ? "long" : "short"));
+    assert.deepEqual(said, ["piece 0", "elsewhere", "piece 1", "piece 2", "long", "short"]);
+    assert.equal(hub.closes, 0);
+    assert.ok(hub.peak <= RELAY_MESSAGE_MOST, `held at most ${hub.peak}`);
+  } finally {
+    await close();
+  }
+});
+
 /** `seconds` of 16 kHz mono 16-bit WAV, as the app sends it: base64. */
 const wav = (seconds: number) => b64(4 * Math.ceil((44 + seconds * 16_000 * 2) / 3), "W");
 
@@ -387,7 +428,7 @@ test("a Memory answer that takes its time holds nothing back: a 20 s dictation a
     let answeredAt = 0;
     const memory = pill.read("recall.ask", { question: "what changed this week?" }).then((r) => ((answeredAt = Date.now()), r));
     await until(() => hub.got.some((g) => g.name === "recall.ask"), 5_000, "the question read");
-    // Over the budget on its own: it may go only once nothing is held, and the question is, until its answer.
+    // Over the budget on its own: it goes beside the question, still held until its answer, within the most one may.
     const t0 = Date.now();
     const heard = pill.dictate(wav(20), "audio/wav");
     const typed = pill.send("thread.send", { thread: "thr_03100000000000000000000000", text: "after the recording" });
@@ -444,8 +485,8 @@ test("commands replayed from the device on a new line are paced; one too large i
     await sleep(50);
     assert.deepEqual(
       hub.got.filter((g) => g.t === "cmd").map((g) => g.id),
-      ["c1", "c2", "c5", "c6"],
-      "in the order made; the picture and the body too large never sent",
+      ["c1", "c5", "c2", "c6"],
+      "pages in the order made, the message past the one that waits; the picture and the body too large never sent",
     );
     assert.equal(hub.closes, 0, "never closed");
     assert.ok(hub.peak <= RELAY_MESSAGE_MOST, `held at most ${hub.peak}`);
@@ -471,8 +512,9 @@ test("through a relay, a command or read too large for it is refused at once, sa
     assert.ok(/about 1\.\d MB/.test(a.reason), a.reason);
     await until(() => disk.dropped.length === 1, 2_000, "dropped from the device");
     await assert.rejects(pill.dictate(b64(1_000 * KiB), "audio/wav"), (e: Error) => e.message.toLowerCase().includes(TOO_LARGE_FOR_RELAY));
-    // Just under what one message may cost: it goes.
-    assert.ok((await pill.send("wiki.write", { page: "p", content: b64(940 * KiB) }).answer).ok);
+    // Under what one message may cost, though more than that before it is deflated: it goes.
+    assert.ok(b64(900 * KiB).length > RELAY_MESSAGE_MOST);
+    assert.ok((await pill.send("wiki.write", { page: "p", content: b64(900 * KiB) }).answer).ok);
     assert.deepEqual(hub.got.map((g) => g.t), ["cmd"]);
     assert.equal(hub.closes, 0);
   } finally {

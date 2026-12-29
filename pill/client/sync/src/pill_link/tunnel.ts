@@ -405,6 +405,14 @@ function nonce(counter: bigint): Uint8Array {
 
 const MAX_COUNTER = (1n << 64n) - 1n;
 
+/** What a frame seals: its kind, then its data, in a buffer of its own (the one copy made of what is sent). */
+function framed(kind: number, data: Uint8Array): Bytes {
+  const out = new Uint8Array(1 + data.length);
+  out[0] = kind;
+  out.set(data, 1);
+  return out;
+}
+
 /** What `Opener.open` gives: a frame's kind and data. */
 export interface Opened {
   kind: number;
@@ -414,7 +422,7 @@ export interface Opened {
 /**
  * Seals frames in one direction: version 1 with `seal` (ChaCha20-Poly1305, in this task), version 2 (`aes` given)
  * with `sealAsync` only (AES-256-GCM in WebCrypto). `sealAsync` takes the frame's nonce at once, so frames sealed one
- * after another are in that order whenever each is done.
+ * after another are in that order whenever each is done. Either copies `data` before it returns: it is the caller's again.
  */
 export class Sealer {
   private readonly key: Uint8Array;
@@ -439,7 +447,7 @@ export class Sealer {
   seal(kind: number, data: Uint8Array): Bytes {
     if (this.aes) throw new TunnelError("a version 2 session seals with sealAsync");
     const counter = this.next(data);
-    return aeadSeal(this.key, nonce(counter), concat(new Uint8Array([kind]), data), MAGIC);
+    return aeadSeal(this.key, nonce(counter), framed(kind, data), MAGIC);
   }
   sealAsync(kind: number, data: Uint8Array): Promise<Bytes> {
     if (!this.aes) {
@@ -455,7 +463,7 @@ export class Sealer {
     } catch (e) {
       return Promise.reject(e);
     }
-    const plaintext = concat(new Uint8Array([kind]), data);
+    const plaintext = framed(kind, data);
     return crypto.subtle
       .encrypt({ name: "AES-GCM", iv: nonce(counter) as Bytes, additionalData: MAGIC_V2, tagLength: 128 }, this.aes, plaintext)
       .then((sealed) => new Uint8Array(sealed));
@@ -1067,8 +1075,8 @@ export class PillLinkTunnel {
       for (const frame of sealMessage(this.sealer, bytes)) this.ws.send(frame);
       return;
     }
-    // The bytes may be the caller's to reuse once this returns: sealed from a copy.
-    const frames = sealMessageAsync(this.sealer, bytes.slice()).map(quiet);
+    // The bytes may be the caller's to reuse once this returns: every frame has copied its part by then (`sealAsync`).
+    const frames = sealMessageAsync(this.sealer, bytes).map(quiet);
     this.after(async () => {
       for (const frame of frames) {
         const sealed = await frame;

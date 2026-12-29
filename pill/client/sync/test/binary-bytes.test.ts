@@ -10,9 +10,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { BINARY_BYTES, BINARY_FILES, FEATURES, FLAG_BINARY, VERSION } from "../src/frames.js";
+import { BINARY_BYTES, BINARY_FILES, FEATURES, FLAG_BINARY, FLAG_DEFLATE, VERSION } from "../src/frames.js";
 import type { Cmd } from "../src/frames.js";
-import { LineError, base64Of, decodeSync, encode } from "../src/wire.js";
+import { LineError, base64Of, decodeSync, encode, inflate } from "../src/wire.js";
 import { startLocal } from "../src/local.js";
 import { RealHub } from "./real.js";
 
@@ -44,10 +44,11 @@ test("a command's bytes go after its JSON on a binary line, and in base64 on any
   assert.equal(binary.length, 6 + len + raw.length);
 
   const plain = encode(frame);
-  assert.equal(plain[1], 0);
-  const sent = JSON.parse(decoder.decode(plain.subarray(2)));
+  assert.equal(plain[1], FLAG_DEFLATE);
+  const text = inflate(plain.subarray(2));
+  const sent = JSON.parse(decoder.decode(text));
   assert.equal(sent.args.data, Buffer.from(raw).toString("base64"), "base64 of the same bytes");
-  assert.ok(plain.length > binary.length * 1.3, `${plain.length} vs ${binary.length}: base64 is a third more`);
+  assert.ok(text.length > binary.length * 1.3, `${text.length} vs ${binary.length}: base64 is a third more`);
   assert.equal(base64Of(raw), Buffer.from(raw).toString("base64"));
 
   // Anything else is written as ever, on either line.

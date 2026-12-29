@@ -4,9 +4,11 @@
 // the device's whole line (4029) past that (`pill/vendor/pill-link/docs/protocol.md`, "Relays on Cloudflare Durable
 // Objects"). A device never sees that credit. So through a relay, every `cmd` and `get` the engine sends is counted at
 // what the relay charges for it (`relayCost`) from when it goes until the hub answers it (the hub answers only once it
-// has read all of it, and it reads a stream in order); one that does not fit waits its turn, in the order made, until
-// answers free room. A message that could never fit is refused before it goes: sent, it would close the line, and a
-// command kept on the device would be sent again on every line after, closing each.
+// has read all of it, and it reads a stream in order); one that does not fit waits its turn until answers free room:
+// large ones in the order made, and a small one (a message typed, a read) ahead of the large ones it does not depend on
+// (`subjectsOf`), so an upload waiting its turn does not hold up the chat. A message that could never fit is refused
+// before it goes: sent, it would close the line, and a command kept on the device would be sent again on every line
+// after, closing each.
 //
 // The hub reads a stream in order, so any answer says it has read everything sent before what it answers, too. And a
 // command or read may be answered long after it was read (a transcription, a Memory answer: minutes). So while one
@@ -33,8 +35,8 @@ export function relayCost(messageBytes: number, fragment: number = FRAGMENT): nu
 export const RELAY_IN_FLIGHT = 768 * 1024;
 
 /**
- * The most one message may cost the relay, sent alone with nothing else in flight: 1 MiB less a 64 KiB window for
- * what is never counted. Larger is refused before it goes.
+ * The most one message may cost the relay, and the most in flight when one larger than `RELAY_IN_FLIGHT` or a small one
+ * goes beside what is: 1 MiB less a 64 KiB window for what is never counted. A larger message is refused before it goes.
  */
 export const RELAY_MESSAGE_MOST = 960 * 1024;
 
@@ -94,6 +96,42 @@ export const TOO_LARGE_FOR_RELAY = "too large to send through the pill.link rela
  */
 export const RECEIPT_FROM = 2 ** 40;
 
+/**
+ * How many small frames may pass one large frame that waits its turn. Past this (or `messageMost - most` bytes of them)
+ * they wait until it has gone, so a steady run of small ones never starves it.
+ */
+export const OVERTAKE_MOST = 64;
+
+/** The longest text in a command's arguments that may name something (an id, a slug); longer is content. */
+const NAME_MOST = 128;
+
+const NOTHING: ReadonlySet<string> = new Set();
+
+/**
+ * What a frame's place among the others depends on: two that share a subject go in the order made. The hub carries out
+ * a line's commands in that order, so a command's are its name (two edits of the settings) and every short text in its
+ * arguments (the thread, the page, the upload it is about): the last, small piece of an upload never passes the pieces
+ * before it, nor a short message a long one in the same thread. Two that only name the same project are taken for tied
+ * too: that costs a wait, where the reverse would cost their order. The hub reads beside commands, in no order with them, so a read has none but its own
+ * `id`, which a streamed recording's pieces share. What is not a `Paced` frame has none.
+ */
+export function subjectsOf(item: unknown): ReadonlySet<string> {
+  const frame = (item as { frame?: { t?: unknown; id?: unknown; name?: unknown; args?: unknown } } | null | undefined)?.frame;
+  if (frame?.t === "get") return typeof frame.id === "string" ? new Set([`get ${frame.id}`]) : NOTHING;
+  if (frame?.t !== "cmd") return NOTHING;
+  const out = new Set([`name ${String(frame.name)}`]);
+  const left: unknown[] = [frame.args];
+  while (left.length) {
+    const v = left.pop();
+    if (typeof v === "string") {
+      if (v && v.length <= NAME_MOST) out.add(`cmd ${v}`);
+    } else if (v && typeof v === "object" && !ArrayBuffer.isView(v)) {
+      for (const inner of Object.values(v)) left.push(inner);
+    }
+  }
+  return out;
+}
+
 /** A frame waiting its turn. */
 export interface Turn<T> {
   key: string;
@@ -102,19 +140,36 @@ export interface Turn<T> {
   item: T;
 }
 
+/** A turn in its lane: its place among all offered, and its subjects once something small was offered behind it. */
+interface Queued<T> {
+  turn: Turn<T>;
+  n: number;
+  subjects?: ReadonlySet<string>;
+}
+
 /**
  * Bytes in flight through a relay, at most `most` at once, keyed by what answers them (a command's id, a read's
- * request). Taken in the order offered: once one waits, every later one waits behind it, so commands reach the hub in
- * the order they were made. One larger than `most` (and at most `messageMost`) goes once nothing else is held; one of
- * at most `small` may also go while what is held stays within `messageMost`. An answer frees what it answers and
- * everything sent before it; while one waits, a read receipt (`receipt`) frees what the hub has read without waiting
- * for its answers. Off (a direct line), everything goes at once and nothing is held.
+ * request). What waits does so in two lanes, each in the order offered. Small ones (at most `small`) go first, into what
+ * is held up to `messageMost`; the rest go while what is held stays within `most`, or, for one larger than `most` (and
+ * at most `messageMost`), once it fits `messageMost` with what is held. A small one that shares a subject (`subjectsOf`)
+ * with one waiting among the large waits behind it, in their lane. At most `OVERTAKE_MOST` small ones, or
+ * `messageMost - most` bytes of them, pass a large one that waits first in its lane; then they wait for it to go. None
+ * large ever passes a small one offered before it. An answer frees what it answers and everything sent before it (sent,
+ * not offered: a small one that passed a large one was read before it); while one waits, a read receipt (`receipt`)
+ * frees what the hub has read without waiting for its answers. Off (a direct line), everything goes at once and nothing
+ * is held.
  */
 export class Pacer<T> {
   /** What is held, by key: its cost, and the place it went in on the line (`sentN`). */
   private held = new Map<string, { cost: number; at: number }>();
   private bytes = 0;
-  private queue: Array<Turn<T>> = [];
+  /** Small frames waiting, and the rest (with the small ones tied to one of them): each in the order offered. */
+  private quick: Array<Queued<T>> = [];
+  private bulk: Array<Queued<T>> = [];
+  /** How many were offered: a turn's place among them. */
+  private offeredN = 0;
+  /** What passed the first of `bulk` since it came to be first: how many small frames, and their cost. */
+  private passed = { n: 0, cost: 0 };
   /** How many have gone on the line, in order: a frame's place among them says what an answer after it covers. */
   private sentN = 0;
   /** The last read receipt's number (`RECEIPT_FROM` up, never reused). */
@@ -138,6 +193,8 @@ export class Pacer<T> {
     public most: number = RELAY_IN_FLIGHT,
     public messageMost: number = RELAY_MESSAGE_MOST,
     readonly small: number = RELAY_SMALL,
+    /** What a turn's place depends on (`subjectsOf`). */
+    private readonly subjects: (item: T) => ReadonlySet<string> = subjectsOf,
   ) {
     this.narrow = { most, messageMost };
   }
@@ -149,7 +206,7 @@ export class Pacer<T> {
 
   /** How many wait their turn. */
   get waiting(): number {
-    return this.queue.length;
+    return this.quick.length + this.bulk.length;
   }
 
   /** Whether a message of `cost` can never go through the relay. */
@@ -160,17 +217,18 @@ export class Pacer<T> {
   /**
    * Offers a frame of `cost`, answered under `key`: `"go"` when it may be sent now (its bytes held until `answered`),
    * `"wait"` when it waits its turn (`go` sends it once there is room), `"too_large"` when it can never go. Off, `"go"`
-   * and nothing is held.
+   * and nothing is held. A small one may go while large ones wait.
    */
   offer(key: string, cost: number, item: T): "go" | "wait" | "too_large" {
     if (!this.on) return "go";
     if (cost > this.messageMost) return "too_large";
-    if (!this.queue.length && this.fits(cost)) {
-      this.hold(key, cost);
-      return "go";
-    }
-    this.queue.push({ key, cost, item });
-    return "wait";
+    const q: Queued<T> = { turn: { key, cost, item }, n: ++this.offeredN };
+    const lane = cost <= this.small && !this.tied(q) ? this.quick : this.bulk;
+    lane.push(q);
+    // What waited before it did not fit (or could not go): only it can be the one to go now.
+    if (this.nextLane() !== lane || lane[0] !== q) return "wait";
+    this.take(lane);
+    return "go";
   }
 
   /**
@@ -197,7 +255,7 @@ export class Pacer<T> {
    * it about a round trip after the hub reads it, not once the hub answers it.
    */
   receipt(): number | null {
-    if (!this.on || !this.queue.length || this.bytes === 0 || this.receiptOut) return null;
+    if (!this.on || !this.waiting || this.bytes === 0 || this.receiptOut) return null;
     this.receiptOut = { n: ++this.receiptN, at: this.sentN };
     return this.receiptN;
   }
@@ -231,7 +289,8 @@ export class Pacer<T> {
     this.held.clear();
     this.bytes = 0;
     this.receiptOut = null;
-    return this.queue.splice(0);
+    this.passed = { n: 0, cost: 0 };
+    return [...this.quick.splice(0), ...this.bulk.splice(0)].sort((a, b) => a.n - b.n).map((q) => q.turn);
   }
 
   /** Lets go of everything that went at or before place `at`, then sends what waits as room allows. */
@@ -245,7 +304,48 @@ export class Pacer<T> {
   }
 
   private fits(cost: number): boolean {
-    return this.bytes === 0 || this.bytes + cost <= this.most || (cost <= this.small && this.bytes + cost <= this.messageMost);
+    const after = this.bytes + cost;
+    // A small one may use the reserve past `most`, as may one that is larger than `most` by itself.
+    return this.bytes === 0 || after <= this.most || ((cost <= this.small || cost > this.most) && after <= this.messageMost);
+  }
+
+  /** Whether a small turn shares a subject with one waiting in `bulk`: it goes after it. */
+  private tied(q: Queued<T>): boolean {
+    if (!this.bulk.length) return false;
+    q.subjects = this.subjects(q.turn.item);
+    if (!q.subjects.size) return false;
+    return this.bulk.some((b) => {
+      b.subjects ??= this.subjects(b.turn.item);
+      for (const s of q.subjects!) if (b.subjects.has(s)) return true;
+      return false;
+    });
+  }
+
+  /** The lane whose first turn goes next, or `null` when nothing that waits may go now. */
+  private nextLane(): Array<Queued<T>> | null {
+    const small = this.quick[0];
+    const large = this.bulk[0];
+    // The one first in `bulk` that a small one would pass, and whether it was passed often enough: then that one is next.
+    const passes = small !== undefined && large !== undefined && large.n < small.n;
+    const spent = this.passed.n >= OVERTAKE_MOST || this.passed.cost >= this.messageMost - this.most;
+    if (small && !(passes && spent)) {
+      if (this.fits(small.turn.cost)) return this.quick;
+      // No large one passes a small one offered before it.
+      if (!passes) return null;
+    }
+    return large && this.fits(large.turn.cost) ? this.bulk : null;
+  }
+
+  /** Takes the first turn of `lane` as gone: out of its lane, its bytes held. */
+  private take(lane: Array<Queued<T>>): Queued<T> {
+    const q = lane.shift()!;
+    if (lane === this.bulk) this.passed = { n: 0, cost: 0 };
+    else if (this.bulk.length && this.bulk[0]!.n < q.n) {
+      this.passed.n++;
+      this.passed.cost += q.turn.cost;
+    }
+    this.hold(q.turn.key, q.turn.cost);
+    return q;
   }
 
   private hold(key: string, cost: number) {
@@ -254,16 +354,15 @@ export class Pacer<T> {
     this.bytes += cost;
   }
 
-  /** Sends what waits, in order, while it fits. One that cannot go (the line closed) stays first, for the next line. */
+  /** Sends what waits while it fits. One that cannot go (the line closed) stays first in its lane, for the next line. */
   private next() {
-    while (this.queue.length && this.fits(this.queue[0]!.cost)) {
-      const turn = this.queue[0]!;
-      this.hold(turn.key, turn.cost);
-      if (!this.go(turn)) {
-        this.unsent(turn.key);
+    for (let lane = this.nextLane(); lane; lane = this.nextLane()) {
+      const q = this.take(lane);
+      if (!this.go(q.turn)) {
+        this.unsent(q.turn.key);
+        lane.unshift(q);
         return;
       }
-      this.queue.shift();
     }
   }
 }

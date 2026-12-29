@@ -1,13 +1,15 @@
 // A frame as bytes on the line: two header bytes (the version, the flags),
 // then one JSON object, raw DEFLATE (RFC 1951, as the hub's `flate2` writes
-// it) when bit 0 of the flags is set. On a line whose welcome said
+// it) when bit 0 of the flags is set: either way, and never a client's frame
+// that may carry a secret (`mayDeflate`). On a line whose welcome said
 // `binary_bytes`, a frame that carries a file's bytes carries them as they are
 // (`FLAG_BINARY`): the JSON's length (u32, big-endian), the JSON, the bytes. Inflated here, at once and in the same
 // task, with `fflate`: no `Blob`, no stream, no trip through the browser's
 // own decompressor (WebKit's `DecompressionStream` costs a hop per chunk).
 
-import { Inflate } from "fflate";
+import { Inflate, deflateSync } from "fflate";
 
+import { SECRET_ARGS, carriesSecret, keptOffDevice } from "./disk.js";
 import { FLAG_BINARY, FLAG_DEFLATE, VERSION, readHub, writeFrame } from "./frames.js";
 import type { ClientFrame, HubFrame, Json } from "./frames.js";
 
@@ -20,6 +22,15 @@ export const MAX_INFLATED = 16 * 1024 * 1024;
  * what a bomb makes the inflater hold before it is stopped is at most `most` and one slice's worth more (about 8 MiB).
  */
 const SLICE = 8 * 1024;
+
+/**
+ * A client's frame of at least this many bytes of JSON is deflated when that makes it smaller, as fast as it goes: what
+ * the hub does with its own (`pill-sync`'s `Packing::default`). Every hub reads a deflated frame.
+ */
+export const DEFLATE_OVER = 512;
+const DEFLATE_LEVEL = 1;
+/** Past this many bytes a frame goes as it is: a hub refuses one that inflates past what it takes, and closes the line. */
+export const DEFLATE_MOST = MAX_INFLATED;
 
 export class LineError extends Error {}
 
@@ -43,9 +54,59 @@ export function bytesOf(frame: ClientFrame): Uint8Array | null {
   return data instanceof Uint8Array ? data : null;
 }
 
+/** Commands that carry a file's bytes: kept off the device for their size, not for a secret (`keptOffDevice`). */
+const FILE_COMMANDS: readonly string[] = ["attachment.upload", "wiki.asset_upload", "picture.upload"];
+
+/** Reads that may carry Settings' unlock (`pill_proto::vault::guarded_read`). */
+const GUARDED_READS: readonly string[] = ["secrets.list", "secret.history"];
+
+/** Whether a command is one of the vault's, or answers an ask (`pill_proto::vault::guarded_command`). */
+const guardedCommand = (name: string) => name.startsWith("vault.") || name.startsWith("secret.") || name === "ask.answer" || name === "ask.answer_many";
+
+/** Fields that hold a secret wherever they are in a frame: every secret argument, and what holds others' by name. */
+const SECRET_FIELDS: ReadonlySet<string> = new Set([...SECRET_ARGS, "secrets", "env", "headers", "authorization", "credential", "cookie"]);
+
+/** Whether a field of `value`, however deep, is one of `SECRET_FIELDS` and holds something. */
+function holdsSecretField(value: unknown): boolean {
+  const left: unknown[] = [value];
+  while (left.length) {
+    const v = left.pop();
+    if (!v || typeof v !== "object" || ArrayBuffer.isView(v)) continue;
+    for (const [k, inner] of Object.entries(v)) {
+      if (inner === undefined || inner === null || inner === "") continue;
+      if (!Array.isArray(v) && SECRET_FIELDS.has(k.toLowerCase())) return true;
+      if (typeof inner === "object") left.push(inner);
+    }
+  }
+  return false;
+}
+
 /**
- * A client's frame as a message: `1, 0` and the JSON's bytes. A command whose `data` is bytes (`bytesOf`): on a
- * `binary` line (its welcome said `binary_bytes`) `1, FLAG_BINARY`, the JSON's length, the JSON without `data`, then
+ * Whether a client's frame may be deflated: how small one gets says something of what is in it, so one that may carry a
+ * secret never is (as the hub's `encode_wiped`). Only a command or a read may, no other kind, one not known here
+ * included: a hello, a pairing, a secret form's and a push's registration each carry a token. And of those, none the hub
+ * guards (`guarded_command`, `guarded_read`), none kept off the device for a secret (`disk.ts`), and none with a field,
+ * at any depth, that a secret goes in.
+ */
+export function mayDeflate(frame: ClientFrame): boolean {
+  if (frame.t === "cmd") {
+    const { name, args } = frame;
+    if (guardedCommand(name)) return false;
+    if (FILE_COMMANDS.includes(name) ? carriesSecret(name, args) : keptOffDevice(name, args)) return false;
+    return !holdsSecretField(args);
+  }
+  if (frame.t === "get") {
+    const name = (frame as { name?: unknown }).name;
+    if (typeof name === "string" && (GUARDED_READS.includes(name) || guardedCommand(name))) return false;
+    return !holdsSecretField(frame);
+  }
+  return false;
+}
+
+/**
+ * A client's frame as a message: `1, 0` and the JSON's bytes, or `1, FLAG_DEFLATE` and the JSON deflated, when it is
+ * long enough (`DEFLATE_OVER`), that makes it smaller and it may be (`mayDeflate`). A command whose `data` is bytes
+ * (`bytesOf`): on a `binary` line (its welcome said `binary_bytes`) `1, FLAG_BINARY`, the JSON's length, the JSON without `data`, then
  * the bytes; on any other its `data` in base64, as ever.
  */
 export function encode(frame: ClientFrame, binary = false): Uint8Array<ArrayBuffer> {
@@ -62,10 +123,15 @@ export function encode(frame: ClientFrame, binary = false): Uint8Array<ArrayBuff
     out.set(raw, 6 + json.length);
     return out;
   }
-  const body = encoder.encode(writeFrame(frame));
+  const json = encoder.encode(writeFrame(frame));
+  let body: Uint8Array = json;
+  if (json.length >= DEFLATE_OVER && json.length <= DEFLATE_MOST && mayDeflate(frame)) {
+    const deflated = deflateSync(json, { level: DEFLATE_LEVEL });
+    if (deflated.length < json.length) body = deflated;
+  }
   const out = new Uint8Array(body.length + 2);
   out[0] = VERSION;
-  out[1] = 0;
+  out[1] = body === json ? 0 : FLAG_DEFLATE;
   out.set(body, 2);
   return out;
 }

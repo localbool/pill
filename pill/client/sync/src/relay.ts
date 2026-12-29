@@ -322,8 +322,7 @@ class RelaySocket {
         this.ended(code, reason, false);
         return;
       }
-      const data = message.buffer.slice(message.byteOffset, message.byteOffset + message.byteLength) as ArrayBuffer;
-      this.fire("message", { type: "message", data });
+      this.fire("message", { type: "message", data: ownBuffer(message) });
     }
   }
 
@@ -359,6 +358,16 @@ class RelaySocket {
     // As a WebSocket does: the close comes after, not inside, the call.
     setTimeout(() => this.ended(code, reason, false), 0);
   }
+}
+
+/**
+ * A message as the ArrayBuffer a WebSocket gives: its own, as it is, when it is all of it (one put together from several
+ * frames: the tunnel keeps no other hold of it), else a copy of its part (one frame's, which begins after its kind byte).
+ */
+export function ownBuffer(message: Uint8Array): ArrayBuffer {
+  const { buffer, byteOffset, byteLength } = message;
+  if (byteOffset === 0 && byteLength === buffer.byteLength) return buffer as ArrayBuffer;
+  return buffer.slice(byteOffset, byteOffset + byteLength) as ArrayBuffer;
 }
 
 /** Both callbacks, the one given with the options first. */
