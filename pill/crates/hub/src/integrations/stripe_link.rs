@@ -679,9 +679,10 @@ struct Watch {
     deadline: Instant,
     /// Counts each follow started, so an older task stops.
     epoch: u64,
-    /// The card's label and merchant known of it, from its payer's own calls:
-    /// never overwritten by a later check that says less, nor by what another
-    /// thread's call says, and none of another payer's.
+    /// The card's label and merchant known of it, from its payer's own calls
+    /// with the account it paid with: never overwritten by a later check that
+    /// says less, nor by what a call with another account, or another thread's,
+    /// says, and none of another payer's.
     card_label: Option<String>,
     merchant: Option<String>,
     /// What its outward action last said, so an unchanged check writes
@@ -787,6 +788,11 @@ impl SpendWatchRegistry {
         let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         watches.retain(|_, w| w.deadline > now);
+        // What comes with another account is no word of the card or the merchant:
+        // what is known of its payer's own stays.
+        if let Some(kept) = watches.get(id).filter(|kept| watch.borrowed && kept.payer.thread == watch.payer.thread) {
+            (watch.card_label, watch.merchant) = (kept.card_label.clone(), kept.merchant.clone());
+        }
         let replaced = watches.get(id).is_some_and(|kept| kept.ask.is_some() && watch.ask.is_some() && kept.ask != watch.ask);
         if let Some(old) = replaced.then(|| watches.remove(id)).flatten() {
             watch.outward = watch.outward.or(old.outward);
@@ -1209,11 +1215,12 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
         let now = Instant::now();
         let owes = untaken || outward_untaken;
         // What this call says of the card and the merchant is for its own
-        // payment alone.
-        let (card_label, merchant) = if payer.own && payer.thread == *thread { (payment_method, merchant) } else { known(&payer.thread) };
+        // payment alone, made with the account it asked with.
+        let borrowed = !payer.asks_as(thread, profile);
+        let (card_label, merchant) = if borrowed { known(&payer.thread) } else { (payment_method, merchant) };
         let watch = Watch {
             thread: asker.clone(),
-            borrowed: !payer.asks_as(thread, profile),
+            borrowed,
             payer,
             ask: about,
             outward: outward.as_ref().map(|(id, _)| id.clone()),
