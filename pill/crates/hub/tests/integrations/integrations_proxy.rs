@@ -8669,6 +8669,40 @@ async fn a_link_request_whose_asks_cannot_be_read_is_left_alone() {
     assert_eq!((h.asks(id).await, h.payments().await), (asks, payments));
 }
 
+/// An ask the record refuses to take (it has one that was not seen, or is being
+/// copied for a move, as here) is raised by nobody: the thread is told of the
+/// payment there is for the request alone, and only where it may see it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_ask_the_record_refuses_names_the_payment_only_to_a_thread_that_may_see_it() {
+    let h = LinkHub::start("integrations-link-ask-refused").await;
+    let id = "lsrq_590";
+    let by = pill_proto::Actor::Thread { thread: h.threads[0].clone() };
+    h.hub.way.send(by, None, "outward.record", json!({ "kind": "payment", "counterparty": "Example Shop", "references": [id], "summary": "Its own words" }), vec![]).await.unwrap();
+    let payments = h.payments().await;
+    assert_eq!(payments.len(), 1);
+    let refused = async |thread: usize| {
+        h.hub.record.freeze(true).await;
+        let told = h.says(thread, id, "pending_approval").await.unwrap();
+        h.hub.record.freeze(false).await;
+        assert_eq!((h.asks(id).await.len(), h.payments().await), (0, payments.clone()), "nothing is written: {told:?}");
+        told
+    };
+    let named: serde_json::Map<String, Value> = [("pill_outward_id".to_owned(), json!(payments[0].id))].into_iter().collect();
+    assert_eq!(refused(0).await, named, "its own");
+    assert_eq!(refused(1).await, named, "another's, that it may see");
+
+    let made = h.hub.way.send(h.owner.clone(), None, "project.create", json!({ "name": "Project B" }), vec![]).await.unwrap();
+    let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+    h.hub.way.send(h.owner.clone(), None, "thread.move", json!({ "thread": h.threads[1], "project": row.id }), vec![]).await.unwrap();
+    assert!(refused(1).await.is_empty(), "another project's thread");
+    assert_eq!(refused(0).await, named, "its own still");
+
+    // It was the ask that was refused: taken now, it is raised.
+    let told = h.says(1, id, "pending_approval").await.unwrap();
+    let asks = h.asks(id).await;
+    assert_eq!((asks.len(), told.get("pill_ask_id"), told.get("pill_outward_id")), (1, Some(&json!(asks[0].id)), None), "{told:?}");
+}
+
 /// A final status the record does not take is sent again until it does, on
 /// each way it is found: the thread's own call and the hub's poll, both with
 /// the request's lapse long past, and the member's check, which says so.
