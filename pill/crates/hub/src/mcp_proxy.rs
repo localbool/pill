@@ -1512,12 +1512,12 @@ pub(crate) enum Renewal {
     /// The token endpoint was not asked: it is left alone for a while since
     /// it did not answer as one ([`McpHub::renew_kept`]), when it said `why`.
     /// To a caller it is away; to a health check it is news only where the
-    /// request that failed was made (`at_ms`) since the last one.
+    /// renewal that failed was started (`at_ms`) since the last one.
     Waiting {
         why: String,
         /// When it may be asked again.
         until: Instant,
-        /// When the request that failed was made, by the record's clock.
+        /// When the renewal that failed was started, by the record's clock.
         at_ms: Millis,
     },
 }
@@ -1556,18 +1556,53 @@ impl Renewal {
             Renewal::Away(_) | Renewal::Waiting { .. } => (MCP_HOST_OFFLINE, REMOTE_AWAY),
         }
     }
+}
+
+/// A renewal that gave no token, and whose request it was: what a health
+/// check counts an outage by ([`RemoteHealth::Unanswered`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RenewalFailed {
+    renewal: Renewal,
+    /// Where it is away because its request was not answered as one, or is
+    /// not yet: none where nothing was sent (no HTTPS client, a move copying
+    /// the hub).
+    asked: Option<RenewalAsked>,
+}
+
+/// The request of a renewal several callers may wait on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenewalAsked {
+    /// When its renewal was started, by the record's clock.
+    at_ms: Millis,
+    /// When its token endpoint may be asked again; for one not answered yet,
+    /// when it is over at the latest.
+    until: Instant,
+}
+
+impl From<Renewal> for RenewalFailed {
+    fn from(renewal: Renewal) -> RenewalFailed {
+        RenewalFailed { renewal, asked: None }
+    }
+}
+
+impl RenewalFailed {
+    /// Away, for a request not answered as one, or not yet.
+    fn unanswered(why: String, at_ms: Millis, until: Instant) -> RenewalFailed {
+        RenewalFailed { renewal: Renewal::Away(why), asked: Some(RenewalAsked { at_ms, until }) }
+    }
 
     fn health(self) -> RemoteHealth {
-        match self {
-            Renewal::SignedOut(why) => RemoteHealth::SignedOut(why),
-            Renewal::Away(why) => RemoteHealth::Away(why),
-            Renewal::Waiting { why, until, at_ms } => RemoteHealth::Waiting { why, until, at_ms },
+        match (self.renewal, self.asked) {
+            (Renewal::SignedOut(why), _) => RemoteHealth::SignedOut(why),
+            (Renewal::Away(why), Some(RenewalAsked { at_ms, until })) => RemoteHealth::Unanswered { why, until, at_ms },
+            (Renewal::Away(why), None) => RemoteHealth::Away(why),
+            (Renewal::Waiting { why, until, at_ms }, _) => RemoteHealth::Waiting { why, until, at_ms },
         }
     }
 }
 
 /// What a renewal under way comes to, none until it ends.
-type RenewalSaid = tokio::sync::watch::Receiver<Option<Result<RemoteMcpTokens, Renewal>>>;
+type RenewalSaid = tokio::sync::watch::Receiver<Option<Result<RemoteMcpTokens, RenewalFailed>>>;
 
 /// How long a call waits for a renewal made ahead of time, from its start,
 /// while the token it would replace is still good: long enough for a token
@@ -1579,8 +1614,26 @@ const RENEW_AHEAD_WAIT: Duration = Duration::from_secs(3);
 struct RenewalUnderWay {
     /// The access token it renews: a caller with another one starts its own.
     access_token: String,
-    since: tokio::time::Instant,
+    started: RenewalStart,
     said: RenewalSaid,
+}
+
+/// When a renewal was started, before it waits its turn or asks anything: so
+/// never after a check that waited on it ended.
+#[derive(Clone, Copy)]
+struct RenewalStart {
+    at: tokio::time::Instant,
+    /// By the record's clock ([`RenewalWait::at_ms`]).
+    at_ms: Millis,
+}
+
+impl RenewalStart {
+    /// When a renewal still under way is over at the latest, its request
+    /// being given [`MCP_PROXY_CALL_TIMEOUT_MS`] ([`McpHub::transport`]): now
+    /// where that is past.
+    fn over_by(self) -> Instant {
+        (self.at + Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS)).max(tokio::time::Instant::now()).into_std()
+    }
 }
 
 /// A token endpoint left alone after it did not answer as one
@@ -1592,10 +1645,11 @@ struct RenewalWait {
     /// The times in a row it did not answer.
     failures: u32,
     until: Instant,
-    /// When the last request it did not answer was made (never when that
-    /// failed: a check that stopped waiting on it has counted it by then), by
-    /// the record's clock: the one a profile's `last_tested_at` is kept by,
-    /// so the two are compared.
+    /// When the last renewal it did not answer was started (never when that
+    /// failed: a check that stopped waiting on it has ended by then, having
+    /// counted it, or passed without it on a token still good
+    /// ([`RENEW_AHEAD_WAIT`])), by the record's clock: the one a profile's
+    /// `last_tested_at` is kept by, so the two are compared.
     at_ms: Millis,
     /// What it said ([`Renewal::Away`]), told to who asks meanwhile
     /// ([`Renewal::Waiting`]).
@@ -1657,8 +1711,14 @@ pub(crate) enum RemoteHealth {
     SignedOut(String),
     /// It did not answer as a server does (a 5xx, a timeout, the network).
     Away(String),
+    /// Its token endpoint did not answer a renewal started at `at_ms` (by the
+    /// record's clock) as one, or has not yet, when this stopped waiting on
+    /// it: maybe the very one another check waited on before. It may be asked
+    /// again, or is over at the latest, at `until`.
+    Unanswered { why: String, until: Instant, at_ms: Millis },
     /// Nothing was asked: its token endpoint is left alone until `until`
-    /// ([`Renewal::Waiting`]), for what it said last (`why`, at `at_ms`).
+    /// ([`Renewal::Waiting`]), for what it said last (`why`) to a renewal
+    /// started at `at_ms`: when that was started, never when it failed.
     Waiting { why: String, until: Instant, at_ms: Millis },
 }
 
@@ -1921,9 +1981,9 @@ impl McpHub {
                 Ok(Err(why)) => RemoteHealth::Away(why),
             };
         }
-        let tokens = match self.renew_detached(plan, None, deadline).await {
+        let tokens = match self.renew_by(plan, None, deadline).await {
             Ok(tokens) => tokens,
-            Err(renewal) => return renewal.health(),
+            Err(failed) => return failed.health(),
         };
         match tools(Some(tokens.access_token.clone())).await {
             Err(_) => late(),
@@ -1931,9 +1991,9 @@ impl McpHub {
             // A token refused before its time: renewed once and tried
             // again before it is said signed out.
             Ok(Err(why)) if refused(&why) => {
-                let again = match self.renew_detached(plan, Some(tokens.access_token.clone()), deadline).await {
+                let again = match self.renew_by(plan, Some(&tokens.access_token), deadline).await {
                     Ok(again) => again,
-                    Err(renewal) => return renewal.health(),
+                    Err(failed) => return failed.health(),
                 };
                 match tools(Some(again.access_token)).await {
                     Err(_) => late(),
@@ -1946,36 +2006,22 @@ impl McpHub {
         }
     }
 
-    /// [`McpHub::renew`] for the health check and a View's call, never cut
-    /// short: run in a task of its own, waited on until `deadline`. One
-    /// still under way then is said away, and goes on to the end, so a refresh token the
-    /// server rotated is always kept (`renew`'s `save_if`), never lost to a
-    /// check that stopped waiting. With no handle on the hub (tests), it is
-    /// waited on whole.
+    /// [`McpHub::renew`] for a trigger's poll and a View's call, never cut
+    /// short: waited on until `deadline`. One still under way then is said
+    /// away, and goes on to the end in its own task
+    /// ([`McpHub::renewal_of`]), so a refresh token the server rotated is
+    /// always kept (`renew`'s `save_if`), never lost to a caller that stopped
+    /// waiting. With no handle on the hub (tests), it is waited on whole.
     pub(crate) async fn renew_detached(&self, plan: &RemotePlan, stale: Option<String>, deadline: tokio::time::Instant) -> Result<RemoteMcpTokens, Renewal> {
-        let late = || Renewal::Away("its token endpoint did not answer in time (timeout): its renewal goes on".into());
-        let Some(me) = self.me.get().and_then(std::sync::Weak::upgrade) else {
-            let transport = self.transport().ok_or_else(|| Renewal::Away("the hub has no HTTPS client for hosted servers".into()))?;
-            let store = RemoteMcpTokenStore::new(self.keys.clone());
-            return self.renew(&store, &transport, plan, stale.as_deref()).await;
-        };
-        let (told, answer) = tokio::sync::oneshot::channel();
-        let plan = plan.clone();
-        tokio::spawn(async move {
-            let renewed = match me.transport() {
-                Some(transport) => {
-                    let store = RemoteMcpTokenStore::new(me.keys.clone());
-                    me.renew(&store, &transport, &plan, stale.as_deref()).await
-                }
-                None => Err(Renewal::Away("the hub has no HTTPS client for hosted servers".into())),
-            };
-            let _ = told.send(renewed);
-        });
-        match tokio::time::timeout_at(deadline, answer).await {
-            Err(_) => Err(late()),
-            Ok(Err(_)) => Err(Renewal::Away("its renewal ended unsaid".into())),
-            Ok(Ok(renewed)) => renewed,
-        }
+        self.renew_by(plan, stale.as_deref(), deadline).await.map_err(|failed| failed.renewal)
+    }
+
+    /// [`McpHub::renew_detached`] for the health check, saying whose request
+    /// was not answered too ([`RenewalFailed`]).
+    async fn renew_by(&self, plan: &RemotePlan, stale: Option<&str>, deadline: tokio::time::Instant) -> Result<RemoteMcpTokens, RenewalFailed> {
+        let transport = self.transport().ok_or_else(|| Renewal::Away("the hub has no HTTPS client for hosted servers".into()))?;
+        let store = RemoteMcpTokenStore::new(self.keys.clone());
+        self.renew_at(&store, &transport, &plan.token_key, |tokens| tokens.signed_in_for(&plan.url), &plan.integration, stale, Some(deadline)).await
     }
 
     /// The hub's HTTPS client for hosted servers: public addresses alone,
@@ -6225,7 +6271,7 @@ impl McpHub {
     pub async fn fresh_sign_in(&self, token_key: &str, urls: &[&str], integration: &str, stale: Option<&str>) -> Result<RemoteMcpTokens, &'static str> {
         let transport = self.transport().ok_or(REMOTE_AWAY)?;
         let store = RemoteMcpTokenStore::new(self.keys.clone());
-        self.renew_at(&store, &transport, token_key, |tokens| urls.iter().all(|url| tokens.signed_in_on_origin(url)), integration, stale).await.map_err(|renewal| renewal.refusal().1)
+        self.renew_at(&store, &transport, token_key, |tokens| urls.iter().all(|url| tokens.signed_in_on_origin(url)), integration, stale, None).await.map_err(|failed| failed.renewal.refusal().1)
     }
 
     /// [`McpHub::fresh_tokens`], saying why one is not had: signed out
@@ -6235,7 +6281,7 @@ impl McpHub {
     /// token endpoint's own words. Read by the hub's health check
     /// ([`McpHub::probe_remote`]), which counts an away one as passing.
     async fn renew(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, plan: &RemotePlan, stale: Option<&str>) -> Result<RemoteMcpTokens, Renewal> {
-        self.renew_at(store, transport, &plan.token_key, |tokens| tokens.signed_in_for(&plan.url), &plan.integration, stale).await
+        self.renew_at(store, transport, &plan.token_key, |tokens| tokens.signed_in_for(&plan.url), &plan.integration, stale, None).await.map_err(|failed| failed.renewal)
     }
 
     /// [`McpHub::renew`] of the sign-in kept under `token_key`, held to the
@@ -6246,8 +6292,11 @@ impl McpHub {
     /// and goes on whoever stops waiting. A token that still has time left is
     /// waited on only briefly ([`RENEW_AHEAD_WAIT`]) and then used as it is: a
     /// token endpoint that hangs never holds calls up past what the token had.
-    /// One run out, or refused by the server, waits for the renewal's end.
-    async fn renew_at(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, made_for: impl Fn(&RemoteMcpTokens) -> bool + Send + Sync, integration: &str, stale: Option<&str>) -> Result<RemoteMcpTokens, Renewal> {
+    /// One run out, or refused by the server, waits for the renewal's end, or
+    /// until `by`: then it is away, as the renewal goes on. When that renewal
+    /// was started is read as it is joined, before any wait on it.
+    #[allow(clippy::too_many_arguments)]
+    async fn renew_at(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, made_for: impl Fn(&RemoteMcpTokens) -> bool + Send + Sync, integration: &str, stale: Option<&str>, by: Option<tokio::time::Instant>) -> Result<RemoteMcpTokens, RenewalFailed> {
         let refused = |tokens: &RemoteMcpTokens| stale.is_some_and(|used| used == tokens.access_token);
         // Every sign-in this gives back is held to the server the profile
         // names (`made_for`): one signed in for another server
@@ -6258,7 +6307,7 @@ impl McpHub {
             if made_for(&tokens) {
                 Ok(tokens)
             } else {
-                Err(Renewal::SignedOut("it is signed in for another server than the profile names".into()))
+                Err(RenewalFailed::from(Renewal::SignedOut("it is signed in for another server than the profile names".into())))
             }
         };
         let (tokens, _) = store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()))?;
@@ -6271,27 +6320,41 @@ impl McpHub {
         let good_for = || tokens.expires_at_ms.filter(|_| !refused(&tokens)).and_then(|at| u64::try_from(at.saturating_sub(now_ms())).ok()).filter(|left| *left > 0).map(Duration::from_millis);
         let renewed = match self.me.get().and_then(Weak::upgrade) {
             Some(me) => {
-                let (mut said, since) = me.renewal_of(store, transport, token_key, &tokens, integration);
-                if let Some(left) = good_for() {
-                    let until = (since + RENEW_AHEAD_WAIT).min(tokio::time::Instant::now() + left);
-                    let in_time = tokio::time::timeout_at(until, said.wait_for(Option::is_some)).await.is_ok();
-                    if !in_time && good_for().is_some() {
-                        return Ok(tokens);
+                let (mut said, started) = me.renewal_of(store, transport, token_key, &tokens, integration);
+                // None where the token is used as it is.
+                let ended = async {
+                    if let Some(left) = good_for() {
+                        let until = (started.at + RENEW_AHEAD_WAIT).min(tokio::time::Instant::now() + left);
+                        let in_time = tokio::time::timeout_at(until, said.wait_for(Option::is_some)).await.is_ok();
+                        if !in_time && good_for().is_some() {
+                            return None;
+                        }
                     }
+                    let ended = said.wait_for(Option::is_some).await.ok().and_then(|said| said.clone());
+                    Some(ended.unwrap_or_else(|| Err(RenewalFailed::unanswered("its renewal ended unsaid".into(), started.at_ms, Instant::now()))))
+                };
+                let ended = match by {
+                    Some(by) => match tokio::time::timeout_at(by, ended).await {
+                        Ok(ended) => ended,
+                        Err(_) => return Err(RenewalFailed::unanswered("its token endpoint did not answer in time (timeout): its renewal goes on".into(), started.at_ms, started.over_by())),
+                    },
+                    None => ended.await,
+                };
+                match ended {
+                    Some(ended) => ended,
+                    None => return Ok(tokens),
                 }
-                let ended = said.wait_for(Option::is_some).await.ok().and_then(|said| said.clone());
-                ended.unwrap_or_else(|| Err(Renewal::Away("its renewal ended unsaid".into())))
             }
-            None => self.renew_kept(store, transport, token_key, &tokens, integration).await,
+            None => self.renew_kept(store, transport, token_key, &tokens, integration).await.map_err(RenewalFailed::from),
         };
         match renewed {
-            Ok(now) if refused(&now) => Err(Renewal::SignedOut("its token was refused, and nothing renews it".into())),
+            Ok(now) if refused(&now) => Err(Renewal::SignedOut("its token was refused, and nothing renews it".into()).into()),
             Ok(now) => here(now),
             // Renewed ahead of time ([`crate::remote_mcp::REFRESH_SKEW_MS`]):
             // a token endpoint that did not answer takes nothing from a token
             // still good.
-            Err(Renewal::Away(_) | Renewal::Waiting { .. }) if good_for().is_some() => Ok(tokens),
-            Err(renewal) => Err(renewal),
+            Err(failed) if !matches!(failed.renewal, Renewal::SignedOut(_)) && good_for().is_some() => Ok(tokens),
+            Err(failed) => Err(failed),
         }
     }
 
@@ -6299,15 +6362,15 @@ impl McpHub {
     /// another caller started for that very access token, else one started
     /// now ([`McpHub::renew_kept`]) in a task of its own, which nothing cuts
     /// short, so a refresh token the server rotated is always kept. What it
-    /// comes to, once it ends, and when it started.
-    fn renewal_of(self: &Arc<Self>, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, tokens: &RemoteMcpTokens, integration: &str) -> (RenewalSaid, tokio::time::Instant) {
+    /// comes to, once it ends, and when it was started.
+    fn renewal_of(self: &Arc<Self>, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, tokens: &RemoteMcpTokens, integration: &str) -> (RenewalSaid, RenewalStart) {
         let mut under_way = self.renewals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(one) = under_way.get(token_key).filter(|one| one.access_token == tokens.access_token) {
-            return (one.said.clone(), one.since);
+            return (one.said.clone(), one.started);
         }
         let (tell, said) = tokio::sync::watch::channel(None);
-        let since = tokio::time::Instant::now();
-        under_way.insert(token_key.to_owned(), RenewalUnderWay { access_token: tokens.access_token.clone(), since, said: said.clone() });
+        let started = RenewalStart { at: tokio::time::Instant::now(), at_ms: self.record.now() };
+        under_way.insert(token_key.to_owned(), RenewalUnderWay { access_token: tokens.access_token.clone(), started, said: said.clone() });
         drop(under_way);
         let (me, store, transport) = (self.clone(), store.clone(), transport.clone());
         let (token_key, tokens, integration) = (token_key.to_owned(), tokens.clone(), integration.to_owned());
@@ -6315,11 +6378,11 @@ impl McpHub {
             // Taken off as it ends, however it ends, before it is told: a
             // caller that comes after reads what is kept, or starts anew.
             let place = RenewalPlace { hub: &me, token_key: &token_key, access_token: &tokens.access_token };
-            let renewed = me.renew_kept(&store, &transport, &token_key, &tokens, &integration).await;
+            let renewed = me.renew_started(&store, &transport, &token_key, &tokens, &integration, started.at_ms).await;
             drop(place);
             let _ = tell.send(Some(renewed));
         });
-        (said, since)
+        (said, started)
     }
 
     /// `seen`, found running out or refused under `token_key`, renewed and
@@ -6336,6 +6399,13 @@ impl McpHub {
     /// the wait; the member's own test asks once all the same
     /// ([`McpHub::ask_sign_in_anew`]).
     async fn renew_kept(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, seen: &RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
+        self.renew_started(store, transport, token_key, seen, integration, self.record.now()).await.map_err(|failed| failed.renewal)
+    }
+
+    /// [`McpHub::renew_kept`], a renewal started at `started_at_ms` by the
+    /// record's clock: what its token endpoint's wait, and whoever waits on
+    /// it, are told of when it was, however long it waited its turn here.
+    async fn renew_started(&self, store: &RemoteMcpTokenStore, transport: &SharedTransport, token_key: &str, seen: &RemoteMcpTokens, integration: &str, started_at_ms: Millis) -> Result<RemoteMcpTokens, RenewalFailed> {
         let lock = self.refreshing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(token_key.to_owned()).or_default().clone();
         let _one = lock.lock().await;
         let load = || store.load(token_key).ok_or_else(|| Renewal::SignedOut(NOT_SIGNED_IN.into()));
@@ -6348,26 +6418,28 @@ impl McpHub {
         let Some(refresh) = tokens.refresh_token.clone() else { return Ok(tokens) };
         let waits = self.renewal_waits().get(token_key).filter(|wait| wait.version == version && wait.until > Instant::now()).map(|wait| Renewal::Waiting { why: wait.why.clone(), until: wait.until, at_ms: wait.at_ms });
         if let Some(waiting) = waits {
-            return Err(waiting);
+            return Err(waiting.into());
         }
         // Never while a move copies the hub, nor once it has moved: a refresh
         // token may be good once, and the copy holds this one.
         self.keys.stays().map_err(Renewal::Away)?;
-        let started_at_ms = self.record.now();
         // No scope is named: the renewal is for what was granted, which may
         // be less than was asked for (`crate::remote_mcp::refresh_tokens`).
         // The token it gives is held to this server's audience there.
         let failed = match crate::remote_mcp::refresh_tokens(transport, &tokens.client(), &refresh, &tokens.resource, &[]).await {
             Ok(renewed) => {
                 self.renewal_waits().remove(token_key);
-                return self.keep_renewed(store, token_key, (&tokens, version), tokens.renewed(renewed, now_ms()), integration).await;
+                return self.keep_renewed(store, token_key, (&tokens, version), tokens.renewed(renewed, now_ms()), integration).await.map_err(RenewalFailed::from);
             }
             Err(failed) => failed,
         };
-        let renewal = Renewal::of_refresh(&failed.why);
-        if let Renewal::Away(why) = &renewal {
-            self.renewal_away(token_key, version, why, failed.retry_after, started_at_ms);
-        }
+        let unrenewed = match Renewal::of_refresh(&failed.why) {
+            Renewal::Away(why) => {
+                let until = self.renewal_away(token_key, version, &why, failed.retry_after, started_at_ms);
+                RenewalFailed::unanswered(why, started_at_ms, until)
+            }
+            signed_out => signed_out.into(),
+        };
         if let Some(rotated) = failed.refresh_token.filter(|rotated| *rotated != refresh) {
             // The token was refused here, yet the server rotated: the refresh
             // token just used is spent, and sent again could revoke the whole
@@ -6375,9 +6447,9 @@ impl McpHub {
             // with the one refused.
             let rotated = RemoteMcpTokens { refresh_token: Some(rotated), ..tokens.clone() };
             let now_kept = self.keep_renewed(store, token_key, (&tokens, version), rotated, integration).await?;
-            return if now_kept.access_token == tokens.access_token { Err(renewal) } else { Ok(now_kept) };
+            return if now_kept.access_token == tokens.access_token { Err(unrenewed) } else { Ok(now_kept) };
         }
-        Err(renewal)
+        Err(unrenewed)
     }
 
     /// The token endpoint of the sign-in kept under `token_key` may be asked
@@ -6402,10 +6474,10 @@ impl McpHub {
     }
 
     /// The token endpoint of the sign-in kept under `token_key` as `version`
-    /// did not answer as one, for `why`, a request made at `started_at_ms` (by
-    /// the record's clock): left alone from now, as long as it `asked` within
-    /// bounds, else for longer each time in a row.
-    fn renewal_away(&self, token_key: &str, version: u64, why: &str, asked: Option<Duration>, started_at_ms: Millis) {
+    /// did not answer as one, for `why`, a renewal started at `started_at_ms`
+    /// (by the record's clock): left alone from now, as long as it `asked`
+    /// within bounds, else for longer each time in a row. Until when.
+    fn renewal_away(&self, token_key: &str, version: u64, why: &str, asked: Option<Duration>, started_at_ms: Millis) -> Instant {
         let now = Instant::now();
         let mut waits = self.renewal_waits();
         waits.retain(|_, wait| now.saturating_duration_since(wait.until) < RENEWAL_WAIT_QUIET);
@@ -6414,7 +6486,9 @@ impl McpHub {
             Some(asked) => asked.clamp(RENEWAL_WAIT, RENEWAL_ASKED_MOST),
             None => RENEWAL_WAIT.saturating_mul(1 << (failures - 1).min(8)).min(RENEWAL_WAIT_MOST),
         };
-        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until: now + wait, at_ms: started_at_ms, why: why.to_owned() });
+        let until = now + wait;
+        waits.insert(token_key.to_owned(), RenewalWait { version, failures, until, at_ms: started_at_ms, why: why.to_owned() });
+        until
     }
 
     /// `kept` over the very sign-in just renewed (`spent`, as its version
@@ -12192,7 +12266,7 @@ mod tests {
         // Run out, and the token endpoint answers 503: away.
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() - 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 503, &[("content-type", "text/plain")], "upstream unavailable".into());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Away(why) if why.contains("503")));
+        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("503")));
         // Asked again at once: told the same as no news, its token endpoint
         // left alone.
         let asked = || script.seen().iter().filter(|request| request.url == TOKENS_AT).count();
@@ -12201,7 +12275,7 @@ mod tests {
         // The member's own test asks all the same, once.
         hub.ask_sign_in_anew(&plan.token_key);
         script.on("POST", TOKENS_AT, 502, &[], String::new());
-        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Away(why) if why.contains("502")));
+        assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Unanswered { why, .. } if why.contains("502")));
         assert!(matches!(hub.probe_remote(&plan, within).await, RemoteHealth::Waiting { why, .. } if why.contains("502")));
         assert_eq!((asked(), hub.renewal_waits()[&plan.token_key].failures), (2, 2), "left alone for longer still");
         hub.ask_sign_in_anew(&plan.token_key);
@@ -12330,7 +12404,7 @@ mod tests {
         store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() + 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
         script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-rotated", "token_type": "Bearer", "expires_in": 3600 }).to_string());
         let said = hub.probe_remote(&plan, Duration::from_millis(150)).await;
-        assert!(matches!(&said, RemoteHealth::Away(why) if why.contains("timeout")), "{said:?}");
+        assert!(matches!(&said, RemoteHealth::Unanswered { why, .. } if why.contains("its renewal goes on")), "{said:?}");
         // The renewal went on to its end and kept what the server rotated.
         let mut kept = None;
         for _ in 0..50 {
@@ -12469,6 +12543,50 @@ mod tests {
         mid.script.on("POST", TOKENS_AT, 400, &[("content-type", "application/json")], r#"{"error":"invalid_grant"}"#.into());
         assert!(matches!(renew().await, Err(Renewal::SignedOut(_))));
         assert!(hub.renewal_waits().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A renewal is stamped as it is started, not once it has waited its turn:
+    /// a check that stopped waiting before its request was even sent has ended
+    /// after that stamp, so what the request comes to is no newer to the next
+    /// one. One that fails with nothing sent has no stamp.
+    #[tokio::test]
+    async fn a_renewal_that_waits_its_turn_is_stamped_as_it_was_started() {
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        let (dir, whole, _) = crate::remote_mcp_oauth::tests::a_hub_at("remote-renew-queued", None, clock.clone()).await;
+        let hub = whole.way.mcp().expect("the hub's servers").clone();
+        let mid = Arc::new(SignInMidRenewal::default());
+        hub.set_remote_transport(mid.clone());
+        let store = RemoteMcpTokenStore::new(hub.keys.clone());
+        let plan = remote_plan(CapabilityTier::Standard, ReadOnlyEnforcement::ToolAnnotations, crate::remote_mcp::token_key("better-stack", None));
+        store.save(&plan.token_key, &RemoteMcpTokens { expires_at_ms: Some(now_ms() - 1_000), ..signed_in("at-old") }, now_ms()).unwrap();
+        mid.script.on("POST", TOKENS_AT, 503, &[], String::new());
+        let turn = hub.refreshing.lock().unwrap().entry(plan.token_key.clone()).or_default().clone();
+        let held = turn.lock().await;
+        let started = hub.record.now();
+        let said = hub.probe_remote(&plan, Duration::from_millis(50)).await;
+        let RemoteHealth::Unanswered { at_ms, until, .. } = said else { panic!("{said:?}") };
+        assert_eq!(at_ms, started);
+        clock.advance(30_000);
+        let over = until.saturating_duration_since(Instant::now());
+        assert!(over > Duration::from_secs(60) && over <= Duration::from_millis(MCP_PROXY_CALL_TIMEOUT_MS), "{over:?}");
+        assert!(mid.script.seen().is_empty(), "not sent yet");
+        // One that joins it, and is there as it fails: the very same stamp.
+        let (said, ()) = tokio::join!(hub.probe_remote(&plan, Duration::from_secs(20)), async { drop(held) });
+        let wait = hub.renewal_waits().get(&plan.token_key).map(|wait| (wait.at_ms, wait.until)).unwrap();
+        assert!(matches!(&said, RemoteHealth::Unanswered { why, until, at_ms } if why.contains("503") && (*at_ms, *until) == wait), "{said:?}");
+        assert_eq!(wait.0, started, "as it was started, not as it was sent");
+        assert!(matches!(hub.probe_remote(&plan, Duration::from_secs(20)).await, RemoteHealth::Waiting { at_ms, .. } if at_ms == started));
+        assert_eq!(mid.script.seen().len(), 1);
+
+        // Nothing sent, as a move copies the hub: no request to tell of.
+        hub.renewal_waits().clear();
+        hub.keys.closed_for_copy().await;
+        let said = hub.probe_remote(&plan, Duration::from_secs(20)).await;
+        assert!(matches!(&said, RemoteHealth::Away(why) if why.contains(crate::record::UNSETTLED)), "{said:?}");
+        hub.keys.opened_after_copy();
+        assert_eq!(mid.script.seen().len(), 1);
+        whole.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
