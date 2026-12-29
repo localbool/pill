@@ -1896,9 +1896,10 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
     // and who may use each without asking; a plain one is told as
     // before, by its name and version alone.
     let typed = way.keys.secrets_typed();
-    // Synced items' provenance (VS-1): never a value.
-    let provenances = way.keys.provenances();
-    let sources = if provenances.is_empty() {
+    // Synced items' provenance (VS-1): never a value. One not read may be
+    // gone upstream: told to the member alone, and as what it is.
+    let crate::keys::synced::Provenances { items: provenances, unread } = way.keys.try_provenances()?;
+    let sources = if provenances.is_empty() && unread.is_empty() {
         Vec::new()
     } else {
         record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(store_err)?.map(|ws| ws.vault_sources).unwrap_or_default()
@@ -1939,7 +1940,7 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
         .filter(|(name, _)| !crate::way_in::never_listed(name))
         // An item gone upstream is told to the member alone (fail
         // closed for every thread at once).
-        .filter(|(name, _)| sight.thread.is_none() || !provenances.get(name.as_str()).is_some_and(|prov| prov.tombstoned()))
+        .filter(|(name, _)| sight.thread.is_none() || !(unread.contains_key(name.as_str()) || provenances.get(name.as_str()).is_some_and(|prov| prov.tombstoned())))
         // A profile's secret staged for an ask is never told to a
         // thread; the member sees its name, as the hub's own.
         .filter(|(name, _)| sight.thread.is_none() || !crate::way_in::staged_setup_secret(name))
@@ -1990,6 +1991,22 @@ async fn answer_secrets_list(record: &Record, with: &ReadWith<'_>, sight: Box<Si
                 let gone_conflict = prov.sync_state == pill_proto::vault::SyncState::Conflict && prov.external_hash.is_none();
                 if gone_conflict || prov.sync_state == pill_proto::vault::SyncState::Tombstoned {
                     listed["upstream_deleted"] = json!(true);
+                }
+            }
+            // One a source synced, though not how it stands: never told as
+            // the owner's own, and changed by no one until it is read.
+            if let Some(of) = unread.get(name.as_str()) {
+                listed["provenance_unread"] = json!(true);
+                listed["read_only"] = json!(true);
+                let source = match of {
+                    crate::keys::synced::ItemSource::Of(id) => {
+                        listed["source_id"] = json!(id);
+                        sources.iter().find(|source| source.id == *id).map(|source| source.provider)
+                    }
+                    _ => None,
+                };
+                if let Some(provider) = source.or_else(|| pill_proto::vault::VaultProvider::of_name(name)) {
+                    listed["provider"] = json!(provider);
                 }
             }
             // An agent's is told as one; which thread and project

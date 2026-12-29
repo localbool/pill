@@ -5,9 +5,9 @@
 //! gone upstream; and the write-backs owed to two-way sources. Never a
 //! value: the item itself is sealed in `secret` as every secret is.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use pill_proto::vault::SyncState;
+use pill_proto::vault::{SyncState, VaultProvider};
 use pill_proto::Millis;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -109,8 +109,90 @@ pub struct QueuedWriteback {
     pub last_error: Option<String>,
 }
 
-/// One source's write-backs, oldest first, as [`writeback_from`] reads them.
-const SELECT_WRITEBACKS: &str = "SELECT source_id, name, op, payload_hash, queued_at, attempts, last_error FROM vault_sync_queue WHERE source_id = ?1 ORDER BY queued_at, name";
+/// A source's items, as they could be read.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SyncedItems {
+    /// By name, sorted.
+    pub items: Vec<(String, Provenance)>,
+    /// Those kept that could not be read, and any whose source could not be
+    /// (it may be this one).
+    pub unread: Vec<UnreadItem>,
+}
+
+/// A synced item whose provenance could not be read: what is known of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnreadItem {
+    pub name: String,
+    /// Whether it is known to be the source's asked for.
+    pub of_source: bool,
+    /// The manager's id for it, where that alone could be read.
+    pub external_id: Option<String>,
+    /// Its fingerprint at its last sync (none where none was noted), where
+    /// that alone could be read.
+    pub synced_hash: Option<Option<String>>,
+}
+
+impl UnreadItem {
+    /// Whether it may be of the source asked for, one of `provider`'s: an item
+    /// is kept under its manager's prefix, so one whose source is not read is
+    /// never another manager's.
+    pub(crate) fn may_be_of(&self, provider: VaultProvider) -> bool {
+        self.of_source || VaultProvider::of_name(&self.name).is_none_or(|named| named == provider)
+    }
+}
+
+/// Which source synced a kept secret, by what is noted of that alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ItemSource {
+    /// None did, or none has it any more: it is the owner's own.
+    Own,
+    Of(String),
+    /// One did, but what is noted is no id: nothing tells which.
+    Unknown,
+}
+
+fn item_source_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<ItemSource> {
+    Ok(match row.get_ref(at)? {
+        rusqlite::types::ValueRef::Null => ItemSource::Own,
+        noted => match noted.as_str() {
+            Ok("") => ItemSource::Own,
+            Ok(id) => ItemSource::Of(id.to_owned()),
+            Err(_) => ItemSource::Unknown,
+        },
+    })
+}
+
+/// Every synced item's provenance, as they could be read.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Provenances {
+    /// By name.
+    pub items: HashMap<String, Provenance>,
+    /// The name of each that could not be read, with the source it is of.
+    pub unread: HashMap<String, ItemSource>,
+}
+
+/// A source's write-backs, as they could be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Writebacks {
+    /// Oldest first.
+    pub items: Vec<QueuedWriteback>,
+    /// The name of each owed that could not be read.
+    pub unread: Vec<String>,
+}
+
+/// One source's write-backs, oldest first, as [`writeback_from`] reads them,
+/// and any of an item of its that notes no id of whom it is owed to.
+const SELECT_WRITEBACKS: &str = "SELECT source_id, name, op, payload_hash, queued_at, attempts, last_error FROM vault_sync_queue q \
+     WHERE source_id = ?1 OR (typeof(source_id) <> 'text' AND EXISTS (SELECT 1 FROM secret_meta m WHERE m.name = q.name AND m.source_id = ?1)) ORDER BY queued_at, name";
+
+/// The write-back of `?2` owed to `?1`, and one that notes no id of whom it is
+/// owed to: an item is one source's alone.
+const WRITEBACK_OF: &str = "name = ?2 AND (source_id = ?1 OR typeof(source_id) <> 'text')";
+
+/// Whatever is owed for `name` let go, with the secret kept under it.
+pub(super) fn forget_writebacks(conn: &Connection, name: &str) -> Result<(), String> {
+    conn.execute("DELETE FROM vault_sync_queue WHERE name = ?1", [name]).map(|_| ()).map_err(|err| err.to_string())
+}
 
 fn writeback_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedWriteback> {
     Ok(QueuedWriteback {
@@ -126,6 +208,12 @@ fn writeback_from(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedWriteback> 
 
 const SELECT_PROVENANCE: &str = "m.source_id, m.external_id, m.external_hash, m.synced_hash, m.external_updated_at, m.synced_at, m.read_only, m.sync_state, m.tombstoned_at, m.field_hashes, m.vault, m.upstream_meta";
 
+/// One not known is not read, never taken for `synced`.
+fn sync_state_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<SyncState> {
+    let Some(state) = row.get::<_, Option<String>>(at)? else { return Ok(SyncState::default()) };
+    SyncState::parse(&state).ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(at, rusqlite::types::Type::Text, format!("no sync state `{state}` is known").into()))
+}
+
 fn provenance_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Provenance> {
     Ok(Provenance {
         source_id: row.get::<_, Option<String>>(at)?.unwrap_or_default(),
@@ -135,7 +223,7 @@ fn provenance_of(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Provena
         external_updated_at: row.get(at + 4)?,
         synced_at: row.get(at + 5)?,
         read_only: row.get::<_, Option<i64>>(at + 6)?.unwrap_or(0) != 0,
-        sync_state: row.get::<_, Option<String>>(at + 7)?.as_deref().and_then(SyncState::parse).unwrap_or_default(),
+        sync_state: sync_state_of(row, at + 7)?,
         tombstoned_at: row.get(at + 8)?,
         field_hashes: row.get(at + 9)?,
         vault: row.get(at + 10)?,
@@ -222,13 +310,22 @@ impl Keys {
         Ok(true)
     }
 
-    /// A kept secret's provenance, when a source synced it.
-    pub fn provenance(&self, name: &str) -> Option<Provenance> {
+    /// `keys.db` itself, for a test that breaks a row of it.
+    #[cfg(test)]
+    pub(crate) fn test_conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.file()
+    }
+
+    /// [`Keys::try_provenance`], one not read taken for none: for tests alone,
+    /// as an item taken for no synced one is used, changed and let go as the
+    /// owner's own.
+    #[cfg(test)]
+    pub(crate) fn provenance(&self, name: &str) -> Option<Provenance> {
         self.try_provenance(name).ok().flatten()
     }
 
-    /// [`Keys::provenance`], or why it could not be read: for what is let go
-    /// of only where there is none.
+    /// A kept secret's provenance, when a source synced it, or why it could
+    /// not be read.
     pub(crate) fn try_provenance(&self, name: &str) -> Result<Option<Provenance>, String> {
         let conn = self.conn();
         conn.query_row(
@@ -240,29 +337,86 @@ impl Keys {
         .map_err(|err| format!("keys.db: {err}"))
     }
 
-    /// Every synced item's provenance, by name.
-    pub fn provenances(&self) -> std::collections::HashMap<String, Provenance> {
+    /// Which source synced the secret kept under `name`, told too of one whose
+    /// provenance cannot be read for something else; or why the store could
+    /// not be asked, which says nothing of the item.
+    pub(crate) fn try_source_of(&self, name: &str) -> Result<ItemSource, String> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare(&format!("SELECT m.name, {SELECT_PROVENANCE} FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id IS NOT NULL")) else {
-            return Default::default();
-        };
-        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, provenance_of(row, 1)?)));
-        rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        conn.query_row("SELECT m.source_id FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.name = ?1", [name], |row| {
+            item_source_of(row, 0)
+        })
+        .optional()
+        .map(|source| source.unwrap_or(ItemSource::Own))
+        .map_err(|err| format!("keys.db: {err}"))
     }
 
-    /// One source's synced items, by name, sorted.
-    pub fn synced_items(&self, source_id: &str) -> Vec<(String, Provenance)> {
+    /// [`Provenance::tombstoned`] of a kept secret, by what says so alone: told
+    /// too of one whose provenance cannot be read for something else. False
+    /// for one no source synced.
+    pub(crate) fn try_tombstoned(&self, name: &str) -> Result<bool, String> {
         let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare(&format!("SELECT m.name, {SELECT_PROVENANCE} FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id = ?1 ORDER BY m.name")) else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map([source_id], |row| Ok((row.get::<_, String>(0)?, provenance_of(row, 1)?)));
-        rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        conn.query_row("SELECT m.tombstoned_at, m.sync_state FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.name = ?1 AND m.source_id IS NOT NULL", [name], |row| {
+            Ok(row.get::<_, Option<Millis>>(0)?.is_some() || sync_state_of(row, 1)? == SyncState::Tombstoned)
+        })
+        .optional()
+        .map(|deleted| deleted.unwrap_or(false))
+        .map_err(|err| format!("keys.db: {err}"))
+    }
+
+    /// Every synced item's provenance, by name, and each whose own could not be
+    /// read, with the source it is of: one of those may be deleted, and is
+    /// never taken for one no source synced. Or why none could be.
+    pub(crate) fn try_provenances(&self) -> Result<Provenances, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!("SELECT m.name, {SELECT_PROVENANCE} FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id IS NOT NULL")).map_err(failed)?;
+        let mut rows = stmt.query([]).map_err(failed)?;
+        let mut kept = Provenances::default();
+        while let Some(row) = rows.next().map_err(failed)? {
+            let name: String = row.get(0).map_err(failed)?;
+            match provenance_of(row, 1) {
+                Ok(prov) => drop(kept.items.insert(name, prov)),
+                Err(_) => drop(kept.unread.insert(name, item_source_of(row, 1).map_err(failed)?)),
+            }
+        }
+        Ok(kept)
+    }
+
+    /// One source's synced items, by name, sorted, those that could not be
+    /// read left out: never what tells that an item is not kept
+    /// ([`Keys::try_synced_items`]).
+    pub fn synced_items(&self, source_id: &str) -> Vec<(String, Provenance)> {
+        self.try_synced_items(source_id).map(|kept| kept.items).unwrap_or_default()
+    }
+
+    /// One source's synced items, with those that could not be read, or why
+    /// none could.
+    pub(crate) fn try_synced_items(&self, source_id: &str) -> Result<SyncedItems, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let conn = self.conn();
+        // Every source's, told apart here: one whose source is not read is
+        // matched by none.
+        let mut stmt = conn.prepare(&format!("SELECT m.name, {SELECT_PROVENANCE} FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id IS NOT NULL ORDER BY m.name")).map_err(failed)?;
+        let mut rows = stmt.query([]).map_err(failed)?;
+        let mut kept = SyncedItems::default();
+        while let Some(row) = rows.next().map_err(failed)? {
+            let of_source = match row.get::<_, String>(1) {
+                Ok(source) if source != source_id => continue,
+                source => source.is_ok(),
+            };
+            let name: String = row.get(0).map_err(failed)?;
+            match provenance_of(row, 1) {
+                Ok(prov) => kept.items.push((name, prov)),
+                Err(_) => kept.unread.push(UnreadItem { name, of_source, external_id: row.get(2).ok(), synced_hash: row.get(4).ok() }),
+            }
+        }
+        Ok(kept)
     }
 
     /// The names of one source's items, or why they could not be read: for
     /// what is let go of once none is left, where "not read" is never "none"
-    /// (as [`Keys::synced_items`] has it).
+    /// (as [`Keys::synced_items`] has it). Those are among them whose provenance
+    /// cannot be read but for their source: they go, or are kept, with the rest.
     pub(crate) fn synced_names(&self, source_id: &str) -> Result<Vec<String>, String> {
         let read = || -> rusqlite::Result<Vec<String>> {
             let conn = self.conn();
@@ -274,7 +428,8 @@ impl Keys {
     }
 
     /// Every source something is kept of here: its key, an item it synced, or
-    /// a write-back owed to it.
+    /// a write-back owed to it. What notes no id of its source is none's, and
+    /// hides no other.
     pub(crate) fn vault_source_ids(&self) -> Result<Vec<String>, String> {
         let read = || -> rusqlite::Result<Vec<String>> {
             let conn = self.conn();
@@ -283,10 +438,18 @@ impl Keys {
                  UNION SELECT m.source_id FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id IS NOT NULL \
                  UNION SELECT source_id FROM vault_sync_queue ORDER BY id",
             )?;
-            let ids = stmt.query_map([pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX], |row| row.get(0))?;
-            ids.collect()
+            let mut rows = stmt.query([pill_proto::vault::VAULT_SOURCE_SECRET_PREFIX])?;
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next()? {
+                match row.get_ref(0)?.as_str() {
+                    Ok("") => {}
+                    Ok(id) => ids.push(id.to_owned()),
+                    Err(_) => eprintln!("pill-hub: something of a password manager is kept whose source cannot be told, and is left as it is"),
+                }
+            }
+            Ok(ids)
         };
-        Ok(read().map_err(|err| format!("keys.db: {err}"))?.into_iter().filter(|id| !id.is_empty()).collect())
+        read().map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Notes, before the record lets source `id` go, what becomes of its
@@ -312,8 +475,16 @@ impl Keys {
         noted.map(|noted| serde_json::from_str(&noted).map_err(|err| format!("keys.db: what becomes of the items of `{id}`: {err}"))).transpose()
     }
 
-    /// The name a source's item (by the manager's id) is kept under.
-    pub fn synced_name_of(&self, source_id: &str, external_id: &str) -> Option<String> {
+    /// [`Keys::try_synced_name_of`], for tests.
+    #[cfg(test)]
+    pub(crate) fn synced_name_of(&self, source_id: &str, external_id: &str) -> Option<String> {
+        self.try_synced_name_of(source_id, external_id).unwrap()
+    }
+
+    /// The name a source's item (by the manager's id) is kept under, or why
+    /// that could not be read. None too for one whose source or id could not
+    /// be: [`Keys::try_synced_items`] tells of those.
+    pub(crate) fn try_synced_name_of(&self, source_id: &str, external_id: &str) -> Result<Option<String>, String> {
         let conn = self.conn();
         conn.query_row(
             "SELECT m.name FROM secret_meta m JOIN secret s ON s.name = m.name WHERE m.source_id = ?1 AND m.external_id = ?2 ORDER BY m.name LIMIT 1",
@@ -321,52 +492,73 @@ impl Keys {
             |row| row.get(0),
         )
         .optional()
-        .ok()
-        .flatten()
+        .map_err(|err| format!("keys.db: {err}"))
     }
 
-    /// Whether a secret is kept under `name`, whatever it is.
+    /// Whether a secret is kept under `name`, whatever it is; not where that
+    /// could not be read ([`Keys::try_secret_kept`]).
     pub fn secret_kept(&self, name: &str) -> bool {
-        self.conn().query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().ok().flatten().is_some()
+        self.try_secret_kept(name).unwrap_or(false)
+    }
+
+    /// Whether a secret is kept under `name`, whatever it is, or why that
+    /// could not be read: for what is written there only where none is.
+    pub(crate) fn try_secret_kept(&self, name: &str) -> Result<bool, String> {
+        let kept = self.conn().query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional();
+        kept.map(|kept| kept.is_some()).map_err(|err| format!("keys.db: {err}"))
     }
 
     /// Owes a two-way source the write-back of `name` (`upsert` or
     /// `delete`), replacing one owed already (its attempts start again).
     pub(crate) fn queue_writeback(&self, source_id: &str, name: &str, op: &str, payload_hash: Option<&str>, now: Millis) -> Result<(), String> {
-        self.conn_to_write()?
-            .execute(
+        let mut conn = self.conn_to_write()?;
+        let mut owe = || -> rusqlite::Result<()> {
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // One owed already to nobody known is replaced too.
+            tx.execute("DELETE FROM vault_sync_queue WHERE name = ?1 AND typeof(source_id) <> 'text'", [name])?;
+            tx.execute(
                 "INSERT INTO vault_sync_queue (source_id, name, op, payload_hash, queued_at, attempts, last_error) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL) \
                  ON CONFLICT(source_id, name) DO UPDATE SET op = excluded.op, payload_hash = excluded.payload_hash, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
                 params![source_id, name, op, payload_hash, now],
-            )
-            .map(|_| ())
-            .map_err(|err| err.to_string())
+            )?;
+            tx.commit()
+        };
+        owe().map_err(|err| err.to_string())
+    }
+
+    /// The write-backs owed to a source, with those that could not be read, or
+    /// why none could.
+    pub(crate) fn writebacks_owed(&self, source_id: &str) -> Result<Writebacks, String> {
+        let failed = |err: rusqlite::Error| format!("keys.db: {err}");
+        let conn = self.conn();
+        let mut stmt = conn.prepare(SELECT_WRITEBACKS).map_err(failed)?;
+        let mut rows = stmt.query([source_id]).map_err(failed)?;
+        let mut owed = Writebacks::default();
+        while let Some(row) = rows.next().map_err(failed)? {
+            match writeback_from(row) {
+                Ok(queued) => owed.items.push(queued),
+                Err(_) => owed.unread.push(row.get(1).unwrap_or_else(|_| "(its name is not read)".to_owned())),
+            }
+        }
+        Ok(owed)
     }
 
     /// The write-backs owed to a source, oldest first; one that cannot be
-    /// read is left out.
+    /// read is left out ([`Keys::writebacks_owed`] tells of it).
     pub fn writebacks(&self, source_id: &str) -> Vec<QueuedWriteback> {
-        let conn = self.conn();
-        let Ok(mut stmt) = conn.prepare(SELECT_WRITEBACKS) else { return Vec::new() };
-        let rows = stmt.query_map([source_id], writeback_from);
-        rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        self.writebacks_owed(source_id).map(|owed| owed.items).unwrap_or_default()
     }
 
     /// [`Keys::writebacks`], or why any of them could not be read: for a
     /// caller that must never take "not read" for "none owed".
     pub(crate) fn try_writebacks(&self, source_id: &str) -> Result<Vec<QueuedWriteback>, String> {
-        let read = || -> rusqlite::Result<Vec<QueuedWriteback>> {
-            let conn = self.conn();
-            let mut stmt = conn.prepare(SELECT_WRITEBACKS)?;
-            let rows = stmt.query_map([source_id], writeback_from)?;
-            rows.collect()
-        };
-        read().map_err(|err| format!("keys.db: {err}"))
+        let Writebacks { items, unread } = self.writebacks_owed(source_id)?;
+        if unread.is_empty() { Ok(items) } else { Err(format!("keys.db: what is owed for {} could not be read", unread.join(", "))) }
     }
 
     /// A write-back done (or owed no longer).
     pub(crate) fn writeback_done(&self, source_id: &str, name: &str) -> Result<(), String> {
-        self.conn_to_write()?.execute("DELETE FROM vault_sync_queue WHERE source_id = ?1 AND name = ?2", params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
+        self.conn_to_write()?.execute(&format!("DELETE FROM vault_sync_queue WHERE {WRITEBACK_OF}"), params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
     }
 
     /// A write-back done only while the one owed is still the one queued at
@@ -379,9 +571,19 @@ impl Keys {
             .map_err(|err| err.to_string())
     }
 
-    /// The write-back owed for `name` now, if any.
-    pub fn writeback_of(&self, source_id: &str, name: &str) -> Option<QueuedWriteback> {
-        self.writebacks(source_id).into_iter().find(|queued| queued.name == name)
+    /// [`Keys::try_writeback_of`], for tests.
+    #[cfg(test)]
+    pub(crate) fn writeback_of(&self, source_id: &str, name: &str) -> Option<QueuedWriteback> {
+        self.try_writeback_of(source_id, name).unwrap()
+    }
+
+    /// The write-back owed for `name` now, if any, or why it could not be
+    /// read: one not read may be owed.
+    pub(crate) fn try_writeback_of(&self, source_id: &str, name: &str) -> Result<Option<QueuedWriteback>, String> {
+        self.conn()
+            .query_row(&format!("SELECT * FROM ({SELECT_WRITEBACKS}) WHERE name = ?2"), params![source_id, name], writeback_from)
+            .optional()
+            .map_err(|err| format!("keys.db: {err}"))
     }
 
     /// A write-back's attempts started again (the owner's own sync).
@@ -468,6 +670,73 @@ mod tests {
         assert!(!text.contains("s3cret-value"), "{text}");
     }
 
+    /// SEC-7A: what cannot be read is said so, never as none kept, none owed
+    /// or `synced`.
+    #[test]
+    fn what_cannot_be_read_is_never_told_as_none() {
+        let dir = scratch("unread");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let sql = |text: &str| assert_eq!(keys.file().execute(text, []).unwrap(), 1, "{text}");
+        for (name, source, external) in [("1p/a", "vs_a", "ext-a"), ("1p/b", "vs_a", "ext-b"), ("1p/c", "vs_b", "ext-c")] {
+            let prov = Provenance { source_id: source.into(), external_id: external.into(), ..Default::default() };
+            keys.put_synced_secret(name, r#"{"v":2}"#, 5, &Typed::default(), &prov).unwrap();
+        }
+        keys.queue_writeback("vs_a", "1p/a", "upsert", None, 6).unwrap();
+        let names = |source: &str| -> Vec<String> { keys.try_synced_items(source).unwrap().items.into_iter().map(|(name, _)| name).collect() };
+        let unread = |source: &str| keys.try_synced_items(source).unwrap().unread;
+        let one = |of_source: bool, external: Option<&str>| vec![UnreadItem { name: "1p/a".into(), of_source, external_id: external.map(str::to_owned), synced_hash: Some(None) }];
+        assert_eq!((names("vs_a"), unread("vs_a")), (vec!["1p/a".to_owned(), "1p/b".to_owned()], vec![]), "the premise");
+
+        // A state this version does not know.
+        sql("UPDATE secret_meta SET sync_state = 'merging' WHERE name = '1p/a'");
+        assert!(keys.try_provenance("1p/a").unwrap_err().contains("merging"));
+        assert_eq!((names("vs_a"), unread("vs_a")), (vec!["1p/b".to_owned()], one(true, Some("ext-a"))));
+        assert_eq!(unread("vs_b"), []);
+        // Whose it is, and whether it was deleted, are told by what is read.
+        assert_eq!((keys.try_source_of("1p/a"), keys.try_source_of("1p/z")), (Ok(ItemSource::Of("vs_a".into())), Ok(ItemSource::Own)));
+        assert!(keys.try_tombstoned("1p/a").is_err());
+        sql("UPDATE secret_meta SET tombstoned_at = 7 WHERE name = '1p/a'");
+        assert_eq!((keys.try_tombstoned("1p/a"), keys.try_tombstoned("1p/b")), (Ok(true), Ok(false)));
+        sql("UPDATE secret_meta SET tombstoned_at = NULL WHERE name = '1p/a'");
+        // None noted is as it ever was.
+        sql("UPDATE secret_meta SET sync_state = NULL WHERE name = '1p/a'");
+        assert_eq!(keys.try_provenance("1p/a").unwrap().unwrap().sync_state, SyncState::Synced);
+        // Its id, then its source: it may be any source's then.
+        sql("UPDATE secret_meta SET external_id = x'ff' WHERE name = '1p/a'");
+        assert_eq!((names("vs_a"), unread("vs_a")), (vec!["1p/b".to_owned()], one(true, None)));
+        sql("UPDATE secret_meta SET external_id = 'ext-a', source_id = x'ff' WHERE name = '1p/a'");
+        for source in ["vs_a", "vs_b"] {
+            assert_eq!(unread(source), one(false, Some("ext-a")), "{source}");
+        }
+        assert_eq!(keys.try_source_of("1p/a"), Ok(ItemSource::Unknown));
+        // But not another manager's, unless its source is read to be so.
+        let item = &unread("vs_b")[0];
+        assert_eq!((item.may_be_of(VaultProvider::OnePassword), item.may_be_of(VaultProvider::Bitwarden)), (true, false));
+        assert!(UnreadItem { of_source: true, ..item.clone() }.may_be_of(VaultProvider::Bitwarden));
+        assert!(keys.try_provenance("1p/a").is_err());
+
+        // What it owes.
+        sql("UPDATE vault_sync_queue SET op = x'ff' WHERE name = '1p/a'");
+        assert!(keys.try_writeback_of("vs_a", "1p/a").is_err());
+        assert_eq!(keys.try_writeback_of("vs_a", "1p/b"), Ok(None));
+
+        // Listed with the rest, and where its source is.
+        let listed = || keys.try_provenances().map(|kept| (kept.items.len(), kept.unread));
+        assert_eq!(listed(), Ok((2, HashMap::from([("1p/a".to_owned(), ItemSource::Unknown)]))));
+        assert_eq!(keys.vault_source_ids(), Ok(vec!["vs_a".to_owned(), "vs_b".to_owned()]), "it hides no source");
+        sql("UPDATE vault_sync_queue SET source_id = x'ff' WHERE name = '1p/a'");
+        assert_eq!(keys.vault_source_ids(), Ok(vec!["vs_a".to_owned(), "vs_b".to_owned()]));
+        sql("UPDATE secret_meta SET source_id = 'vs_a', read_only = x'ff' WHERE name = '1p/a'");
+        assert_eq!(listed(), Ok((2, HashMap::from([("1p/a".to_owned(), ItemSource::Of("vs_a".into()))]))));
+
+        // Nothing is read at all.
+        assert_eq!((keys.try_secret_kept("1p/a"), keys.try_secret_kept("1p/z")), (Ok(true), Ok(false)));
+        keys.file().execute_batch("ALTER TABLE secret RENAME TO elsewhere").unwrap();
+        assert!(keys.try_source_of("1p/a").is_err() && keys.try_tombstoned("1p/a").is_err());
+        assert!(keys.try_provenances().is_err() && keys.vault_source_ids().is_err());
+        assert!(keys.try_secret_kept("1p/a").is_err() && keys.try_synced_name_of("vs_a", "ext-b").is_err() && keys.try_synced_items("vs_a").is_err());
+    }
+
     /// One write-back that cannot be read is said to be, never taken for none
     /// owed; [`Keys::writebacks`] leaves it out.
     #[test]
@@ -484,8 +753,38 @@ mod tests {
         assert!(keys.try_writebacks("vs_a").unwrap_err().starts_with("keys.db: "));
         assert_eq!(keys.writebacks("vs_a").len(), 1);
         assert_eq!(keys.try_writebacks("vs_b").unwrap().len(), 1, "another source's is no matter");
+        let owed = keys.writebacks_owed("vs_a").unwrap();
+        assert_eq!((owed.items.len(), owed.unread), (1, vec!["1p/one".to_owned()]));
         keys.file().execute("DROP TABLE vault_sync_queue", []).unwrap();
         assert!(keys.try_writebacks("vs_b").is_err() && keys.writebacks("vs_b").is_empty());
+    }
+
+    /// What is owed for a secret goes with it, in one write: neither goes where
+    /// the other would not.
+    #[test]
+    fn what_a_secret_owes_goes_with_it() {
+        let dir = scratch("owed-goes");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let prov = Provenance { source_id: "vs_a".into(), external_id: "ext".into(), ..Default::default() };
+        let keep = || {
+            keys.queue_writeback("vs_a", "1p/other", "upsert", None, 9).unwrap();
+            keys.queue_writeback("vs_a", "1p/one", "delete", None, 10).unwrap();
+            keys.put_synced_secret("1p/one", r#"{"v":2}"#, 5, &Typed::default(), &prov).unwrap()
+        };
+        let owed = || keys.writebacks("vs_a").into_iter().map(|queued| queued.name).collect::<Vec<_>>();
+        for by_version in [false, true] {
+            let version = keep();
+            let drop_it = || if by_version { keys.drop_secret_if("1p/one", version) } else { keys.drop_secret("1p/one") };
+            keys.file().execute_batch("CREATE TRIGGER stuck BEFORE DELETE ON secret_meta BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
+            assert!(drop_it().is_err());
+            assert!(keys.secret_kept("1p/one") && owed() == ["1p/other", "1p/one"], "as it was");
+            keys.file().execute_batch("DROP TRIGGER stuck; CREATE TRIGGER stuck BEFORE DELETE ON vault_sync_queue BEGIN SELECT RAISE(ABORT, 'stuck'); END;").unwrap();
+            assert!(drop_it().is_err() && keys.secret_kept("1p/one"), "nor it alone");
+            keys.file().execute_batch("DROP TRIGGER stuck;").unwrap();
+            assert!(!by_version || !keys.drop_secret_if("1p/one", version + 1).unwrap() && owed().len() == 2, "another version's drop lets go of nothing");
+            assert!(drop_it().unwrap());
+            assert_eq!((keys.secret_kept("1p/one"), owed()), (false, vec!["1p/other".to_owned()]));
+        }
     }
 
     /// The migration runs again on a store that has it, adding nothing.

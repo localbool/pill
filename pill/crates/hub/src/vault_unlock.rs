@@ -1036,13 +1036,18 @@ impl JobUnlocks {
         }
         // Last, with nothing waited for after it: what was read of the asks
         // took a while, in which any of these may have changed.
-        for lease in held() {
-            let gone = self.keys.provenance(&lease.secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream);
-            // None with no password on: then no lock it was opened under is.
-            let same = self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
-            if gone || lease.lapsed(now) || !same {
-                return Err(if self.keys.vault_lock_on() { vault_locked_err(&lease.secret) } else { unlock_ended_with_lock(&lease.secret) });
-            }
+        held().try_for_each(|lease| self.item_stands(lease, now))
+    }
+
+    /// Whether the item `lease` unlocked is as it was then: kept at the same
+    /// version under the same lock, and by its manager too. Why not, else.
+    fn item_stands(&self, lease: &Lease, now: Millis) -> Result<(), String> {
+        // Not read, it may be gone: it stands no more.
+        let gone = self.keys.try_provenance(&lease.secret).map_or(true, |prov| prov.filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream));
+        // None with no password on: then no lock it was opened under is.
+        let same = self.keys.with_kept_version(&lease.secret, |lock_gen, version| lease.lock_gen == lock_gen && lease.version == version) == Some(true);
+        if gone || lease.lapsed(now) || !same {
+            return Err(if self.keys.vault_lock_on() { vault_locked_err(&lease.secret) } else { unlock_ended_with_lock(&lease.secret) });
         }
         Ok(())
     }
@@ -1637,7 +1642,7 @@ impl WayIn {
                 return Ok(false);
             }
         }
-        Ok(!self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream))
+        Ok(!self.synced_as(secret)?.as_ref().is_some_and(gone_upstream))
     }
 
     /// Whether an ask raised already may be told what is kept under `secret`
@@ -1741,7 +1746,7 @@ impl WayIn {
         match action {
             VaultUnlockAction::CardFill | VaultUnlockAction::LoginFill => self.fills_from_outside_a_vm(&Actor::Thread { thread: thread.clone() }).await,
             VaultUnlockAction::Totp | VaultUnlockAction::SecretEnv if self.is_synced_jit(secret, ws) => {
-                let prov = self.keys.provenance(secret);
+                let prov = self.synced_as(secret)?;
                 let source = prov.and_then(|prov| ws?.vault_sources.iter().find(|source| source.id == prov.source_id));
                 match source {
                     Some(source) => self.fetches_from_outside_a_vm(Some(thread), source).await,
@@ -1846,7 +1851,7 @@ impl WayIn {
         drop(key);
         let found = found.map_err(|why| if is_vault_locked_err(&why) { Rejected::conflict(LOCK_CHANGED) } else { failed(why) })?;
         let (value, version) = found.ok_or_else(|| Rejected::invalid(format!("nothing is kept under `{}` any more", target.secret)))?;
-        let jit = self.keys.provenance(&target.secret).is_some_and(|prov| !prov.source_id.is_empty()) && crate::vault::is_jit(&value);
+        let jit = self.synced_as(&target.secret)?.is_some() && crate::vault::is_jit(&value);
         let now = self.clock.now();
         let expires_at = now + VAULT_UNLOCK_TTL_MS;
         let lease = Lease {
@@ -2476,6 +2481,16 @@ mod tests {
         }
         drop(job);
         assert_eq!(kept(), LEASES_MOST);
+        keys.unlocks.clear();
+        // SEC-7A: where its item was synced from not read, it may be gone
+        // upstream, and stands no more.
+        let job = taken(1);
+        assert_eq!(job.item_stands(&job.leases[0], NOW), Ok(()));
+        let source = |value: &str| assert_eq!(keys.test_conn().execute(&format!("UPDATE secret_meta SET source_id = {value} WHERE name = 'ITEM'"), []).unwrap(), 1);
+        source("x'ff'");
+        assert!(job.item_stands(&job.leases[0], NOW).is_err());
+        source("NULL");
+        drop(job);
         keys.unlocks.clear();
         // Lapsed while it waited, or its item kept anew: nothing comes back.
         let job = taken(1);

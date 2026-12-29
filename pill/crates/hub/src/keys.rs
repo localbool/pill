@@ -1852,6 +1852,9 @@ impl Keys {
         // Its owner and what was noted of it go with it: one kept again
         // under the name later is a new secret.
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
+        // And what it owes a password manager: never sent as the next one's
+        // kept under the name.
+        synced::forget_writebacks(&tx, name)?;
         // And every earlier version of it (AVW-1).
         authored::forget(&tx, name)?;
         tx.commit().map_err(|err| err.to_string())?;
@@ -1875,6 +1878,9 @@ impl Keys {
         Self::note_version(&tx, name, version)?;
         tx.execute("DELETE FROM hub_secret WHERE name = ?", [name]).map_err(|err| err.to_string())?;
         tx.execute("DELETE FROM secret_meta WHERE name = ?", [name]).map_err(|err| err.to_string())?;
+        // And what it owes a password manager: never sent as the next one's
+        // kept under the name.
+        synced::forget_writebacks(&tx, name)?;
         // And every earlier version of it (AVW-1).
         authored::forget(&tx, name)?;
         tx.commit().map_err(|err| err.to_string())?;
