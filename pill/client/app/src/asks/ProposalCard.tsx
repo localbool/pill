@@ -17,7 +17,7 @@ import { useModel } from "../model";
 import { useRow } from "../sync";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
 import { HarnessMark } from "../kit/ModelPicker";
-import { chipFaceOf, effortWord, rowIn, rowName, speedWord } from "../kit/modelPick";
+import { chipFaceOf, effortWord, rowIn, rowName } from "../kit/modelPick";
 import { usePickerData } from "../thread/pickerData";
 import type { PickerData } from "../thread/pickerData";
 import { harnessName, markOf } from "../ui";
@@ -29,7 +29,7 @@ import { EditedMark, RoleFields, RuleFields, editorShown, editsInPlace, openFiel
 import { ReviewBlocks } from "./ReviewBlocks";
 import { commandOf } from "./native";
 import { factLabel, factValue } from "./factWords";
-import { RUNS_ON, atOnceWas, cardFacts, factsEdited, modelWas, speedSaid, wasWords, whose, whySaid } from "./proposalFacts";
+import { RUNS_ON, atOnceWas, cardFacts, factsEdited, modelWas, speedSaid, speedSays, wasWords, whose, whySaid } from "./proposalFacts";
 import type { CardFacts, Fact, Placing } from "./proposalFacts";
 import "../design/asks-interactive.css";
 import { t } from "../i18n/t";
@@ -117,7 +117,7 @@ type Changed = { key: string; label: string; value: () => JSX.Element; was: stri
 
 const atOnceWords = (n: number | null): string => (n === null ? t("asks.fact.noLimit") : String(n));
 /** A fact's value as it is read: a harness by its name, an effort and a speed in their words, anything else as the hub names it. */
-const valueWords = (key: string, value: string): string => (key === "harness" ? harnessName(value) : key === "effort" ? effortWord(value) : key === "speed" ? speedWord(value) || value : value);
+const valueWords = (key: string, value: string): string => (key === "harness" ? harnessName(value) : key === "effort" ? effortWord(value) : key === "speed" ? speedSays(value) : value);
 
 export function ProposalCard(props: {
   ask: string;

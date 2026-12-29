@@ -37,6 +37,10 @@ const GROUPS = [
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
   // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
   { name: "appimage", test: oneOf("shell/appImageShell.ts") },
+  // The built-in integrations' names and lines in each: fetched as their catalog is first read in it. A name that starts as
+  // the language's own does, so a failure of it is known for one too.
+  { name: "i18n-zh-CN-integrations", test: oneOf("settings/integrations/said/zh-CN.ts") },
+  { name: "i18n-zh-TW-integrations", test: oneOf("settings/integrations/said/zh-TW.ts") },
   // Each Chinese, whole, by a name `i18n/catalogs.ts` knows a failure of it by: fetched when it is first wanted.
   { name: "i18n-zh-CN", test: /[\\/]i18n[\\/]catalogs[\\/]zh-CN[\\/]/ },
   { name: "i18n-zh-TW", test: /[\\/]i18n[\\/]catalogs[\\/]zh-TW[\\/]/ },

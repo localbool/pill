@@ -314,6 +314,9 @@ export function cardKind(ask: Row | null | undefined, part: Row | null | undefin
 /** A model row's words for none, a new hub's or an older one's. */
 const NO_MODEL = /^(default model|the workspace's default)$/i;
 
+/** A speed as the hub's blocks write it (`plain.rs`: `Ultra Fast`, with a space no name of a speed has), as the picker says it. */
+export const speedSays = (words: string): string => speedWord(words.replace(/\s+/g, "")) || factValue(words);
+
 /**
  * What a changed role's model was, on one line as its chip reads ("Claude Opus 5.5, Claude Code, High"): its name, and
  * of its harness, effort and speed those that change. One that stays is never said here, as if it were going. Empty when
@@ -326,7 +329,7 @@ export function modelWas(f: CardFacts, nameOf: (model: string) => string, harnes
   const model = f.was.Model || f.now.Model || "";
   const name = !model ? "" : NO_MODEL.test(model) ? t("asks.fact.defaultModel") : NOTHING.test(model) ? t("asks.fact.noModel") : nameOf(model);
   const harness = then("Harness");
-  return joinFacts([name, harness && harnessOf(harness), effortWord(then("Effort")), speedWord(then("Speed")) || factValue(then("Speed"))].filter(Boolean));
+  return joinFacts([name, harness && harnessOf(harness), effortWord(then("Effort")), speedSays(then("Speed"))].filter(Boolean));
 }
 
 /**

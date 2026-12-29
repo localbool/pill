@@ -7,9 +7,10 @@
 
 import { messageSender } from "../../../sync/src/frames";
 import type { ChannelAddress, GroupMember, MessageSender, ResolvedGroupMember } from "../../../sync/src/frames";
-import { SOMEONE, opaqueAddress } from "./names";
+import { GROUP_CHAT, SOMEONE, opaqueAddress } from "./names";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/assistant";
+import { sentenceGap } from "../i18n/join";
 
 export type { ChannelAddress, GroupMember, MessageSender, ResolvedGroupMember };
 
@@ -17,8 +18,6 @@ type Bag = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 const list = (v: unknown): Bag[] => (Array.isArray(v) ? (v.filter((x) => x && typeof x === "object") as Bag[]) : []);
 
-/** What a group is called when neither the owner nor its line names it (`GROUP_FALLBACK_NAME`): never one of its people. */
-export const GROUP_FALLBACK_NAME = "Group chat";
 /** The most people a group keeps (`GROUP_MEMBERS_MOST`): one past it is never added. */
 export const GROUP_MEMBERS_MOST = 256;
 /** The most characters of a name kept for a group's person (`GROUP_MEMBER_NAME_MOST`). */
@@ -69,7 +68,7 @@ export function isGroup(contact: Bag | null | undefined): boolean {
 
 /** A group's name as it is shown: its own, else Group chat. Never a person's handle. */
 export function groupName(contact: Bag | null | undefined): string {
-  return s(contact?.name).trim() || GROUP_FALLBACK_NAME;
+  return s(contact?.name).trim() || GROUP_CHAT();
 }
 
 /** How many people, in words: none says nothing. */
@@ -256,7 +255,7 @@ export function senderLabel(group: Bag | null | undefined, contacts: readonly Ba
 export const senderParts = (l: SenderLabel): [name: string, mark: string] => (l.source === "sms" ? [l.shown.slice(0, -UNPROVEN_MARK.length).trimEnd(), t("assistant.unproven")] : [l.shown, ""]);
 
 /** What a screen reader hears after a name they gave themselves: unverified, and their handle where it may be shown. */
-export const senderAside = (l: SenderLabel): string => (l.source !== "provider" ? "" : ` ${l.handle ? t("assistant.asideHandle", { handle: l.handle }) : t("assistant.aside")}`);
+export const senderAside = (l: SenderLabel): string => (l.source !== "provider" ? "" : `${sentenceGap()}${l.handle ? t("assistant.asideHandle", { handle: l.handle }) : t("assistant.aside")}`);
 
 /** What a header says on hover: the handle beside a name they gave themselves, where it may be shown; else nothing. */
 export const senderHover = (l: SenderLabel | null | undefined): string | undefined => (l?.source === "provider" && l.handle ? l.handle : undefined);

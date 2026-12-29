@@ -14,6 +14,7 @@ import { itemTitle } from "../secret-form/vaultWords";
 import { lapseVault, onVaultShut, vaultRead, vaultShut } from "./vaultLock";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 
 /** A `secrets.list` entry as the hub wrote it, read: a name it may take, a known kind, safe metadata. */
 export function entryOf(raw: unknown): VaultEntry | null {
@@ -92,8 +93,6 @@ export const useSourcesIn = (): (() => boolean) => useRowsLoaded("workspace", ()
 export const lineUp = (): boolean => untrack(() => status()?.line === "open");
 /** Said in place of sending with the line down: what was typed is still there. */
 export const noLine = (): string => t("settingsInline.vaultParts.noLine");
-/** The same in English, for an ask's card (`asks/VaultUnlockPart.tsx`) until its own words are the app's language. */
-export const NO_LINE = "Can't reach your hub. Nothing was sent.";
 
 /** The line has been down a moment (never said in the blink of a first load, or of one that comes straight back). */
 const AWAY_MS = 1200;
@@ -295,6 +294,6 @@ export function namedEntry(name: string, kind: SecretKind, label = ""): VaultEnt
 }
 
 /** A synced item's state when it is not synced and well, in words: "" for one with nothing to say. */
-export const syncStateWords = (state: SyncState | undefined): string => (state ? SYNC_STATE_WORDS[state] : "");
+export const syncStateWords = (state: SyncState | undefined): string => (state ? syncSaid(SYNC_STATE_WORDS[state]) : "");
 /** Whether a synced item's state is wrong, not only on its way. */
 export const syncStateBad = (state: SyncState | undefined): boolean => state === "conflict" || state === "failed";

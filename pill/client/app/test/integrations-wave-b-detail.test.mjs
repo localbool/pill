@@ -60,7 +60,7 @@ const byId = (id) => CAT.find((e) => e.id === id);
 const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
 
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
-const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
+const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "../../i18n/join": await load("i18n/join") });
 const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "./Detail": D });
 const R = await loadTsx("settings/integrations/TriggerRoutineSheet", { "./catalog": C, "./AccessSheet": A });
 const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }) });

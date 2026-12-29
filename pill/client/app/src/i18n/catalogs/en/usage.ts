@@ -5,6 +5,8 @@ export const usage = english("usage", {
   "usage.tokens": "Tokens",
   "usage.other": "Other",
   "usage.noRole": "No role",
+  "usage.noThread": "No thread",
+  "usage.noOutcome": "No outcome",
   "usage.offlineUpdated": "Offline, updated {updated}",
   "usage.importingHistory": "Importing history from {importing}",
   "usage.live": "Live",
@@ -238,6 +240,7 @@ export const usage = english("usage", {
 
   "shareCard.apiListValue": "API list value",
   "shareCard.cache": "from cache",
+  "shareCard.tokens": "tokens",
   "shareCard.dayStreak": "day streak",
   "shareCard.shareImage": "Share image",
   "shareCard.downloadImage": "Download image",

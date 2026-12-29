@@ -2,10 +2,10 @@ import type { project as en } from "../en/project";
 import type { Translated } from "../../types";
 
 export const project: Translated<typeof en> = {
-  "priority.takesIt": "#1 得到它。只要 #1 還有任務在等，其他目標就分不到。",
+  "priority.takesIt": "這個給 #1。只要 #1 還有任務在等，其他目標就分不到。",
   "priority.takesBoth": "兩個都給 #1。只要 #1 還有任務在等，其他目標就分不到。",
   "priority.takesAll": "{n}個都給 #1。只要 #1 還有任務在等，其他目標就分不到。",
-  "priority.takesN": "#{rank}得到{n}個",
+  "priority.takesN": "#{rank}分到{n}個",
   "priority.then": "{first}，然後{next}",
   "priority.end": "{story}。",
   "priority.counts": "{working}個工作中，{waiting}個等待中",
@@ -18,7 +18,7 @@ export const project: Translated<typeof en> = {
   "priority.moved": "「{title}」現在是 #{rank}。{story}",
   "priority.freeUp": "空出的代理",
   "priority.sampleList": "範例目標，依優先順序排列",
-  "priority.takes": "得到{n}個",
+  "priority.takes": "分到{n}個",
   "priority.getsNone": "分不到",
   "priority.up": "上移「{title}」",
   "priority.down": "下移「{title}」",

@@ -24,7 +24,7 @@ test.afterEach(() => speak("en"));
 test("a table of words is read in the language spoken, by every reader it had", () => {
   assert.deepEqual(inEach(() => Pick.PICK_WORDS.none), ["Choose a model", "选择模型", "選擇模型"]);
   assert.deepEqual(inEach(() => Perm.PLACE_WORDS.ready), ["Allowed", "已允许", "已允許"]);
-  assert.deepEqual(inEach(() => Gates.GATES.spends.name), ["Spending money", "支出费用", "支出費用"]);
+  assert.deepEqual(inEach(() => Gates.GATES.spends.name), ["Spending money", "支付费用", "支付費用"]);
   assert.deepEqual(inEach(() => [...Ui.GLYPH_DRAWINGS.star]), [["Star", "i-star"], ["星星", "i-star"], ["星星", "i-star"]]);
   assert.equal(Object.keys(Ui.GLYPH_DRAWINGS).length, 22);
   // What stands beside the words is no word: kept with them.
@@ -57,5 +57,5 @@ test("counts, sizes and times", () => {
 
 test("Load more keeps the mark its count is told by, and a copy's toast names what was copied", () => {
   assert.deepEqual(inEach(() => Paging.loadMoreLabel({ total: 1250, loaded: 50 })), ["Load more · 1,200", "加载更多 · 1,200", "載入更多 · 1,200"]);
-  assert.deepEqual(inEach(() => [Clip.copiedWords("thread", true), Clip.copiedWords("thread", false)]), [["Thread ID copied", "Couldn't copy ID"], ["已复制会话 ID", "未能复制 ID"], ["已複製對話串 ID", "未能複製 ID"]]);
+  assert.deepEqual(inEach(() => [Clip.copiedWords("thread", true), Clip.copiedWords("thread", false)]), [["Thread ID copied", "Couldn't copy ID"], ["已复制会话 ID", "未能复制 ID"], ["已複製對話串 ID", "無法複製 ID"]]);
 });

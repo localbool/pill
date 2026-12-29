@@ -6,6 +6,7 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Stage, gauge } from "../../craft/stage";
 import { cannotDraw, canDraw, reprint, warm } from "../../craft/engine";
+import { ems } from "../../i18n/spacing";
 import { LONG } from "./take";
 import type { Body, Take } from "./take";
 
@@ -167,7 +168,7 @@ function Flat(props: { of: Body; turn: Accessor<number> }): JSX.Element {
       height: `${thick}px`,
       // Its half, less where the words start (flow.css, `.ofl-flat>span`): a whole name is on it, never cut. A strength's
       // number is as near a short name's size as the drawn one's (craft/engine.ts, `NUMBER`), smaller where it is long.
-      "font-size": `${number ? len * Math.min(0.076, 0.38 / (number.length * 0.58)) : Math.min(thick * 0.27, (len * 0.32) / Math.max(4, b.says.length * 0.54))}px`,
+      "font-size": `${number ? len * Math.min(0.076, 0.38 / (number.length * 0.58)) : Math.min(thick * 0.27, (len * 0.32) / Math.max(4, ems(b.says)))}px`,
       transform: `translate(${b.x.to - len / 2}px,${b.y.to - thick / 2}px) rotate(${(-b.tilt.to * 180) / Math.PI}deg)`,
       opacity: String(b.fade.to),
       "--ofl-cap": b.finish.id === "logo" ? "#ff4019" : b.finish.flat.cap,

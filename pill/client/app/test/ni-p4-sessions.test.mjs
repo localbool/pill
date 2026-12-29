@@ -566,7 +566,7 @@ test("N2: frames go only once the rows have loaded, so a second view coming up n
 
 test("N3: a failed stop is read out on the pill and its list's trigger, its reason with it", () => {
   const pill = source("shell/SessionChromePill.tsx");
-  assert.match(pill, /const failed = s\.failed > 0 && !s\.pending \? \(s\.single\?\.error \? `\$\{FAILED_WORD\}: \$\{s\.single\.error\}` : FAILED_WORD\) : null;/);
+  assert.match(pill, /const failed = s\.failed > 0 && !s\.pending \? \(s\.single\?\.error \? `\$\{failedWord\(\)\}: \$\{s\.single\.error\}` : failedWord\(\)\) : null;/);
   assert.match(pill, /const saidTogether = \(\.\.\.said: Array<string \| null>\): string => said\.filter\(Boolean\)\.join\(", "\);/, "one phrase, joined as the language joins it");
   assert.match(pill, /aria-label=\{`\$\{spoken\(\)\}, open its thread`\}/);
   assert.match(pill, /<PopoverTrigger class="scp-b" aria-label=\{spoken\(\)\}>/);

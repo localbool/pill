@@ -25,6 +25,7 @@ import { CAPSULES, capsuleIcon, capsuleLabel, capsuleOf, shownIcon } from "../cr
 import { crafted } from "../craft/which";
 import { announce } from "./Announcer";
 import { GLYPH_DRAWINGS, Ic, ProjectIcon, str } from "../ui";
+import { pictureWhy } from "../kit/pictureWhy";
 
 /** The glyph names a schema allows: the enum found under its `glyph` property. */
 function glyphEnum(schema: unknown): string[] {
@@ -86,7 +87,7 @@ export function IconGrid(props: { name: string; value: Row | null | undefined; o
       if (type) seedPicture(at, type, prepared.data);
       props.onChange({ kind: "picture", at });
     } catch (e) {
-      refuse(e instanceof Error ? e.message : String(e));
+      refuse(pictureWhy(e instanceof Error ? e.message : String(e)));
     } finally {
       setSending(false);
     }

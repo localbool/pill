@@ -81,9 +81,6 @@ export const didNotLoad = (thing: string) => t("common.didNotLoad", { thing });
 /** The words of Copy (ruling 31), in the language spoken now: what it says for two seconds after a press, and its one failure sentence. */
 export const copiedWord = () => t("common.copied");
 export const copyFailedWord = () => t("common.copyFailed");
-/** The same in English, for a caller that says no other language yet. */
-export const COPIED = "Copied";
-export const COPY_FAILED = "Copying did not work. Select it and copy by hand.";
 /** How long a pressed button keeps its after-word (ruling 31). */
 export const AFTER_MS = 2000;
 /** How long a button that waits for an answer stays busy before it gives up waiting (rulings 13 and the Files states). */

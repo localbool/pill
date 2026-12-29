@@ -16,6 +16,7 @@ import { Author, DataChip, Handle, Labels, MsgRow, Words } from "./Row";
 import { HOLDS, clock, left, num, scheduleWhere, titleOf } from "./words";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/board";
+import { labelled } from "../i18n/join";
 
 export interface ThreadView {
   root: Msg;
@@ -83,7 +84,7 @@ function HoldBlock(props: { m: Msg; act: SideActions }): JSX.Element {
           <h4 id="ab-hold-h">{t("board.heldForYou")}</h4>
           <p class="ab-why">
             {HOLDS[str(h().kind)] ?? t("board.held")}
-            <Show when={plainReason(h().reason, "")}>{(r) => `: ${r()}`}</Show>
+            <Show when={plainReason(h().reason, "")}>{(r) => labelled("", r())}</Show>
           </p>
           <div class="ab-acts">
             <button type="button" class="ab-btn sec" onClick={() => props.act.settle("unblock", props.m.seq)}>

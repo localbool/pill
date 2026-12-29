@@ -38,7 +38,7 @@ import { plainWords } from "../../shell/refusals";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftAfter, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
 import { lateAnswer, refusedId, refusedToast, whySays } from "./lateAnswer";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow } from "./catalog";
+import { AUTH_STATE_WORD, inEnglishName, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn, profilesNow } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -52,12 +52,13 @@ import { LINK_ID } from "./stripeLink";
 import { BrowserDetail } from "./BrowserDetail";
 import "../../i18n/catalogs/en/settingsInline";
 import { t } from "../../i18n/t";
-import { colon } from "../commas";
+import { colon, semicolon } from "../commas";
+import { fullStop, nameGap } from "../../i18n/join";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
 
 /** A sentence from a catalog line: its own full stop. */
-export const sentence = (s: string): string => (s && !/[.!?]$/.test(s.trim()) ? `${s.trim()}.` : s.trim());
+export const sentence = (s: string): string => (s && !/[.!?。！？]$/.test(s.trim()) ? s.trim() + fullStop(s) : s.trim());
 
 /** Each profile keeps its own machine (Rulings 8 and 43): Your Browser, Docker, Tailscale and iMessage, drawn alike. */
 export const EACH_MACHINE: ReadonlySet<string> = EACH;
@@ -233,7 +234,7 @@ export function leaveSays(e: Pick<Entry, "auth" | "name" | "tier"> & Partial<Pic
     lead = t(n === 1 ? "settingsInline.detail.workAgentsHaveOpenThere.one" : "settingsInline.detail.workAgentsHaveOpenThere.many", { v: n === 1 ? t("settingsInline.detail.pairingRevoked", { host }) : t("settingsInline.detail.pairingsRevoked", { n }) });
   else if (signed) lead = t("settingsInline.detail.removed", { v: signed === 1 ? t("settingsInline.detail.sign") : t("settingsInline.detail.signIns", { signed }), host });
   else lead = hostedByHub(e) ? "" : t("settingsInline.detail.removes", { host });
-  return { title: `${verb} ${e.name}?`, lead, ok: verb };
+  return { title: t(n ? "settingsInline.profile.disconnect" : "settingsInline.detailParts.remove", { name: e.name }), lead, ok: verb };
 }
 
 /**
@@ -389,7 +390,7 @@ export function WhatRuns(props: { entry: Entry; k?: ConnectionRow; profiles?: re
   const ext = () => (e().auth === "extension_pair" ? e().setup.extension_pair : undefined);
   /** Another tool the page's entry runs too (Dia's, under Your Browser): its own rows, after the entry's. */
   const also = () => props.also ?? [];
-  const alsoRow = (x: Entry) => <LRow find={`Tool for ${x.name.replace(/ Browser$/, "")}`} name={t("settingsInline.setupKinds.tool2", { name: x.name.replace(/ Browser$/, "") })} line={x.runs.by ? t("settingsInline.detail.by", { by: x.runs.by }) : undefined} end={<ToolSays entry={x} />} />;
+  const alsoRow = (x: Entry) => <LRow find={`Tool for ${inEnglishName(x).replace(/ Browser$/, "")}`} name={t("settingsInline.setupKinds.tool2", { name: x.name.replace(/ Browser$/, "") })} line={x.runs.by ? t("settingsInline.detail.by", { by: x.runs.by }) : undefined} end={<ToolSays entry={x} />} />;
   const ver = () => versionSays(e());
   const server = () => serverRow(e(), props.profiles);
   return (
@@ -417,7 +418,7 @@ export function WhatRuns(props: { entry: Entry; k?: ConnectionRow; profiles?: re
           <For each={[...also()]} keyed={(x) => x.id}>
             {(x) => alsoRow(x())}
           </For>
-          <LRow find="Source" name={t("settingsInline.harnesses.source")} value={[...new Set([e(), ...also()].map(licenseSays))].join("; ")} />
+          <LRow find="Source" name={t("settingsInline.harnesses.source")} value={[...new Set([e(), ...also()].map(licenseSays))].join(semicolon())} />
           <LRow find="Version" name={t("settingsInline.updates.version")} line={ver().line} value={ver().value} />
           <Show when={need()}>{(n) => <LRow find="Signs in with" name={t("settingsInline.git.signs")} value={n().name} onOpen={() => props.go("integrations", [n().id])} />}</Show>
         </LRows>
@@ -1193,7 +1194,7 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
   return (
     <>
       <LDanger
-        label={`${says().ok} ${props.entry.name}`}
+        label={`${says().ok}${nameGap(says().ok, props.entry.name)}${props.entry.name}`}
         onPress={() => {
           // Opened again while it runs, it is the same press; one refused while this was closed says why once.
           if (!late.opened([props.k.id]) && !busy()) setWhy("");

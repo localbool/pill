@@ -59,7 +59,7 @@ test("the sidebar's thread and draft rows: their end zone (time, snooze, actions
     ".bd .app .col li.trw>.tr-at{position:absolute;top:0;inset-inline-end:var(--side-in);",
     ".bd .app.r27:not(.phn)>.col li.trw:not(:has(>.wk))>.row{padding-inline-end:calc(var(--side-in) + var(--row-zone))}",
     ".bd .app.r27:not(.phn)>.col li.trw:not(:has(>.tr-at,>.wk))>.row>.mk{grid-column:5;margin-inline-end:calc(0px - var(--row-zone))}",
-    ".bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:-44px}",
+    ".bd .app.r27.phn>.col li.trw:not(:has(>:is(.tr-at,.wk)))>.row>.mk{grid-column:5;margin-inline-end:calc(-8px - var(--row-zone))}",
     ".bd .app.r27.phn>.col li.trw>:is(.tr-at,.wk){inset-inline-end:16px}",
   ])
     assert.ok(ux.includes(r), r);

@@ -333,6 +333,48 @@ test("the first screen shows itself once, and never over what the member types",
   }
 });
 
+test("the member's language comes after the first screen does: every capsule says the app's line in it, whole, and none keeps the English", async (t) => {
+  const app = await open(t, `${NEW},i18n_chinese`);
+  // (the second one, of the phone's step, is not seen here)
+  const seen = `[...document.querySelectorAll('.ofl-flat')].filter((x) => getComputedStyle(x).opacity !== '0')`;
+  const says = `${seen}.map((x) => x.textContent.trim())`;
+  try {
+    await app.until("localStorage.getItem('pill.locale.enabled') === '1'", 30_000);
+    // Before the line is told, and once all nine have it: then to the other Chinese, on the screen as it stands.
+    for (const [when, locale, line] of [["before", "zh-CN", "每周五发布"], ["after", "zh-TW", "每週五發布"]]) {
+      if (when === "before") {
+        assert.equal(await app.run(`document.documentElement.lang`), "en");
+        await app.run(`(__pill.onboarding.open('welcome'), true)`);
+        await app.until(`!!document.querySelector('.ofl-cp input')`, 20_000);
+      }
+      cmd(app.hub, "member.set_ui_prefs", { locale });
+      await app.until(`${says}.length === 9 && ${says}.every((x) => x === ${J(line)})`, 20_000);
+      await new Promise((r) => setTimeout(r, 2500));
+      assert.deepEqual(await app.run(says), Array(9).fill(line), `${locale}, ${when}: and it stays`);
+      const cut = await app.run(`${seen}.map((x) => x.querySelector('span')).filter((s) => s.scrollWidth > s.clientWidth + 1).map((s) => [s.scrollWidth, s.clientWidth])`);
+      assert.deepEqual(cut, [], `${locale}: cut short`);
+    }
+    // In English again, then what the member says is never said over.
+    cmd(app.hub, "member.set_ui_prefs", { locale: "en" });
+    await app.until(`${says}.every((x) => x === 'We ship Fridays')`, 20_000);
+    await type(app, ".ofl-cp input", "Prices include tax");
+    await press(app, "Tell them");
+    await app.until(`${says}.every((x) => x === 'Prices include tax')`, 20_000);
+    cmd(app.hub, "member.set_ui_prefs", { locale: "zh-CN" });
+    await app.until(`document.documentElement.lang === 'zh-Hans'`, 20_000);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual(await app.run(says), Array(9).fill("Prices include tax"));
+    // A word being picked is never cut; picked, it keeps the room of eleven characters.
+    const field = `document.querySelector('.ofl-cp input')`;
+    const long = "价格都含税请记住这件事情吧";
+    const input = (composing) => `(${field}.value = ${J(long)}, ${field}.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: ${composing} })), ${field}.value)`;
+    assert.equal(await app.run(input(true)), long);
+    assert.equal(await app.run(`(${field}.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })), ${field}.value)`), long.slice(0, 11));
+  } finally {
+    await app.close();
+  }
+});
+
 test("typed and taken out again before the first line is told: the first line on every one of them, never blank ones", async (t) => {
   const app = await open(t, NEW);
   try {

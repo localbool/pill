@@ -54,6 +54,29 @@ body [lang|="zh"] em {
   font-size: 11px;
 }
 
+/* The sidebar's ages are longer in Chinese (`40 分钟`, `明天 09:00`): the room a thread's row keeps for one (sidebar-ux.css). */
+:root:lang(zh) .bd .app.r27 > .col {
+  --row-zone: 52px;
+  --wake-zone: 72px;
+}
+
+/* The setup guide: a character fills its line's height, where a Latin letter leaves some, and a line turns between words. */
+:root:lang(zh) .ofl .ofl-h {
+  line-height: 50px;
+}
+:root:lang(zh) .ofl .big .ofl-h {
+  line-height: 1.16;
+}
+:root:lang(zh) .ofl .ofl-lede {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+@media (max-width: 699px) {
+  :root:lang(zh) .ofl .ofl-pane:not(.big) .ofl-h {
+    line-height: 40px;
+  }
+}
+
 /* The section name: the same list as settings-lineless.css, so it outweighs it. Capitals and tracking are Latin's. */
 html[data-u-at="desk"]:lang(zh)
   :is(
@@ -69,4 +92,8 @@ html[data-u-at="desk"]:lang(zh)
   font: 600 12px/16px var(--u-sans);
   letter-spacing: 0;
   text-transform: none;
+}
+/* And what is said beside it, no larger than it is. */
+html[data-u-at="desk"]:lang(zh) :is(.us-page, .pjp) .us-sec-note {
+  font: var(--u-t-small);
 }

@@ -27,6 +27,7 @@ import { vaultReadOne, vaultSend } from "./vaultLock";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 import { nameComma } from "./commas";
 
 /** When something was, short, its whole time on hover. */
@@ -35,7 +36,7 @@ function When(props: { at: number | undefined; now: number }): JSX.Element {
     <Show when={props.at}>
       {(at) => (
         <time class="vt-when num" datetime={new Date(at()).toISOString()} title={fullTime(at())}>
-          {lastSyncWords(at(), props.now)}
+          {syncSaid(lastSyncWords(at(), props.now))}
         </time>
       )}
     </Show>
@@ -162,6 +163,9 @@ export function ScopeSection(props: { entry: VaultEntry; owner: SecretOwner }): 
   );
 }
 
+/** What one says: a card is named by its brand, or as a card; anything else is the owner's own words. */
+const factWords = (f: VersionFact): string => (f.name === "Card" ? syncSaid(f.words) : f.words);
+
 /** What of a version is not as it is now, each under its name. */
 function Was(props: { facts: VersionFact[] }): JSX.Element {
   return (
@@ -169,7 +173,7 @@ function Was(props: { facts: VersionFact[] }): JSX.Element {
       <For each={props.facts}>
         {(f) => (
           <span>
-            <span class="vt-was-k">{f.name}</span> {f.words}
+            <span class="vt-was-k">{syncSaid(f.name)}</span> {factWords(f)}
           </span>
         )}
       </For>
@@ -327,9 +331,9 @@ export function HistorySection(props: { entry: VaultEntry }): JSX.Element {
                   </Fact>
                 )}
               </Show>
-              <For each={versionDiffers(at(), props.entry)}>{(f) => <Fact name={f.name}>{f.words}</Fact>}</For>
+              <For each={versionDiffers(at(), props.entry)}>{(f) => <Fact name={syncSaid(f.name)}>{factWords(f)}</Fact>}</For>
               <Show when={versionRemoves(at(), props.entry).length}>
-                <Fact name={t("settings.vaultAuthor.removes")}>{versionRemoves(at(), props.entry).join(nameComma())}</Fact>
+                <Fact name={t("settings.vaultAuthor.removes")}>{versionRemoves(at(), props.entry, syncSaid).join(nameComma())}</Fact>
               </Show>
             </dl>
           )}

@@ -693,7 +693,7 @@ function MemberWikis(props: { c: Row }): JSX.Element {
       <Show when={members().length > 0} fallback={<p class="aq"><bdi>{t("assistant.approved.noWikis")}</bdi></p>}>
         <ul class="achats amwk">
           <For each={members()} keyed={(m) => m.id}>
-            {(m) => <MemberWikiRow id={m().id} name={m().owner ? "You" : m().name} owner={m().owner} />}
+            {(m) => <MemberWikiRow id={m().id} name={m().owner ? t("assistant.w.you") : m().name} owner={m().owner} />}
           </For>
         </ul>
       </Show>

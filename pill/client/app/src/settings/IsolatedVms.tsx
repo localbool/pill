@@ -13,6 +13,7 @@ import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { unlistedTarget } from "../thread/execLocation";
 import { failoverSaid, offeredChain } from "../thread/failover";
+import { targetSaid } from "../thread/targetSaid";
 import { Ic, iso, str } from "../ui";
 import { Seg } from "../kit/Field";
 import { Skeleton } from "../kit/States";
@@ -148,8 +149,8 @@ function useDefault() {
     const chain = offeredChain(every, at);
     if (chain) return failoverSaid(chain, true);
     const named = every.find((x) => x.target === at)?.label;
-    if (named) return at.startsWith("node:") ? t("settings.isolatedVms.noVm", { named }) : named;
-    return unlistedTarget(one, at, vms().ws()) ?? "";
+    if (named) return at.startsWith("node:") ? t("settings.isolatedVms.noVm", { named }) : targetSaid(named);
+    return targetSaid(unlistedTarget(one, at, vms().ws()) ?? "");
   };
   const set = async (next: string | null): Promise<Wrote> => {
     const was = target();

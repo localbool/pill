@@ -30,6 +30,7 @@ import { EntryMark, ManagerMark } from "./vaultMarks";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 import { nameComma } from "./commas";
 
 /** One version's metadata as the sheet compares it; `known`: the hub told what it says, not its time alone. */
@@ -172,7 +173,7 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
               <EntryMark entry={e()} size={36} />
               <span class="vt-whose-n">{entryTitle(e())}</span>
               <Show when={e().synced_at}>
-                <span class="vt-whose-s num">{t("settings.vaultConflictSheet.lastSync", { lastSyncWords: lastSyncWords(e().synced_at, now()).toLowerCase() })}</span>
+                <span class="vt-whose-s num">{t("settings.vaultConflictSheet.lastSync", { lastSyncWords: syncSaid(lastSyncWords(e().synced_at, now())).toLowerCase() })}</span>
               </Show>
             </p>
             <Show when={readAlike(local()!, upstream()!)}>

@@ -1,4 +1,4 @@
-// The one change that kept its ask's others from being made (`refusal.ts` `stoppedPart`): why is said on it alone, where
+// The one change that kept its ask's others from being made (`refusalWords.ts` `stoppedPart`): why is said on it alone, where
 // it is answered, and the ask's own page goes to it as soon as it is drawn (`AskView.tsx`), whichever screen sent the
 // answers. Kept outside the page, as what a part holds is (`held.ts`): the ask leaves the screen as it is answered and
 // comes back when the hub refuses it.

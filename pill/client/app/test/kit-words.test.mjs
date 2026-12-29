@@ -105,8 +105,8 @@ test("ruling 16: one output block, cut at 24 lines (8 in the compact size past 1
 
 test("rulings 30 and 31: a failed load and Copy say one sentence each", () => {
   assert.equal(say.didNotLoad("Routines"), "Routines did not load. Check the connection and try again.");
-  assert.equal(say.COPIED, "Copied");
-  assert.equal(say.COPY_FAILED, "Copying did not work. Select it and copy by hand.");
+  assert.equal(say.copiedWord(), "Copied");
+  assert.equal(say.copyFailedWord(), "Copying did not work. Select it and copy by hand.");
   assert.equal(say.AFTER_MS, 2000);
   assert.equal(say.WAIT_MS, 15_000);
   assert.equal(say.TOAST_MS, 1800);

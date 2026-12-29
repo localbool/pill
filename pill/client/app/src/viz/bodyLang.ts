@@ -2,11 +2,11 @@
 // HTML view. Chinese is `zh-Hans` or `zh-Hant` by its own characters; anything else is `""`, drawn as in English inside a
 // Chinese app. None at all (no attribute) while the hub does not offer the app's languages, so a page is as it was.
 
-import { hasFeature } from "../features";
 import { scriptLangForText } from "../i18n/detect";
 import { activeLocale } from "../i18n/store";
+import { chineseOffered } from "../i18n/offered";
 
-export const bodyLang = (text: string | null | undefined): "zh-Hans" | "zh-Hant" | "" | undefined => (hasFeature("i18n_chinese") ? scriptLangForText(text ?? "", activeLocale()) : undefined);
+export const bodyLang = (text: string | null | undefined): "zh-Hans" | "zh-Hant" | "" | undefined => (chineseOffered() ? scriptLangForText(text ?? "", activeLocale()) : undefined);
 
 /** How much of an HTML page is looked at for its words. */
 const HTML_LOOKED_AT = 200_000;
@@ -39,4 +39,4 @@ export function htmlWords(html: string): string {
 }
 
 /** `bodyLang` for an HTML page: it is not read at all while the hub does not offer the app's languages. */
-export const htmlLang = (html: string): ReturnType<typeof bodyLang> => (hasFeature("i18n_chinese") ? bodyLang(htmlWords(html)) : undefined);
+export const htmlLang = (html: string): ReturnType<typeof bodyLang> => (chineseOffered() ? bodyLang(htmlWords(html)) : undefined);

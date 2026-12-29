@@ -1,7 +1,7 @@
 // The first screen: what Pill is, done rather than told. What is typed is printed on one capsule; sent, every one of
 // them turns and has it. Nothing here reaches the hub.
 
-import { Show, createSignal, onSettled, untrack } from "solid-js";
+import { Show, createEffect, createSignal, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { announce } from "../../shell/Announcer";
 import { hapticTick } from "../../platform/haptics";
@@ -11,9 +11,10 @@ import { Go, I } from "../parts";
 import { Pane } from "./parts";
 import type { Take } from "./take";
 import { t } from "../../i18n/t";
+import { cutTo } from "../../i18n/spacing";
 import "../../i18n/catalogs/en/onboarding";
 
-/** As long as is still read on a capsule. */
+/** As long as is still read on a capsule: so many Latin letters, or half as many Chinese characters. */
 const MOST = 22;
 /** What is told by itself, in the language the guide speaks then. */
 const first = (): string => t("onboarding.meet.first");
@@ -29,17 +30,35 @@ export function Meet(props: { take: Take; first: boolean; join?: boolean; again?
   };
   onSettled(() => {
     if (props.take.told) return;
-    const FIRST = untrack(first);
     // The first time it is shown once: they come in, one is told, and all of them know.
-    if (!props.first || less()) return void props.take.knew(FIRST);
-    shown = [after(900, () => props.take.type(FIRST)), after(1650, () => props.take.tell(FIRST))];
+    if (!props.first || less()) return void props.take.knew(untrack(first), true);
+    // Each says it in the language the app speaks by then: its words may come after this does.
+    shown = [after(900, () => props.take.type(untrack(first), true)), after(1650, () => props.take.tell(untrack(first), true))];
     return () => {
       mine();
-      if (!props.take.told) props.take.told = FIRST;
+      props.take.passed(untrack(first));
     };
   });
+  // The language came once it was told, or while another step was open: told again, where it is still the app's own line.
+  createEffect(first, (words) => props.take.reword(words));
+  /** What is in the field, on the middle one as it is typed. An input method's word is cut to its room only once it is picked. */
+  const typed = (field: HTMLInputElement, picking: boolean) => {
+    mine();
+    const whole = field.value;
+    const kept = picking ? whole : cutTo(whole, MOST);
+    if (kept !== whole) {
+      const at = field.selectionStart ?? kept.length;
+      field.value = kept;
+      field.setSelectionRange(Math.min(at, kept.length), Math.min(at, kept.length));
+    }
+    setText(kept);
+    const words = cutTo(kept, MOST).trim();
+    // typed and taken out again before anything was told: the first line after all, never blank ones
+    if (words || props.take.told) props.take.type(words);
+    else props.take.tell(first(), true);
+  };
   const tell = () => {
-    const words = text().trim();
+    const words = cutTo(text(), MOST).trim();
     if (!words) return;
     mine();
     props.take.tell(words);
@@ -96,14 +115,8 @@ export function Meet(props: { take: Take; first: boolean; join?: boolean; again?
           autocorrect="off"
           spellcheck="false"
           enterkeyhint="send"
-          onInput={(e) => {
-            mine();
-            setText(e.currentTarget.value);
-            const words = e.currentTarget.value.trim();
-            // typed and taken out again before anything was told: the first line after all, never blank ones
-            if (words || props.take.told) props.take.type(words);
-            else props.take.tell(first());
-          }}
+          onInput={(e) => typed(e.currentTarget, e.isComposing)}
+          onCompositionEnd={(e) => typed(e.currentTarget, false)}
         />
         <button type="submit" class="ofl-snd" aria-label={t("onboarding.meet.send")} aria-disabled={text().trim() ? undefined : "true"}>
           <I i="i-up" />

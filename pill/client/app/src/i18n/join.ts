@@ -16,6 +16,15 @@ export const joinFacts = (items: readonly string[]): string => items.join(englis
 /** A label and what it says, in one string: `Model: Opus`, `模型：Opus`. */
 export const labelled = (label: string, said: string): string => `${label}${english() ? ": " : "："}${said}`;
 
+/** Words, and what tells them from others like them, in brackets: `Weekly (Opus)`, `每周（Opus）`. */
+export const bracketed = (words: string, inner: string): string => (english() ? `${words} (${inner})` : `${words}（${inner}）`);
+
+/** What stands between two facts, where each is drawn in its own element. */
+export const factGap = (): string => (english() ? ", " : "，");
+
+/** The mark that closes `words` said as a sentence, where none does: a full stop, or `。` after a sentence in Chinese. */
+export const fullStop = (words: string): string => (english() || !/\p{Script=Han}/u.test(words) ? "." : "。");
+
 /** What stands between one sentence and the next, where each is drawn in its own element. */
 export const sentenceGap = (): string => (english() ? " " : "");
 

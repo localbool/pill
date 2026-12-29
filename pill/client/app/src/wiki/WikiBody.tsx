@@ -26,6 +26,7 @@ import { lessMotion } from "../appearance/motion";
 import { contentLang, ownWordsLang } from "../i18n/contentLang";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/wiki";
+import { labelled } from "../i18n/join";
 
 type Slot = Slotted<Piece>;
 
@@ -88,7 +89,7 @@ function Pieces(props: { text: string; scope: WikiScope; id: string; depth?: num
                       <Show when={c().title !== TONES[c().tone] && c().title} fallback={<span>{TONES[c().tone]}</span>}>
                         {(t) => (
                           <>
-                            <span class="u-sr">{TONES[c().tone]}: </span>
+                            <span class="u-sr">{labelled(TONES[c().tone], "")}</span>
                             <Words text={t()} id={`${id}-t`} class="wk-md wk-cotw" wiki={scopeKey(props.scope)} onPaint={props.onPaint} />
                           </>
                         )}

@@ -1220,7 +1220,7 @@ const LEFT = new Set(["Actions", "Auto-sleep when idle", "node.set_skills", "nod
 const AREA_FILES = ["Places", "IsolatedVms", "Integrations", "Git", "Sandboxes", "Updates", "PlaceTargetPicker", "Skills"];
 
 test("Settings 10, Deltas 3 and 6: every command and every word the base copy's tabs had is still in an area", () => {
-  const all = AREA_FILES.map((f) => source(`settings/${f}.tsx`)).join("\n");
+  const all = [...AREA_FILES.map((f) => `${f}.tsx`), "useTargets.ts"].map((f) => source(`settings/${f}`)).join("\n");
   for (const [file, { commands, words }] of Object.entries(PARITY)) {
     for (const c of commands) if (!LEFT.has(c)) assert.ok(all.includes(`"${c}"`), `${file}: ${c}`);
     for (const w of words) if (!LEFT.has(w)) assert.ok(all.includes(w), `${file}: ${w}`);

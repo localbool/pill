@@ -38,7 +38,7 @@ import { ProfilePage } from "./integrations/Profile";
 import { PluginDetail } from "./integrations/PluginDetail";
 import { SetupHost } from "./integrations/SetupSheet";
 import { connectionOf, integrationRows, profileBySlug, useCatalog, useMachines, usePlugins } from "./integrations/api";
-import { CATEGORIES, bothNames, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, profilesNow, shownProfileName, unifiedParentOf } from "./integrations/catalog";
+import { CATEGORIES, bothNames, englishToo, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, profilesNow, shownProfileName, unifiedParentOf } from "./integrations/catalog";
 import { replaceIntegrations } from "./integrations/launch";
 import { TierChip } from "./integrations/parts";
 import type { Health } from "./integrations/types";
@@ -474,7 +474,7 @@ function integrationsIndex(): Array<{ words: string; name: string; path: string[
     { words: "plugin own tool pill-plugin.json agent brief", name: "Add custom plugin", path: ["plugins", "add"] },
     ...CATEGORIES.map((c) => ({ words: [c.en, ...c.groups.map(bothNames)].join(" "), name: c.name, path: ["all", c.id] })),
     // One shown under another (Dia under Your Browser) is found as that one, whose names and tags say it.
-    ...useCatalog()().filter((e) => !isUnifiedChild(e.id)).map((e) => ({ words: `${e.line} ${groupOf(e.cat, e.group)} ${others(e).join(" ")} ${e.tags.join(" ")}${git(e.id)}`, name: e.name, path: [e.id] })),
+    ...useCatalog()().filter((e) => !isUnifiedChild(e.id)).map((e) => ({ words: `${e.line} ${Object.values(englishToo(e) ?? {}).join(" ")} ${groupOf(e.cat, e.group)} ${others(e).join(" ")} ${e.tags.join(" ")}${git(e.id)}`, name: e.name, path: [e.id] })),
     ...usePlugins()().map((p) => ({ words: `${p.line} plugin ${p.program ?? ""} ${(p.aliases ?? []).join(" ")}`, name: p.name, path: ["plugins", p.id] })),
     // Each custom connection from before by its name, to its page.
     ...connRows().connections().map((c) => ({ words: `${str(c.name)} ${backendLabel(c)} ${str(c.kind)}`, name: str(c.name), path: [str(c.id)] })),

@@ -36,6 +36,7 @@ import type { GoTo } from "./Settings";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 import { factComma } from "./commas";
 
 /**
@@ -355,7 +356,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
                       <span class="vt-pick-l">{PICK_LINE[p]}</span>
                     </span>
                     <Show when={PROVIDER_INFO[p].machine && /^Ready/.test(readyWords(p, probes(), nameOf))}>
-                      <span class="vt-ready">{readyWords(p, probes(), nameOf)}</span>
+                      <span class="vt-ready">{syncSaid(readyWords(p, probes(), nameOf))}</span>
                     </Show>
                     <Ic i="i-chev" class="ic s vt-pv-go" />
                   </button>
@@ -401,7 +402,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
                 <Ic i="i-cloud" class="u-ic" />
                 <span class="vt-pick-t">
                   <span class="vt-pick-n">{t("settings.vaultSources.hub")}</span>
-                  <span class="vt-pick-l fault">{hubSays()!.missing ? t("settings.vaultSourceWizard.needsSCommandLineTool", { name: info()!.name }) : hubSays()!.words}</span>
+                  <span class="vt-pick-l fault">{hubSays()!.missing ? t("settings.vaultSourceWizard.needsSCommandLineTool", { name: info()!.name }) : syncSaid(hubSays()!.words)}</span>
                 </span>
                 <Again busy={checking()} onPress={() => void check()} />
               </div>
@@ -425,7 +426,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
                   paths={nodePaths()}
                   onPath={(n, v) => (setNodePaths((p) => ({ ...p, [n]: v })), setProblems((x) => ({ ...x, [`path:${n}`]: "" })))}
                   problems={problems()}
-                  says={(n) => probeOn(provider()!, probes(), str(n.id))?.words}
+                  says={(n) => syncSaid(probeOn(provider()!, probes(), str(n.id))?.words ?? "") || undefined}
                   onPair={() => (close(), props.go("places"))}
                 />
                 <FieldWhy id="vt-wz-pool-h" why={problems().machine_pool} />
@@ -435,7 +436,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
             <Show when={way() === "bw_api_key" || way() === "bw_secrets"}>
               <div class="vt-wz-f">
                 <span class="vt-wz-l">{t("settingsInline.git.server")}</span>
-                <Seg label={t("settingsInline.git.server")} class="vt-seg vt-seg-w" value={fields().server || "us"} options={BITWARDEN_SERVERS.map((s) => ({ value: s.value, name: s.name.replace("Bitwarden ", "") }))} onChange={(v) => setField("server", v)} />
+                <Seg label={t("settingsInline.git.server")} class="vt-seg vt-seg-w" value={fields().server || "us"} options={BITWARDEN_SERVERS.map((s) => ({ value: s.value, name: syncSaid(s.name.replace("Bitwarden ", "")) }))} onChange={(v) => setField("server", v)} />
               </div>
               <Show when={fields().server === "self"}>
                 <PlainField id="vt-wz-url" label={t("settings.vaultSourceWizard.serverAddress")} value={fields().server_url ?? ""} placeholder="https://vault.example.com" why={problems().server_url} mono onInput={(v) => setField("server_url", v)} />
@@ -470,12 +471,12 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
               {(s) => (
                 <div class="u-field vf-f vt-wz-sealed" data-key={s.key} data-state={problems()[s.key] ? "error" : undefined}>
                   <span class="vt-wz-l" id={`vt-wz-${s.key}-l`}>
-                    {s.label}
+                    {syncSaid(s.label)}
                     <Show when={s.optional}>
                       <span class="vf-opt">{t("settings.places.optional")}</span>
                     </Show>
                   </span>
-                  <SealedSecretField name={s.label} id={`vt-wz-${s.key}`} placeholder={s.hint ?? t("settingsInline.setupFields.pasteHere")} busy={busy()} handleRef={(h) => sealed.set(s.key, h)} onMetaChange={(m) => (setFilled((f) => ({ ...f, [s.key]: !m.empty })), setProblems((x) => ({ ...x, [s.key]: "" })))} />
+                  <SealedSecretField name={syncSaid(s.label)} id={`vt-wz-${s.key}`} placeholder={s.hint ? syncSaid(s.hint) : t("settingsInline.setupFields.pasteHere")} busy={busy()} handleRef={(h) => sealed.set(s.key, h)} onMetaChange={(m) => (setFilled((f) => ({ ...f, [s.key]: !m.empty })), setProblems((x) => ({ ...x, [s.key]: "" })))} />
                   <FieldWhy id={`vt-wz-${s.key}-h`} why={problems()[s.key]} />
                 </div>
               )}
@@ -498,7 +499,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
               <SegRow name={t("settings.vaultSources.defaultAccess")} data="access" value={access()} options={ACCESS} line={access() === "blanket" ? t("settings.vaultSourceWizard.assistantUsesTheseWithoutAsking") : undefined} onChange={(v) => (setAccess(v), yes())} />
             </ul>
             <Fold name={t("settings.vaultSourceWizard.limitWhatSyncs")} says={limits() || t("settings.vaultSourceWizard.everything")} open={!!limits()} fault={!!problems().vaults || !!problems().allow_domains} data="limit">
-              <TokenField id="vt-wz-v" name={scopeField().name} placeholder={t("settings.vaultSources.all", { name: scopeField().name.toLowerCase() })} value={vaults()} check={(v) => scopeNameProblem(way(), v)} why={problems().vaults} onChange={(change) => (setVaults(change), setProblems((x) => ({ ...x, vaults: "" })), yes())} />
+              <TokenField id="vt-wz-v" name={syncSaid(scopeField().name)} placeholder={t("settings.vaultSources.all", { name: syncSaid(scopeField().name).toLowerCase() })} value={vaults()} check={(v) => scopeNameProblem(way(), v)} why={problems().vaults} onChange={(change) => (setVaults(change), setProblems((x) => ({ ...x, vaults: "" })), yes())} />
               <TokenField id="vt-wz-d" name={t("settings.vaultSources.onlyTheseWebsites")} domains placeholder={t("settings.vaultSources.anyWebsite")} value={domains()} why={problems().allow_domains} onChange={(change) => (setDomains(change), setProblems((x) => ({ ...x, allow_domains: "" })), yes())} />
             </Fold>
             <p class="u-note fault" role="alert" hidden={!why()}>

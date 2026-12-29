@@ -435,7 +435,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
   const [refused, setRefused] = createSignal("");
   const scriptWhy = () => {
     const pid = scriptPid();
-    // `refusalWords` has already said a G14 refusal as ROUTINE_CHANGED (`refusal.ts`): matched on those words alone.
+    // `refusalWords` has already said a G14 refusal as ROUTINE_CHANGED (`refusalWords.ts`): matched on those words alone.
     return refused() || (pid ? str(heldOf(props.id, pid).why) : "");
   };
 

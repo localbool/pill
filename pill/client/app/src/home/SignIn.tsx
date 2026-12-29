@@ -27,6 +27,7 @@ import type { RelayAsk } from "./relayLink";
 import { UNREAD_MS, oneTry, usePairing } from "./usePairing";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/panels";
+import { nameGap } from "../i18n/join";
 
 export * from "./pair";
 
@@ -469,6 +470,7 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
                 <p class="gph si-mk" id="si-h">
                   {t("panels.signIn.makeIn")}
                   <b>{t("panels.signIn.makeAt")}</b>
+                  {nameGap(t("panels.signIn.makeAt"), t("panels.signIn.makeOn"))}
                   <span>{t("panels.signIn.makeOn")}</span>
                 </p>
               </Show>

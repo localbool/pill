@@ -46,6 +46,7 @@ import { notFound } from "./shared";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { syncSaid } from "./syncSaid";
 import { nameComma } from "./commas";
 
 /**
@@ -363,7 +364,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   const meta = () => (entry().meta ?? {}) as Record<string, unknown>;
   const hosts = () => entryHosts(entry());
   const facts = createMemo(() => entryFacts(entry()));
-  const kind = () => KIND_NAMES[entry().kind];
+  const kind = () => syncSaid(KIND_NAMES[entry().kind]);
   // On a page of its own the bar over it says its name: the head says what it is, and whose or which is said once, below.
   const main = () => (phone() ? kind() : entryTitle(entry()));
   const noun = () => (isCard() ? "card" : isLogin() ? "login" : "secret");
@@ -440,7 +441,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
             {(c) => (
               <>
                 <Fact name={t("settingsInline.vaultList.card")}>
-                  <span class="num">{facts().account}</span>
+                  <span class="num">{syncSaid(facts().account)}</span>
                 </Fact>
                 <Fact name={t("settings.vaultEntry.expires")}>
                   <span class="num">{facts().detail}</span>
@@ -499,8 +500,8 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
           </Fact>
           <Fact name={t("settings.vaultSources.sync")}>
             <span class={syncStateBad(entry().sync_state) ? "fault" : undefined}>{syncStateWords(entry().sync_state) || t("settings.pillRouter.synced2")}</span>
-            <span class="num">{lastSyncWords(entry().synced_at, clock())}</span>
-            <span>{loginDirection(source(), entry())}</span>
+            <span class="num">{syncSaid(lastSyncWords(entry().synced_at, clock()))}</span>
+            <span>{syncSaid(loginDirection(source(), entry()))}</span>
           </Fact>
         </dl>
       </Show>

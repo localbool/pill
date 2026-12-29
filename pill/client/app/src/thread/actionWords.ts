@@ -282,12 +282,12 @@ export function rollupSaid(kinds: ReadonlyArray<{ kind: string; n: number }>, re
   return actionWord("done", { what: said.join("，") })! + (rest > 0 ? actionWord("rollup.rest", { n: rest })! : "");
 }
 
-/** The verb of a line whose file is a chip of its own, and what stands after the chip. Null in English. */
+/** The verb of a line whose file is a chip of its own, and what stands after the chip: nothing, as a `…` there would stand alone, and 正在 says it is under way. Null in English. */
 export function fileVerbSaid(verb: string, settle: (label: string) => string): { verb: string; after: string } | null {
   const done = settle(verb);
   const what = actionWord(`verb.${done.toLowerCase()}`);
   if (!what) return null;
-  return done === verb ? { verb: actionWord("done", { what })!, after: "" } : { verb: actionWord("liveVerb", { what })!, after: "…" };
+  return { verb: actionWord(done === verb ? "done" : "liveVerb", { what })!, after: "" };
 }
 
 /** A background command's title (`namedJobTitle`) in the app's language; null in English and for one that is the command. */

@@ -145,7 +145,7 @@ export const secretForm: Translated<typeof en> = {
   "setup.enable": "启用保险库密码",
   "setup.enabling": "正在启用",
   "setup.on": "保险库密码已启用",
-  "setup.alreadyOn": "保险库密码早已启用",
+  "setup.alreadyOn": "保险库密码此前已启用",
   "setup.notSet": "未设置，请重新输入。",
   "setup.noAnswer": "中枢没有响应",
   "setup.mayBeOn": "密码可能已启用。请在 Pill 的设置中查看“保险库”，如已启用，请在那里新建恢复密钥。",

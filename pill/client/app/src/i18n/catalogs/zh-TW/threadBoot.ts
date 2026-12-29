@@ -186,7 +186,7 @@ export const threadBoot: Translated<typeof en> = {
   "note.brief.remove": "移除簡報",
   "note.brief.forHive": "給 Hive 的簡報",
   "note.brief.forAgent": "給代理的簡報",
-  "note.brief.context": "完整規格及其檢查會一併傳送。",
+  "note.brief.context": "完整規格及檢查清單會一併傳送。",
   "note.brief.deliverable": "交付成果",
   "note.live.vaultNotLocked": "無法鎖定保險庫",
   "note.live.sessionNotStopped": "無法停止即時畫面",

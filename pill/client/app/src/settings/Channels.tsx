@@ -33,6 +33,7 @@ import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { factComma } from "./commas";
+import { labelled } from "../i18n/join";
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const STATE: Record<string, string> = { get degraded() { return t("settings.channels.degraded"); }, get down() { return t("settings.channels.down"); }, get signed_out() { return t("settingsInline.deviceConnections.signedOut"); } };
@@ -637,7 +638,7 @@ function Choose(props: { label: string; value: string; options: Array<{ value: s
   const name = () => props.options.find((o) => o.value === props.value)?.name ?? props.label;
   return (
     <Menu onAction={(v: string) => props.onChange(v)}>
-      <MenuTrigger class="chip" aria-label={`${props.label}: ${name()}`}>
+      <MenuTrigger class="chip" aria-label={labelled(props.label, name())}>
         {name()}
         <Ic i="i-down" class="ic s" />
       </MenuTrigger>

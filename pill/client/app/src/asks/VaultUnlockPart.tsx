@@ -21,7 +21,7 @@ import { str } from "../ui";
 import { ProofField } from "../secret-form/VaultPassword";
 import type { ProofHandle } from "../secret-form/VaultPassword";
 import { actionWords } from "../secret-form/vaultWords";
-import { NO_LINE, lineUp, vaultLabel } from "../settings/vaultParts";
+import { lineUp, noLine, vaultLabel } from "../settings/vaultParts";
 import { AskItem } from "../settings/vaultItem";
 import { unlockForAsk, vaultLockOn } from "../settings/vaultLock";
 import type { BeforeSend, EnsureActive } from "./AskCard";
@@ -76,7 +76,7 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
     const typed = yes && locked ? (proof?.read() ?? null) : null;
     if (yes && locked && !typed) return void proof?.focus();
     // Never held to be sent later: what was typed stays, and nothing goes out.
-    if (yes && locked && !lineUp()) return say(NO_LINE, "proof");
+    if (yes && locked && !lineUp()) return say(noLine(), "proof");
     if (props.beforeSend && !props.beforeSend(e)) return;
     proof?.wipe();
     setWhy("");

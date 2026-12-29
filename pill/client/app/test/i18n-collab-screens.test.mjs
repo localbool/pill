@@ -151,7 +151,7 @@ test("a tick, a wiki place and a role's number are read out as the language join
   assert.match(source("asks/ProposalEditor.tsx"), /aki-f-n" role="group" aria-label=\{labelled\(props\.role, props\.label\)\}/);
   assert.match(source("wiki/Wiki.tsx"), /wk-row wk-hit" label=\{joinFacts\(\[name\(\), where\(\)\.whole\]\)\}/);
   assert.match(source("asks/ReviewBlocks.tsx"), /why\(\) !== NOT_SHOWN\(\)\}>\s*\{" "\}\s*<button/, "the status has no full stop to part them");
-  assert.match(source("asks/ProposalCard.tsx"), /key === "speed" \? speedWord\(value\) \|\| value/);
+  assert.match(source("asks/ProposalCard.tsx"), /key === "speed" \? speedSays\(value\)/);
 });
 
 test("a device's own check is named in the app's language, a maker's name as it is", () => {

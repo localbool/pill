@@ -1196,15 +1196,18 @@ export function versionDiffers(was: Told, now: Told): VersionFact[] {
   const today = toldOf(now);
   return toldOf(was).filter((f, i) => f.words && f.words !== today[i]!.words);
 }
-/** The names of what stands now and an earlier version has none of: restoring it takes them away. */
-export function versionRemoves(was: Told, now: Told): string[] {
+/**
+ * The names of what stands now and an earlier version has none of: restoring it takes them away. `said`: how a name of
+ * Pill's own is drawn. A field's is its owner's, kept as they wrote it, though it be a word Pill has too.
+ */
+export function versionRemoves(was: Told, now: Told, said: (name: string) => string = (name) => name): string[] {
   const then = toldOf(was);
   const m = (e: Told) => (e.meta ?? {}) as Record<string, unknown>;
   const keys = strs(m(was).field_keys);
   return [
-    ...toldOf(now).filter((f, i) => f.name !== "Fields" && f.words && !then[i]!.words).map((f) => f.name),
+    ...toldOf(now).filter((f, i) => f.name !== "Fields" && f.words && !then[i]!.words).map((f) => said(f.name)),
     ...strs(m(now).field_keys).filter((k) => !keys.includes(k)),
-    ...(m(now).has_totp === true && m(was).has_totp !== true ? ["One-time code"] : []),
+    ...(m(now).has_totp === true && m(was).has_totp !== true ? [said("One-time code")] : []),
   ];
 }
 

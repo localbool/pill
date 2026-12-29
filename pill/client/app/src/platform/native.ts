@@ -9,12 +9,14 @@
 // By path, as `deepLink.ts` reads the tailnet: the platform layer compiles alone in its tests.
 import { plainWayOf } from "../../../sync/src/plainWay";
 import { SAFE_ID, isNotificationLink, parseDeepLink } from "./deepLink";
-import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
+import { computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
 import { VAULT_KEY, otaOff } from "./web";
 import type { WebEnv } from "./web";
 import type { AppNotice, BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OauthLinkEnd, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
+import "../i18n/catalogs/en/platform";
+import { t } from "../i18n/t";
 
 /** A listener's handle as Capacitor returns it. */
 export interface ListenerHandle {
@@ -908,7 +910,7 @@ const DESKTOP_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 let localShown = 0;
 
 /** A title to show: the notice's own, or the fallback when it is empty or only spaces (as iOS and Android do). */
-const titleOf = (title: string | undefined) => (typeof title === "string" && title.trim() ? title : FALLBACK_TITLE);
+const titleOf = (title: string | undefined) => (typeof title === "string" && title.trim() ? title : t("platform.notice.fallback"));
 
 /** The shell's permission word as the bridge's: `unsupported` (no notification service) reads as denied. */
 function desktopPermission(v: unknown): PermissionState {

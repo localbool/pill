@@ -15,6 +15,7 @@ export const platform: Translated<typeof en> = {
 
   "notice.reply": "回复",
   "notice.message": "消息",
+  "notice.fallback": "Pill 新通知",
 
   "lock.biometrics": "生物识别",
   "lock.unlock": "解锁 Pill",

@@ -52,7 +52,7 @@ test("a place is named as it is drawn, a dock's as it is asked: a switch renames
 
 test("a refusal is read by the hub's English, and said in the app's language", () => {
   assert.deepEqual(inEach(() => R.editRefusal("the thread does not exist")), ["This thread is gone.", "这个会话已不存在。", "這個對話串已不存在。"]);
-  assert.deepEqual(inEach(() => R.plainWords("timed out", "x")), ["Couldn't reach your hub. Try again.", "未能连接中枢，请重试。", "未能連線至中樞，請再試一次。"]);
+  assert.deepEqual(inEach(() => R.plainWords("timed out", "x")), ["Couldn't reach your hub. Try again.", "未能连接中枢，请重试。", "無法連線到中樞，請再試一次。"]);
 });
 
 test("a member's own names are never translated: a project called Home is found by its name", () => {

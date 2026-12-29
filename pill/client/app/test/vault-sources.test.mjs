@@ -50,7 +50,7 @@ test("no credential is kept: no storage, no console, no outbox, no value in a si
   assert.match(wz, /hidden=\{step\(\) !== 2\}/);
   // No password or URL input the browser validates or offers to keep; every credential field is the sealed kit field.
   for (const f of NEW) assert.ok(!/type=\{?["'](password|url|email)["']/.test(code(f)), `${f}: no field type the browser keeps`);
-  assert.match(code("settings/VaultSources.tsx"), /<SealedSecretField name=\{f\.label\} id=\{`vt-cred-\$\{f\.key\}`\}/, "a new credential is typed into sealed fields");
+  assert.match(code("settings/VaultSources.tsx"), /<SealedSecretField name=\{syncSaid\(f\.label\)\} id=\{`vt-cred-\$\{f\.key\}`\}/, "a new credential is typed into sealed fields");
   assert.match(code("settings/VaultEntry.tsx"), /<SealedSecretField name="New password"/, "Edit password types into the sealed field");
 });
 
@@ -350,7 +350,7 @@ test("Add source asks each manager for what its adapter takes (VS-2E, 2F)", () =
   const w = code("settings/VaultSourceWizard.tsx");
   assert.match(w, /not its one-time token/, "Keeper: the config, never the token redeeming it spends");
   assert.match(w, /opens your whole vault, like your master password/, "Dashlane: what a Service Device Key is worth is said before it is pasted");
-  assert.match(w, /placeholder=\{s\.hint \?\? "Paste it here"\}/);
+  assert.match(w, /placeholder=\{s\.hint \? syncSaid\(s\.hint\) : "Paste it here"\}/);
   assert.match(code("settings/VaultSources.tsx"), /machines\(\)\.filter\(\(n\) => machineTakes\(props\.way, isMac\(n\)\)\)/, "a service device is never offered a Mac");
   const s = code("settings/VaultSources.tsx");
   assert.match(s, /id="vt-sc-d" name="Never these websites" domains placeholder="None"/, "nothing denied is None, never Any");
@@ -418,7 +418,7 @@ test("a sheet closes at any time, and nothing typed into one is held to be sent 
 
 test("every page's first name says its kind, a plain secret's row does not (owner, round 4)", () => {
   const e = code("settings/VaultEntry.tsx");
-  assert.match(e, /const kind = \(\) => KIND_NAMES\[entry\(\)\.kind\];/);
+  assert.match(e, /const kind = \(\) => syncSaid\(KIND_NAMES\[entry\(\)\.kind\]\);/);
   assert.match(e, /<Show when=\{main\(\) !== kind\(\)\}>\s*<p class="vt-head-s">\{kind\(\)\}<\/p>/, "under its name, unless it is its name");
 });
 

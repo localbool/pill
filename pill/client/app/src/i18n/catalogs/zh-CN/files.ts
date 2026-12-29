@@ -16,7 +16,7 @@ export const files: Translated<typeof en> = {
   "read.offline": "你已离线",
   "read.dropped": "连接已断开",
   "read.nowhere": "不在任何已连接的机器上",
-  "read.unpaired": "这台机器已不再配对",
+  "read.unpaired": "这台机器已取消配对",
   "read.machineOffline": "{who}已离线",
   "read.elsewhere": "保存在另一台机器上",
   "read.gone": "未找到",
@@ -90,7 +90,7 @@ export const files: Translated<typeof en> = {
   "goTo.spelling": "请检查拼写。",
   "goTo.nothing": "未找到“{query}”",
   "goTo.looked": "已搜索{names}。要前往其他位置，请输入以 / 或 ~ 开头的路径。",
-  "goTo.noIndex": "还没有已建立索引的位置。请输入以 / 或 ~ 开头的路径。",
+  "goTo.noIndex": "尚未为任何位置建立索引。请输入以 / 或 ~ 开头的路径。",
 
   "list.and": "{names}和{last}",
 
@@ -143,14 +143,14 @@ export const files: Translated<typeof en> = {
   "stale.yours": "包含你的编辑",
   "stale.pinned": "固定后文件有更改",
 
-  "note.empty": "请先写点内容",
+  "note.empty": "请先输入内容",
 
   "anchor.lines": "第{from}至{to}行",
   "anchor.line": "第{n}行",
 
   "attach.ownThread": "这是此文件所在的会话，请附加其他内容。",
-  "attach.routineNeedsThread": "自动化需要此文件有所属会话。",
-  "attach.postNeedsThread": "帖子需要此文件有所属会话。",
+  "attach.routineNeedsThread": "此文件没有所属会话，无法附加自动化。",
+  "attach.postNeedsThread": "此文件没有所属会话，无法附加帖子。",
   "attach.noViews": "视图不能附加到这条批注。",
   "attach.attachingIsntAvailableHere": "这里无法附加内容",
   "attach.notUploaded": "{name}未上传",
@@ -203,7 +203,7 @@ export const files: Translated<typeof en> = {
   "pr.merge": "合并",
   "pr.clean": "可合并",
   "pr.conflicts": "有冲突",
-  "pr.blocked": "被阻止",
+  "pr.blocked": "受阻",
   "pr.behind": "落后于基础分支",
   "pr.fileOne": "{n}个文件",
   "pr.fileMany": "{n}个文件",

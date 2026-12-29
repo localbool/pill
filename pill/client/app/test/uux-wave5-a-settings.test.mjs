@@ -393,7 +393,7 @@ test("Settings 1, U5-A's half: the list of areas, the page at an address on one 
   assert.match(list, /role="group" aria-label=\{group\}/, "the groups are heard by name");
   assert.match(list, /aria-current=\{current\(a\.id\) \? "page" : undefined\}/);
   assert.match(list, /aria-label="New project"/);
-  assert.match(list, /aria-label=\{waits\(\) \? `\$\{a\.name\}, \$\{defs\(\)\[a\.id\]\?\.says\?\.\(\) \?\? ""\}` : undefined\}/);
+  assert.match(list, /aria-label=\{waits\(\) \? joinFacts\(\[a\.name, defs\(\)\[a\.id\]\?\.says\?\.\(\) \?\? ""\]\) : undefined\}/);
   assert.match(list, /Nothing found/);
   assert.match(list, /<Page title="Settings" layout="reading"/, "the phone's root: Settings in its bar, once");
   const at = fn(settings, "SettingsAt");

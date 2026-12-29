@@ -17,7 +17,6 @@ import { plainWords } from "../shell/refusals";
 import { FormRow, Help, SelectIn, TextIn, Why, uid, useAct } from "./Form";
 import { AccessSection, LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection, SaveBar } from "./DetailParts";
 import { Confirm } from "./Overlay";
-import { LOST_TARGET } from "../thread/lostTarget";
 import { shared, titleOf, notFound } from "./shared";
 import type { GoTo } from "./areaPage";
 import { STATUS_WORD } from "./integrations/types";
@@ -391,7 +390,7 @@ function GitWizard(props: { close: () => void; step: () => number; onStep: (step
 export function missingMachine(chosen: string, live: readonly Row[], nodes: readonly Row[]): { value: string; name: string } | undefined {
   if (!chosen || live.some((n) => str(n.id) === chosen)) return undefined;
   const saved = nodes.find((n) => str(n.id) === chosen);
-  return { value: chosen, name: (saved && !saved.revoked && str(saved.name)) || LOST_TARGET };
+  return { value: chosen, name: (saved && !saved.revoked && str(saved.name)) || t("settingsInline.git.machineLost") };
 }
 
 /**

@@ -1218,7 +1218,7 @@ test("machines: every one listed, those that cannot keep it disabled with the re
   assert.deepEqual(C.eligible(e, machines, { screen: true }).map((n) => n.why), ["No screen", "", "Not connected"]);
   assert.equal(C.firstHost(e, machines, { screen: true }), "m");
   assert.match(SHEET, /eligible\(props\.unified && e\.id !== props\.unified\.parent\.id \? props\.unified\.parent : e, props\.machines\(\), \{ screen: screen\(\) \}\)/);
-  assert.match(SHEET, /name: n\.ok \? n\.name : `\$\{n\.name\} \(\$\{n\.why\}\)`, disabled: !n\.ok/);
+  assert.match(SHEET, /name: n\.ok \? n\.name : bracketed\(n\.name, n\.why \?\? ""\), disabled: !n\.ok/);
 });
 
 test("Ruling 36: the switch is offered from a remote thread only where the machine sandboxes calls, on by default, and asks first to turn on", () => {

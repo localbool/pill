@@ -7,7 +7,7 @@ export const appearance: Translated<typeof en> = {
 
   "importExport.copy": "{trimEnd}副本",
   "importExport.notThemeFile": "不是主题文件",
-  "importExport.madeNewerPill": "由更新版本的 Pill 制作",
+  "importExport.madeNewerPill": "由较新版本的 Pill 制作",
   "importExport.needsBaseTheme": "需要它所基于的主题",
   "importExport.tooLarge1MbMost": "文件过大，最大 1 MB",
 
@@ -48,7 +48,7 @@ export const appearance: Translated<typeof en> = {
 
   "acts.notSaved": "未保存",
   "acts.undo": "撤销",
-  "acts.draftDiscarded": "草稿已放弃",
+  "acts.draftDiscarded": "已舍弃草稿",
   "acts.deleted": "{name}已删除",
   "acts.resetDevice": "已在此设备上重置",
   "acts.resetAllDevices": "已在你的所有设备上重置",
@@ -108,9 +108,9 @@ export const appearance: Translated<typeof en> = {
   "appearance.resetAppearance": "重置外观",
 
   "builder.draft": "草稿",
-  "builder.discard": "放弃",
+  "builder.discard": "舍弃",
   "builder.saveAnyway": "仍然保存",
-  "builder.duplicate": "制作副本",
+  "builder.duplicate": "创建副本",
   "builder.export": "导出",
   "builder.delete": "删除",
   "builder.more": "更多",
@@ -141,7 +141,7 @@ export const appearance: Translated<typeof en> = {
   "builder.levelLow": "过低",
   "builder.levelFlat": "无层次",
 
-  "themeRows.surfaces": "表面",
+  "themeRows.surfaces": "背景",
   "themeRows.page": "页面",
   "themeRows.panel": "面板",
   "themeRows.control": "控件",
@@ -150,7 +150,7 @@ export const appearance: Translated<typeof en> = {
   "themeRows.textGroup": "文字",
   "themeRows.text": "正文",
   "themeRows.secondary": "次要文字",
-  "themeRows.fault": "故障",
+  "themeRows.fault": "错误文字",
   "themeRows.buttonsAccent": "按钮和强调色",
   "themeRows.button": "按钮",
   "themeRows.buttonText": "按钮文字",

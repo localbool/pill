@@ -108,6 +108,7 @@ import { notFound } from "./shared";
 import { modeChoices } from "../appearance/modeWords";
 import { said, saidFind } from "./findWords";
 import { factComma, nameComma } from "./commas";
+import { joinFacts } from "../i18n/join";
 
 const scopeOf = (s: Row) => str(s.scope);
 
@@ -1322,7 +1323,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
-                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? `${said(a.name)}, ${defs()[a.id]?.says?.() ?? ""}` : undefined} onClick={() => open(a.id)}>
+                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? joinFacts([said(a.name), defs()[a.id]?.says?.() ?? ""]) : undefined} onClick={() => open(a.id)}>
                         <span class="us-side-t">{said(a.name)}</span>
                         <AreaMark area={a.id} />
                         <Show when={waits()}>

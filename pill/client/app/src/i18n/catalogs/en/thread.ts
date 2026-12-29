@@ -18,6 +18,7 @@ export const thread = english("thread", {
   "entity.state.failed": "Failed",
   "entity.state.canceled": "Canceled",
   "entity.card.you": "You",
+  "code.pictureOf": "Picture {n} of {of}",
   "entity.card.aMember": "A member",
   "entity.card.anAgent": "An agent",
   "entity.card.anyAgent": "Any agent",

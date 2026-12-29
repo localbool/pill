@@ -29,8 +29,9 @@ import { shownAddress } from "../settings/channelPlugins";
 import { openSystem } from "../settings/Settings";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/assistant";
-import { GROUP_FALLBACK_NAME, GROUP_MEMBER_NAME_MOST, sameHandle, waitingGroupPeople as groupPeople } from "../chat/group";
+import { GROUP_MEMBER_NAME_MOST, sameHandle, waitingGroupPeople as groupPeople } from "../chat/group";
 import { sentenceGap } from "../i18n/join";
+import { GROUP_CHAT } from "../chat/names";
 
 export const SENDERS = "new-senders";
 
@@ -96,7 +97,7 @@ const spelled = (v: unknown) => str(v).trim().replace(/[A-Z]/g, (c) => c.toLower
 const plainName = (v: unknown) => str(v).trim().replace(/^@/, "").toLowerCase();
 /** What a sender writes from, in words: two people may have the same handle, one as a username and one as an ID. */
 const KIND_WORDS: Record<string, string> = { get phone() { return t("assistant.kind.phone"); }, get email() { return t("assistant.kind.email"); }, get username() { return t("assistant.kind.username"); }, get user_id() { return t("assistant.kind.account"); }, get device() { return t("assistant.kind.device"); } };
-const kindOf = (r: Row) => KIND_WORDS[str((r.from as Row | undefined)?.kind)] ?? "handle";
+const kindOf = (r: Row) => KIND_WORDS[str((r.from as Row | undefined)?.kind)] ?? t("assistant.kind.handle");
 
 export function RequestsList(): JSX.Element {
   const ctx = useAs();
@@ -628,7 +629,7 @@ function Request(props: { r: Row }): JSX.Element {
         <div class="ads" data-sec="name">
           <label class="afld">
             <span>{t("assistant.req.groupName")}</span>
-            <input class="ainp" name="group-name" type="text" autocomplete="off" maxlength={GROUP_MEMBER_NAME_MOST} placeholder={groupOwnName(props.r) || GROUP_FALLBACK_NAME} value={groupNamed()} onInput={(e) => setGroupNamed(e.currentTarget.value)} />
+            <input class="ainp" name="group-name" type="text" autocomplete="off" maxlength={GROUP_MEMBER_NAME_MOST} placeholder={groupOwnName(props.r) || GROUP_CHAT()} value={groupNamed()} onInput={(e) => setGroupNamed(e.currentTarget.value)} />
           </label>
         </div>
       </Show>

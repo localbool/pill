@@ -91,6 +91,7 @@ import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
 import { andNames } from "./listWords";
 import { factComma, nameComma } from "./commas";
+import { bracketed, labelled } from "../i18n/join";
 
 export { readAccounts, useAuthOf };
 
@@ -355,7 +356,7 @@ export function windowName(name: string): string {
   if (plain !== undefined) return plain;
   for (const { re, span } of SCOPED_WINDOWS) {
     const m = re.exec(name);
-    if (m?.[1]) return `${span} (${scopeWords(m[1])})`;
+    if (m?.[1]) return bracketed(span, scopeWords(m[1]));
   }
   const quota = QUOTA_WINDOW.exec(name);
   if (quota?.[1]) return t("settings.auth.quota", { scopeWords: scopeWords(quota[1]) });
@@ -1726,7 +1727,7 @@ export function AccountPanel(props: {
   // Direct, one on its way keeps the focus (K21) until what it opens is there to take it; `start` passes over a second press.
   const held = () => (direct() && starting().busy ? "true" : undefined);
   const signInButton = (label: string, strong = false) => (
-    <Btn kind={strong ? "pri" : undefined} class="acx-go" aria-label={`${label}: ${props.label}`} disabled={!direct() && starting().busy} aria-disabled={held()} onClick={() => void start()}>
+    <Btn kind={strong ? "pri" : undefined} class="acx-go" aria-label={labelled(label, props.label)} disabled={!direct() && starting().busy} aria-disabled={held()} onClick={() => void start()}>
       {label}
     </Btn>
   );

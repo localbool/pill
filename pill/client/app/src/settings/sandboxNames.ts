@@ -1,5 +1,6 @@
 // What a person reads a cloud sandbox by, from its row of `sandboxes.list`: Settings' list and page, and the Terminal's
-// picker and tabs. Pure, with no imports of the app, so the Terminal loads nothing of Settings and a test reads it alone.
+// picker and tabs. It brings no screen of Settings with it, only the words it says (the `settings` catalog), and a test
+// reads it alone.
 
 import type { Row } from "@pill/sync";
 import "../i18n/catalogs/en/settings";

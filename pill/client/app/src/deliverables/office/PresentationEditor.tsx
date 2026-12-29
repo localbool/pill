@@ -2964,8 +2964,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                           </span>
                         )}
                       </Show>
-                      <IconTool icon="i-minus" label="W− narrower" class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(-1, 0)} />
-                      <IconTool icon="i-plus" label="W+ wider" class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(1, 0)} />
+                      <IconTool icon="i-minus" label={t("deliverables.ed.narrower")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(-1, 0)} />
+                      <IconTool icon="i-plus" label={t("deliverables.ed.wider")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(1, 0)} />
                     </div>
                     <div class="dlv-od-dim">
                       <span class="dlv-od-dim-k" aria-hidden="true">
@@ -2978,8 +2978,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                           </span>
                         )}
                       </Show>
-                      <IconTool icon="i-minus" label="H− shorter" class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(0, -1)} />
-                      <IconTool icon="i-plus" label="H+ taller" class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(0, 1)} />
+                      <IconTool icon="i-minus" label={t("deliverables.ed.shorter")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(0, -1)} />
+                      <IconTool icon="i-plus" label={t("deliverables.ed.taller")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => grow(0, 1)} />
                     </div>
                   </div>
                 </div>

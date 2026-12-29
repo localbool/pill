@@ -83,6 +83,64 @@ test("told: every one of them has it, the nearest first", () => {
   assert.ok(when.get(first) < when.get(last));
 });
 
+test("the app's own line follows its language, whenever that comes: no capsule is left in the one before", () => {
+  const [EN, ZH] = ["We ship Fridays", "每周五发布"];
+  const all = (t) => [t.pill, ...t.others];
+  // As the first screen has it: typed at 0.9s, told at 1.65s, each time in the language spoken then.
+  for (const at of [0.2, 1.2, 1.66, 1.8, 2.4, 5]) {
+    const t = take(FLOORS.phone);
+    let now = EN;
+    let last = 0;
+    run(t, 8, (s) => {
+      const due = (when) => last < when && s >= when;
+      if (due(at)) t.reword((now = ZH));
+      if (due(0.9)) t.type(now, true);
+      if (due(1.65)) t.tell(now, true);
+      last = s;
+    });
+    assert.deepEqual(all(t).map((c) => c.words), Array(all(t).length).fill(ZH), `the language came at ${at}s`);
+    assert.equal(t.told, ZH);
+  }
+  // With nothing moving (less motion), or drawn flat, all of them at once.
+  const still = take(FLOORS.phone);
+  still.knew(EN, true);
+  still.reword(ZH);
+  assert.deepEqual(all(still).map((c) => c.says), Array(9).fill(ZH));
+  // While another step is open: its own name stays on the middle one, and the first screen is in the new language after.
+  const away = take(FLOORS.desktop);
+  away.tell(EN, true);
+  run(away, 4);
+  away.go("name");
+  away.reword(ZH);
+  assert.equal(away.pill.says, "Pill-E");
+  away.go("meet");
+  run(away, 4);
+  assert.deepEqual(all(away).map((c) => c.words), Array(9).fill(ZH));
+});
+
+test("what the member said is never put in another language: told, or only typed", () => {
+  const [EN, ZH] = ["We ship Fridays", "每周五发布"];
+  const told = take(FLOORS.desktop);
+  told.tell(EN, true);
+  run(told, 4);
+  told.tell("Prices include tax");
+  run(told, 4);
+  told.reword(ZH);
+  assert.ok([told.pill, ...told.others].every((c) => c.says === "Prices include tax"));
+  // Being typed, on the middle one alone, even in the very words of the app's own; the others have the app's line.
+  for (const words of ["Prices", EN]) {
+    const typed = take(FLOORS.desktop);
+    typed.tell(EN, true);
+    run(typed, 4);
+    typed.type(words);
+    typed.reword(ZH);
+    assert.equal(typed.pill.says, words);
+    assert.ok(typed.others.every((c) => c.says === ZH));
+    typed.type("");
+    assert.equal(typed.pill.says, ZH, "taken out again: the app's line, as it is said now");
+  }
+});
+
 test("on from the first screen: the others are off the page, and come back to where they were", () => {
   for (const [name, floor] of Object.entries(FLOORS)) {
     const t = take(floor);

@@ -13,6 +13,7 @@ import type { MacRow } from "./mac";
 import { Pane } from "./parts";
 import { t } from "../../i18n/t";
 import "../../i18n/catalogs/en/onboarding";
+import { noteAfter } from "../../i18n/join";
 
 /** How long a row may say Checking before it is offered anyway. */
 const CHECK_MS = 10_000;
@@ -73,7 +74,7 @@ export function Permissions(props: { s: Setup; /** On to the step after this one
     const came = now.filter((r) => r.state === "on" && before.has(r.id) && !["on", "checking"].includes(before.get(r.id)!));
     for (const r of now) if (why()?.id === r.id && before.get(r.id) !== r.state) setWhy(null);
     if (!came.length) return;
-    announce(came.map((r) => t("onboarding.mac.isOn", { name: nameOf(r) })).join(". "));
+    announce(came.map((r) => t("onboarding.mac.isOn", { name: nameOf(r) })).reduce(noteAfter));
     const from = now.findIndex((r) => r.id === held);
     if (!came.some((r) => r.id === held)) return;
     held = "";

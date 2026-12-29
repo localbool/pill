@@ -38,7 +38,8 @@ import "../design/usage2.css";
 import "../i18n/catalogs/en/usage";
 import { t } from "../i18n/t";
 import { Within, asPart } from "../settings/Within";
-import { factComma } from "../settings/commas";
+import { factComma, semicolon } from "../settings/commas";
+import { noteAfter } from "../i18n/join";
 
 const PRICES = "#/settings/models/prices";
 const GENERAL = "#/settings/general";
@@ -115,6 +116,9 @@ export function Usage(): JSX.Element {
         compartments().map((r) => ({ id: str(r.id), name: str(r.name) })),
       );
     if (group === "role") return str(roles().find((r) => r.id === raw)?.name) || raw || t("usage.usage.noRole");
+    // Work of no thread, or of none towards an outcome: `dimName` says so in English.
+    if (group === "thread" && raw === "No thread") return t("usage.usage.noThread");
+    if (group === "outcome" && raw === "No outcome") return t("usage.usage.noOutcome");
     return raw;
   };
 
@@ -189,7 +193,7 @@ export function Usage(): JSX.Element {
     const v = u.view();
     if (!v) return "";
     if (offline()) return t("usage.usage.offlineUpdated", { updated: updated() });
-    if (v.importing.length) return t("usage.usage.importingHistory", { importing: v.importing.map((p) => `${harnessName(p.harness)}${factComma()}${pct(p.total > 0 ? p.done / p.total : 0)}`).join("; ") });
+    if (v.importing.length) return t("usage.usage.importingHistory", { importing: v.importing.map((p) => `${harnessName(p.harness)}${factComma()}${pct(p.total > 0 ? p.done / p.total : 0)}`).join(semicolon()) });
     return u.live() ? t("usage.usage.live") : "";
   };
 
@@ -281,7 +285,7 @@ export function Usage(): JSX.Element {
                   k: t("usage.usage.modelPrices"),
                   v: (
                     <>
-                      {`${prices()}. `}
+                      {noteAfter(prices(), "")}
                       <a class="uu-link" href={PRICES}>
                         {t("usage.usage.setPrices")}
                       </a>
@@ -292,7 +296,7 @@ export function Usage(): JSX.Element {
                   k: t("usage.usage.daysBegin"),
                   v: (
                     <>
-                      {`${zone()}. `}
+                      {noteAfter(zone(), "")}
                       <a class="uu-link" href={GENERAL}>
                         {t("usage.usage.change")}
                       </a>

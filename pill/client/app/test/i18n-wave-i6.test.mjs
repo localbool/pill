@@ -97,7 +97,7 @@ test("a page outside the app's document ends its fonts as the app's own sheet do
 });
 
 test("a body says its own language, and nothing at all while the hub does not offer the app's languages", async () => {
-  const at = (on) => said(["viz/bodyLang"], { "../features": `const hasFeature = (id) => id === "i18n_chinese" && ${on};` });
+  const at = (on) => said(["viz/bodyLang"], { "../i18n/offered": `const chineseOffered = () => ${on};` });
   const [[on], [off]] = [await at(true), await at(false)];
   speak("en");
   assert.equal(on.bodyLang("发布前请检查以下内容"), "zh-Hans");
@@ -269,7 +269,7 @@ test("the bar's revision is long where it says more than its number, as its word
 });
 
 test("an HTML page's words: not read while the languages are not offered, and one pass over any page", async () => {
-  const at = async (on) => (await said(["viz/bodyLang"], { "../features": `const hasFeature = (id) => id === "i18n_chinese" && ${on};` }))[0];
+  const at = async (on) => (await said(["viz/bodyLang"], { "../i18n/offered": `const chineseOffered = () => ${on};` }))[0];
   const [on, off] = [await at(true), await at(false)];
   speak("en");
   // Not one character of it is looked at.

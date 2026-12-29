@@ -9,6 +9,7 @@
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
+import { bracketed } from "../i18n/join";
 
 export const AUTO_ZONE = "auto";
 export const AUTO_ZONE_NAME = () => t("settings.zoneList.autoDetectSystem");
@@ -295,7 +296,7 @@ const zoneEnd = (zone: string): string => (zone && current(zone) === "UTC" ? "UT
 /** A zone in one line of text, where its parts have no place of their own: "Dubai (GMT+4)", "UTC". */
 export function formatZone(zone: string): string {
   const [name, end] = [zoneName(zone), zoneEnd(zone)];
-  return end && end !== name ? `${name} (${end})` : name;
+  return end && end !== name ? bracketed(name, end) : name;
 }
 
 /** A zone as an option: its name, its country under it, its offset at the row's end, and what finds it. */

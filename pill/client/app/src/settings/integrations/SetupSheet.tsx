@@ -107,6 +107,7 @@ import { Within, asPart } from "../Within";
 import { joined } from "../../i18n/spacing";
 import { localeNow } from "../../i18n/current";
 import { sentences } from "../commas";
+import { bracketed } from "../../i18n/join";
 
 // ------------------------------------------------------------------ what a kind and the frame say to each other
 
@@ -2258,7 +2259,7 @@ function Frame(props: FrameProps): JSX.Element {
           <Select
             aria-labelledby={runsKid}
             value={host()}
-            options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : `${n.name} (${n.why})`, disabled: !n.ok }))}
+            options={elig().map((n) => ({ value: n.id, name: n.ok ? n.name : bracketed(n.name, n.why ?? ""), disabled: !n.ok }))}
             onChange={(v) => {
               setPicked(v);
               say(machineName(props.machines(), v));

@@ -45,6 +45,7 @@ import { lockState, setLockState } from "./appLockState";
 import { isPopoutWindow } from "./popout";
 import "../design/app-lock.css";
 import "./swipe-back.css";
+import { noteAfter } from "../i18n/join";
 
 /**
  * The lockup with gradient ids of its own: the app's header holds another copy, and an id found first in a hidden one
@@ -313,7 +314,7 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
   const at = place().screen;
   if (!askSaidHere(target, at, ask ? str(ask.thread) || null : null)) return;
   if (!target || !ask) {
-    const heard = body ? `${text}. ${body}` : undefined;
+    const heard = body ? noteAfter(text, body) : undefined;
     // An ask the copy does not hold yet still goes once its ask is on screen (the Inbox), as its full toast would.
     if (id) {
       shownAsks.set(`push-ask-${id}`, { target: target!, thread: null });

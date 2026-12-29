@@ -6,9 +6,10 @@ import { allTargets, targetLabel } from "@pill/sync";
 import type { PlaceTargets, Row } from "@pill/sync";
 import { failoverCount, failoverWords, offeredChain } from "../thread/failover";
 import type { FailoverChain } from "../thread/failover";
+import { targetSaid } from "../thread/targetSaid";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/project";
-import { joinFacts } from "../i18n/join";
+import { bracketed, joinFacts } from "../i18n/join";
 
 const NONE: PlaceTargets = { groups: [], default: null, safest: null };
 
@@ -41,7 +42,7 @@ export function inheritedParts(targets: PlaceTargets | null, project: Row | null
   const at = own ?? (str(workspace?.default_target) || null);
   const label = targetLabel(targets ?? NONE, at);
   const chain = offeredChain(allTargets(targets ?? NONE), at);
-  return { word: own ? t("project.projectDefault") : t("project.w.workspaceDefault"), at: compactTarget(label), ...(chain ? { chain } : {}) };
+  return { word: own ? t("project.projectDefault") : t("project.w.workspaceDefault"), at: targetSaid(compactTarget(label)), ...(chain ? { chain } : {}) };
 }
 
 /**
@@ -51,7 +52,7 @@ export function inheritedParts(targets: PlaceTargets | null, project: Row | null
  */
 export const inheritedSaid = (i: Inherited, short = false): string => {
   const at = inheritedAt(i, short);
-  return at ? `${i.word} (${at})` : i.word;
+  return at ? bracketed(i.word, at) : i.word;
 };
 
 /** Where that is, by itself: `Cloud`, or a chain by its first and its count, `Home Sandbox, +3 failovers`. Empty when the targets don't name it. */

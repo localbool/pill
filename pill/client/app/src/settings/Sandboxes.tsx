@@ -803,7 +803,7 @@ export function sizeChips(p: Row, integrated: Row[]): MetaChipWords[] {
 }
 
 /** A size as a choice says it: `small, 2 vCPU, 4 GiB`. */
-const sizeName = (z: SandboxSize) => `${z.name}, ${z.vcpu} vCPU, ${z.ram_gb} GiB`;
+const sizeName = (z: SandboxSize) => [z.name, `${z.vcpu} vCPU`, `${z.ram_gb} GiB`].join(factComma());
 
 /**
  * "Max job size"'s choices: the standard size first (`""`, which clears the member's), then the rest in order, and a

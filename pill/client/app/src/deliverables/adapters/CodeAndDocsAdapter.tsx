@@ -1273,7 +1273,7 @@ function DiffView(props: DeliverableAdapterProps): JSX.Element {
               <Tool label={tr("deliverables.doc.split")} pressed={style() === "split"} onClick={() => setStyle("split")} />
             </span>
             <Show when={files().ok && (files() as { files: unknown[] }).files.length > 0}>
-              <span class="dla-readout">{`${(files() as { files: unknown[] }).files.length} ${(files() as { files: unknown[] }).files.length === 1 ? "file" : "files"}`}</span>
+              <span class="dla-readout">{((n: number) => tr(n === 1 ? "deliverables.count.fileOne" : "deliverables.count.fileMany", { n: String(n) }))((files() as { files: unknown[] }).files.length)}</span>
             </Show>
           </div>
           <Show

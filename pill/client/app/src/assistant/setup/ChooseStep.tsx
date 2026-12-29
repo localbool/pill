@@ -25,7 +25,7 @@ import { WORDS, cantRemove, foldedName, foldedNote, providerButton, providerHead
 import type { Entry, FoldedPlugin } from "./setupWords";
 import { t } from "../../i18n/t";
 import "../../i18n/catalogs/en/assistant";
-import { joinList } from "../../i18n/join";
+import { joinList, noteAfter } from "../../i18n/join";
 
 /**
  * An entry's mark: its package's own icon once made safe (plain shapes, a mask over the theme's ink, so it reads in
@@ -290,7 +290,7 @@ export function ChooseStep(props: {
             }
           >
             <p class="uw-lead" tabindex={-1} data-uw-focus="providers">
-              {providerHeading(svc().name)}.
+              {noteAfter(providerHeading(svc().name), "").trimEnd()}
             </p>
             <Show when={props.state.channel}>
               <Note icon="i-swap">{WORDS.switchNote}</Note>

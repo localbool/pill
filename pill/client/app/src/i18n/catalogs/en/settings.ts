@@ -1403,6 +1403,9 @@ export const settings = english("settings", {
   "multiSource.on2": "{label} on {from}",
 
   "resets.now": "Now",
+  "resets.allModels": "All models",
+  "resets.someModels": "Some models",
+  "resets.only": "{name} only",
   "resets.useResetNow": "Use the {scope} reset now",
   "resets.spendResetWhenBest": "Spend the {scope} reset when best",
   "resets.spendWhenBest": "Spend when best",

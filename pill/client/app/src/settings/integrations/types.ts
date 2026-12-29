@@ -276,9 +276,11 @@ export interface Entry {
   id: string;
   /** The manifest's own id (`dev.pill.github`). */
   manifestId: string;
-  /** What a member reads: `display_name ?? name`. */
+  /** What a member reads: `display_name ?? name`, in the app's language where it is no name of a brand's. */
   name: string;
   line: string;
+  /** The name and line as the manifest has them, in English: what is kept, compared or told an agent, and searched too. */
+  en?: { name: string; line: string };
   cat: CategoryId;
   group?: string;
   tier: Tier;

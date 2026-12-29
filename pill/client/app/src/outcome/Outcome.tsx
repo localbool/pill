@@ -45,7 +45,7 @@ import { type Stand, holder, openWaits, stand } from "./stand";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/outcomes";
-import { nameGap } from "../i18n/join";
+import { factGap, nameGap } from "../i18n/join";
 import { localeNow } from "../i18n/current";
 
 export { stand };
@@ -131,7 +131,7 @@ function Second(props: { i: Row; s: Stand }): JSX.Element {
             <ProjectMark project={project()} />
             <span>
               {str(project()?.name)}
-              <span class="xit">, {str(on()?.title)}</span>
+              <span class="xit">{factGap()}{str(on()?.title)}</span>
             </span>
           </span>
         </Show>
@@ -230,7 +230,7 @@ function Task(props: { i: Row; s: Stand; behind: number; part?: string | null })
     <Show when={phone() && past() > 0} fallback={<span class="l2">{words}</span>}>
       <span class="l2 tks">
         <Show when={says()}>
-          <span class="tkcut">{words},</span>
+          <span class="tkcut">{words}{factGap().trimEnd()}</span>
         </Show>
         <span class="tkkeep">{pastWords(past())}</span>
       </span>

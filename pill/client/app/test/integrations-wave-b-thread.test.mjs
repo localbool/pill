@@ -154,7 +154,8 @@ test("the setup card: Connect opens the sheet in place, for the thread's project
   assert.ok(src.includes("Not now") && src.includes('"Connected"') && src.includes('"Suggested integration"'));
   assert.ok(src.includes('state: "dismissed", open: false'), "Not now folds the card and keeps it folded");
   // Not now tells the agent no, as a message of the member's in the thread (8.1), through api.ts.
-  assert.match(src, /declineSuggestion\(props\.thread, either\(off\(\)\.map\(\(x\) => x\.name\)\)\)/);
+  // An agent reads it, so it is written in English whatever the app's language, names included.
+  assert.match(src, /declineSuggestion\(props\.thread, inEnglish\(\(\) => either\(off\(\)\.map\(inEnglishName\)\)\)\)/);
   const api = code("settings/integrations/api.ts");
   assert.ok(api.includes('call("thread.send", { thread, text: notNowSays(names) })'));
   assert.ok(api.includes("Not now. Carry on without ${names}, and don't suggest it again."));
