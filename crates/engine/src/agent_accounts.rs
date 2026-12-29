@@ -1647,6 +1647,13 @@ impl AgentAccounts {
         // the same blob. A wholesale replace would restore stale (or empty)
         // mcpOAuth from the target snapshot and force every MCP to re-auth.
         let was = self.read_claude_credentials(&claude.store).await;
+        // Nor from a file read in the Keychain's place: what it holds may be
+        // stale, and would be written over what the Keychain didn't show.
+        if let Some(warning) = &was.1 {
+            return Err(EngineError::Other(format!(
+                "Couldn't change Claude's login: {warning}"
+            )));
+        }
         let credentials = compose_claude_credentials(&slot.credentials, was.0.as_ref());
         let (oauth_account, user_id) = match &slot.claude_config {
             Some(cc) => (cc.get("oauthAccount").cloned(), cc.get("userID").cloned()),
@@ -1749,11 +1756,19 @@ impl AgentAccounts {
                         out
                     }
                 };
+                let Some(service) = &claude.store.keychain_service else {
+                    return Ok(());
+                };
                 // Its item is there now, whether or not it says so when asked again.
-                match &claude.store.keychain_service {
-                    Some(service) => keychain::write_credentials(service, &back.to_string()).await,
-                    None => Ok(()),
-                }
+                let put_back = keychain::write_credentials(service, &back.to_string()).await;
+                let Err(err) = put_back else {
+                    return Ok(());
+                };
+                // Rather than leave the new login there under the old one's
+                // name: without the item, Claude Code reads the file.
+                tracing::warn!(error = %err, "Claude login not put back in the Keychain; using Claude Code's credentials file");
+                keychain::delete_credentials(service).await?;
+                write_claude_creds_file(&claude.store, &back)
             }
         }
     }
@@ -4114,7 +4129,9 @@ impl AgentAccounts {
 // authorization, then `-w` for the secret) so a user denial is distinguishable
 // from "not logged in". Writes use `add-generic-password -U` (update in place).
 // Every call is bounded at 15s: an unanswered Keychain consent dialog blocks
-// `security` INDEFINITELY, and this runs on every list.
+// `security` INDEFINITELY, and this runs on every list. A read is then left to
+// its dialog, whose late "Always Allow" lets the next one through; a write or
+// a delete is ended, as it would be made after it was given up on.
 #[cfg(target_os = "macos")]
 mod keychain {
     use super::*;
@@ -4130,6 +4147,19 @@ mod keychain {
     /// test's.
     #[cfg(test)]
     pub(super) static SECURITY_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Has a change time out sooner; set and unset as [`SECURITY_OVERRIDE`] is.
+    #[cfg(test)]
+    pub(super) static CHANGE_TIMEOUT_OVERRIDE: std::sync::Mutex<Option<Duration>> =
+        std::sync::Mutex::new(None);
+
+    fn change_timeout() -> Duration {
+        #[cfg(test)]
+        if let Some(timeout) = *CHANGE_TIMEOUT_OVERRIDE.lock().unwrap() {
+            return timeout;
+        }
+        EXEC_TIMEOUT
+    }
 
     fn security_bin() -> std::path::PathBuf {
         #[cfg(test)]
@@ -4163,6 +4193,47 @@ mod keychain {
                 String::from_utf8_lossy(&out.stderr).to_string(),
             ),
             _ => (None, String::new(), "security timed out".into()),
+        }
+    }
+
+    /// Run what changes the Keychain: its exit code (`None`: never ran, or was
+    /// ended) and what it said. Past its time it is killed, and gone by the
+    /// time this returns, so that a dialog answered later changes nothing: the
+    /// caller has by then left the login under the name of the one before.
+    /// `security` itself saves the item once the dialog is answered, so none
+    /// is saved after it. One that was done just before says so by its code.
+    async fn change(args: &[&str]) -> (Option<i32>, String) {
+        use tokio::io::AsyncReadExt;
+        if crate::runner::is_cloud_platform() {
+            return (None, "a Cloud device has no keychain".into());
+        }
+        let child = tokio::process::Command::new(security_bin())
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            // Nor is it made for a caller that is gone.
+            .kill_on_drop(true)
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(err) => return (None, format!("security didn't start: {err}")),
+        };
+        let timeout = change_timeout();
+        let code = |ended: std::io::Result<std::process::ExitStatus>| ended.ok()?.code();
+        match tokio::time::timeout(timeout, child.wait()).await {
+            Ok(ended) => {
+                let mut said = Vec::new();
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = stderr.read_to_end(&mut said).await;
+                }
+                (code(ended), String::from_utf8_lossy(&said).into_owned())
+            }
+            Err(_) => {
+                let _ = child.start_kill();
+                let said = format!("no answer within {} seconds", timeout.as_secs());
+                (code(child.wait().await), said)
+            }
         }
     }
 
@@ -4250,7 +4321,7 @@ mod keychain {
     }
 
     pub(super) async fn write_credentials(service: &str, json: &str) -> Result<(), EngineError> {
-        let (ok, _, stderr) = exec(&[
+        let (code, stderr) = change(&[
             "add-generic-password",
             "-U",
             "-a",
@@ -4261,7 +4332,7 @@ mod keychain {
             json,
         ])
         .await;
-        if ok {
+        if code == Some(0) {
             Ok(())
         } else {
             Err(EngineError::Other(format!(
@@ -4279,9 +4350,9 @@ mod keychain {
     pub(super) async fn delete_credentials(service: &str) -> Result<(), EngineError> {
         let account = account();
         let args = ["delete-generic-password", "-a", &account, "-s", service];
-        match exec_code(&args).await {
-            (Some(0 | ITEM_NOT_FOUND), ..) => Ok(()),
-            (_, _, stderr) => Err(EngineError::Other(format!(
+        match change(&args).await {
+            (Some(0 | ITEM_NOT_FOUND), _) => Ok(()),
+            (_, stderr) => Err(EngineError::Other(format!(
                 "Keychain delete failed: {}",
                 if stderr.trim().is_empty() {
                     "unknown error"
@@ -5853,8 +5924,10 @@ mod tests {
     /// its dir besides: `silent` (its lookup fails, or never ends where that
     /// says `hang`), `denied` (the secret isn't shown), `readonly` (nothing is
     /// added or deleted, for what that says), `mutes` (it is `silent` once
-    /// something is added), `late` (what is added is said not to be). Every
-    /// verb it is given is in `verbs`.
+    /// something is added), `late` (what is added is said not to be), `asks`
+    /// (the verb it names waits until it is gone, as for a dialog's answer),
+    /// `then-asks` (what `asks` is once something is added). Every verb it is
+    /// given is in `verbs`.
     #[cfg(target_os = "macos")]
     struct FakeKeychain {
         dir: tempfile::TempDir,
@@ -5882,9 +5955,10 @@ mod tests {
                        [ \"$last\" = -w ] || exit 0\n\
                        [ ! -f denied ] && cat item; exit ;;\n\
                      esac\n\
+                     while grep -qs \"$verb\" asks; do sleep 0.05; done\n\
                      [ ! -f readonly ] || {{ cat readonly >&2; exit 1; }}\n\
                      case \"$verb\" in\n\
-                     add-generic-password) printf %s \"$last\" > item; [ ! -f mutes ] || : > silent; [ ! -f late ]; exit ;;\n\
+                     add-generic-password) printf %s \"$last\" > item; [ ! -f mutes ] || : > silent; [ ! -f then-asks ] || mv then-asks asks; [ ! -f late ]; exit ;;\n\
                      delete-generic-password) rm item || exit 44; exit ;;\n\
                      esac\nexit 1\n",
                     dir.path().display()
@@ -5914,6 +5988,30 @@ mod tests {
 
         fn unset(&self, name: &str) {
             std::fs::remove_file(self.at(name)).unwrap();
+        }
+
+        /// Has a change that `asks` be given up on after a second.
+        fn hurry(&self) {
+            *keychain::CHANGE_TIMEOUT_OVERRIDE.lock().unwrap() = Some(Duration::from_secs(1));
+        }
+
+        /// Answer what `asks`, and give whatever still waits for it the time
+        /// to be done.
+        async fn answer_late(&self) {
+            self.unset("asks");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
+        /// Have `acct-a` live by the identity file, and `acct-b` saved.
+        fn live_beside_saved(&self) -> (serde_json::Value, Slot) {
+            let identity = serde_json::json!({
+                "oauthAccount": { "accountUuid": "acct-a", "emailAddress": "a@example.com" }
+            });
+            std::fs::write(&self.config.claude_config_file, identity.to_string()).unwrap();
+            let expires = now_ms() + 3_600_000;
+            let slot = login_tests::claude_slot("acct-b", "b@example.com", "rt-b", expires);
+            self.accounts.write_slot(&slot).unwrap();
+            (identity, slot)
         }
 
         /// What the item and the credentials file hold.
@@ -5948,6 +6046,7 @@ mod tests {
     impl Drop for FakeKeychain {
         fn drop(&mut self) {
             *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+            *keychain::CHANGE_TIMEOUT_OVERRIDE.lock().unwrap() = None;
         }
     }
 
@@ -6049,6 +6148,123 @@ mod tests {
         fake.replace_in_vain(&was, &keychain_login("new")).await;
         assert!(fake.at("silent").exists(), "it was written");
         assert_eq!(fake.held(), [Some(old), None]);
+    }
+
+    /// A switch refused because the Keychain's dialog wasn't answered in time
+    /// isn't made by an answer that comes later: the login of now keeps its
+    /// tokens, there and in its slot.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_switch_given_up_on_is_not_made_by_a_late_answer() {
+        let fake = FakeKeychain::new().await;
+        let old = keychain_login("old");
+        fake.set("item", &old);
+        let (identity, slot) = fake.live_beside_saved();
+        fake.set("asks", "add-generic-password");
+        fake.hurry();
+        let refused = fake.accounts.activate(HarnessId::ClaudeCode, &slot.id);
+        let err = refused.await.unwrap_err().to_string();
+        assert!(err.contains("no answer within 1 seconds"), "{err}");
+        fake.answer_late().await;
+        assert_eq!(fake.held(), [Some(old.clone()), None]);
+        assert_eq!(read_json(&fake.config.claude_config_file), Some(identity));
+        *lock(&fake.accounts.inner.claude_credentials) = None;
+        fake.accounts.list(false).await.unwrap();
+        let id = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+        let saved = fake.accounts.read_slot(HarnessId::ClaudeCode, &id).unwrap();
+        assert_eq!(saved.credentials, old);
+        // Asked again and answered, it is made.
+        let switched = fake.accounts.activate(HarnessId::ClaudeCode, &slot.id);
+        switched.await.unwrap();
+        let [item, _] = fake.held();
+        assert_eq!(item.unwrap()["claudeAiOauth"]["refreshToken"], "rt-b");
+    }
+
+    /// Nor is an item made beside the file that was written in its place, or
+    /// one deleted that was said to have stayed.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_keychain_change_given_up_on_is_not_made_later() {
+        let fake = FakeKeychain::new().await;
+        fake.hurry();
+        let claude = fake.accounts.lock_claude().await.unwrap();
+        let new = keychain_login("new");
+        fake.set("asks", "add-generic-password");
+        let written = fake.accounts.write_claude_credentials(&claude, &new).await;
+        assert!(matches!(written, Ok(ClaudeCredsTarget::File)));
+        fake.answer_late().await;
+        assert_eq!(fake.held(), [None, Some(new.clone())]);
+
+        fake.set("item", &new);
+        fake.set("asks", "delete-generic-password");
+        let refused = fake.accounts.remove_claude_credentials(&claude).await;
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("Keychain delete failed: no answer"), "{err}");
+        fake.answer_late().await;
+        assert_eq!(fake.held(), [Some(new), None]);
+    }
+
+    /// A login the Keychain won't take back goes in the file, and the new one
+    /// out of the Keychain: it isn't left there under the old one's name.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_login_the_keychain_does_not_take_back_goes_in_the_file() {
+        let fake = FakeKeychain::new().await;
+        let old = keychain_login("old");
+        fake.set("item", &old);
+        fake.set("then-asks", "add-generic-password");
+        fake.hurry();
+        let store = fake.config.claude_store();
+        let was = fake.accounts.read_claude_credentials(&store).await;
+        assert_eq!(was, (Some(old.clone()), None));
+        fake.replace_in_vain(&was, &keychain_login("new")).await;
+        fake.answer_late().await;
+        assert_eq!(fake.held(), [None, Some(old.clone())]);
+        let read = fake.accounts.read_claude_credentials(&store).await;
+        assert_eq!(read, (Some(old), None));
+    }
+
+    /// A switch or a re-login with a file read in the Keychain's place would
+    /// put the file's stale MCP logins over the Keychain's: it is refused, and
+    /// nothing is changed.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_switch_is_refused_where_the_keychain_does_not_show_its_login() {
+        for (flag, stale) in [
+            ("denied", true),
+            ("denied", false),
+            ("silent", true),
+            ("silent", false),
+        ] {
+            let fake = FakeKeychain::new().await;
+            let live = keychain_login("live");
+            let old = serde_json::json!({ "claudeAiOauth": {}, "mcpOAuth": "stale" });
+            fake.set("item", &live);
+            if stale {
+                fake.write_file(&old);
+            }
+            let (identity, slot) = fake.live_beside_saved();
+            fake.set(flag, "");
+            let expires = now_ms() + 3_600_000;
+            let again = login_tests::claude_slot("acct-a", "a@example.com", "rt-a", expires);
+            let switched = fake
+                .accounts
+                .activate(HarnessId::ClaudeCode, &slot.id)
+                .await;
+            let adopted = fake.accounts.adopt_if_live(&again).await;
+            for refused in [switched.err(), adopted.err()] {
+                let err = refused.expect(flag).to_string();
+                assert!(
+                    err.contains("Couldn't change Claude's login"),
+                    "{flag}: {err}"
+                );
+            }
+            let left = [Some(live), stale.then_some(old)];
+            assert_eq!(fake.held(), left, "{flag}");
+            assert_eq!(read_json(&fake.config.claude_config_file), Some(identity));
+            let verbs = std::fs::read_to_string(fake.at("verbs")).unwrap();
+            assert!(!verbs.contains("add-generic-password"), "{flag}: {verbs}");
+        }
     }
 
     /// The file goes though the Keychain won't delete its item, which is said.
@@ -7065,7 +7281,7 @@ mod login_tests {
         (url, hits)
     }
 
-    fn claude_slot(uuid: &str, email: &str, refresh: &str, expires_at: i64) -> Slot {
+    pub(super) fn claude_slot(uuid: &str, email: &str, refresh: &str, expires_at: i64) -> Slot {
         Slot {
             id: slot_id_for(HarnessId::ClaudeCode, uuid),
             harness: HarnessId::ClaudeCode,
