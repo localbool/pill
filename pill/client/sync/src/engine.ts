@@ -4403,9 +4403,10 @@ export class Engine {
   }
 
   /**
-   * Tells the page how the line and the copy stand. `caughtUp`, `first` and `core` are said only once the rest of the
-   * device's copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not
-   * because the hub holds none. A status that begins to say any of them goes after every value it speaks for.
+   * Tells the page how the line and the copy stand. `caughtUp` and `first` are said only once the rest of the device's
+   * copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not because
+   * the hub holds none. `core` goes by its own kinds alone (`coreWhole`), so it may be said while the rest left at the
+   * start is still being read. A status that begins to say any of them goes after every value it speaks for.
    */
   private status(why?: string) {
     const caughtUp = this.whole && this.caughtUp;
