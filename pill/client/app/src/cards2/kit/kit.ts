@@ -50,38 +50,61 @@ const span = (e: Element) => {
  * Sizes each figure to what holds it (`--fit`) where that is less than its page's width: another beside it, a column of
  * its own. Each is first as large as it would be alone; those on a line that runs past what holds it, or over one
  * another, are then made smaller together, by how wide they are drawn and not by what was reckoned, and looked at again.
+ *
+ * Before that all are tried at their least, once: what runs over even then (a number in a ring, one drawn up over a
+ * gauge, a banner out to the page's edges) is as its page means it, no size of theirs mends it, and it is let be. Nor is
+ * a box that scrolls sideways asked, or anything round it: what is in it may be as wide as it likes.
  */
 const fit = () => {
   const all = [...document.querySelectorAll<PillFigure>("pill-figure")];
-  for (const f of all) f.style.removeProperty("--fit");
-  for (let turn = 0; turn < 6; turn++) {
+  const size = (to: string) => all.forEach((f) => f.style.setProperty("--fit", to));
+  // By a figure and what holds it: how far its line runs past the sides, and over itself; and which of them are let be.
+  const first = new Map<string, number>();
+  const letBe = new Set<string>();
+  size("");
+  for (let turn = 0; turn < 8; turn++) {
     const less = new Map<PillFigure, number>();
     const by = (f: PillFigure, part: number) => less.set(f, Math.min(less.get(f) ?? 1, Math.max(0, part)));
-    for (const f of all) {
+    all.forEach((f, n) => {
       const at = span(f);
       const mid = (at.t + at.b) / 2;
       const beside = (s: { l: number; r: number; t: number; b: number }) => s.r > s.l && s.t < mid && s.b > mid;
-      if (!beside(at)) continue;
+      if (!beside(at)) return;
       // Wider than its own box, which is its column's where it stands in a grid.
       const past = at.r - f.getBoundingClientRect().right;
       if (past > 0.5) by(f, 1 - (past + 0.5) / (at.r - at.l));
+      let up = 0;
       for (let a = f.parentElement; a && a !== root; a = a.parentElement) {
         const own = getComputedStyle(a);
+        up++;
         if (/^(inline|contents)$/.test(own.display)) continue;
+        if (a !== document.body && /auto|scroll/.test(own.overflowX)) break;
         const box = a.getBoundingClientRect();
         const line = [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(span).filter(beside).sort((x, y) => x.l - y.l);
-        // Past its near side and its far side; then over the one before.
-        let over = Math.max(0, box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - Math.min(...line.map((s) => s.l)));
-        over += Math.max(0, Math.max(...line.map((s) => s.r)) - (box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight)));
-        line.forEach((s, i) => (over += i ? Math.max(0, line[i - 1]!.r - s.l) : 0));
-        if (over <= 0.5) continue;
-        const those = all.filter((o) => a!.contains(o) && beside(span(o)));
-        const part = 1 - (over + 0.5) / those.reduce((wide, o) => wide + span(o).r - span(o).l, 0);
-        for (const o of those) by(o, part);
+        // Past its near side and its far side; and over the one before.
+        const sides = Math.max(0, box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - Math.min(...line.map((s) => s.l))) + Math.max(0, Math.max(...line.map((s) => s.r)) - (box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight)));
+        const laps = line.reduce((sum, s, i) => sum + (i ? Math.max(0, line[i - 1]!.r - s.l) : 0), 0);
+        let over = 0;
+        [sides, laps].forEach((far, i) => {
+          const which = `${n} ${up} ${i}`;
+          if (!turn) first.set(which, far);
+          // At their least: past a side by most of what it was, or still over one another at all.
+          if (turn === 1 && far > Math.max(0.5, i ? 0 : (first.get(which) ?? 0) / 2)) letBe.add(which);
+          if (!letBe.has(which)) over += far;
+        });
+        if (over > 0.5) {
+          const those = all.filter((o) => a!.contains(o) && beside(span(o)));
+          const part = 1 - (over + 0.5) / those.reduce((wide, o) => wide + span(o).r - span(o).l, 0);
+          for (const o of those) by(o, part);
+        }
+        // Nothing of it is seen past a box that cuts it off.
+        if (/hidden|clip/.test(own.overflowX)) break;
       }
-    }
-    if (!less.size) return;
-    for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
+    });
+    if (turn === 1) size("");
+    else if (!less.size) return;
+    else if (!turn) size("0px");
+    else for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
   }
 };
 // Once a frame for all of them: what a page said of its figures, then their room. By a timer where no frame comes: one

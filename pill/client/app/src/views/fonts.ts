@@ -61,7 +61,8 @@ export function sansFont(most = 1500): Promise<string> {
     if (rule === null) sans = null;
     return rule ?? "";
   });
-  return Promise.race([sans, new Promise<string>((done) => setTimeout(() => done(""), most))]);
+  let late: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([sans, new Promise<string>((done) => (late = setTimeout(() => done(""), most)))]).finally(() => clearTimeout(late));
 }
 
 /** How the hub starts every card's page (`cards::app::with_bridge`): its doctype, then its policy, whole. */

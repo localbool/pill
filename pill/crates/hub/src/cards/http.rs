@@ -458,7 +458,7 @@ fn rewrite_patterns() -> &'static Rewrite {
 /// doctype and `<html>` come before that tag; anything else has opened the
 /// head by itself, and a `<head>` said later (in a script's string, a
 /// comment, a title) is none.
-fn start_of(page: &str) -> (Option<usize>, Option<usize>) {
+pub(super) fn start_of(page: &str) -> (Option<usize>, Option<usize>) {
     let named = |rest: &str, tag: &str| rest.get(..tag.len()).is_some_and(|t| t.eq_ignore_ascii_case(tag)) && rest[tag.len()..].starts_with([' ', '\t', '\n', '\r', '\x0c', '/', '>']);
     // A tag's own `>`, not one in an attribute's quotes.
     let tag_end = |rest: &str| {
@@ -488,7 +488,9 @@ fn start_of(page: &str) -> (Option<usize>, Option<usize>) {
             } else if said.starts_with("->") {
                 Some(5)
             } else {
-                ["-->", "--!>"].iter().filter_map(|mark| said.find(mark).map(|i| 4 + i + mark.len() - 1)).min()
+                // Each `>` once, by what stands before it: a page may start with any number of comments, each looked no
+                // further into than its own end.
+                said.bytes().enumerate().find(|&(i, b)| b == b'>' && (said[..i].ends_with("--") || said[..i].ends_with("--!"))).map(|(i, _)| 4 + i)
             }
         } else if rest.starts_with("<!") || rest.starts_with("<?") {
             rest.find('>')
@@ -517,8 +519,10 @@ fn start_of(page: &str) -> (Option<usize>, Option<usize>) {
 /// card kit ([`super::app::KIT`]) after that. The policy a page is held to
 /// here is the relay's own header, there before any of it (`PAGE_POLICY` is
 /// for the app's frame: it would stop the helper's own post). A page with
-/// the kit has a doctype whatever it was sent with, as in the app
-/// ([`super::app::PAGE_HEAD`]); any other keeps the one it has, or none.
+/// the kit starts with ours, as in the app ([`super::app::PAGE_HEAD`]): one
+/// of its own after that is ignored, so an old one, or one said too late,
+/// does not have it drawn by older rules. Any other keeps the one it has, or
+/// none.
 pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option<&str>, key: Option<&str>) -> String {
     let p = rewrite_patterns();
     let generic = card.locked() || card.og_mode == CardOgMode::Minimal;
@@ -561,7 +565,7 @@ pub fn rewrite_html(html: &str, card: &Card, tags: &str, base: &str, cap: Option
         (None, Some(at)) => page.insert_str(at, &format!("\n<head>\n{put}</head>\n")),
         (None, None) => page.insert_str(0, &format!("<head>\n{put}</head>\n")),
     }
-    if kit && doctype.is_none() {
+    if kit {
         page.insert_str(0, super::app::PAGE_HEAD);
     }
     page

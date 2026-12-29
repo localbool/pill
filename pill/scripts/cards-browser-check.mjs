@@ -99,11 +99,11 @@ const elsewhere = http.createServer((_req, res) => res.writeHead(200, { "content
 await new Promise((done) => elsewhere.listen(0, "127.0.0.1", done));
 const elsewhereOrigin = `http://127.0.0.1:${elsewhere.address().port}`;
 
-/** One scenario in a fresh context: `run(page, context, record)` throws on a failed check. */
-async function scenario(browser, browserName, config, name, run) {
+/** One scenario in a fresh context (`as`: what device it is on): `run(page, context, record)` throws on a failed check. */
+async function scenario(browser, browserName, config, name, run, as = {}) {
   const record = { browser: browserName, config, card: name, checks: [], errors: [], warnings: [], failed: [], violations: [] };
   results.push(record);
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, ...as });
   const page = await context.newPage();
   await page.addInitScript(() => {
     window.__violations = [];
@@ -225,10 +225,6 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
         check(got.rolls && got.tabs === 3 && got.figure === "AED 491,638", `${scheme}: a figure and tabs (${got.figure}, ${got.tabs})`);
         check(got.name === "Savings plan" && got.mode === "CSS1Compat" && !/maximum-scale|user-scalable/.test(got.zoom), `${scheme}: its name first, drawn by the standards, free to be zoomed (${got.name}, ${got.mode}, ${got.zoom})`);
         check(got.at === 390 && got.wide <= 390, `${scheme}: as wide as the phone (${got.wide} of ${got.at})`);
-        if (process.env.CARDS_SHOTS && config === "cards-origin") {
-          await sleep(600);
-          await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-${scheme}.png` });
-        }
       }
       // On a computer it is a card, 480px wide, on a ground of its own.
       await page.setViewportSize({ width: 1280, height: 900 });
@@ -249,6 +245,22 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
       await page.locator("#go").click();
       check(await waitForAction(cards.public_kit, choice), "its action reached the hub");
     });
+
+    // The same page on a phone, by a finger: a finger's sizes, and pictures of what a phone gets. Playwright's Firefox is no phone.
+    if (browserName !== "firefox") await scenario(browser, browserName, config, "public page with the card kit, by a finger", async (page, _context, check) => {
+      for (const scheme of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        if (scheme === "dark") await open(page, check, url(cards.public_kit), origin, cards.public_kit);
+        await page.waitForFunction(() => document.querySelector("pill-figure")?.getAttribute("aria-label") === "AED 491,638", null, { timeout: 5_000 }).catch(() => {});
+        await sleep(600);
+        const got = await page.evaluate(() => ({ finger: matchMedia("(pointer: coarse)").matches, tabs: document.querySelector("pill-tabs").getBoundingClientRect().height, button: document.querySelector("#go").getBoundingClientRect().height, wide: document.documentElement.scrollWidth, at: innerWidth }));
+        check(got.finger && got.tabs === 44 && got.button >= 44, `${scheme}: a finger's sizes (${JSON.stringify(got)})`);
+        check(got.at === 390 && got.wide <= 390, `${scheme}: as wide as the phone (${got.wide} of ${got.at})`);
+        if (process.env.CARDS_SHOTS && config === "cards-origin") await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-touch-${scheme}.png` });
+      }
+      await page.locator("pill-tabs button").first().tap();
+      check(await page.waitForFunction(() => document.querySelector("pill-figure").getAttribute("aria-label") === "AED 209,310", null, { timeout: 5_000 }).then(() => true, () => false), "a tab tapped draws it again");
+    }, { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 
     // The unlock cookie is Secure. Over plain http Chromium keeps it (for a
     // host it takes for local); WebKit keeps none, and Firefox's rules for

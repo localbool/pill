@@ -46,6 +46,7 @@ html:where([data-alone]) { background: var(--card); }
   .stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
   .row:has(> :is(input[type="range"], pill-chart)) { align-items: center; }
+  .row:has(> pill-figure + pill-figure, > * + * pill-figure) { gap: 28px; }
   .num, output { font-variant-numeric: tabular-nums; font-weight: 600; }
   .up { color: var(--up); }
   .down { color: var(--down); }

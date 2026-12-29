@@ -7,7 +7,8 @@
 // not only what is said: the ground behind the words, by its pixels. Then that
 // the page's own sheet wins on what it wrote itself and takes nothing from what
 // the kit draws; that figures side by side on a phone neither overlap nor leave
-// the page; and that a hand on a chart reads its values.
+// the page, and keep their size where no smaller one would help; and that a
+// hand on a chart reads its values.
 //   node card-kit-frame-check.mjs <pill folder>
 // With CARDS_SHOTS=<folder>, pictures go there. Exits 1 on any failure.
 import { readFileSync } from "node:fs";
@@ -84,6 +85,26 @@ const PAIRS = {
   row: `<body class="stack"><div class="row">${A}${B}</div></body>`,
   "row of two": `<body class="stack"><div class="row"><div>${A}<p class="soft">a month</p></div><div>${B}<p class="soft">in all</p></div></div></body>`,
   "right to left": `<html dir="rtl"><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body></html>`,
+  "a banner out to the page's edges": `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "a banner as wide as the page's window": `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+  "a box that cuts off what is past it": `<body class="stack"><div style="overflow:hidden;border-radius:16px"><div class="row"><div>${A}</div><div>${B}</div></div></div></body>`,
+};
+// What runs past its room or over another whatever its figures' size, as its page means it to: they keep the size they have
+// alone. `[the size, the page]`.
+const MID = `<pill-figure class="mid" currency="AED" value="1240"></pill-figure>`;
+const ring = (at) => `<svg viewBox="0 0 120 120" width="120" height="120" style="${at}"><circle cx="60" cy="60" r="54" fill="none" stroke="var(--blue)" stroke-width="10"></circle></svg>`;
+const tiles = (figure, wide) => `<body class="stack"><div style="display:flex;gap:12px;overflow-x:auto">${[1, 2, 3, 4].map(() => `<div style="flex:none;${wide}padding:12px;border-radius:16px;background:var(--raised)">${figure}<p class="soft">a month</p></div>`).join("")}</div></body>`;
+const KEPT = {
+  "a number in a ring, in one cell of a grid": [24, `<body class="stack"><div style="display:grid;place-items:center">${ring("grid-area:1/1")}<div style="grid-area:1/1">${MID}</div></div></body>`],
+  "a figure itself in that cell, at its end": [24, `<body class="stack"><div style="display:grid;place-items:center end">${ring("grid-area:1/1")}${MID.replace("class", 'style="grid-area:1/1" class')}</div></body>`],
+  "a number drawn up over a gauge": [24, `<body class="stack"><div>${ring("display:block;margin:0 auto")}<div style="margin-top:-72px;text-align:center">${MID}</div></div></body>`],
+  "a row of tiles that scrolls sideways": [24, tiles(MID, "width:140px;")],
+  "a row of tiles that scrolls sideways, each as wide as its words": [24, tiles(MID, "")],
+  "a row of large tiles that scrolls sideways": [46, tiles(A, "")],
+  "a wide table in a box that scrolls": [24, `<body class="stack"><div style="overflow-x:auto"><table style="width:900px"><tr><td>${MID}</td><td>one</td><td>two</td></tr></table></div></body>`],
+  "one in a banner out to the page's edges": [46, `<body class="stack"><div style="margin:0 -18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
+  "one in a banner as wide as the page's window": [46, `<body class="stack"><div style="width:100vw;margin-left:-18px;padding:12px 18px;background:var(--raised)">${A}</div></body>`],
+  "a number in a ring, placed over it": [24, `<body class="stack"><div style="position:relative;width:120px;height:120px">${ring("display:block")}<div style="position:absolute;inset:0;display:grid;place-items:center">${MID}</div></div></body>`],
 };
 
 let failed = 0;
@@ -158,6 +179,15 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
       if (what === "columns") await shot("two-figures");
     }
+    for (const [what, [size, html]] of Object.entries(KEPT)) {
+      frame = await put(page, html, { width: 390 });
+      const sizes = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
+      check(sizes.length > 0 && sizes.every((s) => s === size), `${what}: ${size}px, as alone (${sizes})`);
+    }
+    // Four in columns too narrow for them at any size: as small as they go, not drawn over one another.
+    frame = await put(page, `<body><div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px">${`<div>${A}</div>`.repeat(4)}</div></body>`, { width: 300 });
+    const least = await frame.evaluate(() => [...document.querySelectorAll("pill-figure")].map((f) => parseFloat(getComputedStyle(f).fontSize)));
+    check(least.every((s) => s === 11), `four in columns narrower than they can be: their least (${least})`);
     frame = await put(page, `<body class="stack"><div><pill-figure id="f" currency="AED" value="446400"></pill-figure></div><table style="width:900px"><tr><td>wide</td></tr></table></body>`, { width: 390 });
     check((await frame.evaluate(() => getComputedStyle(document.getElementById("f")).fontSize)) === "46px", "one alone is as large as ever, whatever else on the page is too wide");
     frame = await put(page, `<body class="stack"><div style="text-align:right"><pill-figure currency="AED" value="446400"></pill-figure></div></body>`, { width: 390 });

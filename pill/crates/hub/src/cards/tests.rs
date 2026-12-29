@@ -1962,12 +1962,24 @@ async fn at_its_link_what_the_hub_puts_in_goes_in_the_pages_own_head() {
         for (at, kit) in [None, Some(CARD_KIT)].into_iter().enumerate() {
             let c = with_page(&cards, (n * 2 + at) as u8 + 1, page_with(kit), "index", html).await;
             let page = text(&cards.serve(get(&c.token, "/")).await);
+            // One with the kit has our own doctype before all of it, as in the app.
+            let page = if kit.is_some() { page.strip_prefix(app::PAGE_HEAD).expect("our doctype first") } else { &page };
             assert!(page.starts_with(before) && page.ends_with(after), "{kit:?} {html}: {page}");
             assert!(page[before.len()..].starts_with("<meta") || page[before.len()..].starts_with("<title"), "{html}");
             assert_eq!(page.contains(app::KIT), kit.is_some());
         }
     }
-    // With no doctype a page with the kit is given one, as in the app; any other is drawn as it always was.
+    // An old doctype, or one said too late to count, does not keep a page with the kit from being drawn by the standards.
+    let old = "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">";
+    for (n, html) in [format!("{old}<html><head></head><p>x</p></html>"), format!("<html>{old}<head></head><p>x</p></html>")].iter().enumerate() {
+        for (at, kit) in [None, Some(CARD_KIT)].into_iter().enumerate() {
+            let c = with_page(&cards, (n * 2 + at) as u8 + 51, page_with(kit), "index", html).await;
+            let page = text(&cards.serve(get(&c.token, "/")).await);
+            let head = format!("{}{}\n", if kit.is_some() { app::PAGE_HEAD } else { "" }, html.split_once("</head>").unwrap().0);
+            assert!(page.starts_with(&head) && page.ends_with("</head><p>x</p></html>"), "{kit:?} {html}: {page}");
+        }
+    }
+    // With no doctype too it is given one; any other page is drawn as it always was.
     for (n, html) in ["<pill-figure value=\"1\"></pill-figure><table></table>", "<script>var a=\"<head>\"</script><p>x</p>", "<!-- never closed <head><p>x</p>", "<html><p>x</p></html>", ""].into_iter().enumerate() {
         for (at, kit) in [None, Some(CARD_KIT)].into_iter().enumerate() {
             let c = with_page(&cards, (n * 2 + at) as u8 + 21, page_with(kit), "index", html).await;
@@ -1978,6 +1990,27 @@ async fn at_its_link_what_the_hub_puts_in_goes_in_the_pages_own_head() {
     let c = with_page(&cards, 41, page_with(Some(CARD_KIT)), "index", "<html><head><title>t</title></head></html>").await;
     assert!(text(&cards.serve(get(&c.token, "/")).await).starts_with("<!doctype html><html><head>\n"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A page's start is read once through, however many comments it starts
+/// with: this is done at each visit to a public link. One that was looked
+/// through to its end for each comment took half a minute over the first.
+#[test]
+fn a_page_that_starts_with_many_comments_is_read_once_through() {
+    for (comment, many) in [("<!---->", 100_000), ("<!-- a - -- b --->", 50_000), ("<!--x--!>", 50_000), ("<!--->\n", 50_000)] {
+        let html = format!("{}<!doctype html><html><head><title>t</title></head></html>", comment.repeat(many));
+        let started = std::time::Instant::now();
+        let (doctype, head) = http::start_of(&html);
+        let took = started.elapsed();
+        assert_eq!(doctype.map(|at| &html[at..at + 6]), Some("<html>"), "{comment}");
+        assert_eq!(head.map(|at| &html[at..at + 7]), Some("<title>"), "{comment}");
+        assert!(took < std::time::Duration::from_secs(2), "{many} of {comment} took {took:?}");
+    }
+    // Where a comment ends, as a browser has it, dashes that overlap too; one that never does holds the rest.
+    for (html, rest) in [("<!----><head>|", "|"), ("<!-----><head>|", "|"), ("<!----!><head>|", "|"), ("<!-- a ---!><head>|", "|"), ("<!--é--><head>|", "|"), ("<!--!><head>--><head>|", "|"), ("<!---!><head>--><head>|", "|"), ("<!-- -> <head> -- > --><head>|", "|")] {
+        assert_eq!(http::start_of(html).1.map(|at| &html[at..]), Some(rest), "{html}");
+    }
+    assert_eq!(http::start_of("<!-- --! > <head>"), (None, None));
 }
 
 /// The kit is one sheet and one script, whole: nothing in either ends its

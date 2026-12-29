@@ -116,6 +116,28 @@ test("the app gives such a page its typeface right after the policy, never befor
   for (const other of ["", "<p>x</p>", `<!doctype html><p>x</p>${POLICY}`, ` ${page}`, `<!doctype html><meta charset="utf-8">${POLICY}`]) assert.equal(afterPolicy(other, rule), other);
 });
 
+test("a typeface that comes in time leaves no timer waiting; one that does not leaves the page as it is", async () => {
+  const { sansFont } = await load("views/fonts");
+  const real = { fetch: globalThis.fetch, set: globalThis.setTimeout, clear: globalThis.clearTimeout };
+  const left = new Set();
+  let come;
+  globalThis.fetch = () => new Promise((ok) => (come = () => ok({ ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer })));
+  globalThis.setTimeout = (run, ms) => { const t = real.set(() => { left.delete(t); run(); }, ms); left.add(t); return t; };
+  globalThis.clearTimeout = (t) => { left.delete(t); real.clear(t); };
+  try {
+    assert.equal(await sansFont(20), "", "not within its time");
+    const second = sansFont(60_000);
+    assert.equal(left.size, 1);
+    come();
+    assert.match(await second, /^@font-face\{font-family:"Instrument Sans";/);
+    assert.equal(left.size, 0, "its timer is put away");
+    assert.match(await sansFont(60_000), /^@font-face/, "kept for the next");
+    assert.equal(left.size, 0);
+  } finally {
+    Object.assign(globalThis, { fetch: real.fetch, setTimeout: real.set, clearTimeout: real.clear });
+  }
+});
+
 test("a figure's sign is a currency's own, never something every object has; its width is measured once for the app and the kit", async () => {
   const { ems, said: words, signOf } = await load("cards2/num");
   for (const name of ["toString", "constructor", "__proto__", "hasOwnProperty"]) assert.deepEqual(signOf(name), { sign: "", code: name });
