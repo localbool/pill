@@ -557,11 +557,14 @@ test("Status: Memory's lag, a Fix on what is wrong opening a template thread; Me
     await app.run(`[...${CHOOSE}.querySelectorAll('.uw-more-plugins .u-row')].find((r) => r.querySelector('.u-row-n')?.textContent.trim() === 'Attach a plugin').click()`);
     await app.until(`!!${DRAWER}?.querySelector('form.apf')`);
     assert.equal(await app.run(`!!${DRAWER}.querySelector('form.apf [role=switch]')`), false, "no heavy jobs on a channel");
-    // Another folder, when the hub found plugins to pick from.
-    await app.until(`!!${DRAWER}.querySelector('form.apf input')`);
-    await app.run(`${DRAWER}.querySelector('form.apf input[type=radio][value=""]')?.click()`);
-    await app.until(`!!${DRAWER}.querySelector('form.apf input:not([type=radio])')`);
-    await app.run(type(`${DRAWER}.querySelector('form.apf input:not([type=radio])')`, "relative/path"));
+    // Name is there from the start; Folder, or the plugins to pick from (Another folder among them), only once the hub
+    // says what it found (`plugins.available`). So Folder is found by its label, never as the form's first input.
+    const FOLDER = `[...${DRAWER}.querySelectorAll('form.apf .stfr')].find((r) => r.querySelector('.kl')?.textContent.trim() === 'Folder')?.querySelector('input')`;
+    const ANOTHER = `${DRAWER}.querySelector('form.apf input[type=radio][value=""]')`;
+    await app.until(`!!(${FOLDER} || ${ANOTHER})`, 30_000);
+    await app.run(`${ANOTHER}?.click()`);
+    await app.until(`!!${FOLDER}`);
+    await app.run(type(FOLDER, "relative/path"));
     await app.run(click(DRAWER, "Validate"));
     await app.until(`!!${DRAWER}.querySelector('.apc li.bad')`, 30_000);
     assert.equal(await app.run(`${button(DRAWER, "Attach")}.disabled`), true);

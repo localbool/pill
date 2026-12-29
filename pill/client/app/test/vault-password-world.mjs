@@ -109,6 +109,10 @@ export const lit = (app, mode) => app.run(`(document.documentElement.dataset.mod
  * Those it says nothing on, or draws a ring on; none is right.
  */
 export async function focusFaults(app, sels) {
+  // The page has the focus whatever the window has, and Tab starts from one of these: from nowhere it can leave the
+  // page for the browser's own controls, and then `:focus-visible` matches nothing here.
+  await app.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+  await app.run(`(document.querySelector(${J(sels[0])})?.focus(), true)`);
   // A key pressed: the focus moved after it is the keyboard's (`:focus-visible`).
   for (const kind of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type: kind, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
   const at = (sel) => `(() => { const e = document.querySelector(${J(sel)}); const b = e.closest(".vpf-box"); const of = (x) => { const s = getComputedStyle(x); return [s.backgroundColor, s.color].join(" "); }; return of(e) + (b && e.matches("input") ? " " + of(b) : ""); })()`;
