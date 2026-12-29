@@ -6,7 +6,7 @@
 //! runs, its arguments and whether it is refused.
 //!
 //! A model sends `tool_run` in more shapes than it is taught (Hill-Climb
-//! Wave 5A): `arguments` for `args`, its harness's prefixes on the name
+//! Wave 5A): `input` or `arguments` for `args`, its harness's prefixes on the name
 //! (`mcp__pill__wiki_read`, `mcp_pill_wiki_read`, `pill.wiki_read`,
 //! `pill:wiki_read`), `.` for `_`, `tool_run` of
 //! `tool_run` (at most [`RUN_DEPTH`] deep), and the whole call written into
@@ -224,11 +224,15 @@ pub fn run_shape(tool: Option<&str>) -> String {
     format!("{{\"name\": \"{}\", \"args\": {{...}}}}", tool.unwrap_or("<tool>"))
 }
 
-/// The key one `tool_run` level's arguments are under: `args`, or
-/// `arguments` where a model sent that (and no `args`). None: neither (or
-/// both `null`).
+/// A harness's own word for a tool's arguments, sent for `args` (Hill-Climb
+/// Wave 9A).
+const INPUT: &str = "input";
+
+/// The key one `tool_run` level's arguments are under: `args`, else
+/// [`INPUT`], else `arguments`, the first that is there and not `null`.
+/// None: none of them is.
 fn args_key(arguments: &Value) -> Option<&'static str> {
-    ["args", "arguments"].into_iter().find(|key| arguments.get(key).is_some_and(|args| !args.is_null()))
+    ["args", INPUT, "arguments"].into_iter().find(|key| arguments.get(key).is_some_and(|args| !args.is_null()))
 }
 
 /// The object `text` is the JSON of, for `args` sent as text: read once, and
@@ -269,8 +273,8 @@ pub fn text_refused(name: &str) -> String {
     format!("`tool_run`'s `args` for `{name}` must be a JSON object, not a JSON string: send the arguments themselves")
 }
 
-/// A `tool_run` call's arguments as `args`, or `arguments` where a model
-/// sent that: an object, or the JSON text of one ([`args_text`]), none (or
+/// A `tool_run` call's arguments as `args`, or `input` or `arguments` where
+/// a model sent that ([`args_key`]): an object, or the JSON text of one ([`args_text`]), none (or
 /// `null`) being `{}`.
 fn run_args(arguments: &Value, name: &str) -> Result<Value, String> {
     match args_key(arguments).and_then(|key| arguments.get(key)) {
@@ -414,7 +418,9 @@ pub enum Shape {
     /// ([`legacy_reads`]). `text`: the arguments of some level were sent as
     /// JSON text ([`args_text`]), which a node that does not say
     /// [`crate::wire::TOOL_RUN_TEXT_ARGS_FEATURE`] reads as refused.
-    ToolRun { depth: usize, canonical: bool, text: bool },
+    /// `input`: those of some level were under `input`, which a node that
+    /// does not say [`crate::wire::TOOL_RUN_INPUT_ARGS_FEATURE`] passes over.
+    ToolRun { depth: usize, canonical: bool, text: bool, input: bool },
     /// Through [`TOOL_RUN`] with no tool or arguments that read: why. The
     /// hub refuses it at once and runs nothing.
     Refused(String),
@@ -427,7 +433,7 @@ pub enum Shape {
 pub enum ArgsAt {
     /// The call's arguments themselves: a direct call, or one refused.
     Own,
-    /// The object down these keys (`args` or `arguments` at each
+    /// The object down these keys (`args`, `input` or `arguments` at each
     /// `tool_run` level).
     Under(Vec<&'static str>),
     /// In no object of the call: none were given (`{}`), or they were read
@@ -456,8 +462,8 @@ impl Unwrapped<'_> {
 
 /// A call of `tool` with `arguments` as it is run: a [`TOOL_RUN`] call (or
 /// one by a name meaning it, [`RUN_NAMES`]) is the call of the tool it names
-/// with its `args` (an object, or its JSON text; none is `{}`; `arguments`
-/// read as `args`),
+/// with its `args` (an object, or its JSON text; none is `{}`; `input` or
+/// `arguments` read as `args`),
 /// unwrapped again where that tool is `tool_run` itself, at most
 /// [`RUN_DEPTH`] deep. One naming [`TOOL_FIND`] (or [`FIND_NAMES`]), by its
 /// own name or through `tool_run`, is a `tool_find` call. Any other call is
@@ -475,13 +481,14 @@ pub fn unwrap<'a>(tool: &'a str, arguments: &'a Value, known: &dyn Fn(&str) -> b
     }
     let mut level: Cow<'a, Value> = Cow::Borrowed(arguments);
     let mut path: Vec<&'static str> = Vec::new();
-    let (mut written, mut text) = (false, false);
+    let (mut written, mut text, mut input) = (false, false, false);
     for depth in 1..=RUN_DEPTH {
         let (name, args, key) = match target(&level, known) {
             Ok(target) => target,
             Err(why) => return refused(why),
         };
         text |= sent_as_text(&level);
+        input |= args_key(&level) == Some(INPUT);
         match key {
             Some(key) if !written => path.push(key),
             _ => written = true,
@@ -497,7 +504,7 @@ pub fn unwrap<'a>(tool: &'a str, arguments: &'a Value, known: &dyn Fn(&str) -> b
             let empty = json!({});
             old_tool == name && (if old_args.is_null() { &empty } else { old_args }) == &args
         };
-        return Unwrapped { tool: Cow::Owned(name), arguments: Cow::Owned(args), shape: Shape::ToolRun { depth, canonical, text }, at };
+        return Unwrapped { tool: Cow::Owned(name), arguments: Cow::Owned(args), shape: Shape::ToolRun { depth, canonical, text, input }, at };
     }
     refused(format!("`tool_run` runs `tool_run` at most {RUN_DEPTH} deep: name the tool itself, {}", run_shape(None)))
 }
@@ -595,12 +602,17 @@ mod tests {
     }
 
     fn through(depth: usize, canonical: bool) -> Shape {
-        Shape::ToolRun { depth, canonical, text: false }
+        Shape::ToolRun { depth, canonical, text: false, input: false }
     }
 
     /// Reached with arguments sent as JSON text.
     fn as_text(depth: usize) -> Shape {
-        Shape::ToolRun { depth, canonical: false, text: true }
+        Shape::ToolRun { depth, canonical: false, text: true, input: false }
+    }
+
+    /// Reached with arguments sent under `input`.
+    fn as_input(depth: usize) -> Shape {
+        Shape::ToolRun { depth, canonical: false, text: false, input: true }
     }
 
     fn under(path: &[&'static str]) -> ArgsAt {
@@ -709,6 +721,31 @@ mod tests {
         assert_eq!(of(TOOL_RUN, nested), ("board_read".into(), json!({ "wait": 9 }), through(2, false), ArgsAt::Written));
         for name in ["no_such_tool\", \"args\": {}", "wiki_read\"", "wiki_read\", \"args\": [1]", "wiki_read\", \"args\": {broken", "\"wiki_read\""] {
             assert!(matches!(of(TOOL_RUN, json!({ "name": name })).2, Shape::Refused(why) if why.contains("the tool's name alone")), "{name}");
+        }
+    }
+
+    /// Hill-Climb Wave 9A: `input` is read as `args` where no `args` are
+    /// given (or `null`), before `arguments`, at any level; one that is no
+    /// object is refused in the same words, never passed over.
+    #[test]
+    fn input_is_read_as_args_where_no_args_are_given() {
+        let wait = json!({ "wait": 5 });
+        assert_eq!(of(TOOL_RUN, json!({ "name": "board_read", "input": wait })), ("board_read".into(), wait.clone(), as_input(1), under(&["input"])));
+        assert_eq!(of(TOOL_RUN, json!({ "name": "board_read", "args": null, "input": wait })), ("board_read".into(), wait.clone(), as_input(1), under(&["input"])));
+        // `args` first, an empty one too; then `input`; then `arguments`.
+        for args in [json!({ "c": 1 }), json!({})] {
+            assert_eq!(of(TOOL_RUN, json!({ "name": "board_read", "args": args, "input": wait, "arguments": wait })), ("board_read".into(), args, through(1, true), under(&["args"])));
+        }
+        assert_eq!(of(TOOL_RUN, json!({ "name": "board_read", "input": wait, "arguments": { "c": 2 } })), ("board_read".into(), wait.clone(), as_input(1), under(&["input"])));
+        assert_eq!(of(TOOL_RUN, json!({ "name": "board_read", "input": null, "arguments": wait })), ("board_read".into(), wait.clone(), through(1, false), under(&["arguments"])));
+        // `tool_run` of `tool_run`, at either level.
+        assert_eq!(of(TOOL_RUN, json!({ "name": TOOL_RUN, "input": { "name": "board_read", "args": wait } })), ("board_read".into(), wait.clone(), as_input(2), under(&["input", "args"])));
+        assert_eq!(of(TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": "board_read", "input": wait } })), ("board_read".into(), wait.clone(), as_input(2), under(&["args", "input"])));
+        // The JSON text of an object is that object, as of `args`.
+        assert_eq!(of(TOOL_RUN, json!({ "name": "board_read", "input": wait.to_string() })), ("board_read".into(), wait.clone(), Shape::ToolRun { depth: 1, canonical: false, text: true, input: true }, ArgsAt::Written));
+        // No object: refused, `arguments` never standing in for it.
+        for (wrong, right) in [(json!([1]), json!([1])), (json!(4), json!(4)), (json!("zephyrine"), json!("zephyrine"))] {
+            assert_eq!(refusal(json!({ "name": "wiki_read", "input": wrong, "arguments": { "slug": "a" } })), refusal(json!({ "name": "wiki_read", "args": right })));
         }
     }
 

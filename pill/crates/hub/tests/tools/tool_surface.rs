@@ -347,7 +347,7 @@ async fn a_tiered_worker_finds_runs_and_calls_its_other_tools_as_a_direct_call_w
 /// longer says it, the same machine is held to the canonical shape again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_reading_every_shape_is_run_every_shape() {
-    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE];
+    let features = ["harness_ask_bare", pill_proto::wire::TOOL_RUN_SHAPES_FEATURE, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE];
     let mut w = start_saying("tool-surface-shapes", ToolSurfaces::all(ToolSurface::Tiered), &features).await;
     let thread = worker_thread(&mut w, "Every shape").await;
     let tid = thread_id(&thread);
@@ -361,6 +361,12 @@ async fn a_node_reading_every_shape_is_run_every_shape() {
     assert!(long.is_object(), "{long}");
     let written = call(&mut w, "shape-written", &tid, "pill_call_tool", json!({ "name": "board_read\", \"args\": {\"channel\": \"chores/todo\", \"wait\": 1}" })).await.expect("a long poll written into the name runs");
     assert!(written.is_object(), "{written}");
+    // Hill-Climb Wave 9A: `input` for `args`, a long poll and a command.
+    let input = call(&mut w, "shape-input", &tid, TOOL_RUN, json!({ "name": "board_read", "input": { "channel": "chores/todo", "wait": 1 } })).await.expect("a long poll with `input` runs");
+    assert_eq!(input["channel"]["path"], "chores/todo", "read with the arguments it was given: {input}");
+    call(&mut w, "shape-input-post", &tid, TOOL_RUN, json!({ "name": "board_post", "input": { "channel": "chores/todo", "body": "as input" } })).await.expect("a command with `input` runs");
+    let cause = format!("tool:{tid}:shape-input-post");
+    assert!(w.member.events().iter().any(|event| event["cause"]["id"] == cause.as_str()), "recorded as the command, under the call");
     // Hill-Climb Wave 23D: `args` as the JSON text of an object, a read and
     // a command, recorded as the command.
     let text_read = call(&mut w, "shape-text-read", &tid, TOOL_RUN, json!({ "name": "board_read", "args": "{\"channel\":\"chores/todo\",\"wait\":1}" })).await.expect("a long poll with text args runs");
@@ -388,6 +394,8 @@ async fn a_node_reading_every_shape_is_run_every_shape() {
     assert!(long.contains("may wait long") && long.contains("{\"name\": \"board_read\", \"args\": {...}}"), "{long}");
     let nested = call(&mut w, "old-nested-post", &tid, TOOL_RUN, json!({ "name": TOOL_RUN, "args": { "name": "board_post", "args": { "channel": "chores/todo", "body": "twice?" } } })).await.unwrap_err();
     assert!(nested.contains("{\"name\": \"board_post\", \"args\": {...}}"), "{nested}");
+    let input = call(&mut w, "old-input-long", &tid, TOOL_RUN, json!({ "name": "board_read", "input": { "channel": "chores/todo", "wait": 1 } })).await.unwrap_err();
+    assert!(input.contains("may wait long"), "{input}");
     let text = call(&mut w, "old-text-post", &tid, TOOL_RUN, json!({ "name": "board_post", "args": "{\"channel\":\"chores/todo\",\"body\":\"twice?\"}" })).await.unwrap_err();
     assert!(text.contains("not a JSON string"), "{text}");
     let text = call(&mut w, "old-text-read", &tid, TOOL_RUN, json!({ "name": "board_read", "args": "{\"channel\":\"chores/todo\"}" })).await.expect("a read that does not wait runs");

@@ -6203,22 +6203,26 @@ fn waits_long(tool: &str, args: &Value) -> bool {
 /// Either, unless it says [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
 /// reads a call whose `args` are JSON text as refused: only a read that does
 /// not wait long runs so for it, anything else refused as the text it is.
+/// Any, unless it says [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`],
+/// passes over arguments sent as `input`: a call that waits long is told the
+/// canonical shape, and `tool_run` of `tool_run`, whose tool it may not see
+/// and so takes for a read, runs only reads.
 fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bool, node: NodeReads) -> Option<String> {
-    let Shape::ToolRun { depth, canonical, text } = *shape else { return None };
+    let Shape::ToolRun { depth, canonical, text, input } = *shape else { return None };
     if node == NodeReads::EveryShape {
         return None;
     }
-    if text && (waits_long(tool, args) || !reads(tool)) {
+    if text && node != NodeReads::NoInput && (waits_long(tool, args) || !reads(tool)) {
         return Some(pill_proto::tool_run::text_refused(tool));
     }
-    if node == NodeReads::ObjectArgs {
-        return None;
-    }
-    if !canonical && waits_long(tool, args) {
+    if (input || (!canonical && node == NodeReads::Canonical)) && waits_long(tool, args) {
         return Some(format!(
-            "`{tool}` may wait long, and `tool_run` runs a call that waits only in its own shape on this thread's machine (update Pill on that machine to run any shape), one `tool_run` with the tool's exact name and `args` (not `arguments`): {}",
+            "`{tool}` may wait long, and `tool_run` runs a call that waits only in its own shape on this thread's machine (update Pill on that machine to run any shape), one `tool_run` with the tool's exact name and `args` (not `arguments` or `input`): {}",
             run_shape(Some(tool))
         ));
+    }
+    if node != NodeReads::Canonical && !input {
+        return None;
     }
     if depth > 1 && !reads(tool) {
         return Some(format!("`tool_run` of `tool_run` runs only reads on this thread's machine (update Pill on that machine to run any): run `{tool}` with one `tool_run`, {}", run_shape(Some(tool))));
@@ -6228,13 +6232,17 @@ fn held_back(shape: &Shape, tool: &str, args: &Value, reads: &dyn Fn(&str) -> bo
 
 /// Whether a call's node reads every `tool_run` shape the hub runs
 /// ([`pill_proto::wire::TOOL_RUN_SHAPES_FEATURE`],
-/// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`]): what [`unwrapped`]
+/// [`pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE`],
+/// [`pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE`]): what [`unwrapped`]
 /// holds back for one that does not ([`held_back`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeReads {
     /// Every shape, as [`pill_proto::tool_run::unwrap`] reads it.
     EveryShape,
-    /// Every shape but `args` sent as JSON text: a node from before
+    /// Every shape but `input` for `args`: a node from before Hill-Climb
+    /// Wave 9A.
+    NoInput,
+    /// Neither that nor `args` sent as JSON text: a node from before
     /// Hill-Climb Wave 23D.
     ObjectArgs,
     /// Only the canonical shape ([`pill_proto::tool_run::legacy_reads`]):
@@ -8116,7 +8124,13 @@ impl Tools {
         // under it.
         let node_reads = match self.way.places.nodes.get() {
             Some(nodes) if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_SHAPES_FEATURE) => {
-                if nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE) { NodeReads::EveryShape } else { NodeReads::ObjectArgs }
+                if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_TEXT_ARGS_FEATURE) {
+                    NodeReads::ObjectArgs
+                } else if !nodes.says_now(&node, pill_proto::wire::TOOL_RUN_INPUT_ARGS_FEATURE) {
+                    NodeReads::NoInput
+                } else {
+                    NodeReads::EveryShape
+                }
             }
             _ => NodeReads::Canonical,
         };
@@ -15386,6 +15400,48 @@ pub(crate) mod tests {
         runs(TOOL_RUN, json!({ "name": "mcp__pill__board_post", "arguments": { "channel": "x", "body": "b" } }), "board_post");
     }
 
+    /// Hill-Climb Wave 9A: `input` for `args`, `args` first. A node that
+    /// does not say `tool_run_input_args` passes `input` over, so for it a
+    /// call that waits long is told the canonical shape; any other runs.
+    #[test]
+    fn tool_run_reads_input_as_args_and_holds_a_long_wait_back_from_an_older_node() {
+        for (name, args, long) in [
+            ("board_read", json!({ "channel": "x" }), false),
+            ("board_post", json!({ "channel": "x", "body": "b" }), false),
+            ("board_read", json!({ "channel": "x", "wait": 30 }), true),
+            ("integration_exec", json!({ "connection": "c", "command": ["x"], "timeout_s": 300 }), true),
+        ] {
+            let sent = json!({ "name": name, "input": args });
+            let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
+            assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node");
+            let (inner, _) = unwrap_call(TOOL_RUN, json!({ "name": name, "args": args, "input": { "other": 1 } }));
+            assert_eq!(inner.arguments, args, "`args` first");
+            for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+                let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
+                if long {
+                    assert!(matches!(&via, Via::BadToolRun(why) if why.contains("may wait long") && why.contains(&run_shape(Some(name)))), "{node:?} {name}: {via:?}");
+                    assert_eq!((frame.tool.as_str(), &frame.arguments), (TOOL_RUN, &sent), "{node:?}: as it came");
+                } else {
+                    assert_eq!((frame.tool.as_str(), &frame.arguments, via), (name, &args, Via::ToolRun), "{node:?}");
+                }
+            }
+        }
+        // Nested under `input`, its tool is out of such a node's sight: only
+        // a read runs.
+        let nested = |name: &str, args: Value| json!({ "name": TOOL_RUN, "input": { "name": name, "args": args } });
+        let post = nested("board_post", json!({ "channel": "x", "body": "b" }));
+        assert_eq!(unwrap_call(TOOL_RUN, post.clone()).1, Via::ToolRun, "today's node");
+        for node in [NodeReads::NoInput, NodeReads::ObjectArgs, NodeReads::Canonical] {
+            let (_, via) = unwrapped(frame(TOOL_RUN, post.clone()), &known, &reads, node);
+            assert!(matches!(&via, Via::BadToolRun(why) if why.contains("runs only reads") && why.contains(&run_shape(Some("board_post")))), "{node:?}: {via:?}");
+            assert_eq!(unwrapped(frame(TOOL_RUN, nested("board_read", json!({ "channel": "x" }))), &known, &reads, node).1, Via::ToolRun, "{node:?}");
+        }
+        // Every other shape of a long wait still runs for a node that reads it.
+        for node in [NodeReads::NoInput, NodeReads::ObjectArgs] {
+            assert_eq!(unwrapped(frame(TOOL_RUN, json!({ "name": "board_read", "arguments": { "wait": 30 } })), &known, &reads, node).1, Via::ToolRun, "{node:?}");
+        }
+    }
+
     /// Wave 23D: a node that does not say `tool_run_text_args` takes a call
     /// whose `args` are JSON text for a refused one, so it would give a long
     /// wait up early and never warn that a late command may still be done:
@@ -15409,6 +15465,7 @@ pub(crate) mod tests {
             let sent = json!({ "name": name, "args": args.to_string() });
             let (inner, via) = unwrap_call(TOOL_RUN, sent.clone());
             assert_eq!((inner.tool.as_str(), &inner.arguments, via), (name, &args, Via::ToolRun), "today's node");
+            assert_eq!(unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, NodeReads::NoInput).1, Via::ToolRun, "a node reading text args and no `input`");
             for node in [NodeReads::ObjectArgs, NodeReads::Canonical] {
                 let (frame, via) = unwrapped(frame(TOOL_RUN, sent.clone()), &known, &reads, node);
                 if harmless {
