@@ -16,7 +16,7 @@ import { getPlatform, isConnectOnly } from "../platform";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { send } from "../sync";
-import { ANSWER_MOST_MS, FOLLOW_MOST_MS, LEFT_MS, STARTING_MOST_MS, captureStands, catchReturn, finishedElsewhere, helpClock, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "./oauthCapture";
+import { ANSWER_MOST_MS, FOLLOW_MOST_MS, LEFT_MS, REMOTE_HELP_AFTER_MS, STARTING_MOST_MS, captureStands, catchReturn, finishedElsewhere, helpClock, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "./oauthCapture";
 import type { CaptureView, Catcher, HelpClock, Loopback, OwnWord } from "./oauthCapture";
 import "../i18n/catalogs/en/settingsInline";
 import { t } from "../i18n/t";
@@ -262,9 +262,14 @@ export async function startCaught(account: string, provider: string | undefined,
   }
 }
 
-/** The member opened an account's page: help is offered a while from here. */
+/** Whether only a machine of the member's listens, which this browser may not be on: its loopback is then another's. */
+const onlyMachine = (s: Said | undefined): boolean => !s?.own && s?.hub === "listening" && !browsesElsewhere();
+
+/** The member opened an account's page: help is offered a while from here, sooner where only a machine listens. */
 export function pageOpened(account: string): void {
-  if (captureOffered()) clockOf(account).again();
+  if (!captureOffered()) return;
+  if (onlyMachine(said()[account])) clockOf(account).again(false, REMOTE_HELP_AFTER_MS);
+  else clockOf(account).again();
 }
 
 /** Whether an account's page is opened by the device, over the app (`openCaught`), rather than by a link. */
@@ -376,7 +381,9 @@ export function accountCapture(account: string, link: string | undefined): Captu
   // A phone's app listens from the press of its page on: until then there is only that to do.
   if (link && opensPages() && !s?.own && !s?.finishing && !s?.refused && s?.hub !== "caught") return { phase: "idle", ...none };
   const view = captureStands({ ...s, elsewhere: browsesElsewhere() });
-  return { ...view, asking: false, port: s?.port ?? loopbackOf(link)?.port, why: s?.why ?? "", help: !!s?.late && offersHelp(view) };
+  // Waited for since before this page loaded: its wait is not begun again.
+  const resumedRemote = !link && onlyMachine(s);
+  return { ...view, asking: false, port: s?.port ?? loopbackOf(link)?.port, why: s?.why ?? "", help: (!!s?.late || resumedRemote) && offersHelp(view) };
 }
 
 // ------------------------------------------------------------------ the hub's word

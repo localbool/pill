@@ -33,6 +33,10 @@ export const LEFT_MS = 1_000;
 export const ANSWER_MOST_MS = 3_000;
 /** How long a sign-in is waited on before "Not working?" stands beside it. What listens goes on listening. */
 export const HELP_AFTER_MS = 60_000;
+/** The same once the member is back from the provider's page: a return caught is heard of well within it. */
+export const RETURN_HELP_MS = 2_500;
+/** The same where only another machine listens: this browser may have landed on a page that never loads. */
+export const REMOTE_HELP_AFTER_MS = 12_000;
 /** How long another device's finish is followed: a first Google sign-in's own setup waits some 15 s between its tries. */
 export const FOLLOW_MOST_MS = 60_000;
 
@@ -67,8 +71,11 @@ export const offersHelp = (v: CaptureView): boolean => v.phase === "starting" ||
 export interface HelpClock {
   /** Its return is listened for: counted from here, unless it is already, or has rung. */
   begin: () => void;
-  /** The provider's page was opened: counted anew from here, unless it has rung. `anew`: rung or not. */
-  again: (anew?: boolean) => void;
+  /**
+   * The provider's page was opened: counted anew from here, for `waitMs`, unless it has rung. `anew`: rung or not. From
+   * here on the member coming back to Pill is waited on for `RETURN_HELP_MS` alone.
+   */
+  again: (anew?: boolean, waitMs?: number) => void;
   /** Rings now. */
   now: () => void;
   /** The sign-in is over. */
@@ -77,23 +84,52 @@ export interface HelpClock {
 
 /**
  * The member is most often in another tab, whose page may be held: the time is looked at again as they come back, too.
+ * Back from the provider's page with nothing caught, they most likely landed on a page that did not load. A window beside
+ * this one takes the focus and hides nothing, so that is leaving as well.
  */
 export function helpClock(ring: () => void): HelpClock {
   let due = 0;
   let rung = false;
+  let opened = false;
+  let away = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let back: ReturnType<typeof setTimeout> | undefined;
   const doc = globalThis.document as Document | undefined;
-  const seen = () => void (due && Date.now() >= due && now());
+  const win = globalThis.window as Window | undefined;
+  const unwait = () => {
+    clearTimeout(back);
+    back = undefined;
+  };
+  const left = () => {
+    if (!opened) return;
+    away = true;
+    unwait();
+  };
+  const returned = () => {
+    if (doc?.hidden) return;
+    if (due && Date.now() >= due) return now();
+    // A tab shown again is most often focused too: the first of the two counts.
+    if (!opened || !away || back) return;
+    away = false;
+    back = setTimeout(now, RETURN_HELP_MS);
+  };
+  const seen = () => (doc?.hidden ? left() : returned());
   const rest = () => {
     clearTimeout(timer);
+    unwait();
     due = 0;
     doc?.removeEventListener?.("visibilitychange", seen);
+    win?.removeEventListener?.("blur", left);
+    win?.removeEventListener?.("focus", returned);
   };
-  const run = () => {
+  const run = (waitMs: number) => {
     rest();
-    due = Date.now() + HELP_AFTER_MS;
-    timer = setTimeout(now, HELP_AFTER_MS);
+    due = Date.now() + waitMs;
+    timer = setTimeout(now, waitMs);
     doc?.addEventListener?.("visibilitychange", seen);
+    if (!opened) return;
+    win?.addEventListener?.("blur", left);
+    win?.addEventListener?.("focus", returned);
   };
   function now(): void {
     rest();
@@ -102,13 +138,19 @@ export function helpClock(ring: () => void): HelpClock {
     ring();
   }
   return {
-    begin: () => void (due || rung || run()),
-    again: (anew = false) => {
+    begin: () => void (due || rung || run(HELP_AFTER_MS)),
+    again: (anew = false, waitMs = HELP_AFTER_MS) => {
       if (anew) rung = false;
-      if (!rung) run();
+      if (rung) return;
+      opened = true;
+      away = !!doc?.hidden;
+      run(waitMs);
     },
     now,
-    stop: () => (rest(), void (rung = false)),
+    stop: () => {
+      rest();
+      rung = opened = away = false;
+    },
   };
 }
 

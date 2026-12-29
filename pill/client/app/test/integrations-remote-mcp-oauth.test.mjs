@@ -2521,7 +2521,7 @@ test("caught on this device: a page the browser may have held back is waited on 
     const sheet = await remoteSheet({ start: comesBack(), end: never, capture: captureBridge(), ua, active: false });
     sheet.act().on();
     await opened(sheet);
-    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.spoken.includes(TO_OPEN), sheet.watched().includes("blur")], ["Open the page again", true, false, false]);
+    assert.deepEqual([sheet.act().label, sheet.act().quiet, sheet.spoken.includes(TO_OPEN), sheet.watched()], ["Open the page again", true, false, ["blur", "focus", "visibilitychange"]], "the help clock's own three, once each");
     sheet.alt().on();
   }
 });
