@@ -778,6 +778,39 @@ async fn a_helper_let_go_of_the_queue_is_in_the_vm_its_parent_was_sent_to_since(
     }
 }
 
+/// A run asked for beside a parent on the machine, in a thread that is no helper
+/// of its, which waits in the queue while that parent is sent into the VM there,
+/// is refused as it is let go of: its turn is over, and it is noted as sent to no
+/// VM. Its parent on the machine still, it is given leave as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_not_its_helper_let_go_of_the_queue_is_refused_its_parent_sent_to_the_vm_since() {
+    for (says, sent) in [(None, true), (Some(false), true), (Some(false), false)] {
+        let mut w = world(&format!("vm-other-sent-since-{}-{sent}", says.is_some())).await;
+        w.node = line_saying(&w.hub, &w.node_id, &[HELPER_IN_VM_FEATURE]).await;
+        let (mac, project) = (w.node_id.clone(), w.project.clone());
+        let other = ran_at(&mut w, "node", Some(&project)).await;
+        let parent = running_at(&mut w, "node", Some(&project)).await;
+        w.member.done("project.pause", json!({ "project": project, "reason": "On hold" }));
+        assert_eq!(asks_saying(&mut w, &parent, &other, says).await, None, "{says:?}, {sent}: it waits");
+
+        if sent {
+            w.hub.transcripts.set(&parent, pill_hub::transcripts::Meta::SentToVm(Some(mac)));
+        }
+        w.member.done("project.resume", json!({ "project": project }));
+        let answer = leave_of(&mut w, &other).await;
+        w.hub.settle().await;
+        let noted = w.hub.transcripts.view(&other).and_then(|view| view.sent_to_vm);
+        assert!(noted.is_none(), "{says:?}, {sent}: {noted:?}");
+        if sent {
+            assert!(matches!(&answer, Some(Err(why)) if why.contains("only in helpers of its own")), "{says:?}: {answer:?}");
+            row_until(&w.hub, &other, "its turn over", |row| row.state != pill_proto::ThreadState::Running).await;
+        } else {
+            assert_eq!(answer, Some(Ok(())), "{says:?}: as ever");
+            row_until(&w.hub, &other, "its run", |row| row.state == pill_proto::ThreadState::Running).await;
+        }
+    }
+}
+
 /// A thread the record has in the VM, of which the hub kept no note that it sent
 /// it there (from before it did, or its transcripts put back), starts nothing in a
 /// thread that is no helper of its, whatever its machine says or leaves unsaid.

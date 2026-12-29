@@ -38,8 +38,7 @@ pub(super) async fn runs_bare(record: &Record, helper: &ThreadId, parent: &Threa
     let bare = record
         .read_fast(move |store| {
             let Some(row) = store.find::<Thread>(id.as_str())? else { return Ok(false) };
-            let helps = row.parent.as_ref().is_some_and(|p| p.thread == under && p.parent_as == pill_proto::ParentAs::Helper);
-            Ok(helps && store.thread_kept_with_helped(&row)?.is_none())
+            Ok(helper::is_helper_of(&row, &under) && store.thread_kept_with_helped(&row)?.is_none())
         })
         .await;
     bare.unwrap_or_else(|err| {
@@ -292,7 +291,10 @@ impl Runner {
     /// there: noted as sent to it, so that what its node begins of it by itself
     /// is said to be in the VM too, until a turn is sent elsewhere or a later
     /// task runs it on the bare machine. So too where `parent` was sent there
-    /// since it asked, this run having waited in the queue.
+    /// since it asked, this run having waited in the queue. Only a helper of
+    /// `parent`'s: nothing would hold another thread in that VM, so its leave is
+    /// refused, as it is where asked for from there (`ByRecord::decide`), or
+    /// where whose helper it is cannot be read.
     pub(super) async fn given_leave(&mut self, thread: &ThreadId, ask: &HelperAsk) -> Result<(), String> {
         let (node, parent) = (&ask.node, &ask.parent);
         // An Agent-Managed server that does not take its work is given
@@ -311,6 +313,10 @@ impl Runner {
         }
         if self.held_elsewhere(node, thread) {
             return Err(LIVES_ELSEWHERE.into());
+        }
+        let from_vm = ask.caller_in_vm == Some(true) || self.sent_to_vm_of(parent, node);
+        if from_vm && !self.thread(thread).await.is_some_and(|row| helper::is_helper_of(&row, parent)) {
+            return Err(helper::VM_STARTS_ITS_OWN.into());
         }
         // The gateway may be asked about its token before the record's
         // events reach this task.
@@ -336,7 +342,7 @@ impl Runner {
         if self.outbox.is_sandbox_link(node) {
             return self.note_begun_on_link(thread).await;
         }
-        if ask.caller_in_vm == Some(true) || self.sent_to_vm_of(parent, node) {
+        if from_vm {
             self.note_sent_to_vm(thread, Some(node));
         } else if self.sent_to_vm_of(thread, node) && runs_bare(&self.record, thread, parent).await {
             self.note_sent_to_vm(thread, None);

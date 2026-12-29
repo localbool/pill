@@ -4960,8 +4960,10 @@ impl SqliteStore {
     /// helper it asked for is weighed (`run::asks_from_vm`). So too where the
     /// record has no such thread.
     pub fn asks_from_vm(&self, parent: &ThreadId, in_vm: Option<bool>, node: Option<&NodeId>) -> Result<bool, StoreError> {
-        let Some(parent) = self.find::<Thread>(parent.as_str())? else { return Ok(true) };
-        self.reading(wall_clock(), |ctx| reduce::run::asks_from_vm(ctx, &parent, in_vm, node))
+        self.reading(wall_clock(), |ctx| match ctx.get::<Thread>(parent.as_str())? {
+            Some(parent) => reduce::run::asks_from_vm(ctx, &parent, in_vm, node),
+            None => Ok(true),
+        })
     }
 
     /// Where a publish by `actor` lands, as `sidebar_page.upsert` places

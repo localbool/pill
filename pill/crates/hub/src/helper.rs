@@ -114,7 +114,12 @@ fn waits_for(capacity: &Capacity) -> String {
 
 /// Why a thread in an Isolated VM is refused a run in one that is no helper of
 /// its own.
-const VM_STARTS_ITS_OWN: &str = "the thread that asked runs in an Isolated VM: it starts runs only in helpers of its own";
+pub(crate) const VM_STARTS_ITS_OWN: &str = "the thread that asked runs in an Isolated VM: it starts runs only in helpers of its own";
+
+/// Whether `row` is a helper `parent` started.
+pub(crate) fn is_helper_of(row: &Thread, parent: &ThreadId) -> bool {
+    row.parent.as_ref().is_some_and(|under| under.thread == *parent && under.parent_as == ParentAs::Helper)
+}
 
 /// Why the record refused a helper run, in words for the thread that asked.
 /// Keeps `Capacity::Reach` refusals free of compartment and project names,
@@ -299,7 +304,7 @@ impl Decides for ByRecord<'_> {
             return Ok(Decided { thread, model, waits: None });
         };
         // A thread there is already: this run asks for room, like any turn.
-        let its_helper = known.parent.as_ref().is_some_and(|under| under.thread == ask.parent && under.parent_as == ParentAs::Helper);
+        let its_helper = is_helper_of(&known, &ask.parent);
         // Nothing would hold a thread that is not its helper in the VM its
         // harness would run it in, and the turn wanted for one names no parent
         // for the record to weigh: so it is asked here, whatever the machine
