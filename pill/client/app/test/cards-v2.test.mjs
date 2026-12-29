@@ -95,17 +95,32 @@ test("a scale in a figure's words is each of its points' too, where they are wri
   assert.deepEqual(under("-4.2M", [-3.1, 0.5, -4.2], { currency: "USD" }), ["\u2212$3.1M", "$0.5M", "\u2212$4.2M"]);
   assert.deepEqual(under("1.20M", [0.8, 1.2]), ["0.80M", "1.20M"], "the decimals the words have");
   assert.deepEqual(under("1,250k", [900, 1250]), ["900k", "1,250k"]);
-  assert.deepEqual(under("3 bn", [2.5, 3]), ["3 bn", "3 bn"], "three characters, the space one of them, and no decimals");
+  // As many decimals as the points need: no two that differ are said as one, and none as nothing.
+  assert.deepEqual(under("3 bn", [2.5, 3]), ["2.5 bn", "3.0 bn"], "three characters, the space one of them");
+  assert.deepEqual(under("3M", [2.1, 2.4, 2.7, 3], { currency: "AED" }), ["AED 2.1M", "AED 2.4M", "AED 2.7M", "AED 3.0M"]);
+  assert.deepEqual(under("3M", [2.1, 3], { decimals: 2 }), ["2.10M", "3.00M"], "more where the card asks");
+  assert.deepEqual(under("1.2M", [0.8, 1.2], { decimals: 0 }), ["0.8M", "1.2M"], "never fewer than the words have");
+  assert.deepEqual(under("1M", [0.8, 0.9, 1], { currency: "AED" }), ["AED 0.8M", "AED 0.9M", "AED 1.0M"]);
+  assert.deepEqual(under("1M", [0.04, 0.4, 1]), ["0.04M", "0.40M", "1.00M"]);
+  assert.deepEqual(under("99%", [98.7, 99]), ["98.7%", "99.0%"]);
+  assert.deepEqual(under("1M", [0.8, 1], { decimals: 0 }), ["1M", "1M"], "but where its card asks for none");
+  // Its currency may lead the words, said as well or not.
+  for (const more of [{ currency: "USD" }, {}]) assert.deepEqual(under("$1.2M", [0.8, 1.2], more), ["$0.8M", "$1.2M"]);
+  assert.deepEqual(under("-$4.2M", [-3.1, -4.2], { currency: "USD" }), ["\u2212$3.1M", "\u2212$4.2M"]);
+  assert.deepEqual(under("AED 1.2M", [0.8, 1.2], { currency: "AED" }), ["AED 0.8M", "AED 1.2M"]);
   assert.deepEqual(under("1.2M", [0.8, 1.2], { unit: "people" }), ["0.8M people", "1.2M people"]);
   // Else as sent.
   assert.deepEqual(under("1.2M", [800_000, 1_200_000], { currency: "AED" }), ["AED 800,000", "AED 1,200,000"], "points in full");
   assert.deepEqual(under("1.2M", [0.8, 0.9], { currency: "AED" }), ["AED 0.80", "AED 0.90"], "not its last point");
+  assert.deepEqual([under("100+", [80, 100]), under("5.", [3, 5]), under("1.2M+", [0.8, 1.2])], [["80", "100"], ["3", "5"], ["0.8M", "1.2M"]], "a mark is no scale");
   for (const [words, last] of [["1.2 mln", 1.2], ["12-14", 12], ["42 of 50", 42], ["$1.2M", 1.2], ["about 3", 3], ["3rd", 3], ["1,2M", 1]]) assert.equal(M.scaleIn(words, last), null, words);
   assert.equal(M.scaleIn("1.2M", undefined), null, "no line");
   // What is said beside the figure already is never said twice.
   assert.deepEqual(under("42 kg", [40, 42], { unit: "kg" }), ["40 kg", "42 kg"]);
   assert.deepEqual(under("12%", [10, 12], { unit: "%" }), ["10%", "12%"]);
   assert.deepEqual(under("5€", [4, 5], { currency: "EUR" }), ["€4", "€5"]);
+  const rest = (value, more) => ((b) => M.wordedSaid(b.num, b.words))(M.blocksOf("stat", { value, ...more })[0]);
+  assert.deepEqual([rest("42 kg", { unit: "kg" }), rest("12%", { unit: "%" }), rest("5€", { currency: "EUR" }), rest("1.2M", { unit: "people" })], ["42 kg", "12%", "5€", "1.2M people"]);
   assert.equal("scale" in M.blocksOf("stat", { value: 1.2, points: [0.8, 1.2] })[0].num, false, "a number has none");
 });
 

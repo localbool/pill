@@ -46,6 +46,8 @@ export function decimalsFor(lead: number, rest: readonly number[], asked: number
 const SIGN: Record<string, string> = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", INR: "₹" };
 /** A currency's sign, set against the figure, or its code, set apart from it. */
 export const signOf = (currency: string): { sign: string; code: string } => (SIGN[currency] ? { sign: SIGN[currency]!, code: "" } : { sign: "", code: currency });
+/** The currency whose sign leads the words ("$1.2M", "-€3"), "" for none: said with none, their line's points have it too. */
+export const ledBy = (words: string): string => Object.keys(SIGN).find((c) => words.replace(/^[-\u2212]/, "").startsWith(SIGN[c]!)) ?? "";
 /** From here up a figure is written as a power of ten: its digits are past what a number holds, and past any card. */
 export const HUGE = 1e15;
 const POWER = new Intl.NumberFormat("en-US", { notation: "scientific", maximumFractionDigits: 2 });

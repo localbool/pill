@@ -62,7 +62,7 @@ export function Figure(props: { num: Num; value?: number; words?: string; class?
           }}
         />
       </Show>
-      <Show when={props.num.unit}>{(u) => <small class={{ "c2-unit": true, "is-tight": u() === "%" }}>{u()}</small>}</Show>
+      <Show when={own() ? own()!.unit : props.num.unit}>{(u) => <small class={{ "c2-unit": true, "is-tight": u() === "%" }}>{u()}</small>}</Show>
     </span>
   );
 }

@@ -6,7 +6,7 @@ import { breakdownModel, compareModel, decimalsOf, listModel, num as loose, poin
 import type { Row } from "../chat/cards";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/assistant";
-import { decimalsFor, isDecimals, signOf } from "./num";
+import { decimalsFor, isDecimals, ledBy, signOf } from "./num";
 import type { Num } from "./num";
 
 export * from "./num";
@@ -64,11 +64,13 @@ const numOf = (o: Record<string, unknown>, rest: readonly number[] = []): Num | 
   return value === null ? null : { value, currency: str(o.currency), unit: str(o.unit), decimals: decimalsFor(value, rest, num(o.decimals), str(o.currency)) };
 };
 
-/** A figure its card gave in words, exactly so, with its currency (its sign before a digit alone, its code unless they
- *  name it themselves) and its unit. */
+/** Words that start with a number, and what follows it. */
+const LEADS = /^([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,8}))?)(.*)$/su;
+/** A figure its card gave in words, exactly so, with its currency (its sign before a digit alone) and its unit, each
+ *  unless the words say it themselves ("5€", "AED 1.2M", "42 kg"). */
 export const worded = (n: Num, words: string): { code: string; text: string; unit: string } => {
   const { sign, code } = signOf(n.currency);
-  return { code: words.includes(code) ? "" : code, text: sign ? words.replace(/^[-\u2212]?(?=\d)/, (minus) => `${minus && "\u2212"}${sign}`) : words, unit: n.unit };
+  return { code: words.includes(code) ? "" : code, text: sign && !words.includes(sign) ? words.replace(/^[-\u2212]?(?=\d)/, (minus) => `${minus && "\u2212"}${sign}`) : words, unit: LEADS.exec(words)?.[3]?.trim() === n.unit ? "" : n.unit };
 };
 export const wordedSaid = (n: Num, words: string): string => {
   const w = worded(n, words);
@@ -120,19 +122,21 @@ export const isShort = (t: string): boolean => [...t].length <= 12;
 const sayOf = (t: string, figure = false): Block[] => (t.trim() ? [{ type: "say", text: t.trim(), big: figure && isShort(t.trim()) }] : []);
 /** A figure's words that are a plain number: the decimals they are written with, which its line's points then keep. */
 const PLACES = /^-?[\d,]+\.(\d{1,8})$/;
-/** Words that start with a number, and what follows it. */
-const LEADS = /^([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,8}))?)(.*)$/su;
+/** What a scale is written with: "100+" and "5." have none. */
+const MARK = /[\p{L}\p{Sc}%\u00b0]/u;
 /** "3rd" is a place, not a size: its ending is that number's alone. */
 const ORDINAL = /^(?:st|nd|rd|th)$/i;
 /**
  * The scale a figure's words are written in ("1.2M": "M", to one decimal), where its line's points are in it too: the
- * words start with the last point's own number, and what follows has no digit and is three characters at most. Else
- * null, and the points are said as sent; so too where what follows is only what is said beside them already (`beside`:
- * their unit, their currency).
+ * words start with the last point's own number (their currency may lead it: "$1.2M"), and what follows, less a "+" that
+ * is that number's alone, has no digit and is three characters at most. Else null, and the points are said as sent; so
+ * too where what follows is only what is said beside them already (`beside`: their unit, their currency).
  */
 export function scaleIn(words: string, last: number | undefined, beside: readonly string[] = []): { scale: string; decimals: number } | null {
-  const [, lead = "", places = "", scale = ""] = LEADS.exec(words) ?? [];
-  if (!scale.trim() || [...scale].length > 3 || /\p{Nd}/u.test(scale) || ORDINAL.test(scale) || beside.includes(scale.trim())) return null;
+  const led = beside.find((b) => b && words.replace(/^[-\u2212]/, "").startsWith(b));
+  const [, lead = "", places = "", tail = ""] = LEADS.exec(led ? words.replace(led, "").replace(/^([-\u2212]?)\s+/, "$1") : words) ?? [];
+  const scale = tail.replace(/\+$/, "");
+  if (!MARK.test(scale) || [...scale].length > 3 || /\p{Nd}/u.test(scale) || ORDINAL.test(scale) || beside.includes(scale.trim())) return null;
   return Number(lead.replace("\u2212", "-").replace(/,/g, "")) === last ? { scale, decimals: places.length } : null;
 }
 
@@ -162,10 +166,12 @@ export function blocksOf(template: string, d: Record<string, unknown>): Block[] 
       const change = num(d.change);
       const from = change !== null && change > -100 && given !== null && given > 0 ? value / (1 + change / 100) : (m.pts[0]?.[1] ?? value);
       const g = loose(d.goal);
-      const currency = str(d.currency);
+      const currency = str(d.currency) || ledBy(words);
       const unit = str(d.unit);
-      const scaled = scaleIn(words, m.pts.at(-1)?.[1], [unit, currency, signOf(currency).sign]);
-      const decimals = scaled?.decimals ?? decimalsFor(value, [...m.pts.map((p) => p[1]), ...(g === null ? [] : [g])], decimalsOf(d) ?? PLACES.exec(words)?.[1]?.length ?? null, currency);
+      const pts = m.pts.map((p) => p[1]);
+      const scaled = scaleIn(words, pts.at(-1), [unit, currency, signOf(currency).sign]);
+      // In a scale a decimal is much: "1M" never says 0.8 as "1M", so its points keep what they need over the words' own.
+      const decimals = scaled ? Math.max(scaled.decimals, decimalsFor(value, pts, decimalsOf(d))) : decimalsFor(value, [...pts, ...(g === null ? [] : [g])], decimalsOf(d) ?? PLACES.exec(words)?.[1]?.length ?? null, currency);
       return [
         { type: "trend", num: { value, currency, unit, decimals, ...(scaled && { scale: scaled.scale }) }, good: good(d.good, "none"), kind: d.chart === "bars" ? "bars" : "line", ranges: [{ name: "", pts: m.pts, from }], on: 0, goal: g === null ? null : { value: g, label: t("assistant.card.goal") }, note: m.changeNote, span: false, words, asked: decimalsOf(d) !== null, change: change ?? m.change.trim() },
         ...rest,

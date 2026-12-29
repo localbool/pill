@@ -257,10 +257,11 @@ for (const d of DEVICES) {
           console.error(`${tag} figures-uneven: ${J(pair)}`);
           if (d.name === "narrowest" ? pair.side : !pair.side || pair.step !== 0) notes.push(`${tag}-figures-uneven: ${J(pair)}`);
           // A hand on the line: the point in the words' own scale, and its day with no hour.
-          for (const [name, n, says] of [["words-minus-read", 65, /^\u2212\$3\.1M \d+ [A-Z][a-z]{2}$/], ["words-scale-read", 66, /^AED 0\.8M \d+ [A-Z][a-z]{2}$/]]) {
+          for (const [name, n, says] of [["words-minus-read", 65, /^\u2212\$3\.3M \d+ [A-Z][a-z]{2}$/], ["words-scale-read", 66, /^AED 0\.90M \d+ [A-Z][a-z]{2}$/]]) {
             await toTop(app, n);
             await app.run(`(document.querySelector('[data-card="${id(n)}"] .c2-plot-b').focus({ focusVisible: true }), true)`);
-            for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Home", code: "Home" });
+            // Its third point, where the change is one.
+            for (const key of ["Home", "ArrowRight", "ArrowRight"]) for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key, code: key });
             await take(app, d, `${tag}-${name}`);
             const read = await app.run(`(() => { const c = document.querySelector('[data-card="${id(n)}"]'); return c.querySelector('.c2-at').getAttribute('aria-label') + ' ' + c.querySelector('.c2-beside').textContent; })()`);
             if (!says.test(read)) notes.push(`${tag}-${name}: ${J(read)}`);

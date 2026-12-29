@@ -265,7 +265,7 @@ test("a hand on a line whose words have a scale reads each point in it, on its d
   await show(statesV2().cards.filter((c) => [65, 66].map(id).includes(c.card.id)), V2);
   const at = (n) => `document.querySelector('[data-card="${id(n)}"]')`;
   const read = (n) => app.run(`(() => { const c = ${at(n)}; const f = [...c.querySelectorAll('.c2-own > .c2-fig')].find((e) => getComputedStyle(e).visibility === 'visible'); return { says: f.getAttribute('aria-label'), drawn: f.querySelector('number-flow')?.shadowRoot?.querySelector('[part~="suffix"]')?.textContent.trim() ?? null, beside: c.querySelector('.c2-beside').textContent, value: c.querySelector('.c2-plot-b').getAttribute('aria-valuetext') }; })()`);
-  for (const [n, words, first] of [[65, "\u2212$4.2M", "\u2212$3.1M"], [66, "AED 1.2M", "AED 0.8M"]]) {
+  for (const [n, words, first] of [[65, "\u2212$4.2M", "\u2212$3.1M"], [66, "AED 1.2M", "AED 0.80M"]]) {
     assert.equal((await read(n)).says, words);
     await app.run(`(${at(n)}.querySelector('.c2-plot-b').focus({ focusVisible: true }), true)`);
     await key("Home");

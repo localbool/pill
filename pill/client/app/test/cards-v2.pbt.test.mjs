@@ -105,18 +105,21 @@ propTest(
 
 propTest(
   "a scale in a stat's words is on every point of its line, or on none: only where the words start with the last point",
-  property(gen.int({ min: -99_999, max: 99_999 }), gen.int({ min: 0, max: 3 }), gen.constantFrom("M", "k", " bn", "B", "%", "", "4M", " mln", "rd", "x2"), gen.array(gen.int({ min: -9999, max: 9999 }), { minLength: 0, maxLength: 8 }), gen.constantFrom(true, false), gen.constantFrom("USD", "AED", ""), (n, places, scale, rest, meets, currency) => {
+  property(gen.int({ min: -99_999, max: 99_999 }), gen.int({ min: 0, max: 3 }), gen.constantFrom("M", "k", " bn", "B", "%", "", "4M", " mln", "rd", "x2"), gen.array(gen.int({ min: -9999, max: 9999 }), { minLength: 0, maxLength: 8 }), gen.constantFrom(true, false), gen.constantFrom("USD", "AED", ""), gen.constantFrom(undefined, undefined, 0, 2), (n, places, scale, rest, meets, currency, asked) => {
     const last = n / 10 ** places;
     const words = `${last.toFixed(places)}${scale}`;
     const points = [...rest.map((v) => v / 100), meets ? last : last + 1];
-    const b = M.blocksOf("stat", { value: words, points, currency })[0];
+    const b = M.blocksOf("stat", { value: words, points, currency, decimals: asked })[0];
     const carried = meets && ["M", "k", " bn", "B", "%"].includes(scale);
     assert.equal(b.num.scale, carried ? scale : undefined, words);
     if (!carried) return;
-    assert.equal(b.num.decimals, places);
-    for (const [, v] of b.ranges[0].pts) assert.ok(M.said(b.num, v).endsWith(scale), M.said(b.num, v));
-    // The last point says what the words say, but for its thousands' commas.
-    assert.equal(M.said(b.num, last).replace(/,/g, ""), M.wordedSaid(b.num, words).replace(/-/, "\u2212"));
+    // One number of decimals for the line: never fewer than the words have, nor than the card asks.
+    assert.ok(b.num.decimals >= Math.max(places, asked ?? 0), `${b.num.decimals} decimals`);
+    const read = (said) => Number(said.replace(/[^\d.\u2212-]/g, "").replace("\u2212", "-"));
+    // Each point reads back as it was sent, to the last hundredth: only a card that asks for fewer decimals has it rounded.
+    const off = asked === undefined ? 0 : 0.5 / 10 ** b.num.decimals + 1e-9;
+    for (const [, v] of b.ranges[0].pts) assert.ok(M.said(b.num, v).endsWith(scale) && Math.abs(read(M.said(b.num, v)) - v) <= off, `${v}: ${M.said(b.num, v)}`);
+    assert.equal(read(M.said(b.num, last)), read(M.wordedSaid(b.num, words)), "the last says what the words say");
   }),
 );
 
