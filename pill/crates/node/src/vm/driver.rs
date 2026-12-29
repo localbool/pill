@@ -104,32 +104,39 @@ impl BootSpec {
 /// Empties a VM's state folder (kept, empty): its [`SAVED`] mark first, so
 /// whatever happens after, no half-written state is ever taken for a saved
 /// one. Before a save, after a failed one, and when a state cannot be used.
+///
+/// The VMM may be running, and the folder is in one it writes: it is held open
+/// and emptied through that, never named again, so nothing put in its place
+/// meanwhile has anything removed from where it leads.
 pub fn discard_state(state: &Path) {
-    // Looked at first: a link where the folder should be is never gone
-    // through, not even to remove its mark.
-    match std::fs::symlink_metadata(state) {
-        Ok(meta) if meta.is_dir() => {
-            let _ = std::fs::remove_file(state.join(SAVED));
-            if let Ok(entries) = std::fs::read_dir(state) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    let removed = match entry.file_type() {
-                        Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(&path),
-                        _ => std::fs::remove_file(&path),
-                    };
-                    if let Err(err) = removed {
-                        tracing::warn!(path = %path.display(), error = %err, "a VM's old state could not be removed");
-                    }
-                }
-            }
-        }
-        // A link or a file where the folder should be is never followed.
-        Ok(_) => {
-            let _ = std::fs::remove_file(state);
-        }
-        Err(_) => {}
+    if let Err(err) = empty_state(state) {
+        tracing::warn!(state = %state.display(), error = %err, "a VM's old state could not be removed");
     }
-    let _ = std::fs::create_dir_all(state);
+}
+
+fn empty_state(state: &Path) -> std::io::Result<()> {
+    use pill_platform::sealed_root::at;
+    let not_there = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let (Some(instance), Some(name)) = (state.parent(), state.file_name()) else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "it is no folder of a VM's"));
+    };
+    let instance = match at::open_path(instance) {
+        // Nor the VM's own folder: nothing is there to lead anywhere.
+        Err(err) if not_there(&err) => return std::fs::create_dir_all(state),
+        opened => opened?,
+    };
+    match at::open_dir(&instance, name) {
+        Ok(held) => {
+            let unmarked = at::remove_tree_in(&held, SAVED.as_ref());
+            at::empty_in(&held)?;
+            return unmarked;
+        }
+        Err(err) if not_there(&err) => {}
+        // A link or a file where the folder should be, or one that will not open:
+        // it goes itself.
+        Err(_) => at::remove_tree_in(&instance, name)?,
+    }
+    at::make_dir(&instance, name, 0o700)
 }
 
 /// A boot that failed before any VM ran (its VMM could not even be
@@ -204,31 +211,32 @@ pub fn mark_saved(state: &Path) -> std::io::Result<()> {
 
 /// What the node, or a helper outside the VMM's confinement, writes in a VM's
 /// folder: a plain file, or nothing.
-const WRITTEN: [&str; 6] = ["helper.log", "vmm.log", "net.log", "console.log", super::linux::VMM_PID, super::linux::FSD_PID];
+const WRITTEN: [&str; 7] = ["helper.log", "vmm.log", "net.log", "console.log", super::MODE_FILE, super::linux::VMM_PID, super::linux::FSD_PID];
 
-/// Looks at a VM's folder before the VM boots, while no VMM of it runs. The
-/// last one may have written anything there, and what is opened next is opened
-/// with the node's rights or named in the next VMM's confinement: a link would
-/// have either reach where it leads. So the disk is a plain file, the state and
-/// `tmp` (shared into the guest) are folders, or the VM does not boot; and a
-/// log or pidfile that is no plain file goes, itself, never what it leads to.
-pub fn nothing_swapped(spec: &BootSpec) -> std::io::Result<()> {
+/// Looks at VM `id`'s folder `instance` while no VMM of it runs: before the VM
+/// boots, and again before it boots cold after a restore that failed. The last
+/// one may have written anything there, and what is opened next is opened with
+/// the node's rights, or a file server's, or named in the next VMM's confinement:
+/// a link would have any of them reach where it leads. So the disk is a plain
+/// file, and the state, `tmp` (shared into the guest) and `egress` (its proxy's
+/// socket) are folders, or the VM does not boot; and a log, a pidfile or the mode
+/// file that is no plain file goes, itself, never what it leads to.
+pub fn nothing_swapped(id: &str, instance: &Path) -> std::io::Result<()> {
     use pill_platform::sealed_root::at::{self, Kind};
-    let dir = at::open_path(&spec.instance)?;
+    let dir = at::open_path(instance)?;
     let kind = |name: &std::ffi::OsStr| match at::stat(&dir, name) {
         Ok(there) => Ok(Some(there.kind)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err),
     };
-    for (path, wanted) in [(&spec.overlay, Kind::File), (&spec.state, Kind::Dir), (&spec.instance.join("tmp"), Kind::Dir)] {
-        let Some(name) = path.file_name() else { continue };
-        if kind(name)?.is_some_and(|there| there != wanted) {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} was put in place of what this VM keeps there: it is not booted", path.display())));
+    for (name, wanted) in [("overlay.img", Kind::File), ("state", Kind::Dir), ("tmp", Kind::Dir), ("egress", Kind::Dir)] {
+        if kind(name.as_ref())?.is_some_and(|there| there != wanted) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} was put in place of what this VM keeps there: it is not booted", instance.join(name).display())));
         }
     }
     for name in WRITTEN.map(std::ffi::OsStr::new) {
         if kind(name)?.is_some_and(|there| there != Kind::File) {
-            tracing::warn!(vm = %spec.id, name = %name.display(), "what was in place of a VM's log or pidfile is no plain file: it is removed");
+            tracing::warn!(vm = %id, name = %name.display(), "what was in place of a file the node keeps for a VM is no plain file: it is removed");
             at::remove_tree_in(&dir, name)?;
         }
     }
@@ -237,7 +245,9 @@ pub fn nothing_swapped(spec: &BootSpec) -> std::io::Result<()> {
 
 /// The log at `path`, in a folder a VMM may write, to add to. Never through a
 /// link, never waiting on a pipe, and nothing but a plain file: what is given it
-/// writes there with no confinement of its own in the way.
+/// writes there with no confinement of its own in the way. (Windows follows a
+/// reparse point here: there it is [`nothing_swapped`] alone that sees to one,
+/// before the VM boots.)
 pub fn open_log(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
@@ -649,36 +659,21 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = scratch();
         let (instance, outside) = (dir.join("i"), dir.join("outside"));
-        for folder in [&instance.join("state"), &instance.join("tmp"), &outside] {
+        for folder in [&instance.join("state"), &instance.join("tmp"), &instance.join("egress"), &outside] {
             std::fs::create_dir_all(folder).unwrap();
         }
         std::fs::write(outside.join("file"), "kept").unwrap();
         std::fs::write(instance.join("overlay.img"), "disk").unwrap();
         std::fs::write(instance.join("console.log"), "said").unwrap();
-        let spec = BootSpec {
-            id: "vm-1".into(),
-            instance: instance.clone(),
-            guest_socket: instance.join("guest.sock"),
-            kernel: dir.join("vmlinux"),
-            kernel_format: None,
-            initrd: None,
-            rootfs: dir.join("rootfs.img"),
-            overlay: instance.join("overlay.img"),
-            cmdline: String::new(),
-            cpus: 1,
-            memory_mb: 512,
-            shares: Vec::new(),
-            state: instance.join("state"),
-            console_log: instance.join("console.log"),
-            network: None,
-        };
-        nothing_swapped(&spec).unwrap();
-        assert_eq!(std::fs::read_to_string(&spec.console_log).unwrap(), "said", "a log as it should be is kept");
-        for (name, target) in [("overlay.img", "file"), ("state", ""), ("tmp", "")] {
+        let console = instance.join("console.log");
+        let look = || nothing_swapped("vm-1", &instance);
+        look().unwrap();
+        assert_eq!(std::fs::read_to_string(&console).unwrap(), "said", "a log as it should be is kept");
+        for (name, target) in [("overlay.img", "file"), ("state", ""), ("tmp", ""), ("egress", "")] {
             let (at, aside) = (instance.join(name), dir.join("aside"));
             std::fs::rename(&at, &aside).unwrap();
             symlink(outside.join(target), &at).unwrap();
-            assert_eq!(nothing_swapped(&spec).unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{name}");
+            assert_eq!(look().unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{name}");
             std::fs::remove_file(&at).unwrap();
             std::fs::rename(&aside, &at).unwrap();
         }
@@ -688,18 +683,21 @@ mod tests {
             symlink(outside.join("file"), &at).unwrap();
             // Asked of alone, too: a driver opens its log so.
             assert!(open_log(&at).is_err(), "{name}: a link");
-            nothing_swapped(&spec).unwrap();
+            look().unwrap();
             assert!(std::fs::symlink_metadata(&at).is_err(), "{name}: the link is gone");
             let pipe = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
             // SAFETY: mkfifo(3) of a NUL-terminated path.
             assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
             assert!(open_log(&at).is_err(), "{name}: a pipe nobody reads");
-            nothing_swapped(&spec).unwrap();
+            look().unwrap();
             assert!(std::fs::symlink_metadata(&at).is_err(), "{name}: the pipe is gone");
         }
         assert_eq!(std::fs::read_to_string(outside.join("file")).unwrap(), "kept");
-        drop(open_log(&spec.console_log).unwrap());
-        assert!(spec.console_log.is_file(), "made where there is none");
+        drop(open_log(&console).unwrap());
+        assert!(console.is_file(), "made where there is none");
+        // A VM with no network, or whose sockets are elsewhere, has no `egress`.
+        std::fs::remove_dir(instance.join("egress")).unwrap();
+        look().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -731,6 +729,43 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
         assert!(mark_saved(&linked).is_err());
         assert!(!elsewhere.join(SAVED).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The state is emptied while the VMM that writes it may run: one that swaps
+    /// it for a link part way has nothing removed from where the link leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_state_swapped_for_a_link_while_it_is_emptied_empties_nothing_else() {
+        const MANY: usize = 1000;
+        let dir = scratch();
+        let (instance, outside) = (dir.join("i"), dir.join("outside"));
+        let state = instance.join("state");
+        for of in [&state, &outside] {
+            for n in 0..MANY {
+                std::fs::create_dir_all(of.join(format!("d{n}")).join("in")).unwrap();
+            }
+        }
+        std::fs::write(state.join(SAVED), "").unwrap();
+        let swapping = std::thread::spawn({
+            let (state, aside, outside) = (state.clone(), instance.join("aside"), outside.clone());
+            move || {
+                // The mark goes first: from then on it is being emptied.
+                while state.join(SAVED).exists() {
+                    std::hint::spin_loop();
+                }
+                std::fs::rename(&state, &aside).unwrap();
+                std::os::unix::fs::symlink(&outside, &state).unwrap();
+            }
+        });
+        discard_state(&state);
+        swapping.join().unwrap();
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), MANY, "what the link leads to is as it was");
+        // And what was held is what was emptied, wherever it was moved to.
+        assert_eq!(std::fs::read_dir(instance.join("aside")).unwrap().count(), 0);
+        discard_state(&state);
+        assert!(std::fs::symlink_metadata(&state).unwrap().is_dir(), "a folder of its own again");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), MANY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

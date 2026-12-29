@@ -2654,7 +2654,7 @@ impl VmManager {
         let started = std::time::Instant::now();
         // Whichever driver boots it, and before anything in its folder is used:
         // what the last VMM left there.
-        let looked_at = self.spec(vm).and_then(|spec| driver::nothing_swapped(&spec).map(|()| spec).map_err(anyhow::Error::from));
+        let looked_at = driver::nothing_swapped(&id, &vm.dir).map_err(anyhow::Error::from).and_then(|()| self.spec(vm));
         let mut spec = match looked_at {
             Ok(spec) => spec,
             Err(err) => {

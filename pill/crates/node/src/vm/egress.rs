@@ -1721,14 +1721,15 @@ impl Drop for SocketHold {
 pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     super::driver::socket_fits(path)?;
     let dir = path.parent().ok_or_else(|| anyhow::anyhow!("the proxy's socket has no folder"))?;
+    // Never through a link: on Unix it is in a folder the VM's VMM may write.
+    super::af_unix::private_dir(dir)?;
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        std::fs::create_dir_all(dir)?;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-        options.mode(0o600).custom_flags(libc::O_CLOEXEC);
+        use std::os::unix::fs::OpenOptionsExt;
+        // Nor the lock, and one that is a pipe is not waited on.
+        options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     // Who may write the folder is who may connect there: its files, the
     // lock and the socket, take its access list.
@@ -1737,7 +1738,6 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
     #[cfg(not(unix))]
     {
         use pill_platform::storage::{OsStorage, PrivateStorage};
-        super::af_unix::private_dir(dir)?;
         let lock = dir.join("proxy.lock");
         match std::fs::symlink_metadata(&lock) {
             Ok(meta) if meta.is_file() => OsStorage.make_file_private(&lock)?,
@@ -1747,6 +1747,9 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
         }
     }
     let lock = options.open(dir.join("proxy.lock"))?;
+    if !lock.metadata()?.is_file() {
+        anyhow::bail!("the lock of the proxy at {} is no plain file", path.display());
+    }
     // Exclusive, never waited for (`File::try_lock` is flock(2) `LOCK_EX |
     // LOCK_NB` on Unix, `LockFileEx` on Windows).
     match lock.try_lock() {
@@ -2365,6 +2368,37 @@ mod tests {
         let read = tokio::time::timeout(std::time::Duration::from_secs(5), extra.read_to_end(&mut got)).await;
         assert!(matches!(read, Ok(Ok(0))), "one over the most is closed at once: {read:?}");
         drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Its folder is in the VM's own, which a VMM may write: a link for it, or a
+    /// link or a pipe for the lock, is refused, not followed or waited on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_was_swapped_where_the_proxy_listens_is_neither_followed_nor_waited_on() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("pill-egress-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (egress, outside) = (dir.join("egress"), dir.join("outside"));
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = egress.join("proxy.sock");
+        symlink(&outside, &egress).unwrap();
+        assert!(bind(&path).is_err(), "a link for the folder");
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o755);
+        std::fs::remove_file(&egress).unwrap();
+        std::fs::create_dir(&egress).unwrap();
+        let lock = egress.join("proxy.lock");
+        symlink(outside.join("made"), &lock).unwrap();
+        assert!(bind(&path).is_err(), "a link for the lock");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nothing was made where a link led");
+        std::fs::remove_file(&lock).unwrap();
+        let pipe = std::ffi::CString::new(lock.to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo(3) of a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert!(bind(&path).is_err(), "a pipe for the lock");
+        std::fs::remove_file(&lock).unwrap();
+        bind(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

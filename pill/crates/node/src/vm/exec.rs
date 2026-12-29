@@ -592,15 +592,29 @@ fn write_mode(file: Option<&Path>, mode: IsolationMode, harness: &str, why: Opti
     if let Ok(text) = serde_json::to_vec(&record) {
         // A name of this process's own: two runs never write one part.
         let part = file.with_file_name(format!("harness-mode.{}.part", std::process::id()));
-        if std::fs::write(&part, text).is_ok() && std::fs::rename(&part, file).is_err() {
+        // Made new: the VMM may write this folder, and what it put there is not
+        // written through.
+        let _ = std::fs::remove_file(&part);
+        let made = pill_platform::sealed_root::create_new_no_follow(&part, 0o600).and_then(|mut made| made.write_all(&text));
+        if made.and_then(|()| std::fs::rename(&part, file)).is_err() {
             let _ = std::fs::remove_file(&part);
         }
     }
 }
 
-/// Reads a mode file.
+/// The most of a mode file that is read: a record is a few hundred bytes.
+const MODE_MOST: u64 = 64 * 1024;
+
+/// Reads a mode file. It is in the VM's folder, which its VMM may write: never
+/// through a link, never waiting on a pipe, and no more than [`MODE_MOST`].
 pub fn read_mode(file: &Path) -> Option<ModeRecord> {
-    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+    let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), file, true).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut said = Vec::new();
+    file.take(MODE_MOST).read_to_end(&mut said).ok()?;
+    serde_json::from_slice(&said).ok()
 }
 
 /// The variable a thread's run names its own folder of skills in, when its
@@ -2684,6 +2698,48 @@ mod tests {
                 .map(|(a, b)| (a.to_owned(), b.to_owned())),
         );
         assert_eq!(env.keys().map(String::as_str).collect::<Vec<_>>(), vec!["GIT_AUTHOR_NAME", "PILL_THREAD"]);
+    }
+
+    /// The mode file is in the VM's folder, which its VMM may write: what was put
+    /// in its place is not followed, waited on or read without end, and the next
+    /// record is written over it, never through it.
+    #[cfg(unix)]
+    #[test]
+    fn a_mode_file_swapped_for_something_else_says_nothing_and_holds_nobody() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("pill-mode-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, outside) = (dir.join(crate::vm::MODE_FILE), dir.join("outside"));
+        let read = || {
+            let (tell, told) = std::sync::mpsc::channel();
+            let file = file.clone();
+            std::thread::spawn(move || tell.send(read_mode(&file)));
+            told.recv_timeout(std::time::Duration::from_secs(10)).expect("the mode file was waited on")
+        };
+        write_mode(Some(&file), IsolationMode::Harness, "claude", None);
+        assert_eq!(read().map(|record| (record.mode, record.harness)), Some((IsolationMode::Harness, "claude".into())));
+        std::fs::rename(&file, &outside).unwrap();
+        let kept = std::fs::read(&outside).unwrap();
+        symlink(&outside, &file).unwrap();
+        assert_eq!(read(), None, "a link");
+        std::fs::remove_file(&file).unwrap();
+        let pipe = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo(3) of a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        assert_eq!(read(), None, "a pipe");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(read(), None, "a folder");
+        std::fs::remove_dir(&file).unwrap();
+        // Without end: read so far and no further.
+        std::fs::File::create(&file).unwrap().set_len(1 << 40).unwrap();
+        assert_eq!(read(), None);
+        // The part it is written by, guessed and linked elsewhere.
+        symlink(&outside, dir.join(format!("harness-mode.{}.part", std::process::id()))).unwrap();
+        write_mode(Some(&file), IsolationMode::Harness, "codex", None);
+        assert_eq!(read().map(|record| record.harness), Some("codex".into()));
+        assert_eq!(std::fs::read(&outside).unwrap(), kept, "what a link led to is as it was");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Where a Windows machine's `C:\x` is in the guest, on every system.
