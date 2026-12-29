@@ -10205,12 +10205,12 @@ mod release_whats_new_callers {
             ("skill.get_file", json!({ "id": "x", "path": 7 }), "id: expected an id starting with ".to_owned()),
             ("places.targets", json!({ "project": [null] }), "`project`: pass a single value (or object) or omit it, not `[null]`".to_owned()),
             ("places.targets", json!({ "thread": long }), format!("thread: {}", id("thr_"))),
-            ("fleet.status", json!({ "state": long }), format!("state: unknown variant `{cut}`, expected one of `")),
             ("fleet.status", json!({ "limit": long }), format!("limit: invalid type: string \"{cut}\", expected u32")),
             ("fleet.check", json!(long), format!("invalid type: string \"{cut}\", expected ")),
             ("release.whats_new", json!(long), format!("invalid type: string \"{cut}\", expected ")),
             ("agent_node.list", json!(long), format!("invalid type: string \"{cut}\", expected ")),
             ("outward.list", json!({ "project": long }), format!("project: {}", id("prj_"))),
+            ("outward.list", json!({ "status": long }), format!("status: unknown variant `{cut}`, expected one of `open`, `resolved`, `cancelled`")),
             ("attachment.picture", json!({ "attachment": 7 }), "attachment: invalid type: integer `7`, expected ".to_owned()),
             ("attachment.file", json!({ "attachment": [null] }), "`attachment`: pass a single value (or object) or omit it, not `[null]`".to_owned()),
         ] {
