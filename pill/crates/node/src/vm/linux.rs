@@ -1194,6 +1194,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Whether `pid` is ending, and its command line is gone. Asked in this order: one
+    /// only just started has no command line yet either, and has it a moment later.
+    #[cfg(target_os = "linux")]
+    fn ending_unnamed(pid: u32, instance: &Path) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| ending(&stat)) && !ours(pid, instance)
+    }
+
     /// A VMM that has not ended by the time the node has started again (a thread of
     /// it still in the kernel, its command line gone) is still named by its pidfile,
     /// so that no boot goes beside it; once it has ended, the next look forgets it.
@@ -1210,7 +1217,7 @@ mod tests {
         let code = format!("import ctypes, threading, time; threading.Thread(target=time.sleep, args=(60,)).start(); ctypes.CDLL(None).syscall({}, 0)", libc::SYS_exit);
         let mut last = std::process::Command::new(python).arg("-c").arg(code).arg(dir.join("api.sock")).spawn().unwrap();
         let ready = std::time::Instant::now();
-        while ours(last.id(), &dir) || !still_there(last.id(), &dir) {
+        while !ending_unnamed(last.id(), &dir) {
             assert!(ready.elapsed() < std::time::Duration::from_secs(10));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -2030,7 +2037,7 @@ exec sleep 3600
         for (what, code, named) in [("running", runs, true), ("ending", ends, false)] {
             let mut last = std::process::Command::new(python().unwrap()).arg("-c").arg(code).arg(spec.instance.join("api.sock")).spawn().unwrap();
             let ready = std::time::Instant::now();
-            while !(if named { ours(last.id(), &spec.instance) } else { !ours(last.id(), &spec.instance) && still_there(last.id(), &spec.instance) }) {
+            while !(if named { ours(last.id(), &spec.instance) } else { ending_unnamed(last.id(), &spec.instance) }) {
                 assert!(ready.elapsed() < std::time::Duration::from_secs(10), "{what}");
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
