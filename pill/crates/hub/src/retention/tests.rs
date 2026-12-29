@@ -778,6 +778,23 @@ fn a_step_named_by_a_title_or_a_prefix_is_matched_by_the_call_it_carries() {
         }
         assert!(!whole.matches(&format!("mcp__pill__{tool}"), None));
     }
+    // By its other prefix, one `_` after the server's name, as by none: in
+    // its envelope or not. A server whose name begins so is another's.
+    let runs = [ran("gws"), ran("github"), json!({ "name": "integration_exec", "args": ran("gws") }), json!({ "name": "mcp__gws__search", "args": {} }), json!({ "name": "item_file", "args": { "title": "gws" } })];
+    let execs = [of("gws"), of("github")];
+    for (tool, given) in [("tool_run", &runs[..]), ("call_tool", &runs[..]), ("integration_exec", &execs[..]), ("item_file", &execs[..])] {
+        for given in given {
+            for input in [Some(given.clone()), Some(json!({ "kind": "mcp", "server": "pill", "tool": tool, "input": given })), Some(unknown(tool, given.clone())), None] {
+                let plain = whole.matches(tool, input.as_ref());
+                assert_eq!(whole.matches(&format!("mcp__pill_{tool}"), input.as_ref()), plain, "mcp__pill_{tool}: {input:?}");
+                assert_eq!(whole.matches(&format!("mcp__pill__{tool}"), input.as_ref()), plain, "mcp__pill__{tool}: {input:?}");
+            }
+            for other in ["mcp__pill_cua__", "mcp__pill_router__", "mcp__slack__", "mcp__slack_", "mcp__pillar_"] {
+                assert!(!whole.matches(&format!("{other}{tool}"), Some(given)), "{other}{tool}: {given}");
+            }
+        }
+    }
+    assert!(whole.matches("mcp__pill_tool_run", Some(&ran("gws"))) && whole.matches("mcp__pill_integration_exec", Some(&of("gws"))));
     // Nor by arguments of its own that read as a call's envelope.
     let own = json!({ "kind": "mcp", "server": "gws", "tool": "search", "input": {} });
     assert!(!whole.matches("mcp__slack__call_tool", Some(&own)));

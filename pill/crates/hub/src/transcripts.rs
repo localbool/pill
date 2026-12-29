@@ -681,6 +681,10 @@ struct Counts {
     largest_write: AtomicU64,
     heard: AtomicU64,
     let_go: AtomicU64,
+    /// The blocks whose pieces a purge read to tell a shell command from a
+    /// script ([`Writer::ran_shell`]), one entry a read.
+    #[cfg(test)]
+    shells_read: Mutex<Vec<(i64, i64)>>,
 }
 
 /// The store's counts since the hub started.
@@ -6920,6 +6924,10 @@ impl Writer {
         let mut matched: Vec<(i64, i64, i64)> = Vec::new();
         // Each thread's earliest matched action.
         let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
+        // The `exec` blocks told a shell command or not so far: each of a
+        // block's pieces is a candidate, and nothing is written until all
+        // are told.
+        let mut shells: HashMap<(i64, i64), bool> = HashMap::new();
         for (t, seq, block, at, body) in candidates {
             let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, inner_calls, inner_past, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
             if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
@@ -6930,9 +6938,9 @@ impl Writer {
             // Done before: taken again only for what it left (a detail
             // written after it).
             let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
-                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
+                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
             } else {
-                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
+                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq), &mut shells)?
             };
             if hit {
                 matched.push((t, block, seq));
@@ -7373,7 +7381,8 @@ impl Writer {
     /// ([`RetentionScope::takes_unread`]): a Code Mode run's, said from its
     /// steps, only where not every one of them was kept whole to tell for
     /// itself, and where some are not said at all, whatever its script says.
-    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+    /// `shells`: this purge's, kept by [`Self::ran_shell`].
+    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64), shells: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
         let SaidAction { tool_id, integration, subagent, inner_tools, inner_calls, inner_past } = *said;
         let script = said.ran_script();
         // A name the thread was seen calling it by, from when it was first
@@ -7411,7 +7420,7 @@ impl Writer {
         }
         // An `exec` too: a shell command or a script, as only what it was
         // given says where its entry says no step of it.
-        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script || pill_proto::tool_run::is_run(tool_id) || (tool_id.trim() == "exec" && !self.ran_shell(t, block)?);
+        let given = subagent || matches!(tool_id, "integration_exec" | "agent") || script || pill_proto::tool_run::is_run(tool_id) || (tool_id.trim() == "exec" && !self.ran_shell(t, block, shells)?);
         if !given {
             return Ok(!tool_id.is_empty() && (order.matcher)(tool_id, None));
         }
@@ -7521,19 +7530,28 @@ impl Writer {
     /// most of what is kept of a command, and a purge looks at every one.
     /// `false` where that does not say (no open piece kept, a call kept in
     /// another shape or cut whole): [`Self::action_detail_of`] then does.
-    fn ran_shell(&self, t: i64, block: i64) -> rusqlite::Result<bool> {
+    /// Read once a purge: `told` keeps each block's answer for its other
+    /// pieces.
+    fn ran_shell(&self, t: i64, block: i64, told: &mut HashMap<(i64, i64), bool>) -> rusqlite::Result<bool> {
         if block == 0 {
             return Ok(false);
         }
+        if let Some(shell) = told.get(&(t, block)) {
+            return Ok(*shell);
+        }
+        #[cfg(test)]
+        self.shared.counts.shells_read.lock().unwrap().push((t, block));
         let mut stmt = self.conn.prepare_cached(OPEN_DETAIL_SQL)?;
         let mut rows = stmt.query([t, block])?;
+        let mut shell = false;
         while let Some(row) = rows.next()? {
             let body: String = row.get(0)?;
             let Some(input) = serde_json::from_str::<DetailOnly>(&body).ok().and_then(|kept| kept.detail).and_then(|detail| detail.input) else { continue };
-            let shell = input.get("kind").and_then(serde_json::Value::as_str) == Some("exec");
-            return Ok(shell && !pill_proto::transcript::is_code_mode_call("exec", Some(&input)));
+            shell = input.get("kind").and_then(serde_json::Value::as_str) == Some("exec") && !pill_proto::transcript::is_code_mode_call("exec", Some(&input));
+            break;
         }
-        Ok(false)
+        told.insert((t, block), shell);
+        Ok(shell)
     }
 
     fn has_detail(&self, t: i64, block: i64, seq: i64) -> rusqlite::Result<bool> {
@@ -18292,6 +18310,84 @@ mod tests {
             for (thread, case) in threads.iter().zip(&cases) {
                 assert_eq!(store.action_detail(thread, case.0.len() as u64).unwrap().is_none(), case.2, "{case:?}");
             }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A purge reads each `exec` block once to tell a shell command from
+        /// a script, however many pieces it has and whatever the answer; each
+        /// block for itself, though another thread has one of the same
+        /// number; and afresh in the next purge, which finds a script said
+        /// since.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_purge_reads_each_exec_block_once_to_tell_a_shell_command() {
+            use serde_json::json as j;
+            let dir = scratch("retention-exec-once");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let (commands, scripts): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
+            let (store, _out, _marks) = store(&dir, &node);
+            let shell = || Some(j!({ "kind": "exec", "command": "aws s3 ls" }));
+            let script = |id: &str| Some(j!({ "kind": "unknown", "name": "exec", "input": { "code": format!("await tools.pill.integration_exec({{ integration: '{id}', args: ['s3'] }})") } }));
+            let piece = |thread: &ThreadId, seq: u64, block: u64, open: bool, input: Option<serde_json::Value>| {
+                let output = (!open).then(|| "zephyrine".to_owned());
+                EntryFrame { block, open, detail: Some(ActionDetail { input, output, ..Default::default() }), ..called(thread, seq, "exec", "Ran it", j!({}), "ok") }
+            };
+            // Blocks 1 to 3 of each thread, their pieces apart: a command, one
+            // said three times over, and what no open piece says; against
+            // scripts of the same numbers, the third another integration's.
+            hand(
+                &store,
+                &node,
+                vec![
+                    piece(&commands, 1, 1, true, shell()),
+                    piece(&commands, 2, 2, true, shell()),
+                    piece(&commands, 3, 3, true, None),
+                    piece(&commands, 4, 2, true, shell()),
+                    piece(&commands, 5, 1, false, None),
+                    piece(&commands, 6, 2, false, None),
+                    piece(&commands, 7, 3, false, None),
+                ],
+            )
+            .await;
+            hand(
+                &store,
+                &node,
+                vec![
+                    piece(&scripts, 1, 1, true, script("aws")),
+                    piece(&scripts, 2, 2, true, script("aws")),
+                    piece(&scripts, 3, 3, true, script("github")),
+                    piece(&scripts, 4, 1, false, None),
+                    piece(&scripts, 5, 2, false, None),
+                    piece(&scripts, 6, 3, false, None),
+                ],
+            )
+            .await;
+            store.flush().await;
+            let read = || {
+                let mut read = std::mem::take(&mut *store.inner.shared.counts.shells_read.lock().unwrap());
+                read.sort_unstable();
+                let all = read.len();
+                read.dedup();
+                assert_eq!(read.len(), all, "none twice: {read:?}");
+                all
+            };
+            let kept = |thread: &ThreadId, seqs: std::ops::RangeInclusive<u64>| seqs.filter(|seq| store.action_detail(thread, *seq).unwrap().is_some()).collect::<Vec<_>>();
+            assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "another integration's");
+            assert_eq!(read(), 6, "every block, matched or not");
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 2);
+            assert_eq!(read(), 6, "again for a purge of its own");
+            assert_eq!(kept(&commands, 1..=7), [1, 2, 3, 4, 5, 6, 7], "commands stay");
+            assert_eq!(kept(&scripts, 1..=6), [3, 6], "another integration's script stays");
+            // Block 4 a command as one purge reads it, a script by the next.
+            hand(&store, &node, vec![piece(&commands, 8, 4, true, shell())]).await;
+            store.flush().await;
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 0);
+            hand(&store, &node, vec![piece(&commands, 9, 4, true, script("aws")), piece(&commands, 10, 4, false, None)]).await;
+            store.flush().await;
+            read();
+            assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 1, "never by an older purge's answer");
+            read();
+            assert_eq!(kept(&commands, 8..=10), [0u64; 0]);
             let _ = std::fs::remove_dir_all(&dir);
         }
 

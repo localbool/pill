@@ -333,6 +333,9 @@ impl Matcher {
                 // Pill's own (`mcp__pill__tool_run`): by what it was given,
                 // as any other name of it is.
                 Some(pill_proto::tool_run::PILL_SERVER) => {}
+                // So is one with a single `_` after it (`mcp__pill_tool_run`),
+                // which names no server: `mcp__pill_cua__click` does, its own.
+                None if pill_proto::tool_run::NAME_PREFIXES.iter().any(|prefix| tool_id.starts_with(prefix)) => {}
                 _ => return false,
             }
         }
