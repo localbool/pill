@@ -1527,8 +1527,11 @@ test("browser.mjs's run and a page()'s run keep the page's exceptionDetails on w
   // (browser-eval.test.mjs holds the behaviour itself, a sync throw and a rejection, against a stand-in page.)
   const PAGE_THREW = "const pageThrew = (exceptionDetails) => Object.assign(new Error(JSON.stringify(exceptionDetails).slice(0, 1500)), { exceptionDetails });";
   assert.ok(text.includes(PAGE_THREW), "pageThrew keeps exceptionDetails on its error");
+  // Each evaluates the caller's expression through seenOnly, which puts one call before it and leaves it whole, in no
+  // try of its own: what it throws is still the reply's exceptionDetails.
+  assert.ok(text.includes("const seenOnly = (expression) => `globalThis.__seenOnly?.();${expression}`;"), "seenOnly leaves the expression whole");
   for (const [name, session] of [["run", "sessionId"], ["runOn", "s"]]) {
-    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, expression, `), `const ${name} in browser.mjs is evalInSession's`);
+    assert.ok(text.includes(`const ${name} = (expression, opts) => evalInSession(send, ${session}, seenOnly(expression), `), `const ${name} in browser.mjs is evalInSession's`);
   }
   // No evaluator there throws the details away: every guard on a reply's exceptionDetails, whatever its name and
   // however its throw is laid out (on its line, the next, or in a block), throws an error that keeps them, or pageThrew's.
