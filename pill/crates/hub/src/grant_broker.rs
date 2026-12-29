@@ -2066,8 +2066,10 @@ pub(crate) mod tests {
             });
             url
         }
+        // Time enough for every answer that comes, however loaded the machine.
+        let ample = Duration::from_secs(60);
         let feedback = |url: String| async move {
-            Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(Duration::from_millis(500), Duration::from_millis(500)).feedback("ag-1", "ya29.secret", None, Some("node:n"), "rate_limited", Some(5), "429 for ya29.secret").await
+            Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(ample, ample).feedback("ag-1", "ya29.secret", None, Some("node:n"), "rate_limited", Some(5), "429 for ya29.secret").await
         };
         assert_eq!(feedback(answering(200).await).await, Ok(()));
         for status in [408, 429, 500, 502, 503] {
@@ -2110,7 +2112,10 @@ pub(crate) mod tests {
     /// and any other 429 are refusals of the accounts.
     #[tokio::test]
     async fn only_a_router_that_cannot_answer_for_its_accounts_is_transient() {
-        let ask = |url: String| async move { Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(Duration::from_millis(500), Duration::from_millis(500)).lease(&a_request(true)).await };
+        // Time enough for every answer that comes, however loaded the machine.
+        // A confirmation has a shorter wait of its own, so that is set too.
+        let ample = Duration::from_secs(60);
+        let ask = |url: String| async move { Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(ample, ample).with_confirm_within(ample).lease(&a_request(true)).await };
         let transient = [
             (429, json!({ "error": { "type": "rate_limit_error", "message": "API key rate limit" } })),
             (429, json!({ "error": { "message": " API KEY RATE LIMIT " } })),
@@ -2284,7 +2289,9 @@ pub(crate) mod tests {
                 url
             }
         };
-        let broker = |url: String| Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(Duration::from_millis(500), Duration::from_millis(500));
+        // Time enough for every answer that comes, however loaded the machine.
+        let ample = Duration::from_secs(60);
+        let broker = |url: String| Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(ample, ample);
         const REFUSED: &str = "Antigravity ended the turn on a provider error: Request contains an invalid argument.";
 
         // Taken: sent with its model and session, and no wait.
@@ -2329,9 +2336,11 @@ pub(crate) mod tests {
             json!({ "error": { "type": "validation_error", "message": "unknown `outcome`" } }),
         ];
         assert!(malformed.iter().all(|body| !outcome_unknown(body.to_string().as_bytes())));
+        // Time enough for every answer that comes, however loaded the machine.
+        let ample = Duration::from_secs(60);
         for body in malformed {
             let url = answering_with(400, body.clone()).await;
-            let broker = Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(Duration::from_millis(500), Duration::from_millis(500));
+            let broker = Broker::new(BrokerSettings { url, key: None }, None).with_timeouts(ample, ample);
             for _ in 0..2 {
                 assert_eq!(broker.feedback("ag-1", "ya29.secret", Some("gemini-4-neon-high"), Some("node:n/thr_1"), INVALID_ARGUMENT, None, REFUSED).await, Ok(()), "{body}");
             }
