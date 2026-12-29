@@ -39,6 +39,9 @@
 //! nor move `tmp` or `state` away; that is looked at all the same whenever a VMM has
 //! run ([`super::driver::nothing_swapped`]), before a file server is given `tmp`.
 //!
+//! It makes no process but its own (threads alone), so once it is seen to end
+//! nothing of it goes on writing there: what clears the folder then ends too.
+//!
 //! `--readonly` is virtiofsd's own look at what the guest asks, not a mount: a state
 //! a VMM gives it to load has files opened as the state says, `O_TRUNC` too, and a
 //! VMM may give one at any time. So the harnesses, which every VM here runs, are
@@ -175,9 +178,14 @@ pub fn reap_stale(_instance: &Path) -> usize {
     0
 }
 
+/// How long one that was killed is waited for, as the node starts.
+#[cfg(unix)]
+const REAP_STALE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Kills what an earlier run of the node left running for the VM in
 /// `instance`, and forgets its pidfiles. Before the VM boots or restores
-/// again: never two VMMs on one disk.
+/// again: never two VMMs on one disk. So a pidfile that names one still there
+/// after [`REAP_STALE`], killed or already ending, is kept: no boot goes beside it.
 #[cfg(unix)]
 pub fn reap_stale(instance: &Path) -> usize {
     let mut killed = 0;
@@ -191,22 +199,32 @@ pub fn reap_stale(instance: &Path) -> usize {
                 Vec::new()
             }
         };
-        for pid in pids {
-            if !ours(pid, instance) {
-                continue;
+        // Each killed first, then waited for together.
+        let mut left = Vec::new();
+        for pid in pids.into_iter().filter(|pid| still_there(*pid, instance)) {
+            if ours(pid, instance) {
+                // SAFETY: a plain kill(2) of a process checked to be the VM's.
+                unsafe {
+                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
+                tracing::warn!(pid, vm = %instance.display(), "a VM process an earlier run left was stopped");
+                killed += 1;
             }
-            // SAFETY: a plain kill(2) of a process checked to be the VM's.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            while std::path::Path::new(&format!("/proc/{pid}")).exists() && ours(pid, instance) && std::time::Instant::now() < until {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            tracing::warn!(pid, vm = %instance.display(), "a VM process an earlier run left was stopped");
-            killed += 1;
+            left.push(pid);
         }
-        clear(&path);
+        let until = std::time::Instant::now() + REAP_STALE;
+        loop {
+            left.retain(|pid| still_there(*pid, instance));
+            if left.is_empty() || std::time::Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if left.is_empty() {
+            clear(&path);
+        } else {
+            tracing::warn!(pids = ?left, vm = %instance.display(), "a VM process an earlier run left has not ended yet: its pidfile is kept, and the VM is not booted beside it");
+        }
     }
     killed
 }
@@ -290,15 +308,38 @@ fn read_write(path: &Path) -> Result<(), String> {
     Err(std::io::Error::last_os_error().to_string())
 }
 
-/// Why this process cannot use the KVM device at `kvm`, as a screen says
-/// it, if it cannot. What to do about it goes to the node's log.
+/// [`read_write`] for what is started by [`sealed`]. A node run as root may open
+/// any device; its VMM, with no capability, opens what the device's modes let it.
+#[cfg(target_os = "linux")]
+fn read_write_sealed(path: &Path) -> Result<(), String> {
+    // SAFETY: takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        return read_write(path);
+    }
+    pill_platform::confinement::linux::read_write_held(path).map_err(|err| format!("{err} (cloud-hypervisor has none of root's rights over another user's files)"))
+}
+
+/// Elsewhere none is started.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn read_write_sealed(path: &Path) -> Result<(), String> {
+    read_write(path)
+}
+
+/// Why this process, and a helper with its rights (`pill-vm-krun`), cannot use
+/// the KVM device at `kvm`, as a screen says it, if it cannot. What to do about
+/// it goes to the node's log.
 #[cfg(unix)]
 pub fn kvm_refused(kvm: &Path) -> Option<&'static str> {
+    kvm_refused_by(kvm, read_write)
+}
+
+#[cfg(unix)]
+fn kvm_refused_by(kvm: &Path, may: fn(&Path) -> Result<(), String>) -> Option<&'static str> {
     if !kvm.exists() {
         tracing::info!(kvm = %kvm.display(), "no KVM device: a VM inside a VM needs nested virtualisation");
         return Some(NO_HARDWARE);
     }
-    if let Err(why) = read_write(kvm) {
+    if let Err(why) = may(kvm) {
         tracing::info!(kvm = %kvm.display(), why, "this user cannot use the KVM device: add it to the kvm group (`sudo usermod -aG kvm <user>`, then sign in again) or grant it with a udev rule");
         return Some(NOT_ALLOWED);
     }
@@ -336,7 +377,11 @@ const VMM_READS: [&str; 7] = ["/etc/ld.so.cache", "/etc/ld.so.preload", "/proc/c
 ///
 /// It has no capability, root's included: under a node run as root, the device,
 /// the image and the folder are root's own or open to it by their modes. A udev
-/// rule that gives `/dev/kvm` to one other user leaves it closed to root's VMM.
+/// rule that gives `/dev/kvm` to one other user leaves it closed to root's VMM,
+/// and the probe says so.
+///
+/// Nor does it start another process. A wrapper it is installed as may set
+/// variables and `exec` it; one that runs a program first does not work.
 #[cfg(target_os = "linux")]
 fn sealed(vmm: &Path, kvm: &Path, spec: &BootSpec) -> anyhow::Result<Command> {
     use pill_platform::confinement::linux::{Access, Grant, abi, enter_held, held_vmm};
@@ -376,7 +421,7 @@ impl MicroVmDriver for LinuxDriver {
         let kind = VmDriverKind::CloudHypervisor;
         // What is shown is plain words; what to fix, for whoever runs the
         // machine, goes to the node's log.
-        if let Some(why) = kvm_refused(&self.kvm) {
+        if let Some(why) = kvm_refused_by(&self.kvm, read_write_sealed) {
             return Probe::no(kind, why);
         }
         // libkrun says no for the same reason, and this is what is asked next.
@@ -959,6 +1004,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A node run as root says no where its VMM, which has none of root's rights,
+    /// could not open the device; libkrun's helper has them, and may.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_device_of_another_users_is_not_said_to_be_there_for_roots_vmm() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        // SAFETY: takes nothing and cannot fail.
+        if !can_seal() || unsafe { libc::geteuid() } != 0 {
+            eprintln!("SKIPPED: it takes root, and Landlock");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-kvm-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let kvm = dir.join("kvm");
+        std::fs::write(&kvm, b"").unwrap();
+        chown(&kvm, Some(65534), Some(65534)).unwrap();
+        let driver = LinuxDriver::with(kvm.clone(), Some(dir.join("ch")), Some(dir.join("fsd")));
+        for (mode, said) in [(0o660, Some(NOT_ALLOWED)), (0o666, None)] {
+            std::fs::set_permissions(&kvm, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(driver.probe().await.reason.as_deref(), said, "{mode:o}");
+            assert_eq!(kvm_refused(&kvm), None, "{mode:o}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// cloud-hypervisor keeps its API's connection open after it answers: a
     /// call returns at the answer, not at its time limit. And an answer that
     /// never ends is given up on, not kept.
@@ -1124,6 +1194,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A VMM that has not ended by the time the node has started again (a thread of
+    /// it still in the kernel, its command line gone) is still named by its pidfile,
+    /// so that no boot goes beside it; once it has ended, the next look forgets it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_vm_process_that_has_not_ended_keeps_its_pidfile() {
+        let Some(python) = python() else {
+            eprintln!("SKIPPED: python3 is not here");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("pill-reap-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Its first thread has ended, and another has not.
+        let code = format!("import ctypes, threading, time; threading.Thread(target=time.sleep, args=(60,)).start(); ctypes.CDLL(None).syscall({}, 0)", libc::SYS_exit);
+        let mut last = std::process::Command::new(python).arg("-c").arg(code).arg(dir.join("api.sock")).spawn().unwrap();
+        let ready = std::time::Instant::now();
+        while ours(last.id(), &dir) || !still_there(last.id(), &dir) {
+            assert!(ready.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for name in [VMM_PID, FSD_PID] {
+            write_pids(&dir.join(name), &[last.id()]);
+        }
+        assert_eq!(reap_stale(&dir), 0, "one that is ending is not killed again");
+        for name in [VMM_PID, FSD_PID] {
+            assert_eq!(read_pids(&dir.join(name)).unwrap(), [last.id()], "{name}");
+        }
+        last.kill().unwrap();
+        last.wait().unwrap();
+        assert_eq!(reap_stale(&dir), 0);
+        assert!(!dir.join(VMM_PID).exists() && !dir.join(FSD_PID).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A pidfile is where the VMM may write: a pipe, a link, a folder or a file
     /// without end in its place holds no start of the node up, names no process
     /// to it, and is gone after.
@@ -1261,7 +1365,12 @@ def tried(how, what):
         elif how == 'run':
             open(what, 'w').write('#!/bin/sh\n')
             os.chmod(what, 0o700)
-            os.spawnv(os.P_WAIT, what, [what]) == 0 or sys.exit('refused')
+            os.execv(what, [what])
+        elif how == 'fork':
+            pid = os.fork()
+            if pid == 0:
+                time.sleep(float(what))
+                os._exit(0)
         elif how == 'tcp':
             socket.create_connection(('127.0.0.1', int(what)), 5).close()
         elif how == 'udp':
@@ -1737,8 +1846,8 @@ exec sleep 3600
     /// image, and nothing else: not what the node keeps of its VMs, no other VM,
     /// no file of the person's, not even the shared folder (virtiofsd's alone).
     /// So too when it is restored, from a state the last one wrote. Nor does it
-    /// put in its folder what would lead the node or a file server elsewhere, or
-    /// reach any network.
+    /// put in its folder what would lead the node or a file server elsewhere,
+    /// reach any network, or start a process that would outlive it.
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_vmm_reaches_its_vms_folder_and_the_image_and_nothing_else() {
@@ -1760,7 +1869,8 @@ exec sleep 3600
             .iter()
             .map(|tried| tried.split_once(' ').map(|(how, what)| format!("{how} {}", at(what))).unwrap())
             .collect();
-        refused.extend([format!("tcp {port}"), format!("udp {port}")]);
+        // A child of its own, there for longer than the test.
+        refused.extend([format!("tcp {port}"), format!("udp {port}"), "fork 60".to_owned()]);
         let done: Vec<String> = [("read", "rootfs.img"), ("read", "vmlinux"), ("write", "i/overlay.img"), ("write", "i/state/new")].iter().map(|(how, what)| format!("{how} {}", at(what))).collect();
         std::fs::write(spec.instance.join("fake-tries"), [refused.clone(), done.clone()].concat().join("\n")).unwrap();
         let expected: Vec<String> = refused.iter().map(|tried| format!("{tried} refused")).chain(done.iter().map(|tried| format!("{tried} done"))).collect();

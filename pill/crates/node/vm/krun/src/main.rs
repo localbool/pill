@@ -721,7 +721,9 @@ fn serve() -> ! {
 
 /// `pill-vm-krun try-confined`: confines itself as `boot` would for the
 /// paths in its JSON input (`{"params": <boot params>, "read": [paths],
-/// "write": [paths], "exec": path or [paths], "connect": "ip:port"}`), then
+/// "write": [paths], "exec": path or [paths], "connect": "ip:port", "shape":
+/// [[how, path]]}`: `symlink`, `mkdir`, `rmdir`, `fifo`, `socket`, `remove`,
+/// or `move` and `link`, to a third or the path with `to` for its extension), then
 /// tries each and prints what happened. The confinement's own test
 /// (tests/confine.rs).
 #[cfg(unix)]
@@ -733,8 +735,34 @@ fn try_confined() -> ! {
         println!("{}", json!({ "confined": false, "why": why }));
         std::process::exit(1);
     }
-    println!("{}", Value::Object(try_reach(&ask)));
+    let mut said = try_reach(&ask);
+    let shape: Vec<Value> = ask["shape"].as_array().into_iter().flatten().map(|asked| json!(try_shape(asked).map_or_else(|err| format!("denied: {err}"), |()| "ok".into()))).collect();
+    said.insert("shape".into(), json!(shape));
+    println!("{}", Value::Object(said));
     std::process::exit(0)
+}
+
+/// One change to what is in a folder, `[how, path]` or `[how, path, to]`.
+#[cfg(unix)]
+fn try_shape(asked: &Value) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let at = Path::new(asked[1].as_str().unwrap_or_default());
+    let to = asked[2].as_str().map_or_else(|| at.with_extension("to"), std::path::PathBuf::from);
+    match asked[0].as_str().unwrap_or_default() {
+        "symlink" => std::os::unix::fs::symlink("/etc", at),
+        "mkdir" => std::fs::create_dir(at),
+        "rmdir" => std::fs::remove_dir(at),
+        "remove" => std::fs::remove_file(at),
+        "move" => std::fs::rename(at, to),
+        "link" => std::fs::hard_link(at, to),
+        "socket" => std::os::unix::net::UnixListener::bind(at).map(drop),
+        "fifo" => {
+            let path = std::ffi::CString::new(at.as_os_str().as_bytes())?;
+            // SAFETY: mkfifo(3) of a NUL-terminated path.
+            if unsafe { libc::mkfifo(path.as_ptr(), 0o600) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        }
+        how => Err(std::io::Error::other(format!("no such change: {how}"))),
+    }
 }
 
 /// `try-confined` on Windows: the supervisor's side. The worker is made by

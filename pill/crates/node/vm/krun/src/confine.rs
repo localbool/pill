@@ -50,6 +50,7 @@ pub struct Reach {
     /// The shares among them. Each was looked at and resolved by pill-node: it
     /// must still be where it is named, or no VM is made (another VM's guest,
     /// which may write around it, can put a link in its place meanwhile).
+    /// `resolved`: as the other folders here are named then.
     pub shares: Vec<PathBuf>,
     /// The instance folder: pill-node's own, named as it was given. What is
     /// shared of it is held to be below wherever it is.
@@ -82,7 +83,10 @@ impl Reach {
         };
         let real = |paths: &[PathBuf]| -> Result<Vec<PathBuf>, String> { paths.iter().map(one).collect() };
         let given = self.read_files.iter().chain(&self.write_files).chain(&self.read_dirs).chain(&self.write_dirs).cloned().collect();
-        Ok(Reach { read_files: real(&self.read_files)?, write_files: real(&self.write_files)?, read_dirs: real(&self.read_dirs)?, write_dirs: real(&self.write_dirs)?, given, sockets: self.sockets.clone(), shares: self.shares.clone(), instance: self.instance.clone() })
+        let (read_dirs, write_dirs) = (real(&self.read_dirs)?, real(&self.write_dirs)?);
+        // By the same answer, too: never looked up again.
+        let shares = self.read_dirs.iter().zip(&read_dirs).chain(self.write_dirs.iter().zip(&write_dirs)).filter(|(given, _)| self.shares.contains(given)).map(|(_, real)| real.clone()).collect();
+        Ok(Reach { read_files: real(&self.read_files)?, write_files: real(&self.write_files)?, read_dirs, write_dirs, given, sockets: self.sockets.clone(), shares, instance: self.instance.clone() })
     }
 }
 
@@ -234,6 +238,12 @@ mod imp {
         fs
     }
 
+    /// What it never does in the VM's own folder, as pill-node's `VMM_NEVER` for
+    /// cloud-hypervisor: put a link, a folder or a pipe where pill-node looks next,
+    /// or move or take away a folder there. It makes, writes and removes plain
+    /// files, and makes sockets.
+    const NEVER_IN_ITS_OWN: u64 = MAKE_SYM | MAKE_DIR | REMOVE_DIR | REFER | MAKE_FIFO;
+
     const FILE_RIGHTS: u64 = EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV;
 
     /// openat2(2) (linux/openat2.h): how to open a path no part of which is a
@@ -321,7 +331,7 @@ mod imp {
         let ruleset = ruleset as i32;
         let read = READ_FILE | READ_DIR;
         // Everything a folder's owner does in it but running programs and
-        // making device nodes.
+        // making device nodes: a share's, which libkrun writes for the guest.
         let write = read | WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_SYM | REFER | TRUNCATE;
         let ruled = (|| {
             for path in &reach.read_files {
@@ -334,7 +344,9 @@ mod imp {
                 add_resolved(ruleset, path, read, fs)?;
             }
             for path in &reach.write_dirs {
-                add_resolved(ruleset, path, write, fs)?;
+                // A share in the VM's own folder (`tmp`) has a rule of its own.
+                let own = !reach.shares.contains(path);
+                add_resolved(ruleset, path, if own { write & !NEVER_IN_ITS_OWN } else { write }, fs)?;
             }
             // The VMM's own: KVM, and what libkrun reads at start.
             add(ruleset, Path::new("/dev/kvm"), READ_FILE | WRITE_FILE | IOCTL_DEV, fs)?;

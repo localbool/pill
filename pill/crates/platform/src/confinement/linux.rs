@@ -1850,6 +1850,32 @@ pub fn enter_held(held: &Held) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whether a program [`enter_held`] holds with no capability may read and write
+/// the file at `path`, by its owner, its modes and its access list alone: root's
+/// own right to any file is a capability, and such a program has none.
+///
+/// Asked on a thread of its own, which gives its capabilities up first (they are
+/// each thread's) and ends.
+pub fn read_write_held(path: &Path) -> std::io::Result<()> {
+    /// `_LINUX_CAPABILITY_VERSION_3` (linux/capability.h).
+    const VERSION: u32 = 0x2008_0522;
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    let asks = move || {
+        // Its version and the caller; then none effective, permitted or
+        // inheritable, in two halves.
+        let (head, none) = ([VERSION, 0], [0u32; 6]);
+        // SAFETY: capset(2) of this thread alone, reading the two; access(2) of a
+        // NUL-terminated path.
+        unsafe {
+            if libc::syscall(libc::SYS_capset, head.as_ptr(), none.as_ptr()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            check(libc::access(path.as_ptr(), libc::R_OK | libc::W_OK))
+        }
+    };
+    std::thread::Builder::new().name("access".into()).spawn(asks)?.join().map_err(|_| std::io::Error::other("the thread that asked ended"))?
+}
+
 /// The rules `plan` holds, for a test: each path and what it may do.
 #[doc(hidden)]
 pub fn rules_of(plan: &Plan) -> Vec<(PathBuf, u64)> {
@@ -2031,6 +2057,33 @@ mod tests {
             }
         }
         assert_eq!(exit_of(pid), 0, "a process was made");
+    }
+
+    /// Root's VMM opens what its owner and mode let it, not what root could.
+    #[test]
+    fn what_a_held_program_may_open_is_asked_without_roots_rights() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        let at = std::env::temp_dir().join(format!("pill-held-access-{}", std::process::id()));
+        std::fs::write(&at, "").unwrap();
+        let mode = |mode: u32| std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o600);
+        read_write_held(&at).expect("its own");
+        mode(0o400);
+        assert_eq!(read_write_held(&at).unwrap_err().raw_os_error(), Some(libc::EACCES), "its own, to read alone");
+        assert_eq!(read_write_held(&at.join("none")).unwrap_err().raw_os_error(), Some(libc::ENOTDIR));
+        // SAFETY: takes nothing and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            chown(&at, Some(65534), Some(65534)).unwrap();
+            mode(0o660);
+            assert_eq!(read_write_held(&at).unwrap_err().raw_os_error(), Some(libc::EACCES), "another's");
+            // This thread kept what it had.
+            std::fs::OpenOptions::new().read(true).write(true).open(&at).unwrap();
+            mode(0o666);
+            read_write_held(&at).expect("anyone's");
+        } else {
+            eprintln!("SKIPPED in part: another user's file takes root to make");
+        }
+        let _ = std::fs::remove_file(&at);
     }
 
     /// A VMM makes `AF_UNIX` streams and no other socket, by no other way; it

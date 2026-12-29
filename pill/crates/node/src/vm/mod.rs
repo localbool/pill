@@ -3568,9 +3568,6 @@ impl VmManager {
                 }
             }
         }
-        if renetwork {
-            let _ = std::fs::remove_file(vm.dir.join("state").join(driver::SAVED));
-        }
         let gone_awake = |vm: &Vm| {
             // Nothing runs it any more (it stopped, or stopped by itself):
             // it is asleep, holding nothing.
@@ -3611,7 +3608,16 @@ impl VmManager {
         // leads: `shared_folder`.)
         let of = id.clone();
         let looked_at = self.where_it_may_wait(vm, move |me, vm| driver::nothing_swapped(&of, &vm.dir).map_err(anyhow::Error::from).and_then(|()| me.spec(vm)));
-        let mut spec = match looked_at.await.flatten() {
+        // Then a state with the network it had is no state: one whose mark stays
+        // would bring that network back, so it is not booted. (Here, and not where it
+        // may wait: a wake given up takes no mark from the state of a later one.)
+        let looked_at = looked_at.await.flatten().and_then(|spec| {
+            if renetwork {
+                driver::unmark(&spec.state)?;
+            }
+            Ok(spec)
+        });
+        let mut spec = match looked_at {
             Ok(spec) => spec,
             Err(err) => {
                 vm.set(VmState::Sleeping);
@@ -3627,7 +3633,7 @@ impl VmManager {
             // Its state is another driver's, which this machine cannot run
             // now: it boots cold. Its disks were written out before it slept.
             tracing::warn!(vm = %spec.id, saved_by = ?saved_by, now = ?kind, "a VM's saved state is another driver's: it boots cold");
-            let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
+            let _ = driver::unmark(&spec.state);
         }
         // Nor one saved with no share of the harnesses there are now (by a node
         // from before it gave any, or before they were fetched), or with one
@@ -3641,7 +3647,7 @@ impl VmManager {
         };
         if spec.has_state() && saved_with != (harnesses, muse_policy) {
             tracing::info!(vm = %spec.id, harnesses, muse_policy, "a VM's saved state is of other shares than it has now: it boots cold");
-            let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
+            let _ = driver::unmark(&spec.state);
         }
         // Nor one of another guest image than it boots with now: its kernel and
         // what it read of its root are in the state, and the root under them
@@ -3650,7 +3656,7 @@ impl VmManager {
         let same = vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).booted_image == image;
         if spec.has_state() && !same {
             tracing::info!(vm = %spec.id, now = ?image, "a VM's saved state is of another guest image than it has now: it boots cold");
-            let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
+            let _ = driver::unmark(&spec.state);
         }
         // Without its mark, what is in its state folder is no state.
         driver::discard_partial_state(&spec.state);
@@ -3664,7 +3670,7 @@ impl VmManager {
                 // Whether a VM ran on its disk by then is not known, so its state
                 // is not used again, should the node end before its folder goes.
                 // Nothing is lost with it: its sessions were copied out as it slept.
-                let _ = std::fs::remove_file(spec.state.join(driver::SAVED));
+                let _ = driver::unmark(&spec.state);
                 anyhow::bail!(STOPPING);
             }
             booted = self.driver.boot(&spec) => booted,
@@ -4119,8 +4125,7 @@ impl VmManager {
     /// Removes the folder of VM `id`, which has stopped, and its sockets': each
     /// whatever becomes of the other.
     fn remove_folders(&self, id: &str) -> std::io::Result<()> {
-        let folder = image::remove_instance(&self.data, id);
-        folder.and(self.sockets.remove_for(id))
+        driver::aside(|| image::remove_instance(&self.data, id).and(self.sockets.remove_for(id)))
     }
 
     /// As [`VmManager::remove_folders`], of a VM that is nobody's: what will not go

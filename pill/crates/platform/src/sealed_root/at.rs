@@ -534,6 +534,46 @@ mod unix {
         done(unsafe { libc::fchmod(held.as_raw_fd(), mode) })
     }
 
+    /// Set the permissions of `name` in `dir`, for what cannot be opened to have
+    /// them set ([`chmod`]): a socket. Never a link's, nor what one leads to.
+    #[allow(clippy::useless_conversion)]
+    pub fn chmod_in(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
+        let name = one(name)?;
+        let mode = libc::mode_t::try_from(mode).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // Linux has no such call before 6.6, and glibc none of its own before
+        // 2.32: what is there is held, and its permissions set through that.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // SAFETY: a NUL-terminated name relative to a descriptor held open;
+            // `O_PATH` opens nothing to read or write, a link as itself.
+            let held = fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+            if fstat(&held)?.kind == Kind::Link {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            let held = c(OsStr::new(&format!("/proc/self/fd/{}", held.as_raw_fd())))?;
+            // SAFETY: a NUL-terminated path, of the descriptor held above.
+            done(unsafe { libc::chmod(held.as_ptr(), mode) })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            if stat(dir, OsStr::from_bytes(name.as_bytes()))?.kind == Kind::Link {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            // SAFETY: as above; a link put there since has its own set, no other's.
+            done(unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), mode, libc::AT_SYMLINK_NOFOLLOW) })
+        }
+    }
+
+    /// The file `name` in `dir`, to read and write, made (with permissions `mode`,
+    /// less the umask) where there is none: a lock's. Never through a link, and
+    /// never waiting: a pipe there opens at once, to be refused.
+    pub fn open_or_make(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<std::fs::File> {
+        let name = one(name)?;
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: a NUL-terminated name relative to a descriptor held open.
+        fd(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode as libc::c_uint) }).map(std::fs::File::from)
+    }
+
     #[allow(clippy::useless_conversion)]
     pub fn make_dir(dir: &OwnedFd, name: &OsStr, mode: u32) -> io::Result<()> {
         let name = one(name)?;
@@ -713,6 +753,35 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// A socket's permissions are its own to have set, and a link's are nobody's;
+    /// a lock is made once, and never where a link leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_is_given_its_mode_and_a_lock_is_made_never_through_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let world = World::new("chmod-in");
+        let (tree, kept) = (world.tree(), world.outside().join("kept"));
+        let dir = open_path(&tree).unwrap();
+        let mode = |at: &Path| std::fs::metadata(at).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(tree.join("s")).unwrap();
+        for wanted in [0o600, 0o640] {
+            chmod_in(&dir, "s".as_ref(), wanted).unwrap();
+            assert_eq!(mode(&tree.join("s")), wanted);
+        }
+        for name in ["link", "lock"] {
+            symlink(&kept, tree.join(name)).unwrap();
+        }
+        assert_eq!(chmod_in(&dir, "link".as_ref(), 0o600).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        assert_eq!(open_or_make(&dir, "lock".as_ref(), 0o600).unwrap_err().raw_os_error(), Some(libc::ELOOP));
+        assert_eq!((mode(&kept), std::fs::read_to_string(&kept).unwrap().as_str()), (0o644, "the machine's own"));
+        assert_eq!(chmod_in(&dir, "none".as_ref(), 0o600).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::remove_file(tree.join("lock")).unwrap();
+        let made = open_or_make(&dir, "lock".as_ref(), 0o600).unwrap();
+        assert_eq!(mode(&tree.join("lock")), 0o600);
+        assert_eq!(fstat(&made).unwrap().identity, fstat(&open_or_make(&dir, "lock".as_ref(), 0o600).unwrap()).unwrap().identity);
+    }
 
     /// A folder with one beside the tree to be removed (`tree`), which is to stay
     /// as it is (`outside`, a file `kept` in it).
