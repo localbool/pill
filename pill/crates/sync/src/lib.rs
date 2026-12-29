@@ -12,7 +12,8 @@
 //! needs as four traits ([`Rows`], [`Pieces`], [`Devices`], [`Commands`])
 //! which the hub implements, and gives the hub one object to start
 //! ([`Feed::start`]) and one function to call for each connection a client
-//! makes ([`Feed::serve`]).
+//! makes ([`Feed::serve`]; [`Feed::serve_channel`] for one whose messages
+//! come whole already, end-to-end encrypted, with no WebSocket of the feed's).
 //!
 //! How it is built:
 //!
@@ -46,7 +47,7 @@ mod warm;
 
 pub use codec::Packing;
 pub use conn::{TERMINAL_BYTES_MOST, TERMINAL_FRAMES_MOST};
-pub use feed::{Config, Feed, Held, LinePush, Stats, WeakFeed, BOARD_FRAME_MOST, DELIVERABLES_PLACES_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
+pub use feed::{Config, DirectLine, DirectMessage, Feed, FromFeed, Held, LineEnded, LinePush, Stats, ToFeed, WeakFeed, BOARD_FRAME_MOST, DELIVERABLES_PLACES_MOST, SECRET_INTAKE_FRAME_MOST, SECRET_INTAKE_IDLE, SECRET_INTAKE_LINES};
 pub use mirror::notice_listed;
 pub use needs::{BoardChangedRead, Commands, DeviceNotice, Devices, Fut, Listening, Needs, PageText, PairWaits, PictureData, Pieces, Read, Rewrites, Rows, Since, Who, Whole};
 pub use warm::Warmth;

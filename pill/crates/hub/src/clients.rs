@@ -26,7 +26,7 @@ use pill_proto::wire::{ActionDetail, EntryFrame};
 use pill_proto::{AnyRow, Applied, Change, Device, DeviceId, Envelope, Member, Millis, ProjectId, Rejected, Revision, SyncCollection, ThreadId};
 use pill_record::RecordStore;
 use pill_sync::needs::{Commands, Devices, Fut, Listening, Needs, Pieces, Rows, Since, Who, Whole};
-use pill_sync::{Feed, WeakFeed};
+use pill_sync::{DirectLine, Feed, WeakFeed};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{AbortHandle, JoinHandle};
@@ -2263,25 +2263,40 @@ impl Drop for Closing {
     }
 }
 
+/// What a client's line comes over: a connection the hub accepted, before
+/// its WebSocket handshake, or an end-to-end stream's messages (`/e2e`, or
+/// through the relay), handed over by [`crate::relay::bridge`].
+enum Over {
+    Socket(tokio::net::TcpStream),
+    Direct(DirectLine),
+}
+
 /// Serves one client's line on the feed: the same for a socket the hub
-/// accepted and a stream through the relay. `remote` is where it comes
+/// accepted and an end-to-end stream. `remote` is where it comes
 /// from, when the hub can tell (a stream through the relay has none: its
 /// pairing tries are counted together). `knock` is its place among those not
 /// known yet, and how long it may keep it ([`crate::knocks`]).
-fn serve_line<S>(feed: Feed, lines: Lines, io: S, remote: Option<SocketAddr>, knock: Option<(crate::knocks::Place, crate::knocks::Turn)>)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
+fn serve_line(feed: Feed, lines: Lines, over: Over, remote: Option<SocketAddr>, knock: Option<(crate::knocks::Place, crate::knocks::Turn)>) {
     let line = lines.open();
     let closing = Closing { lines: lines.clone(), line };
     let serving = LINE.scope(line, async move {
         let _closing = closing;
-        match knock {
-            Some((place, mut turn)) => tokio::select! {
+        let (held, turn) = match knock {
+            Some((place, turn)) => (Some(Box::new(place) as Box<dyn pill_sync::Held>), Some(turn)),
+            None => (None, None),
+        };
+        let served = async move {
+            match over {
+                Over::Socket(io) => feed.serve_held(io, held).await,
+                Over::Direct(direct) => feed.serve_channel(direct, held).await,
+            }
+        };
+        match turn {
+            Some(mut turn) => tokio::select! {
                 () = turn.is_over() => {}
-                () = feed.serve_held(io, Some(Box::new(place))) => {}
+                () = served => {}
             },
-            None => feed.serve(io).await,
+            None => served.await,
         }
     });
     let task = match remote {
@@ -2312,8 +2327,8 @@ const _: () = assert!(KEEPALIVE_IDLE.as_secs() + KEEPALIVE_INTERVAL.as_secs() * 
 /// minutes, and sets no user timeout.
 ///
 /// A screen straight to the hub (`/e2e`) needs this: the hub never pings
-/// it, as the feed's pings are answered by the bridge's own end of the
-/// pipe (`crate::relay::bridge`), and the screen sends nothing while it
+/// it, as the feed's pings are answered by the bridge taking them
+/// (`crate::relay::bridge`), and the screen sends nothing while it
 /// has nothing to say. So a screen that vanished without a word (its
 /// Wi-Fi gone, asleep, a new address) would keep its bridge, its line,
 /// both of the stream's tasks and the socket for ever. With the probes
@@ -2433,7 +2448,7 @@ impl Clients {
                                 return match direct {
                                     Some(direct) => {
                                         give_up_unacknowledged(&stream);
-                                        direct.serve(stream, move |io| serve_line(feed, lines, io, Some(remote), knock)).await
+                                        direct.serve(stream, move |line| serve_line(feed, lines, Over::Direct(line), Some(remote), knock)).await
                                     }
                                     None => {
                                         let mut stream = stream;
@@ -2442,7 +2457,7 @@ impl Clients {
                                     }
                                 };
                             }
-                            serve_line(feed, lines, stream, Some(remote), knock);
+                            serve_line(feed, lines, Over::Socket(stream), Some(remote), knock);
                         });
                     }
                     Err(err) => {
@@ -2455,15 +2470,12 @@ impl Clients {
         Ok(Clients { feed, address, accepting, lines: kept_lines, streams, answering })
     }
 
-    /// Serves one more client on a byte stream that is not a socket the
+    /// Serves one more client whose messages come whole, over no socket the
     /// hub accepted: a screen's end-to-end stream through the relay
-    /// (`crate::relay`). The feed takes it from its WebSocket handshake on,
-    /// exactly as it takes a socket.
-    pub fn serve_io<S>(&self, io: S, remote: Option<SocketAddr>)
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-    {
-        serve_line(self.feed.clone(), self.lines.clone(), io, remote, None);
+    /// (`crate::relay`). From its first message on, the feed takes it exactly
+    /// as it takes a socket.
+    pub fn serve_channel(&self, line: DirectLine, remote: Option<SocketAddr>) {
+        serve_line(self.feed.clone(), self.lines.clone(), Over::Direct(line), remote, None);
     }
 
     /// Where clients dial in.

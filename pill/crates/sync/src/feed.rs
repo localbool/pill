@@ -3,6 +3,7 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -21,7 +22,7 @@ use pill_proto::{
     Actor, AnyRow, BoardChannelId, BoardPost, BoardPostKind, BoardScope, Caller, Change, Command, DeviceId, Envelope, MemberId, ProjectId, Rejected, Revision, RowRef, Shown, SyncCollection, ThreadId,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
@@ -803,7 +804,10 @@ impl Feed {
         let gate = Arc::new(Gate::new(self.inner.config.hello_most.saturating_add(HANDSHAKE_MOST)));
         let io = Metered::new(io, gate.clone());
         match tokio::time::timeout(hello, tokio_tungstenite::accept_async_with_config(io, Some(config))).await {
-            Ok(Ok(socket)) => serve(self.inner.clone(), socket, Some(gate), held).await,
+            Ok(Ok(socket)) => {
+                let (say, hear) = socket.split();
+                serve(self.inner.clone(), say, SocketHear { stream: hear, gate: Some(gate) }, held).await
+            }
             _ => Counts::add(&self.inner.counts.refused, 1),
         }
     }
@@ -813,7 +817,21 @@ impl Feed {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        serve(self.inner.clone(), socket, None, None).await;
+        let (say, hear) = socket.split();
+        serve(self.inner.clone(), say, SocketHear { stream: hear, gate: None }, None).await;
+    }
+
+    /// Serves one client whose messages reach the hub whole already, over no
+    /// socket of the feed's own (a screen's end-to-end stream): `line` is the
+    /// feed's end of a [`DirectLine`]. The same line as [`Feed::serve_held`]'s
+    /// in everything but the WebSocket: the same bounds on what is taken
+    /// before and after the client is known, the same goodbyes and close
+    /// codes, and nothing copied, masked or framed on the way.
+    pub async fn serve_channel(&self, line: DirectLine, held: Option<Box<dyn Held>>) {
+        let DirectLine { say, mut hear } = line;
+        hear.most = self.inner.config.inbound_most;
+        hear.unknown = Some(self.inner.config.hello_most.saturating_add(HANDSHAKE_MOST));
+        serve(self.inner.clone(), say, hear, held).await;
     }
 
     /// The workspace's health row, whole, as the hub works it out. Every
@@ -2382,6 +2400,331 @@ fn start_catch_up(
 // One client
 // ---------------------------------------------------------------------------
 
+/// A line that takes nothing more: its other end is gone.
+struct Gone;
+
+/// What a client's message is to the feed, whatever it came over.
+enum Heard {
+    /// A frame, its bytes the feed's own to write over.
+    Frame(Vec<u8>),
+    /// Nothing for the feed, but the client's end is there.
+    Alive,
+    /// A message that is no frame: every one is binary.
+    Text,
+    /// The line ended, or broke one of its bounds.
+    Closed,
+}
+
+/// The feed's sending half of a client's line: a WebSocket's, or a
+/// [`DirectLine`]'s. What is taken may wait for [`Say::flush`].
+trait Say: Send + 'static {
+    fn frame(&mut self, bytes: Bytes) -> impl Future<Output = Result<(), Gone>> + Send;
+    /// Asks whether the client's end is there: told by [`Heard::Alive`].
+    fn ping(&mut self) -> impl Future<Output = Result<(), Gone>> + Send;
+    /// The last word: nothing is sent after it.
+    fn close(&mut self, code: u16, reason: &str) -> impl Future<Output = Result<(), Gone>> + Send;
+    fn flush(&mut self) -> impl Future<Output = Result<(), Gone>> + Send;
+    /// Lets the line go once its writer is done with it.
+    fn end(&mut self) -> impl Future<Output = ()> + Send;
+}
+
+/// The feed's receiving half of a client's line.
+trait Hear: Send + 'static {
+    /// The next message. Nothing is lost where the wait for it is given up.
+    fn next(&mut self) -> impl Future<Output = Heard> + Send;
+    /// Who the client is is known: what it sends in all is bounded no more.
+    fn known(&mut self);
+    /// The line is ending for this reason, which its writer may not get to
+    /// say to a client that takes nothing.
+    fn ending(&mut self, code: u16, reason: &str);
+}
+
+/// Says one frame, and sees it off.
+async fn say_now(say: &mut impl Say, bytes: Bytes) -> Result<(), Gone> {
+    say.frame(bytes).await?;
+    say.flush().await
+}
+
+/// Closes a line, seeing the close off. One already gone needs none.
+async fn close_now(say: &mut impl Say, code: u16, reason: &str) {
+    if say.close(code, reason).await.is_ok() {
+        let _ = say.flush().await;
+    }
+}
+
+impl<S> Say for futures_util::stream::SplitSink<WebSocketStream<S>, Message>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    async fn frame(&mut self, bytes: Bytes) -> Result<(), Gone> {
+        self.feed(Message::Binary(bytes.to_vec())).await.map_err(|_| Gone)
+    }
+    async fn ping(&mut self) -> Result<(), Gone> {
+        self.feed(Message::Ping(Vec::new())).await.map_err(|_| Gone)
+    }
+    async fn close(&mut self, code: u16, reason: &str) -> Result<(), Gone> {
+        self.feed(Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.to_owned().into() }))).await.map_err(|_| Gone)
+    }
+    async fn flush(&mut self) -> Result<(), Gone> {
+        SinkExt::flush(self).await.map_err(|_| Gone)
+    }
+    async fn end(&mut self) {
+        let _ = SinkExt::close(self).await;
+    }
+}
+
+/// A WebSocket's receiving half, and the gate its bytes are counted at.
+struct SocketHear<S> {
+    stream: futures_util::stream::SplitStream<WebSocketStream<S>>,
+    gate: Option<Arc<Gate>>,
+}
+
+impl<S> Hear for SocketHear<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    async fn next(&mut self) -> Heard {
+        match self.stream.next().await {
+            Some(Ok(Message::Binary(message))) => Heard::Frame(message),
+            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => Heard::Alive,
+            Some(Ok(Message::Text(_))) => Heard::Text,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => Heard::Closed,
+        }
+    }
+    fn known(&mut self) {
+        if let Some(gate) = &self.gate {
+            gate.open();
+        }
+    }
+    /// The writer says it, or nobody: a socket has no other way out.
+    fn ending(&mut self, _code: u16, _reason: &str) {}
+}
+
+/// What a message waiting on a direct line counts for beside its bytes, so
+/// a line holds a bounded number of small ones too.
+const DIRECT_MESSAGE_COST: usize = 1024;
+
+/// The room for what waits one way on a direct line. A message larger than
+/// all of it goes alone.
+struct Room {
+    free: Arc<Semaphore>,
+    all: u32,
+}
+
+impl Room {
+    fn new(bytes: usize) -> Room {
+        let all = u32::try_from(bytes).unwrap_or(u32::MAX).clamp(1, 1 << 30);
+        Room { free: Arc::new(Semaphore::new(all as usize)), all }
+    }
+
+    /// Room for a message of `len` bytes, once there is: given back as the
+    /// message is taken, or as the line's other end goes with it unread.
+    async fn take(&self, len: usize) -> Result<OwnedSemaphorePermit, Gone> {
+        let cost = u32::try_from(len.saturating_add(DIRECT_MESSAGE_COST)).unwrap_or(u32::MAX).min(self.all);
+        self.free.clone().acquire_many_owned(cost).await.map_err(|_| Gone)
+    }
+}
+
+/// What waits for the feed on a direct line.
+enum ToFeedMessage {
+    Frame(Vec<u8>, OwnedSemaphorePermit),
+    Alive,
+}
+
+/// What waits for a direct line's other end.
+enum FromFeedMessage {
+    Frame(Bytes, OwnedSemaphorePermit),
+    Ping,
+    Close(u16, String),
+}
+
+/// Why a direct line ends, where its writer could not say so in its turn.
+type LastWord = Arc<Mutex<Option<(u16, String)>>>;
+
+/// The feed's end of a line that is no socket ([`Feed::serve_channel`]):
+/// whole messages handed over in memory, each way through a queue with a
+/// bound. Whoever holds the other end ([`ToFeed`], [`FromFeed`]) carries
+/// them to the client, and sees to it that the client is there.
+pub struct DirectLine {
+    say: DirectSay,
+    hear: DirectHear,
+}
+
+struct DirectSay {
+    out: mpsc::UnboundedSender<FromFeedMessage>,
+    room: Room,
+}
+
+struct DirectHear {
+    waiting: mpsc::UnboundedReceiver<ToFeedMessage>,
+    last: LastWord,
+    /// The largest message taken.
+    most: usize,
+    /// The bytes it may still send in all; none once it is known.
+    unknown: Option<usize>,
+}
+
+/// A direct line's other end, to send what the client says.
+pub struct ToFeed {
+    waiting: mpsc::UnboundedSender<ToFeedMessage>,
+    room: Room,
+}
+
+/// A direct line's other end, to take what the client is to be sent.
+pub struct FromFeed {
+    out: mpsc::UnboundedReceiver<FromFeedMessage>,
+    /// Weak: this half alone does not keep the line open.
+    alive: mpsc::WeakUnboundedSender<ToFeedMessage>,
+    last: LastWord,
+    /// Its close was taken: nothing comes after it.
+    closed: bool,
+}
+
+/// The feed ended the line: it takes nothing more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineEnded;
+
+/// What the feed sends on a direct line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirectMessage {
+    /// A message for the client: the feed's own bytes, shared.
+    Binary(Bytes),
+    /// The feed closed the line, with a WebSocket's close code and reason.
+    Close(u16, String),
+}
+
+impl DirectLine {
+    /// A line that holds about `bytes` each way at most (or one message, if
+    /// it is larger): whoever sends more waits. An idle one holds nothing.
+    pub fn new(bytes: usize) -> (DirectLine, ToFeed, FromFeed) {
+        let (waiting, heard) = mpsc::unbounded_channel();
+        let (say, out) = mpsc::unbounded_channel();
+        let last = LastWord::default();
+        let alive = waiting.downgrade();
+        (
+            DirectLine { say: DirectSay { out: say, room: Room::new(bytes) }, hear: DirectHear { waiting: heard, last: last.clone(), most: usize::MAX, unknown: None } },
+            ToFeed { waiting, room: Room::new(bytes) },
+            FromFeed { out, alive, last, closed: false },
+        )
+    }
+
+    /// Takes the next message, as the feed does: for what stands in for the
+    /// feed in a test.
+    #[doc(hidden)]
+    pub async fn recv(&mut self) -> Option<Vec<u8>> {
+        loop {
+            match self.hear.next().await {
+                Heard::Frame(message) => return Some(message),
+                Heard::Alive | Heard::Text => {}
+                Heard::Closed => return None,
+            }
+        }
+    }
+
+    /// Sends one message, as the feed does ([`DirectLine::recv`]).
+    #[doc(hidden)]
+    pub async fn send(&mut self, bytes: impl Into<Bytes>) -> Result<(), LineEnded> {
+        self.say.frame(bytes.into()).await.map_err(|Gone| LineEnded)
+    }
+
+    /// Closes the line, as the feed does ([`DirectLine::recv`]).
+    #[doc(hidden)]
+    pub async fn close(&mut self, code: u16, reason: &str) {
+        close_now(&mut self.say, code, reason).await;
+    }
+}
+
+impl ToFeed {
+    /// Hands the feed one message, once there is room for it.
+    pub async fn send(&self, message: Vec<u8>) -> Result<(), LineEnded> {
+        let room = self.room.take(message.len()).await.map_err(|Gone| LineEnded)?;
+        self.waiting.send(ToFeedMessage::Frame(message, room)).map_err(|_| LineEnded)
+    }
+
+    /// Waits until the feed has let the line go. What it said last may still
+    /// be waiting in [`FromFeed`].
+    pub async fn ended(&self) {
+        self.waiting.closed().await;
+    }
+}
+
+impl FromFeed {
+    /// The next message, in the order the feed sent them; its close last.
+    /// None once the feed let the line go. Nothing is lost where the wait is
+    /// given up.
+    ///
+    /// The feed's question whether the client is there is answered here, by
+    /// this being called: a client that takes nothing for long enough holds
+    /// the call up, and the feed lets it go as it does a silent socket.
+    pub async fn recv(&mut self) -> Option<DirectMessage> {
+        while !self.closed {
+            match self.out.recv().await {
+                Some(FromFeedMessage::Frame(bytes, _room)) => return Some(DirectMessage::Binary(bytes)),
+                Some(FromFeedMessage::Ping) => {
+                    if let Some(alive) = self.alive.upgrade() {
+                        let _ = alive.send(ToFeedMessage::Alive);
+                    }
+                }
+                Some(FromFeedMessage::Close(code, reason)) => {
+                    self.closed = true;
+                    return Some(DirectMessage::Close(code, reason));
+                }
+                None => {
+                    self.closed = true;
+                    return locked(&self.last).take().map(|(code, reason)| DirectMessage::Close(code, reason));
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Say for DirectSay {
+    async fn frame(&mut self, bytes: Bytes) -> Result<(), Gone> {
+        let room = self.room.take(bytes.len()).await?;
+        self.out.send(FromFeedMessage::Frame(bytes, room)).map_err(|_| Gone)
+    }
+    /// It takes no room: one is sent every [`Config::ping_every`] at most.
+    async fn ping(&mut self) -> Result<(), Gone> {
+        self.out.send(FromFeedMessage::Ping).map_err(|_| Gone)
+    }
+    async fn close(&mut self, code: u16, reason: &str) -> Result<(), Gone> {
+        self.out.send(FromFeedMessage::Close(code, reason.to_owned())).map_err(|_| Gone)
+    }
+    async fn flush(&mut self) -> Result<(), Gone> {
+        Ok(())
+    }
+    /// It ends as it is dropped, what waits in it still to be taken.
+    async fn end(&mut self) {}
+}
+
+impl Hear for DirectHear {
+    async fn next(&mut self) -> Heard {
+        match self.waiting.recv().await {
+            Some(ToFeedMessage::Frame(message, _room)) => {
+                if message.len() > self.most {
+                    return Heard::Closed;
+                }
+                if let Some(left) = &mut self.unknown {
+                    match left.checked_sub(message.len()) {
+                        Some(less) => *left = less,
+                        None => return Heard::Closed,
+                    }
+                }
+                Heard::Frame(message)
+            }
+            Some(ToFeedMessage::Alive) => Heard::Alive,
+            None => Heard::Closed,
+        }
+    }
+    fn known(&mut self) {
+        self.unknown = None;
+    }
+    fn ending(&mut self, code: u16, reason: &str) {
+        *locked(&self.last) = Some((code, reason.to_owned()));
+    }
+}
+
 /// The most messages one write takes from a client's queue, and the most
 /// bytes of them past the first: a catch-up's frames are up to
 /// `chunk_bytes` each, and a write of many of them over a slow line (a
@@ -2393,13 +2736,7 @@ const WRITE_BYTES_MOST: usize = 128 * 1024;
 /// nothing for the set time the client is marked as behind (live only:
 /// a catch-up being sent goes on, see `State::lag`), and after the longer
 /// time the connection is given up.
-async fn write<S>(
-    inner: Arc<Inner>,
-    conn: Arc<Conn>,
-    mut sink: futures_util::stream::SplitSink<WebSocketStream<S>, Message>,
-) where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+async fn write(inner: Arc<Inner>, conn: Arc<Conn>, mut say: impl Say) {
     let config = &inner.config;
     let counts = &inner.counts;
     while let Some(entries) = conn.next(WRITE_FRAMES_MOST, WRITE_BYTES_MOST).await {
@@ -2430,19 +2767,19 @@ async fn write<S>(
             let mut last = false;
             for Entry { bytes, kind, .. } in entries {
                 match kind {
-                    Kind::Ping => sink.feed(Message::Ping(Vec::new())).await?,
-                    // The goodbye, then the WebSocket's own close with the
+                    Kind::Ping => say.ping().await?,
+                    // The goodbye, then the line's own close with the
                     // reason: the client knows why before the line ends.
                     Kind::Last { code, reason } => {
-                        sink.feed(Message::Binary(bytes.to_vec())).await?;
-                        sink.feed(Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.into() }))).await?;
+                        say.frame(bytes).await?;
+                        say.close(code, &reason).await?;
                         last = true;
                         break;
                     }
-                    _ => sink.feed(Message::Binary(bytes.to_vec())).await?,
+                    _ => say.frame(bytes).await?,
                 }
             }
-            sink.flush().await.map(|_| last)
+            say.flush().await.map(|()| last)
         };
         tokio::pin!(sending);
         // The write is never abandoned half way: when it is slow the
@@ -2476,7 +2813,7 @@ async fn write<S>(
         }
     }
     conn.close();
-    let _ = sink.close().await;
+    say.end().await;
     conn.writer_ended();
 }
 
@@ -2507,15 +2844,11 @@ struct Session {
 /// refused at once, never waited on in the client's line.
 pub const READS_QUEUED_MOST: usize = 256;
 
-async fn refuse<S>(inner: &Inner, socket: &mut WebSocketStream<S>, why: ByeWhy, reason: &str)
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+async fn refuse(inner: &Inner, say: &mut impl Say, why: ByeWhy, reason: &str) {
     Counts::add(&inner.counts.refused, 1);
     let bye = inner.frame(&FeedFrame::Bye(Bye { why, reason: reason.into(), to: None }));
-    let _ = socket.send(Message::Binary(bye.to_vec())).await;
-    let close = CloseFrame { code: CloseCode::from(close_code(why)), reason: close_words(reason).into() };
-    let _ = socket.close(Some(close)).await;
+    let _ = say_now(say, bye).await;
+    close_now(say, close_code(why), &close_words(reason)).await;
 }
 
 /// What clients are told when the hub stops: that it is updating, and to
@@ -2557,10 +2890,7 @@ const PAIR_PING: Duration = Duration::from_secs(20);
 /// A screen with a pairing link: the hub pairs it, or says why not. While a
 /// member is asked to approve it, the screen is told (`pair_waiting`) and
 /// the line is kept alive. A screen that goes away drops the pairing.
-async fn pair_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, pair: pill_proto::client::Pair, held: Option<Box<dyn Held>>)
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+async fn pair_line(inner: &Inner, mut say: impl Say, mut hear: impl Hear, pair: pill_proto::client::Pair, held: Option<Box<dyn Held>>) {
     // Let in by whoever pairs it, once its link is known to be a good one and
     // before it is spent: it then waits for a member's yes, minutes maybe, and
     // is given its token, and is never cut before either.
@@ -2573,18 +2903,18 @@ where
             answered = &mut answer => break Some(answered),
             Some(waiting) = told.recv() => {
                 let frame = inner.frame(&FeedFrame::PairWaiting(waiting));
-                if socket.send(Message::Binary(frame.to_vec())).await.is_err() {
+                if say_now(&mut say, frame).await.is_err() {
                     break None;
                 }
             }
             _ = ping.tick() => {
-                if socket.send(Message::Ping(Vec::new())).await.is_err() {
+                if say.ping().await.is_err() || say.flush().await.is_err() {
                     break None;
                 }
             }
-            message = socket.next() => match message {
-                Some(Ok(Message::Close(_)) | Err(_)) | None => break None,
-                Some(Ok(_)) => {}
+            heard = hear.next() => match heard {
+                Heard::Closed => break None,
+                Heard::Frame(_) | Heard::Alive | Heard::Text => {}
             },
         }
     };
@@ -2593,10 +2923,10 @@ where
         None => {}
         Some(Ok(paired)) => {
             let frame = inner.frame(&FeedFrame::Paired(paired));
-            let _ = socket.send(Message::Binary(frame.to_vec())).await;
-            let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: "paired".into() })).await;
+            let _ = say_now(&mut say, frame).await;
+            close_now(&mut say, 1000, "paired").await;
         }
-        Some(Err(why)) => refuse(inner, &mut socket, ByeWhy::Token, &why).await,
+        Some(Err(why)) => refuse(inner, &mut say, ByeWhy::Token, &why).await,
     }
 }
 
@@ -2622,14 +2952,11 @@ fn read_once(message: &mut [u8], most: usize) -> Result<ClientFrame, CodecError>
 /// closes it at once, as a submit's answer does. It is never a device's:
 /// nothing of the record, the feed or a command is reached from it, and
 /// the hub ([`crate::needs::Devices::secret_intake`]) never says a value.
-async fn secret_intake_line<S>(inner: &Inner, mut socket: WebSocketStream<S>, first: pill_proto::vault::SecretIntake, inflate_most: usize, mut held: Option<Box<dyn Held>>)
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+async fn secret_intake_line(inner: &Inner, mut say: impl Say, mut hear: impl Hear, first: pill_proto::vault::SecretIntake, inflate_most: usize, mut held: Option<Box<dyn Held>>) {
     use pill_proto::vault::SecretIntake;
     let Ok(_slot) = inner.intake_lines.clone().try_acquire_owned() else {
         drop(WipedIntake(first));
-        return refuse(inner, &mut socket, ByeWhy::Other, "too many secret forms at once: try again in a moment").await;
+        return refuse(inner, &mut say, ByeWhy::Other, "too many secret forms at once: try again in a moment").await;
     };
     // Counted among the forms from now on, never among those not known: what
     // it does with its link (spent, and the secret kept) is never cut between.
@@ -2645,20 +2972,20 @@ where
         let ok = reply.ok;
         // A password set up on a link tells its recovery key here, once.
         let bytes = encode_wiped(&FeedFrame::SecretIntakeReply(reply));
-        if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
+        if say_now(&mut say, bytes).await.is_err() {
             return;
         }
         if !ok || submit || spec_sent {
-            let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: if ok { "done" } else { "refused" }.into() })).await;
+            close_now(&mut say, 1000, if ok { "done" } else { "refused" }).await;
             return;
         }
         spec_sent = true;
         let next = tokio::time::timeout(SECRET_INTAKE_IDLE, async {
             loop {
-                match socket.next().await {
-                    Some(Ok(Message::Binary(message))) => return Some(message),
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                    _ => return None,
+                match hear.next().await {
+                    Heard::Frame(message) => return Some(message),
+                    Heard::Alive => continue,
+                    Heard::Text | Heard::Closed => return None,
                 }
             }
         })
@@ -2667,25 +2994,23 @@ where
             Ok(Some(message)) if message.len() <= SECRET_INTAKE_FRAME_MOST => message,
             Ok(Some(mut message)) => {
                 wipe_bytes(&mut message);
-                return refuse(inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
+                return refuse(inner, &mut say, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
             }
             _ => {
-                let _ = socket.close(Some(CloseFrame { code: CloseCode::Normal, reason: "no secret came in time".into() })).await;
+                close_now(&mut say, 1000, "no secret came in time").await;
                 return;
             }
         };
         frame = match read_once(&mut message, inflate_most.min(SECRET_INTAKE_FRAME_MOST * 2)) {
             Ok(ClientFrame::SecretIntake(next @ SecretIntake::Submit { .. })) => next,
-            Ok(_) => return refuse(inner, &mut socket, ByeWhy::Protocol, "a form sends its secret next, once").await,
-            Err(why) => return refuse(inner, &mut socket, ByeWhy::Protocol, &why.to_string()).await,
+            Ok(_) => return refuse(inner, &mut say, ByeWhy::Protocol, "a form sends its secret next, once").await,
+            Err(why) => return refuse(inner, &mut say, ByeWhy::Protocol, &why.to_string()).await,
         };
     }
 }
 
-async fn serve<S>(inner: Arc<Inner>, mut socket: WebSocketStream<S>, gate: Option<Arc<Gate>>, mut held: Option<Box<dyn Held>>)
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+/// Serves one client's line, over whatever carries it, until it ends.
+async fn serve(inner: Arc<Inner>, mut say: impl Say, mut hear: impl Hear, mut held: Option<Box<dyn Held>>) {
     let config = inner.config.clone();
     // Deflated frames are text: allowed to grow eightfold, up to the
     // largest plain frame and no further.
@@ -2697,43 +3022,43 @@ where
     // The first frame says who the device is and what it has.
     let first = tokio::time::timeout(config.hello_within, async {
         loop {
-            match socket.next().await {
-                Some(Ok(Message::Binary(message))) => return Some(message),
-                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
-                _ => return None,
+            match hear.next().await {
+                Heard::Frame(message) => return Some(message),
+                Heard::Alive => continue,
+                Heard::Text | Heard::Closed => return None,
             }
         }
     })
     .await;
     let hello: Hello = match first {
         Ok(Some(message)) if message.len() > config.hello_most => {
-            return refuse(&inner, &mut socket, ByeWhy::Hello, "a hello is small").await;
+            return refuse(&inner, &mut say, ByeWhy::Hello, "a hello is small").await;
         }
         // It may be a secret form's, sending what was typed at once.
         Ok(Some(mut message)) => match read_once(&mut message, hello_inflate) {
             Ok(ClientFrame::Hello(hello)) => hello,
             // A screen with a pairing link: paired, given its token, and
             // the line closes. It says hello again with the token.
-            Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, socket, pair, held).await,
+            Ok(ClientFrame::Pair(pair)) => return pair_line(&inner, say, hear, pair, held).await,
             // A secret form (`secrets.pill.link`): its spec, or the secret
             // typed in, on a line of its own that is never a device's.
             Ok(ClientFrame::SecretIntake(intake)) if message.len() > SECRET_INTAKE_FRAME_MOST => {
                 drop(WipedIntake(intake));
-                return refuse(&inner, &mut socket, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
+                return refuse(&inner, &mut say, ByeWhy::Protocol, "a secret is at most 64 KiB").await;
             }
-            Ok(ClientFrame::SecretIntake(intake)) => return secret_intake_line(&inner, socket, intake, hello_inflate.min(SECRET_INTAKE_FRAME_MOST * 2), held).await,
-            Ok(_) => return refuse(&inner, &mut socket, ByeWhy::Hello, "the first frame is a hello").await,
-            Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &why.to_string()).await,
+            Ok(ClientFrame::SecretIntake(intake)) => return secret_intake_line(&inner, say, hear, intake, hello_inflate.min(SECRET_INTAKE_FRAME_MOST * 2), held).await,
+            Ok(_) => return refuse(&inner, &mut say, ByeWhy::Hello, "the first frame is a hello").await,
+            Err(why) => return refuse(&inner, &mut say, ByeWhy::Protocol, &why.to_string()).await,
         },
         Ok(None) => return,
-        Err(_) => return refuse(&inner, &mut socket, ByeWhy::Hello, "no hello came in time").await,
+        Err(_) => return refuse(&inner, &mut say, ByeWhy::Hello, "no hello came in time").await,
     };
     // The highest version of the frames both speak; a client from before
     // ranges speaks only the one in every message's first byte.
     let peer = Range::of_peer(hello.version.unwrap_or(FEED_VERSION as u32), hello.min_version, hello.max_version);
     let version = match negotiate(Range::new(CLIENT_MIN_VERSION, CLIENT_VERSION), peer) {
         Ok(version) => version,
-        Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &format!("no version of the frames in common: {why}")).await,
+        Err(why) => return refuse(&inner, &mut say, ByeWhy::Protocol, &format!("no version of the frames in common: {why}")).await,
     };
     // From before the device is looked up: revoked from here on, it is not
     // let in, whatever the look-up says.
@@ -2742,14 +3067,14 @@ where
         Ok(Some(who)) => who,
         Ok(None) => {
             drop(handshake);
-            return refuse(&inner, &mut socket, ByeWhy::Token, "that token is no paired device's").await;
+            return refuse(&inner, &mut say, ByeWhy::Token, "that token is no paired device's").await;
         }
         // The hub could not tell just now: that is no word on the token, so
         // the device is not told to drop it, only to dial again in a while.
         Err(why) => {
             drop(handshake);
             eprintln!("pill-sync: a device could not be checked: {why}");
-            return refuse(&inner, &mut socket, ByeWhy::Stopping, &format!("the hub could not check this device just now: {why}")).await;
+            return refuse(&inner, &mut say, ByeWhy::Stopping, &format!("the hub could not check this device just now: {why}")).await;
         }
     };
     // Nor does it take a place among those not known yet.
@@ -2757,9 +3082,7 @@ where
         return;
     }
     // A paired device's: its frames may now be as large as a dictation.
-    if let Some(gate) = &gate {
-        gate.open();
-    }
+    hear.known();
 
     let conn = Arc::new(Conn::new(
         inner.next_conn.fetch_add(1, Ordering::Relaxed),
@@ -2803,7 +3126,7 @@ where
             // It took a line's number, which put off letting the snapshots
             // go for a line that left before it.
             let_go_idle_snapshots(&inner);
-            return refuse(&inner, &mut socket, why, &reason).await;
+            return refuse(&inner, &mut say, why, &reason).await;
         }
     };
     // After the guard, so dropped before it: this task aborted, the line's
@@ -2822,12 +3145,11 @@ where
     // refused as one never let in is, no more than a second spent on a client
     // that reads nothing.
     if let Some(reason) = conn.take_cut() {
-        let _ = tokio::time::timeout(BYE_WITHIN, refuse(&inner, &mut socket, ByeWhy::Token, &reason)).await;
+        let _ = tokio::time::timeout(BYE_WITHIN, refuse(&inner, &mut say, ByeWhy::Token, &reason)).await;
         return guard.finish(&mut tasks).await;
     }
 
-    let (sink, mut stream) = socket.split();
-    tasks.spawn(write(inner.clone(), conn.clone(), sink));
+    tasks.spawn(write(inner.clone(), conn.clone(), say));
     let (ordered, waiting) = mpsc::channel::<Waiting>(config.commands_waiting.max(1));
     tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting));
     let (held, waiting_held) = mpsc::channel::<Waiting>(config.commands_waiting.max(1));
@@ -2872,10 +3194,10 @@ where
             break;
         }
         tokio::select! {
-            message = stream.next() => {
+            message = hear.next() => {
                 heard = Instant::now();
                 match message {
-                    Some(Ok(Message::Binary(mut message))) => {
+                    Heard::Frame(mut message) => {
                         let read = read_client(&message, inflate_most, binary);
                         if holds_secrets(&read) {
                             wipe_bytes(&mut message);
@@ -2898,12 +3220,12 @@ where
                             Err(unread) => answer_unread(&inner, &conn, unread),
                         }
                     }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                    Some(Ok(Message::Text(_))) => {
+                    Heard::Alive => {}
+                    Heard::Text => {
                         bye = Some((ByeWhy::Protocol, "every message is binary".into()));
                         break;
                     }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Heard::Closed => break,
                 }
             }
             _ = conn.nudged() => {
@@ -2964,12 +3286,13 @@ where
     }
 
     if let Some((why, reason)) = bye {
-        // The goodbye goes ahead of whatever waits, then the WebSocket's
+        // The goodbye goes ahead of whatever waits, then the line's own
         // close with the reason; the line is cut once both have left, or
         // after a second for a client that reads nothing.
         let (code, words) = (close_code(why), close_words(&reason));
         let to = if why == ByeWhy::Updating { locked(&inner.updating).clone() } else { None };
-        if conn.push_last(inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words) {
+        if conn.push_last(inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words.clone()) {
+            hear.ending(code, &words);
             let _ = tokio::time::timeout(BYE_WITHIN, conn.ended()).await;
         }
     }
@@ -5412,6 +5735,320 @@ mod handshake_tests {
         task.await.unwrap();
         assert_eq!(noted(), (0, 0));
         feed.stop();
+    }
+}
+
+#[cfg(test)]
+mod direct_line_tests {
+    use super::picture_tests::{Nothing, OnePicture};
+    use super::*;
+    use crate::codec::decode;
+    use std::sync::atomic::AtomicBool;
+
+    /// As much as the hub's bridge gives a line.
+    const BYTES: usize = 128 << 10;
+
+    /// One token is a paired device's; any other is nobody's.
+    struct OneDevice;
+    impl crate::needs::Devices for OneDevice {
+        fn who(&self, token: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+            Box::pin(async move { Ok((token == "good").then(|| crate::needs::Who { member: MemberId::parse("mem_01JD0000000000000000000011").unwrap(), device: Some("dev_one".into()) })) })
+        }
+    }
+
+    async fn feed(config: Config) -> Feed {
+        let nothing = Arc::new(Nothing);
+        let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: "x".repeat(8 << 10) });
+        Feed::start(config, Needs { rows, pieces: nothing.clone(), devices: Arc::new(OneDevice), commands: nothing }).await.unwrap()
+    }
+
+    /// Says how a line's place among those not known was let go of.
+    struct Place(Arc<AtomicBool>, Arc<AtomicBool>);
+    impl Held for Place {
+        fn let_in(self: Box<Self>) -> bool {
+            self.0.store(true, Ordering::Relaxed);
+            true
+        }
+    }
+    impl Drop for Place {
+        fn drop(&mut self) {
+            self.1.store(true, Ordering::Relaxed);
+        }
+    }
+
+    struct Dialled {
+        to: ToFeed,
+        from: FromFeed,
+        task: tokio::task::JoinHandle<()>,
+        let_in: Arc<AtomicBool>,
+        let_go: Arc<AtomicBool>,
+    }
+
+    fn dial(feed: &Feed) -> Dialled {
+        let (line, to, from) = DirectLine::new(BYTES);
+        let (let_in, let_go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        let (serving, place) = (feed.clone(), Place(let_in.clone(), let_go.clone()));
+        let task = tokio::spawn(async move { serving.serve_channel(line, Some(Box::new(place))).await });
+        Dialled { to, from, task, let_in, let_go }
+    }
+
+    fn message(frame: &ClientFrame) -> Vec<u8> {
+        encode(frame, Packing::default()).to_vec()
+    }
+
+    fn hello(token: &str) -> Vec<u8> {
+        message(&ClientFrame::Hello(Hello { token: token.into(), ..Hello::default() }))
+    }
+
+    async fn soon<T>(what: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), what).await.expect("in time")
+    }
+
+    fn read(message: DirectMessage) -> FeedFrame {
+        match message {
+            DirectMessage::Binary(bytes) => decode(&bytes, 64 << 20).unwrap(),
+            DirectMessage::Close(code, reason) => panic!("closed: {code} {reason}"),
+        }
+    }
+
+    /// Everything until the line is over: the frames, and its close.
+    async fn rest(from: &mut FromFeed) -> (Vec<FeedFrame>, Option<(u16, String)>) {
+        let (mut frames, mut close) = (Vec::new(), None);
+        while let Some(message) = soon(from.recv()).await {
+            assert_eq!(close, None, "nothing after its close");
+            match message {
+                DirectMessage::Close(code, reason) => close = Some((code, reason)),
+                frame => frames.push(read(frame)),
+            }
+        }
+        (frames, close)
+    }
+
+    async fn welcomed(feed: &Feed) -> Dialled {
+        let mut line = dial(feed);
+        line.to.send(hello("good")).await.unwrap();
+        assert!(matches!(read(soon(line.from.recv()).await.unwrap()), FeedFrame::Welcome(_)));
+        line
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_paired_device_is_welcomed_let_in_and_told_4001_as_it_is_signed_out() {
+        let feed = feed(Config::default()).await;
+        let mut line = welcomed(&feed).await;
+        assert!(line.let_in.load(Ordering::Relaxed) && line.let_go.load(Ordering::Relaxed), "its place given up as it is known");
+        line.to.send(message(&ClientFrame::Ping(pill_proto::client::Ping { n: 7 }))).await.unwrap();
+        loop {
+            if let FeedFrame::Pong(pong) = read(soon(line.from.recv()).await.unwrap()) {
+                assert_eq!(pong.n, 7);
+                break;
+            }
+        }
+        assert_eq!(feed.revoke("dev_one", "signed out"), 1);
+        let (frames, close) = rest(&mut line.from).await;
+        assert!(matches!(frames.last(), Some(FeedFrame::Bye(Bye { why: ByeWhy::Token, .. }))), "{frames:?}");
+        assert_eq!(close, Some((4001, "signed out".into())));
+        soon(line.to.ended()).await;
+        soon(line.task).await.unwrap();
+        assert_eq!(line.to.send(vec![1]).await, Err(LineEnded));
+        assert_eq!(feed.stats().connected, 0);
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_that_is_nobodys_is_refused_with_4001_and_its_place_goes_with_it() {
+        let feed = feed(Config::default()).await;
+        let mut line = dial(&feed);
+        line.to.send(hello("bad")).await.unwrap();
+        let (frames, close) = rest(&mut line.from).await;
+        assert!(matches!(frames.as_slice(), [FeedFrame::Bye(Bye { why: ByeWhy::Token, .. })]), "{frames:?}");
+        assert_eq!(close.unwrap().0, 4001);
+        soon(line.task).await.unwrap();
+        assert!(!line.let_in.load(Ordering::Relaxed) && line.let_go.load(Ordering::Relaxed));
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_that_says_nothing_is_closed_at_the_hellos_time() {
+        let feed = feed(Config { hello_within: Duration::from_millis(100), ..Config::default() }).await;
+        let mut line = dial(&feed);
+        let (_, close) = rest(&mut line.from).await;
+        assert_eq!(close, Some((1008, "no hello came in time".into())));
+        assert!(line.let_go.load(Ordering::Relaxed));
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_taken_is_bounded_before_a_line_is_known_and_after() {
+        let feed = feed(Config { hello_most: 4 << 10, inbound_most: 256 << 10, ..Config::default() }).await;
+        // More than a hello is: told so.
+        let mut line = dial(&feed);
+        line.to.send(vec![1; (4 << 10) + 1]).await.unwrap();
+        assert_eq!(rest(&mut line.from).await.1, Some((1008, "a hello is small".into())));
+        // More than anyone unknown may send in all: not even answered.
+        let mut line = dial(&feed);
+        line.to.send(vec![1; (4 << 10) + HANDSHAKE_MOST + 1]).await.unwrap();
+        let (frames, close) = rest(&mut line.from).await;
+        assert!(frames.is_empty() && close.is_none(), "{frames:?} {close:?}");
+        // Known, it may send that much; and more than any message is ends it.
+        let mut line = welcomed(&feed).await;
+        let ping = |pad: usize| {
+            let mut frame = message(&ClientFrame::Ping(pill_proto::client::Ping { n: 9 }));
+            frame.extend(std::iter::repeat_n(b' ', pad));
+            frame
+        };
+        line.to.send(ping(200 << 10)).await.unwrap();
+        while !matches!(read(soon(line.from.recv()).await.unwrap()), FeedFrame::Pong(_)) {}
+        line.to.send(ping(256 << 10)).await.unwrap();
+        assert!(!rest(&mut line.from).await.0.iter().any(|frame| matches!(frame, FeedFrame::Pong(_))));
+        soon(line.task).await.unwrap();
+        feed.stop();
+    }
+
+    /// The bytes one end sends in all are counted over messages too, as a
+    /// socket's are, until it is known.
+    #[tokio::test]
+    async fn an_unknown_lines_messages_are_counted_together() {
+        let (mut line, to, _from) = DirectLine::new(BYTES);
+        line.hear.unknown = Some(10);
+        for _ in 0..3 {
+            to.send(vec![0; 4]).await.unwrap();
+        }
+        assert!(line.recv().await.is_some() && line.recv().await.is_some());
+        assert_eq!(line.recv().await, None, "the twelfth byte");
+        line.hear.known();
+        to.send(vec![0; 4 << 10]).await.unwrap();
+        assert!(line.recv().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_messages_bytes_are_handed_over_never_copied() {
+        let (mut line, to, mut from) = DirectLine::new(BYTES);
+        let up = vec![1u8; 9_000];
+        let at = up.as_ptr();
+        to.send(up).await.unwrap();
+        let got = line.recv().await.unwrap();
+        assert_eq!(got.as_ptr(), at);
+        let down = Bytes::from(vec![2u8; 9_000]);
+        line.send(down.clone()).await.unwrap();
+        match from.recv().await {
+            Some(DirectMessage::Binary(got)) => assert_eq!(got.as_ptr(), down.as_ptr()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Many lines at once whose other ends take nothing: each holds no more
+    /// than its bound, either way, and one with nothing waiting holds nothing.
+    /// 64 of them hold no more than one line's 8 MiB pipe did.
+    #[tokio::test]
+    async fn sixty_four_lines_nobody_reads_hold_no_more_than_their_bounds() {
+        /// Whether `sending` goes through at once: with no room it waits.
+        fn at_once(sending: impl Future<Output = Result<(), LineEnded>>) -> bool {
+            // Unconstrained: a wait here is for room, never tokio's own turn-taking.
+            futures_util::FutureExt::now_or_never(tokio::task::unconstrained(sending)).is_some()
+        }
+        const LINES: usize = 64;
+        for len in [1usize, 700, 16 << 10, 100 << 10] {
+            let mut held = 0;
+            let mut lines = Vec::new();
+            for _ in 0..LINES {
+                let (mut line, to, from) = DirectLine::new(BYTES);
+                assert_eq!((line.say.room.free.available_permits(), to.room.free.available_permits()), (BYTES, BYTES), "an idle line holds nothing");
+                let mut down = 0;
+                while at_once(line.send(vec![0u8; len])) {
+                    down += len;
+                }
+                let mut up = 0;
+                while at_once(to.send(vec![0u8; len])) {
+                    up += len;
+                }
+                let most = BYTES / (len + DIRECT_MESSAGE_COST) * len;
+                assert_eq!((down, up), (most, most), "{len}: filled to its bound, no further");
+                held += down;
+                lines.push((line, to, from));
+            }
+            assert!(held <= 8 << 20, "{len}: {held}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sender_waits_for_room_and_one_larger_than_all_of_it_goes_alone() {
+        let (mut line, _to, mut from) = DirectLine::new(BYTES);
+        line.send(vec![1u8; 2 * BYTES]).await.unwrap();
+        let sending = tokio::spawn(async move {
+            line.send(vec![2u8; 10]).await.unwrap();
+            line
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!sending.is_finished(), "no room beside it");
+        assert!(matches!(from.recv().await, Some(DirectMessage::Binary(bytes)) if bytes.len() == 2 * BYTES));
+        let mut line = soon(sending).await.unwrap();
+        assert!(matches!(from.recv().await, Some(DirectMessage::Binary(bytes)) if bytes.len() == 10));
+        // One waiting for room as the other end goes is told, not left.
+        line.send(vec![3u8; 2 * BYTES]).await.unwrap();
+        let sending = tokio::spawn(async move { line.send(vec![4u8; 10]).await });
+        drop(from);
+        assert_eq!(soon(sending).await.unwrap(), Err(LineEnded));
+    }
+
+    /// Quick enough to see a quiet line asked after, and let go of.
+    fn quick() -> Config {
+        Config { warm_every: Duration::from_millis(20), ping_every: Duration::from_millis(100), silent_most: Duration::from_millis(1_500), ..Config::default() }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_quiet_line_stays_while_its_other_end_takes_what_it_is_sent_and_no_longer() {
+        let feed = feed(quick()).await;
+        let mut line = welcomed(&feed).await;
+        // Taken for longer than a silent line is kept: it is never let go of.
+        let until = tokio::time::Instant::now() + Duration::from_secs(4);
+        while let Ok(message) = tokio::time::timeout_at(until, line.from.recv()).await {
+            read(message.expect("still open"));
+        }
+        assert_eq!(feed.stats().connected, 1);
+        // Taken no more: let go of as a silent socket is.
+        soon(line.to.ended()).await;
+        assert_eq!(rest(&mut line.from).await.1, Some((1000, "nothing was heard from the client".into())));
+        feed.stop();
+    }
+
+    /// A line whose other end takes nothing, all its room used: its writer is
+    /// held up, it falls behind as a stalled socket does, and why it ends is
+    /// still told, after what was waiting.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_line_held_up_is_stalled_and_its_close_is_told_behind_what_waits() {
+        let feed = feed(Config { stall: Duration::from_millis(100), ..Config::default() }).await;
+        let mut line = welcomed(&feed).await;
+        let picture = |req| message(&ClientFrame::Get(GetRequest { req, what: Wanted::Picture { at: "sha256:kept".into() } }));
+        for req in 1..=60 {
+            line.to.send(picture(req)).await.unwrap();
+        }
+        soon(async {
+            while feed.stats().stalls == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert_eq!(feed.revoke("dev_one", "signed out"), 1);
+        // The goodbye had no room and its time ran out: the feed is done.
+        soon(line.to.ended()).await;
+        soon(line.task).await.unwrap();
+        let (frames, close) = rest(&mut line.from).await;
+        assert!(frames.iter().any(|frame| matches!(frame, FeedFrame::PictureRead(_))) && frames.len() < 60, "{} frames", frames.len());
+        assert!(!frames.iter().any(|frame| matches!(frame, FeedFrame::Bye(_))), "it never left");
+        assert_eq!(close, Some((4001, "signed out".into())));
+        feed.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_client_that_goes_ends_its_line_and_a_stop_is_told() {
+        let feed = feed(Config::default()).await;
+        let gone = welcomed(&feed).await;
+        drop((gone.to, gone.from));
+        soon(gone.task).await.unwrap();
+        let mut line = welcomed(&feed).await;
+        feed.stop();
+        let (_, close) = rest(&mut line.from).await;
+        assert_eq!(close, Some((1001, "the hub is stopping".into())));
     }
 }
 

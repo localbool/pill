@@ -24,10 +24,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pill_link_client::{accept_direct, DirectOptions, HubIdentity};
+use pill_sync::DirectLine;
 use tokio::net::TcpStream;
 use tokio::sync::{watch, Semaphore};
 
-use crate::relay::{handshake_then_bridge, Bridging, Counts, Limits, DIRECT_PIPE};
+use crate::relay::{handshake_then_bridge, Bridging, Counts, Limits};
 
 /// The path a screen opens a direct end-to-end stream on, exactly.
 pub const PATH: &str = "/e2e";
@@ -58,7 +59,7 @@ impl Direct {
 
     /// Takes one connection whose head (still unread) asked to upgrade to
     /// [`PATH`]: the handshake, then the feed, through `serve`.
-    pub async fn serve(self: Arc<Self>, mut stream: TcpStream, serve: impl FnOnce(tokio::io::DuplexStream)) {
+    pub async fn serve(self: Arc<Self>, mut stream: TcpStream, serve: impl FnOnce(DirectLine)) {
         if *self.demoted.borrow() {
             let _ = crate::front::take_head(&mut stream).await;
             return crate::front::respond(&mut stream, 404, "text/plain", &[], b"", false).await;
@@ -75,7 +76,7 @@ impl Direct {
         // close rather than `accept_direct`'s 4008.
         let deadline = crate::relay::deadline_after(self.unauth);
         let options = DirectOptions { handshake_timeout: self.unauth, max_message: self.limits.before };
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone(), pipe: DIRECT_PIPE };
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone() };
         handshake_then_bridge(accept_direct(stream, &self.identity, options), serve, bridging).await;
     }
 }

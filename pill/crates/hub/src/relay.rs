@@ -16,9 +16,11 @@
 //!   owner's own relay, and lets go when it is turned off, its address
 //!   changes, or the hub is demoted by a move.
 //! - Each stream a screen opens is the same line to the feed a WebSocket
-//!   is: the bridge hands it to [`crate::clients::Clients::serve_io`], so
-//!   `pair`, `hello`, `get`, commands and everything after go through the
-//!   one code path, one JSON frame per tunnel message.
+//!   is: the bridge hands it to [`crate::clients::Clients::serve_channel`],
+//!   so `pair`, `hello`, `get`, commands and everything after go through the
+//!   one code path, one JSON frame per tunnel message. Its messages are
+//!   passed on as they are, in memory: there is no WebSocket between the
+//!   stream and the feed.
 //! - A stream that says nothing is closed: a screen has
 //!   [`UNAUTH_TUNNEL_TIMEOUT`] in all, from when its stream is taken, to
 //!   finish the end-to-end handshake and send its first frame (`pair` or
@@ -44,14 +46,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use futures_util::{SinkExt, StreamExt};
 use pill_link_client::{Accepted, CardResponseHead, HubConnection, HubIdentity, HubOptions, PendingStream, SecureStream};
 use pill_proto::{Millis, Workspace, WORKSPACE_KEY};
+use pill_sync::{DirectLine, DirectMessage};
 use serde::Serialize;
 use tokio::sync::{oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::tungstenite::Message;
 
 use crate::cards::Cards;
 use crate::clients::Clients;
@@ -99,16 +99,19 @@ pub fn unauth_limit(set: Option<u64>) -> usize {
 /// hub is stopping before their streams are cut.
 const SETTLE: Duration = Duration::from_secs(2);
 
-/// How long the feed's side of a tunnel's line may take to open.
-const LINE_OPEN: Duration = Duration::from_secs(10);
+/// How much may wait between a stream and the feed, each way: the next
+/// message or two, so neither waits on the other's turn. The room a long leg
+/// needs in flight is the relay's window and the stream's own, not this; and
+/// what waits here is out of the feed's reach, which drops what is stale and
+/// puts what is urgent first in its own queue.
+pub(crate) const LINE_BYTES: usize = 128 * 1024;
 
-/// The pipe between a relay tunnel and the feed: how many bytes may wait in
-/// it. As much as a relay lets a stream have in flight (pill.link's 8 MiB
-/// window), so the pipe never ends up the narrowest part of a long leg.
-pub(crate) const RELAY_PIPE: usize = 8 * 1024 * 1024;
-/// The pipe of a line straight to the hub (`/e2e`): no relay window to fill,
-/// so it stays at Phase 2's 4 MiB (8 MiB here ran LAN 10 MiB reads slower).
-pub(crate) const DIRECT_PIPE: usize = 4 * 1024 * 1024;
+/// How long what the feed said last may take to leave for a screen, once the
+/// feed has let its line go: the stream is cut then, taken or not.
+const LAST_WORDS: Duration = Duration::from_secs(30);
+/// How long a screen the feed never welcomed has to leave once told the
+/// close. Short, for its slot is given back by then.
+const REFUSED_LEAVES: Duration = Duration::from_secs(2);
 
 /// How long a card request may take to be answered, up to its head: past
 /// it the request is ended and its caller is told the hub failed.
@@ -605,8 +608,8 @@ impl Relay {
     /// `deadline`, set as it was taken, bounds the handshake and the first
     /// frame together.
     async fn tunnel(self: Arc<Self>, pending: PendingStream, clients: Arc<Clients>, slot: OwnedSemaphorePermit, deadline: tokio::time::Instant) {
-        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone(), pipe: RELAY_PIPE };
-        handshake_then_bridge(pending.handshake(), |io| clients.serve_io(io, None), bridging).await;
+        let bridging = Bridging { deadline, limits: self.limits, slot: Some(slot), counts: self.counts.clone() };
+        handshake_then_bridge(pending.handshake(), |line| clients.serve_channel(line, None), bridging).await;
     }
 }
 
@@ -722,9 +725,6 @@ pub(crate) struct Bridging {
     /// welcomes it (or the bridge ends).
     pub slot: Option<OwnedSemaphorePermit>,
     pub counts: Arc<Counts>,
-    /// How many bytes may wait between the stream and the feed:
-    /// [`RELAY_PIPE`] through a relay, [`DIRECT_PIPE`] straight to the hub.
-    pub pipe: usize,
 }
 
 /// Whether a message from the feed is its welcome: a frame whose `t` is
@@ -757,7 +757,7 @@ fn close_reason(code: u16, reason: &str) -> String {
 /// stream it gives, whose first frame must come by that same deadline. A
 /// handshake that fails or is not done in time ends here, and the slot in
 /// `bridging` is given back with it.
-pub(crate) async fn handshake_then_bridge<H>(handshake: H, serve: impl FnOnce(tokio::io::DuplexStream), bridging: Bridging)
+pub(crate) async fn handshake_then_bridge<H>(handshake: H, serve: impl FnOnce(DirectLine), bridging: Bridging)
 where
     H: std::future::Future<Output = Result<SecureStream, pill_link_client::ClientError>>,
 {
@@ -770,18 +770,24 @@ where
 /// The screen's first message must come by `bridging.deadline`, what is
 /// left of the time its handshake had; nothing reaches the feed before
 /// it, and a stream whose deadline already passed is closed at once.
-/// Then the feed is given one end of a pipe and speaks its WebSocket on
-/// it, as it does with any screen, and this side of the pipe passes each
-/// binary message to the stream and each message from the stream back,
-/// one for one. Until the feed welcomes the screen,
+/// Then the feed is given one end of a line in memory ([`DirectLine`]), and
+/// this side of it passes each of the feed's messages to the stream and each
+/// message from the stream back, one for one and none of them copied. At most
+/// [`LINE_BYTES`] wait each way: a screen that takes nothing holds the feed
+/// up, which then treats it as any slow one, and a feed that is busy holds
+/// the screen up. Until the feed welcomes the screen,
 /// nothing larger than a hello is taken from it; once welcomed, as large
 /// as the feed takes from any screen, and its slot among the screens
 /// proving themselves is given back. Either end closing closes the other:
 /// the feed's close code and reason go to the screen in the stream's own
-/// close. A stream closed before it was welcomed gives its slot back before
+/// close, for which the screen has [`LAST_WORDS`]. What the screen still says
+/// is then read and dropped until it leaves, for as long again
+/// ([`REFUSED_LEAVES`] if never welcomed): a socket let go with something
+/// unread is reset, and the close could be lost with it. A stream closed
+/// before it was welcomed gives its slot back before
 /// it is told, so a screen that sees the close finds room again at once.
-pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(tokio::io::DuplexStream), bridging: Bridging) {
-    let Bridging { deadline, limits, mut slot, counts, pipe } = bridging;
+pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(DirectLine), bridging: Bridging) {
+    let Bridging { deadline, limits, mut slot, counts } = bridging;
     let (mut to_screen, mut from_screen) = stream.split();
     from_screen.set_max_message(limits.before);
     // A frame already waiting is not taken past the deadline either.
@@ -799,19 +805,10 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(tokio::io::D
             return;
         }
     };
-    let (feed_end, our_end) = tokio::io::duplex(pipe);
-    serve(feed_end);
-    let _line = Held::new(&counts, |c| &c.lines);
-    // The hub's own output, over memory: no bound but the feed's.
-    let config = WebSocketConfig { max_message_size: None, max_frame_size: None, ..Default::default() };
-    let opened = tokio::time::timeout(LINE_OPEN, tokio_tungstenite::client_async_with_config("ws://relay.pill.link/", our_end, Some(config))).await;
-    let Ok(Ok((socket, _))) = opened else {
-        slot.take();
-        let _ = to_screen.close("the hub is not taking screens now").await;
-        return;
-    };
-    let (mut to_feed, mut from_feed) = socket.split();
-    if to_feed.send(Message::Binary(first)).await.is_err() {
+    let (line, to_feed, mut from_feed) = DirectLine::new(LINE_BYTES);
+    serve(line);
+    let line_open = Held::new(&counts, |c| &c.lines);
+    if to_feed.send(first).await.is_err() {
         slot.take();
         let _ = to_screen.close("the hub is not taking screens now").await;
         return;
@@ -820,6 +817,7 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(tokio::io::D
     let (raise, mut raised) = oneshot::channel::<()>();
     let up = async {
         let mut waiting = true;
+        let mut let_go = false;
         loop {
             let got = if waiting {
                 tokio::select! {
@@ -837,24 +835,21 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(tokio::io::D
                 from_screen.recv().await
             };
             match got {
-                Ok(Some(message)) => {
-                    if to_feed.send(Message::Binary(message)).await.is_err() {
-                        break;
-                    }
-                }
+                // Once the feed let the line go, why is on its way to the
+                // screen, and ends this: what it says meanwhile is dropped.
+                Ok(Some(message)) => let_go = let_go || to_feed.send(message).await.is_err(),
                 // Closed on purpose, cut short, too large, or tampered with.
                 Ok(None) | Err(_) => break,
             }
         }
-        let _ = to_feed.close().await;
     };
     let down = async {
         let mut raise = Some(raise);
         let mut welcomed: Option<Held> = None;
         let mut reason = String::new();
         loop {
-            match from_feed.next().await {
-                Some(Ok(Message::Binary(message))) => {
+            match from_feed.recv().await {
+                Some(DirectMessage::Binary(message)) => {
                     if raise.is_some() && is_welcome(&message, limits.before) {
                         if let Some(raise) = raise.take() {
                             let _ = raise.send(());
@@ -863,28 +858,34 @@ pub(crate) async fn bridge(stream: SecureStream, serve: impl FnOnce(tokio::io::D
                         welcomed = Some(Held::new(&counts, |c| &c.welcomed));
                     }
                     if to_screen.send(&message).await.is_err() {
-                        return;
+                        return None;
                     }
                 }
-                Some(Ok(Message::Close(frame))) => {
-                    reason = frame.map(|f| close_reason(u16::from(f.code), &f.reason)).unwrap_or_default();
+                Some(DirectMessage::Close(code, words)) => {
+                    reason = close_reason(code, &words);
                     break;
                 }
-                // Pings are the feed asking whether the line is there: the
-                // WebSocket answers them by itself. The screen's own
-                // liveness is the relay's and the stream's to tell.
-                Some(Ok(_)) => continue,
-                Some(Err(_)) | None => break,
+                None => break,
             }
         }
-        drop(welcomed);
+        let leaves = if welcomed.take().is_some() { LAST_WORDS } else { REFUSED_LEAVES };
         // Refused or let go of before its welcome: still held.
         slot.take();
-        let _ = to_screen.close(&reason).await;
+        to_screen.close(&reason).await.is_ok().then_some(leaves)
     };
-    tokio::select! {
-        _ = up => {}
-        _ = down => {}
+    let overdue = async {
+        to_feed.ended().await;
+        tokio::time::sleep(LAST_WORDS).await;
+    };
+    let told = tokio::select! {
+        _ = up => None,
+        told = down => told,
+        _ = overdue => None,
+    };
+    // The line ends here, for the feed too; only the screen may be left.
+    drop((line_open, to_feed, from_feed));
+    if let Some(leaves) = told {
+        let _ = tokio::time::timeout(leaves, async { while let Ok(Some(_)) = from_screen.recv().await {} }).await;
     }
 }
 
@@ -1018,19 +1019,11 @@ mod tests {
         assert_eq!(card_tasks(u32::MAX), CARD_TASKS_MOST);
     }
 
-    #[test]
-    fn a_relay_pipe_holds_a_relay_window_and_a_direct_one_stays_at_phase_2s() {
-        // pill.link's stream window (8 MiB) fits the relay pipe; a line straight to the hub keeps 4 MiB.
-        assert_eq!(RELAY_PIPE, 8 * 1024 * 1024);
-        assert_eq!(DIRECT_PIPE, 4 * 1024 * 1024);
-        const { assert!(DIRECT_PIPE < RELAY_PIPE); }
-    }
-
     use pill_link_client::{accept_direct, connect_device_url, ClientError, DeviceOptions, DirectOptions};
 
     /// A bridging with one of `slots` taken, due by `deadline`.
     fn bridging(deadline: tokio::time::Instant, slots: &Arc<Semaphore>) -> Bridging {
-        Bridging { deadline, limits: Limits::default(), slot: Some(slots.clone().try_acquire_owned().unwrap()), counts: Arc::new(Counts::default()), pipe: RELAY_PIPE }
+        Bridging { deadline, limits: Limits::default(), slot: Some(slots.clone().try_acquire_owned().unwrap()), counts: Arc::new(Counts::default()) }
     }
 
     /// A local address a device can open one direct stream to.
@@ -1170,7 +1163,6 @@ mod tests {
     /// close code said and no welcome, gives its slot back before it is told.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_screen_the_feed_refuses_gives_its_slot_back_before_it_hears_the_close() {
-        use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame};
         const HELLO: &[u8] = br#"{"t":"hello","token":"x"}"#;
         let identity = HubIdentity::generate();
         let (listener, url) = listener().await;
@@ -1185,13 +1177,12 @@ mod tests {
         let (tcp, _) = listener.accept().await.unwrap();
         let secure = accept_direct(tcp, &identity, DirectOptions::default()).await.unwrap();
         let mut feed = None;
-        let serve = |line: tokio::io::DuplexStream| {
+        let serve = |mut line: DirectLine| {
             feed = Some(tokio::spawn(async move {
-                let mut socket = tokio_tungstenite::accept_async(line).await.unwrap();
-                let first = socket.next().await.unwrap().unwrap();
-                socket.close(Some(CloseFrame { code: CloseCode::from(4001), reason: "the device is not paired".into() })).await.unwrap();
+                let first = line.recv().await.unwrap();
+                line.close(4001, "the device is not paired").await;
                 // Holds the line until the bridge lets go of it.
-                while let Some(Ok(_)) = socket.next().await {}
+                while line.recv().await.is_some() {}
                 first
             }));
         };
@@ -1202,7 +1193,7 @@ mod tests {
         assert!(closed, "closed on purpose");
         assert_eq!(free, 1, "its slot free as the screen hears it");
         let first = tokio::time::timeout(Duration::from_secs(5), feed.expect("the feed was given the line")).await.expect("the line was let go of").unwrap();
-        assert_eq!(first, Message::Binary(HELLO.to_vec()), "the feed had read its first frame");
+        assert_eq!(first, HELLO, "the feed had read its first frame");
         assert_eq!(counts.welcomed.load(Ordering::Relaxed), 0, "never welcomed");
     }
 
@@ -1220,5 +1211,160 @@ mod tests {
         assert!(served, "the first frame reached the feed");
         assert_eq!(slots.available_permits(), 1);
         tokio::time::timeout(Duration::from_secs(5), device).await.expect("the device's stream was closed").unwrap();
+    }
+
+    /// A device and the hub's end of its stream, joined to a stand-in for the
+    /// feed: the device's stream, the feed's end of the line, the bridge.
+    async fn bridged(limits: Limits, slots: &Arc<Semaphore>) -> (SecureStream, DirectLine, Arc<Counts>, JoinHandle<()>) {
+        let identity = HubIdentity::generate();
+        let (listener, url) = listener().await;
+        let key = identity.hub_key();
+        let screen = tokio::spawn(async move {
+            let mut stream = connect_device_url(&url, &key, DeviceOptions::default()).await.unwrap();
+            stream.send(br#"{"t":"hello"}"#).await.unwrap();
+            stream
+        });
+        let (tcp, _) = listener.accept().await.unwrap();
+        let secure = accept_direct(tcp, &identity, DirectOptions::default()).await.unwrap();
+        let bridging = Bridging { limits, ..bridging(deadline_after(Duration::from_secs(20)), slots) };
+        let counts = bridging.counts.clone();
+        let (give, given) = oneshot::channel();
+        let bridge = tokio::spawn(bridge(secure, move |line| drop(give.send(line)), bridging));
+        let mut line = given.await.unwrap();
+        assert_eq!(line.recv().await.unwrap(), br#"{"t":"hello"}"#);
+        (screen.await.unwrap(), line, counts, bridge)
+    }
+
+    /// The feed's welcome, as it packs one.
+    fn welcome() -> Vec<u8> {
+        pill_sync::codec::pack(br#"{"t":"welcome","rev":1}"#, pill_sync::codec::Packing::default()).to_vec()
+    }
+
+    async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(20), what).await.expect("in time")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn messages_go_both_ways_whole_and_a_welcome_gives_the_slot_back_and_raises_the_bound() {
+        let slots = Arc::new(Semaphore::new(1));
+        let limits = Limits { before: 1 << 10, after: 1 << 20 };
+        let (mut screen, mut line, counts, bridge) = bridged(limits, &slots).await;
+        assert_eq!((slots.available_permits(), counts.welcomed.load(Ordering::Relaxed)), (0, 0), "still proving itself");
+        // Said before the welcome: it changes nothing.
+        line.send(b"\x01\x00{\"t\":\"pair_waiting\"}".to_vec()).await.unwrap();
+        assert!(soon(screen.recv()).await.unwrap().is_some());
+        assert_eq!(slots.available_permits(), 0);
+        line.send(welcome()).await.unwrap();
+        assert_eq!(soon(screen.recv()).await.unwrap().unwrap(), welcome());
+        assert_eq!((slots.available_permits(), counts.welcomed.load(Ordering::Relaxed)), (1, 1), "known as it hears so");
+        // Larger than the bound before, and than all a line holds waiting.
+        let large: Vec<u8> = (0..700_000u32).map(|n| n as u8).collect();
+        screen.send(&large).await.unwrap();
+        assert!(soon(line.recv()).await.unwrap() == large, "whole, as it was sent");
+        line.send(large.clone()).await.unwrap();
+        assert!(soon(screen.recv()).await.unwrap().unwrap() == large, "and back");
+        // The screen closes: the feed's line ends with it.
+        screen.close("done").await.unwrap();
+        assert_eq!(soon(line.recv()).await, None);
+        soon(bridge).await.unwrap();
+        assert_eq!((counts.welcomed.load(Ordering::Relaxed), counts.lines.load(Ordering::Relaxed)), (0, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_message_over_the_bound_before_a_welcome_never_reaches_the_feed_and_ends_the_line() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (mut screen, mut line, counts, bridge) = bridged(Limits { before: 1 << 10, after: 1 << 20 }, &slots).await;
+        // The stream may be cut while it is still sending.
+        let _ = screen.send(&[7u8; 2 << 10]).await;
+        assert_eq!(soon(line.recv()).await, None);
+        soon(bridge).await.unwrap();
+        assert_eq!((slots.available_permits(), counts.welcomed.load(Ordering::Relaxed)), (1, 0));
+    }
+
+    /// A screen that takes nothing holds the feed up at what a line holds and
+    /// what the stream has in flight, however much the feed has for it; what
+    /// was sent still arrives, in order, once it reads.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_screen_that_reads_nothing_holds_the_feed_up_and_misses_nothing_once_it_does() {
+        const FRAMES: u32 = 4_000;
+        const FRAME: usize = 16 << 10;
+        let slots = Arc::new(Semaphore::new(1));
+        let (mut screen, mut line, _, _bridge) = bridged(Limits::default(), &slots).await;
+        line.send(welcome()).await.unwrap();
+        let sent = Arc::new(AtomicU64::new(0));
+        let count = sent.clone();
+        let feed = tokio::spawn(async move {
+            for n in 0..FRAMES {
+                let mut frame = vec![0u8; FRAME];
+                frame[..4].copy_from_slice(&n.to_le_bytes());
+                line.send(frame).await.unwrap();
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            line.close(1001, "the hub is stopping").await;
+        });
+        // Held up: nothing more goes in for a while.
+        let held = soon(async {
+            let mut before = 0;
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let now = sent.load(Ordering::Relaxed);
+                if now == before && now > 0 {
+                    return now;
+                }
+                before = now;
+            }
+        })
+        .await;
+        assert!(held < u64::from(FRAMES), "the feed waits for the screen: {held} frames went in");
+        assert!(soon(screen.recv()).await.unwrap().is_some(), "the welcome");
+        for n in 0..FRAMES {
+            let frame = soon(screen.recv()).await.unwrap().unwrap();
+            assert_eq!((frame.len(), &frame[..4]), (FRAME, n.to_le_bytes().as_slice()));
+        }
+        assert_eq!(soon(screen.recv()).await.unwrap(), None, "closed on purpose, after all of it");
+        feed.await.unwrap();
+    }
+
+    /// The feed lets a line go while the screen still talks: the screen is
+    /// told, never cut off for having sent something just then.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_screen_that_talks_as_the_feed_lets_go_still_hears_the_close() {
+        // Known or not: a device whose token opens nothing is told so too.
+        for known in [true, false].repeat(10) {
+            let slots = Arc::new(Semaphore::new(1));
+            let (screen, mut line, _, bridge) = bridged(Limits::default(), &slots).await;
+            if known {
+                line.send(welcome()).await.unwrap();
+            }
+            let (mut to_hub, mut from_hub) = screen.split();
+            let talking = tokio::spawn(async move { while to_hub.send(b"still here").await.is_ok() {} });
+            assert!(soon(line.recv()).await.is_some());
+            line.send(b"bye".to_vec()).await.unwrap();
+            line.close(4001, "signed out").await;
+            drop(line);
+            if known {
+                assert_eq!(soon(from_hub.recv()).await.unwrap().unwrap(), welcome());
+            }
+            assert_eq!(soon(from_hub.recv()).await.unwrap().unwrap(), b"bye");
+            assert_eq!(soon(from_hub.recv()).await.unwrap(), None, "closed on purpose, not cut short");
+            soon(bridge).await.unwrap();
+            talking.abort();
+        }
+    }
+
+    /// A screen that was refused and never leaves is let go of all the same,
+    /// and holds neither a slot nor a line while it is waited for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_screen_that_never_leaves_is_let_go_and_holds_no_slot_meanwhile() {
+        let slots = Arc::new(Semaphore::new(1));
+        let (mut screen, mut line, counts, bridge) = bridged(Limits::default(), &slots).await;
+        line.close(4001, "the device is not paired").await;
+        drop(line);
+        assert_eq!(soon(screen.recv()).await.unwrap(), None);
+        assert_eq!(slots.available_permits(), 1, "given back before the screen hears the close");
+        soon(async { while counts.lines.load(Ordering::Relaxed) > 0 { tokio::task::yield_now().await } }).await;
+        // The screen's end of the socket is still open here.
+        tokio::time::timeout(REFUSED_LEAVES * 4, bridge).await.expect("not held by the screen").unwrap();
+        drop(screen);
     }
 }
