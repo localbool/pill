@@ -1885,26 +1885,32 @@ async fn a_routines_answer_refused_once_is_answered_again_and_told_once() {
 async fn an_answer_on_the_local_keys_word_its_node_dropped_is_told_once_and_marks_its_reader() {
     use pill_proto::command::{Command, ThreadText};
     use pill_proto::{Actor, DeviceId, Envelope, Member, Shown, Thread};
+    // The owner's message to `thread`, its turn begun, with what showed it
+    // said here: the socket takes no client for the local key's once another
+    // test of this process has opened the demo's seats (`DEMO_SEATS`).
+    let says = async |o: &mut Ops, thread: &ThreadId, text: &str, shown: Shown| {
+        let owner = o.hub().record.read(|store| store.all::<Member>()).await.unwrap().remove(0).id;
+        let send = ThreadText { thread: thread.clone(), text: text.into(), mentions: Vec::new(), execution_target: None, draft: None };
+        let mut envelope = Envelope::new(format!("says-{text}"), Actor::Member { member: owner }, Command::ThreadSend(send));
+        envelope.shown = shown;
+        o.hub().record.apply(envelope).await.unwrap();
+        let turn = o.node.turn_of(thread).await;
+        o.node.stand.applied(&turn.id).await;
+        let seq = o.next_seq(thread);
+        o.node.stand.send(&NodeFrame::Entry(mark_piece(thread, seq, started()))).await;
+        o.node.take("the start, acknowledged", QUICK, |frame| acked(frame, thread, seq)).await;
+    };
     for refused in [true, false] {
         let mut o = Ops::open_in_process(&format!("ops-local-key-dropped-{refused}")).await;
         let (asker, peer) = (o.asker.clone(), o.peer.clone());
         let phone: DeviceId = o.client.created("device.pair", json!({ "name": "A phone", "public_key": pill_hub::keys::digest("the phone's key") })).parse().unwrap();
-        // The client shows the local key alone: the peer's turn is on it.
-        o.run(&peer, "Asked anything, answer").await;
-        o.run(&asker, "Plan the release").await;
+        // The peer's turn is on the local key's word alone.
+        says(&mut o, &peer, "Asked anything, answer", Shown::LocalKey).await;
+        says(&mut o, &asker, "Plan the release", Shown::LocalKey).await;
         let (op, question) = o.ask("Which port does it use?").await;
         o.end(&asker).await;
         // The asker's next turn is on the owner's word, from his phone.
-        let owner = o.hub().record.read(|store| store.all::<Member>()).await.unwrap().remove(0).id;
-        let text = ThreadText { thread: asker.clone(), text: "Draft the release notes".into(), mentions: Vec::new(), execution_target: None, draft: None };
-        let mut envelope = Envelope::new("from-the-phone", Actor::Member { member: owner }, Command::ThreadSend(text));
-        envelope.shown = Shown::Device(phone);
-        o.hub().record.apply(envelope).await.unwrap();
-        let turn = o.node.turn_of(&asker).await;
-        o.node.stand.applied(&turn.id).await;
-        let seq = o.next_seq(&asker);
-        o.node.stand.send(&NodeFrame::Entry(mark_piece(&asker, seq, started()))).await;
-        o.node.take("the start, acknowledged", QUICK, |frame| acked(frame, &asker, seq)).await;
+        says(&mut o, &asker, "Draft the release notes", Shown::Device(phone)).await;
         o.answer(&question, "8443").await;
         wait("the answer, queued for the asker", QUICK, || peer_answer(&o.client.thread(asker.as_str()).0));
         let waits = o.hub().tools.peer_waits().clone();
