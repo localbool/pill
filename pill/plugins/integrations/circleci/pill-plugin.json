@@ -137,8 +137,7 @@
         "env": "CIRCLE_TOKEN",
         "label": "Personal API token",
         "create_url": "https://app.circleci.com/settings/user/tokens",
-        "create_note": "Open Personal API Tokens and create a token. It acts with your own CircleCI access.",
-        "hint": "Read-only is held by the commands pill allows."
+        "create_note": "Open Personal API Tokens and create a token. It acts with your own CircleCI access."
       }
     ],
     "test_args": ["auth", "me", "--json"],

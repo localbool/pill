@@ -67,7 +67,7 @@
         "env": "GOOGLE_PLACES_API_KEY",
         "label": "API key",
         "create_url": "https://console.cloud.google.com/apis/credentials",
-        "create_note": "Create credentials, then API key. Under API restrictions, pick Places API (New) and Routes API.",
+        "create_note": "Create credentials, then API key. Under API restrictions, pick the two below.",
         "permissions": {
           "read_only": ["Places API (New)", "Routes API"]
         },

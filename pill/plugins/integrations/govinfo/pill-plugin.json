@@ -34,14 +34,6 @@
     "regulatory-compliance"
   ],
   "setup_url": "https://www.govinfo.gov/api-signup",
-  "setup_steps": [
-    {
-      "text": "Open the sign-up page, enter your name and email, and copy the key it shows."
-    },
-    {
-      "text": "Paste the key here. Pill sends it only to api.govinfo.gov."
-    }
-  ],
   "tips": [
     {
       "title": "Searches go to GPO",
@@ -160,9 +152,9 @@
         "env": "GOVINFO_API_KEY",
         "label": "API key",
         "create_url": "https://www.govinfo.gov/api-signup",
-        "create_note": "Enter a name and email; the api.data.gov key is shown on the page and emailed.",
+        "create_note": "Enter a name and email; the free api.data.gov key is shown on the page and emailed.",
         "placeholder": "40 letters and digits",
-        "hint": "A free api.data.gov key. One key works across GovInfo and other api.data.gov services."
+        "hint": "An api.data.gov key you already have works too."
       }
     ],
     "test_args": [

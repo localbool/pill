@@ -11,7 +11,6 @@
   "summary": "Cloud servers, firewalls, snapshots and object storage",
   "tags": ["cloud", "servers", "contabo", "vps", "vds", "firewalls", "snapshots"],
   "setup_url": "https://my.contabo.com/api/details",
-  "setup_note": "Under API, copy the Client ID and Client Secret, your API user (your login email) and set an API password.",
   "category": "software_cloud",
   "subcategory": "cloud_servers",
   "tier": "open_source_cli",
@@ -87,7 +86,8 @@
         "name": "client_id",
         "label": "Client ID",
         "placeholder": "INT-12345678",
-        "hint": "Customer Control Panel, API: the Client ID shown there.",
+        "create_label": "Open your Contabo API details",
+        "create_note": "Copy the Client ID and Client Secret, and set an API password (not your login password).",
         "code": true,
         "create_url": "https://my.contabo.com/api/details"
       },
@@ -96,7 +96,7 @@
         "label": "API user",
         "type": "email",
         "placeholder": "you@example.com",
-        "hint": "The email you sign in to the Customer Control Panel with."
+        "hint": "Your Contabo login email, or a separate API user with only the roles agents need."
       }
     ],
     "secrets": [
@@ -105,16 +105,14 @@
         "env": "CNTB_OAUTH2_CLIENT_SECRET",
         "label": "Client Secret",
         "create_url": "https://my.contabo.com/api/details",
-        "create_note": "Customer Control Panel, API: copy the Client Secret beside the Client ID.",
-        "hint": "Kept on this machine and written only into a private file for each run."
+        "create_note": "Customer Control Panel, API: copy the Client Secret beside the Client ID."
       },
       {
         "name": "api_password",
         "env": "CNTB_OAUTH2_PASSWORD",
         "label": "API password",
         "create_url": "https://my.contabo.com/api/details",
-        "create_note": "Customer Control Panel, API: set or change the API password (not your login password).",
-        "hint": "A separate API user with only the roles agents need keeps the rest of your account out of reach."
+        "create_note": "Customer Control Panel, API: set or change the API password (not your login password)."
       }
     ],
     "test_args": ["get", "instances", "-o", "json"],

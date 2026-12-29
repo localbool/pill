@@ -12,11 +12,6 @@
   "about": "Sends files and templates for signature, tracks who has signed and reminds those who haven't.",
   "tags": ["dropbox-sign", "hellosign", "esignature", "document-signing", "signature-requests", "signed-agreements", "nda"],
   "setup_url": "https://app.hellosign.com/home/myAccount#api",
-  "setup_steps": [
-    { "text": "In Dropbox Sign, open Settings, then API." },
-    { "text": "Under API keys, generate a key and copy it." },
-    { "text": "Paste it here. Pill keeps it encrypted on the machine that runs Dropbox Sign." }
-  ],
   "tips": [
     {
       "title": "Signatures are legally binding",

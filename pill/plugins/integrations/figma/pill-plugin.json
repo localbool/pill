@@ -12,10 +12,6 @@
   "about": "Reads a Figma file or frame you link, with its layout, spacing, colors, type and components.",
   "tags": ["figma", "designs", "frames", "layout", "styles", "mockups", "handoff", "ui"],
   "setup_url": "https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens",
-  "setup_steps": [
-    { "text": "In Figma, open Settings, then Security, and generate a personal access token.", "url": "https://help.figma.com/hc/en-us/articles/8085703771159-Manage-personal-access-tokens" },
-    { "text": "Give it File content: Read only and Dev resources: Read only, pick an expiry, and paste it into Pill." }
-  ],
   "tips": [
     {
       "title": "Read-only by design",
@@ -61,9 +57,8 @@
         "env": "FIGMA_API_KEY",
         "label": "Personal access token",
         "create_url": "https://www.figma.com/settings",
-        "create_label": "Open Figma settings",
-        "create_note": "Settings, Security, Generate new token. Scopes: File content Read only and Dev resources Read only.",
-        "hint": "Files it can open are the ones this account can open.",
+        "create_note": "Under Security, choose Generate new token.",
+        "permissions": { "read_only": ["File content: Read only", "Dev resources: Read only"] },
         "placeholder": "figd_…"
       }
     ],

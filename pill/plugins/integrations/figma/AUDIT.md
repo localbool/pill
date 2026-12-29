@@ -49,14 +49,14 @@ With the pins, `tools/list` returns exactly one tool:
 
 - `get_figma_data` (`fileKey`, optional `nodeId` and `depth`), annotated `readOnlyHint: true`. It calls `GET https://api.figma.com/v1/files/{fileKey}` (or `/nodes`) with the token in `X-Figma-Token`, and returns a simplified layout, styles, text and component tree.
 
-`capability_tiers` is `["read_only"]`: nothing it can do changes a Figma file or writes a local file. The token itself should carry read scopes only; `setup_steps` asks for **File content: Read only** and **Dev resources: Read only**, the two scopes upstream's own error text names.
+`capability_tiers` is `["read_only"]`: nothing it can do changes a Figma file or writes a local file. The token itself should carry read scopes only; the key's `permissions` ask for **File content: Read only** and **Dev resources: Read only**, the two scopes upstream's own error text names.
 
 ## Network and credentials
 
 - `permissions.network`: `api.figma.com` alone.
 - The token is the member's personal access token. It reads only what that Figma account can open, and the member revokes it in Figma's settings.
 - Live check without a valid token: `GET https://api.figma.com/v1/me` → 401 `{"status":401,"err":"Invalid token"}`; through the server, `get_figma_data` on a made-up file key with a made-up token returned Figma's `403 Invalid token` as an MCP error result, with upstream's plain-language troubleshooting text.
-- No sign-in check runs at setup: the server's only tool needs a file key, and none is known before the member shares a link.
+- Setup checks the token with Figma itself: the hub's site check (`SITE_CHECKS`, `crates/hub/src/integrations.rs`) sends it to `GET https://api.figma.com/v1/me`. A dead token fails there. A live one passes, also where Figma answers 403 for a scope `/v1/me` wants and Pill never asks for, so a missing file scope shows only on first use. The server's own tool is not run: it needs a file key, and none is known before the member shares a link.
 
 ## Checks run
 
