@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Quick review's row and the ask headers beside it, for the visual audit and the owner's sign-off, on the real app: Quick
 // review (its first ask, an answer's toast up, its last ask, Snooze open, a two-digit count over a long title), an
-// ordinary ask with its stepper (a long project name's too, unchecked), one ask expanded, a notice, files side by side, and once each: right to left (with a
+// ordinary ask with its stepper (a long project name's too, unchecked), one ask expanded, a notice, files side by side
+// (a yes or no and a choice, in Quick review and expanded, and a notice's), and once each: right to left (with a
 // toast too), the offline bar, the sync's words, a pop-out. Desktop 1440x900 and 1024x768 (a mouse), iPad 1366x1024,
 // 1194x834 and 834x1194 (a finger), phone 390x844 (a finger), each in Dark and Light.
 //
-//   CHROME=/path/to/chrome node test/quick-review-header-shots.mjs <folder> [--before <an older built app>]
+//   CHROME=/path/to/chrome node test/quick-review-header-shots.mjs <folder> [--before <an older built app>] [--frames <name,name>]
 //
 // Each picture's geometry (every button of the row, the title, the hints drawn, the toast) goes to manifest.json, checked
 // as it is taken; exits 1 on a failed check. With `--before` the scenes both builds have are taken from that build alone,
-// unchecked, for the pairs.
+// unchecked, for the pairs. `--frames` takes some of the sizes alone, so they can run side by side, each to its own folder.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -22,7 +23,8 @@ const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const args = process.argv.slice(2);
 const before = args.includes("--before") ? resolve(args[args.indexOf("--before") + 1]) : "";
-const out = resolve(args.find((a, i) => !a.startsWith("--") && args[i - 1] !== "--before") ?? "quick-review-header-shots");
+const only = args.includes("--frames") ? args[args.indexOf("--frames") + 1].split(",") : null;
+const out = resolve(args.find((a, i) => !a.startsWith("--") && !["--before", "--frames"].includes(args[i - 1])) ?? "quick-review-header-shots");
 mkdirSync(out, { recursive: true });
 
 const FRAMES = [
@@ -32,7 +34,8 @@ const FRAMES = [
   { name: "ipad-1194x834", width: 1194, height: 834, touch: true, safe: 24 },
   { name: "ipad-834x1194", width: 834, height: 1194, touch: true, safe: 24 },
   { name: "phone-390x844", width: 390, height: 844, touch: true, phone: true },
-];
+].filter((f) => !only || only.includes(f.name));
+if (only && FRAMES.length !== only.length) throw new Error(`--frames: an unknown size among ${only.join(", ")}`);
 const MODES = [["ink", "dark"], ["paper", "light"]];
 const LONG = "Choose the day the Q1 release train leaves, now that the press embargo, the partner demo and the payments freeze all fall in one week";
 const WHY = "The release branch is green on every suite and the reviewer signed it off. Picking the day now books the press slot and the on-call rota, and the team can plan the week around it.";
@@ -68,7 +71,8 @@ const FACTS = `(() => {
     cut: line ? [...kh.children].map(box).filter((s) => s.t < line.b - 0.5 && (s.l < line.l - 0.5 || s.r > line.r + 0.5)).length : 0,
     words: [...v.querySelectorAll('.sy-st')].filter(vis).map((e) => ({ says: e.textContent.trim(), ...box(e) }))[0] ?? null,
     offline: off ? box(off) : null, toast: toast ? box(toast) : null,
-    pin: [...v.querySelectorAll('.akpin')].filter(vis).map(box)[0] ?? null, foot: [...v.querySelectorAll('.akb')].filter(vis).map(box)[0] ?? null,
+    decision: [...v.querySelectorAll(':is(.akv-b, .akn-b) > :not(.akpin)')].filter(vis).map(box)[0] ?? null,
+    pin: [...v.querySelectorAll('.akpin')].filter(vis).map(box)[0] ?? null, foot: [...v.querySelectorAll('.akb, .akn-foot')].filter(vis).map(box)[0] ?? null,
   };
 })()`;
 
@@ -256,7 +260,51 @@ for (const f of FRAMES) {
           await start([ask, asks[4]]);
           await app.until(`!!document.querySelector('.main.akv[data-stage] .akpin') && /Launch note/.test(document.querySelector('.main.akv .akpin').textContent)`, 40_000);
           await sleep(1500);
-          await shot("08-files", (at) => (at.pin && at.foot && at.pin.b <= at.foot.t + 0.5 && at.pin.r < at.title.r + 2000 ? [] : [`the file runs under the foot: ${J([at.pin, at.foot])}`]));
+          // The file ends before the decision's column starts, on its line, and over the foot.
+          const beside = (at) => [
+            ...(at.pin && at.decision && at.pin.r <= at.decision.l && at.decision.t < at.pin.b ? [] : [`the file is not beside the decision: ${J([at.pin, at.decision])}`]),
+            ...(at.pin && at.foot && at.pin.b <= at.foot.t + 0.5 ? [] : [`the file runs under the foot: ${J([at.pin, at.foot])}`]),
+          ];
+          await shot("08a-files", beside);
+          /** The ask opened from the list, then expanded. */
+          const expanded = async (id) => {
+            await load();
+            await inbox();
+            const row = `document.querySelector(${J(`${LIST.replace("[data-ask-id]", `[data-ask-id="${id}"]`)} > .ar`)})`;
+            await app.until(`!!${row}`, 20_000);
+            await app.run(`(${row}.click(), true)`);
+            await app.until(`!!document.querySelector('.main.akv .akv-exp') && !!document.querySelector('.main.akv .akpin')`, 20_000);
+            await app.run(`(document.querySelector('.main.akv .akv-exp').click(), true)`);
+            await app.until(`!!document.querySelector('.main.akv[data-stage][data-single-expand] .akpin')`, 20_000);
+            await sleep(1500);
+          };
+          await expanded(ask);
+          await shot("08b-files-expanded", beside);
+          // A choice's bar has the comment's line over its button, so it is taller: the file still ends over it.
+          cmd(app.hub, "ask.raise", { thread, title: "Pick the launch day from the note", context: WHY, parts: [{ id: "day", kind: "choice", question: "Which day?", options: OPTIONS, recommended: "fri" }] }, thread);
+          const pick = rows(app.hub, "ask").find((a) => a.thread === thread && a.title === "Pick the launch day from the note").id;
+          cmd(app.hub, "deliverable.pin", { ask: pick, deliverables: [{ deliverable, revision: d?.head?.id ?? d?.deliverable?.head_revision }] });
+          await load();
+          await start([pick, asks[4]]);
+          await app.until(`!!document.querySelector('.main.akv[data-stage] .akpin') && /Launch note/.test(document.querySelector('.main.akv .akpin').textContent)`, 40_000);
+          await sleep(1500);
+          await shot("08c-choice-with-file", beside);
+          await expanded(pick);
+          await shot("08d-choice-with-file-expanded", beside);
+          cmd(app.hub, "notice.post", { project: pid, thread, text: "The launch note is ready", key: `qf-${mode}` }, thread);
+          const told = rows(app.hub, "notice").find((n) => J(n).includes(`qf-${mode}`)).id;
+          cmd(app.hub, "deliverable.pin", { notice: told, deliverables: [{ deliverable, revision: d?.head?.id ?? d?.deliverable?.head_revision }] });
+          await load();
+          await inbox();
+          await app.run(`(document.querySelector('#mbi-tab-notices')?.click(), true)`);
+          const face = `document.querySelector('.main li[data-notice-id="${told}"] > :is(.akno-face, .mbi-face)')`;
+          await app.until(`!!${face}`, 20_000);
+          await app.run(`(${face}.click(), true)`);
+          await app.until(`!!document.querySelector('.main.akv[data-notice] .akv-exp')`, 20_000);
+          await app.run(`(document.querySelector('.main.akv[data-notice] .akv-exp').click(), true)`);
+          await app.until(`!!document.querySelector('.main.akv[data-notice][data-stage][data-single-expand] .akpin')`, 20_000);
+          await sleep(1500);
+          await shot("08e-notice-with-file-expanded", beside);
         });
       }
 
@@ -304,6 +352,13 @@ for (const f of FRAMES) {
           await sleep(400);
           const bar = await app.run(`document.querySelectorAll('.app.popout .main.akv .rq-bar').length`);
           if (bar) throw new Error("a Quick review bar in a pop-out");
+          // Narrow, it is a phone's page: its own head, nothing laid out as a Quick review, what is done with the ask once.
+          await app.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 760, deviceScaleFactor: 2, mobile: false });
+          await app.until(`!!document.querySelector('.app.popout.phn .main.akv > .pgh .akv-t')`, 10_000);
+          await shot("09f-popout-narrow-in-session", (at) => [...(at.queue ? ["laid out as a Quick review"] : []), ...(at.trail ? [] : ["no trail"]), ...(at.row.filter((b) => b.is === "More").length === 1 ? [] : [`More not once in the head: ${J(at.row)}`])]);
+          const more = await app.run(`[...document.querySelectorAll('.app.popout .main.akv button[aria-label="More"]')].filter((e) => e.getClientRects().length).length`);
+          await app.send("Emulation.setDeviceMetricsOverride", { width: f.width, height: f.height, deviceScaleFactor: 2, mobile: false });
+          if (more !== 1) throw new Error(`the ask's More ${more} times in a narrow pop-out`);
         });
       }
     }

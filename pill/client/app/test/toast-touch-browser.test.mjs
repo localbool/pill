@@ -14,11 +14,12 @@
 //    keeps the top, one with an action under the bar, so Back and the stepper take their taps. What it does not cover
 //    takes its press, and its own buttons keep a finger's 44px.
 //    Quick review, answered at its own pace: the toast each answer leaves stands clear of Close, Previous, Next and Snooze
-//    (the way out and the stepper's Previous and Next on an ask opened from the list), each pressed with it up, at 1440
-//    and 1024 under a mouse and on an iPad on its side (1366 and 1194). Quick review's Close is its one way out: it has
-//    no trail. Elsewhere it is the trail's nearest screen, or Close beside the list (#38479). On an iPad upright (834)
-//    Quick review's count and Snooze, and an ordinary ask's stepper, are under the toast while it is up; it says so. On
-//    the phone all of them are the bar, over where an answer's toast stands: each takes its press.
+//    each pressed with it up, at 1440 and 1024 under a mouse and on an iPad on its side (1366 and 1194); so does an ask
+//    opened from the list, its way out and the stepper's Previous and Next, but at 1024, where a long project's name in
+//    the trail puts Next under it. Quick review's Close is its one way out: it has no trail. Elsewhere it is the trail's
+//    nearest screen, or Close beside the list (#38479). On an iPad upright (834) Quick review's count and Snooze, and an
+//    ordinary ask's stepper, are under the toast while it is up. What is under it is checked to be, as said here. On the
+//    phone all of them are the bar, over where an answer's toast stands: each takes its press.
 //    Every button of Quick review's row, and an ordinary ask's trail and stepper, stand on one line at every size.
 // 4. Notice Focus on the phone (390x844): a toast with no action ("Sent to thread") keeps the phone's top, over the bar
 //    (the trail, the title, Open thread) as on every page, and never drops onto the two lines under it: where the notice came
@@ -427,7 +428,7 @@ const STEPPER = ["leave", "prev", "next"];
  */
 const QUEUE_VIEWS = [
   { name: "desktop", width: 1440, height: 900, queue: QUEUE, stepper: STEPPER, leave: "akv-x" },
-  { name: "desktop-narrow", width: 1024, height: 768, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
+  { name: "desktop-narrow", width: 1024, height: 768, queue: QUEUE, stepper: ["leave", "prev"], leave: "u-cr-a" },
   { name: "ipad-pro-landscape", width: 1366, height: 1024, touch: true, safe: 24, queue: QUEUE, stepper: STEPPER, leave: "akv-x" },
   { name: "ipad-landscape", width: 1194, height: 834, touch: true, safe: 24, queue: QUEUE, stepper: STEPPER, leave: "u-cr-a" },
   { name: "ipad-portrait", width: 834, height: 1194, touch: true, safe: 24, queue: ["leave", "prev", "next"], stepper: ["leave"], leave: "u-cr-a" },
@@ -470,8 +471,8 @@ const ROW = `(() => { ${R}
 const HOLD_TOAST = raise({ id: "asks-undo", text: "Approved “Send the Q4 ledger”", subtitle: "Release train in Larkspur", icon: "i-check", duration: LONG, actions: [{ label: "Open thread", primary: true, phoneLabel: "Thread" }, { label: "View", quiet: true }, { label: "Undo", undo: true }] });
 
 for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave } of QUEUE_VIEWS) {
-  const clear = queue.length === QUEUE.length && stepper.length === STEPPER.length;
-  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast ${clear ? "leaves Quick review's controls and the stepper their presses" : "leaves the way out and Quick review's steps their presses, its Snooze and the stepper under it"}`, { timeout: 300_000 }, async (t) => {
+  const under = [...QUEUE.filter((k) => !queue.includes(k)).map((k) => `Quick review's ${k}`), ...STEPPER.filter((k) => !stepper.includes(k)).map((k) => `the stepper's ${k}`)];
+  test(`${name} ${width}x${height}${touch ? " (a finger)" : ""}, Ink and Paper: an answer's toast leaves Quick review's controls and the stepper their presses${under.length ? `, but ${under.join(", ")} under it` : ""}`, { timeout: 300_000 }, async (t) => {
     const app = await openApp({ width, height, hover: !touch, scale: 1, signal: t.signal });
     try {
       if (touch) await finger(app, width, height);
@@ -480,8 +481,8 @@ for (const { name, width, height, touch = false, safe = 0, queue, stepper, leave
       const phone = width <= 600;
       for (const m of ["ink", "paper"]) {
         const tag = `${name} ${m}`;
-        // (The stepper stands after the trail, so a much longer project's name moves it nearer the toast.)
-        const called = m === "ink" ? "Larkspur" : "Juniper";
+        // A long name: the stepper stands after the trail, so the project's name moves it nearer the toast.
+        const called = `Queue ${tag}`;
         const project = (() => { cmd(app.hub, "project.create", { name: called }); return idOf("project", (p) => p.name === called, app.hub); })();
         cmd(app.hub, "thread.create", { project, title: `Books ${tag}`, harness: "claude-code" });
         const thread = idOf("thread", (t) => t.title === `Books ${tag}`, app.hub);
