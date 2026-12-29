@@ -2603,6 +2603,44 @@ fn flags_that_reach_the_machine_or_a_token_are_refused_above_read_only() {
     assert!(audit.contains("\n## No Read-only level (2026-12-27)\n") && audit.contains("`-install-autocomplete`") && audit.contains("`runtime.blocked_arg_substrings` holds `install-autocomplete`"), "opentofu's AUDIT.md says why");
 }
 
+/// `itm_01MB0BR46H0H4HMFCC7A9T300A`: Hugging Face lists no Read-only commands,
+/// so its profile's read token alone holds a Read-only run to reading, and
+/// `hf` takes `--token` over `HF_TOKEN` on nearly every command. Refused at
+/// Read-only wherever it stands; above it, a job's own command may take one.
+#[test]
+fn hugging_face_takes_no_other_token_at_read_only() {
+    use CapabilityTier::{Admin, ReadOnly, Standard};
+    let (hf, _) = load("huggingface");
+    assert_eq!(hf.check(None, true), Ok(()));
+    assert_eq!(hf.runtime.tier_subcommands, None, "a Read-only list would hold it too: say so here and in AUDIT.md");
+    for argv in [
+        &["upload", "me/model", "./out", ".", "--token", "hf_x"][..],
+        &["upload", "me/model", "./out", ".", "--token=hf_x"],
+        &["--token", "hf_x", "repos", "delete", "me/model"],
+        &["repos", "create", "me/model", "--TOKEN=hf_x"],
+        &["repos", "create", "me/model", " --token=hf_x"],
+        &["auth", "login", "--token", "hf_x"],
+        &["download", "me/model", "--", "--token", "hf_x"],
+        &["jobs", "run", "python:3.12", "python", "train.py", "--token", "hf_x"],
+    ] {
+        let argv = strings(argv);
+        assert_eq!(refused_at(&hf, ReadOnly, &argv), Some(BlockedFlag { subcommand: None, flag: "--token".into(), tier: Some(ReadOnly) }), "{argv:?} at Read-only");
+        for tier in [Standard, Admin] {
+            assert_eq!(refused_at(&hf, tier, &argv), None, "{argv:?} at {tier:?}");
+        }
+    }
+    // `--token-name` picks a token the profile keeps, which `HF_TOKEN` beats.
+    for argv in [
+        &["auth", "whoami", "--format", "json"][..],
+        &["download", "me/model", "config.json"],
+        &["models", "list", "--search", "token"],
+        &["auth", "switch", "--token-name", "work"],
+        &["jobs", "ps", "--all", "--namespace", "me", "--limit", "100", "--format", "json"],
+    ] {
+        assert_eq!(refused_at(&hf, ReadOnly, &strings(argv)), None, "{argv:?} runs at Read-only");
+    }
+}
+
 /// Each cloud's `AUDIT.md` prints its Read-only list, a line to a command
 /// group, under a line with their number ("154 commands:"). Both say what the
 /// manifest does: the same commands, each once, and the same count.

@@ -75,6 +75,12 @@
         "update"
       ]
     ],
+    "blocked_flags": [
+      {
+        "flag": "--token",
+        "tier": "read_only"
+      }
+    ],
     "os_support": [
       "macos",
       "linux",

@@ -24,6 +24,8 @@
   folders, `-g` globally) are blocked.
 - **Profiles.** `xdg_env` plus `HF_HOME` per profile, so each profile has
   its own stored token and cache. The token reaches `hf` only as `HF_TOKEN`.
+- **Another token.** `--token` is refused at Read-only: see
+  [below](#blocked-flags-runtimeblocked_flags-2026-12-29).
 - **Paid actions.** `hf jobs`, `hf endpoints` and `hf sandbox` spend money
   on the member's account; they stay available (no artificial fences) and
   the safety notes ask for confirmation of cost.
@@ -44,11 +46,32 @@ One poll of a read. No webhook.
 - **`--all` is needed**: without it a job that ends goes off the list and never says how. `ps` is an alias of `list`. The CLI replaces `status` with its stage, one word.
 - **The first 100 alone** (`emit_removed: false`): a job that goes off the list is no event. The order isn't documented; newest first is assumed, and is still to be checked on a live account.
 
+## Blocked flags (`runtime.blocked_flags`, 2026-12-29)
+
+- `--token` (global, Read-only)
+
+The manifest lists no Read-only commands, so the profile's own read token is
+all that keeps a Read-only run to reading. `hf` takes a `--token` over
+`HF_TOKEN` (`utils/_headers.py`, `get_token_to_send`), so a caller holding a
+write token could have passed it and written.
+
+- **Spellings.** Read in the pinned 2.7.0 and run there: every command that
+  takes a token takes it as `--token` (`TokenOpt`, `cli/_cli_utils.py`), with
+  no short form or alias. Its parser (Click) takes no shortened long flag
+  (`--tok` is an error), so one entry holds them all.
+- **Read-only alone.** A Standard or Admin run may already write, and `hf jobs
+  run` and `hf sandbox exec` pass a program's own `--token` through.
+- **Not a way around it.** `hf auth login` and `hf auth switch` change the
+  token kept in the profile's `HF_HOME`; `HF_TOKEN`, set on every run, is read
+  first (`get_token`, `utils/_auth.py`). `--token-name` names a kept token and
+  is left alone. `--forward-hf-token` (`hf sandbox create`) sends the
+  profile's own.
+
 ## Re-audit
 
 Bump `install.version` after reading the release notes; re-check the
 `HF_HUB_*` opt-outs in `constants.py` and the command list for new
-self-update or extension commands.
+self-update or extension commands, and for any new way to pass a token.
 
 ## Sign-in sheet (2026-12-14)
 
