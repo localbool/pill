@@ -5191,7 +5191,9 @@ mod tests {
         let (mut merge, who, _) = run_again(None);
         merge.unnamed_turn_gone("m1");
         merge.note_waiting_turn("m2", Some(second.clone()));
+        who.turns.lock().unwrap().insert("m2".into(), second.clone());
         merge.transcript(&user("m2", "next", Some("m1")), 4, &who);
+        assert_eq!(names_waiting(&merge), (Some(&second), Some("m2")), "the premise");
         merge.take();
         let before = serde_json::to_string(merge.state()).unwrap();
         assert!(!merge.cut_unbegun("m1", "the node stopped first", 5, &who, None, |message| message == "m2"));
