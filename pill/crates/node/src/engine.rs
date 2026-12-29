@@ -74,6 +74,11 @@ pub struct RunExtras {
     /// Told to the engine ([`zeron_engine::registry::PreparedRun`]) so the
     /// chat hears of it and the run's process is not kept warm without them.
     pub omitted_tool_servers: Vec<String>,
+    /// The run's [`RunHook::run_fingerprint`], by the very settings `env`
+    /// was made of: read a moment later, it may be of others already (the
+    /// gateway moved meanwhile), and the run's process would be kept with
+    /// the old. Told to the engine beside `omitted_tool_servers`.
+    pub run_fingerprint: Option<String>,
 }
 
 /// The engine's reasoning level for an effort the hub names, as named:
@@ -1970,7 +1975,7 @@ impl Hooked {
                 tracing::warn!(error = %err, "a fresh session's tools' note was told, but its turn's resets were not set to be absorbed");
             }
         }
-        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers } })
+        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: if bare { Vec::new() } else { extras.omitted_tool_servers }, credential: extras.run_fingerprint })
     }
 }
 

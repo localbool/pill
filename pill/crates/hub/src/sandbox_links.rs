@@ -1951,7 +1951,15 @@ impl SandboxLinks {
     /// once it is up, as `127.0.0.1:<port>`
     /// ([`crate::gateway::Kept::tunnel_address`]).
     pub fn gateway_at(&self) -> Option<String> {
-        self.kept_gateway.get().and_then(std::sync::Weak::upgrade).and_then(|kept| kept.tunnel_address()).map(|at| at.to_string())
+        self.kept_gateway_at().flatten()
+    }
+
+    /// [`SandboxLinks::gateway_at`], told apart: `None` where the hub keeps
+    /// no gateway of its own, `Some(None)` where it keeps one that has no
+    /// loopback port.
+    pub fn kept_gateway_at(&self) -> Option<Option<String>> {
+        let kept = self.kept_gateway.get().and_then(std::sync::Weak::upgrade)?;
+        Some(kept.tunnel_address().map(|at| at.to_string()))
     }
 
     /// Where sandboxes' model requests go from now on, or why they cannot:

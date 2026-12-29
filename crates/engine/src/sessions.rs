@@ -10257,11 +10257,17 @@ async fn drive_run(
                         }
                     }
                 }
-                if prepared.is_ok() {
+                if let Ok(report) = &prepared {
                     // Preparing can decide the chat's account (a plugin's
                     // `run.preparing` pin): the session parks on what it
                     // really started with, not on what dispatch read before.
-                    let now = inner.registry.run_credential(harness_id, Some(&chat_id)).await;
+                    // Nor on what is read now where the run was prepared
+                    // with another and says so (a host's gateway that moved
+                    // meanwhile): its process would be kept, on the old one.
+                    let now = match &report.credential {
+                        Some(credential) => Some(credential.clone()),
+                        None => inner.registry.run_credential(harness_id, Some(&chat_id)).await,
+                    };
                     if let Some(h) = lock(&inner.runs).get_mut(&chat_id).filter(|h| h.run_id == run_id) {
                         h.credential = now;
                         h.mcp_without = run_mcp_without.clone();

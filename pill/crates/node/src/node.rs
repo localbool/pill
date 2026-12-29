@@ -1390,6 +1390,9 @@ impl RunHook for Shared {
         }
         extras.model = run_model(table, own.as_ref());
         let gateway = settings::reaches_gateway(table, mode);
+        // What its process holds to until it ends, as `run_fingerprint`
+        // reads it, of the settings its variables were just made of.
+        extras.run_fingerprint = own.as_ref().filter(|_| gateway).map(|row| settings::gateway_fingerprint(&settings, table, row.model.as_deref()));
         // The sign-in the thread's process starts on, bound now: the engine
         // prepares a thread's run only as it starts its harness's process (a
         // process parked between turns takes later turns without it), so
@@ -3886,6 +3889,46 @@ mod tests {
         let own = credentials().await;
         shared.set_settings(settings("http://127.0.0.1:4300"));
         assert_eq!(credentials().await[0], own[0]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run says the credential of the very settings its variables were made
+    /// of: the gateway moved right after, and what the engine would read now
+    /// is another, so the run's process is replaced before its next turn.
+    /// One on its own account says none.
+    #[tokio::test]
+    async fn a_run_says_the_gateways_address_it_was_given() {
+        use pill_proto::wire::{AccountSettings, HarnessSettings};
+        use zeron_engine::HarnessId::ClaudeCode;
+        let (dir, shared, row) = shared_with_agy_thread("given", "chat-agy");
+        for (chat, run_auth) in [("chat-api", crate::grants::RunAuth::Api), ("chat-own", crate::grants::RunAuth::Account)] {
+            shared.store.add_thread(&crate::store::ThreadRow { thread: IdGen::new().id(2), chat: chat.into(), harness: "claude-code".into(), token: Some("tok".into()), run_auth: Some(run_auth), ..row.clone() }).unwrap();
+        }
+        let settings = |address: &str| Settings {
+            address: Some(address.into()),
+            harnesses: vec![HarnessSettings {
+                harness: "claude-code".into(),
+                env: BTreeMap::from([("ANTHROPIC_BASE_URL".to_owned(), "{address}".to_owned())]),
+                account: Some(AccountSettings { drop_env: vec!["ANTHROPIC_BASE_URL".into()], ..AccountSettings::default() }),
+                ..HarnessSettings::default()
+            }],
+            ..Settings::default()
+        };
+        let shared = Arc::new(shared);
+        let registry = zeron_engine::registry::HarnessRegistry::new();
+        registry.set_run_environment(Arc::new(crate::engine::Hooked::new(shared.clone())));
+        let mut request: zeron_proto::RunRequest = serde_json::from_value(serde_json::json!({ "prompt": "p", "model": null, "reasoning": null, "cwd": dir, "sandbox": "workspace-write", "resume": null })).unwrap();
+
+        shared.set_settings(settings("http://127.0.0.1:4100"));
+        let then = registry.run_credential(ClaudeCode, Some("chat-api")).await;
+        let prepared = registry.prepare_run_with_report(ClaudeCode, Some("chat-api"), &mut request).await.unwrap();
+        shared.set_settings(settings("http://127.0.0.1:4200"));
+        assert_eq!(request.env.get("ANTHROPIC_BASE_URL").map(String::as_str), Some("http://127.0.0.1:4100"));
+        assert!(then.is_some() && prepared.credential == then, "{prepared:?}");
+        assert_ne!(registry.run_credential(ClaudeCode, Some("chat-api")).await, then);
+
+        let own = registry.prepare_run_with_report(ClaudeCode, Some("chat-own"), &mut request).await.unwrap();
+        assert_eq!(own.credential, None, "a run that never asks the gateway said it was given it");
         let _ = std::fs::remove_dir_all(dir);
     }
 

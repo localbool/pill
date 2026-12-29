@@ -1162,10 +1162,12 @@ impl Hub {
                     links.set_tunnel(status);
                 }
             });
-            // Moved to another port (another program took the one it had):
-            // no Agent-Managed server's tunnel leads there any more.
+            // Moved to another port on loopback, or to none (another
+            // program took the one it had), whether or not its own address
+            // is another: no Agent-Managed server's tunnel leads there any
+            // more.
             let agent_nodes = places.agent_nodes.clone();
-            kept.on_address(move |_| agent_nodes.gateway_moved());
+            kept.on_tunnel_address(move |_| agent_nodes.gateway_moved());
             // And it is at another address for every node too, unless they
             // reach it by one of their own: told at once.
             if config.models_address.is_none() {

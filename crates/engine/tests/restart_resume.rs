@@ -715,6 +715,86 @@ async fn a_credential_decided_while_preparing_keeps_the_parked_session() {
     core.shutdown().await;
 }
 
+/// A host whose gateway moves right after a run was prepared for where it
+/// was, before the engine reads the credential the run parks on: the first
+/// run alone, and then it stays.
+struct MovesOncePrepared(Arc<Mutex<u32>>);
+
+#[async_trait]
+impl zeron_engine::registry::RunEnvironment for MovesOncePrepared {
+    async fn prepare(
+        &self,
+        harness: HarnessId,
+        chat_id: Option<&str>,
+        request: &mut RunRequest,
+    ) -> Result<(), String> {
+        self.prepare_with_report(harness, chat_id, request)
+            .await
+            .map(|_| ())
+    }
+    async fn prepare_with_report(
+        &self,
+        _harness: HarnessId,
+        chat_id: Option<&str>,
+        _request: &mut RunRequest,
+    ) -> Result<zeron_engine::registry::PreparedRun, String> {
+        if chat_id.is_none() {
+            return Ok(Default::default());
+        }
+        let mut at = self.0.lock().unwrap();
+        let credential = Some(format!("gateway:{at}"));
+        *at = 2;
+        Ok(zeron_engine::registry::PreparedRun {
+            credential,
+            ..Default::default()
+        })
+    }
+    async fn credential(&self, _harness: HarnessId, _chat_id: Option<&str>) -> Option<String> {
+        Some(format!("gateway:{}", self.0.lock().unwrap()))
+    }
+}
+
+/// A session parks on the credential its process was prepared with, though
+/// it is another by the time the run is noted: the next turn replaces the
+/// process, once, and the one after keeps the new one.
+#[tokio::test]
+async fn a_credential_that_changed_as_the_run_was_prepared_replaces_the_parked_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let runs_started = Arc::new(Mutex::new(0usize));
+    let registry = HarnessRegistry::new();
+    registry.register(Arc::new(PersistentHarness {
+        runs_started: runs_started.clone(),
+        id: HarnessId::Mock,
+        side_chats_only: Default::default(),
+    }));
+    registry.set_run_environment(Arc::new(MovesOncePrepared(Arc::new(Mutex::new(1)))));
+    let core = EngineCore::assemble(&dir, Arc::new(registry), HarnessId::Mock, None)
+        .expect("engine core assembles");
+    pre_title(&core);
+
+    for (turn, started, why) in [
+        (1, 1, "the first turn starts one"),
+        (
+            2,
+            2,
+            "a child prepared for where the gateway was is replaced",
+        ),
+        (3, 2, "one prepared for where it is stays"),
+    ] {
+        queue_run(&core, "go on", "/tmp", &format!("msg-user-{turn}"));
+        wait_for(
+            || complete_assistant_count(&core) == turn,
+            "the turn to complete",
+        )
+        .await;
+        assert_eq!(*runs_started.lock().unwrap(), started, "{why}");
+    }
+    core.shutdown().await;
+}
+
 /// Turning a provider's native subagents off (Settings → Providers) between
 /// turns replaces the parked child, whose successor's Zeron server is
 /// side-chats-only; an unchanged setting keeps it warm.

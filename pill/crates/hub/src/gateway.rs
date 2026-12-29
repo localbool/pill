@@ -52,6 +52,7 @@ use pill_gateway::hub::{
 use pill_gateway::link::{BoundListeners, HubLink, HubLinkView};
 #[cfg(unix)]
 use pill_gateway::link::DRAIN_SIGNAL;
+use pill_gateway::server::listen;
 use pill_gateway::FailedListener;
 use pill_proto::command::{AccountLearned, ModelStateSet, NoticePost, ThreadBound};
 use pill_proto::{AccountKind, Command, Millis, Thread, ThreadId, ThreadState};
@@ -1170,6 +1171,16 @@ pub const PROGRAM_FILE: &str = "gateway.program";
 /// A snapshot never carries a `.partial`.
 const PROGRAM_PARTIAL: &str = "gateway.program.partial";
 
+/// How long after a look that takes a process still there for another
+/// than the gateway a second one is made: a look may fail of one that is
+/// there (this process out of files, say).
+const LOOK_AGAIN: Duration = Duration::from_millis(125);
+/// How long after a gateway was started again for a loopback port for cloud
+/// sandboxes ([`lost_loopback`]) it may be again, or after none could be had:
+/// twice as long each time it still has none, up to [`LOOPBACK_AGAIN_MOST`].
+const LOOPBACK_AGAIN: Duration = Duration::from_secs(60);
+const LOOPBACK_AGAIN_MOST: Duration = Duration::from_secs(60 * 60);
+
 /// The most a gateway running an older program file than the one on disk is
 /// given to finish the answers under way (a gateway that drains), before it
 /// is stopped all the same and the answers left are cut.
@@ -1402,6 +1413,8 @@ pub struct KeptView {
 type OnTunnel = Arc<dyn Fn(Result<String, String>) + Send + Sync>;
 /// Told where the gateway takes model requests.
 type OnAddress = Arc<dyn Fn(SocketAddr) + Send + Sync>;
+/// Told where on loopback cloud sandboxes' tunnelled requests go, if anywhere.
+type OnTunnelAddress = Arc<dyn Fn(Option<SocketAddr>) + Send + Sync>;
 
 /// Where the gateway is to listen, and whether cloud sandboxes' tunnelled
 /// model requests may go to it now, by what it last said of where it does.
@@ -1422,6 +1435,8 @@ struct TunnelState {
     observers: Vec<OnTunnel>,
     /// Told each time the gateway is moved to another address.
     address_observers: Vec<OnAddress>,
+    /// Told each time its loopback address is another, or none.
+    tunnel_observers: Vec<OnTunnelAddress>,
 }
 
 /// [`TunnelState`], and who is told of it.
@@ -1431,6 +1446,8 @@ struct Listens {
     /// Held while observers are told ([`Listens::tell`]), so they are told
     /// one at a time and in order. Taken before `state`, never after.
     notify: Mutex<()>,
+    /// The gateway said where it listens, for [`lost_loopback`].
+    said: tokio::sync::Notify,
 }
 
 impl Listens {
@@ -1445,8 +1462,10 @@ impl Listens {
                 going: false,
                 observers: Vec::new(),
                 address_observers: Vec::new(),
+                tunnel_observers: Vec::new(),
             }),
             notify: Mutex::new(()),
+            said: tokio::sync::Notify::new(),
         }
     }
 
@@ -1459,22 +1478,28 @@ impl Listens {
     }
 
     /// Changes the state with `change`, then tells every observer how it is
-    /// now: where the gateway is, if that changed, then the tunnel's
-    /// status. Observers are told one at a time and in order (`notify` is
-    /// held throughout), with `state` let go of first: an observer may read
-    /// the keeper (`Kept::tunnel_status`, `Kept::view`), but must not add
-    /// an observer (`Kept::on_tunnel_status`, `Kept::on_address`).
+    /// now: where the gateway is, and where on loopback, each if that
+    /// changed, then the tunnel's status. Observers are told one at a time
+    /// and in order (`notify` is held throughout), with `state` let go of
+    /// first: an observer may read the keeper (`Kept::tunnel_status`,
+    /// `Kept::view`), but must not add an observer
+    /// (`Kept::on_tunnel_status`, `Kept::on_address`,
+    /// `Kept::on_tunnel_address`).
     fn tell(&self, change: impl FnOnce(&mut TunnelState)) {
         let _one = self.notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (address, status, observers, moved) = {
+        let (address, tunnel, status, observers, moved, tunnel_moved) = {
             let mut state = self.state();
-            let before = state.address;
+            let before = (state.address, state.tunnel);
             change(&mut state);
-            let moved = if state.address == before { Vec::new() } else { state.address_observers.clone() };
-            (state.address, state.status.clone(), state.observers.clone(), moved)
+            let moved = if state.address == before.0 { Vec::new() } else { state.address_observers.clone() };
+            let tunnel_moved = if state.tunnel == before.1 { Vec::new() } else { state.tunnel_observers.clone() };
+            (state.address, state.tunnel, state.status.clone(), state.observers.clone(), moved, tunnel_moved)
         };
         for observer in &moved {
             observer(address);
+        }
+        for observer in &tunnel_moved {
+            observer(tunnel);
         }
         for observer in &observers {
             observer(status.clone());
@@ -1490,6 +1515,15 @@ impl Listens {
             // Said loudly where sandboxes are told (`SandboxLinks::set_tunnel`).
             state.failed_optional = bound.failed_optional;
         });
+        self.said.notify_one();
+    }
+
+    /// Whether the gateway, on one non-loopback IP ([`on_one_ip`]), is
+    /// without the loopback listener cloud sandboxes need: it said it could
+    /// not have it, or none could be had for it as it was started.
+    fn lacks_loopback(&self) -> bool {
+        let state = self.state();
+        on_one_ip(state.address) && !state.going && state.tunnel.is_none_or(|at| state.failed_optional.iter().any(|failed| failed.addr == at))
     }
 
     /// The gateway is about to be told to stop: nothing is sent to it from
@@ -1592,7 +1626,7 @@ fn address(keeping: &Keeping, held: &dyn Fn(SocketAddr) -> bool) -> Result<Socke
         Some(before) if held(before) || !still_taken(before, keeping.port_retry) => Ok(before),
         Some(before) => Ok(another_port(&keeping.data, before)?.unwrap_or(before)),
         None => {
-            let free = std::net::TcpListener::bind(wanted).and_then(|listener| listener.local_addr()).map_err(|err| format!("{wanted}: {err}"))?;
+            let free = listen(wanted).and_then(|listener| listener.local_addr()).map_err(|err| format!("{wanted}: {err}"))?;
             private(&kept, &free.to_string())?;
             Ok(free)
         }
@@ -1611,7 +1645,7 @@ fn another_port(data: &Path, before: SocketAddr) -> Result<Option<SocketAddr>, S
 /// A free port on the IP of `before`, which another program has. None where
 /// no other could be had: said loudly.
 fn free_port_beside(before: SocketAddr) -> Option<SocketAddr> {
-    std::net::TcpListener::bind(SocketAddr::new(before.ip(), 0))
+    listen(SocketAddr::new(before.ip(), 0))
         .and_then(|listener| listener.local_addr())
         .inspect_err(|err| eprintln!("pill-hub: WARNING: {before} is taken by another program, and no other port could be had ({err}): there are no model requests until it is let go of"))
         .ok()
@@ -1623,11 +1657,20 @@ fn say_moved(before: SocketAddr, free: SocketAddr) {
 
 /// Whether a socket listening on a wildcard (`0.0.0.0`, `[::]`) has its
 /// family's loopback on its port to itself. On Linux it does: neither can
-/// be bound while the other is. On macOS and Windows both can, whichever
-/// came first, and a connection to loopback goes to the socket bound there:
-/// a gateway on the wildcard alone would not know that another program is
-/// sent what is meant for it.
-const WILDCARD_HAS_LOOPBACK: bool = cfg!(target_os = "linux");
+/// be bound while the other is. So it does on Windows, where the gateway has
+/// its addresses to itself (`SO_EXCLUSIVEADDRUSE`,
+/// [`pill_gateway::server::listen`]): a second listener of its own on
+/// loopback would be refused there. On macOS both can, whichever came first,
+/// and a connection to loopback goes to the socket bound there: a gateway on
+/// the wildcard alone would not know that another program is sent what is
+/// meant for it.
+const WILDCARD_HAS_LOOPBACK: bool = cfg!(any(target_os = "linux", windows));
+
+/// Whether a gateway at `address` is on one IP that takes no loopback
+/// connection: the only kind given a loopback port of its own to choose.
+fn on_one_ip(address: SocketAddr) -> bool {
+    !address.ip().is_loopback() && !address.ip().is_unspecified()
+}
 
 /// The addresses a gateway listening at `at` must have to itself: with
 /// `at`, the loopback address on its port where `at` is a wildcard that
@@ -1642,10 +1685,16 @@ fn its_own(at: SocketAddr, wildcard_has_loopback: bool) -> Vec<SocketAddr> {
 
 /// Whether another program has `at`, so that no gateway could listen there,
 /// or one that did would not be sent what is meant for it ([`its_own`]).
-/// Windows says a port it set aside for another use is not permitted.
+/// Windows says a port it set aside for another use is not permitted, and
+/// may say so of one another program has.
+///
+/// Looked at as the gateway itself listens ([`pill_gateway::server::listen`]),
+/// here and wherever a port is chosen for it: on Windows a socket that does
+/// not ask for the address to itself may have a wildcard beside another
+/// program's listener on one IP, where the gateway may not.
 fn taken(at: SocketAddr) -> bool {
     use std::io::ErrorKind::{AddrInUse, PermissionDenied};
-    its_own(at, WILDCARD_HAS_LOOPBACK).into_iter().any(|at| std::net::TcpListener::bind(at).is_err_and(|err| matches!(err.kind(), AddrInUse | PermissionDenied)))
+    its_own(at, WILDCARD_HAS_LOOPBACK).into_iter().any(|at| listen(at).is_err_and(|err| matches!(err.kind(), AddrInUse | PermissionDenied)))
 }
 
 /// Whether `at` is [`taken`] each time it is looked at, as `retry` says: a
@@ -1681,7 +1730,7 @@ struct Listening {
 
 /// The listeners for a gateway at `address`:
 /// - on loopback, that alone, which is the tunnel's too;
-/// - on a wildcard (`0.0.0.0`, `[::]`) on Linux, that alone: it takes
+/// - on a wildcard (`0.0.0.0`, `[::]`) on Linux and Windows, that alone: it takes
 ///   loopback connections already, and a loopback listener on the same port
 ///   beside it would not bind. The tunnel goes to the same family's
 ///   loopback;
@@ -1713,7 +1762,7 @@ fn listening_where(data: &Path, address: SocketAddr, held: &dyn Fn(SocketAddr) -
         let listen_optional = its_own(address, wildcard_has_loopback).split_off(1);
         return Listening { listen: vec![address], listen_optional, tunnel: Some(SocketAddr::new(loopback, address.port())) };
     }
-    let usable = |at: SocketAddr| held(at) || std::net::TcpListener::bind(at).is_ok();
+    let usable = |at: SocketAddr| held(at) || listen(at).is_ok();
     let same = SocketAddr::new(loopback, address.port());
     let kept_at = data.join(TUNNEL_ADDRESS_FILE);
     let kept = std::fs::read_to_string(&kept_at).ok().and_then(|text| text.trim().parse::<SocketAddr>().ok()).filter(|at| at.ip() == loopback && at.port() != 0);
@@ -1724,7 +1773,7 @@ fn listening_where(data: &Path, address: SocketAddr, held: &dyn Fn(SocketAddr) -
     } else {
         match kept.filter(|at| usable(*at)) {
             Some(at) => Some(at),
-            None => match std::net::TcpListener::bind(SocketAddr::new(loopback, 0)).and_then(|listener| listener.local_addr()) {
+            None => match listen(SocketAddr::new(loopback, 0)).and_then(|listener| listener.local_addr()) {
                 Ok(free) => {
                     eprintln!("pill-hub: {same} is taken by another program: the gateway also listens on {free} for cloud sandboxes' model requests");
                     if let Err(why) = private(&kept_at, &free.to_string()) {
@@ -1879,6 +1928,19 @@ fn is_ours(pid: u32, setup: &Path) -> bool {
 #[cfg(windows)]
 fn is_ours(pid: u32, setup: &Path) -> bool {
     crate::win_os::is_process_of(pid, GATEWAY_IMAGE, &setup.to_string_lossy())
+}
+
+/// [`is_ours`], looked at again after `wait` where the process is there and
+/// is taken for another. Waits only then.
+fn is_ours_looked_at_twice(pid: u32, setup: &Path, wait: Duration) -> bool {
+    if is_ours(pid, setup) {
+        return true;
+    }
+    if !alive(pid) {
+        return false;
+    }
+    std::thread::sleep(wait);
+    is_ours(pid, setup)
 }
 
 /// Tells a gateway to stop, the way a service manager does. `true` when one
@@ -2190,8 +2252,12 @@ impl Kept {
         // The gateway of an earlier start, if one is running, and where the
         // setup it was started with has it listen: read before the setup
         // is written again.
-        let running = std::fs::read_to_string(keeping.data.join(PID_FILE)).ok().and_then(|text| text.trim().parse::<u32>().ok()).filter(|pid| is_ours(*pid, &setup));
-        let before = running.and_then(|_| listened(&setup));
+        let earlier = std::fs::read_to_string(keeping.data.join(PID_FILE)).ok().and_then(|text| text.trim().parse::<u32>().ok());
+        let said = earlier.and_then(|_| listened(&setup));
+        // Looked at twice: one misread as gone would have its own port taken
+        // for another program's, and the hub moved off it.
+        let running = earlier.filter(|pid| is_ours_looked_at_twice(*pid, &setup, LOOK_AGAIN));
+        let before = running.and(said.clone());
         // A port it listens on now is its, not another program's. That is
         // what its setup says, not that it has it: a gateway binds only
         // once a hub has welcomed it, so one a hub that stopped had just
@@ -2211,9 +2277,13 @@ impl Kept {
         // before the loopback listener, or `--models-listen` changed): it
         // is stopped and started again, never taken as it is. One that
         // listens on the same addresses, its own and optional told apart or
-        // not (a hub from before they were), is taken as it is.
-        let stale = match (running, &before) {
+        // not (a hub from before they were), is taken as it is. One
+        // that was not seen to be the gateway here, twice, is told of too:
+        // its port was not held for it above, so should the keeper see that
+        // it is the gateway after all, it may listen where nobody is sent.
+        let stale = match (earlier, &said) {
             (Some(pid), Some(was)) if !same_listeners(was, &wanted) => Some(Stale { pid, was: was.join(", "), now: wanted.join(", ") }),
+            (Some(pid), None) if running.is_none() => Some(Stale { pid, was: "an address that is not known".into(), now: wanted.join(", ") }),
             _ => None,
         };
         let socket = keeping.data.join(LINK_SOCKET);
@@ -2303,6 +2373,28 @@ impl Kept {
             state.address
         };
         f(address);
+    }
+
+    /// `f` is told [`Kept::tunnel_address`] now, and again each time it is
+    /// another, or none: with [`Kept::address`], or alone where the gateway
+    /// is on one IP and only its loopback port was taken. Called as
+    /// [`Kept::on_tunnel_status`]'s is.
+    pub fn on_tunnel_address(&self, f: impl Fn(Option<SocketAddr>) + Send + Sync + 'static) {
+        let f: OnTunnelAddress = Arc::new(f);
+        let _one = self.listens.notify.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tunnel = {
+            let mut state = self.listens.state();
+            state.tunnel_observers.push(f.clone());
+            state.tunnel
+        };
+        f(tunnel);
+    }
+
+    /// The gateway is to be at `address`, and on loopback at `tunnel`, from
+    /// now on, as where the port it had was taken.
+    #[cfg(all(test, unix))]
+    pub(crate) fn moved_for_tests(&self, address: SocketAddr, tunnel: Option<SocketAddr>) {
+        self.listens.moved(address, tunnel);
     }
 
     /// What answers the gateway.
@@ -2471,6 +2563,8 @@ struct Stale {
 ///
 /// Before a gateway is started again, a port the hub chose that another
 /// program took while none had it is left for another ([`leave_taken_port`]).
+/// One on one IP that runs without its loopback listener is started again
+/// for it, now and then ([`lost_loopback`]).
 #[allow(clippy::too_many_arguments)]
 async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<HubLink>, listens: Arc<Listens>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>, abandoned: Arc<AtomicBool>) {
     let pid_file = keeping.data.join(PID_FILE);
@@ -2481,11 +2575,20 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
     // One told to go, or taken for gone, that may still be there, and have
     // its port.
     let mut lingering: Option<u32> = None;
+    let mut loopback_again = LoopbackAgain { at: Instant::now(), wait: LOOPBACK_AGAIN };
     while !stopping.load(Ordering::Relaxed) {
         // The gateway of an earlier life of the hub, still serving.
         let before = std::fs::read_to_string(&pid_file).ok().and_then(|text| text.trim().parse::<u32>().ok());
         let began = Instant::now();
-        let mut found = before.filter(|pid| first && is_ours(*pid, &setup));
+        let mut found = None;
+        if let Some(pid) = before.filter(|_| first) {
+            let mut ours = is_ours(pid, &setup);
+            if !ours && alive(pid) {
+                tokio::time::sleep(LOOK_AGAIN).await;
+                ours = is_ours(pid, &setup);
+            }
+            found = ours.then_some(pid);
+        }
         // Nothing ran before the first gateway this keeper starts: not even
         // one stopped now for listening elsewhere.
         let fresh = first && found.is_none();
@@ -2613,7 +2716,9 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 }
             }
         }
-        let exit = match found {
+        // How it ended, or the gateway that is to make way for one started
+        // again for its loopback listener.
+        let ended: Result<String, u32> = match found {
             Some(pid) => {
                 eprintln!("pill-hub: the gateway of an earlier start is still running (process {pid}): taken as it is");
                 let replacing = {
@@ -2629,20 +2734,26 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 // is looked at. A look may fail of one that is there (this
                 // process out of files, say): one still alive is gone only
                 // once another look a moment later says so too.
-                loop {
-                    gone(pid, &setup, None).await;
-                    if !alive(pid) {
-                        break;
+                let exits = async {
+                    loop {
+                        gone(pid, &setup, None).await;
+                        if !alive(pid) {
+                            break;
+                        }
+                        tokio::time::sleep(LOOK_AGAIN).await;
+                        if !is_ours(pid, &setup) {
+                            break;
+                        }
                     }
-                    tokio::time::sleep(Duration::from_millis(125)).await;
-                    if !is_ours(pid, &setup) {
-                        break;
-                    }
-                }
+                };
+                let ended = tokio::select! {
+                    () = exits => Ok("it exited".to_owned()),
+                    () = lost_loopback(&listens, &process, &pending, &mut loopback_again) => Err(pid),
+                };
                 // Should it be there all the same, its port is its own: the
                 // next one is not moved off it, to run beside this one.
                 lingering = Some(pid);
-                "it exited".to_owned()
+                ended
             }
             None => {
                 if watched {
@@ -2771,13 +2882,44 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 if let (true, Some(pid)) = (replacing, pid) {
                     tokio::spawn(watch_replacement(keeping.data.clone(), pid, link.clone(), process.clone(), stopping.clone(), REPLACEMENT_HELLO));
                 }
-                match child.wait().await {
+                let exit = |status: std::io::Result<std::process::ExitStatus>| match status {
                     Ok(status) => format!("{status}"),
                     Err(err) => format!("it could not be waited for: {err}"),
+                };
+                let lost = tokio::select! {
+                    status = child.wait() => Err(status),
+                    () = lost_loopback(&listens, &process, &pending, &mut loopback_again) => Ok(()),
+                };
+                match (lost, pid) {
+                    (Err(status), _) => Ok(exit(status)),
+                    (Ok(()), Some(pid)) => {
+                        // Collected once it ends, whoever waits for it then.
+                        tokio::spawn(async move { child.wait().await });
+                        Err(pid)
+                    }
+                    (Ok(()), None) => Ok(exit(child.wait().await)),
                 }
             }
         };
         first = false;
+        let exit = match ended {
+            Ok(exit) => exit,
+            Err(pid) => {
+                // Its loopback port is chosen again before the next one is
+                // started ([`leave_taken_port`]), not before this one is
+                // gone: until then the setup says what this one was told.
+                eprintln!("pill-hub: the gateway (process {pid}) runs without a loopback listener for cloud sandboxes: it is started again to have one");
+                let how = recycle(&keeping.data, &setup, pid, &link, &listens, keeping.drain_most).await;
+                eprintln!("pill-hub: the gateway without a loopback listener (process {pid}) {how}");
+                set(&|now| {
+                    now.pid = None;
+                    now.adopted = false;
+                    now.last_exit = Some(format!("it was started again to have a loopback listener; it {how}"));
+                });
+                lingering = Some(pid);
+                continue;
+            }
+        };
         // It is gone, and its ports with it: sandboxes are sent nothing
         // there, whether or not its link has been seen to end yet.
         listens.heard(BoundListeners::default());
@@ -2821,6 +2963,59 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
     }
 }
 
+/// When a gateway without its loopback listener may next be started again
+/// for it, and how long after that the time after.
+struct LoopbackAgain {
+    at: Instant,
+    wait: Duration,
+}
+
+impl LoopbackAgain {
+    /// One is started again for it now, or none could be had.
+    fn tried(&mut self) {
+        self.at = Instant::now() + self.wait;
+        self.wait = (self.wait * 2).min(LOOPBACK_AGAIN_MOST);
+    }
+}
+
+/// Waits until the gateway running now, on one IP, is to be started again
+/// because it runs without the loopback listener cloud sandboxes need
+/// ([`Listens::lacks_loopback`]): it looks for the port only as it starts.
+/// Never where the gateway is on loopback or a wildcard. No more often than
+/// `again` says, and not while no loopback port could be had at all: it
+/// serves everyone else, and starting it again would do no good. Nor while
+/// an update is on probation or the gateway started in an older one's place
+/// is still watched, which would take its stop for trouble.
+async fn lost_loopback(listens: &Listens, process: &Mutex<Process>, pending: &Path, again: &mut LoopbackAgain) {
+    let address = listens.address();
+    if !on_one_ip(address) {
+        return std::future::pending().await;
+    }
+    loop {
+        if !listens.lacks_loopback() {
+            if listens.state().status.is_ok() {
+                again.wait = LOOPBACK_AGAIN;
+            }
+            listens.said.notified().await;
+            continue;
+        }
+        let wait = again.at.saturating_duration_since(Instant::now());
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+            continue;
+        }
+        if pending.exists() || process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replacing {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        again.tried();
+        match listen(SocketAddr::new(crate::gateway_tunnel::loopback_of(address.ip()), 0)) {
+            Ok(_) => return,
+            Err(err) => eprintln!("pill-hub: WARNING: the gateway runs without a loopback listener for cloud sandboxes, and no loopback port could be had ({err}): it is looked for again in {} s", again.at.saturating_duration_since(Instant::now()).as_secs()),
+        }
+    }
+}
+
 /// Moves the gateway about to be started off a port the hub chose and
 /// another program has taken since: another port is chosen, the setup says
 /// it, it is kept, and whoever is told where the
@@ -2828,14 +3023,35 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
 /// ([`still_taken`]). Nothing changes where the port is named, is free,
 /// cannot be bound for another reason than being taken, or may still be had
 /// by `lingering`, a gateway of this hub's told to go or taken for gone.
+///
+/// So with the loopback port beside one IP ([`listening`]), always the
+/// hub's to choose, whether or not the gateway's own port is named: another
+/// where it is taken, and one where none could be had before
+/// ([`Kept::on_tunnel_address`]).
 async fn leave_taken_port(keeping: &Keeping, setup: &Path, listens: &Listens, lingering: Option<u32>) {
-    if !keeping.picks_port() || lingering.is_some_and(|pid| is_ours(pid, setup)) {
+    let (now, tunnel) = {
+        let state = listens.state();
+        (state.address, state.tunnel)
+    };
+    let (picks, beside) = (keeping.picks_port(), on_one_ip(now));
+    if !(picks || beside) || lingering.is_some_and(|pid| is_ours(pid, setup)) {
         return;
     }
-    let (now, keeping) = (listens.address(), keeping.clone());
+    let keeping = keeping.clone();
     let looked = tokio::task::spawn_blocking(move || {
-        if !still_taken(now, keeping.port_retry) {
-            return Ok(None);
+        if !picks || !still_taken(now, keeping.port_retry) {
+            if !beside || tunnel.is_some_and(|at| !still_taken(at, keeping.port_retry)) {
+                return Ok(None);
+            }
+            let at = listening(&keeping.data, now, &|_| false);
+            if at.tunnel == tunnel {
+                return Ok(None);
+            }
+            write_setup(&keeping, &at)?;
+            if let Some(tunnel) = at.tunnel {
+                eprintln!("pill-hub: the gateway takes cloud sandboxes' model requests at {tunnel} from now on");
+            }
+            return Ok(Some((now, at.tunnel)));
         }
         let Some(address) = free_port_beside(now) else { return Ok(None) };
         let at = listening(&keeping.data, address, &|_| false);
@@ -2851,7 +3067,7 @@ async fn leave_taken_port(keeping: &Keeping, setup: &Path, listens: &Listens, li
     match looked.await.unwrap_or_else(|err| Err(err.to_string())) {
         Ok(Some((address, tunnel))) => listens.moved(address, tunnel),
         Ok(None) => {}
-        Err(why) => eprintln!("pill-hub: WARNING: {now} is taken by another program, and the gateway could not be moved off it: {why}"),
+        Err(why) => eprintln!("pill-hub: WARNING: a port of the gateway's at {now} is taken by another program, and it could not be moved off it: {why}"),
     }
 }
 
@@ -2968,7 +3184,8 @@ fn tell(pid: u32, setup: &Path, signal: i32) -> Result<bool, String> {
 }
 
 /// A gateway of an earlier start that runs another program file makes way
-/// for one started from the file on disk. Says how it went.
+/// for one started from the file on disk, or one without its loopback
+/// listener for one that has it. Says how it went.
 ///
 /// One that drains (it says so in its hello on the link, which it says
 /// within a second or so of the hub's start, and the hello is its own: it
@@ -4735,6 +4952,177 @@ mod tests {
             let _ = running.kill();
             let _ = running.wait();
             drop(its);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A hub that starts while its gateway runs, and misreads it once: the
+    /// gateway keeps its port and is taken as it is. One it goes on
+    /// misreading as it starts, and knows only once it has moved off its
+    /// port, is replaced by one where the hub now says the gateway is, never
+    /// taken where it was; so is one whose setup does not say where that is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_running_gateway_misread_as_the_hub_starts_is_never_kept_where_the_hub_does_not_say() {
+        let root = scratch("start-misread");
+        let program = listening_stand_in(&root);
+        for (misreads, said) in [(1, true), (2, true), (2, false)] {
+            let data = root.join(format!("data-{misreads}-{said}"));
+            std::fs::create_dir_all(&data).unwrap();
+            // The port it listens on, as its socket would.
+            let its = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = its.local_addr().unwrap();
+            private(&data.join(ADDRESS_FILE), &port.to_string()).unwrap();
+            let (mut running, pid) = running_with(&program, &data, &[port.to_string()]);
+            let setup = data.join(SETUP_FILE);
+            if !said {
+                std::fs::write(&setup, json!({ "gateway": {}, "link": {} }).to_string()).unwrap();
+            }
+            until("the earlier gateway did not come up", || is_ours(pid, &setup)).await;
+            MISREAD.lock().unwrap().insert(pid, misreads);
+            let kept = Kept::start(keeping_on(&program, &data, "127.0.0.1:0"), empty_feed(&data)).unwrap();
+            assert_eq!(MISREAD.lock().unwrap()[&pid], 0, "it was looked at {misreads} times");
+            if misreads == 1 {
+                until("the running gateway was not adopted", || kept.view().adopted).await;
+                assert_eq!((kept.view().pid, kept.view().starts), (Some(pid), 0));
+                assert_eq!(kept.address(), port, "moved off the running gateway's own port");
+            } else {
+                assert_ne!(kept.address(), port);
+                until("no gateway was started in its place", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+                assert!(!kept.view().adopted && kept.view().pid != Some(pid), "taken where the hub does not say it is");
+                assert!(!is_ours(pid, &setup), "it is still running");
+            }
+            let address = kept.address().to_string();
+            assert_eq!(setup_listen(&data), vec![address.clone()]);
+            assert_eq!(std::fs::read_to_string(data.join(ADDRESS_FILE)).unwrap(), address);
+            kept.abandon();
+            let _ = running.kill();
+            let _ = running.wait();
+            drop(its);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What `kept` tells of where the gateway is, as it does: its own
+    /// addresses, and those on loopback.
+    #[allow(clippy::type_complexity)]
+    fn told_of(kept: &Kept) -> (Arc<Mutex<Vec<SocketAddr>>>, Arc<Mutex<Vec<Option<SocketAddr>>>>) {
+        let (own, loopback): (Arc<Mutex<Vec<SocketAddr>>>, Arc<Mutex<Vec<Option<SocketAddr>>>>) = Default::default();
+        let (into_own, into_loopback) = (own.clone(), loopback.clone());
+        kept.on_address(move |address| into_own.lock().unwrap().push(address));
+        kept.on_tunnel_address(move |tunnel| into_loopback.lock().unwrap().push(tunnel));
+        (own, loopback)
+    }
+
+    #[cfg(unix)]
+    /// A gateway on one IP, its port named, whose loopback port another
+    /// program took while no gateway had it: the next one is given another,
+    /// kept, and whoever is told where it is on loopback hears it, its own
+    /// address as it was and not told again. So where none could be had
+    /// before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_loopback_port_lost_while_the_hub_runs_is_replaced_by_one_kept() {
+        let root = scratch("aux-lost-running");
+        let program = listening_stand_in(&root);
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let p = free_port();
+        let (own, aux) = (at(&format!("100.64.0.10:{p}")), at(&format!("127.0.0.1:{p}")));
+        let kept = Kept::start(keeping_on(&program, &data, &own.to_string()), empty_feed(&data)).unwrap();
+        let (told, told_loopback) = told_of(&kept);
+        let up = |starts: u64| kept.view().starts == starts && kept.view().pid.is_some_and(|pid| is_ours(pid, &data.join(SETUP_FILE)));
+        until("no gateway was started", || up(1)).await;
+        assert_eq!(kept.tunnel_address(), Some(aux));
+
+        // Nobody took it: the same again.
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started again", || up(2)).await;
+        assert_eq!(kept.tunnel_address(), Some(aux));
+
+        // Taken: another, and nothing sent there before it says it has it.
+        let other = bind_once_let_go(aux);
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started once its loopback port was lost", || up(3)).await;
+        let new = kept.tunnel_address().expect("another loopback port");
+        assert!(new.ip() == aux.ip() && new != aux, "{new}");
+        assert_eq!(written(&data), json!({ "listen": [own], "listen_optional": [new] }));
+        assert_eq!(std::fs::read_to_string(data.join(TUNNEL_ADDRESS_FILE)).unwrap(), new.to_string());
+        assert!(kept.tunnel_status().unwrap_err().contains("has not said"));
+
+        // None could be had: one is, once it can.
+        kept.moved_for_tests(own, None);
+        kill(kept.view().pid.unwrap());
+        until("no gateway was started again", || up(4)).await;
+        assert_eq!(kept.tunnel_address(), Some(new), "the one kept");
+
+        assert_eq!(kept.address(), own);
+        assert_eq!(*told.lock().unwrap(), vec![own], "its own address did not change");
+        assert_eq!(*told_loopback.lock().unwrap(), vec![Some(aux), Some(new), None, Some(new)]);
+        kept.abandon();
+        drop(other);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// A gateway on one IP that says it could not have its loopback port is
+    /// started again on another, once the update on probation is over; one
+    /// that then says the same again is left to serve everyone else. On a
+    /// wildcard none is started again for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_running_gateway_without_its_loopback_listener_is_started_again_for_one_and_not_over_and_over() {
+        use pill_gateway::link::{GatewayLink, LinkSettings};
+
+        let root = scratch("aux-again");
+        let program = listening_stand_in(&root);
+        for ip in ["100.64.0.10", "0.0.0.0"] {
+            let data = root.join(ip);
+            std::fs::create_dir_all(&data).unwrap();
+            let p = free_port();
+            let (own, aux) = (at(&format!("{ip}:{p}")), at(&format!("127.0.0.1:{p}")));
+            let kept = Kept::start(keeping_on(&program, &data, &own.to_string()), empty_feed(&data)).unwrap();
+            let (told, told_loopback) = told_of(&kept);
+            let up = |starts: u64| kept.view().starts == starts && kept.view().pid.is_some_and(|pid| is_ours(pid, &data.join(SETUP_FILE)));
+            until("no gateway was started", || up(1)).await;
+            let first = kept.view().pid;
+            let other = bind_once_let_go(aux);
+            let pending = data.join(PENDING_FILE);
+            std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+            std::fs::write(&pending, "{}").unwrap();
+
+            // What it says on its link.
+            let settings = LinkSettings { path: data.join(LINK_SOCKET), ask_ms: 2_000, ping_ms: 200, silent_ms: 1_000, start_ms: 5_000, ..LinkSettings::default() };
+            let link = tokio::task::spawn_blocking(move || GatewayLink::connect(settings)).await.unwrap().expect("the link is made");
+            let lost = |tunnel: SocketAddr| link.set_listeners(vec![own], vec![FailedListener { addr: tunnel, error: "Address already in use".into() }]);
+            lost(aux);
+            until("the hub never heard it", || kept.view().failed_optional.len() == 1).await;
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            assert_eq!((kept.view().starts, kept.view().pid), (1, first), "{ip}: started again on an update's probation");
+            std::fs::remove_file(&pending).unwrap();
+            if ip == "0.0.0.0" {
+                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                assert_eq!((kept.view().starts, kept.view().pid, kept.tunnel_address()), (1, first, Some(aux)), "a gateway on a wildcard was started again");
+            } else {
+                until_within(20, "it was not started again", || up(2)).await;
+                let new = kept.tunnel_address().expect("another loopback port");
+                assert!(new.ip() == aux.ip() && new != aux, "{new}");
+                assert_eq!(written(&data), json!({ "listen": [own], "listen_optional": [new] }));
+                assert!(kept.tunnel_status().is_err(), "sent to before it says it has it");
+                assert!(kept.view().last_exit.is_some_and(|why| why.contains("loopback listener")));
+                // It says it could not have that one either.
+                let second = kept.view().pid;
+                lost(new);
+                until("the hub never heard it", || kept.view().failed_optional.iter().any(|failed| failed.addr == new)).await;
+                tokio::time::sleep(Duration::from_millis(2_500)).await;
+                assert_eq!((kept.view().starts, kept.view().pid, kept.tunnel_address()), (2, second, Some(new)), "started again and again");
+                // It has it after all: sent to there.
+                link.set_listeners(vec![own, new], Vec::new());
+                until("the tunnel never opened", || kept.tunnel_status() == Ok(format!("http://{new}"))).await;
+                assert_eq!(*told_loopback.lock().unwrap(), vec![Some(aux), Some(new)]);
+            }
+            assert_eq!(*told.lock().unwrap(), vec![own], "its own address did not change");
+            tokio::task::spawn_blocking(move || link.stop()).await.unwrap();
+            kept.abandon();
+            drop(other);
         }
         let _ = std::fs::remove_dir_all(&root);
     }

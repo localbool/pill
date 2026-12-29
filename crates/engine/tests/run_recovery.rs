@@ -6495,7 +6495,7 @@ impl zeron_engine::registry::RunEnvironment for HostOmits {
             url: None,
             headers: Default::default(),
         }));
-        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: omitted.iter().map(|name| (*name).to_owned()).collect() })
+        Ok(zeron_engine::registry::PreparedRun { omitted_mcp: omitted.iter().map(|name| (*name).to_owned()).collect(), ..Default::default() })
     }
 }
 
