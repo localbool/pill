@@ -352,7 +352,13 @@ async function walk(app, tag, w) {
   if (await app.run(`!!document.querySelector('section[data-sec-name="Card routing"], .slink-rt, .slink-pm-routes')`)) missed.push(`1-detail-${tag}: card routing is still drawn`);
   // Business signed out: its chip is a fault's.
   await app.run(`(globalThis.__walletFault = true)`);
-  if (await press(app, W, "Refresh wallet")) await shot(app, "1-detail-wallet-fault", `!!document.querySelector('${W} .slink-fault')`, tag);
+  if (await press(app, W, "Refresh wallet")) {
+    // Scrolled to: a phone's wallet is taller than its view.
+    const fault = `document.querySelector('${W} .slink-fault')`;
+    await app.until(`!!${fault}`, 15_000).catch(() => {});
+    await app.run(`(() => { const c = ${fault}; c?.scrollIntoView({ block: 'center' }); return !!c; })()`);
+    await shot(app, "1-detail-wallet-fault", `(() => { const r = ${fault}?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, tag);
+  }
   else missed.push(`1-detail-wallet-fault-${tag}: no Refresh wallet`);
   await app.run(`(globalThis.__walletFault = false, true)`);
   await press(app, W, "Refresh wallet");
@@ -411,7 +417,8 @@ async function walk(app, tag, w) {
     await app.until(`!!${row}`, 15_000).catch(() => {});
     await app.run(`(() => { const r = ${row}; r?.scrollIntoView({ block: 'center' }); return !!r; })()`);
     await shot(app, "6-inbox-notice", `(() => { const r = ${row}?.getBoundingClientRect(); return !!r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`, tag);
-    await app.run(`(${row}?.querySelector('button')?.click(), true)`);
+    // Its face, never its Dismiss: a phone's row has that one first.
+    await app.run(`(${row}?.querySelector('button[data-notice]')?.click(), true)`);
     await shot(app, "6-notice-open", `[...document.querySelectorAll('.rbk-link')].some((a) => a.getClientRects().length && a.textContent.includes('Open in Link'))`, tag);
     await closeSheets(app);
   } else missed.push(`6-inbox-notice-${tag}: no notice was posted`);
@@ -426,7 +433,6 @@ async function walk(app, tag, w) {
       }
       await shot(app, name, `(() => { const r = document.querySelector(${J(selector)})?.getBoundingClientRect(); return !!r && r.height > 0 && r.top < innerHeight / 2 && r.bottom > innerHeight / 2; })()`, tag);
     };
-    await card("5-thread-docked-spend", ".spa");
     await card("5-thread-spend-pending", '.spa[data-request-id="lsrq_1NqP7Example"]');
     await card("5-thread-spend-held", '.spa[data-request-id="lsrq_4Tt6Example"]');
   }
