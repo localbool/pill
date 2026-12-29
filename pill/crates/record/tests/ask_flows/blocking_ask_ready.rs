@@ -15,9 +15,11 @@
 //! claim taken back from an item an ask holds is neither told to Hive to
 //! place nor named in the digest to recover. Only an ask the project's work sees counts: one moved
 //! behind a sealed wall or raised in a conversation of the owner's
-//! assistant held from work holds nothing back and changes nothing.
+//! assistant held from work holds nothing back and changes nothing, nor
+//! does it as its thread is removed, with whatever kept it from work.
 //!
-//! `itm_01MA867D00A8D7TWHWZT1J7RKR` (`waves/active #33326`).
+//! `itm_01MA867D00A8D7TWHWZT1J7RKR` (`waves/active #33326`),
+//! `itm_01MB1X0X01Q6G2Q6Q4PYHS9B84` (`bugs/triage #90519`).
 //!
 //! Run with `cargo nextest run -p pill-record --test ask_flows blocking_ask_ready::`.
 
@@ -26,7 +28,8 @@ use crate::common;
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
-use pill_record::{CheckInDigest, CHECK_IN, EVENT_COALESCE_MS, TOLD};
+use pill_record::{CheckInDigest, SqliteStore, CHECK_IN, EVENT_COALESCE_MS, TOLD};
+use serde_json::{json, Value};
 
 const DEPLOY: &str = "deploy_prod";
 const SENDBLUE: &str = "dev.pill.sendblue";
@@ -49,7 +52,10 @@ struct Lab {
 }
 
 fn lab() -> Lab {
-    let mut w = World::new();
+    lab_in(World::new())
+}
+
+fn lab_in(mut w: World) -> Lab {
     let project = w.project("Spring launch");
     let mut gates = default_gates();
     gates.push(Gate { name: DEPLOY.into(), decides: Decides::Ask { member: None } });
@@ -1351,6 +1357,203 @@ fn a_blocking_ask_held_from_work_holds_nothing_back() {
 
     withdraw(&mut lab.w, &helper, &ask.id);
     assert!(lab.w.item(&item).auto_dispatch, "a withdrawal held from work turned the hub's start off");
+}
+
+// ------------------------------------------------ the asking thread removed
+
+/// The workhorse full, and an item the hub would start once it is not.
+fn waiting_for_room(lab: &mut Lab) -> ItemId {
+    let workhorse = lab.workhorse.clone();
+    set_at_once(&mut lab.w, &workhorse, 1);
+    let busy = lab.file("Pack the kit", true, &[]);
+    assert!(lab.claimer(&busy).is_some(), "the premise: started");
+    let item = lab.file("Ship the build", true, &[]);
+    assert_eq!(lab.claimer(&item), None, "the premise: the workhorse is full");
+    item
+}
+
+/// A helper of `lead` in `project`, in its Hive role.
+fn helper_of(w: &mut World, project: &ProjectId, lead: &ThreadId, title: &str) -> ThreadId {
+    let mut create = new_thread(Some(project), title);
+    create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+    made(&w.ok(w.member(), Command::ThreadCreate(create)))
+}
+
+/// `thread` removed for good, its helpers with it, `ask` withdrawn as it
+/// went: what the removal said.
+fn removed(w: &mut World, thread: &ThreadId, ask: &AskId) -> Vec<Event> {
+    assert_eq!(w.ask(ask).state, AskState::Open, "the premise: open until then");
+    let done = w.ok(w.member(), Command::ThreadRemove(OnThread { thread: thread.clone() }.into()));
+    assert!(w.store.find::<Thread>(thread.as_str()).unwrap().is_none(), "the premise: gone");
+    assert_eq!(w.ask(ask).state, AskState::Withdrawn, "the premise: withdrawn as its thread went");
+    done.events
+}
+
+/// Whether the hub still starts `item` on its own after a removal that said
+/// `events`: untouched when `hubs`, else turned off, once, saying why. Ready
+/// either way (its role is full: the count tells).
+fn assert_hubs(lab: &Lab, item: &ItemId, events: &[Event], hubs: bool, what: &str) {
+    let off: Vec<(&str, &Value)> = events_of(events, EventKind::ItemAutoDispatchOff).iter().map(|e| (e.row.id.as_str(), &e.detail["why"])).collect();
+    if hubs {
+        assert!(off.is_empty(), "{what}: told of an ask the project's work never saw: {off:?}");
+    } else {
+        assert_eq!(off, [(item.as_str(), &json!("its blocking ask was withdrawn"))], "{what}");
+    }
+    assert_eq!(lab.w.item(item).auto_dispatch, hubs, "{what}: the hub's to start");
+    assert_eq!((lab.claimer(item), lab.ready(item).1), (None, 1), "{what}: ready, unclaimed");
+}
+
+/// A thread removed with its blocking ask open, the member's or Hive's: the
+/// withdrawal leaves the item to Hive when the project's work saw the ask.
+/// Moved behind a sealed wall before, the thread takes that wall with it as
+/// it goes, and the item stays the hub's all the same, nothing said. (Hive's
+/// goes to the member as the wall comes up; one an earlier hub left with
+/// Hive is written back here.)
+#[test]
+fn removing_an_asking_thread_leaves_the_item_to_hive_only_when_its_ask_was_seen() {
+    for (of_hive, sealed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("Hive's {of_hive}, sealed {sealed}");
+        let dir = std::env::temp_dir().join(format!("pill-removed-asker-{of_hive}-{sealed}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut lab = lab_in(World::with(SqliteStore::open(dir.join("record.db")).unwrap()));
+        let project = lab.project.clone();
+        let item = waiting_for_room(&mut lab);
+        let (asker, part) = if of_hive {
+            // A workspace role's thread, which may move between projects.
+            let planning = lab.w.role("planning", |_| {});
+            (lab.w.thread_in(&project, &planning, "Draft the notes"), question())
+        } else {
+            (lab.w.discussion(&project, "The release"), approve())
+        };
+        let ask = raised(&lab.w.ok(World::agent(&asker), raising(Some(&asker), &item, true, None, part)));
+        assert_eq!(ask.for_hive.is_some(), of_hive, "{what}: the premise: whose it is");
+        assert_eq!(lab.ready(&item).1, 0, "{what}: the premise: held back while seen");
+        if sealed {
+            let vault = lab.w.project("Client A");
+            seal(&mut lab.w, &vault);
+            move_to(&mut lab.w, &asker, Some(&vault));
+            if let Some(hive) = &ask.for_hive {
+                assert_eq!(lab.w.ask(&ask.id).for_hive, None, "{what}: the premise: the member's from then");
+                let raw = rusqlite::Connection::open(dir.join("record.db")).unwrap();
+                assert_eq!(raw.execute("UPDATE r_ask SET body = json_set(body, '$.for_hive', ?) WHERE id = ?", [hive.as_str(), ask.id.as_str()]).unwrap(), 1);
+                drop(raw);
+            }
+            assert_eq!(lab.ready(&item).1, 1, "{what}: the premise: unseen, it holds nothing back");
+        }
+        assert_eq!(lab.w.ask(&ask.id).for_hive, ask.for_hive, "{what}: the premise: whose it is as its thread goes");
+
+        let events = removed(&mut lab.w, &asker, &ask.id);
+        assert_hubs(&lab, &item, &events, sealed, &what);
+        drop(lab);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// So is one raised in a conversation of the owner's assistant held from
+/// work (its helper, moved out to Home): removed with its ask open, it tells
+/// the project nothing.
+#[test]
+fn removing_a_thread_held_from_work_leaves_the_item_its_ask_named_to_the_hub() {
+    let mut lab = lab();
+    let project = lab.project.clone();
+    let item = waiting_for_room(&mut lab);
+    let assistant = imessage(&mut lab.w);
+    let helper = helper_of(&mut lab.w, &project, &assistant, "Errand");
+    let ask = raised(&lab.w.ok(World::agent(&helper), raising(Some(&helper), &item, true, None, approve())));
+    assert_eq!(lab.ready(&item).1, 0, "the premise: held back while the project's work sees it");
+    move_to(&mut lab.w, &helper, None);
+    assert_eq!(lab.ready(&item).1, 1, "the premise: held from work, it holds nothing back");
+
+    let events = removed(&mut lab.w, &helper, &ask.id);
+    assert_hubs(&lab, &item, &events, true, "held from work");
+}
+
+/// A lead's helpers go before it does. Its helper's own ask, one the helper
+/// raised on the lead, and one on the lead with a draft that closes an item
+/// the helper owes are each out of the project's sight once the helper is
+/// behind a sealed wall, and are weighed so though the helper, and the wall
+/// with it, is gone first. The helper never moved, each was seen, and its
+/// withdrawal leaves the item to Hive.
+#[test]
+fn removing_a_lead_leaves_the_item_to_hive_only_when_its_helpers_ask_was_seen() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Named {
+        Asked,
+        RaisedOnLead,
+        OwesWhatADraftCloses,
+    }
+    for named in [Named::Asked, Named::RaisedOnLead, Named::OwesWhatADraftCloses] {
+        for sealed in [false, true] {
+            let what = format!("{named:?}, sealed {sealed}");
+            let mut lab = lab();
+            let project = lab.project.clone();
+            let item = waiting_for_room(&mut lab);
+            let lead = lab.w.discussion(&project, "Lead");
+            let helper = helper_of(&mut lab.w, &project, &lead, "Side helper");
+            let (by, on, part) = match named {
+                Named::Asked => (World::agent(&helper), &helper, approve()),
+                Named::RaisedOnLead => (World::agent(&helper), &lead, approve()),
+                Named::OwesWhatADraftCloses => {
+                    let mut owed = item_under(&lab.outcome, "Thank the caterer");
+                    (owed.outcome, owed.thread) = (None, Some(helper.clone()));
+                    owed.holder = Some(Holder::Member { member: lab.w.owner.clone() });
+                    let owed = lab.w.file(lab.w.member(), owed).0;
+                    let row = lab.w.item(&owed);
+                    assert_eq!((row.project.as_ref(), row.thread.as_ref()), (Some(&project), Some(&helper)), "{what}: the premise: the helper owes it");
+                    let mut part = PartKind::Draft.example();
+                    part["id"] = "p1".into();
+                    part["then"] = owed.to_string().into();
+                    (lab.w.member(), &lead, serde_json::from_value(part).unwrap())
+                }
+            };
+            let ask = raised(&lab.w.ok(by.clone(), raising(Some(on), &item, true, None, part)));
+            assert!(ask.blocking && ask.for_hive.is_none(), "{what}: the premise: blocking, the member's: {ask:?}");
+            assert_eq!((ask.thread.as_ref(), &ask.raised.by), (Some(on), &by), "{what}: the premise: who asked, and where");
+            assert_eq!(lab.ready(&item).1, 0, "{what}: the premise: held back while seen");
+            if sealed {
+                let vault = lab.w.project("Client A");
+                seal(&mut lab.w, &vault);
+                move_to(&mut lab.w, &helper, Some(&vault));
+                assert_eq!(lab.ready(&item).1, 1, "{what}: the premise: unseen, it holds nothing back");
+            }
+
+            let events = removed(&mut lab.w, &lead, &ask.id);
+            assert!(lab.w.store.find::<Thread>(helper.as_str()).unwrap().is_none(), "{what}: the premise: its helper went too");
+            assert_hubs(&lab, &item, &events, sealed, &what);
+        }
+    }
+}
+
+/// An item in no project, owed by a thread outside every project, is weighed
+/// as work outside projects sees it: an ask about it that a helper raised on
+/// its lead was seen from there, and as the lead is removed the item is no
+/// more the hub's; the helper behind a sealed wall by then, it stays so.
+#[test]
+fn removing_an_asking_thread_weighs_an_item_outside_projects_as_work_there_does() {
+    for sealed in [false, true] {
+        let mut lab = lab();
+        let project = lab.project.clone();
+        let owes = lab.w.thread(None, "Errands");
+        let mut file = item_under(&lab.outcome, "Fetch the keys");
+        (file.outcome, file.thread) = (None, Some(owes));
+        file.auto_dispatch = Some(true);
+        let item = lab.w.file(lab.w.member(), file).0;
+        let row = lab.w.item(&item);
+        assert!(row.project.is_none() && row.auto_dispatch && row.claim.is_none(), "the premise: {row:?}");
+        let lead = lab.w.discussion(&project, "The venue");
+        let helper = helper_of(&mut lab.w, &project, &lead, "Side helper");
+        let ask = raised(&lab.w.ok(World::agent(&helper), raising(Some(&lead), &item, true, None, approve())));
+        if sealed {
+            let vault = lab.w.project("Client A");
+            seal(&mut lab.w, &vault);
+            move_to(&mut lab.w, &helper, Some(&vault));
+        }
+
+        let events = removed(&mut lab.w, &lead, &ask.id);
+        let off = events_of(&events, EventKind::ItemAutoDispatchOff);
+        assert_eq!((off.len(), lab.w.item(&item).auto_dispatch), if sealed { (0, true) } else { (1, false) }, "sealed {sealed}: {off:?}");
+    }
 }
 
 // ---------------------------------------------------------- stalled claims

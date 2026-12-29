@@ -14,7 +14,8 @@
 //! `itm_01MB0N0BV6QW3ZW37559YN6TET` (`bugs/triage #88503`),
 //! `itm_01MB0VMD2TQA3NPHYAAD464KMV` (`#88851`),
 //! `itm_01MB14NJESCGXZFX48KGG2DKYK` (`#89251`),
-//! `itm_01MB1ED4F1NXWAVT82G1G19RHE` (`#89845`).
+//! `itm_01MB1ED4F1NXWAVT82G1G19RHE` (`#89845`),
+//! `itm_01MB1X0X01Q6G2Q6Q4PYHS9B84` (`#90519`).
 //!
 //! Run with `cargo nextest run -p pill-record --test check_in_sight check_in_waiting_claims::`.
 
@@ -813,6 +814,53 @@ fn removing_a_lead_never_tells_of_an_ask_its_sealed_helper_raised_on_it() {
             assert_eq!(lab.held_claim(&item), before, "{what}: an unseen ask moved its clock");
         } else {
             assert_eq!(lab.held_claim(&item).active_at, Some(lab.w.now), "{what}");
+        }
+    }
+}
+
+/// An ask on a lead with a draft that closes an item its helper owes names that
+/// helper too: behind a sealed wall, it takes the ask out of the project's
+/// sight, and the claim the ask held is left as it was though the helper
+/// goes before the lead does. Never moved, the claim is idle from then.
+#[test]
+fn removing_a_lead_never_tells_of_an_ask_that_closes_what_its_sealed_helper_owes() {
+    for sealed in [false, true] {
+        let mut lab = lab();
+        let (vault, _) = lab.vault();
+        let project = lab.project.clone();
+        let (item, _) = lab.claimed("Print the flyers", LONGEST);
+        let lead = lab.w.discussion(&project, "Lead");
+        let mut create = new_thread(Some(&project), "Side helper");
+        create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&lab.w.ok(lab.w.member(), Command::ThreadCreate(create)));
+        let mut owed = item_under(&lab.outcome, "Thank the caterer");
+        (owed.outcome, owed.thread) = (None, Some(helper.clone()));
+        owed.holder = Some(Holder::Member { member: lab.w.owner.clone() });
+        let owed = lab.w.file(lab.w.member(), owed).0;
+        assert_eq!(lab.w.item(&owed).thread.as_ref(), Some(&helper), "the premise: the helper owes it");
+        let args = json!({
+            "title": "To send", "thread": lead, "item": item, "blocking": true, "context": "The kit is announced by letter: a test fixture.",
+            "parts": [{ "kind": "draft", "recipient": "Robin", "text": "The kit is ready.", "then": owed }],
+        });
+        let ask = match lab.w.ok(lab.w.member(), command("ask.raise", args)).output {
+            Output::Raised { ask } => ask.id.clone(),
+            other => panic!("nothing asked: {other:?}"),
+        };
+        assert!(lab.waiting(&item).0, "sealed {sealed}: the premise: seen");
+        if sealed {
+            lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: helper.clone(), project: Some(vault) }));
+            assert_eq!(lab.w.item(&owed).project.as_ref(), Some(&project), "the premise: what it owes stays");
+            assert!(lab.w.ask(&ask).state == AskState::Open && !lab.waiting(&item).0, "the premise: open, unseen");
+        }
+        let before = lab.held_claim(&item);
+
+        lab.w.pass(HOUR);
+        lab.removes(&lead, &ask);
+        assert!(lab.w.store.find::<Thread>(helper.as_str()).unwrap().is_none(), "sealed {sealed}: the premise: its helper went too");
+        if sealed {
+            assert_eq!(lab.held_claim(&item), before, "an unseen ask moved its clock");
+        } else {
+            assert_eq!(lab.held_claim(&item).active_at, Some(lab.w.now));
         }
     }
 }

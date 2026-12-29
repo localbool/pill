@@ -11159,27 +11159,54 @@ fn goes_with_hidden(child: &Thread) -> bool {
 /// Why a helper goes with the thread that started it.
 const STARTER_GONE: &str = "the thread that started it was removed";
 
-/// Reads, for `top` and every thread that `goes` with it, whether the
-/// project of the item each of their open asks holds for the member sees
-/// that ask, and keeps it for the rest of this change
-/// (`Ctx::removed_ask_sight`). Once, over the whole removal, before any of
-/// them is removed or stands alone: an ask names more threads than the one
-/// it is on (who raised it, whose draft was merged into it, who owes an
-/// item), and one of those gone first would take the wall it stood behind
-/// with it. The claim an ask held is idle afresh as it is withdrawn only
-/// when it was seen here (`hub::top_up_held_claim`).
+/// Reads, for `top` and every thread that `goes` with it, who sees each open
+/// ask about an open item raised on one of them, or to one (`for_hive`: it
+/// may be withdrawn as that thread goes, [`super::ask::reroute_for_hive`]),
+/// and keeps it for the rest of this change (`Ctx::removed_ask_sight`).
+/// Once, over the whole removal, before any of them is removed or stands
+/// alone: an ask names more threads than the one it is on (who raised it,
+/// whose draft was merged into it, who owes an item), and one of those gone
+/// first would take the wall it stood behind with it. As an ask is
+/// withdrawn, the claim it held is idle afresh only when the project's
+/// digest saw it here (`hub::top_up_held_claim`), and the item it blocked is
+/// left to Hive only when the project's work did
+/// (`hub::declined_or_withdrawn`). Whether the item is claimed is not asked:
+/// its claim may be let go in the removal itself.
 fn note_ask_sight(ctx: &mut Ctx, top: &ThreadId, goes: impl Fn(&Ctx, &Thread) -> R<bool>) -> R<()> {
+    use std::collections::hash_map::Entry;
     let mut sights: std::collections::HashMap<ProjectId, crate::check_in::AskSight<'_>> = std::collections::HashMap::new();
+    let mut viewers: std::collections::HashMap<Option<ProjectId>, super::sight::Viewer> = std::collections::HashMap::new();
+    let mut read: std::collections::HashSet<AskId> = std::collections::HashSet::new();
     let mut met = std::collections::HashSet::from([top.clone()]);
     let mut left = vec![top.clone()];
     while let Some(thread) = left.pop() {
-        for ask in ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])? {
+        let mut asks = ctx.list::<Ask>("thread = ? AND state = 'open'", &[Sql::Text(thread.to_string())])?;
+        asks.extend(ctx.list::<Ask>("state = 'open' AND json_extract(body, '$.for_hive') = ?", &[Sql::Text(thread.to_string())])?);
+        for ask in asks {
+            if !read.insert(ask.id.clone()) {
+                continue;
+            }
             let Some(id) = &ask.item else { continue };
             let Some(item) = ctx.get::<Item>(id.as_str())?.filter(|item| item.state == ItemState::Open) else { continue };
-            let Some(project) = item.project.clone().filter(|_| crate::check_in_ops::holds_for_member(&ask, &item)) else { continue };
-            let sight = sights.entry(project.clone()).or_insert_with(|| crate::check_in::AskSight::new(&project, None));
-            let seen = sight.sees(ctx, &ask)?;
-            ctx.removed_ask_sight.push((ask.id, project, seen));
+            let digest = match &item.project {
+                Some(project) if crate::check_in_ops::holds_for_member(&ask, &item) => {
+                    let sight = sights.entry(project.clone()).or_insert_with(|| crate::check_in::AskSight::new(project, None));
+                    Some(sight.sees(ctx, &ask)?)
+                }
+                _ => None,
+            };
+            let work = if ask.blocking {
+                let viewer = match viewers.entry(item.project.clone()) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => new.insert(super::sight::Viewer::work(ctx, item.project.as_ref())?),
+                };
+                Some(viewer.sees_ask(ctx, &ask)?)
+            } else {
+                None
+            };
+            if digest.is_some() || work.is_some() {
+                ctx.removed_ask_sight.push(ctx::RemovedAskSight { ask: ask.id, project: item.project, digest, work });
+            }
         }
         for child in children_of(ctx, &thread)? {
             if !met.contains(&child.id) && goes(ctx, &child)? {

@@ -902,13 +902,30 @@ pub(crate) struct Ctx<'a> {
     /// this change told in its place (`hub::tell_ask_thread`): what the
     /// answer sets off after knows who heard it already.
     pub askers_told: Vec<(ThreadId, ThreadId)>,
-    /// Asks this change withdraws as their threads are removed, each with
-    /// the project of the item it held and whether that project's digest saw
-    /// it, read before any thread of the removal was gone
-    /// (`run::note_ask_sight`): after, what tells whose an ask was is gone
-    /// with them, and `hub::top_up_held_claim` weighs it only then. Never
-    /// written nor said on an event.
-    pub removed_ask_sight: Vec<(AskId, ProjectId, bool)>,
+    /// The open asks of threads this change removes, raised on one or to
+    /// one, each with who saw it before any of them was gone
+    /// (`run::note_ask_sight`). Never written nor said on an event.
+    pub removed_ask_sight: Vec<RemovedAskSight>,
+}
+
+/// Who saw an open ask about an open item before a thread it was raised on,
+/// or to (`for_hive`), was removed. What tells whose an ask was goes with the
+/// threads it names, and what its withdrawal sets off is weighed only after:
+/// a verdict here stands then, never read again from what is left.
+#[derive(Clone, Debug)]
+pub(crate) struct RemovedAskSight {
+    pub ask: AskId,
+    /// The item's.
+    pub project: Option<ProjectId>,
+    /// Whether the project's digest saw it (`check_in::AskSight`), for
+    /// `hub::top_up_held_claim`. Only of an ask that held the item for the
+    /// member then (`check_in_ops::holds_for_member`), in a project: one
+    /// raised to Hive that becomes the member's in the removal has none.
+    pub digest: Option<bool>,
+    /// Whether the project's work, or work outside projects, saw it
+    /// (`Viewer::sees_ask`), for `hub::declined_or_withdrawn`. Only of a
+    /// blocking ask, the member's or Hive's.
+    pub work: Option<bool>,
 }
 
 impl Ctx<'_> {

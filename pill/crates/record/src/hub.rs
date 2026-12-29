@@ -2851,9 +2851,13 @@ fn reported(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// does what a worker let go of. Settled with a yes, the item is the hub's
 /// to start as before. Only an ask the project's work sees
 /// ([`Viewer::sees_ask`]) changes the item: one across a sealed wall, or
-/// raised in a conversation held from work, never tells of itself so. A
-/// withdrawal as its Hive thread's turn was cut short, the item held for
-/// that thread's carry-on ([`reserve_for_cut`]), never comes here.
+/// raised in a conversation held from work, never tells of itself so. One
+/// withdrawn as a thread was removed is weighed only as that work saw it
+/// before that thread, or any that went with it, was gone
+/// (`Ctx::removed_ask_sight`): what is left no longer tells of the wall it
+/// stood behind. A withdrawal as its Hive thread's turn was cut short, the
+/// item held for that thread's carry-on ([`reserve_for_cut`]), never comes
+/// here.
 pub(crate) fn declined_or_withdrawn(ctx: &mut Ctx, id: &str, withdrawn: bool) -> R<()> {
     let Some(ask) = ctx.get::<Ask>(id)? else {
         return Ok(());
@@ -2884,7 +2888,17 @@ pub(crate) fn declined_or_withdrawn(ctx: &mut Ctx, id: &str, withdrawn: bool) ->
     if item.state != ItemState::Open || item.claim.is_some() || !item.auto_dispatch {
         return Ok(());
     }
-    if !Viewer::work(ctx, item.project.as_ref())?.sees_ask(ctx, &ask)? {
+    // An answer is weighed as things are: its thread may be there still.
+    let before_removal = if withdrawn {
+        ctx.removed_ask_sight.iter().filter(|sight| sight.ask == ask.id && sight.project == item.project).find_map(|sight| sight.work)
+    } else {
+        None
+    };
+    let seen = match before_removal {
+        Some(seen) => seen,
+        None => Viewer::work(ctx, item.project.as_ref())?.sees_ask(ctx, &ask)?,
+    };
+    if !seen {
         return Ok(());
     }
     let why = if withdrawn { "its blocking ask was withdrawn" } else { "its blocking ask was declined" };
@@ -8697,7 +8711,7 @@ fn top_up_held_claim(ctx: &mut Ctx, ask: &str, item: Option<ItemId>) -> R<()> {
         return Ok(());
     }
     let Some(thread) = ctx.get::<Thread>(claim.thread.as_str())? else { return Ok(()) };
-    let before_removal = ctx.removed_ask_sight.iter().find(|(id, of, _)| *id == ask.id && *of == project).map(|(_, _, seen)| *seen);
+    let before_removal = ctx.removed_ask_sight.iter().filter(|sight| sight.ask == ask.id && sight.project.as_ref() == Some(&project)).find_map(|sight| sight.digest);
     if crate::check_in_ops::failed_turn(&thread).is_some()
         || !keeps_claim_for_ask(ctx, &item, ask.raised.at)?
         || !crate::check_in_ops::claim_governed_by_project(ctx, &project, &item, &thread)?
@@ -24271,17 +24285,18 @@ mod unblock_flush_tests {
         let (wake_a, wake_b) = (s.pending(&a), s.pending(&b));
         let (project, hive) = (s.project.clone(), s.hive.clone());
         let ask: AskId = "ask_01JD0000000000000000000000".parse().unwrap();
+        let sight = crate::ctx::RemovedAskSight { ask, project: Some(project.clone()), digest: Some(true), work: Some(true) };
         s.store
             .with_ctx(Actor::Hub, NOW, |ctx| {
                 ctx.pending_unblock_wakes.push(wake_a.clone());
                 ctx.project_check_in_told.push(project.clone());
                 ctx.askers_told.push((hive.clone(), hive.clone()));
-                ctx.removed_ask_sight.push((ask.clone(), project.clone(), true));
+                ctx.removed_ask_sight.push(sight.clone());
                 let mark = Mark::take(ctx)?;
                 ctx.pending_unblock_wakes.push(wake_b.clone());
                 ctx.project_check_in_told.push(project.clone());
                 ctx.askers_told.push((hive.clone(), hive.clone()));
-                ctx.removed_ask_sight.push((ask.clone(), project.clone(), true));
+                ctx.removed_ask_sight.push(sight.clone());
                 mark.undo(ctx)?;
                 assert_eq!(ctx.askers_told.len(), 1);
                 assert_eq!(ctx.removed_ask_sight.len(), 1);
