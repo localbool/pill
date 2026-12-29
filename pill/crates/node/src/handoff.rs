@@ -122,11 +122,17 @@ const DRAIN_SETTLES_WITHIN: Duration = Duration::from_secs(3);
 /// [`pill_proto::wire::DRAIN_CAP_REFUSED`], so the hub tries the turn again
 /// once such a slot is done.
 pub async fn vm_held_by_drains(node: &Arc<Node>, thread: &ThreadId, chat: &str, taken_up: Option<&str>, to_harness: &str) -> anyhow::Result<Option<String>> {
+    vm_held_by_drains_by(node, thread, chat, taken_up, to_harness, |chat| node.engine.holds_work(chat)).await
+}
+
+/// [`vm_held_by_drains`], `works` saying whether a chat's process still has
+/// work.
+async fn vm_held_by_drains_by(node: &Arc<Node>, thread: &ThreadId, chat: &str, taken_up: Option<&str>, to_harness: &str, works: impl Fn(&str) -> bool) -> anyhow::Result<Option<String>> {
     let until = tokio::time::Instant::now() + DRAIN_SETTLES_WITHIN;
     loop {
         let mut others = node.store().draining_slots(thread)?;
         others.retain(|slot| slot.chat_id != chat && Some(slot.slot_id.as_str()) != taken_up && node.engine.has_process(&slot.chat_id));
-        let working: Vec<&str> = others.iter().filter(|slot| node.engine.holds_work(&slot.chat_id)).map(|slot| slot.harness.as_str()).collect();
+        let working: Vec<&str> = others.iter().filter(|slot| works(&slot.chat_id)).map(|slot| slot.harness.as_str()).collect();
         if !working.is_empty() {
             return Ok(Some(format!(
                 "only one harness can run in this thread's Isolated VM at a time, and {} there ({}): it goes on in {to_harness} once that work is done or stopped",
@@ -802,6 +808,47 @@ pub fn fork_refusal(to_harness: &str, reads_only: bool, target_holds_read_only: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harness left draining in a thread's Isolated VM refuses the thread's
+    /// next turn while it works, unless that turn takes it up again or is its
+    /// own. Its work done, it is ended and the turn goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_slot_left_draining_holds_its_vm_until_its_work_is_done() {
+        let place = crate::node::test_node::Place::new("vm-held-by-drain");
+        let node = place.node().await;
+        let row = place.thread(node.store(), "moved-on", None);
+        // Its process, in the chat the thread ran in before: the next turn's is
+        // another.
+        crate::node::test_node::run_up(&node, &row).await;
+        let next = "chat-next";
+        let slot = HarnessSlot {
+            slot_id: pill_proto::wire::foreground_slot("mock"),
+            harness: "mock".into(),
+            chat_id: row.chat.clone(),
+            session_id: None,
+            cwd: None,
+            last_seen_seq: 0,
+            used_tokens: 0,
+            generation: 3,
+            state: HarnessSlotState::Draining,
+            updated_at: 10,
+            checkpoint: SlotCheckpoint::default(),
+        };
+        node.store().set_harness_session(&row.thread, &slot).unwrap();
+        node.store().set_slot_drain(&row.thread, &slot.slot_id, &SlotDrain { tasks: Vec::new(), tools_key: None, moved_to: "devin".into() }).unwrap();
+        let held = async |chat: &str, taken_up: Option<&str>, works: bool| vm_held_by_drains_by(&node, &row.thread, chat, taken_up, "devin", |_| works).await.unwrap();
+
+        let why = held(next, None, true).await.expect("it still works there");
+        assert!(why.contains(pill_proto::wire::DRAIN_CAP_REFUSED) && why.contains("mock") && why.contains("goes on in devin"), "{why}");
+        assert_eq!(held(next, Some(&slot.slot_id), true).await, None, "taken up again");
+        assert_eq!(held(&row.chat, None, true).await, None, "its own turn");
+        let state = || node.store().harness_session(&row.thread, &slot.slot_id).unwrap().unwrap().state;
+        assert!(node.engine.has_process(&row.chat) && state() == HarnessSlotState::Draining, "nothing of it was touched");
+
+        assert_eq!(held(next, None, false).await, None);
+        assert!(!node.engine.has_process(&row.chat) && state() == HarnessSlotState::Idle, "its work done, it was left there");
+        node.engine.shutdown().await;
+    }
 
     fn payload(earlier: &str) -> HandoffPayload {
         HandoffPayload {

@@ -1495,7 +1495,7 @@ impl QuotaBannerGate {
         required.event()
     }
 
-    /// The turn closes without its banner being read, its Done already out:
+    /// The turn closes without its banner being read, its Done settled already:
     /// held text goes out, a glued banner held so far and a verification
     /// banner whose link ends here included, as the prose it may have been
     /// (the link's query cut), never dropped unseen; the rest as

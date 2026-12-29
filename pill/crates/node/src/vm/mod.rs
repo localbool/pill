@@ -2229,6 +2229,14 @@ impl VmManager {
         std::fs::write(self.isolated_at(key)?, b"1")
     }
 
+    /// Whether thread `key` is settled in an Isolated VM that is there: all it
+    /// ran before was ended ([`VmManager::settle_in`]), so what it has up runs
+    /// in that VM. Not where its move into one failed part-way, nor where its
+    /// VM is gone: its next turn ends what is left first.
+    pub fn is_settled_in_vm(&self, key: &str) -> bool {
+        self.id_for(key).is_some() && self.isolated_at(key).and_then(std::fs::read).is_ok_and(|said| !said.is_empty())
+    }
+
     /// Where the harness sessions of thread `key` are while it has no VM
     /// ([`sessions`]).
     fn sessions_at(&self, key: &str) -> std::io::Result<PathBuf> {
@@ -4256,6 +4264,25 @@ mod share_tests {
             assert!(!node.is_kept_in(odd));
             node.let_out(odd).unwrap();
         }
+    }
+
+    /// A thread is settled in its VM only with that VM there, and once all it
+    /// ran before is known to be ended.
+    #[test]
+    fn a_thread_is_settled_in_a_vm_only_where_it_has_one_and_ran_nothing_else() {
+        let w = World::new();
+        let (settled, moving, gone) = ("thr_01JD0000000000000000000001", "thr_01JD0000000000000000000002", "thr_01JD0000000000000000000003");
+        left(&w, "vm-a", settled, 1);
+        left(&w, "vm-b", moving, 1);
+        // Its move into the VM failed part-way.
+        std::fs::write(w.data.join("vm").join(KEPT_IN).join(moving), b"").unwrap();
+        kept_in(&w, gone);
+        let node = manager(&w);
+        assert!([settled, moving, gone].iter().all(|key| node.is_kept_in(key)));
+        assert!(node.id_for(moving).is_some() && node.id_for(gone).is_none());
+        assert_eq!([settled, moving, gone, "thr_other"].map(|key| node.is_settled_in_vm(key)), [true, false, false, false]);
+        node.settle_in(moving).unwrap();
+        assert!(node.is_settled_in_vm(moving));
     }
 
     /// The threads kept in a VM are told at once from the node's folder as each

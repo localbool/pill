@@ -1778,7 +1778,7 @@ impl Drop for SocketHold {
 /// an exclusive lock on `proxy.lock` beside it: a second harness run in the
 /// same VM is refused here, never given or taking the first one's socket.
 pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
-    match take_lock(path)? {
+    match take_lock(path, true)? {
         Some(lock) => bind_held(path, lock, None),
         None => Err(taken(path)),
     }
@@ -1786,19 +1786,22 @@ pub fn bind(path: &std::path::Path) -> anyhow::Result<(super::af_unix::Listener,
 
 /// [`bind`] for the run `holder`, which waits up to `wait` for the run before
 /// it to let go: one that is ending holds the lock until its harness is gone.
-/// Given up as soon as `stopped` says so. The lock is only ever waited for,
-/// never shared or taken from who holds it.
+/// Given up as soon as `stopped` says so, and nothing is taken where it does
+/// from the start. The lock is only ever waited for, never shared or taken
+/// from who holds it.
 pub async fn bind_waiting(path: &std::path::Path, holder: &LockHolder, wait: std::time::Duration, stopped: impl Fn() -> bool) -> anyhow::Result<(super::af_unix::Listener, SocketHold)> {
     let until = tokio::time::Instant::now() + wait;
+    let mut first = true;
     loop {
+        if stopped() {
+            anyhow::bail!("it was stopped before the VM's proxy was its own");
+        }
         // Its file opened again each time: one held since would lock nothing
         // once the folder was made anew.
-        if let Some(lock) = take_lock(path)? {
+        if let Some(lock) = take_lock(path, first)? {
             return bind_held(path, lock, Some(holder));
         }
-        if stopped() {
-            anyhow::bail!("it was stopped while another harness still ran in this VM");
-        }
+        first = false;
         let left = until.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
             return Err(taken(path));
@@ -1815,8 +1818,10 @@ fn taken(path: &std::path::Path) -> anyhow::Error {
 }
 
 /// The lock on the proxy at `path`, its folder made: none while another run
-/// holds it.
-fn take_lock(path: &std::path::Path) -> anyhow::Result<Option<std::fs::File>> {
+/// holds it. `first`: the run's first try, which on Windows sees to the lock
+/// file's access list too. A later one leaves it: one made since then has its
+/// folder's.
+fn take_lock(path: &std::path::Path, first: bool) -> anyhow::Result<Option<std::fs::File>> {
     super::driver::socket_fits(path)?;
     let dir = path.parent().ok_or_else(|| anyhow::anyhow!("the proxy's socket has no folder"))?;
     // Never through a link: on Unix it is in a folder the VM's VMM may write.
@@ -1828,13 +1833,14 @@ fn take_lock(path: &std::path::Path) -> anyhow::Result<Option<std::fs::File>> {
         use std::os::unix::fs::OpenOptionsExt;
         // Nor the lock, and one that is a pipe is not waited on.
         options.mode(0o600).custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let _ = first;
     }
     // Who may write the folder is who may connect there: its files, the
     // lock and the socket, take its access list.
     // (One from before the folder was this user's alone keeps the list it
     // had: it is given its own. A link there is no run's, and goes.)
     #[cfg(not(unix))]
-    {
+    if first {
         use pill_platform::storage::{OsStorage, PrivateStorage};
         let lock = dir.join("proxy.lock");
         match std::fs::symlink_metadata(&lock) {
@@ -2658,6 +2664,16 @@ mod tests {
         assert!(begun.elapsed() < LONG / 2, "it waited on: {:?}", begun.elapsed());
         assert!(super::super::af_unix::connect(&path).await.is_ok(), "the running one's socket was taken");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Stopped before it looks, with the lock free: it takes and writes nothing.
+    #[tokio::test]
+    async fn a_run_stopped_before_it_waits_takes_nothing() {
+        let dir = std::env::temp_dir().join(format!("pill-egress-stopped-first-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("egress").join("proxy.sock");
+        let refused = bind_waiting(&path, &run_of("claude"), LONG, || true).await;
+        assert!(refused.err().unwrap().to_string().contains("stopped"));
+        assert!(!dir.exists(), "it made something of the proxy's");
     }
 
     /// A sign-in of Antigravity's on this machine, and its route to `upstream`.

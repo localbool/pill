@@ -6,8 +6,12 @@
 # sessionCapabilities.resume, so antigravity restores by session/resume) and
 # answers every request except the one FAKE_ACP_HANG names, which it keeps
 # reading past without ever answering: initialize, session/resume,
-# session/new or config (session/set_config_option). writes its pid to
-# FAKE_ACP_PIDFILE when set, so a test can check the run killed it.
+# session/new, config (session/set_config_option) or session/prompt. writes
+# its pid to FAKE_ACP_PIDFILE when set, so a test can check the run killed it.
+#
+# FAKE_ACP_PROMPT says how a prompt ends: refused (an rpc error at once) or
+# cancelled (nothing until a session/cancel, then as cancelled).
+# FAKE_ACP_LINGERS=1 keeps the process there once its stdin has ended.
 #
 # FAKE_ACP_CRASH_LEAVING names a file: its first prompt then kills it, with a
 # child of its own left running that ignores SIGTERM, the pid in that file.
@@ -21,6 +25,10 @@ HANG=${FAKE_ACP_HANG:-}
 OPTIONS='[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.7-flash-high","options":[{"value":"gemini-3.7-flash-high","name":"Gemini 3.7 Flash (High)"},{"value":"gemini-3.1-pro-low","name":"Gemini 3.1 Pro (Low)"}]}]'
 
 while read -r line; do
+  if has "$line" '"method":"session/cancel"' && [ -n "${held:-}" ]; then
+    emit "{\"id\":$held,\"result\":{\"stopReason\":\"cancelled\"}}"
+    held=
+  fi
   has "$line" '"id":' || continue
   id=$(rid "$line")
   if has "$line" '"method":"initialize"'; then
@@ -43,9 +51,15 @@ while read -r line; do
       while [ ! -s "$FAKE_ACP_CRASH_LEAVING" ]; do sleep 0.02; done
       exit 3
     fi
+    [ "$HANG" = session/prompt ] && continue
+    case "${FAKE_ACP_PROMPT:-}" in
+      refused) emit "{\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"not today\"}}"; continue ;;
+      cancelled) held=$id; continue ;;
+    esac
     emit "{\"method\":\"session/update\",\"params\":{\"sessionId\":\"hang-fresh\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"ok\"}}}}"
     emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
   else
     emit "{\"id\":$id,\"result\":{}}"
   fi
 done
+[ -z "${FAKE_ACP_LINGERS:-}" ] || exec sleep 60

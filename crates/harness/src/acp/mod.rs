@@ -12126,6 +12126,11 @@ async fn run_session(session: Session) {
             sent
         }};
     }
+    // The run's end, said once its agent is gone (after the loop): every way
+    // out of the loop that settles the turn leaves its words here, never sends
+    // them itself. Its host may start the next agent as it hears them, where
+    // only one can run at a time (an Isolated VM).
+    let mut last: Option<Result<AgentEvent, HarnessError>> = None;
     'main: loop {
         // A wake a message superseded ([`SubagentWakes::supersede`]) holds
         // model work until that message's turn opens, or nothing is on its
@@ -12221,10 +12226,9 @@ async fn run_session(session: Session) {
                 // A bare job's agent reached for a tool: the prompt is
                 // cancelled, the agent ended, and the job fails here.
                 send_cancel(&client, harness, &session_id, &stderr_tail, &mut subagents);
-                let _ = event_tx.send(Err(HarnessError::Protocol(BARE_TOOL_USED.into()))).await;
-                client.close_stdin_for_teardown();
-                child.shutdown(kill_grace).await;
-                return;
+                done_current = true;
+                last = Some(Err(HarnessError::Protocol(BARE_TOOL_USED.into())));
+                break 'main;
             },
             _ = sign_in_prompted.cancelled() => {
                 if !interrupted && !done_current {
@@ -12234,12 +12238,12 @@ async fn run_session(session: Session) {
                     if let Some(refused) = refused {
                         let _ = send(&event_tx, refused).await;
                     }
-                    let _ = send(&event_tx, AgentEvent::Done {
+                    last = Some(Ok(AgentEvent::Done {
                         status: DoneStatus::Errored,
                         result: None,
                         error: Some(error),
                         session_id: Some(session_id.clone()),
-                    }).await;
+                    }));
                 }
                 break 'main;
             },
@@ -12868,16 +12872,12 @@ async fn run_session(session: Session) {
                     );
                     done_current = true;
                     let _ = prompt_persisted_before_done!(DoneStatus::Completed);
-                    let _ = send(
-                        &event_tx,
-                        AgentEvent::Done {
-                            status: DoneStatus::Completed,
-                            result: None,
-                            error: None,
-                            session_id: Some(session_id.clone()),
-                        },
-                    )
-                    .await;
+                    last = Some(Ok(AgentEvent::Done {
+                        status: DoneStatus::Completed,
+                        result: None,
+                        error: None,
+                        session_id: Some(session_id.clone()),
+                    }));
                     break 'main;
                 }
                 // Logged whether or not a preempt continues the run: a cut
@@ -13003,20 +13003,17 @@ async fn run_session(session: Session) {
                     {
                         break 'main;
                     }
-                    if !send(
-                        &event_tx,
-                        AgentEvent::Done {
-                            status,
-                            result: None,
-                            error,
-                            session_id: Some(session_id.clone()),
-                        },
-                    )
-                    .await
-                    {
+                    let done = AgentEvent::Done {
+                        status,
+                        result: None,
+                        error,
+                        session_id: Some(session_id.clone()),
+                    };
+                    if interrupted || quota_hit || (res.is_err() && !stopped) || refused {
+                        last = Some(Ok(done));
                         break 'main;
                     }
-                    if interrupted || quota_hit || (res.is_err() && !stopped) || refused {
+                    if !send(&event_tx, done).await {
                         break 'main;
                     }
                 }
@@ -13557,16 +13554,12 @@ async fn run_session(session: Session) {
                         if let Some(refused) = refused_account.filter(|_| banner_gate.banner().is_none()) {
                             let _ = send(&event_tx, refused).await;
                         }
-                        let _ = send(
-                            &event_tx,
-                            AgentEvent::Done {
-                                status,
-                                result: None,
-                                error,
-                                session_id: Some(session_id.clone()),
-                            },
-                        )
-                        .await;
+                        last = Some(Ok(AgentEvent::Done {
+                            status,
+                            result: None,
+                            error,
+                            session_id: Some(session_id.clone()),
+                        }));
                     }
                     break 'main;
                 }
@@ -13998,20 +13991,18 @@ async fn run_session(session: Session) {
                 if !prompt_persisted_before_done!(starved_status) {
                     break 'main;
                 }
-                if !send(
-                    &event_tx,
-                    AgentEvent::Done {
-                        status: starved_status,
-                        result: None,
-                        error: starved_failure.clone(),
-                        session_id: Some(session_id.clone()),
-                    },
-                )
-                .await
-                {
+                let retires = starved_failure.is_some();
+                let done = AgentEvent::Done {
+                    status: starved_status,
+                    result: None,
+                    error: starved_failure,
+                    session_id: Some(session_id.clone()),
+                };
+                if retires {
+                    last = Some(Ok(done));
                     break 'main;
                 }
-                if starved_failure.is_some() {
+                if !send(&event_tx, done).await {
                     break 'main;
                 }
                 // A starved turn settled clean answered or acted despite a
@@ -14565,16 +14556,12 @@ async fn run_session(session: Session) {
                     }
                     done_current = true;
                     let _ = prompt_persisted_before_done!(status);
-                    let _ = send(
-                        &event_tx,
-                        AgentEvent::Done {
-                            status,
-                            result: None,
-                            error,
-                            session_id: Some(session_id.clone()),
-                        },
-                    )
-                    .await;
+                    last = Some(Ok(AgentEvent::Done {
+                        status,
+                        result: None,
+                        error,
+                        session_id: Some(session_id.clone()),
+                    }));
                     break 'main;
                 }
             },
@@ -14636,18 +14623,14 @@ async fn run_session(session: Session) {
                 .await;
                 done_current = true;
                 let _ = prompt_persisted_before_done!(DoneStatus::Errored);
-                let _ = send(
-                    &event_tx,
-                    AgentEvent::Done {
-                        status: DoneStatus::Errored,
-                        result: None,
-                        error: Some(format!(
-                            "{agent_name} is unresponsive — the run was closed."
-                        )),
-                        session_id: Some(session_id.clone()),
-                    },
-                )
-                .await;
+                last = Some(Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(format!(
+                        "{agent_name} is unresponsive — the run was closed."
+                    )),
+                    session_id: Some(session_id.clone()),
+                }));
                 break 'main;
             },
 
@@ -14771,16 +14754,12 @@ async fn run_session(session: Session) {
                 let _ = send(&event_tx, AgentEvent::Error { message: said }).await;
                 done_current = true;
                 let _ = prompt_persisted_before_done!(DoneStatus::Errored);
-                let _ = send(
-                    &event_tx,
-                    AgentEvent::Done {
-                        status: DoneStatus::Errored,
-                        result: None,
-                        error: Some(ended),
-                        session_id: Some(session_id.clone()),
-                    },
-                )
-                .await;
+                last = Some(Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(ended),
+                    session_id: Some(session_id.clone()),
+                }));
                 break 'main;
             },
 
@@ -14907,16 +14886,12 @@ async fn run_session(session: Session) {
                 }
                 done_current = true;
                 let _ = prompt_persisted_before_done!(status);
-                let _ = send(
-                    &event_tx,
-                    AgentEvent::Done {
-                        status,
-                        result: None,
-                        error,
-                        session_id: Some(session_id.clone()),
-                    },
-                )
-                .await;
+                last = Some(Ok(AgentEvent::Done {
+                    status,
+                    result: None,
+                    error,
+                    session_id: Some(session_id.clone()),
+                }));
                 break 'main;
             },
 
@@ -14998,16 +14973,12 @@ async fn run_session(session: Session) {
                 let _ = send(&event_tx, AgentEvent::Error { message: said }).await;
                 done_current = true;
                 let _ = prompt_persisted_before_done!(DoneStatus::Errored);
-                let _ = send(
-                    &event_tx,
-                    AgentEvent::Done {
-                        status: DoneStatus::Errored,
-                        result: None,
-                        error: Some(ended),
-                        session_id: Some(session_id.clone()),
-                    },
-                )
-                .await;
+                last = Some(Ok(AgentEvent::Done {
+                    status: DoneStatus::Errored,
+                    result: None,
+                    error: Some(ended),
+                    session_id: Some(session_id.clone()),
+                }));
                 break 'main;
             },
 
@@ -15448,15 +15419,14 @@ async fn run_session(session: Session) {
     // Terminal bookkeeping: never end the stream without a Done unless the
     // consumer already hung up. Its words are settled while the process is
     // there to say why it went, and it is sent once the process is gone.
-    let mut last = None;
-    if !event_tx.is_closed() {
+    if last.is_none() && !event_tx.is_closed() {
         if interrupted && !done_after_interrupt {
-            last = Some(AgentEvent::Done {
+            last = Some(Ok(AgentEvent::Done {
                 status: DoneStatus::Interrupted,
                 result: None,
                 error: None,
                 session_id: Some(session_id.clone()),
-            });
+            }));
         } else if !interrupted && !done_current {
             // A child killed mid-turn must not read as a silent success.
             let crashed = crash_cause(agent_name, &mut child, child_exit, &stderr_tail).await;
@@ -15482,19 +15452,19 @@ async fn run_session(session: Session) {
             // Its process gone mid-prompt, what agy wrote of the prompt
             // before it went is still in the session it resumes.
             let _ = prompt_persisted_before_done!(final DoneStatus::Errored);
-            last = Some(AgentEvent::Done {
+            last = Some(Ok(AgentEvent::Done {
                 status: DoneStatus::Errored,
                 result: None,
                 error: Some(error),
                 session_id: Some(session_id.clone()),
-            });
+            }));
         }
     }
 
     client.close_stdin_for_teardown();
     child.shutdown(kill_grace).await;
-    if let Some(done) = last {
-        let _ = event_tx.send(Ok(done)).await;
+    if let Some(end) = last {
+        let _ = event_tx.send(end).await;
     }
 }
 
@@ -20984,6 +20954,51 @@ for line in sys.stdin:
         assert_no_token(&events);
     }
 
+    /// A bare job whose agent reached for a tool fails only once that agent is
+    /// gone, though it ignores SIGTERM and does not read its stdin.
+    #[tokio::test]
+    async fn a_bare_jobs_tool_use_fails_it_only_once_its_agent_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let brain = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("agent.pid");
+        let asked = "        asked = json.dumps(params.get(\"prompt\"))\n";
+        let tool = r#"        if "mode-tool" in asked:
+            out({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "fresh", "update": {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read", "kind": "read"}}})
+            time.sleep(60)
+"#;
+        let source = fake_agy_source();
+        assert!(source.contains(asked) && source.contains("import json, sys\n"));
+        let script = source
+            .replacen(
+                "import json, sys\n",
+                &format!("import json, os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nopen({:?}, \"w\").write(str(os.getpid()))\n", pidfile.display().to_string()),
+                1,
+            )
+            .replacen(asked, &format!("{asked}{tool}"), 1);
+        let exe = dir.path().join("tool-agy.py");
+        crate::test_exec::exec_ready_source(&exe, script);
+        let harness = AcpHarness::antigravity()
+            .with_executable(exe)
+            .with_sessions_root(brain.path())
+            .with_graces(Duration::from_millis(100), Duration::from_millis(500));
+        let bare = RunRequest { bare_system_prompt: Some("You name chats.".into()), ..request(dir.path(), "", None) };
+        let standby = harness.open_bare(bare).await.expect("the standby opens").expect("Antigravity keeps one");
+        let (controls, _steer_tx) = controls();
+        let mut stream = standby.ask("mode-tool".into(), controls).await.expect("the standby is asked");
+        let failed = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Err(err) = stream.next().await.expect("its failure is said") {
+                    return err.to_string();
+                }
+            }
+        })
+        .await
+        .expect("the job ends");
+        assert!(failed.contains(BARE_TOOL_USED), "{failed}");
+        assert!(!crate::test_exec::runs(&pidfile), "its failure was said with the agent still there");
+        assert!(stream.next().await.is_none(), "nothing after it");
+    }
+
     /// `fake_agy` with its one answer to `method` replaced by an RPC error
     /// with `code` whose message quotes `LINK`.
     fn fake_agy_refusing(dir: &Path, method: &str, code: i64) -> PathBuf {
@@ -21866,7 +21881,7 @@ for line in sys.stdin:
             // answer over and is gone before the drain runs (the restore's
             // own flush takes its end-of-file frame; the drain sees the
             // closed channel).
-            "        os.write(1, json.dumps({\"jsonrpc\": \"2.0\", \"id\": ident, \"result\": {\"sessionId\": sid, \"configOptions\": OPTIONS}}).encode())\n        os.close(1)\n        import time\n        time.sleep(2)\n        os._exit(0)",
+            "        os.write(1, json.dumps({\"jsonrpc\": \"2.0\", \"id\": ident, \"result\": {\"sessionId\": sid, \"configOptions\": OPTIONS}}).encode())\n        import signal, time\n        signal.signal(signal.SIGTERM, signal.SIG_IGN)\n        open(os.path.join(HERE, \"pid\"), \"w\").write(str(os.getpid()))\n        os.close(1)\n        time.sleep(20)\n        os._exit(0)",
             &yolo,
         );
         let harness = AcpHarness::antigravity()
@@ -21875,6 +21890,8 @@ for line in sys.stdin:
             .with_graces(Duration::from_millis(100), Duration::from_millis(100));
         let started = std::time::Instant::now();
         let events = run_to_done(&harness, request(dir.path(), Some("s-kept"))).await;
+        // Its stdout closed, it was there still: gone before its end is said.
+        assert!(!crate::test_exec::runs(&dir.path().join("pid")), "its end was said with the agent still there");
         let (status, error, session) = done(&events);
         assert_eq!(status, DoneStatus::Errored, "{events:?}");
         let error = error.unwrap();

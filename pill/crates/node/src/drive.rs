@@ -3390,9 +3390,10 @@ async fn start_noting(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u
     let handoff = order.handoff.as_ref();
     // One harness at a time runs in the thread's Isolated VM: one it left
     // there still at work refuses the turn before anything is written. (A
-    // thread not in its VM yet has all it ran ended as it goes in, below.)
+    // thread not settled in its VM yet, or whose VM is gone, has all it ran
+    // ended as it goes in, below.)
     if order.isolated.is_some()
-        && node.shared.vm.is_kept_in(row.thread.as_str())
+        && node.shared.vm.is_settled_in_vm(row.thread.as_str())
         && let Some(why) = crate::handoff::vm_held_by_drains(node, &row.thread, &row.chat, handoff.map(|handoff| handoff.to_slot.as_str()), &row.harness).await?
     {
         tracing::warn!(thread = %row.thread, harness = %row.harness, "{why}");

@@ -44,6 +44,17 @@ pub(crate) fn exec_ready_source(path: &Path, source: impl AsRef<str>) {
     exec_ready(path);
 }
 
+/// Whether the process whose pid is in `file` is there still, as this is asked.
+pub(crate) fn runs(file: &Path) -> bool {
+    let pid = std::fs::read_to_string(file).expect("it wrote its pid");
+    Command::new("kill")
+        .args(["-0", pid.trim()])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
 /// Execs the guarded script at `path` until it is no longer busy.
 fn exec_ready(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(10);

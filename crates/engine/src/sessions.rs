@@ -6250,6 +6250,29 @@ impl Inner {
         done_id.map(|id| (id, String::new(), None))
     }
 
+    /// Flags run `run_id` as the shutdown's cut (`shutdown_cut`) where it ends
+    /// its waiting turn on a shutdown that has not come to it: that one says it
+    /// is shutting down first and flags the working runs after
+    /// ([`SessionsEngine::shutdown_by`]), and would no longer find this one.
+    /// By the same rule: never where nothing is revived, nor a run being
+    /// stopped, nor a chat with no turn.
+    fn flag_unreached_shutdown_cut(&self, chat_id: &str, run_id: &str) {
+        use std::sync::atomic::Ordering::{Acquire, Release};
+        if !self.shutting_down.load(Acquire) || !self.revive_after_shutdown.load(Acquire) {
+            return;
+        }
+        let working = lock(&self.statuses)
+            .get(chat_id)
+            .is_some_and(|session| session.status == SessionStatus::Working);
+        if working
+            && let Some(run) = lock(&self.runs)
+                .get(chat_id)
+                .filter(|h| h.run_id == run_id && !h.retiring.load(Acquire))
+        {
+            run.shutdown_cut.store(true, Release);
+        }
+    }
+
     /// Whether the engine's shutdown is what ends `run_id`'s turn: it was
     /// working when the shutdown began and no Stop has claimed it since (see
     /// [`SessionsEngine::shutdown`]). Marks the chat for the next boot if so
@@ -13617,7 +13640,8 @@ where
     if !lock(&inner.runs).get(chat_id).is_some_and(|h| h.run_id == run_id) {
         return false;
     }
-    if *cancel_rx.borrow() {
+    // A shutdown that has not reached this run yet too: no new start.
+    if *cancel_rx.borrow() || inner.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
         inner.settle_mcp_skips(chat_id);
         end_stopped_retry(inner, chat_id, run_id, harness_id);
         return false;
@@ -13630,6 +13654,7 @@ where
 /// goes by a Stop's rule.
 fn end_stopped_retry(inner: &Arc<Inner>, chat_id: &str, run_id: &str, harness_id: HarnessId) {
     // A shutdown during the wait cut this turn off before it began.
+    inner.flag_unreached_shutdown_cut(chat_id, run_id);
     let cut = inner.mark_shutdown_cut(chat_id, run_id);
     // Claimed (closing the steer gate) before the handle goes, as on every
     // other exit.
@@ -20277,6 +20302,51 @@ mod tests {
             assert_eq!(subagents, Some(0), "{how:?}: its subagents went with it");
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             assert_eq!(lock(&runs).len(), 1, "{how:?}: it ran again");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// The engine shuts down while a failed runtime goes, and has not come to
+    /// the run yet: the turn does not run again, and ends as one the shutdown
+    /// cut off, to be revived at the next start. Where nothing is to be (a
+    /// sign-out), it ends stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_whose_failed_runtime_goes_as_the_engine_shuts_down_does_not_run_again() {
+        use std::sync::atomic::Ordering::Release;
+        for (how, revived) in [(GoesAgain::Startup, true), (GoesAgain::Mcp, true), (GoesAgain::WarmMcp, true), (GoesAgain::Mcp, false)] {
+            let case = format!("{how:?}-{revived}");
+            let chat = format!("chat-goes-again-shutdown-{case}");
+            let (core, runs, run_id, _dir) = retiring_rig(&chat, how).await;
+            let inner = &core.sessions.inner;
+            inner.revive_after_shutdown.store(revived, Release);
+            // As `shutdown_by` begins, before it flags or ends any run.
+            inner.shutting_down.store(true, Release);
+            first_runtime_ends(&runs);
+            eventually("the run leaves", || !core.sessions.is_live(&chat, &run_id)).await;
+            eventually("the chat ends idle", || status(&core, &chat) == Some(SessionStatus::Idle)).await;
+            let ends = errors_and_ends(&core, &chat).1;
+            assert_eq!(ends.last(), Some(&(DoneStatus::Interrupted, revived.then(|| SHUTDOWN_NOTE.to_owned()))), "{case}");
+            assert_eq!(ends.iter().filter(|(status, _)| *status == DoneStatus::Interrupted).count(), 1, "{case}: {ends:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            assert_eq!(lock(&runs).len(), 1, "{case}: it ran again");
+            core.sessions.shutdown().await;
+        }
+    }
+
+    /// The same, asked of [`retire_before_retry`] itself: a retry it let
+    /// through would be turned away only as it is dispatched, the run gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_run_is_not_let_go_again_once_the_engine_shuts_down() {
+        let chat = "chat-retire-shutdown";
+        for down in [false, true] {
+            let (core, _runs, run_id, _dir) = docs_rig(chat, None).await;
+            let inner = &core.sessions.inner;
+            inner.shutting_down.store(down, std::sync::atomic::Ordering::Release);
+            let (_cancel, cancel_rx) = watch::channel(false);
+            let started = std::sync::atomic::AtomicBool::new(true);
+            let again = retire_before_retry(inner, chat, &run_id, HarnessId::Antigravity, &started, &cancel_rx, futures::stream::empty()).await;
+            assert_eq!(again, !down);
+            assert_eq!(core.sessions.is_live(chat, &run_id), !down, "ended here, or listed still for the retry");
             core.sessions.shutdown().await;
         }
     }

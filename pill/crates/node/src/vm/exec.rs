@@ -1844,8 +1844,12 @@ async fn pump_harness(socket: &Path, launch: &wire::LaunchVia, signals: Signals,
         let frame = tokio::select! {
             biased;
             // Its harness goes on in the guest though told to end. The
-            // connection's end has the guest kill it, so that comes first,
-            // then the VM's proxy is let go of, for the next run.
+            // connection's end has the guest end it, so that comes first,
+            // then the VM's proxy is let go of, for the next run. The guest
+            // gives it up to 2 seconds more after SIGTERM before it kills it
+            // (`pill_vm_guest::TERM_GRACE`), so it may still be there as the
+            // next starts: it never reaches that one's proxy, whose
+            // placeholders are its own.
             signal = &mut out_of_time => {
                 writer.abort();
                 let _ = writer.await;
@@ -2024,8 +2028,11 @@ impl Server {
 }
 
 /// How long a harness has to end in the guest once it is told to, before its
-/// run ends without it. Less than [`CALLER_GONE_GRACE`], the guest's own time to
-/// end it by force after that.
+/// run ends without it. The guest then ends it by itself, as the connection's
+/// end reaches it: `SIGTERM`, and `SIGKILL` 2 seconds later
+/// (`pill_vm_guest::TERM_GRACE`), within the [`CALLER_GONE_GRACE`] the node
+/// leaves it for that. Neither the signal nor that end reaches the guest past
+/// input the harness does not read: such a one runs until its VM stops.
 const HARNESS_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// How long a run waits for the one before it in its VM to let go of the
