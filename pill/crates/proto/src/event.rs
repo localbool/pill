@@ -1092,6 +1092,11 @@ pub struct PluginExecution {
     /// command-line tool's alone. Left out by a hub from before it was said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exec_helpers: Vec<String>,
+    /// No call of it ever reaches the network, whatever profile it runs as:
+    /// a machine that holds only such tools' calls lets it in. Left out where
+    /// one may, and by a hub from before it was said.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
     /// What installing it does; none: nothing is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<PluginInstallPlan>,
@@ -2836,6 +2841,19 @@ mod tests {
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!(said["remote_mcp_values"], serde_json::json!([{ "name": "region.tld", "chosen": true, "values": ["com", "eu"] }]));
         assert_eq!(said["sign_ins"][0]["sign_in_hosts"], serde_json::json!(["login.example.com"]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
+    }
+
+    /// That a plugin reaches no network is said only where it is so, and
+    /// read as not from a hub that never says it.
+    #[test]
+    fn a_plugin_that_reaches_no_network_says_so_and_reads_back() {
+        assert!(serde_json::to_value(PluginExecution::default()).unwrap().get("offline").is_none());
+        let older: PluginExecution = serde_json::from_value(serde_json::json!({ "mode": "cli", "proxy_allowed": true })).unwrap();
+        assert!(!older.offline);
+        let run = PluginExecution { mode: "cli".into(), offline: true, ..PluginExecution::default() };
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["offline"], true);
         assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
     }
 

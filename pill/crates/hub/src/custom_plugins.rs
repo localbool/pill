@@ -397,7 +397,8 @@ fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
 /// arguments, a hosted server's address, what fills it in and the fixed
 /// headers sent to it, the variables set on every run, whether other machines may
 /// call it, which hosts and ports they may reach and which helper programs
-/// a command-line tool may start for them, what installing it downloads or
+/// a command-line tool may start for them, whether no call of it reaches the
+/// network (as a built-in's `runtime.offline`), what installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
 /// profile adds (seed files, more variables), the variables its secrets
 /// reach it in (names alone) and what it sets of each browser sign-in.
@@ -426,6 +427,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         network_hosts: manifest.permissions.network.clone(),
         egress_ports: egress_ports_of(manifest),
         exec_helpers: if runtime.mode == RuntimeMode::Cli { runtime.exec_helpers.clone() } else { Vec::new() },
+        offline: crate::integrations::runs_offline(manifest),
         install,
         triggers: manifest
             .triggers
@@ -1082,7 +1084,6 @@ pub fn ask_preview(entry: &Entry, node: NodeId, file: String, manifest_sha256: S
         file,
         manifest_sha256,
         level: most_offered(entry),
-        offline: crate::integrations::runs_offline(&entry.manifest),
         hosts: hosts_of(&execution),
         execution,
     }
@@ -1127,8 +1128,6 @@ pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Va
     if owner {
         row["manifest_sha256"] = json!(plugin.manifest_sha256);
         row["execution"] = serde_json::to_value(execution_of(manifest)).unwrap_or(Value::Null);
-        // As a built-in's `runtime.offline` (`catalog_entry`).
-        row["execution"]["offline"] = json!(crate::integrations::runs_offline(manifest));
     } else if let Some(fields) = row.as_object_mut() {
         fields.remove("file");
     }
@@ -1795,7 +1794,16 @@ mod tests {
         assert_eq!(owners["manifest_sha256"], json!(sha256_of(&text)));
         assert_eq!(owners["execution"]["install"]["strategy"], "github_release");
         assert_eq!(owners["execution"]["proxy_allowed"], true);
-        assert_eq!(owners["execution"]["offline"], json!(crate::integrations::runs_offline(&entry.manifest)));
+        assert!(owners["execution"].get("offline").is_none(), "it names a host: {owners}");
+        // One that names none says so: in its row, its ask and its check.
+        let mut offline = m.clone();
+        offline["permissions"]["network"] = json!([]);
+        let text = offline.to_string();
+        let entry_offline = custom_entry(&text, &Catalog::default()).unwrap_or_else(|why| panic!("{why}"));
+        let plugin_offline = stored("com.example.weatherdesk", &text);
+        assert!(execution_of(&entry_offline.manifest).offline);
+        assert_eq!(plugin_row(&plugin_offline, &entry_offline, true)["execution"]["offline"], true);
+        assert!(ask_preview(&entry_offline, plugin_offline.node.clone(), plugin_offline.file.clone(), plugin_offline.manifest_sha256.clone()).execution.offline);
         let others = plugin_row(&plugin, &entry, false);
         assert!(others.get("execution").is_none() && others.get("manifest_sha256").is_none() && others.get("file").is_none());
         assert!(owners.get("icon_svg").is_none() && others.get("icon_svg").is_none(), "no icon kept, none said");

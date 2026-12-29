@@ -234,6 +234,8 @@ fn said(entry: &Entry) -> Vec<(&'static str, Vec<String>)> {
         network_hosts,
         egress_ports,
         exec_helpers,
+        // Worked out from its hosts and fields, told apart themselves.
+        offline: _,
         install,
         triggers,
         setup,

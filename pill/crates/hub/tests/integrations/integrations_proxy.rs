@@ -2794,6 +2794,15 @@ async fn the_owner_adds_approves_and_removes_a_plugin_of_their_own() {
     assert!(run["setup"].as_array().unwrap().iter().any(|s| s["step"] == "test" && s["args"] == json!(["auth", "status", "--json"])), "{run}");
     assert_eq!(run["network_hosts"], json!(["api.example.com"]));
     assert!(run.get("execution_locality").is_none());
+    assert!(run.get("offline").is_none(), "it names a host: {run}");
+    // One that reaches no network says so before it is added, so a machine
+    // that holds only such tools' calls is not said to be unable to.
+    let mut offline = own_plugin(WEATHERDESK);
+    offline["permissions"]["network"] = json!([]);
+    let asked = cmd(&w, "integration.plugin_check", json!({ "file": PLUGIN_FILE, "node": studio }));
+    w.studio_answers(read_as(&offline)).await;
+    let checked = asked.await.unwrap().unwrap()["output"].clone();
+    assert_eq!(checked["execution"]["offline"], true, "{checked}");
     // A stdio MCP server is said as one.
     let asked = cmd(&w, "integration.plugin_check", json!({ "file": PLUGIN_FILE, "node": studio }));
     w.studio_answers(read_as(&own_mcp_plugin("com.example.askdesk"))).await;

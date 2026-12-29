@@ -2000,6 +2000,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
         network_hosts,
         egress_ports,
         exec_helpers,
+        offline,
         install,
         triggers,
         setup,
@@ -2065,7 +2066,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
     if !hosted {
         facts.push(PluginFact::code(G::Others, "Helper programs", exec_helpers.iter().map(|helper| visible(helper))));
         facts.push(if network_hosts.is_empty() {
-            PluginFact::new(G::Others, "Network", vec![Say(if p.offline { "None" } else { "Only the site or server a profile names" }.to_owned())])
+            PluginFact::new(G::Others, "Network", vec![Say(if *offline { "None" } else { "Only the site or server a profile names" }.to_owned())])
         } else {
             PluginFact { note: "Plus the site or server a profile names.", ..PluginFact::code(G::Others, "Network", network_hosts.iter().map(|host| visible(host))) }
         });
@@ -3110,7 +3111,7 @@ mod tests {
         let node: NodeId = "nod_01JD0000000000000000000001".parse().unwrap();
         let sign_in = PluginSignIn { device_url: Some("https://a.example/device".into()), token_url: Some("https://a.example/token".into()), revoke_url: Some("https://a.example/revoke".into()), ..PluginSignIn::default() };
         let execution = PluginExecution { mode: "cli".into(), sign_ins: vec![sign_in], ..PluginExecution::default() };
-        let preview = PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node, file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution };
+        let preview = PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node, file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, hosts: Vec::new(), execution };
         let command = Command::IntegrationPluginApprove(IntegrationPluginApprove { plugin: "acme.weather".into(), preview: Some(Box::new(preview)), ..Default::default() });
         let said = "Gets a code from:\n  https://a.example/device\nGets tokens from:\n  https://a.example/token\nSigns out at:\n  https://a.example/revoke";
         crate::SqliteStore::in_memory()

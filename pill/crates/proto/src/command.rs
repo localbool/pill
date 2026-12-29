@@ -11257,7 +11257,7 @@ mod tests {
     fn a_plugins_add_and_approval_are_as_sent_without_what_the_hub_read() {
         use crate::{IntegrationPluginAdd, IntegrationPluginApprove, PluginAskPreview, PluginExecution};
         let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
-        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution: PluginExecution::default() }));
+        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, hosts: Vec::new(), execution: PluginExecution::default() }));
         let bare = IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() };
         for filled in [
             IntegrationPluginApprove { manifest_sha256: Some("sha256:00".into()), ..bare.clone() },
