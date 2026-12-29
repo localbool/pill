@@ -26,6 +26,12 @@
 # B97: it does the same with an MCP server that failed to start, `The MCP
 # server '<name>' failed to initialize: ...` or `MCP load failed for <name>:
 # ...` (the `mcp-*` scenarios), for any cause.
+#
+# its harness process dead and not rebuilt, it streams `Agent connection was
+# lost and could not be re-established: ...` with up to 100 lines of that
+# process's stderr below, drops the session, and refuses every later prompt
+# `Session not found` (the `lost-*` scenarios; `session-missing` is that
+# refusal on its own).
 
 emit() { printf '%s\n' "$1"; }
 rid() { printf '%s' "$1" | sed 's/.*"id":\([0-9]*\).*/\1/'; }
@@ -43,6 +49,14 @@ MCP_TAIL='. Fix the MCP server, or remove it from your configuration and start a
 
 OPTIONS='[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-3.7-flash-high","options":[{"value":"gemini-3.7-flash-high","name":"Gemini 3.7 Flash (High)"}]},{"id":"mode","name":"Session Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"},{"value":"auto_edit","name":"Auto Edit"},{"value":"yolo","name":"YOLO"}]}]'
 
+LOST='Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.'
+DUMP=''
+n=0
+while [ $n -lt 100 ]; do
+  DUMP="$DUMP"'E1226 08:41:54.465 server.go:12] open /tmp/x: permission denied: context canceled (429 RESOURCE_EXHAUSTED)\n'
+  n=$((n + 1))
+done
+
 while read -r line; do
   has "$line" '"id":' || continue
   id=$(rid "$line")
@@ -57,7 +71,24 @@ while read -r line; do
       pidfile=$(printf '%s' "$line" | sed 's/.*pidfile:\([^ "\\]*\).*/\1/')
       printf '%s' "$$" > "$pidfile"
     fi
-    if has "$line" 'scenario:refusal-exit'; then
+    if has "$line" 'scenario:session-missing'; then
+      emit "{\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Internal error\",\"data\":{\"details\":\"Session not found: agy-1\"}}}"
+      continue
+    elif has "$line" 'scenario:lost-dump-pieces'; then
+      chunk "$LOST"'\nHarness std'
+      chunk 'err:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-dump'; then
+      chunk "$LOST"'\nHarness stderr:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-short'; then
+      chunk "$LOST"'\nHarness stderr:\n(no stderr output)'
+    elif has "$line" 'scenario:lost-quoted'; then
+      chunk 'The transcript says:\n\n'
+      chunk "$LOST"'\nHarness stderr:\n'"$DUMP"
+    elif has "$line" 'scenario:lost-after-tool'; then
+      tool_open l1
+      tool_close l1 completed ok
+      chunk "$LOST"
+    elif has "$line" 'scenario:refusal-exit'; then
       # the refusal, the turn's end, and the process gone at once: the
       # response races the end of stdout (the EOF-race arm).
       chunk 'Request contains an invalid argument.'

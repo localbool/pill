@@ -34,6 +34,12 @@
 //! Swallowed-error follow-up: agy's `⚠ request failed (code 503): …`, its
 //! MCP `context canceled`, and a bare refusal on its own last line below
 //! the agent's prose fail the turn the same way.
+//!
+//! agy's harness process gone and not rebuilt: `Agent connection was lost
+//! and could not be re-established: …` with that process's stderr below it
+//! fails the turn on its first line alone and retires the process, which
+//! dropped the session. A process that refuses a later prompt `Session not
+//! found` is retired too.
 
 #![cfg(unix)]
 
@@ -1144,4 +1150,76 @@ async fn prose_about_a_media_decode_refusal_or_another_agent_saying_it_completes
         assert!(text(&events).contains("the file or media data is empty"), "{scenario}");
         assert_completed_and_warm(&mut run, &events).await;
     }
+}
+
+const LOST: &str = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+
+/// The turn failed on agy's lost connection, in its first line alone: none
+/// of the stderr below it, whose words are not this turn's.
+fn assert_connection_lost(events: &[AgentEvent]) {
+    let expected = format!("Antigravity ended the turn on a provider error: {LOST}");
+    assert_eq!(errors(events), vec![expected.clone()]);
+    let (status, error, session_id) = done(events);
+    assert_eq!(status, DoneStatus::Errored);
+    assert_eq!(error.as_deref(), Some(expected.as_str()));
+    assert!(zeron_proto::is_connection_lost_error(&expected));
+    assert_eq!(session_id.as_deref(), Some("agy-1"), "the session is kept: its history is on disk");
+}
+
+#[tokio::test]
+async fn a_lost_connection_fails_the_turn_on_its_headline_and_retires_the_process() {
+    for (scenario, most) in [("lost-short", 400), ("lost-dump", usize::MAX), ("lost-dump-pieces", usize::MAX)] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        let said = text(&events);
+        assert!(said.starts_with(LOST) && said.len() < most, "{scenario}");
+        assert!(most < usize::MAX || said.len() > zeron_proto::BARE_REQUEST_FAILED_CAP + 64, "{scenario}: past the run's cap");
+        assert_connection_lost(&events);
+        assert_retired(run).await;
+    }
+}
+
+/// The incident: a warm process whose next message is met by the lost
+/// connection. Read as an answer, that message was lost.
+#[tokio::test]
+async fn a_warm_process_that_lost_its_connection_fails_the_next_turn_and_is_never_parked() {
+    let mut run = start(antigravity(), "fine").await;
+    let first = until_done(&mut run.stream).await;
+    assert_completed_and_warm(&mut run, &first).await;
+    run.steer.send(SteerMessage::text("scenario:lost-dump")).await.unwrap();
+    let second = until_done(&mut run.stream).await;
+    assert_connection_lost(&second);
+    assert_retired(run).await;
+}
+
+#[tokio::test]
+async fn a_reply_that_quotes_a_lost_connection_or_another_agents_completes() {
+    for scenario in ["lost-quoted", "lost-after-tool"] {
+        let mut run = start(antigravity(), scenario).await;
+        let events = until_done(&mut run.stream).await;
+        assert!(text(&events).contains(LOST), "{scenario}");
+        assert_completed_and_warm(&mut run, &events).await;
+    }
+    let mut run = start(grok(), "lost-short").await;
+    let events = until_done(&mut run.stream).await;
+    assert_completed_and_warm(&mut run, &events).await;
+}
+
+/// A warm process that dropped the session refuses the next prompt: the
+/// turn fails in words the engine and the hub read, and the process goes.
+#[tokio::test]
+async fn a_warm_process_without_the_session_fails_the_turn_and_is_retired() {
+    let mut run = start(antigravity(), "fine").await;
+    let first = until_done(&mut run.stream).await;
+    assert_completed_and_warm(&mut run, &first).await;
+    run.steer.send(SteerMessage::text("scenario:session-missing")).await.unwrap();
+    let second = until_done(&mut run.stream).await;
+    let (status, error, session_id) = done(&second);
+    assert_eq!(status, DoneStatus::Errored, "{second:?}");
+    let error = error.expect("says why");
+    assert_eq!(error, r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: agy-1"}"#);
+    assert!(zeron_proto::is_prompt_session_missing_error(&error));
+    assert_eq!(session_id.as_deref(), Some("agy-1"));
+    assert!(text(&second).is_empty(), "{second:?}");
+    assert_retired(run).await;
 }

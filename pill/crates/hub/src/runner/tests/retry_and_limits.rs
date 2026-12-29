@@ -6806,3 +6806,43 @@ fn a_claim_taken_over_ends_the_one_that_lapsed() {
     assert_eq!(ends_claim(&event(EventKind::ItemClosed, serde_json::json!({}))), Some(None), "the item says whose");
     assert_eq!(ends_claim(&event(EventKind::ItemStuck, serde_json::json!({ "thread": theirs }))), None);
 }
+
+/// A turn whose agent process lost its session before the prompt ran (agy's
+/// connection to its harness gone for good, or the prompt refused for a
+/// session the process dropped) runs again on a fresh process. The process's
+/// own fault: no limit, no sign-in, and no outage of its provider, which
+/// would hold the harness's other threads. Any other thing not found, and
+/// the same words anywhere but in the harness's headline, stay as they were.
+#[test]
+fn a_turn_whose_process_lost_its_session_runs_again_and_is_no_outage() {
+    const LOST: &str = "Antigravity ended the turn on a provider error: Agent connection was lost and could not be re-established: ";
+    let runs_again = [
+        format!("{LOST}Failed to rebuild agent: Harness process exited with code -15."),
+        format!("{LOST}received 1000 (OK); then sent 1000 (OK)"),
+        r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: 020a53b2-f8fb-4ddc-b132-ac363a2fd532"}"#.to_owned(),
+        "harness protocol error: session/prompt: Session not found (code -32002)".to_owned(),
+    ];
+    for error in &runs_again {
+        assert!(session_lost_in_process(error), "{error}");
+        assert_eq!(transient_resume_kind(error), Some(ResumeKind::Provider), "{error}");
+        assert!(!outage_stop(error) && !limit_stop(error) && stop_kind_of(error).is_none(), "{error}");
+        assert!(!retryable(error) && !signin_refused(error) && !context_overflow(error), "{error}");
+        assert!(crate::grant_broker::outcome_of(error).is_none(), "no account's fault: {error}");
+    }
+    // A cause no fresh process changes stays one.
+    assert!(!transient_resume(&format!("{LOST}Failed to rebuild agent: model not found")));
+    for permanent in [
+        "harness protocol error: session/prompt: model not found (code -32603)",
+        "harness protocol error: session/prompt: Internal error (code -32603): {\"details\":\"404 Not Found\"}",
+        "harness protocol error: session/prompt: Internal error (code -32603): {\"details\":\"MCP server docs: Session not found\"}",
+        "harness protocol error: session/prompt: file not found: /tmp/x (code -32603)",
+        "harness protocol error: No conversation found with session ID: s-1",
+        "Session not found",
+        "claude: command not found",
+        "Codex exited with code 1\nharness protocol error: session/prompt: Session not found",
+        "The tool failed: Agent connection was lost and could not be re-established: file not found",
+    ] {
+        assert!(!session_lost_in_process(permanent), "{permanent}");
+        assert!(!transient_resume(permanent), "{permanent}");
+    }
+}

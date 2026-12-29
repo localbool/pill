@@ -1863,6 +1863,16 @@ fn a_turn_whose_only_words_were_its_streamed_error_wrote_nothing() {
     // B96's refusal the same way.
     let refusal = "Antigravity ended the turn on a provider error: Request contains an invalid argument.";
     assert!(!harness_wrote(&[start(1), words(2, 2, "Request contains an invalid argument."), end(3)], 3, Some(refusal)));
+    // agy's lost connection, its harness's stderr streamed below the one
+    // line the error keeps: nothing written. Beside a word of its own, or
+    // on another error, it wrote.
+    let lost = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+    let dumped = format!("{lost}\nHarness stderr:\n{}", "open /tmp/x: permission denied: context canceled\n".repeat(100));
+    let dropped = format!("Antigravity ended the turn on a provider error: {lost}");
+    assert!(!harness_wrote(&[start(1), words(2, 2, &dumped[..50]), words(3, 2, &dumped[50..]), end(4)], 4, Some(&dropped)));
+    assert!(harness_wrote(&[start(1), words(2, 2, &format!("I saw this: {dumped}")), end(3)], 3, Some(&dropped)));
+    assert!(harness_wrote(&[start(1), words(2, 2, &dumped), end(3)], 3, Some("stream error: unexpected EOF")));
+    assert!(harness_wrote(&[start(1), words(2, 2, "Request contains an invalid argument. I went on."), end(3)], 3, Some(refusal)), "only a lost connection's");
     // Its node refusing a rotated-out lease, streamed bare and said by the
     // error in another envelope: nothing written, once or twice. Beside a
     // word of its own, or on another error, it wrote.
@@ -1929,6 +1939,9 @@ fn the_hubs_words_are_zeron_protos() {
     assert_eq!(FILE_DECODE_PHRASES, [FILE_DECODE_SAID, MEDIA_DECODE_SAID]);
     assert_eq!(PASSING, protos_list("LIMIT_SAID"));
     assert_eq!(FILE_DECODE_SIGNIN, protos_list("SIGNIN_SAID"));
+    assert_eq!(CONNECTION_LOST_SAID, protos_str("CONNECTION_LOST_SAID"));
+    assert_eq!(PROMPT_REFUSED_SAID, protos_str("PROMPT_REFUSED_SAID"));
+    assert_eq!(MISSING_SESSION_SAID, protos_list("MISSING_SESSION_SAID"));
     assert_eq!(PASSING.len(), 18);
     assert_eq!(FILE_DECODE_SIGNIN.len(), 5);
 }
@@ -1950,6 +1963,12 @@ fn the_hubs_request_status_is_zeron_protos() {
     let proto = body(PROTO, "pub fn names_status_code(error: &str, code: &str) -> bool {");
     let hub = body(HUB, "pub(super) fn request_status_code(error: &str, code: &str) -> bool {");
     assert!(proto.len() > 400, "read the whole body: {proto}");
+    assert_eq!(hub, proto);
+    // So is a prompt refused for a session its process lost: the engine
+    // resumes the session on the words the hub runs the turn again on.
+    let proto = body(PROTO, "pub fn is_prompt_session_missing_error(error: &str) -> bool {");
+    let hub = body(HUB, "pub(super) fn prompt_session_missing(error: &str) -> bool {");
+    assert!(proto.len() > 200, "read the whole body: {proto}");
     assert_eq!(hub, proto);
 }
 

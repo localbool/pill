@@ -88,6 +88,16 @@ pub(super) fn streamed_error(error: &str) -> Option<&str> {
     Some(error[at..].trim()).filter(|said| !said.is_empty())
 }
 
+/// Whether `words`, all a turn's harness streamed, are the lost connection
+/// `error` says it failed on ([`CONNECTION_LOST_SAID`]): the error's words
+/// open them. Its harness read them as nothing else before it said so.
+fn lost_connection_streamed(error: &str, words: &str) -> bool {
+    streamed_error(error).is_some_and(|said| {
+        let opens = said.get(..CONNECTION_LOST_SAID.len()).is_some_and(|head| head.eq_ignore_ascii_case(CONNECTION_LOST_SAID));
+        opens && words.trim_start().starts_with(said)
+    })
+}
+
 /// The most pieces read for a message its node took and never began a turn
 /// for ([`Runner::say_taken_unbegun`]): past them it is taken as written.
 const TAKEN_READ_MOST: usize = 500;
@@ -139,6 +149,9 @@ pub(super) fn harness_wrote(pieces: &[wire::EntryFrame], ended: u64, error: Opti
         // Its words were only its node refusing a rotated-out lease, which
         // the error may say in another envelope than it streamed.
         Some(words) if error.is_some_and(crate::grant_broker::is_local_lease_rotated) && crate::grant_broker::only_lease_rotated(&words) => false,
+        // Its words were only agy's lost connection, of which the error keeps
+        // the first line and none of the stderr streamed below it.
+        Some(words) if error.is_some_and(|error| lost_connection_streamed(error, &words)) => false,
         // Its words were only the provider error it ended the turn on.
         Some(words) => error.and_then(streamed_error).is_none_or(|said| words.trim() != said),
     }

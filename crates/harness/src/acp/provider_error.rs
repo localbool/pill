@@ -189,6 +189,19 @@
 //! hub reads as the limit or outage it was ([`stderr_turn_error`]). agy's
 //! passing `Encountered retryable api error. retrying in …` is never one,
 //! nor the same words in a tool's output, nor a turn that answered after.
+//!
+//! A stopped or failed turn can leave agy's harness process dead. The next
+//! prompt has agy_acp_server rebuild it, and where that fails too it streams
+//! `Agent connection was lost and could not be re-established: <why>`
+//! (`Harness process exited with code -15.`, then up to 100 lines of the
+//! process's stderr) as the reply, settles `end_turn`, and drops the session:
+//! the prompt never ran, and every later one is refused `Session not found`.
+//! Read as an answer, the message was lost with nothing said.
+//! [`LastTextRun::connection_lost`] fails the turn on that first line
+//! ([`zeron_proto::bare_connection_lost`]), read before the dump runs past
+//! [`RUN_CAP`], and never on the dump's own words, which name failures that
+//! are not this turn's. The process is retired; a fresh one resumes the
+//! session from disk.
 
 use zeron_proto::AgentEvent;
 use zeron_proto::bare_execution_error as execution_error;
@@ -218,6 +231,9 @@ pub(super) struct LastTextRun {
     text: String,
     /// The run took more than [`RUN_CAP`] bytes.
     overflow: bool,
+    /// agy's lost-connection headline ([`zeron_proto::bare_connection_lost`]),
+    /// read off the start of a run as it ran past [`RUN_CAP`].
+    overflow_lost: Option<String>,
     /// Whether the next text continues this run.
     open: bool,
     /// Something other than text, thinking or bookkeeping (a tool call or
@@ -258,6 +274,7 @@ impl LastTextRun {
             self.message_id.push_str(message_id);
             self.text.clear();
             self.overflow = false;
+            self.overflow_lost = None;
             self.open = false;
             self.acted = false;
             self.new_lines();
@@ -267,6 +284,7 @@ impl LastTextRun {
                 if !self.open {
                     self.text.clear();
                     self.overflow = false;
+                    self.overflow_lost = None;
                     self.open = true;
                     self.new_lines();
                 }
@@ -276,6 +294,9 @@ impl LastTextRun {
                 }
                 if self.text.len() + text.len() > RUN_CAP {
                     self.overflow = true;
+                    let room = RUN_CAP - self.text.len();
+                    self.text.push_str(&text[..text.floor_char_boundary(room)]);
+                    self.overflow_lost = zeron_proto::bare_connection_lost(&self.text).map(str::to_owned);
                     self.text.clear();
                 } else {
                     self.text.push_str(text);
@@ -513,6 +534,17 @@ impl LastTextRun {
         zeron_proto::bare_executor_fault(&self.text)
     }
 
+    /// The headline of agy's reply for a harness connection it could not
+    /// re-establish, when the message streamed into `message_id` held nothing
+    /// but it: no tool call or result, and its text is one
+    /// ([`zeron_proto::bare_connection_lost`]), however long its stderr dump.
+    pub(super) fn connection_lost(&self, message_id: &str) -> Option<&str> {
+        if self.acted || self.message_id != message_id {
+            return None;
+        }
+        if self.overflow { self.overflow_lost.as_deref() } else { zeron_proto::bare_connection_lost(&self.text) }
+    }
+
     /// The upstream model API's refusal, when the message streamed into
     /// `message_id` held nothing but its JSON error body: no tool call or
     /// result, and its text is one ([`upstream_http_error`]).
@@ -524,15 +556,16 @@ impl LastTextRun {
     }
 
     /// The `Done.error` of a turn whose reply into `message_id` was agy's
-    /// own failure, if it was: its refusal ([`Self::refusal`],
-    /// [`refusal_error`]), or a reply stream that failed part-way through
+    /// own failure, if it was: its harness connection lost for good
+    /// ([`Self::connection_lost`], ahead of what its stderr dump may hold),
+    /// its refusal ([`Self::refusal`], [`refusal_error`]), or a reply stream that failed part-way through
     /// ([`Self::trailing_stream_error`]), else its bare execution error
     /// ([`Self::execution_error`], [`zeron_proto::agent_execution_error`]),
     /// else its executor fault ([`Self::executor_fault`],
     /// [`executor_fault_error`]), else the upstream API's error body
     /// ([`Self::http_error`], [`UpstreamHttpError::turn_error`]).
     pub(super) fn provider_error(&self, message_id: &str, agent_name: &str) -> Option<String> {
-        if let Some(said) = self.refusal(message_id) {
+        if let Some(said) = self.connection_lost(message_id).or_else(|| self.refusal(message_id)) {
             return Some(refusal_error(agent_name, said));
         }
         if let Some(said) = self.trailing_stream_error(message_id) {
@@ -3098,5 +3131,45 @@ mod tests {
                 assert_eq!(run.refusal("m1"), Some(said), "{said:?} {tail:?}");
             }
         }
+    }
+
+    /// agy's lost connection is read off the start of the reply however long
+    /// its stderr dump and however it was cut into pieces, ahead of any
+    /// refusal the dump ends on; never after a tool call, below other words,
+    /// or carried into the next message or run.
+    #[test]
+    fn a_lost_connection_is_read_past_the_runs_cap() {
+        const LOST: &str = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+        let line = "E1226 server.go:12] open /tmp/é: permission denied: context canceled\n";
+        let expected = Some(refusal_error("Antigravity", LOST));
+        for dump in [String::new(), line.to_owned(), line.repeat(100), format!("{}{NO_CAPACITY}", line.repeat(100))] {
+            let whole = format!("{LOST}\nHarness stderr:\n{dump}");
+            for size in [1, 7, 150, RUN_CAP, usize::MAX] {
+                let mut run = LastTextRun::default();
+                let mut rest = whole.as_str();
+                while !rest.is_empty() {
+                    let mut at = size.min(rest.len());
+                    while !rest.is_char_boundary(at) {
+                        at += 1;
+                    }
+                    run.observe(&text(&rest[..at]), "m1");
+                    rest = &rest[at..];
+                }
+                assert_eq!(run.provider_error("m1", "Antigravity"), expected, "{size} {}", dump.len());
+                assert_eq!(run.provider_error("m2", "Antigravity"), None);
+                // The next message is read on its own.
+                run.observe(&text(&"fine ".repeat(RUN_CAP)), "m2");
+                assert_eq!(run.provider_error("m2", "Antigravity"), None);
+            }
+        }
+        let whole = format!("{LOST}\nHarness stderr:\n{}", line.repeat(100));
+        let mut run = LastTextRun::default();
+        run.observe(&tool("t1"), "m1");
+        run.observe(&text(&whole), "m1");
+        assert_eq!(run.provider_error("m1", "Antigravity"), None, "after a tool call");
+        let mut run = LastTextRun::default();
+        run.observe(&text("It printed:\n"), "m1");
+        run.observe(&text(&whole), "m1");
+        assert_eq!(run.provider_error("m1", "Antigravity"), None, "below other words");
     }
 }

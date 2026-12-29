@@ -133,6 +133,41 @@ async fn a_passing_fault_with_the_prompt_not_persisted_runs_again_with_its_messa
     assert!(again.message.id.starts_with("failed-"), "{}", again.message.id);
 }
 
+/// Antigravity's process lost its session as the turn began (the incident of
+/// 2026-12-26: a member's answer to an ask was lost). Its connection gone for
+/// good is streamed as the reply, its harness's stderr below the one line the
+/// error keeps; a process that dropped the session refuses the prompt. The
+/// message was never read either way: run again with it, never told only to
+/// carry on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_met_by_a_lost_session_runs_again_with_its_message() {
+    const LOST: &str = "Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.";
+    let scratch = Scratch::new("lost-session");
+    let (_hub, mut client, mut node, thread, tid) = a_thread(&scratch, "a-harness", LEAST).await;
+    client.done("thread.send", json!({ "thread": thread, "text": MESSAGE }));
+    let first = a_turn(&mut node).await;
+    node.applied(&first.id).await;
+    let dump = format!("{LOST}\nHarness stderr:\n{}", "open /tmp/x: permission denied: context canceled\n".repeat(100));
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
+    node.send(&NodeFrame::Entry(text_piece(&tid, 2, 2, false, &dump))).await;
+    node.send(&NodeFrame::Entry(mark_piece(&tid, 3, failed(&format!("Antigravity ended the turn on a provider error: {LOST}"), false)))).await;
+    node.until("the end, acknowledged", |frame| acked(frame, &tid, 3)).await;
+
+    let again = a_turn(&mut node).await;
+    assert_eq!(again.message.text, MESSAGE);
+    node.applied(&again.id).await;
+    shown(&mut node, &tid, 4, failed(r#"harness protocol error: session/prompt: Internal error (code -32603): {"details":"Session not found: 020a53b2-f8fb-4ddc-b132-ac363a2fd532"}"#, false)).await;
+
+    let third = a_turn(&mut node).await;
+    assert_eq!(third.message.text, MESSAGE);
+    node.applied(&third.id).await;
+    shown(&mut node, &tid, 6, ended(TurnOutcome::Completed)).await;
+    let row = at_rest(&mut client, &thread);
+    assert_eq!(row["last_turn"]["how"], "completed", "{row}");
+    assert!(queued_texts(&row).is_empty(), "{row}");
+    no_turn(&mut node).await;
+}
+
 /// (e) Past its budget of runs again, each with the prompt persisted: it
 /// fails with why, and no `failed-` copy of the message waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

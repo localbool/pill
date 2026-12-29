@@ -1669,7 +1669,8 @@ pub(crate) fn transient_resume(error: &str) -> bool {
 /// not decode in the harness's headline (`None`: no passing fault of the
 /// provider's, whatever envelope wraps it; only Antigravity runs it again,
 /// [`file_decode_runs_again`]), a turn its harness never answered
-/// ([`ResumeKind::Silence`]), a passing fault of the provider
+/// ([`ResumeKind::Silence`]), one whose agent process lost its session
+/// ([`session_lost_in_process`]: [`ResumeKind::Provider`]), a passing fault of the provider
 /// ([`ResumeKind::Provider`], or [`ResumeKind::LeaseRotated`] where its
 /// headline is the node's own proxy refusing a rotated-out lease), and last a refused history said lower down
 /// with nothing else passing beside it ([`ResumeKind::PoisonedHistory`]).
@@ -1735,12 +1736,55 @@ pub(crate) fn transient_resume_kind(error: &str) -> Option<ResumeKind> {
     if never_answered(&error) {
         return Some(ResumeKind::Silence);
     }
+    if session_lost_in_process(first) {
+        let rest = MISSING_SESSION_SAID.iter().fold(error.clone(), |rest, said| rest.replace(said, " "));
+        return (!permanent(&rest)).then_some(ResumeKind::Provider);
+    }
     if passing_provider_fault(&error, first) {
         // The node's own proxy refusing a rotated-out lease is worded as a
         // passing `502`; read last, so every veto above holds for it too.
         return Some(if crate::grant_broker::is_local_lease_rotated(first) { ResumeKind::LeaseRotated } else { ResumeKind::Provider });
     }
     poisoned_history_refusal(&error).then_some(ResumeKind::PoisonedHistory)
+}
+
+/// How agy's reply opens, lowercase, when it lost the connection to its
+/// harness process and could not rebuild it; the error follows.
+/// zeron-proto's `CONNECTION_LOST_SAID` is the same.
+pub(super) const CONNECTION_LOST_SAID: &str = "agent connection was lost and could not be re-established:";
+
+/// How the error of a `session/prompt` an ACP agent refused opens,
+/// lowercase. zeron-proto's `PROMPT_REFUSED_SAID` is the same.
+pub(super) const PROMPT_REFUSED_SAID: &str = "harness protocol error: session/prompt: ";
+
+/// An agent's words, lowercase, for a session its process does not have.
+/// zeron-proto's `MISSING_SESSION_SAID` holds the same ones. They hold the
+/// permanent `not found`, so they are read here first, in this one place.
+pub(super) const MISSING_SESSION_SAID: &[&str] = &["session not found", "no such session", "unknown session id", "unknown session:"];
+
+/// Whether `error` is a live agent process refusing the prompt because it no
+/// longer has the session, in its headline. zeron-proto's
+/// `is_prompt_session_missing_error`, token for token.
+pub(super) fn prompt_session_missing(error: &str) -> bool {
+    let headline = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    let Some(said) = headline.strip_prefix(PROMPT_REFUSED_SAID) else { return false };
+    !said.contains("mcp")
+        && MISSING_SESSION_SAID.iter().any(|missing| {
+            said.match_indices(missing).any(|(at, _)| at == 0 || said[..at].ends_with('"') || said[..at].ends_with(": "))
+        })
+}
+
+/// Whether a turn's error says, in its headline, that its agent process lost
+/// the session before the prompt ran: agy's connection to its harness gone
+/// for good ([`CONNECTION_LOST_SAID`], streamed as its reply), or the prompt
+/// refused for a session the process no longer has
+/// ([`prompt_session_missing`]). The process is gone with it, and the node's
+/// engine takes the conversation up in a fresh one, so the turn runs again
+/// with its message. The process's own fault: never an outage of its
+/// provider ([`outage_stop`]).
+pub(super) fn session_lost_in_process(error: &str) -> bool {
+    let first = error.lines().next().unwrap_or_default().to_ascii_lowercase();
+    prompt_session_missing(&first) || first.split_once(super::lifecycle::STREAMED_ERROR).is_some_and(|(_, said)| said.starts_with(CONNECTION_LOST_SAID))
 }
 
 /// Whether `error` (lowercase, `first` its first line) is a passing fault
@@ -2855,7 +2899,8 @@ pub(super) fn turned_away(lower: &str) -> bool {
 /// below a passing provider fault's own headline (a `502`, a cut stream)
 /// run again as that fault ([`ResumeKind::Provider`]), and are watched as
 /// its outage too once its runs again are spent. Nor is a turn its harness
-/// never answered ([`never_answered`]): a wedged process says nothing of
+/// never answered ([`never_answered`]) or whose process lost its session
+/// ([`session_lost_in_process`]): a wedged or dead process says nothing of
 /// the provider, and must not park the harness's other threads.
 pub(crate) fn outage_stop(error: &str) -> bool {
     let error = stream_chunk_headline(error).unwrap_or(error);
@@ -2872,7 +2917,7 @@ pub(crate) fn outage_stop(error: &str) -> bool {
     // A refused history is no outage: a fresh session gets past it, never
     // a wait. Below another passing cause's headline, it is that cause's.
     let refused_history = poisoned_history(first_line) || transient_resume_kind(&lower) == Some(ResumeKind::PoisonedHistory);
-    if mcp_init_failure(first_line) || local_gateway_relay_fault(&lower) || refused_history || never_answered(&lower) {
+    if mcp_init_failure(first_line) || local_gateway_relay_fault(&lower) || refused_history || never_answered(&lower) || session_lost_in_process(first_line) {
         return false;
     }
     (retryable(&lower) && !limit_of_account(&lower)) || transient_resume(&lower)
