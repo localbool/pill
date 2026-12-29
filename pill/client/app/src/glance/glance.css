@@ -121,9 +121,7 @@
 .phn .pj-gl{padding-block-end:calc(var(--u-dock) + 28px)}
 /* A project's name with no break in it wraps in its head, beside New discussion or over it. */
 .s10e.pjo>.mh>.tt{min-width:0;overflow-wrap:anywhere}
-/* "Overview" under its project's crumb is one word, never broken: a long name before it gives way to the last pixel. */
-.bd .app.r27>.main.pjo>:is(.mh,.pgh)>h1.pj-ov{min-width:max-content;white-space:nowrap}
-/* A phone's bar ends 6px in: with the bar full, the word still ends on the page's gutter. */
+/* A phone's bar ends 6px in: with the bar full, "Overview" (one word, `.u-trail-fixed`) still ends on the page's gutter. */
 .bd .app.r27.phn>.main.pjo>.pgh>h1.pj-ov{margin-inline-end:10px}
 /* On a phone the page itself scrolls, up and down alone. Everything in it fits (overview-overflow.test.mjs measures it
    unclipped); this keeps a finger from ever dragging it sideways. */

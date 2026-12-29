@@ -13,6 +13,7 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { openThread, phone, place } from "../route";
 import { ScreenTrail } from "../shell/ScreenTrail";
+import { useTrail } from "../shell/useTrail";
 import { Switch } from "@ui-sdk/solid/switch";
 import { useRows } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
@@ -221,27 +222,32 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
       </Show>
     </h2>
   );
+  /** A phone's bar: whose queue it is stands under the name, unless the project's own crumb before it says so already. */
+  const PhoneBar = (): JSX.Element => {
+    const trail = useTrail();
+    const crumbed = createMemo(() => !!project() && trail.drawn().some((c) => c.to?.screen.kind === "none" && c.to.project === project()));
+    return (
+      <header class="pgh">
+        <ScreenTrail trail={trail.drawn} />
+        <div class={{ who: true, "u-trail-fixed": crumbed() }}>
+          <h1>{t("outcomes.queue.name")}</h1>
+          <Show when={!crumbed()}>
+            <p class="sub">
+              <span>{where()}</span>
+            </p>
+          </Show>
+        </div>
+        {/* One end for the bar: the sync word and All projects side by side, never drawn over one another. */}
+        <span class="pgh-end">
+          <SyncChromeStatus />
+          {everyProject()}
+        </span>
+      </header>
+    );
+  };
   return (
     <div class="main s10h">
-      <Show
-        when={!phone()}
-        fallback={
-          <header class="pgh">
-            <ScreenTrail />
-            <div class="who">
-              <h1>{t("outcomes.queue.name")}</h1>
-              <p class="sub">
-                <span>{where()}</span>
-              </p>
-            </div>
-            {/* One end for the bar: the sync word and All projects side by side, never drawn over one another. */}
-            <span class="pgh-end">
-              <SyncChromeStatus />
-              {everyProject()}
-            </span>
-          </header>
-        }
-      >
+      <Show when={!phone()} fallback={<PhoneBar />}>
         <header class="mh">
           <ScreenTrail />
           <h1>{t("outcomes.queue.name")}</h1>

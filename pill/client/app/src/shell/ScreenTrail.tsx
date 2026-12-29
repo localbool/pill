@@ -13,7 +13,10 @@ export interface ScreenTrailProps extends Pick<CrumbsProps, "shape" | "label" | 
   frame?: TrailOptions["frame"];
   at?: TrailOptions["at"];
   here?: TrailOptions["here"];
-  /** The trail its screen reads already (`useTrail` `drawn`), for one whose title follows what is drawn: read once. */
+  /**
+   * The trail its screen reads already (`useTrail` `drawn`), for one whose title follows what is drawn: read once. With it
+   * `frame`, `at` and `here` are not read: they are the screen's own to give its `useTrail`.
+   */
   trail?: () => readonly Crumb[];
 }
 

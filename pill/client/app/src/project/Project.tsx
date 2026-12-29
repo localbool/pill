@@ -105,7 +105,7 @@ export function Project(props: { id: string }): JSX.Element {
         fallback={
           <header class={{ pgh: true, wrh: true, "ho-bar": pop }} data-under={pop && scrolled() ? "1" : undefined}>
             <ScreenTrail trail={trail.drawn} />
-            <h1 class={{ tt: true, who: true, "pj-ov": crumbed() }} id="pj-t">
+            <h1 class={{ tt: true, who: true, "u-trail-fixed": crumbed(), "pj-ov": crumbed() }} id="pj-t">
               {title()}
             </h1>
             <SyncChromeStatus />
@@ -114,7 +114,7 @@ export function Project(props: { id: string }): JSX.Element {
       >
         <div class="mh" data-trail-host>
           <ScreenTrail trail={trail.drawn} />
-          <h1 class={{ tt: true, "pj-ov": crumbed() }} id="pj-t">
+          <h1 class={{ tt: true, "u-trail-fixed": crumbed(), "pj-ov": crumbed() }} id="pj-t">
             {title()}
           </h1>
           <SyncChromeStatus />

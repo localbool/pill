@@ -28,6 +28,14 @@ html[data-u-at="phone"] .pgh.wrh[data-trail="inline"] {
   --trail-gap: 10px;
 }
 
+/* A title that is the app's own word ("Overview", "Queue", "Other") stays whole on one line: a long name before it gives
+   way to the last pixel. On the class, not on `data-trail`: a trail may stand before a name somebody wrote, which wraps. */
+.bd .app.r27 > .main > :is(.mh, .pgh) > .u-trail-fixed,
+.bd .app.r27 > .main > .pgh > .u-trail-fixed > h1 {
+  min-width: max-content;
+  white-space: nowrap;
+}
+
 /* ── A thread's and a run's: a row over the title ──────────────────────────────────────────────────────────────────
    A finger's title keeps its 44px press, moved down: 4px over its first line and the rest under its last, so it never
    lies over a crumb. The quiet line stands right under the words, over what the press leaves there. */

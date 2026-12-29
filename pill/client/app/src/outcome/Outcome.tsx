@@ -980,7 +980,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           <div class="main nar s10e" ref={(el: HTMLDivElement) => kept(el)}>
             <header class="pgh wrh u-trail-h">
               <ScreenTrail shape={isOther() ? "inline" : "stacked"} />
-              <h1 class="tt who u-trail-who" tabindex="-1" title={title()}>
+              <h1 class={{ tt: true, who: true, "u-trail-who": true, "u-trail-fixed": isOther() }} tabindex="-1" title={title()}>
                 {title()}
               </h1>
               <SyncChromeStatus />

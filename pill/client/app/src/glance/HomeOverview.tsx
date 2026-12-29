@@ -16,7 +16,7 @@ export function HomeOverview(): JSX.Element {
     <div class="main nar dk s10e pjo" aria-labelledby="ho-t" onScroll={(e) => setUnder(e.currentTarget.scrollTop > 2)}>
       <header class="pgh wrh ho-bar" data-under={under() ? "1" : undefined}>
         <ScreenTrail />
-        <h1 class="tt who" id="ho-t">
+        <h1 class="tt who u-trail-fixed pj-ov" id="ho-t">
           {t("common.overview")}
         </h1>
         <SyncChromeStatus />
