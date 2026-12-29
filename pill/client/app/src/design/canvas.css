@@ -306,8 +306,8 @@
 /* ANSI colours: the 16 named ones, per mode, readable on --ground. */
 :root{--a0:#5A5C54;--a1:#FF6B6B;--a2:#4FD18B;--a3:#E7C35A;--a4:#6AA8FF;--a5:#D78BFF;--a6:#4FD1D9;--a7:#D6D6D0;--a8:#8A8C83;--a9:#FF8F8F;--a10:#7BE3A9;--a11:#F2D67E;--a12:#93C0FF;--a13:#E5AEFF;--a14:#7BE3EA;--a15:#F4F4F1}
 :root[data-mode=paper]{--a0:#2A2B27;--a1:#C0182A;--a2:#1A6B3A;--a3:#7A6512;--a4:#1D5FC2;--a5:#8E3AB8;--a6:#0C6F78;--a7:#5A5C54;--a8:#666861;--a9:#951724;--a10:#185530;--a11:#605112;--a12:#1A4C96;--a13:#6F308E;--a14:#0E585E;--a15:#121311}
-/* Light's sixteen are all deep, so words on one of them are the page's own tone, unless the program gave them a hue */
-:root[data-mode=paper] .jop :is(.b0,.b1,.b2,.b3,.b4,.b5,.b6,.b7,.b8,.b9,.b10,.b11,.b12,.b13,.b14,.b15):not(.f1,.f2,.f3,.f4,.f5,.f6,.f9,.f10,.f11,.f12,.f13,.f14){color:var(--ground)}
+/* Light's sixteen are all deep, so words on one of them are the page's own tone, whatever hue the program gave them: no hue reads on another */
+:root[data-mode=paper] .jop :is(.b0,.b1,.b2,.b3,.b4,.b5,.b6,.b7,.b8,.b9,.b10,.b11,.b12,.b13,.b14,.b15){color:var(--ground)}
 .jop .f0{color:var(--a0)}.jop .f1{color:var(--a1)}.jop .f2{color:var(--a2)}.jop .f3{color:var(--a3)}.jop .f4{color:var(--a4)}.jop .f5{color:var(--a5)}.jop .f6{color:var(--a6)}.jop .f7{color:var(--a7)}
 .jop .f8{color:var(--a8)}.jop .f9{color:var(--a9)}.jop .f10{color:var(--a10)}.jop .f11{color:var(--a11)}.jop .f12{color:var(--a12)}.jop .f13{color:var(--a13)}.jop .f14{color:var(--a14)}.jop .f15{color:var(--a15)}
 .jop .b0{background:var(--a0)}.jop .b1{background:var(--a1)}.jop .b2{background:var(--a2)}.jop .b3{background:var(--a3)}.jop .b4{background:var(--a4)}.jop .b5{background:var(--a5)}.jop .b6{background:var(--a6)}.jop .b7{background:var(--a7)}

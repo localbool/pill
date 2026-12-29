@@ -285,11 +285,10 @@ test("a command's output in Light: each of the sixteen 4.5:1 on ground and panel
   for (let i = 1; i <= 6; i++) assert.equal(a[i + 8], C.mix(a[i], L.text, 0.25), `--a${i + 8}`);
 });
 
-test("a command's output in Light: words on any of the sixteen fills are the page's own tone, unless the program gave them a hue", () => {
-  const rule = sheetOf("design/canvas.css").match(/:root\[data-mode=paper\] \.jop :is\(([^)]*)\):not\(([^)]*)\)\{color:var\(--ground\)\}/);
-  assert.ok(rule, "the rule is there");
+test("a command's output in Light: words on any of the sixteen fills are the page's own tone, whatever hue the program gave them", () => {
+  const rule = sheetOf("design/canvas.css").match(/:root\[data-mode=paper\] \.jop :is\(([^)]*)\)\{color:var\(--ground\)\}/);
+  assert.ok(rule, "the rule is there, with no exception");
   assert.deepEqual(rule[1].split(","), Array.from({ length: 16 }, (_, i) => `.b${i}`));
-  assert.deepEqual(rule[2].split(","), [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14].map((i) => `.f${i}`));
 });
 
 test("Terminal: a zoom of its own stays; without one it follows the code size", async () => {
