@@ -729,11 +729,15 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     await accent("1:0", "top", 2, "A2:F2 picked");
   });
 
+  // The active cell of a range has its own thinner lines, and the range's in its ::after.
   on("in High Contrast every side of the ring is drawn in the text's own colour, a copied cell's too", async (p, at) => {
     await p.open("plain");
     await p.page.emulateMedia({ forcedColors: "active" });
     const sides = () => p.run(`(() => { const s = document.createElement('i'); s.style.color = 'CanvasText'; ${WRAP}.append(s); const ink = getComputedStyle(s).color; s.remove();
-      return [...${WRAP}.querySelectorAll('td>.dlv-sel')].flatMap((e) => { const c = getComputedStyle(e), at = e.dataset.ring.split(' '); return ['top', 'right', 'bottom', 'left'].flatMap((k) => { const on = at.includes(k[0]), w = parseFloat(c['border-' + k + '-width']); return w === (on ? 2 : at.includes('at') ? 1 : 0) && (!w || c['border-' + k + '-color'] === ink) ? [] : [[e.parentElement.dataset.cell, e.dataset.ring, k, w, c['border-' + k + '-color'], ink].join(' ')]; }); }); })()`);
+      return [...${WRAP}.querySelectorAll('td>.dlv-sel')].flatMap((e) => { const at = e.dataset.ring.split(' '), split = at.includes('at') && !at.includes('one'), own = getComputedStyle(e), over = getComputedStyle(e, '::after');
+        return ['top', 'right', 'bottom', 'left'].flatMap((k) => { const on = at.includes(k[0]), c = on && split ? over : own, w = parseFloat(c['border-' + k + '-width']), hue = c['border-' + k + '-color'];
+          const once = !split || parseFloat((on ? own : over)['border-' + k + '-width']) === 0;
+          return once && w === (on ? 2 : at.includes('at') ? 1 : 0) && (!w || (hue === ink && c['border-' + k + '-style'] === 'solid')) ? [] : [[e.parentElement.dataset.cell, e.dataset.ring, k, w, hue, ink].join(' ')]; }); }); })()`);
     await press(p, "1:1");
     await press(p, "3:3", true);
     assert.deepEqual(await sides(), [], `${at}: B2:D4`);
