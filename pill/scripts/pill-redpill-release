@@ -131,7 +131,10 @@
 #                         with PILL_MACOS_SIGN_IDENTITY set is signed so even
 #                         without it. Either way build-release.sh is given
 #                         PILL_MACOS_SIGN_IDENTITY and PILL_MACOS_SIGN_TIMESTAMP=1
-#                         (a secure timestamp, as notarization needs), so the
+#                         (a secure timestamp, as notarization needs), and
+#                         signs the Isolated VM's helpers and libkrun with it
+#                         too, and checks that no program it packed is left
+#                         ad hoc (check-macos-signatures.sh), so the
 #                         node's app keeps its permissions from one Redpill
 #                         release to the next (a node signed by a team takes
 #                         only a release its signature requirement accepts).
@@ -2323,6 +2326,9 @@ macos_leg() {
     # Ad hoc, and no timestamp: the same bytes on every rebuild.
     unset PILL_MACOS_SIGN_IDENTITY PILL_MACOS_SIGN_TIMESTAMP
   fi
+  # Never the operator's shell's own for the Isolated VM's helpers: they are
+  # signed as the rest, so ad hoc when it is.
+  unset PILL_VM_SIGN_IDENTITY PILL_VM_SIGN_TIMESTAMP
   # Never one inherited from the operator's shell: a build that leaves out
   # the VM's helpers or libkrun is an --allow-missing dry run's alone.
   if [ "$allow_missing" = 1 ]; then export PILL_PACKAGE_ALLOW_MISSING=1; else unset PILL_PACKAGE_ALLOW_MISSING; fi

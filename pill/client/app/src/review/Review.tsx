@@ -27,6 +27,8 @@ import { pageKindOf, pageViewId } from "../asks/pageKind";
 import { HtmlView } from "../viz/HtmlView";
 import { cleanHtml, elementAt, heldBy, keyStyles, quoteText, selectorOf } from "./marks";
 import { raisesKeyboard } from "../shell/focusBack";
+import "../i18n/catalogs/en/review";
+import { t } from "../i18n/t";
 
 /**
  * A page of the record. `project`: the project the page belongs to, whose wiki's pictures it draws (none: only
@@ -345,7 +347,7 @@ function Stage(props: { open: Open }): JSX.Element {
     if (draft() && notes().length) props.open.after?.();
   };
   const open = () => notes().filter((n) => n.state === "open").length;
-  const place = (n: Shown) => (pageSink() ? placeWords(n) : n.anchor ? notePlace(n.anchor, n.title) : "Whole deliverable");
+  const place = (n: Shown) => (pageSink() ? placeWords(n) : n.anchor ? notePlace(n.anchor, n.title) : t("review.review.wholeDeliverable"));
   return (
     <>
       <header class="rvh">
@@ -353,10 +355,10 @@ function Stage(props: { open: Open }): JSX.Element {
         <Show when={canNote() && kind() === "markdown"}>
           <button type="button" class={{ btn: true, ton: !noting(), pri: noting() }} aria-pressed={noting() ? "true" : "false"} onClick={toggle}>
             <Ic i="i-note" class="ic s" />
-            {noting() ? "Done" : "Add notes"}
+            {noting() ? t("review.review.done") : t("review.review.addNotes")}
           </button>
         </Show>
-        <button type="button" class="ib" aria-label="Close" onClick={done}>
+        <button type="button" class="ib" aria-label={t("review.review.close")} onClick={done}>
           <Ic i="i-x" />
         </button>
       </header>
@@ -381,8 +383,8 @@ function Stage(props: { open: Open }): JSX.Element {
               {/* As for Markdown: a note on the whole deliverable is the page's own (a draft or an ask takes one on an element). */}
               <Show when={pageSink() && !pending()}>
                 <div class="rvsk">
-                  <button type="button" class="btn ghost" onClick={() => setPending({ anchor: null, where: "The whole deliverable" })}>
-                    Note on the whole deliverable
+                  <button type="button" class="btn ghost" onClick={() => setPending({ anchor: null, where: t("review.review.wholeDeliverable2") })}>
+                    {t("review.review.noteWholeDeliverable")}
                   </button>
                 </div>
               </Show>
@@ -397,8 +399,8 @@ function Stage(props: { open: Open }): JSX.Element {
                 <PickPage content={s().content} id="rv-pg" on={noting() && !pending()} onPick={pick} marks={notes()} project={s().project} still />
                 <Show when={noting() && !pending()}>
                   <div class="rvsk">
-                    <button type="button" class="btn ghost" onClick={() => setPending({ anchor: null, where: "The whole deliverable" })}>
-                      Note on the whole deliverable
+                    <button type="button" class="btn ghost" onClick={() => setPending({ anchor: null, where: t("review.review.wholeDeliverable2") })}>
+                      {t("review.review.noteWholeDeliverable")}
                     </button>
                   </div>
                 </Show>
@@ -417,7 +419,7 @@ function Stage(props: { open: Open }): JSX.Element {
         </p>
       </Show>
       <Show when={notes().length > 0}>
-        <ol class="anl rvl" aria-label="Notes">
+        <ol class="anl rvl" aria-label={t("review.review.notes")}>
           <For each={notes()}>
             {(n) => (
               <li class={{ done: n.state !== "open" }}>
@@ -432,7 +434,7 @@ function Stage(props: { open: Open }): JSX.Element {
                   </Show>
                 </span>
                 <Show when={n.state === "open"}>
-                  <button type="button" class="ib" data-tip={pageSink() ? "Dismiss" : "Remove"} aria-label={pageSink() ? `Dismiss note ${n.n}` : `Remove note ${n.n}`} onClick={() => void remove(n)}>
+                  <button type="button" class="ib" data-tip={pageSink() ? t("review.review.dismiss") : t("review.review.remove")} aria-label={pageSink() ? t("review.review.dismissNote", { n: n.n }) : t("review.review.removeNote", { n: n.n })} onClick={() => void remove(n)}>
                     <Ic i="i-x" class="ic s" />
                   </button>
                 </Show>
@@ -443,10 +445,10 @@ function Stage(props: { open: Open }): JSX.Element {
       </Show>
       <footer class="rvft">
         <Show when={notes().length > 0}>
-          <span class="q num">{pageSink() ? (open() === 1 ? "1 open note" : `${open()} open notes`) : notes().length === 1 ? "1 note" : `${notes().length} notes`}</span>
+          <span class="q num">{pageSink() ? (open() === 1 ? t("review.review.n1OpenNote") : t("review.review.openNotes", { open: open() })) : notes().length === 1 ? t("review.review.n1Note") : t("review.review.notes2", { n: notes().length })}</span>
         </Show>
         <button type="button" class="btn pri" onClick={done}>
-          Done
+          {t("review.review.done")}
         </button>
       </footer>
     </>

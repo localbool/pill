@@ -6,9 +6,12 @@
 
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { Ic, ago, now } from "../ui";
+import { Ic, now } from "../ui";
+import { agoSaid } from "./agoSaid";
 import { FILTER_FIELD_FROM, assetFilters, assetsLabel, filterAssets } from "./threadAssetsModel";
 import type { Asset, AssetCategory, AssetFilter } from "./threadAssetsModel";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "./thread-ergonomics.css";
 
 const ICON: Readonly<Record<AssetCategory, string>> = { deliverable: "i-doc", chart: "i-chart", pdf: "i-doc", image: "i-image", file: "i-clip" };
@@ -27,7 +30,7 @@ export function ThreadAssetsButton(props: { count: number; open: boolean; onPres
       aria-label={assetsLabel(props.count)}
       aria-pressed={props.open ? "true" : "false"}
       aria-controls={props.open ? props.controls : undefined}
-      title="Deliverables and files"
+      title={t("thread.assets.title")}
       onClick={(e) => props.onPress(e)}
     >
       <Ic i="i-folder" />
@@ -59,14 +62,14 @@ export function ThreadAssetsDrawer(props: ThreadAssetsDrawerProps): JSX.Element 
     <div class="lnp-in te-in">
       <div class="lnp-hd te-hd">
         <h2 class="lnp-t te-t" tabindex="-1">
-          Deliverables and files
+          {t("thread.assets.title")}
         </h2>
-        <button type="button" class="ib te-x" aria-label="Close deliverables and files" title="Close" onClick={() => props.onClose()}>
+        <button type="button" class="ib te-x" aria-label={t("thread.assets.closeAll")} title={t("thread.assets.close")} onClick={() => props.onClose()}>
           <Ic i="i-x" class="ic s" />
         </button>
       </div>
       <Show when={pills().length > 2}>
-        <div class="te-fl" data-scroll-x="" role="toolbar" aria-label="Show">
+        <div class="te-fl" data-scroll-x="" role="toolbar" aria-label={t("thread.assets.show")}>
           <For each={pills()} keyed={(p) => p.id}>
             {(p) => (
               <button type="button" class="te-pill" aria-pressed={shownFilter() === p().id ? "true" : "false"} onClick={() => setFilter(p().id)}>
@@ -80,12 +83,12 @@ export function ThreadAssetsDrawer(props: ThreadAssetsDrawerProps): JSX.Element 
       <Show when={fieldOn()}>
         <div class="te-qw">
           <Ic i="i-search" class="ic s te-qi" />
-          <input class="te-q" type="search" placeholder="Filter" aria-label="Filter deliverables and files" spellcheck="false" autocorrect="off" autocomplete="off" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
+          <input class="te-q" type="search" placeholder={t("thread.assets.filter")} aria-label={t("thread.assets.filterAll")} spellcheck="false" autocorrect="off" autocomplete="off" value={query()} onInput={(e) => setQuery(e.currentTarget.value)} />
         </div>
       </Show>
       <div class="lnp-bd te-bd">
-        <Show when={rows().length > 0} fallback={<p class="te-none">No matches</p>}>
-          <ul class="te-list" aria-label="Deliverables and files">
+        <Show when={rows().length > 0} fallback={<p class="te-none">{t("thread.assets.noMatches")}</p>}>
+          <ul class="te-list" aria-label={t("thread.assets.title")}>
             <For each={rows()} keyed={(a) => a.key}>
               {(a) => (
                 <li class="te-r" data-category={a().category}>
@@ -97,13 +100,13 @@ export function ThreadAssetsDrawer(props: ThreadAssetsDrawerProps): JSX.Element 
                         <span class="te-tk">{a().type}</span>
                         <For each={a().tokens}>{(t) => <span class="te-tk num">{t}</span>}</For>
                         <Show when={a().at > 0}>
-                          <span class="te-tk te-ago num">{ago(a().at, now())}</span>
+                          <span class="te-tk te-ago num">{agoSaid(a().at, now())}</span>
                         </Show>
                       </span>
                     </span>
                   </button>
                   <Show when={props.canJump(a())}>
-                    <button type="button" class="ib te-rj" aria-label={`Jump to turn, ${a().name}`} title="Jump to turn" onClick={() => props.onJump(a())}>
+                    <button type="button" class="ib te-rj" aria-label={t("thread.assets.jumpNamed", { name: a().name })} title={t("thread.assets.jump")} onClick={() => props.onJump(a())}>
                       <Ic i="i-go" class="ic s" />
                     </button>
                   </Show>

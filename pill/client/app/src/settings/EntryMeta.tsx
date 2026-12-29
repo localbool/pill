@@ -4,20 +4,23 @@
 
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { kindWord } from "./addModels";
 import type { AddEntry } from "./addModels";
 import "../design/add-models.css";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 /** Nothing at all where none of it is known. `tier` or `context` false: that is said elsewhere (over the rows, at their end). */
 export function EntryMeta(props: { e: Pick<AddEntry, "origins" | "caps" | "context" | "available">; tier?: boolean; context?: boolean }): JSX.Element {
   const tiers = () => (props.tier === false ? [] : props.e.origins);
-  const words = () => [...props.e.caps, ...(props.e.context && props.context !== false ? [props.e.context] : [])];
+  const words = () => [...props.e.caps.map(kindWord), ...(props.e.context && props.context !== false ? [props.e.context] : [])];
   return (
     <Show when={tiers().length || words().length || !props.e.available}>
       <span class="ms-says">
         <Show when={!props.e.available}>
-          <span class="ms-tok ms-off">Unavailable</span>
+          <span class="ms-tok ms-off">{t("settings.places.unavailable")}</span>
         </Show>
-        <For each={tiers()}>{(t) => <span class="u-chip">{t}</span>}</For>
+        <For each={tiers()}>{(k) => <span class="u-chip">{kindWord(k)}</span>}</For>
         {/* One part of the line: with no room beside the chips it goes under them whole, never its last word alone. */}
         <Show when={words().length}>
           <span class="ms-words">

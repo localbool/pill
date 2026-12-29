@@ -214,6 +214,10 @@ fn check_in(
             if name == EventKind::DeviceSeen.as_str() {
                 return invalid(format!("a routine never runs on `{name}`: it says only when a device was last connected"));
             }
+            // Nor by a machine's, written as often.
+            if name == EventKind::NodeSeen.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only when a machine was last connected"));
+            }
             // Nor by a draft kept or let go: that is told to its member's own
             // screens alone.
             if name.starts_with("composer_draft.") {
@@ -2051,6 +2055,11 @@ pub(crate) fn set_state(ctx: &mut Ctx, a: &OnRoutine, state: RoutineState, kind:
         if let Some(watch) = &mut row.watch {
             *watch = RoutineWatchHealth { updated_at: ctx.now, ..Default::default() };
         }
+    }
+    // In test, it is live no more: turned off from there, it reads as one
+    // that never ran (`hub::may_delegate_routine_placement`).
+    if state == RoutineState::Test {
+        row.since_on = 0;
     }
     if !matches!(state, RoutineState::On | RoutineState::Test) {
         // Off, what was folded into its next run is dropped.
@@ -3973,7 +3982,9 @@ fn end_run(ctx: &mut Ctx, a: &RunEnd, outcome: Option<RoutineRunOutcome>, counts
         }
         _ => {}
     }
-    if matches!(result, RunResult::Ok | RunResult::Failed) && !infra {
+    // One started live that ends once its routine is in test never counts:
+    // the test began it over ([`set_state`]).
+    if matches!(result, RunResult::Ok | RunResult::Failed) && !infra && row.state != RoutineState::Test {
         row.since_on += 1;
     }
     let mut ended: Option<String> = None;

@@ -10,11 +10,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const PLUGINS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../plugins/integrations");
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -74,10 +74,10 @@ test("Link's sign-in says phrase on every line it draws, never code: the guidanc
   // Each Link line, as the sheet draws it with `link` true.
   for (const w of [
     "`Pill asks ${who} for a verification phrase, which you approve on its sign-in page.`",
-    'const word = link ? "phrase" : page ? "sign-in link" : "code";',
+    'const word = () => (link ? "phrase" : page ? "sign-in link" : "code");',
     'const does = () => (link ? "approve" : page ? "open" : filled() ? "confirm" : "enter");',
-    "has not handed the ${word} over yet",
-    "${does()} it there",
+    "has not handed the {word()} over yet",
+    "{does()} it there",
     "aria-label={link ? `Phrase for ${x.entry.name}` : `Code for ${x.entry.name}`}",
     "${cap(does())} it on ${x.entry.name}'s sign-in page",
     'x.say(link ? "Phrase ready" : "Code ready")',
@@ -208,7 +208,7 @@ test("the wallet goes through api.ts alone, by the owner's calls, never an agent
   for (const f of ["settings/integrations/StripeLinkWallet.tsx", "settings/integrations/stripeLink.ts", "asks/SpendApprovalPart.tsx", "asks/spendApproval.ts", "design/stripe-link.css"]) {
     assert.ok(!code(f).includes("·"), `${f} draws no mid-dot`);
   }
-  const disk = asEnglish(readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8"));
+  const disk = asEnglish(readFileSync(resolve(SRC, "../../sync/src/disk.ts"), "utf8"), {}, AS_MARKUP);
   assert.ok(disk.includes('"integration.wallet_update"') && disk.includes('"integration.spend_check"'), "never kept in the outbox");
 });
 

@@ -7,6 +7,10 @@
 // it locks itself. The chrome pill says the paid cloud sessions alone: a vault is never on it (it locks itself per its
 // secret lease, dec_01MABF7QFWH76ANC4TTM7CNTP8).
 
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
+import "../i18n/catalogs/en/threadBoot";
+
 export type SessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
 export type SessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
 
@@ -59,14 +63,22 @@ export interface ShownFrame {
 /** The kind's short name, as the chrome says it. */
 export const KIND_NAME: Readonly<Record<SessionKind, string>> = {
   // The chrome's short words (spec 3.1); the popover says each session's own label (the hub's `Android Emulator`).
-  run_cloud_ios: "iOS Sim",
-  run_cloud_android: "Android Sim",
-  browser_use_cloud: "Cloud Browser",
-  vault_unlock: "Vault",
+  get run_cloud_ios() {
+    return t("threadBoot.live.iosSim");
+  },
+  get run_cloud_android() {
+    return t("threadBoot.live.androidSim");
+  },
+  get browser_use_cloud() {
+    return t("threadBoot.live.cloudBrowser");
+  },
+  get vault_unlock() {
+    return t("threadBoot.live.vault");
+  },
 };
 
 /** A kind a newer hub knows and this client does not: named plainly, never dropped. */
-export const kindName = (kind: string): string => KIND_NAME[kind as SessionKind] ?? "Session";
+export const kindName = (kind: string): string => KIND_NAME[kind as SessionKind] ?? t("threadBoot.live.session");
 
 /** The kinds whose screen is a phone's: drawn upright, fitted whole (`object-fit: contain`). */
 export const isDevice = (kind: string): boolean => kind === "run_cloud_ios" || kind === "run_cloud_android";
@@ -84,8 +96,8 @@ export const isChromeSession = (s: Pick<SessionRow, "kind">): boolean => !isVaul
 export const chromeSessions = <T extends Pick<SessionRow, "kind">>(rows: readonly T[]): T[] => rows.filter(isChromeSession);
 
 /** The one action, and its word while it is on its way. */
-export const actionWord = (kind: string): "Lock" | "Stop" => (isVault(kind) ? "Lock" : "Stop");
-export const pendingWord = (kind: string): "Locking" | "Stopping" => (isVault(kind) ? "Locking" : "Stopping");
+export const actionWord = (kind: string): string => (isVault(kind) ? t("threadBoot.live.lock") : t("threadBoot.live.stop"));
+export const pendingWord = (kind: string): string => (isVault(kind) ? t("threadBoot.live.locking") : t("threadBoot.live.stopping"));
 
 /**
  * Still holding something the member pays for or left open: shown. A stop that failed stays shown (the provider may
@@ -96,8 +108,9 @@ export const isLive = (s: Pick<SessionRow, "state">): boolean => s.state === "ac
 /** A stop the provider did not take: the session may still run. */
 export const isFailed = (s: Pick<SessionRow, "state">): boolean => s.state === "teardown_failed";
 
-/** The token a failed session shows beside its timer. */
+/** The token a failed session shows beside its timer. In English; `failedWord` is what is drawn. */
 export const FAILED_WORD = "Failed";
+export const failedWord = (): string => t("threadBoot.live.failed");
 
 /**
  * The stops pressed and still on their way: a press holds only while the row is in the state it was pressed in. The
@@ -128,10 +141,10 @@ export function threadScreens(rows: readonly SessionRow[], thread: string): Sess
 /** A span as the chrome says it: `0m` to `59m`, then `1h 4m`; never negative. */
 export function spanWords(ms: number): string {
   const m = Math.max(0, Math.floor((Number.isFinite(ms) ? ms : 0) / 60_000));
-  if (m < 60) return `${m}m`;
+  if (m < 60) return t("threadBoot.media.spanM", { m: String(m) });
   const h = Math.floor(m / 60);
   const r = m % 60;
-  return r ? `${h}h ${r}m` : `${h}h`;
+  return r ? t("threadBoot.media.spanHm", { h: String(h), m: String(r) }) : t("threadBoot.media.spanH", { h: String(h) });
 }
 
 /** A session's timer: a vault's time left until it locks itself, else how long it has run. */
@@ -153,12 +166,12 @@ export function chromeName(s: Pick<SessionRow, "kind">): string {
 }
 
 /** Each kind's plural, as a count of several of one kind says it. */
-const KIND_PLURAL: Readonly<Record<SessionKind, string>> = {
-  run_cloud_ios: "iOS Sims",
-  run_cloud_android: "Android Sims",
-  browser_use_cloud: "Browsers",
-  vault_unlock: "Vaults",
-};
+const KIND_PLURAL = {
+  run_cloud_ios: "threadBoot.live.iosSims",
+  run_cloud_android: "threadBoot.live.androidSims",
+  browser_use_cloud: "threadBoot.live.browsers",
+  vault_unlock: "threadBoot.live.vaults",
+} as const satisfies Record<SessionKind, Key>;
 
 /**
  * What several sessions are called together: all of one kind by its plural (`2 iOS Sims`, `3 Browsers`, `2 Vaults`),
@@ -167,15 +180,16 @@ const KIND_PLURAL: Readonly<Record<SessionKind, string>> = {
  */
 export function summaryName(live: readonly Pick<SessionRow, "kind">[]): string {
   const n = live.length;
+  const many = String(n);
   if (n === 0) return "";
   if (n === 1) return chromeName(live[0]!);
   const kinds = new Set(live.map((s) => s.kind));
   if (kinds.size === 1) {
     const plural = KIND_PLURAL[live[0]!.kind as SessionKind];
-    if (plural) return `${n} ${plural}`;
+    if (plural) return t(plural, { n: many });
   }
-  if (live.every((s) => isDevice(s.kind))) return `${n} Devices`;
-  return `${n} Live`;
+  if (live.every((s) => isDevice(s.kind))) return t("threadBoot.live.devices", { n: many });
+  return t("threadBoot.live.live", { n: many });
 }
 
 /** A kind's outline icon: a phone for a simulator, a globe for a browser, a lock for a vault, a cloud for any other. */
@@ -200,9 +214,9 @@ export function summaryIcon(live: readonly Pick<SessionRow, "kind">[]): "i-phone
 }
 
 /** The list's one action for all of them, and its word on its way: `Lock all` when every one is a vault. */
-export function bulkWords(live: readonly Pick<SessionRow, "kind">[]): { action: "Stop all" | "Lock all"; pending: "Stopping" | "Locking" } {
+export function bulkWords(live: readonly Pick<SessionRow, "kind">[]): { action: string; pending: string } {
   const vaults = live.length > 0 && live.every((s) => isVault(s.kind));
-  return vaults ? { action: "Lock all", pending: "Locking" } : { action: "Stop all", pending: "Stopping" };
+  return vaults ? { action: t("threadBoot.live.lockAll"), pending: t("threadBoot.live.locking") } : { action: t("threadBoot.live.stopAll"), pending: t("threadBoot.live.stopping") };
 }
 
 /** What the chrome pill says: one session by its name and its timer; more by what they are together. */
@@ -213,10 +227,10 @@ export interface ChromeSummary {
   /** Its leading outline icon (`summaryIcon`). */
   icon: string;
   /** One session alone: its action (in its thread, never on the pill). Several: the list holds each one's. */
-  action: "Stop" | "Lock" | null;
+  action: string | null;
   /** The list's action for all of them (`Stop all`, `Lock all`) and its word while it is on its way. */
-  bulk: "Stop all" | "Lock all";
-  bulkPending: "Stopping" | "Locking";
+  bulk: string;
+  bulkPending: string;
   pending: boolean;
   /** How many stops failed: one alone says `Failed`; several say it in the list. */
   failed: number;
@@ -260,7 +274,7 @@ export interface PopRow {
   kindWord: string;
   icon: string;
   timer: string;
-  action: "Stop" | "Lock";
+  action: string;
   pending: boolean;
   failed: boolean;
   /** The scrubbed reason a stop failed, for a title alone. */

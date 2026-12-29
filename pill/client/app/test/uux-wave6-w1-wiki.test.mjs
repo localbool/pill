@@ -137,6 +137,7 @@ test("Wiki 2: the wiki's words draw no Copy of the renderer's; the kit's Copy co
   const controls = words.slice(words.indexOf("function CodeControls"), words.indexOf("export function markCode"));
   assert.match(controls, /<WrapButton wrapped=\{on\} onToggle=\{toggle\} \/>/);
   assert.match(controls, /<CopyButton text=\{[^}]*\} label="Copy code" say=\{props\.say\} \/>/);
+  assert.match(read("i18n/catalogs/en/threadBoot.ts"), /"md\.copyCode": "Copy code"/);
   // Wrap is kept by the block's place, and said again on every paint.
   assert.match(mark, /block\.toggleAttribute\("data-wrap", wrapped\)/);
   assert.doesNotMatch(mark.replace(/runWithOwner\(owner, \(\) => render\(/, ""), /\brender\(/);
@@ -223,6 +224,7 @@ test("Wiki 2: a wide table scrolls inside its own frame, never the page", () => 
   has(rule(wikiCss, ".wk .wk-md.pz-w .pz-tw [data-markdown=th]"), "color", "var(--u-text-2)");
   // The box takes the keyboard only once it is wider than the pane, named as a table (shared with replies).
   assert.match(words, /export function focusScroller\(box: HTMLElement, name = "Scrollable table"\)/);
+  assert.match(read("i18n/catalogs/en/threadBoot.ts"), /"md\.scrollableTable": "Scrollable table"/);
 });
 
 test("Wiki 2: a picture and a diagram sit in the flat panel frame; a wide diagram scrolls inside it, and opens larger", () => {

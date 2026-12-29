@@ -5,6 +5,8 @@
 
 import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
 import { useModel } from "../model";
 import { send, useRow } from "../sync";
 import { droppedHere, predictedHere } from "../thread/pending";
@@ -99,7 +101,7 @@ export function PlayAloud(props: { text: () => string; thread?: string; from?: S
     <Show when={canSpeak()}>
       <Switch
         fallback={
-          <button type="button" class={{ ib: true, plb: true, on: reading() }} aria-label={reading() ? "Stop reading" : (props.label ?? "Read aloud")} aria-pressed={reading() ? "true" : "false"} title={reading() ? "Stop reading" : (props.label ?? "Read aloud")} onClick={play}>
+          <button type="button" class={{ ib: true, plb: true, on: reading() }} aria-label={reading() ? t("voice.aloud.stop") : (props.label ?? t("voice.aloud.read"))} aria-pressed={reading() ? "true" : "false"} title={reading() ? t("voice.aloud.stop") : (props.label ?? t("voice.aloud.read"))} onClick={play}>
             <Ic i={reading() ? "i-stop" : "i-speak"} class={reading() ? "ic s sq" : "ic s"} />
           </button>
         }
@@ -108,13 +110,13 @@ export function PlayAloud(props: { text: () => string; thread?: string; from?: S
           {/* Only the words are a live region (never the clock, nor Send and Cancel: a control in one is never made inert
               behind a modal). */}
           <span class="pll">
-            <span class="plt" role="status" aria-live="polite">{writing() ? "Writing it down" : "Listening"}</span>
+            <span class="plt" role="status" aria-live="polite">{t(writing() ? "voice.aloud.writing" : "voice.aloud.listening")}</span>
             <Show when={listening()}>
               <span class="q num">{clock(now() - since())}</span>
               <button type="button" class="btn pri" onClick={() => stop()}>
-                Send
+                {t("voice.aloud.send")}
               </button>
-              <button type="button" class="ib" aria-label="Cancel" onClick={() => cancel()}>
+              <button type="button" class="ib" aria-label={t("voice.aloud.cancel")} onClick={() => cancel()}>
                 <Ic i="i-x" class="ic s" />
               </button>
             </Show>

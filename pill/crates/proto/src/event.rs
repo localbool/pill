@@ -222,6 +222,11 @@ event_kinds! {
     /// on. Said so every screen is sent the row; nothing announces it, and
     /// no routine runs on it.
     DeviceSeen => "device.seen",
+    /// The machine it runs on was said, or taken away: `{node}`.
+    DeviceNodeSet => "device.node_set",
+    /// A machine connected, left, or is still connected: the time on its row
+    /// moved on. Said as `device.seen` is, for the same screens alone.
+    NodeSeen => "node.seen",
 
     ProjectCreated => "project.created",
     ProjectRenamed => "project.renamed",

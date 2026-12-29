@@ -36,6 +36,9 @@ import { FailoverBadge, FailoverOrder } from "./FailoverBadge";
 import { effectivePickerReaching } from "../settings/threadReach";
 import { AgentManagedPill, useExecEnv } from "./ExecBadge";
 import { afterFonts } from "../md/codeStop";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
+import type { Key } from "../i18n/types";
 
 export { withModel, withPlace } from "./pickRows";
 
@@ -97,6 +100,16 @@ function PlaceWords(props: { label: string; hint?: string; chain: FailoverChain 
     </Show>
   );
 }
+
+/** What the hub's groups of targets are called, by its own name for each. */
+const GROUP_SAYS = { "Sandbox providers": "composer.place.sandboxes", "Isolated VMs on machines": "composer.place.vms", "Machines (direct)": "composer.place.machines" } as const satisfies Record<string, Key>;
+const groupSaid = (name: string): string => (Object.hasOwn(GROUP_SAYS, name) ? t(GROUP_SAYS[name as keyof typeof GROUP_SAYS]) : name);
+/** What the hub adds to a machine's name for its Isolated VM. */
+const VM_SUFFIX = ", Isolated VM";
+/** A target's words as they are drawn: the names in them as they are, the rest in the app's language. */
+const targetSaid = (words: string): string =>
+  words === LOST_TARGET ? t("composer.place.lost") : words.endsWith(VM_SUFFIX) ? t("composer.place.vmOf", { name: words.slice(0, -VM_SUFFIX.length) }) : words;
+const hintSaid = (available: boolean): string | undefined => (available ? undefined : t("composer.place.unavailable"));
 
 /** Each open place sheet's mark on its own panel, so the page hold knows what may still scroll. */
 let pickers = 0;
@@ -206,12 +219,12 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // A place's room: how many more threads it takes now (board 16a: "1 free").
   const running = d.running;
   const room = (p: Row) => {
-    if (p.state !== "on") return cap(str(p.state));
+    if (p.state !== "on") return p.state === "off" ? t("composer.place.off") : cap(str(p.state));
     const one = m.places().length === 1;
     // As the hub counts its slots: a top-level assistant main thread takes none of a place's room.
     const own = str(m.workspace()?.assistant_thread) || null;
     const busy = running().filter((t) => t && (t.place === p.id || (!t.place && one)) && takesPlaceRoom(t, own)).length;
-    return `${Math.max(0, Number(p.at_once ?? 0) - busy)} free`;
+    return t("composer.place.free", { n: String(Math.max(0, Number(p.at_once ?? 0) - busy)) });
   };
   // The places a thread can be pinned to: those in its reach.
   const pickable = () => m.places().filter((p) => inReach(p));
@@ -260,10 +273,10 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
     return showPlacePicker(known, pickable(), props.value.target, props.value.place);
   };
   const places = () => (
-    <Listbox class="pkl" aria-label="Place" value={props.value.place ?? ""} onValueChange={(v: string | null) => props.onChange(withPlace(props.value, { place: v || null }))}>
+    <Listbox class="pkl" aria-label={t("composer.place.place")} value={props.value.place ?? ""} onValueChange={(v: string | null) => props.onChange(withPlace(props.value, { place: v || null }))}>
       <ListboxItem value="">
-        <span class="pkn">Any</span>
-        <span class="pka">By your rules</span>
+        <span class="pkn">{t("composer.place.any")}</span>
+        <span class="pka">{t("composer.place.byRules")}</span>
       </ListboxItem>
       <For each={pickable()}>
         {(p) => (
@@ -279,25 +292,25 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // Where it runs, grouped as Places groups it. The first choice names nothing, so the thread runs where its
   // project's (or the workspace's) new runs start; it says where that is.
   const where = () => (
-    <Listbox class="pkl" aria-label="Where it runs" value={shown() ?? ""} onValueChange={(v: string | null) => props.onChange(withPlace(props.value, { target: v || null }))}>
+    <Listbox class="pkl" aria-label={t("composer.place.where")} value={shown() ?? ""} onValueChange={(v: string | null) => props.onChange(withPlace(props.value, { target: v || null }))}>
       <ListboxItem value="" class={chainOf(props.where?.inherited) ? "pkfr" : undefined}>
-        <PlaceWords label={inheritedName() || "Anywhere with room"} hint="Where new runs start" chain={chainOf(props.where?.inherited)} />
+        <PlaceWords label={targetSaid(inheritedName()) || t("composer.place.anywhere")} hint={t("composer.place.startsHere")} chain={chainOf(props.where?.inherited)} />
       </ListboxItem>
       <Show when={unlisted()}>
         {(label) => (
           <ListboxItem value={props.value.target!} class={unlistedChain() ? "pkfr" : undefined}>
-            <PlaceWords label={label()} chain={unlistedChain()} />
+            <PlaceWords label={targetSaid(label())} chain={unlistedChain()} />
           </ListboxItem>
         )}
       </Show>
       <For each={listed()?.groups ?? []}>
         {(g) => (
           <ListboxGroup>
-            <ListboxGroupLabel class="pkgl">{g.name}</ListboxGroupLabel>
+            <ListboxGroupLabel class="pkgl">{groupSaid(g.name)}</ListboxGroupLabel>
             <For each={g.targets}>
               {(t) => (
                 <ListboxItem value={t.target} disabled={!t.available && t.target !== shown()} class={chainOf(t.target) ? "pkfr" : undefined}>
-                  <PlaceWords label={t.label} hint={t.available ? undefined : "Unavailable"} chain={chainOf(t.target)} />
+                  <PlaceWords label={targetSaid(t.label)} hint={hintSaid(t.available)} chain={chainOf(t.target)} />
                 </ListboxItem>
               )}
             </For>
@@ -308,7 +321,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   );
   /** Whether it chooses among targets; a hub that answers with none leaves its places to choose from. */
   const byTarget = () => waiting() || hasTargets();
-  const whereWord = () => (byTarget() ? "Where it runs" : "Place");
+  const whereWord = () => t(byTarget() ? "composer.place.where" : "composer.place.place");
   // Where it runs: its own chip, beside the model's (or alone, with no model to pick), and only when there is a choice.
   const [popOpen, setPopOpen] = createSignal(false);
   // On a phone the place popover is a sheet over the page: the page behind holds still under it too.
@@ -338,7 +351,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   });
   // Its place (where it last ran) is said only by a hub that offers no targets, never while the answer is on its way
   // (#64000 m3: a thread opened again read "This Mac" for a moment, then "Any place").
-  const placeName = () => (hasTargets() ? (unlisted() ?? (targetName() || inheritedName() || "Any place")) : waiting() ? before()?.words || "Any place" : place() ? str(place()!.name) : "Any place");
+  const placeName = () => (hasTargets() ? targetSaid(unlisted() ?? (targetName() || inheritedName())) || t("composer.place.anyPlace") : waiting() ? targetSaid(before()?.words ?? "") || t("composer.place.anyPlace") : place() ? str(place()!.name) : t("composer.place.anyPlace"));
   // What the chip says is an order of providers: the first, how many stand behind it, and the whole order as its name
   // and tooltip. The same choice `placeName` makes, in its parts.
   const placeChain = createMemo(() => {
@@ -347,7 +360,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
     if (unlisted()) return unlistedChain();
     return chainOf(targetName() ? shown() : props.where?.inherited);
   });
-  const placeSaid = () => `${whereWord()}: ${placeChain()?.full ?? placeName()}`;
+  const placeSaid = () => t("composer.place.said", { where: whereWord(), place: placeChain()?.full ?? placeName() });
   // The choice line never wraps (spec 7.2): where the chips do not fit, the effort's word leaves the model chip first
   // (and the failovers' word the place's, its count kept), then the place's name is cut to about five letters, and only
   // then the model's name. The row they stand in is stepped through those (`data-pk-fit`, picker-rows.css) until it
@@ -435,29 +448,30 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
   // On a phone the lock's popover is a sheet over the page, as the place chip's is: the page behind holds still.
   const lockHold = `${hold}l`;
   useHold(() => lockOpen() && phone(), lockHold);
+  const whyLocked = (kind: string) => t(kind === "vm" ? "composer.place.vmStays" : "composer.place.byContact");
   // Read through `l`, never once: its words follow the rows as they come (the machine's name once its row is in).
   // Locked: the same chip, its mark a lock, that opens only to say where it runs and why it stays there. Always one
   // place, never an order of providers: a contact is pinned to one (crates/proto `RunsAt`), a VM is one machine's.
   const lockedChip = (l: () => { label: string; reason: string; kind: string }) => (
     <Popover open={lockOpen()} onOpenChange={(o: boolean) => (setLockOpen(o), !o && props.onClose?.())}>
-      <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} aria-label={`Where it runs: ${l().label}, locked. ${l().reason}`}>
+      <PopoverTrigger class="u-btn u-mp-place pkc plc pkc-lock" data-pkline={hold} data-locked={l().kind} aria-label={t("composer.place.locked", { place: targetSaid(l().label), why: whyLocked(l().kind) })}>
         <Ic i="i-lock" class="u-ic" />
-        <span class="u-mp-place-n pkcm">{l().label}</span>
+        <span class="u-mp-place-n pkcm">{targetSaid(l().label)}</span>
       </PopoverTrigger>
-      <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} aria-label="Where it runs" data-pkhold={lockHold}>
+      <PopoverContent class={phone() ? "pkp upop pksh plp pkp-lock" : "pkp upop plp pkp-lock"} side={side()} align="start" sideOffset={8} collisionPadding={8} aria-label={t("composer.place.where")} data-pkhold={lockHold}>
         <div class="pkr">
           <div class="pkpl">
-            <p class="pkh">Where it runs</p>
+            <p class="pkh">{t("composer.place.where")}</p>
             <dl class="pklk">
               <div>
-                <dt>Runs</dt>
-                <dd>{l().label}</dd>
+                <dt>{t("composer.place.runs")}</dt>
+                <dd>{targetSaid(l().label)}</dd>
               </div>
               <div>
-                <dt>Move</dt>
+                <dt>{t("composer.place.move")}</dt>
                 <dd>
                   <Ic i="i-lock" class="ic s" />
-                  {l().reason}
+                  {whyLocked(l().kind)}
                 </dd>
               </div>
             </dl>
@@ -507,6 +521,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
           opener={(open) => (openModel = open)}
           rows={rows}
           ready={d.ready}
+          settled={d.settled}
           index={d.index}
           favs={d.favs}
           iconOf={d.iconOf}

@@ -14,7 +14,6 @@ import type { JSX } from "@solidjs/web";
 import { HoverCard, HoverCardContent, createHoverCardController } from "@ui-sdk/solid/hover-card";
 import type { Row } from "@pill/sync";
 import { place } from "../route";
-import { TASK_WORDS } from "../board/words";
 import { useModel } from "../model";
 import { modelWords } from "../thread/Thread";
 import { status, useRow, warm } from "../sync";
@@ -44,7 +43,6 @@ import {
   outcomeStateLabel,
   projectStateLabel,
   routineStateLabel,
-  scheduleWords,
   taskStatusOf,
   threadKindLabel,
   threadKindOf,
@@ -53,6 +51,11 @@ import {
   wikiStateLabel,
 } from "./entityMeta";
 import type { OutcomeCounts, StateLook } from "./entityMeta";
+import { scheduleWords } from "../runs/scheduleWords";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
+import type { Key } from "../i18n/types";
 
 /** What the card is open on: the chip, by its kind and id. */
 interface Target {
@@ -386,6 +389,9 @@ function useProject(id: () => string | null | undefined, fallbackName: () => str
   return { row, name: () => str(row()?.name) || str(fallbackName()) || null };
 }
 
+/** No one has it, as the hub says it too: never drawn. */
+const NOBODY = "Nobody";
+
 function TaskCard(props: Known): JSX.Element {
   const row = useRow("item", () => props.id);
   const me = () => status()?.member ?? null;
@@ -402,27 +408,27 @@ function TaskCard(props: Known): JSX.Element {
   const outcome = useRow("outcome", () => str(row()?.outcome) || null);
   const firstWait = () => (((row()?.waits_on as Row[] | undefined) ?? []).find((w) => !w.resolved)?.on ?? null) as Row | null;
   const waited = useRow("item", () => (firstWait()?.kind === "item" ? str(firstWait()!.item) : null));
-  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || "Task";
+  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || t("threadBoot.entity.kind.task");
   // Who has it: from the row while the device holds it (it is live), else as the hub said.
   const holderWords = () => {
     const h = holder();
     if (!h) return words(props.detail?.holder);
-    if (h.kind === "member") return h.member === me() || !me() ? "You" : words(props.detail?.holder) || "A member";
-    if (h.kind === "agent") return capName(str(role()?.name)) || words(props.detail?.holder) || (h.role ? "An agent" : "Any agent");
+    if (h.kind === "member") return h.member === me() || !me() ? t("thread.entity.card.you") : words(props.detail?.holder) || t("thread.entity.card.aMember");
+    if (h.kind === "agent") return capName(str(role()?.name)) || words(props.detail?.holder) || (h.role ? t("thread.entity.card.anAgent") : t("thread.entity.card.anyAgent"));
     if (h.kind === "outside") return words(h.who);
     if (h.kind === "system") return words(h.name);
-    return "Nobody";
+    return NOBODY;
   };
   const harness = () => str(claimer()?.harness) || props.detail?.harness || "";
   const working = () => (claimer() ? str(claimer()!.state) : str(props.detail?.claim_state));
   const waitWords = () => {
     const w = firstWait();
     if (w?.kind === "item" && waited()) return words(waited()!.title);
-    if (w?.kind === "time" && n(w.at)) return `Until ${dayWords(n(w.at), now())}`;
-    if (!w && holder()?.kind === "time" && n(holder()!.until)) return `Until ${dayWords(n(holder()!.until), now())}`;
+    if (w?.kind === "time" && n(w.at)) return t("thread.entity.card.until", { day: dayWords(n(w.at), now()) });
+    if (!w && holder()?.kind === "time" && n(holder()!.until)) return t("thread.entity.card.until", { day: dayWords(n(holder()!.until), now()) });
     const said = words(props.detail?.wait_summary);
-    if (said === "A date" && props.detail?.wait_at) return `Until ${dayWords(props.detail.wait_at, now())}`;
-    return said || (w?.kind === "hold" ? "A hold" : w?.kind === "capacity" ? "A free place" : "");
+    if (said === "A date" && props.detail?.wait_at) return t("thread.entity.card.until", { day: dayWords(props.detail.wait_at, now()) });
+    return said || (w?.kind === "hold" ? t("thread.entity.card.aHold") : w?.kind === "capacity" ? t("thread.entity.card.aFreePlace") : "");
   };
   const stuckWords = () => words(((row()?.stuck ?? null) as Row | null)?.reason) || words(props.detail?.wait_summary);
   const proof = () => {
@@ -437,49 +443,49 @@ function TaskCard(props: Known): JSX.Element {
   const repo = () => str(row()?.repo) || props.detail?.repo || "";
   return (
     <>
-      <Head kind="Task" project={project.name()} projectRow={project.row()} state={look() ? { label: look()!.label, tone: look()!.tone, look: look()! } : null} />
+      <Head kind={t("threadBoot.entity.kind.task")} project={project.name()} projectRow={project.row()} state={look() ? { label: look()!.label, tone: look()!.tone, look: look()! } : null} />
       <p class="eht ehl3">{title()}</p>
       <dl class="ehd">
-        <Show when={holderWords() && holderWords() !== "Nobody" && st() !== "closed" && st() !== "dropped"}>
-          <Fact label={st() === "in_progress" ? "Worked on by" : "Held by"}>
+        <Show when={holderWords() && holderWords() !== NOBODY && st() !== "closed" && st() !== "dropped"}>
+          <Fact label={st() === "in_progress" ? t("thread.entity.card.workedOnBy") : t("thread.entity.card.heldBy")}>
             <span class="ehw">
               <Show when={harness()}>
                 <Pg harness={harness()} />
               </Show>
               <span>{holderWords()}</span>
               <Show when={st() === "in_progress" && working() === "running"}>
-                <span class="ehq">Running now</span>
+                <span class="ehq">{t("thread.entity.card.runningNow")}</span>
               </Show>
             </span>
           </Fact>
         </Show>
         <Show when={st() === "stuck" && stuckWords()}>
-          <Fact label="Stuck on">{stuckWords()}</Fact>
+          <Fact label={t("thread.entity.card.stuckOn")}>{stuckWords()}</Fact>
         </Show>
         <Show when={st() === "waiting" && waitWords()}>
-          <Fact label="Waiting on">{waitWords()}</Fact>
+          <Fact label={t("thread.entity.card.waitingOn")}>{waitWords()}</Fact>
         </Show>
         <Show when={(st() === "closed" || st() === "dropped") && closedAt()}>
-          <Fact label={st() === "closed" ? "Closed" : "Dropped"}>
+          <Fact label={st() === "closed" ? t("thread.entity.card.closed") : t("thread.entity.card.dropped")}>
             <When at={closedAt()} />
           </Fact>
         </Show>
         <Show when={(st() === "closed" || st() === "dropped") && proof()}>
-          <Fact label={st() === "closed" ? "Proof" : "Why"}>
+          <Fact label={st() === "closed" ? t("thread.entity.card.proof") : t("thread.entity.card.why")}>
             <span class="ehl2">{proof()}</span>
           </Fact>
         </Show>
         <Show when={outcomeTitle()}>
-          <Fact label="Outcome">{outcomeTitle()}</Fact>
+          <Fact label={t("threadBoot.entity.kind.outcome")}>{outcomeTitle()}</Fact>
         </Show>
         <Show when={repo()}>
-          <Fact label="Repo">
+          <Fact label={t("thread.entity.card.repo")}>
             <code>{repo()}</code>
           </Fact>
         </Show>
         <Show when={behind() > 0 && st() !== "closed" && st() !== "dropped"}>
-          <Fact label="Behind it">
-            <span class="num">{behind() === 1 ? "1 task waiting" : `${behind()} tasks waiting`}</span>
+          <Fact label={t("thread.entity.card.behind")}>
+            <span class="num">{behind() === 1 ? t("thread.entity.card.tasksBehind.one") : t("thread.entity.card.tasksBehind.many", { n: String(behind()) })}</span>
           </Fact>
         </Show>
       </dl>
@@ -506,25 +512,25 @@ function ThreadCard(props: Known): JSX.Element {
   // A model as a person reads it (`Claude Opus 5.5`), never its raw id.
   const model = () => modelWords(str(row()?.model) || str(props.detail?.model), models.models());
   const line = () => words(row() ? row()!.last_line : props.detail?.last_line);
-  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || "New thread";
+  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || t("threadBoot.attach.newThread");
   return (
     <>
       <Head kind={threadKindLabel(kind(), roleName())} project={project.name()} projectRow={project.row()} state={{ label: look().label, tone: look().tone, look: look() }} />
       <p class="eht ehl2">{title()}</p>
       <dl class="ehd">
-        <Fact label={live() === "running" ? "Started" : "Last message"}>
-          <Switch fallback={<span class="ehq">No messages yet</span>}>
+        <Fact label={live() === "running" ? t("thread.entity.card.started") : t("thread.entity.card.lastMessage")}>
+          <Switch fallback={<span class="ehq">{t("thread.entity.card.noMessages")}</span>}>
             <Match when={live() === "running" && since()}>
               <When at={since()} />
             </Match>
-            <Match when={live() === "running"}>Now</Match>
+            <Match when={live() === "running"}>{t("thread.entity.card.now")}</Match>
             <Match when={at()}>
               <When at={at()} />
             </Match>
           </Switch>
         </Fact>
         <Show when={harness() || model() || roleName()}>
-          <Fact label="Runs on">
+          <Fact label={t("thread.entity.card.runsOn")}>
             <span class="ehw">
               <Show when={harness()}>
                 <Pg harness={harness()} />
@@ -541,13 +547,17 @@ function ThreadCard(props: Known): JSX.Element {
   );
 }
 
+/** What an outcome's and a project's card count, drawn before their numbers are here. */
+const COUNTED = ["threadBoot.entity.state.inProgress", "threadBoot.entity.state.queued", "threadBoot.entity.state.waiting", "threadBoot.entity.state.stuck", "threadBoot.entity.state.closed"] as const satisfies readonly Key[];
+const OPEN_WORK = ["thread.entity.card.openOutcomes", "thread.entity.card.running", "thread.entity.card.inbox"] as const satisfies readonly Key[];
+
 function Counts(props: { counts: OutcomeCounts | null }): JSX.Element {
   const cells = () => (props.counts ? countCells(props.counts) : null);
   return (
-    <Show when={cells()} fallback={<ul class="ehn num" aria-hidden="true" data-waiting>{["In progress", "Queued", "Waiting", "Stuck", "Closed"].map((l) => <li><b>&nbsp;</b><span>{l}</span></li>)}</ul>}>
+    <Show when={cells()} fallback={<ul class="ehn num" aria-hidden="true" data-waiting>{COUNTED.map((l) => <li><b>&nbsp;</b><span>{t(l)}</span></li>)}</ul>}>
       {(c) => (
-        <Show when={c().length} fallback={<p class="ehq">No tasks yet</p>}>
-          <ul class="ehn num" aria-label="Tasks">
+        <Show when={c().length} fallback={<p class="ehq">{t("thread.entity.card.noTasks")}</p>}>
+          <ul class="ehn num" aria-label={t("thread.entity.card.tasks")}>
             <For each={c()}>
               {(cell) => (
                 <li data-key={cell.key} data-strong={cell.strong ? "" : undefined}>
@@ -569,16 +579,17 @@ function OutcomeCard(props: Known): JSX.Element {
     () => str(row()?.project) || props.detail?.project || props.known?.project,
     () => props.detail?.project_name ?? props.known?.project_name,
   );
-  const state = () => outcomeStateLabel(str(row()?.state) || str(props.detail?.state ?? props.known?.state));
+  const stateWord = () => str(row()?.state) || str(props.detail?.state ?? props.known?.state);
+  const state = () => outcomeStateLabel(stateWord());
   const counts = (): OutcomeCounts | null => {
     const c = props.detail?.counts;
     return c ? { ...NO_COUNTS, ...(c as Partial<OutcomeCounts>) } : null;
   };
   const statement = () => words(((row()?.statement ?? null) as Row | null)?.text) || words(props.detail?.statement);
-  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || "Outcome";
+  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || t("threadBoot.entity.kind.outcome");
   return (
     <>
-      <Head kind="Outcome" project={project.name()} projectRow={project.row()} state={state() ? { label: state(), tone: state() === "Closed" ? "done" : "muted" } : null} />
+      <Head kind={t("threadBoot.entity.kind.outcome")} project={project.name()} projectRow={project.row()} state={state() ? { label: state(), tone: stateWord() === "done" ? "done" : "muted" } : null} />
       <p class="eht ehl2">{title()}</p>
       <Counts counts={counts()} />
       <Show when={statement()}>
@@ -590,33 +601,34 @@ function OutcomeCard(props: Known): JSX.Element {
 
 function ProjectCard(props: Known): JSX.Element {
   const row = useRow("project", () => props.id);
-  const name = () => str(row()?.name) || props.detail?.title || props.known?.title || "Project";
-  const state = () => projectStateLabel(str(row()?.state) || str(props.detail?.state ?? props.known?.state));
+  const name = () => str(row()?.name) || props.detail?.title || props.known?.title || t("threadBoot.entity.kind.project");
+  const stateWord = () => str(row()?.state) || str(props.detail?.state ?? props.known?.state);
+  const state = () => projectStateLabel(stateWord());
   const c = () => props.detail?.counts ?? null;
   const cells = () => {
     const x = c();
     if (!x) return null;
     return [
-      { label: "Open outcomes", value: n(x.outcomes_open) },
-      { label: "Running", value: n(x.threads_running) },
-      { label: "Inbox", value: n(x.asks_open) },
+      { label: OPEN_WORK[0], value: n(x.outcomes_open) },
+      { label: OPEN_WORK[1], value: n(x.threads_running) },
+      { label: OPEN_WORK[2], value: n(x.asks_open) },
     ];
   };
   return (
     <>
-      <Head kind="Project" state={state() ? { label: state(), tone: state() === "Active" ? "muted" : "done" } : null} />
+      <Head kind={t("threadBoot.entity.kind.project")} state={state() ? { label: state(), tone: stateWord() === "active" ? "muted" : "done" } : null} />
       <p class="eht ehl2 ehpt">
         <ProjectIcon name={name()} icon={row()?.icon} class="s" />
         <span>{name()}</span>
       </p>
-      <Show when={cells()} fallback={<ul class="ehn num" aria-hidden="true" data-waiting>{["Open outcomes", "Running", "Inbox"].map((l) => <li><b>&nbsp;</b><span>{l}</span></li>)}</ul>}>
+      <Show when={cells()} fallback={<ul class="ehn num" aria-hidden="true" data-waiting>{OPEN_WORK.map((l) => <li><b>&nbsp;</b><span>{t(l)}</span></li>)}</ul>}>
         {(cs) => (
-          <ul class="ehn num" aria-label="Open work">
+          <ul class="ehn num" aria-label={t("thread.entity.card.openWork")}>
             <For each={cs()}>
               {(cell) => (
-                <li data-strong={cell.label === "Inbox" && cell.value > 0 ? "" : undefined}>
+                <li data-strong={cell.label === OPEN_WORK[2] && cell.value > 0 ? "" : undefined}>
                   <b>{cell.value.toLocaleString("en-US")}</b>
-                  <span>{cell.label}</span>
+                  <span>{t(cell.label)}</span>
                 </li>
               )}
             </For>
@@ -638,22 +650,22 @@ function AskCard(props: Known): JSX.Element {
   const summary = () => words(props.detail?.summary) || words(((row()?.brief ?? null) as Row | null)?.context) || words(row()?.context);
   const at = () => n(((row()?.raised ?? null) as Row | null)?.at) || n(props.detail?.created_at);
   const answered = () => n(props.detail?.answered_at);
-  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || "Ask";
+  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || t("threadBoot.entity.kind.ask");
   return (
     <>
-      <Head kind="Ask" project={project.name()} projectRow={project.row()} state={state() ? { label: state(), tone: stateWord() === "open" ? "attention" : "done", look: stateWord() === "open" ? THREAD_LOOK.needs : undefined } : null} />
+      <Head kind={t("threadBoot.entity.kind.ask")} project={project.name()} projectRow={project.row()} state={state() ? { label: state(), tone: stateWord() === "open" ? "attention" : "done", look: stateWord() === "open" ? THREAD_LOOK.needs : undefined } : null} />
       <p class="eht ehl2">{title()}</p>
       <Show when={summary()}>
         <p class="ehx ehl2">{summary()}</p>
       </Show>
       <dl class="ehd">
         <Show when={answered()}>
-          <Fact label="Answered">
+          <Fact label={t("thread.entity.card.answered")}>
             <When at={answered()} />
           </Fact>
         </Show>
         <Show when={!answered() && at()}>
-          <Fact label="Asked">
+          <Fact label={t("thread.entity.card.asked")}>
             <When at={at()} />
           </Fact>
         </Show>
@@ -676,32 +688,32 @@ function NoticeCard(props: Known): JSX.Element {
   );
   const parts = createMemo(() => (row() ? noticeSheetParts(str(row()!.text)) : null));
   const stateWord = () => (row() ? (row()!.past ? "dismissed" : "active") : str(d()?.state));
-  const title = () => parts()?.title || d()?.title || "Notice";
+  const title = () => parts()?.title || d()?.title || t("threadBoot.entity.kind.notice");
   const summary = () => words(parts() ? parts()!.body : props.detail?.summary);
   const thread = () => words((about() ?? poster())?.title) || words(props.detail?.thread_title);
   const at = () => n(row()?.at) || n(props.detail?.created_at);
   const files = () => n(row()?.pinned_deliverables_count) || n(props.detail?.deliverables_count);
   return (
     <>
-      <Head kind="Notice" project={project.name()} projectRow={project.row()} state={noticeStateLabel(stateWord()) ? { label: noticeStateLabel(stateWord()), tone: "done" } : null} />
+      <Head kind={t("threadBoot.entity.kind.notice")} project={project.name()} projectRow={project.row()} state={noticeStateLabel(stateWord()) ? { label: noticeStateLabel(stateWord()), tone: "done" } : null} />
       <p class="eht ehl2">{title()}</p>
       <Show when={summary()}>
         <p class="ehx ehl2">{summary()}</p>
       </Show>
       <dl class="ehd">
         <Show when={props.detail?.author}>
-          <Fact label="From">{props.detail!.author}</Fact>
+          <Fact label={t("thread.entity.card.from")}>{props.detail!.author}</Fact>
         </Show>
         <Show when={thread()}>
-          <Fact label="Thread">{thread()}</Fact>
+          <Fact label={t("threadBoot.entity.kind.thread")}>{thread()}</Fact>
         </Show>
         <Show when={at()}>
-          <Fact label="Sent">
+          <Fact label={t("thread.entity.card.sent")}>
             <When at={at()} />
           </Fact>
         </Show>
         <Show when={files() > 0}>
-          <Fact label="Deliverables">
+          <Fact label={t("thread.entity.card.deliverables")}>
             <span class="num">{files()}</span>
           </Fact>
         </Show>
@@ -718,25 +730,24 @@ function WikiCard(props: Known): JSX.Element {
     () => str(row()?.project) || props.detail?.project || props.known?.project,
     () => props.detail?.project_name ?? props.known?.project_name,
   );
-  const state = () =>
-    wikiStateLabel(
-      row()
-        ? { pinned: !!row()!.pinned, stale: !!row()!.stale_reason, needs_review: !!row()!.needs_review, version: n(row()!.version) }
-        : { pinned: props.detail?.pinned, stale: props.detail?.stale, needs_review: props.detail?.needs_review, version: props.detail?.version },
-    );
+  const fresh = () =>
+    row()
+      ? { pinned: !!row()!.pinned, stale: !!row()!.stale_reason, needs_review: !!row()!.needs_review, version: n(row()!.version) }
+      : { pinned: props.detail?.pinned, stale: props.detail?.stale, needs_review: props.detail?.needs_review, version: props.detail?.version };
+  const state = () => wikiStateLabel(fresh());
   const summary = () => words(row()?.summary) || words(props.detail?.summary);
   const updated = () => n(row()?.updated_at) || n(props.detail?.updated_at);
-  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || "Wiki doc";
+  const title = () => str(row()?.title) || props.detail?.title || props.known?.title || t("threadBoot.entity.wikiDoc");
   return (
     <>
-      <Head kind="Wiki" project={project.name()} projectRow={project.row()} state={state() ? { label: state(), tone: state() === "Stale" || state() === "Needs review" ? "attention" : "muted" } : null} />
+      <Head kind={t("threadBoot.entity.kind.wiki")} project={project.name()} projectRow={project.row()} state={state() ? { label: state(), tone: fresh().stale || fresh().needs_review ? "attention" : "muted" } : null} />
       <p class="eht ehl2">{title()}</p>
       <Show when={summary()}>
         <p class="ehx ehl2">{summary()}</p>
       </Show>
       <Show when={updated()}>
         <dl class="ehd">
-          <Fact label="Updated">
+          <Fact label={t("thread.entity.card.updated")}>
             <When at={updated()} />
           </Fact>
         </dl>
@@ -754,17 +765,17 @@ function RoutineCard(props: Known): JSX.Element {
   const schedule = () => (row() ? scheduleWords(row()!.when as Row) : "") || words(props.detail?.schedule_summary);
   const last = () => n(row()?.last_started) || n(props.detail?.last_run_at);
   const running = () => !!row()?.running || !!props.detail?.running;
-  const title = () => str(row()?.name) || props.detail?.title || props.known?.title || "Routine";
+  const title = () => str(row()?.name) || props.detail?.title || props.known?.title || t("threadBoot.entity.kind.routine");
   return (
     <>
-      <Head kind="Routine" project={project.name() ?? "Workspace"} projectRow={project.row()} state={running() ? { label: "Running", tone: "active", look: THREAD_LOOK.running } : state() ? { label: state(), tone: stateWord() === "on" ? "muted" : "done" } : null} />
+      <Head kind={t("threadBoot.entity.kind.routine")} project={project.name() ?? t("thread.entity.card.workspace")} projectRow={project.row()} state={running() ? { label: t("thread.entity.card.running"), tone: "active", look: THREAD_LOOK.running } : state() ? { label: state(), tone: stateWord() === "on" ? "muted" : "done" } : null} />
       <p class="eht ehl2">{title()}</p>
       <dl class="ehd">
         <Show when={schedule()}>
-          <Fact label="Runs">{schedule()}</Fact>
+          <Fact label={t("thread.entity.card.runs")}>{schedule()}</Fact>
         </Show>
-        <Fact label="Last run">
-          <Show when={last()} fallback={<span class="ehq">Not yet</span>}>
+        <Fact label={t("thread.entity.card.lastRun")}>
+          <Show when={last()} fallback={<span class="ehq">{t("thread.entity.card.notYet")}</span>}>
             <When at={last()} />
           </Show>
         </Fact>
@@ -773,19 +784,30 @@ function RoutineCard(props: Known): JSX.Element {
   );
 }
 
+/** A board task's states as the board says them (`board/words.ts`, `TASK_WORDS`). */
+const BOARD_TASK = {
+  waiting: "threadBoot.entity.state.waiting",
+  ready: "thread.entity.state.ready",
+  claimed: "thread.entity.state.claimed",
+  blocked: "thread.entity.state.held",
+  completed: "threadBoot.entity.state.done",
+  failed: "thread.entity.state.failed",
+  canceled: "thread.entity.state.canceled",
+} as const satisfies Record<string, Key>;
+
 function BoardCard(props: Known): JSX.Element {
   const d = () => props.detail ?? props.known;
   const project = useProject(() => d()?.project, () => d()?.project_name);
   // A board post's title starts with its number (`#12 ...`): the number goes in the head, the words stay the title.
-  const title = () => str(d()?.title).replace(/^#\d+\s*/, "") || "Board post";
+  const title = () => str(d()?.title).replace(/^#\d+\s*/, "") || t("threadBoot.entity.boardPost");
   // A board task's state as the hub keeps it (`TaskState`: waiting, ready, claimed, blocked, completed, failed,
   // canceled), in the board's own words.
   const task = () => str(d()?.state);
-  const taskLabel = () => TASK_WORDS[task()] ?? "";
+  const taskLabel = () => (Object.hasOwn(BOARD_TASK, task()) ? t(BOARD_TASK[task() as keyof typeof BOARD_TASK]) : "");
   const taskTone = () => (task() === "blocked" || task() === "failed" ? "bad" : task() === "completed" || task() === "canceled" ? "done" : task() === "claimed" ? "active" : "muted");
   return (
     <>
-      <Head kind="Board" project={project.name()} projectRow={project.row()} state={taskLabel() ? { label: taskLabel(), tone: taskTone() } : null} />
+      <Head kind={t("threadBoot.entity.kind.board")} project={project.name()} projectRow={project.row()} state={taskLabel() ? { label: taskLabel(), tone: taskTone() } : null} />
       <Show when={d()?.channel}>
         <p class="ehm num">
           <span>{d()!.channel}</span>
@@ -797,7 +819,7 @@ function BoardCard(props: Known): JSX.Element {
       <p class="eht ehl2">{title()}</p>
       <dl class="ehd">
         <Show when={d()?.author || d()?.created_at}>
-          <Fact label="Posted">
+          <Fact label={t("thread.entity.card.posted")}>
             <span class="ehw">
               <Show when={d()?.author}>
                 <span>{d()!.author}</span>
@@ -835,19 +857,19 @@ function ViewCard(props: Known): JSX.Element {
   return (
     <>
       {/* On no project's sidebar, once its row or the hub's answer says so: Home's. */}
-      <Head kind="View" project={project.name() ?? (said() && !said()!.project ? "Home" : null)} projectRow={project.row()} home={!!said() && !said()!.project} state={state() ? { label: state(), tone: str(said()?.state) === "pinned" ? "muted" : "chip" } : null} />
+      <Head kind={t("threadBoot.entity.kind.view")} project={project.name() ?? (said() && !said()!.project ? t("threadBoot.attach.home") : null)} projectRow={project.row()} home={!!said() && !said()!.project} state={state() ? { label: state(), tone: str(said()?.state) === "pinned" ? "muted" : "chip" } : null} />
       <p class="eht ehl2 ehpt">
         <RefIcon symbol={viewSymbol(said()?.icon)} own={ownIconOf(said()?.icon_custom)} class="ic" />
-        <span>{str(said()?.title) || titleNow(props.id) || "View"}</span>
+        <span>{str(said()?.title) || titleNow(props.id) || t("threadBoot.entity.kind.view")}</span>
       </p>
       <dl class="ehd">
         <Show when={version()}>
-          <Fact label="Version">
+          <Fact label={t("thread.entity.card.version")}>
             <span class="num">v{version()}</span>
           </Fact>
         </Show>
         <Show when={updated()}>
-          <Fact label="Updated">
+          <Fact label={t("thread.entity.card.updated")}>
             <When at={updated()} />
           </Fact>
         </Show>
@@ -864,11 +886,11 @@ function Plain(props: { kind: string; id: string; detail: Entity | null; known: 
   const updated = () => n(props.detail?.updated_at);
   return (
     <>
-      <Head kind={KIND_LABEL[props.kind] ?? "Reference"} project={project.name()} projectRow={project.row()} state={version() ? { label: `v${version()}`, tone: "muted" } : null} />
-      <p class="eht ehl2">{str(d()?.title) || titleNow(props.id) || KIND_LABEL[props.kind] || "Reference"}</p>
+      <Head kind={KIND_LABEL[props.kind] ?? t("threadBoot.entity.reference")} project={project.name()} projectRow={project.row()} state={version() ? { label: `v${version()}`, tone: "muted" } : null} />
+      <p class="eht ehl2">{str(d()?.title) || titleNow(props.id) || KIND_LABEL[props.kind] || t("threadBoot.entity.reference")}</p>
       <Show when={updated()}>
         <dl class="ehd">
-          <Fact label="Updated">
+          <Fact label={t("thread.entity.card.updated")}>
             <When at={updated()} />
           </Fact>
         </dl>

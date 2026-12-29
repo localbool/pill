@@ -1318,6 +1318,7 @@ const CURATED: &[(&str, &str)] = &[
     ("member_set_notification_prefs", "Change the member's notifications"),
     ("project_set_notifications", "Set whether a project notifies the member"),
     ("notifications_test", "Send a test notification"),
+    ("device_set_node", "Link a device to its machine"),
     ("device_set_push_meta", "Change a device's notifications"),
     ("member_seen", "Mark the member's lists read"),
     ("member_whats_new_seen", "Dismiss What's New"),

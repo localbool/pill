@@ -66,7 +66,14 @@
 # app (pill/packaging/macos-node): made from that arch's binaries once
 # everything is built (pill/scripts/make-macos-node-app.sh), signed inside
 # out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
-# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh).
+# PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh). The Isolated
+# VM's helpers outside it are signed with that Developer ID too
+# (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
+# Developer ID, every program and library in it, inside PillNode.app and out,
+# must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
+# it all: a PILL_VM_SIGN_IDENTITY that is not PILL_MACOS_SIGN_IDENTITY, word
+# for word, is refused before anything is built, and so is
+# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1.
 #
 # Determinism: the toolchain is RUSTUP_TOOLCHAIN (pinned by the workflow),
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
@@ -216,6 +223,19 @@ fi
 if [ -n "$mac_part" ]; then
   [ "$os" = macos ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is for macos builds alone, not $os" >&2; exit 2; }
   [ "$mode" = reproducible ] && [ "$mac_arches" = all ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is one part of a reproducible release of every arch: not with PILL_RELEASE_MODE=$mode PILL_MACOS_ARCHES=$mac_arches" >&2; exit 2; }
+fi
+# One identity signs a macOS release: check-macos-signatures.sh refuses a
+# tarball whose helpers are another's, or lack the app's timestamp. Said here,
+# before anything is compiled or notarized, not after.
+if [ "$os" = macos ]; then
+  mac_identity="${PILL_MACOS_SIGN_IDENTITY:--}"
+  [ "${PILL_VM_SIGN_IDENTITY:-$mac_identity}" = "$mac_identity" ] || { echo "build-release.sh: PILL_VM_SIGN_IDENTITY ($PILL_VM_SIGN_IDENTITY) is not PILL_MACOS_SIGN_IDENTITY ($mac_identity; - is ad hoc): one identity signs the whole release. Unset PILL_VM_SIGN_IDENTITY: the Isolated VM's helpers are signed with PILL_MACOS_SIGN_IDENTITY" >&2; exit 2; }
+  if [ "$mac_identity" != - ] && [ "${PILL_MACOS_SIGN_TIMESTAMP:-0}" = 1 ] && [ "${PILL_VM_SIGN_TIMESTAMP:-}" = none ]; then
+    echo "build-release.sh: PILL_VM_SIGN_TIMESTAMP=none leaves the Isolated VM's helpers without the secure timestamp PILL_MACOS_SIGN_TIMESTAMP=1 gives the rest: unset one of them" >&2; exit 2
+  fi
+  # The helpers' own builds sign ad hoc; macos-sign.sh --vm-helpers then signs
+  # them as the rest, asking for a timestamp only when the rest has one.
+  unset PILL_VM_SIGN_IDENTITY
 fi
 # The libkrun cache: a fast (so Redpill) build's alone. Asked for by any
 # other, it is not read, and the plan says so.
@@ -962,6 +982,14 @@ if [ "$mac_part" != join ] && ! vm_helpers; then
   [ "${PILL_PACKAGE_ALLOW_MISSING:-0}" = 1 ] || exit 1
   echo "build-release.sh: warning: the Isolated VM's helpers did not build; left out (dry run)" >&2
 fi
+# With a Developer ID, the helpers are signed with it as the other programs
+# are; ad hoc, each keeps the signature its build gave it. Never left out for
+# want of one: a dry run fails here too.
+if [ "$os" = macos ] && [ "$mac_part" != join ]; then
+  for t in "${targets[@]}"; do
+    [ ! -d "$out/bin/$(arch_of "$t")" ] || bash "$here/macos-sign.sh" --vm-helpers "$out/bin/$(arch_of "$t")"
+  done
+fi
 # pill-vm-net's notices also go in lib/, beside libkrun's licence: the
 # desktop app's bundle takes its licence files from lib/
 # (pill/desktop/tauri.<os>.conf.json), which the release workflow stages whole.
@@ -1018,16 +1046,15 @@ if [ "$universal" = 1 ]; then
   done
   # pill-vm-darwin and pill-vm-net for both; libkrun's helper is Apple
   # silicon's alone (an Intel Mac's pill-node never asks for it). lipo
-  # drops each half's signature: the universal file is signed again, with
-  # the identity the halves had (PILL_VM_SIGN_IDENTITY; ad hoc without one).
-  identity="${PILL_VM_SIGN_IDENTITY:--}"
+  # drops each half's signature: the universal file is signed again, ad hoc
+  # here, then with the Developer ID when there is one (--vm-helpers, below).
   if [ -f "$out/bin/aarch64/pill-vm-darwin" ] && [ -f "$out/bin/x86_64/pill-vm-darwin" ]; then
     lipo -create -output "$out/bin/universal/pill-vm-darwin" "$out/bin/aarch64/pill-vm-darwin" "$out/bin/x86_64/pill-vm-darwin"
-    codesign --force --options runtime --sign "$identity" --entitlements "$pill/crates/node/vm/darwin/pill-vm-darwin.entitlements" "$out/bin/universal/pill-vm-darwin"
+    codesign --force --options runtime --sign - --entitlements "$pill/crates/node/vm/darwin/pill-vm-darwin.entitlements" "$out/bin/universal/pill-vm-darwin"
   fi
   if [ -f "$out/bin/aarch64/pill-vm-net" ] && [ -f "$out/bin/x86_64/pill-vm-net" ]; then
     lipo -create -output "$out/bin/universal/pill-vm-net" "$out/bin/aarch64/pill-vm-net" "$out/bin/x86_64/pill-vm-net"
-    codesign --force --options runtime --sign "$identity" "$out/bin/universal/pill-vm-net"
+    codesign --force --options runtime --sign - "$out/bin/universal/pill-vm-net"
     cp "$out/bin/aarch64/LICENSES-pill-vm-net.txt" "$out/bin/universal/LICENSES-pill-vm-net.txt"
   fi
   # Cua Driver: each arch's is upstream's thin program for that arch, so the
@@ -1045,6 +1072,7 @@ if [ "$universal" = 1 ]; then
     cp "$out/bin/aarch64/pill-vm-krun" "$out/bin/universal/pill-vm-krun"
     cp -R "$out/bin/aarch64/lib" "$out/bin/universal/lib"
   fi
+  bash "$here/macos-sign.sh" --vm-helpers "$out/bin/universal"
 fi
 
 # PillNode.app, for each arch packed, from that arch's finished binaries.
@@ -1075,6 +1103,11 @@ fi
 
 for a in "${arches[@]}"; do
   bash "$here/package.sh" "$version" "$os" "$a" "$out/bin/$a" "$app_dist" "$out/dist"
+  # What is shipped, not what was signed: no program left ad hoc beside a
+  # PillNode.app signed with a Developer ID.
+  if [ "$os" = macos ] && [ "${PILL_MACOS_SIGN_IDENTITY:--}" != "-" ] && [ -d "$out/bin/$a/PillNode.app" ]; then
+    bash "$here/check-macos-signatures.sh" "$out/dist/pill-v$version-macos-$a.tar.gz"
+  fi
 done
 
 # The desktop app's installer, around the same programs.

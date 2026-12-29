@@ -13,7 +13,8 @@ import { load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
+/** `say`: `t` by another name, where a source has a `t` of its own. */
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 
 const L = await load("thread/lineage");
 const C = await load("thread/cua");
@@ -313,7 +314,7 @@ test("C4: the recovery card names the driven machine and draws the shipped permi
   assert.match(panel, /import \{ PermissionList \} from "\.\.\/settings\/PermissionRow";/);
   assert.match(source("cua/access.ts"), /export function permissionPress\(p: Rec\)/);
   assert.match(panel, /go\(settingsAt\("places", str\(props\.node\), "computer-use"\)\)/);
-  assert.match(source("cua/access.ts"), /settings: "Computer use settings"/);
+  assert.match(source("cua/access.ts"), /get settings\(\) \{\s*return "Computer use settings";/);
 });
 
 // ── C5: the live frame ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -478,7 +479,7 @@ test("C5 (Slice 5 QA): the phone fold names the machine once while no app is kno
   const pv = source("thread/CuaPreview.tsx");
   assert.match(pv, /const second = \(\) => foldSecond\(head\(\), props\.machine, props\.here\)/);
   assert.match(pv, /<Show when=\{second\(\)\}>\s*<span class="one q">\{second\(\)\}<\/span>/, "the second line is the helper's");
-  assert.match(pv, /aria-label=\{`\$\{head\(\)\}\$\{second\(\) \? `, \$\{second\(\)\}` : ""\}\./, "and so is the fold's name");
+  assert.match(pv, /aria-label=\{foldOpen\(\) \? `\$\{second\(\) \? `\$\{head\(\)\}, \$\{second\(\)\}` : head\(\)\}\. Hide preview`/, "and so is the fold's name");
   assert.doesNotMatch(pv, /<Show when=\{!props\.here && props\.machine\}>/, "never the machine under a head that already names it");
 });
 

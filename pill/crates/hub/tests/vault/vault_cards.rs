@@ -1051,6 +1051,52 @@ async fn each_spend_of_an_ask_has_its_own_fills() {
     h.hub.stop().await;
 }
 
+/// A move copies what each approval was used for, so while it does no fill is
+/// counted, nor sent: one counted here alone would let the same yes pay again
+/// at the hub that moved. Good again once the copy is called off, and never
+/// on the copy left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_is_not_filled_as_a_move_copies_the_hub() {
+    let h = start_hub("vault-fill-moving").await;
+    let mut member = h.client();
+    // Home's: a project's setup turn never ends here, and a move waits for it.
+    member.done("harness.add", json!({ "name": "a-harness", "version": "1" }));
+    let thread = member.created("thread.create", json!({ "title": "Pay the bills", "harness": "a-harness" }));
+    h.save_card("TRAVEL_CARD").await;
+    h.paired_away();
+    fills_all(&h).await;
+    let mut worker = h.thread(&thread);
+    let ask = raise_bills(&mut worker, vec![bill("dewa", "TRAVEL_CARD", 90000, "AED")]);
+    answer(&h, &ask, "dewa", "yes").await;
+    let used = |data: &std::path::Path| -> Vec<u32> {
+        let db = rusqlite::Connection::open(data.join("keys.db")).unwrap();
+        let mut rows = db.prepare("SELECT count FROM vault_approved_use WHERE kind = 'spend'").unwrap();
+        rows.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+    };
+    // A machine that fills whatever it is sent: a fill sent is a fill made.
+    let on = json!({ "node": FILLS, "part": "dewa" });
+    made(&mut worker, &ask, json!({ "part": "dewa" }));
+    assert_eq!(used(&h.data), [1]);
+
+    h.hub.record.freeze(true).await;
+    let said = refused(&mut worker, &ask, on.clone());
+    assert!(said.contains("being copied for its move"), "{said}");
+    assert_eq!(used(&h.data), [1], "nothing is counted");
+    h.hub.record.freeze(false).await;
+    made(&mut worker, &ask, json!({ "part": "dewa" }));
+    assert_eq!(used(&h.data), [2]);
+
+    h.send("workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } })).await.unwrap();
+    let to = h.data.parent().unwrap().join("snapshot");
+    pill_hub::mobility::export(&h.hub.record, &h.hub.keys, None, &h.data, &to, &h.member(), std::time::Duration::from_secs(5)).await.unwrap();
+    // The copy left behind is paused for good: the thread is refused before
+    // its fill is looked at.
+    let said = refused(&mut worker, &ask, on);
+    assert!(said.contains("held from new work"), "{said}");
+    assert_eq!((used(&h.data), used(&to)), (vec![2], vec![2]), "as many here as there");
+    h.hub.stop().await;
+}
+
 /// Each approved spend's five minutes run from its own first fill.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_spend_of_an_ask_has_its_own_checkout_window() {

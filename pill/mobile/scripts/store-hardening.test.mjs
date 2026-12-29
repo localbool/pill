@@ -8,6 +8,8 @@
 //     check behind it (9.2.0, GHSA-7h4g-wwcm-g79w) must be there too, and its replies must quote what the page sent.
 //   - iOS permissions (A11, B2): no speech recognition, local networking only (never arbitrary loads), and the usage
 //     strings App Review reads.
+//   - iOS version: the app, its extensions and PillCore all start at iOS 17.4, the first whose WebKit has the web client's
+//     CSS `@scope`; below it the app is drawn without styles.
 //   - iOS share extension and store declarations (A3, A4, A5): no responder-chain `openURL:`, a saved-or-not card, Safari
 //     pages through the preprocessing script, Pill offering the waiting share when it comes to the front; the
 //     relay's anonymous analytics in the privacy manifest; standard encryption only.
@@ -412,6 +414,91 @@ test("iOS allows local networking and plain http to the tailnet only, never arbi
   assert.equal(plistValue(plist, "NSCameraUsageDescription"), "Pill uses the camera to scan pairing codes and attach photos.");
 });
 
+/** YAML without its comments: a `#` that starts a line or follows a space, outside quotes. */
+const yamlCode = (yml) => yml.replace(/("(?:[^"\\\n]|\\.)*"|'[^'\n]*')|(?<=^|[ \t])#.*$/gm, (_, quoted) => quoted ?? "").replace(/[ \t]+$/gm, "");
+/** Every iOS version an XcodeGen spec sets, for the project or a target, comments aside. */
+const iosTargets = (yml) =>
+  [...yamlCode(yml).matchAll(/\b(?:deploymentTarget|iOS|IPHONEOS_DEPLOYMENT_TARGET(?:\[[^\]]*\])?)["']?\s*:\s*["']?(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
+/** Whether an iOS version is 17.4 or later. */
+const from17_4 = (version) => {
+  const [major, minor = 0] = version.split(".").map(Number);
+  return major > 17 || (major === 17 && minor >= 4);
+};
+
+/** The iOS version `options.deploymentTarget` sets, whatever platforms are named beside it. */
+const projectTarget = (yml) => /^options:\n(?:(?: .*)?\n)*?  deploymentTarget:\n(?:(?:    .*)?\n)*?    iOS: "([\d.]+)"$/m.exec(yamlCode(yml))?.[1];
+/** The iOS version `settings.base` sets. */
+const baseTarget = (yml) => /^settings:\n  base:\n(?:(?:    .*)?\n)*?    IPHONEOS_DEPLOYMENT_TARGET: "([\d.]+)"$/m.exec(yamlCode(yml))?.[1];
+/** The iOS version a Package.swift starts at, written `.iOS("17.4")` or `.iOS(.v18)`, comments aside. */
+const packageTarget = (src) => {
+  // Found in the code alone, then read from the source: `swiftCode` blanks the text of a string and keeps its place.
+  const at = /\bplatforms:\s*\[[^\]]*?\.iOS\(/d.exec(swiftCode(src))?.indices[0][1];
+  const [, text, major, minor] = (at !== undefined && /^\s*(?:"([\d.]+)"|\.v(\d+)(?:_(\d+))?)\s*\)/.exec(src.slice(at))) || [];
+  return text ?? (major && `${major}.${minor ?? 0}`);
+};
+
+test("the app, its extensions and PillCore start at iOS 17.4, and no target below it", () => {
+  const yml = read("ios/project.yml");
+  const project = projectTarget(yml);
+  const base = baseTarget(yml);
+  assert.ok(project && from17_4(project), `options.deploymentTarget.iOS: ${project}`);
+  assert.ok(base && from17_4(base), `settings.base.IPHONEOS_DEPLOYMENT_TARGET: ${base}`);
+  assert.deepEqual(iosTargets(yml).filter((v) => !from17_4(v)), []);
+  // A target that sets a lower one of its own is caught, whichever way it is written.
+  for (const [line, lower] of [
+    ['    deploymentTarget: "17.0"', "17.0"],
+    ["    deploymentTarget: { iOS: 16.4 }", "16.4"],
+    ['    settings:\n      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "17"', "17"],
+  ]) assert.deepEqual(iosTargets(yml.replace("  PillWidgets:\n", (at) => `${at}${line}\n`)).filter((v) => !from17_4(v)), [lower], line);
+  const core = packageTarget(read("ios/PillCore/Package.swift"));
+  assert.ok(core && from17_4(core), `PillCore: ${core}`);
+  // Capacitor's CLI writes the project's major version alone (`cap sync`).
+  assert.equal(packageTarget(read("ios/App/CapApp-SPM/Package.swift")), `${project.split(".")[0]}.0`, "CapApp-SPM");
+});
+
+test("the iOS floor is read past comments, other platforms and a later version, and a lower one is still caught", () => {
+  const options = (lines) => `options:\n  bundleIdPrefix: dev.pill\n  deploymentTarget:\n${lines}\n  developmentLanguage: en\n`;
+  const settings = (line) => `settings:\n  base:\n    SWIFT_VERSION: "5.0"\n    ${line}\n`;
+  for (const [yml, project, all] of [
+    // An older version in a trailing comment is not one the project sets.
+    [options('    iOS: "17.4" # was iOS: 16.0'), "17.4", ["17.4"]],
+    [options('    # iOS: "16.0"\n    iOS: "17.4"'), "17.4", ["17.4"]],
+    // Another platform before it, or after.
+    [options('    macOS: "13.0"\n    iOS: "17.4"'), "17.4", ["17.4"]],
+    [options('    tvOS: "16.0" # iOS: 15\n\n    iOS: "18.0"\n    macOS: "13.0"'), "18.0", ["18.0"]],
+    // Lower ones, still.
+    [options('    iOS: "16.0" # iOS: "17.4"'), "16.0", ["16.0"]],
+    [options('    macOS: "14.0"\n    iOS: "17.3"'), "17.3", ["17.3"]],
+    // None: another platform's is not taken for it, nor one outside the block.
+    [options('    macOS: "17.4"'), undefined, []],
+    [`${options('    macOS: "17.4"')}targets:\n  App:\n    iOS: "17.4"\n`, undefined, ["17.4"]],
+  ]) {
+    assert.equal(projectTarget(yml), project, yml);
+    assert.deepEqual(iosTargets(yml), all, yml);
+  }
+  assert.equal(baseTarget(settings('IPHONEOS_DEPLOYMENT_TARGET: "17.4" # 16.0 until the app needed @scope')), "17.4");
+  assert.equal(baseTarget(settings('IPHONEOS_DEPLOYMENT_TARGET: "16.0" # not "17.4"')), "16.0");
+  assert.equal(baseTarget(settings('# IPHONEOS_DEPLOYMENT_TARGET: "17.4"')), undefined);
+  // A `#` inside quotes, or inside a word, starts no comment.
+  assert.deepEqual(iosTargets('a: "x # y"\nb: c#d\ndeploymentTarget: { note: "#", iOS: "16.4" }\n'), ["16.4"]);
+
+  const core = (platforms) => `let package = Package(\n    name: "PillCore",\n    platforms: ${platforms},\n    products: [])\n`;
+  for (const [platforms, version, ok] of [
+    ['[.iOS("17.4"), .macOS(.v13)]', "17.4", true],
+    ["[.macOS(.v13), .iOS(.v18)]", "18.0", true],
+    ["[.iOS(.v26)]", "26.0", true],
+    ['[.iOS("17.4") /* was .iOS(.v16) */]', "17.4", true],
+    ['[\n        // .iOS(.v18)\n        .iOS("16.0"),\n    ]', "16.0", false],
+    // `.v17` is 17.0.
+    ["[.iOS(.v17)]", "17.0", false],
+    ["[.iOS(.v16)] /* .iOS(.v18) */", "16.0", false],
+  ]) {
+    assert.equal(packageTarget(core(platforms)), version, platforms);
+    assert.equal(from17_4(version), ok, platforms);
+  }
+  assert.equal(packageTarget(core("[.macOS(.v13)]")), undefined);
+});
+
 test("the QR scanner keeps its preview upright in every orientation", () => {
   const plugin = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
   const scanner = bodyAfter(plugin, /\bclass\s+QRScannerViewController\b/);
@@ -420,7 +507,6 @@ test("the QR scanner keeps its preview upright in every orientation", () => {
   // The angle the coordinator starts at is applied too, not only later changes.
   assert.match(scanner, /observe\s*\(\s*\\\.videoRotationAngleForHorizonLevelPreview\s*,\s*options\s*:\s*\[\s*\.initial\s*,\s*\.new\s*\]/);
   assert.match(scanner, /\.videoRotationAngle\s*=/);
-  assert.match(scanner, /\.videoOrientation\s*=/);
   assert.match(bodyAfter(scanner, /\bfunc\s+viewDidLayoutSubviews\s*\(\s*\)/) ?? "", /\bapplyRotation\s*\(\s*\)/);
   assert.match(bodyAfter(scanner, /\bfunc\s+viewWillTransition\s*\(/) ?? "", /\bapplyRotation\s*\(\s*\)/);
 });

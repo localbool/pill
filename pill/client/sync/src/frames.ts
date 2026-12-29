@@ -157,7 +157,12 @@ export const CUA_FRAME_DEFERRAL = "cua_frame_deferral";
 export const LIVE_SCREEN_THREADS_MOST = 16;
 /** The most pictures a line may say its client has (`Pace.live_screens_received`). */
 export const LIVE_SCREENS_RECEIVED_MOST = 32;
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL];
+/**
+ * The feature a hub says when it keeps which machine a device runs on (`Device.node`, `device.set_node`). A hub that did
+ * not say so knows neither, so no link is shown or sent there.
+ */
+export const DEVICE_NODE_LINK = "device_node_link";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL, DEVICE_NODE_LINK];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,

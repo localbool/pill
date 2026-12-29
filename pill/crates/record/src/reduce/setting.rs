@@ -1202,6 +1202,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubDevicePush(_)
         | Command::NotificationsTest(_)
         | Command::DeviceRename(_)
+        | Command::DeviceSetNode(_)
         | Command::DeviceRevoke(_)
         | Command::DevicePairLink(_)
         | Command::DeviceApprovePairing(_)
@@ -1244,6 +1245,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::HubReviewPairing(_)
         | Command::HubPairingEnded(_)
         | Command::HubDeviceSeen(_)
+        | Command::HubNodeSeen(_)
         | Command::HubConnectionFound(_)
         | Command::HubNodeReported(_)
         | Command::HubNodeVmReported(_)
@@ -8565,7 +8567,7 @@ mod tests {
         "channel.pair_finish", "channel.pair_cancel", "compartment.create", "compartment.update", "compartment.remove", "contact.add",
         "contact.update", "contact.remove", "contact_channel.style_set", "contact_channel.voice_set", "contact_channel.cards_set",
         "git_account.remove",
-        "source.remove", "device.pair_link", "device.rename", "device.revoke", "node.join_token", "token.revoke", "agent_node.attach",
+        "source.remove", "device.pair_link", "device.rename", "device.set_node", "device.revoke", "node.join_token", "token.revoke", "agent_node.attach",
         "thread.cua_stop", "sandbox_provider.add", "sandbox_provider.update", "sandbox_provider.reorder", "sandbox_provider.remove", "sandbox.stop",
         "sandbox.wake", "thread.unarchive", "threads.settle_idle", "thread.remove", "thread.integration_choose", "workspace.set_read_aloud",
         "board.grant_set", "usage.set_settings", "workspace.rename", "workspace.name_assistant", "workspace.set_assistant_picture",

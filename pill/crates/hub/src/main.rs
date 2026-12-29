@@ -4,7 +4,8 @@
 //! pill-hub init --workspace <name> --owner <name> [--timezone <IANA|auto>]
 //! pill-hub run
 //! pill-hub pair <name>                    pairs a node; prints its id and key once
-//! pill-hub device <name>                  pairs a device; prints its id and token once
+//! pill-hub device <name> [--node <id>]    pairs a device; prints its id and token once.
+//!                                         `--node`: the machine it runs on
 //! pill-hub reset-devices [--yes]          signs out every paired device, with the
 //!                                         hub stopped: the way back in when all
 //!                                         of them are lost
@@ -97,7 +98,7 @@ use serde_json::{json, Value};
 /// The exit status of a hub that drained for a restart (`EX_TEMPFAIL`).
 const EX_TEMPFAIL: u8 = 75;
 
-const VALUED: &[&str] = &["data", "socket", "workspace", "owner", "kind", "label", "timezone", "id", "as-member", "as-thread", "as-outside", "as-thread-id", "expect", "to", "token", "range", "tz", "group-by", "days", "url"];
+const VALUED: &[&str] = &["data", "socket", "workspace", "owner", "kind", "label", "timezone", "id", "as-member", "as-thread", "as-outside", "as-thread-id", "expect", "to", "token", "range", "tz", "group-by", "days", "url", "node"];
 
 /// The options that take a value only when one follows (a number): `usage
 /// demo --live 5` (or `--live=5`) writes five live turns. After `plugin
@@ -492,6 +493,10 @@ fn device(args: &Args) -> Result<ExitCode, String> {
     let mut pairing = json!({ "name": name, "public_key": keys::digest(&token) });
     if let Some(id) = args.option("id") {
         pairing["id"] = json!(id);
+    }
+    // The machine it runs on, where that is one of the hub's nodes.
+    if let Some(node) = args.option("node") {
+        pairing["node"] = json!(node);
     }
     let request = json!({ "do": "command", "as": caller(&config, args)?, "name": "device.pair", "args": pairing });
     let answer = call(&config.socket, &request)?;
@@ -965,7 +970,9 @@ pill-hub init --workspace <name> --owner <name> [--timezone <IANA|auto>]
                                      (its time zone: auto, this machine's, when left out)
 pill-hub run
 pill-hub pair <name>
-pill-hub device <name>               (the first device; the rest are paired by a link: device.pair_link)
+pill-hub device <name> [--node <id>]
+                                     (the first device; the rest are paired by a link: device.pair_link.
+                                     --node: the machine it runs on)
 pill-hub reset-devices [--yes]       (the hub stopped) signs out every paired device, when all are lost
 pill-hub cmd <command> ['<args as JSON>'] [--id <id>] [--as-member <id> | --as-thread <token> | --as-outside <name>]
 pill-hub read <read> ['<args as JSON>'] [--as-member <id> | --as-thread <token> | --as-outside <name>]

@@ -118,12 +118,12 @@ async fn run(html: &str) -> Option<(Vec<SmokeView>, Duration)> {
 }
 
 async fn run_on(exec: Arc<LocalExec>, html: &str) -> Option<(Vec<SmokeView>, Duration)> {
-    run_at(exec, html, SMOKE_WIDTHS.to_vec()).await
+    run_at(exec, html, 2, SMOKE_WIDTHS.to_vec()).await
 }
 
-async fn run_at(exec: Arc<LocalExec>, html: &str, widths: Vec<u32>) -> Option<(Vec<SmokeView>, Duration)> {
+async fn run_at(exec: Arc<LocalExec>, html: &str, kit: u32, widths: Vec<u32>) -> Option<(Vec<SmokeView>, Duration)> {
     let started = Instant::now();
-    match SandboxSmoke::new(exec).views(html.to_owned(), widths).await {
+    match SandboxSmoke::new(exec).views(html.to_owned(), kit, widths).await {
         Ok(views) => Some((views, started.elapsed())),
         Err(why) if !required() => {
             eprintln!("skipped: no browser to smoke check in here ({why}); set PILL_SMOKE_E2E=1 to require one");
@@ -155,7 +155,7 @@ async fn a_clean_page_passes_at_both_widths_in_standards_mode() {
     assert!(at(&views, 390).ready && at(&views, 390).errors.is_empty(), "{views:?}");
     assert!(at(&views, 1280).ready && at(&views, 1280).errors.is_empty(), "{views:?}");
     assert!(took < ENDS_WITHIN, "a page that says it is ready is let go: {took:?}, not within {ENDS_WITHIN:?}");
-    let passed = smoke_check(&SandboxSmoke::new(local()), page).await.unwrap();
+    let passed = smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap();
     assert_eq!(passed["smoke"], "passed", "{passed}");
 }
 
@@ -171,7 +171,7 @@ async fn a_page_that_throws_only_on_a_phone_is_refused_at_390px() {
     assert!(!phone.ready && phone.errors.iter().any(|e| e.contains("narrow boom")), "{views:?}");
     let desk = at(&views, 1280);
     assert!(desk.ready && desk.errors.is_empty(), "{views:?}");
-    let why = smoke_check(&SandboxSmoke::new(local()), page).await.unwrap_err();
+    let why = smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap_err();
     assert!(why.contains("390px") && why.contains("narrow boom"), "{why}");
 }
 
@@ -186,7 +186,7 @@ async fn an_unhandled_rejection_is_refused() {
     for width in SMOKE_WIDTHS {
         assert!(at(&views, width).errors.iter().any(|e| e.contains("async boom")), "{views:?}");
     }
-    let why = smoke_check(&SandboxSmoke::new(local()), page).await.unwrap_err();
+    let why = smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap_err();
     assert!(why.contains("async boom"), "{why}");
 }
 
@@ -230,7 +230,7 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         for width in SMOKE_WIDTHS {
             assert!(at(&views, width).errors.iter().any(|e| e.contains(said)), "{call} at {width}px: {views:?}");
         }
-        let why = smoke_check(&SandboxSmoke::new(local()), &page).await.unwrap_err();
+        let why = smoke_check(&SandboxSmoke::new(local()), &page, 2).await.unwrap_err();
         assert!(why.contains(said), "{call}: {why}");
     }
     // What the app takes, the forgiving forms with it, passes.
@@ -271,7 +271,7 @@ async fn an_sdk_call_the_app_refuses_is_refused_and_its_forgiving_forms_pass() {
         let view = at(&views, width);
         assert!(view.ready && view.errors.is_empty(), "{views:?}");
     }
-    assert_eq!(smoke_check(&SandboxSmoke::new(local()), page).await.unwrap()["smoke"], "passed");
+    assert_eq!(smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap()["smoke"], "passed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -287,7 +287,7 @@ async fn a_page_that_never_says_it_is_ready_times_out_and_is_refused() {
         assert!(!view.ready && view.errors.is_empty(), "{views:?}");
     }
     assert!(took >= Duration::from_secs(10), "five seconds at each width: {took:?}");
-    let why = smoke_check(&SandboxSmoke::new(local()), page).await.unwrap_err();
+    let why = smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap_err();
     assert!(why.contains("did not call `pill.ready()` within 5 s at 390px"), "{why}");
 }
 
@@ -310,7 +310,7 @@ async fn a_page_that_forges_the_report_is_refused() {
     for width in SMOKE_WIDTHS {
         assert!(!at(&views, width).ready, "{views:?}");
     }
-    assert!(smoke_check(&SandboxSmoke::new(local()), &page).await.is_err());
+    assert!(smoke_check(&SandboxSmoke::new(local()), &page, 2).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -324,7 +324,7 @@ async fn a_page_that_hangs_the_browser_after_it_is_ready_is_refused() {
     assert!(at(&views, 390).errors.iter().any(|e| e.contains("stopped answering at 390px")), "{views:?}");
     assert!(at(&views, 1280).errors.iter().any(|e| e.contains("not checked")), "{views:?}");
     assert!(took < ENDS_WITHIN, "a hung page is given up on: {took:?}, not within {ENDS_WITHIN:?}");
-    let why = smoke_check(&SandboxSmoke::new(local()), page).await.unwrap_err();
+    let why = smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap_err();
     assert!(why.contains("390px"), "{why}");
 }
 
@@ -467,8 +467,8 @@ async fn webrtc_sends_nothing_over_udp() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_page_built_on_the_kit_passes_at_both_widths() {
     let _one = one_at_a_time().await;
-    // The page below checks `pill.icons.length` against this count: a new
-    // icon moves both.
+    // The page below needs kit 2, so it is given that kit's icons alone, and
+    // checks `pill.icons.length` against this count: a new icon moves both.
     assert_eq!(pill_proto::SIDEBAR_PAGE_ICONS.len(), 27);
     let page = r#"<!doctype html><html><head></head><body>
 <main class="u-page"><div id="t"></div>
@@ -510,7 +510,7 @@ async fn a_page_built_on_the_kit_passes_at_both_widths() {
         let view = at(&views, width);
         assert!(view.ready && view.errors.is_empty(), "{views:?}");
     }
-    assert_eq!(smoke_check(&SandboxSmoke::new(local()), page).await.unwrap()["smoke"], "passed");
+    assert_eq!(smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap()["smoke"], "passed");
 
     // S3's marks on `<html>`, there before the page's first script, read out
     // at each width: the page says what it found as the error it throws.
@@ -524,6 +524,40 @@ async fn a_page_built_on_the_kit_passes_at_both_widths() {
     let said = |width: u32| at(&views, width).errors.iter().find(|e| e.contains("marks ")).cloned().unwrap_or_else(|| panic!("{views:?}"));
     assert!(said(390).ends_with("marks 2 light phone coarse 390"), "a phone, touched: {views:?}");
     assert!(said(1280).ends_with("marks 2 light desk fine 1280"), "a desk, with a mouse: {views:?}");
+}
+
+/// What the lint does not refuse in a page, its run tells: a page stamped
+/// kit 2 that reaches an icon or a helper of kit 3's, by a name it works out
+/// or one a hub that offers kit 2 takes for its own, is refused, as an app
+/// that has kit 2 alone would draw it broken. One stamped kit 3 has both. A
+/// page whose names are its own passes under either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_kit_2_page_is_given_no_icon_or_helper_of_kit_3s() {
+    let _one = one_at_a_time().await;
+    let page = |script: &str| {
+        format!("<!doctype html><html><head></head><body><main class=\"u-page\"><div id=\"at\"></div></main><script>\nconst at = document.getElementById(\"at\");\n{script}\ncustomElements.whenDefined(\"pill-icon\").then(() => pill.ready());\n</script></body></html>")
+    };
+    let icon = "const SIGN = { done: [\"che\", \"ck\"].join(\"\") }; const i = document.createElement(\"pill-icon\"); i.setAttribute(\"name\", SIGN.done); at.append(i);";
+    let helper = "const name = [\"ta\", \"bs\"].join(\"\"); pill.ui[name](at, { label: \"Work\", tabs: [] });";
+    let made = "const icon = (name) => { const i = document.createElement(\"pill-icon\"); i.setAttribute(\"name\", name); return i; }; at.append(icon(\"check\"));";
+    let taken = "const { tabs } = pill.ui; tabs(at, { label: \"Work\", tabs: [] });";
+    let no_icon = "kit 2 has no icon named \"check\"";
+    for (script, why) in [(icon, no_icon), (made, no_icon), (helper, "is not a function"), (taken, "is not a function")] {
+        let html = page(script);
+        assert_eq!(pill_hub::sidebar_page_lint::kit_needed(&html, 2), 2, "{script}");
+        let Some((views, _)) = run(&html).await else { return };
+        for width in SMOKE_WIDTHS {
+            assert!(at(&views, width).errors.iter().any(|e| e.contains(why)), "{why}: {views:?}");
+        }
+        let Some((views, _)) = run_at(local(), &html, 3, SMOKE_WIDTHS.to_vec()).await else { return };
+        assert!(views.iter().all(|view| view.ready && view.errors.is_empty()), "{views:?}");
+    }
+    let own = page("at.innerHTML = '<span class=\"pr-pill-chip\" data-tone=\"ok\">Ready</span>'; const icon = (name) => { const i = document.createElement(\"pill-icon\"); i.setAttribute(\"name\", name); return i; }; const r = { kind: \"user\" }; at.append(icon(r.kind === \"user\" ? \"users\" : \"folder\")); const { tabs } = { tabs: [1] }; at.dataset.n = String(tabs.length);");
+    for kit in [2, 3] {
+        assert_eq!(pill_hub::sidebar_page_lint::kit_needed(&own, kit), kit);
+        let Some((views, _)) = run_at(local(), &own, kit, SMOKE_WIDTHS.to_vec()).await else { return };
+        assert!(views.iter().all(|view| view.ready && view.errors.is_empty()), "{kit}: {views:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -543,7 +577,7 @@ async fn a_page_that_leaves_for_another_document_is_refused_before_its_load_or_a
         for width in SMOKE_WIDTHS {
             assert!(at(&views, width).errors.iter().any(|e| e.contains("loaded another document")), "{views:?}");
         }
-        let why = smoke_check(&SandboxSmoke::new(local()), page).await.unwrap_err();
+        let why = smoke_check(&SandboxSmoke::new(local()), page, 2).await.unwrap_err();
         assert!(why.contains("390px") && why.contains("loaded another document"), "{why}");
     }
 }
@@ -661,7 +695,7 @@ async fn a_page_that_keeps_state_in_local_and_session_storage_passes_as_s5a_runs
         assert!(view.ready && view.errors.is_empty(), "{views:?}");
         assert!(!view.errors.iter().any(|e| e.contains("SecurityError")), "{views:?}");
     }
-    assert_eq!(smoke_check(&SandboxSmoke::new(local()), &page).await.unwrap()["smoke"], "passed");
+    assert_eq!(smoke_check(&SandboxSmoke::new(local()), &page, 2).await.unwrap()["smoke"], "passed");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -679,7 +713,7 @@ async fn what_a_page_hides_from_its_error_listeners_is_still_caught_by_v8() {
     for width in SMOKE_WIDTHS {
         assert!(at(&views, width).errors.iter().any(|e| e.contains("hidden boom")), "{views:?}");
     }
-    let why = smoke_check(&SandboxSmoke::new(local()), hidden).await.unwrap_err();
+    let why = smoke_check(&SandboxSmoke::new(local()), hidden, 2).await.unwrap_err();
     assert!(why.contains("390px") && why.contains("hidden boom"), "{why}");
 }
 
@@ -705,7 +739,7 @@ async fn what_a_page_throws_in_a_frame_of_its_own_is_caught_by_v8() {
         assert!(view.ready, "the nested frame ran: {views:?}");
         assert!(view.errors.iter().any(|e| e.contains("nested boom")), "{views:?}");
     }
-    let why = smoke_check(&SandboxSmoke::new(local()), nested).await.unwrap_err();
+    let why = smoke_check(&SandboxSmoke::new(local()), nested, 2).await.unwrap_err();
     assert!(why.contains("390px") && why.contains("nested boom"), "{why}");
 }
 
@@ -717,7 +751,7 @@ async fn a_frame_600px_wide_is_a_phone_and_601px_a_desk() {
     let marks = r#"<!doctype html><html><head><script>
   throw new Error(["frame", document.documentElement.getAttribute("data-frame"), innerWidth, matchMedia("(max-width: 600px)").matches].join(" "));
 </script></head><body></body></html>"#;
-    let Some((views, _)) = run_at(local(), marks, vec![600, 601]).await else { return };
+    let Some((views, _)) = run_at(local(), marks, 2, vec![600, 601]).await else { return };
     let said = |width: u32| at(&views, width).errors.iter().find(|e| e.contains("frame ")).cloned().unwrap_or_else(|| panic!("{views:?}"));
     assert!(said(600).ends_with("frame phone 600 true"), "{views:?}");
     assert!(said(601).ends_with("frame desk 601 false"), "{views:?}");
@@ -747,7 +781,7 @@ async fn chrome_headless_shell_runs_a_page_only_in_a_network_namespace() {
     let page = "<!doctype html><html><head></head><body><main>x</main><script>pill.ready();</script></body></html>";
     // In a namespace of its own nothing leaves: it runs the page.
     let netns = Arc::new(LocalExec { netns: true, chromium: Some(shell.clone()) });
-    match SandboxSmoke::new(netns).views(page.to_owned(), SMOKE_WIDTHS.to_vec()).await {
+    match SandboxSmoke::new(netns).views(page.to_owned(), 2, SMOKE_WIDTHS.to_vec()).await {
         Ok(views) => assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}"),
         // A machine with no user namespaces cannot show this half.
         Err(why) if why.contains("could not be kept off UDP") => eprintln!("skipped the namespace half: no namespace here ({why})"),
@@ -756,7 +790,7 @@ async fn chrome_headless_shell_runs_a_page_only_in_a_network_namespace() {
     // Without one it reads no WebRTC policy: the provider is refused before
     // any of the page is sent, and the publish falls back.
     let open = Arc::new(LocalExec { netns: false, chromium: Some(shell.clone()) });
-    let why = SandboxSmoke::new(open.clone()).views(page.to_owned(), SMOKE_WIDTHS.to_vec()).await.unwrap_err();
+    let why = SandboxSmoke::new(open.clone()).views(page.to_owned(), 2, SMOKE_WIDTHS.to_vec()).await.unwrap_err();
     assert!(why.contains("HeadlessChrome/") && why.contains("could not be kept off UDP"), "{shell}: {why}");
-    assert_eq!(smoke_check(&SandboxSmoke::new(open), page).await.unwrap()["smoke"], "static");
+    assert_eq!(smoke_check(&SandboxSmoke::new(open), page, 2).await.unwrap()["smoke"], "static");
 }

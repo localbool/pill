@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { SRC, load } from "./appearance-lib.mjs";
+import { inLocale } from "./i18n-switch.mjs";
 
 const F = await load("settings/findSettings.ts");
 const src = (f) => readFileSync(join(SRC, f), "utf8");
@@ -65,6 +66,31 @@ test("a language's own name is in its own script wherever a choice draws it: the
   assert.match(src("settings/Form.tsx"), /us-pick-v"\} lang=\{at\(\)\?\.lang\}/);
 });
 
-test("a language whose words did not come can be chosen again: the row says the one the page is in", () => {
-  assert.match(src("settings/Settings.tsx"), /value=\{wordsMissing\(\) \? activeLocale\(\) : localePref\(\)\}/);
+test("a language whose words did not come: none of the list is chosen, so English is a change as much as the other again", async () => {
+  const { languageShown } = await load("settings/languageShown.ts");
+  assert.deepEqual(languageShown(false, "zh-CN", "zh-CN"), { value: "zh-CN" });
+  assert.deepEqual(languageShown(false, "auto", "en"), { value: "auto" });
+  // The row names the language the page is in, and no choice of the list equals its value (`LChoice` sends nothing for one that does).
+  assert.deepEqual(languageShown(true, "zh-CN", "en"), { value: "", none: "English" });
+  assert.deepEqual(languageShown(true, "zh-TW", "zh-CN"), { value: "", none: "简体中文" });
+  const row = src("settings/Settings.tsx");
+  assert.match(row, /const shown = \(\) => languageShown\(wordsMissing\(\), localePref\(\), activeLocale\(\)\);/);
+  assert.match(row, /value=\{shown\(\)\.value\}\s+none=\{shown\(\)\.none\}/);
+  assert.match(src("settings/Form.tsx"), /if \(v === props\.value\) return;/);
+});
+
+test("Settings' search finds a line in the app's language and in English, and goes to it by its English name", async () => {
+  const { said, saidFind } = await load("settings/findWords.ts");
+  const find = { name: "File access", tab: "Places", scope: "system", words: "folders drives" };
+  assert.equal(saidFind(find), find, "in English, as it is");
+  for (const locale of ["zh-CN", "zh-TW"])
+    await inLocale(locale, () => {
+      const got = saidFind(find);
+      assert.ok(/\p{Script=Han}/u.test(got.name) && got.name === said("File access"), got.name);
+      assert.equal(got.key, "File access");
+      for (const typed of [got.name, "file access", "drives"]) assert.ok(F.wordsFound(`${got.name} ${got.words}`, typed), typed);
+      assert.equal(said("Studio Mac"), "Studio Mac", "a name of the member's own is said as it is");
+      const keyed = { ...find, name: "语言", key: "Language" };
+      assert.deepEqual([saidFind(keyed).key, saidFind(keyed).name], ["Language", "语言"], "a key already given is kept");
+    });
 });

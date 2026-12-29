@@ -13,6 +13,9 @@ import { Confirm } from "../kit/Sheet";
 import { Ic, str } from "../ui";
 import { forkRefusal } from "../shell/refusals";
 import { forkConfirmLead, forkMade, forkedFromWords, setSkipForkConfirm, skipForkConfirm } from "./copyAndFork";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 import "../design/message-actions.css";
 
 /** How long the check stays where Copy was. */
@@ -25,13 +28,13 @@ export function CopyButton(props: { text: () => string; label: string; class?: s
   onCleanup(() => timer && clearTimeout(timer));
   const copy = async () => {
     const ok = await copyText(props.text());
-    if (!ok) return void toast("Couldn't copy. Try again.");
+    if (!ok) return void toast(t("thread.message.notCopied"));
     setCopied(true);
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => setCopied(false), COPIED_MS);
   };
   return (
-    <button type="button" class={props.class ? `ib ma-copy ${props.class}` : "ib ma-copy"} aria-label={copied() ? "Copied" : props.label} title={copied() ? "Copied" : "Copy"} data-copied={copied() ? "" : undefined} onClick={() => void copy()}>
+    <button type="button" class={props.class ? `ib ma-copy ${props.class}` : "ib ma-copy"} aria-label={copied() ? t("thread.message.copied") : props.label} title={copied() ? t("thread.message.copied") : t("thread.message.copy")} data-copied={copied() ? "" : undefined} onClick={() => void copy()}>
       <Ic i={copied() ? "i-check" : "i-copy"} class="ic s" />
     </button>
   );
@@ -73,7 +76,7 @@ export async function forkThread(at: ForkAt, opts?: ForkOpts): Promise<boolean> 
     }
     const made = forkMade(a.output);
     if (!made) {
-      refuse("Couldn't fork this thread. Try again.");
+      refuse(t("thread.message.notForked"));
       return false;
     }
     opts?.onMade?.();
@@ -144,10 +147,10 @@ export function ForkConfirm(props: { thread: string }): JSX.Element {
   return (
     <Confirm
       open={mine()}
-      title="Fork thread?"
+      title={t("thread.message.forkTitle")}
       lead={forkConfirmLead(mine() ? pendingFork()?.upto : undefined)}
-      ok="Fork thread"
-      safe="Cancel"
+      ok={t("thread.message.fork")}
+      safe={t("threadBoot.message.cancel")}
       danger={false}
       busy={forking()}
       why={why() || undefined}
@@ -156,7 +159,7 @@ export function ForkConfirm(props: { thread: string }): JSX.Element {
     >
       <label class="ma-fork-skip">
         <input type="checkbox" checked={skip()} disabled={forking()} onChange={(e) => setSkip(e.currentTarget.checked)} />
-        <span>Never show this again</span>
+        <span>{t("thread.message.neverAgain")}</span>
       </label>
     </Confirm>
   );
@@ -168,8 +171,8 @@ export function ForkButton(props: { at: () => ForkAt; class?: string }): JSX.Ele
     <button
       type="button"
       class={props.class ? `ib ma-fork ${props.class}` : "ib ma-fork"}
-      aria-label="Fork thread from here"
-      title="Fork from here"
+      aria-label={t("thread.message.forkThreadHere")}
+      title={t("thread.message.forkHere")}
       aria-disabled={forking() ? "true" : undefined}
       onClick={() => requestFork(props.at())}
     >
@@ -181,9 +184,9 @@ export function ForkButton(props: { at: () => ForkAt; class?: string }): JSX.Ele
 /** A finished reply's own row, under its words: Copy and Fork from here, quiet until the reply is hovered or focused. */
 export function ReplyActions(props: { words: () => string; fork: ForkAt | null }): JSX.Element {
   return (
-    <div class="ag-tl" role="group" aria-label="Reply actions">
+    <div class="ag-tl" role="group" aria-label={t("thread.message.replyActions")}>
       <Show when={props.words().length > 0}>
-        <CopyButton text={props.words} label="Copy reply" />
+        <CopyButton text={props.words} label={t("thread.message.copyReply")} />
       </Show>
       <Show when={props.fork}>{(at) => <ForkButton at={at} />}</Show>
     </div>
@@ -193,14 +196,20 @@ export function ReplyActions(props: { words: () => string; fork: ForkAt | null }
 /** On a fork, the line that names the thread it came from; a press opens that thread. */
 export function ForkedFrom(props: { parent: string }): JSX.Element {
   const parent = useRow("thread", () => props.parent);
-  const title = () => str(parent()?.title);
+  const title = () => str(parent()?.title) || t("thread.message.pastThread");
+  // The line up to the title, which is a button of its own and stands last in every language.
+  const lead = () => {
+    const all = t("thread.message.forkedFrom", { title: title() });
+    return all.slice(0, all.length - title().length);
+  };
   return (
     <p class="sub th-fork">
       <Ic i="i-fork" class="ic s" />
       <Show when={parent() !== null} fallback={<span>{forkedFromWords(null)}</span>}>
-        <span>Forked from</span>{" "}
+        <span>{lead().trimEnd()}</span>
+        {lead().endsWith(" ") ? " " : ""}
         <button type="button" class="lk th-fork-l" onClick={() => openThread(props.parent, str(parent()?.project) || null)}>
-          {title() || "a previous thread"}
+          {title()}
         </button>
       </Show>
     </p>

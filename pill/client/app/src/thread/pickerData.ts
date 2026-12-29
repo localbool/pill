@@ -14,7 +14,7 @@ import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from "s
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import type { Model } from "../model";
-import { featuresReady, useRows } from "../sync";
+import { hubSaidFeatures, useRows } from "../sync";
 import { SHARED_GRACE_MS, useSharedRows } from "./sharedRows";
 import { useAuthOf } from "../settings/accountsRead";
 import type { Auth } from "../settings/harnessAuth";
@@ -44,11 +44,16 @@ export interface PickerData {
   baseRows: Accessor<readonly KitRow[]>;
   /**
    * Whether everything `baseRows` is worked out from is in: the accounts, the harnesses, the models and the workspace,
-   * each read on its own; and, in a workspace with a harness on several sources, what the hub said it can do
-   * (`featuresReady`: before its welcome those sources are not read, `routingRead`). Before that the rows may be some and
-   * not all (pill-router's, with no account's yet), so a picker opened then takes none of them (`openRows`).
+   * each read on its own. Before that the rows may be some and not all (pill-router's, with no account's yet), so a
+   * picker opened then takes none of them (`openRows`).
    */
   ready: Accessor<boolean>;
+  /**
+   * Whether the hub's first welcome can no longer change `baseRows`: it came, or no harness is on several sources (those
+   * are not read until the hub says it offers them, `routingRead`). A picker opened before then shows the rows there are,
+   * however long the dial takes, and takes them once more when this turns true (`openRows`).
+   */
+  settled: Accessor<boolean>;
   /** The lookups over `baseRows`, made with them. */
   index: Accessor<RowIndex>;
   /** How many times `baseRows` has been worked out: for the tests and the bench. */
@@ -87,16 +92,8 @@ function make(m: Model): PickerData {
   // The catalogue, once for every picker (`pickRows.ts`).
   const cat = makeCatalogue({ models: m.models, added, accounts, authOf, pillRouter, routing });
   // A model given by a test may not say (`Model.modelsLoaded`): its rows are all there.
-  // The hub's welcome is waited for only where it can change the rows (`routingRead`): a dial into silence takes seconds,
-  // and any other workspace's kept rows are all there is through it.
-  const ready = createMemo(
-    () =>
-      accountsLoaded() &&
-      harnessesLoaded() &&
-      (m.modelsLoaded?.() ?? true) &&
-      (m.workspaceLoaded?.() ?? true) &&
-      (featuresReady() || (m.workspace()?.routing as Row | null | undefined)?.harness_sources === undefined),
-  );
+  const ready = createMemo(() => accountsLoaded() && harnessesLoaded() && (m.modelsLoaded?.() ?? true) && (m.workspaceLoaded?.() ?? true));
+  const settled = createMemo(() => hubSaidFeatures() || (m.workspace()?.routing as Row | null | undefined)?.harness_sources === undefined);
   return {
     accounts,
     added,
@@ -107,6 +104,7 @@ function make(m: Model): PickerData {
     placing: () => setPlaced(true),
     baseRows: cat.rows,
     ready,
+    settled,
     index: cat.index,
     builds: cat.builds,
     favs: useMemberFavs(),

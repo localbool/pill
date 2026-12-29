@@ -212,16 +212,6 @@ export function hubSaidFeatures(): boolean {
 }
 
 /**
- * Whether what is drawn by the hub's features may be read as it stands: the hub said them (kept through a drop), or no
- * line is up, so the copy this device kept is all there is. False while a first line is being dialled, and until its
- * welcome: a feature not said yet would be read as one the hub lacks (`routingRead`).
- */
-export function featuresReady(s: Status | null = status()): boolean {
-  if (!s) return false;
-  return Array.isArray(s.features) || s.line === "offline" || s.line === "stopped";
-}
-
-/**
  * Whether a machine's file piece comes as its bytes too (its welcome said `binary_files` beside `binary_bytes`): the
  * hub sends a piece of a file read for a thread or in Files (`Wanted::File`) after its frame, never as base64. A hub
  * from before it sends base64 still, so a piece's size is asked by this, not by `lineTakesBytes`.

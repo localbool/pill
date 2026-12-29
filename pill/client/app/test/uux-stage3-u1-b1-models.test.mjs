@@ -11,9 +11,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 const H = read("settings/Harnesses.tsx");
 const A = read("settings/Auth.tsx");
 const V = read("settings/Dictation.tsx");
@@ -272,7 +273,7 @@ test("Settings 17: the words, the sheet for a machine its own installer updates,
   assert.ok(H.includes('lead="Waits for running threads on it to finish before updating."'));
   assert.ok(!H.includes("stops while it updates"));
   assert.match(H, /if \(e\.kind === "updating"\) return normalizeLegacyBrand\(str\(props\.m\.wait_reason\)\.trim\(\)\)/);
-  assert.match(H, /manualSays\(\)\?\.kind === "command" \? ` Run this on/);
+  assert.match(H, /manualSays\(\)\?\.kind === "command" \? `[^`]* Run this on/);
   assert.ok(!H.includes("Every node installs"));
   const sec = H.slice(H.indexOf("function InstallationSection"), H.indexOf("function RemoveSection"));
   // #25848: no "Version" row above the machines, which already say each one's version; the sheet and the drain stay.
@@ -419,11 +420,11 @@ test("#25863: the sheet for each kind: Pill's own update leads to Updates with n
   const sec = H.slice(H.indexOf("function InstallationSection"), H.indexOf("function MachineRow"));
   assert.match(sec, /const manualSays = createMemo\(\(\) => \(manual\(\) \? classifyManualUpdate\(manual\(\)!\.manual_command\) : null\)\);/);
   // Pill's own update: its own lead, Check again quiet, and Open Updates going to Updates (where this page leads).
-  assert.ok(sec.includes("{`Update Pill on ${machineName(m())} to install this release of ${props.label}.`}"));
+  assert.ok(sec.includes("Update Pill on {machineName(m())} to install this release of {props.label}."));
   assert.match(sec, /<Btn kind=\{manualSays\(\)\?\.kind === "needs_pill" && props\.go \? "quiet" : ""\} onClick=\{checkAgain\}>\s*Check again\s*<\/Btn>/);
   assert.match(sec, /<Show when=\{manualSays\(\)\?\.kind === "needs_pill" && props\.go\}>\s*<Btn onClick=\{\(\) => \{\s*setManual\(null\);\s*props\.go\?\.\("updates"\);\s*\}\}>\s*Open Updates\s*<\/Btn>/);
   // The installer's lead, with "Run this on" only before a command.
-  assert.ok(sec.includes('{`This machine updates ${props.label} with its own installer.${manualSays()?.kind === "command" ? ` Run this on ${machineName(m())}.` : ""}`}'));
+  assert.ok(sec.includes('{manualSays()?.kind === "command" ? `This machine updates ${props.label} with its own installer. Run this on ${machineName(m())}.` : `This machine updates ${props.label} with its own installer.`}'));
   // Words in a paragraph, never the copyable block; the block only for a command, as said.
   assert.match(sec, /<Show when=\{manualProse\(\)\}>\{\(text\) => <p class="u-set-lead hx-manual-say">\{inlineCode\(sentence\(text\(\)\)\)\}<\/p>\}<\/Show>/);
   assert.match(sec, /<Show when=\{manualCommand\(\)\}>\s*\{\(command\) => <Code code=\{command\(\)\} bare label=\{`Update \$\{props\.label\} on \$\{machineName\(m\(\)\)\}`\} copyLabel="Copy the command" \/>\}/);

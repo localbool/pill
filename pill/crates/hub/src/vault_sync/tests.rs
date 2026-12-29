@@ -202,9 +202,33 @@ impl vs::VaultSyncAdapter for StandIn {
 }
 
 /// Held by each test on a hub that drives the Proton Pass or the Dashlane
-/// stand-in: one locks its manager for every other, one counts its pulls and
-/// probes, and one bounds every call.
+/// stand-in: one locks its manager for every other, and one counts its pulls
+/// and probes.
 static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The bound on the hub's adapter calls is every test's here: read by each
+/// whose manager takes its time, so none is cut off by a test that shortens
+/// it ([`bounded`]).
+static BOUND: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+/// The hub's adapter calls bounded to what [`bounded`] was given, until it
+/// goes.
+struct Bounded {
+    _alone: tokio::sync::RwLockWriteGuard<'static, ()>,
+}
+
+/// Bounds the hub's adapter calls to `ms`, once no test holds [`BOUND`].
+async fn bounded(ms: u64) -> Bounded {
+    let alone = BOUND.write().await;
+    set_hub_adapter_wait_for_tests(ms);
+    Bounded { _alone: alone }
+}
+
+impl Drop for Bounded {
+    fn drop(&mut self) {
+        set_hub_adapter_wait_for_tests(0);
+    }
+}
 
 /// A stand-in that ran where the real adapter does not would pass what a
 /// hub refuses.
@@ -952,7 +976,7 @@ async fn a_writeback_that_times_out_is_counted_and_backed_off() {
     h.owner("vault.source_sync", json!({ "id": id, "mode": "pull" })).await.unwrap();
     let local = json!({ "username": "alice@example.com", "password": "local", "urls": ["https://bank.com/login"] }).to_string();
     h.owner("secret.save", json!({ "name": "dl/bank", "kind": "password", "value": local, "replace": true })).await.unwrap();
-    set_hub_adapter_wait_for_tests(300);
+    let short = bounded(300).await;
     dashlane.vault.lock().unwrap().push_delay = Some(std::time::Duration::from_secs(3));
     let pushed = h.owner("vault.source_sync", json!({ "id": id, "mode": "push" })).await.unwrap();
     assert!(matches!(pushed.output, Output::VaultSynced { error: Some(ref e), .. } if e == "timed_out"), "{:?}", pushed.output);
@@ -964,7 +988,7 @@ async fn a_writeback_that_times_out_is_counted_and_backed_off() {
     h.hub.way.vault_sync_tick().await;
     assert_eq!(h.hub.way.keys.writebacks(&id)[0].attempts, 1, "never resent on the next tick");
     dashlane.vault.lock().unwrap().push_delay = None;
-    set_hub_adapter_wait_for_tests(0);
+    drop(short);
 }
 
 /// VS-1R: an item kept when its source was disconnected (`keep_items`) is
@@ -1703,9 +1727,9 @@ async fn a_batch_cut_off_keeps_what_it_wrote() {
         edit(&h, &names[n], "local-edit").await.unwrap();
     }
     set(&h, &id, json!({ MEMORY_HANGS_ON: "Z-Hangs" })).await;
-    set_hub_adapter_wait_for_tests(200);
+    let short = bounded(200).await;
     h.owner("vault.conflict_resolve", json!({ "name": names[1], "resolution": "push_local" })).await.unwrap();
-    set_hub_adapter_wait_for_tests(0);
+    drop(short);
     for name in &names[..3] {
         assert_eq!(keys.provenance(name).unwrap().sync_state, SyncState::Synced, "{name}");
     }
@@ -1727,6 +1751,7 @@ async fn a_batch_cut_off_keeps_what_it_wrote() {
 async fn what_waits_on_a_run_goes_by_what_it_found() {
     use pill_vault_sync::memory::{MEMORY_FILE, MEMORY_PUSH_MS};
     let later = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    let _bound = BOUND.read().await;
     let h = Hub::start("found-under-a-run").await;
     let keys = &h.hub.way.keys;
     let (id, names) = synced_vault(&h, "FoundUnderRun", &["Edited", "Saved", "Deleted"]).await;
@@ -1956,6 +1981,7 @@ async fn failed_runs_are_ever_further_apart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_long_runs_backoff_begins_as_it_ends() {
     use pill_vault_sync::memory::{MEMORY_PUSH_FAILS, MEMORY_PUSH_MS};
+    let _bound = BOUND.read().await;
     let h = Hub::start("long-run").await;
     let (id, names) = synced_vault(&h, "LongRun", &["One"]).await;
     edit(&h, &names[0], "local-edit").await.unwrap();
@@ -3115,37 +3141,40 @@ async fn nothing_of_a_source_is_written_while_a_move_copies_the_vault() {
 /// owed, found done by the next pull and never sent over it or in conflict.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_move_waits_for_no_manager_and_keeps_nothing_it_answers() {
-    use pill_vault_sync::memory::{MEMORY_PULL_MS, MEMORY_PUSH_MS};
+    // How long what waits for no manager may take: it is held until told.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+    let _bound = BOUND.read().await;
+    let onepassword = &adapters().onepassword;
     let h = Hub::start("move-mid-run").await;
     let keys = &h.hub.way.keys;
     let (id, names) = synced_vault(&h, "MoveMidRun", &["Edited", "Pulled"]).await;
     let salt = open_source(keys, &id).unwrap().salt.clone();
     let overtaken = async |mode: &'static str| {
         let was = vault_now(&h);
+        let manager = onepassword.hold(&id);
         let (way, member, args) = (h.hub.way.clone(), h.member.clone(), json!({ "id": id, "mode": mode }));
         let asked = tokio::spawn(async move { way.send(member, None, "vault.source_sync", args, vec![]).await });
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        h.hub.record.freeze(true).await;
-        drop(tokio::time::timeout(std::time::Duration::from_millis(500), keys.vault_rekey.write()).await.expect("no manager is waited for"));
+        tokio::time::timeout(WAIT, manager.asked()).await.expect("the premise: its manager is asked");
+        tokio::time::timeout(WAIT, h.hub.record.freeze(true)).await.expect("no manager is waited for");
+        drop(tokio::time::timeout(WAIT, keys.vault_rekey.write()).await.expect("no manager is waited for"));
         assert!(!asked.is_finished(), "the premise: its manager is still being asked: {mode}");
+        manager.answer();
         assert!(frozen_out(asked.await.unwrap()), "{mode}");
         assert_eq!(vault_now(&h), was, "{mode} kept nothing");
         h.hub.record.freeze(false).await;
+        onepassword.let_go(&id);
     };
 
-    set(&h, &id, json!({ MEMORY_PULL_MS: "2000" })).await;
     let changed = login("MoveMidRun-Pulled", "Pulled", "upstream-two").with(|i| i.vault = Some("MoveMidRun".to_owned()));
-    adapters().onepassword.put_upstream(&salt, changed);
+    onepassword.put_upstream(&salt, changed);
     overtaken("pull").await;
 
     edit(&h, &names[0], "local-edit").await.unwrap();
-    set(&h, &id, json!({ MEMORY_PUSH_MS: "2000" })).await;
     overtaken("push").await;
     assert_eq!(upstream_password("MoveMidRun", "Edited"), "local-edit", "the premise: its manager took it");
     assert_eq!(owed(&h, &id), [(names[0].clone(), 0)], "still owed, no try of it spent");
 
     // Wherever the hub is next.
-    set(&h, &id, json!({})).await;
     let ran = sync(&h, &id, "both").await;
     assert_eq!((ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(0), None), "{ran}");
     assert!(owed(&h, &id).is_empty());

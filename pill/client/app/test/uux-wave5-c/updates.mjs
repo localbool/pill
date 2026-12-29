@@ -10,10 +10,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "../ts.mjs";
-import { asEnglish } from "../i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "../i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../../src");
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** Anything: callable, any property, iterable (`const [a, b] = createSignal()` at a module's top). */
 const stub = new Proxy(function () {}, {
@@ -302,7 +302,7 @@ test("Settings 15: the Nodes section: at most 300 rows, a Show filter of the sha
   assert.match(S, /<LSection name="Machines" id=\{sectionId\}/);
   // A failed or rolled-back node marks its row's last cell (the state) as a fault.
   assert.match(S, /fault: n\.state === "failed" \|\| n\.state === "rolled_back",/);
-  assert.match(S, /`\$\{drawn\(\)\.length\} of \$\{nodes\(\)\.length\}`/);
+  assert.match(S, /\{drawn\(\)\.length\} of \{nodes\(\)\.length\}/);
   assert.match(S, /setReadWhy\("Couldn't load the machines"\)/);
   // Read when it opens, and every three seconds only while it is on screen and the update rolls or is paused.
   assert.match(S, /const polling = \(\) => onScreen\(\) && pageShown\(\) && !!rollout\(\) && \(rollout\(\)!\.state === "rolling" \|\| rollout\(\)!\.state === "paused"\);/);
@@ -351,7 +351,7 @@ test("the exports other screens use stay", () => {
 test("P2-5: the Update confirm lists what stops, the running threads, which resume after the update", () => {
   assert.deepEqual(upd.updateStops(["Fix the login", "Draft the notes"]), { groups: [{ name: "Running threads", items: ["Fix the login", "Draft the notes"], n: 2, note: "Resume after the update" }] });
   assert.deepEqual(upd.updateStops([]).groups[0].n, 0);
-  assert.match(S, /lead=\{startLead\(available\(\)\?\.updates_nodes, reached\(\), available\(\)\?\.updates_hub\)\}\s+ok="Update"\s+stops=\{updateStops\(runningThreads\(\)\.map\(\(t\) => str\(t\.title\) \|\| "Untitled"\)\)\}/);
+  assert.match(S, /lead=\{startLead\(available\(\)\?\.updates_nodes, reached\(\), available\(\)\?\.updates_hub\)\}\s+ok="Update"\s+stops=\{updateStops\(runningThreads\(\)\.map\(\(runningThread\) => str\(runningThread\.title\) \|\| "Untitled"\)\)\}/);
   assert.doesNotMatch(S, /Running threads stop, and resume after the update\./, "said once, as the confirm's list");
 });
 
@@ -488,7 +488,7 @@ test("Advanced is drawn, and its commands sent, only where the hub offers update
   assert.match(S, /props\.go\("notifications", \[\]\), reveal\(PILL_UPDATES, "\.us-page"\)/);
   assert.match(S, /patchAuto\(\{ auto_download: on \}/);
   assert.match(S, /patchAuto\(\{ schedule: to \}/);
-  for (const said of [S, readFileSync(resolve(SRC, "settings/Notifications.tsx"), "utf8")]) assert.doesNotMatch(said, /\bwarm(ed|ing)?\b/i);
+  for (const said of [S, asEnglish(readFileSync(resolve(SRC, "settings/Notifications.tsx"), "utf8"), {}, AS_MARKUP)]) assert.doesNotMatch(said, /\bwarm(ed|ing)?\b/i);
 });
 
 test("What's new holds the release on offer: one release by its plain version, the row's value, and how its update stands", () => {

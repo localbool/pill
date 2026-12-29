@@ -35,6 +35,8 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
 import type { TerminalSessionInfo } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { the } from "../sync";
 import { Ic } from "../ui";
 import { takeCopies } from "./clipboard";
@@ -556,6 +558,10 @@ export function TerminalView(props: {
     reconnect: () => the().terminalRetry({ node, terminalId: id }),
   };
 
+  /** xterm.js's own field, as a screen reader names it. */
+  const inputSays = () => t("terminal.view.input");
+  const nameInput = (says: string) => term?.textarea?.setAttribute("aria-label", says);
+
   onSettled(() => {
     if (!host) return;
     const t = new Terminal({
@@ -655,7 +661,7 @@ export function TerminalView(props: {
     host.addEventListener("paste", pasted, true);
     const selected = t.onSelectionChange(() => props.onSelection?.(t.getSelection()));
     const typedBytes = t.onBinary((d) => type(binaryBytes(d)));
-    t.textarea?.setAttribute("aria-label", "Terminal input");
+    nameInput(untrack(inputSays));
     if (!untrack(() => props.letters)) allowLetters(false);
 
     const wrote = untrack(() => ({ cols: props.session.cols, rows: props.session.rows }));
@@ -874,6 +880,7 @@ export function TerminalView(props: {
       fitSoon();
     },
   );
+  onChange(inputSays, nameInput, { defer: true });
   // Another typeface for code: its cells may be another width (the system's own is).
   onChange(
     () => prefsInForce().code_font,
@@ -937,10 +944,10 @@ export function TerminalView(props: {
     const p = pane();
     // Ended, its foot says how; its machine, or its place there, going away since changes nothing of it.
     if (p.exited) return null;
-    if (p.gone !== null) return { icon: "i-fault", tone: "fault", word: wordOf(p.gone, "Unavailable"), ...(p.gone.includes(NODE_TOO_OLD) ? { act: { word: "Updates", run: props.onUpdates } } : {}) };
-    if (p.catching) return { icon: "i-loop", tone: "busy", word: "Catching up" };
-    if (p.offline) return { icon: "i-pulse", tone: "busy", word: "Reconnecting" };
-    if (watchOnly()) return { icon: "i-lock", word: "Watch only", more: "Remote commands off", act: { word: "Turn on", run: props.onRemoteSettings } };
+    if (p.gone !== null) return { icon: "i-fault", tone: "fault", word: wordOf(p.gone, t("terminal.reason.unavailable")), ...(p.gone.includes(NODE_TOO_OLD) ? { act: { word: t("terminal.screen.updates"), run: props.onUpdates } } : {}) };
+    if (p.catching) return { icon: "i-loop", tone: "busy", word: t("terminal.view.catchingUp") };
+    if (p.offline) return { icon: "i-pulse", tone: "busy", word: t("terminal.view.reconnecting") };
+    if (watchOnly()) return { icon: "i-lock", word: t("terminal.view.watchOnly"), more: t("terminal.reason.remoteOff"), act: { word: t("terminal.screen.turnOn"), run: props.onRemoteSettings } };
     return null;
   };
   return (
@@ -977,10 +984,10 @@ export function TerminalView(props: {
             <span class="num">{exit()?.word}</span>
           </span>
           <button type="button" class="tm-pill" data-pri="" onClick={() => props.onRestart?.()}>
-            Restart
+            {t("terminal.screen.restart")}
           </button>
           <button type="button" class="tm-pill" onClick={() => props.onClose?.()}>
-            Close
+            {t("terminal.screen.close")}
           </button>
         </div>
       </Show>

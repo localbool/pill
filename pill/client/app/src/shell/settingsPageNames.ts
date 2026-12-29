@@ -12,11 +12,10 @@ export function nameSettingsPages(name: PageName): void {
   named = name;
 }
 
-/** A page of Settings by the name its own bar draws; "" while Settings has not named it, or names it "Not found". */
+/** A page of Settings by the name its own bar draws; "" while Settings has not named it, or where nothing is there (Settings says "" then). */
 export function settingsPageName(area: string, path: string[]): string {
   try {
-    const t = named?.(area, path)?.trim() ?? "";
-    return t === "Not found" ? "" : t;
+    return named?.(area, path)?.trim() ?? "";
   } catch {
     return "";
   }

@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(HERE, "../src", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(HERE, "../src", rel), "utf8"));
 
 const NODE = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01";
 const part = (name, blocks = [], more = {}) => ({ id: "p1", required: true, blocks, spec: { kind: "change", of: { kind: "setting", command: { name, args: { plugin: "com.example.weatherdesk", node: NODE } } }, after: "", ...more } });
@@ -24,7 +25,7 @@ const P = await load("asks/PluginAsk", {
   "../kit": "const Facts = null;",
   "../settings/integrations/api": "const useMachines = () => () => [], useCatalog = () => () => [];",
   "../settings/integrations/pluginMachine": "const pluginShut = () => undefined;",
-  "../settings/integrations/PluginRuns": "const DetailGroups = null, DetailsFold = null, Lines = null, NETWORK_OFFLINE = 'None', NEVER = 'Cannot use it', SETUP_HELP = 'Run when you set it up, outside the limits agents are held to.', called = null, code = null, hashed = null, named = null, otherMachinesSays = null, portLine = null, setting = null, slashed = null, spaced = null, worded = null;",
+  "../settings/integrations/PluginRuns": "const DetailGroups = null, DetailsFold = null, Lines = null, NETWORK_OFFLINE = 'None', NEVER = 'Cannot use it', SETUP_HELP = () => 'Run when you set it up, outside the limits agents are held to.', called = null, code = null, hashed = null, named = null, otherMachinesSays = null, portLine = null, setting = null, slashed = null, spaced = null, worded = null;",
 });
 
 test("it says what it asks and what a yes does, and what it is about", () => {
@@ -155,7 +156,7 @@ test("a trigger and a step each say the whole command they run, as Settings does
   // Its notes and Settings' are these.
   const plain = readFileSync(resolve(HERE, "../../../crates/record/src/reduce/plain.rs"), "utf8");
   for (const word of [added, ran]) assert.ok(plain.includes(`"${word}"`), word);
-  assert.ok(source("settings/integrations/PluginRuns.tsx").includes(`SETUP_HELP = "${full("Steps", "Check:\n  a", ran)[1]}"`));
+  assert.ok(source("settings/integrations/PluginRuns.tsx").includes(`SETUP_HELP = () => "${full("Steps", "Check:\n  a", ran)[1]}"`));
 });
 
 test("each line is read by whose words it is, and a manifest's never as the hub's", () => {
@@ -204,7 +205,7 @@ test("its groups, labels and notes are Settings' own", () => {
   const runs = source("settings/integrations/PluginRuns.tsx");
   for (const word of ["What it runs", "Sign-in", "Other machines", "Plugin file", "Command", "Address", "Variables", "Installs", "Triggers", "Profile files", "More variables", "Secret variables", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for", "Access", "Helper programs", "Network", "Extra ports", "File", "Checksum", "Machine", "Names only. Values stay in the keystore.", "Only when signed in this way.", "Added to the address the sign-in opens.", "Besides the server's own", "is one of", "starts as", "Besides the server's own address.", "Client secret, form field", "Client secret, HTTP Basic", "Registered beforehand", "Server must confirm the scopes it granted"]) {
     assert.ok(plain.includes(`"${word}"`), `the record: ${word}`);
-    assert.ok(runs.includes(`"${word}"`) || runs.includes(`${word}"`), `Settings: ${word}`);
+    assert.ok(runs.includes(`"${word}"`) || runs.includes(`${word}"`) || runs.includes(`${word}\``), `Settings: ${word}`);
   }
   // What the ask's words call each, where a cut value is read from them; and every fact with lines under others is known.
   for (const [k, worded] of Object.entries(P.WORDED)) assert.ok(plain.includes(`"${k}", "${worded}"`) || new RegExp(`worded: "${worded}"[^\\n]*"${k}"`).test(plain), `${k}: ${worded}`);

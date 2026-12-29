@@ -847,7 +847,7 @@ fn a_new_pairing_link_revokes_the_one_it_replaces() {
 #[test]
 fn a_member_revokes_only_their_own_devices() {
     let mut w = World::new();
-    let phone: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: digest(0x99) })));
+    let phone: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: digest(0x99), node: None })));
     let stranger = Actor::Member { member: IdGen::new().id(w.now) };
     let refused = w.refused(stranger, Command::DeviceRevoke(OnDevice { device: phone.clone() }));
     assert!(refused.to_string().contains("not a member"), "{refused}");
@@ -861,7 +861,7 @@ fn a_member_revokes_only_their_own_devices() {
 #[test]
 fn when_a_device_was_last_seen_only_moves_on() {
     let mut w = World::new();
-    let phone: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: digest(0x99) })));
+    let phone: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Phone".into(), public_key: digest(0x99), node: None })));
     let row = |w: &World| w.store.find::<Device>(phone.as_str()).unwrap().unwrap();
     let seen = |at: Millis, force: bool| Command::HubDeviceSeen(DeviceSeen { device: phone.clone(), at, force });
     assert_eq!((row(&w).last_seen, row(&w).connected), (None, false), "never seen yet");
@@ -891,6 +891,174 @@ fn when_a_device_was_last_seen_only_moves_on() {
     assert_eq!((row(&w).last_seen, row(&w).rev), (Some(2_000), revoked.rev));
     let nobody = Command::HubDeviceSeen(DeviceSeen { device: IdGen::new().id(w.now), at: 1, force: true });
     assert!(matches!(w.hub(nobody).unwrap().output, Output::Skipped { .. }));
+}
+
+/// A machine of a provider's, as its hello says it is one.
+fn in_a_sandbox(w: &mut World, name: &str, n: u8) -> NodeId {
+    let id = pair(w, name, n);
+    says_it_is_a_sandbox(w, &id);
+    id
+}
+
+/// `id`'s hello says it runs in a provider's sandbox.
+fn says_it_is_a_sandbox(w: &mut World, id: &NodeId) {
+    w.ok(w.member(), Command::SandboxProviderAdd(SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("sandbox:boat.dev".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: true }));
+    let boat = workspace(w).sandbox_providers[0].id.clone();
+    w.hub(Command::HubNodeReported(NodeReported { node: id.clone(), os: "Ubuntu 24.04".into(), sandbox: Some(boat), capacity: None, threads_dir: None, home: None })).unwrap();
+}
+
+fn device(w: &World, id: &DeviceId) -> Device {
+    w.store.find::<Device>(id.as_str()).unwrap().unwrap()
+}
+
+/// The machine a device runs on is one paired with its access, never a
+/// provider's sandbox: said as the device is paired, or since, and taken
+/// away again. The same again changes nothing.
+#[test]
+fn a_device_says_which_machine_it_runs_on() {
+    let mut w = World::new();
+    let (mac, mini, gone) = (pair(&mut w, "Mac", 1), pair(&mut w, "Mac mini", 2), pair(&mut w, "Old Mac", 3));
+    let boat = in_a_sandbox(&mut w, "bt-1f2e", 4);
+    w.ok(w.member(), Command::NodeRevoke(OnNode { node: gone.clone() }));
+    let nobody: NodeId = IdGen::new().id(w.now);
+    let paired = |n: u8, node: Option<&NodeId>| Command::DevicePair(DevicePair { id: None, name: "Mac".into(), public_key: digest(n), node: node.cloned() });
+    for (n, bad) in [(0x91, &gone), (0x92, &boat), (0x93, &nobody)] {
+        w.refused(w.member(), paired(n, Some(bad)));
+    }
+    assert!(w.store.all::<Device>().unwrap().is_empty(), "none is paired without the machine it named");
+    let desk: DeviceId = made(&w.ok(w.member(), paired(0x94, Some(&mac))));
+    let phone: DeviceId = made(&w.ok(w.member(), paired(0x95, None)));
+    assert_eq!((device(&w, &desk).node, device(&w, &phone).node), (Some(mac.clone()), None));
+
+    let set = |of: &DeviceId, node: Option<&NodeId>| Command::DeviceSetNode(DeviceSetNode { device: of.clone(), node: node.cloned() });
+    let said = w.ok(w.member(), set(&desk, Some(&mini)));
+    assert_eq!(said.events.iter().map(|e| (e.kind, e.detail.clone())).collect::<Vec<_>>(), [(EventKind::DeviceNodeSet, serde_json::json!({ "node": mini }))]);
+    let row = device(&w, &desk);
+    assert_eq!((row.node.clone(), row.connected, row.rev), (Some(mini.clone()), false, said.revision));
+    assert!(matches!(w.ok(w.member(), set(&desk, Some(&mini))).output, Output::Skipped { .. }));
+    assert_eq!(device(&w, &desk).rev, row.rev, "the same again writes nothing");
+    for bad in [&gone, &boat, &nobody] {
+        w.refused(w.member(), set(&desk, Some(bad)));
+    }
+    assert_eq!(device(&w, &desk).node, Some(mini));
+    w.ok(w.member(), set(&desk, None));
+    assert_eq!(device(&w, &desk).node, None);
+    assert!(matches!(w.ok(w.member(), set(&desk, None)).output, Output::Skipped { .. }));
+    // One signed out is linked no more, nor is one that never was.
+    w.ok(w.member(), Command::DeviceRevoke(OnDevice { device: phone.clone() }));
+    w.refused(w.member(), set(&phone, Some(&mac)));
+    w.refused(w.member(), set(&IdGen::new().id(w.now), Some(&mac)));
+    // Left out on the wire, it is none.
+    let bare: DeviceSetNode = serde_json::from_value(serde_json::json!({ "device": desk })).unwrap();
+    assert_eq!(bare.node, None);
+}
+
+/// A machine linked before its first hello says it is a provider's sandbox:
+/// no device runs on it from then on, and none is told by it. The device's
+/// own time is as it was, and another machine's devices are left alone.
+#[test]
+fn a_machine_that_turns_out_to_be_a_sandbox_is_no_devices_any_more() {
+    let mut w = World::new();
+    let (boat, mac) = (pair(&mut w, "bt-1f2e", 1), pair(&mut w, "Mac", 2));
+    let mut paired = |n: u8, node: &NodeId| -> DeviceId { made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Screen".into(), public_key: digest(n), node: Some(node.clone()) }))) };
+    let (screen, other) = (paired(0x91, &boat), paired(0x92, &mac));
+    w.hub(Command::HubDeviceSeen(DeviceSeen { device: screen.clone(), at: 700, force: true })).unwrap();
+    let was = (device(&w, &screen).rev, device(&w, &other).rev);
+    says_it_is_a_sandbox(&mut w, &boat);
+    let row = device(&w, &screen);
+    assert_eq!((row.node, row.last_seen, row.connected), (None, Some(700), false));
+    assert!(row.rev > was.0, "every screen is sent it again");
+    assert_eq!((device(&w, &other).node, device(&w, &other).rev), (Some(mac), was.1));
+}
+
+/// A member says it of their own devices, and of one that names no member;
+/// the owner of anyone's.
+#[test]
+fn only_its_own_member_or_the_owner_says_which_machine_a_device_runs_on() {
+    let dir = std::env::temp_dir().join(format!("pill-device-node-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let mac = pair(&mut w, "Mac", 1);
+    let owners: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Owner's".into(), public_key: digest(0x91), node: None })));
+    let theirs: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Robin's".into(), public_key: digest(0x92), node: None })));
+    let nobodys: DeviceId = made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Before".into(), public_key: digest(0x93), node: None })));
+    // Another member, and whose each device is, as the record would hold them.
+    let robin: MemberId = IdGen::new().id(w.now);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute(
+        "INSERT INTO r_member (id, rev, created_rev, gone, body, revoked) \
+         SELECT ?1, rev, created_rev, 0, json_set(body, '$.id', ?1, '$.role', 'member', '$.name', 'Robin Example'), revoked FROM r_member WHERE id = ?2",
+        rusqlite::params![robin.as_str(), w.owner.as_str()],
+    )
+    .unwrap();
+    for (id, member) in [(&theirs, Some(robin.as_str())), (&nobodys, None)] {
+        assert_eq!(db.execute("UPDATE r_device SET body = json_set(body, '$.member', ?1) WHERE id = ?2", rusqlite::params![member, id.as_str()]).unwrap(), 1);
+    }
+    drop(db);
+    let set = |of: &DeviceId, node: Option<&NodeId>| Command::DeviceSetNode(DeviceSetNode { device: of.clone(), node: node.cloned() });
+    let as_robin = Actor::Member { member: robin };
+    let why = w.refused(as_robin.clone(), set(&owners, Some(&mac)));
+    assert!(why.to_string().contains("another member's device"), "{why}");
+    assert_eq!(device(&w, &owners).node, None);
+    w.ok(as_robin.clone(), set(&theirs, Some(&mac)));
+    w.ok(as_robin, set(&nobodys, Some(&mac)));
+    w.ok(w.member(), set(&theirs, None));
+    assert_eq!((device(&w, &theirs).node, device(&w, &nobodys).node), (None, Some(mac)));
+    drop(w);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When a machine was last seen moves on, never back. As it connects or
+/// leaves (`force`) the row of every device linked to it moves with it, the
+/// device's own time as it was; in between, its own alone. Its access gone,
+/// no device names it any more.
+#[test]
+fn a_machines_coming_and_going_moves_its_devices_rows() {
+    let mut w = World::new();
+    let (mac, mini) = (pair(&mut w, "Mac", 1), pair(&mut w, "Mac mini", 2));
+    let boat = in_a_sandbox(&mut w, "bt-1f2e", 3);
+    let mut paired = |n: u8, node: Option<&NodeId>| -> DeviceId { made(&w.ok(w.member(), Command::DevicePair(DevicePair { id: None, name: "Screen".into(), public_key: digest(n), node: node.cloned() }))) };
+    let (desk, safari, other, phone, out) = (paired(0x91, Some(&mac)), paired(0x92, Some(&mac)), paired(0x93, Some(&mini)), paired(0x94, None), paired(0x95, Some(&mac)));
+    w.hub(Command::HubDeviceSeen(DeviceSeen { device: desk.clone(), at: 700, force: true })).unwrap();
+    w.ok(w.member(), Command::DeviceRevoke(OnDevice { device: out.clone() }));
+    let seen = |of: &NodeId, at: Millis, force: bool| Command::HubNodeSeen(NodeSeen { node: of.clone(), at, force });
+    let revs = |w: &World| [&desk, &safari, &other, &phone, &out].map(|id| device(w, id).rev);
+    let was = revs(&w);
+
+    let came = w.hub(seen(&mac, 1_000, true)).unwrap();
+    assert_eq!(came.events.iter().map(|e| (e.kind, e.detail.clone())).collect::<Vec<_>>(), [(EventKind::NodeSeen, serde_json::json!({}))]);
+    assert_eq!((node(&w, &mac).last_seen, node(&w, &mac).rev), (Some(1_000), came.revision));
+    assert_eq!(revs(&w), [came.revision, came.revision, was[2], was[3], was[4]], "its own devices alone, none signed out");
+    assert_eq!([&desk, &safari].map(|id| device(&w, id).last_seen), [Some(700), None], "their own times are theirs");
+    assert!(!device(&w, &desk).connected);
+
+    // Still there: its own row alone, and never the same or an earlier time.
+    let now = revs(&w);
+    w.hub(seen(&mac, 2_000, false)).unwrap();
+    assert_eq!((node(&w, &mac).last_seen, revs(&w)), (Some(2_000), now));
+    for at in [2_000, 400] {
+        assert!(matches!(w.hub(seen(&mac, at, false)).unwrap().output, Output::Skipped { .. }), "{at}");
+    }
+    // It leaves by a clock set back: told, its time as it was.
+    let left = w.hub(seen(&mac, 400, true)).unwrap();
+    assert_eq!((node(&w, &mac).last_seen, device(&w, &desk).rev, device(&w, &desk).last_seen), (Some(2_000), left.revision, Some(700)));
+
+    // Only the hub says it, and of no sandbox, nor a machine not there.
+    let refused = w.refused(w.member(), seen(&mac, 3_000, true));
+    assert!(matches!(refused, Rejected::HubOnly { .. }), "{refused:?}");
+    for not in [boat.clone(), IdGen::new().id(w.now)] {
+        assert!(matches!(w.hub(seen(&not, 3_000, true)).unwrap().output, Output::Skipped { .. }));
+    }
+    assert_eq!(node(&w, &boat).last_seen, None);
+
+    let gone = w.ok(w.member(), Command::NodeRevoke(OnNode { node: mac.clone() }));
+    assert_eq!([&desk, &safari].map(|id| (device(&w, id).node, device(&w, id).rev)), [(None, gone.revision), (None, gone.revision)]);
+    assert_eq!((device(&w, &desk).last_seen, device(&w, &other).node, device(&w, &out).node), (Some(700), Some(mini), Some(mac.clone())));
+    assert!(matches!(w.hub(seen(&mac, 9_000, true)).unwrap().output, Output::Skipped { .. }));
+    assert_eq!(node(&w, &mac).last_seen, Some(2_000));
 }
 
 /// A provider is changed in place: its name, its key's name and whether

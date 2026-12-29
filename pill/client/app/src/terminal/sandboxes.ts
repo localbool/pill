@@ -5,8 +5,10 @@
 // rule here. Pure: what asks the hub is passed in, so a test stands one in.
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { sandboxDisplayName } from "../settings/sandboxNames";
-import { NODE_TOO_OLD, isAway, reasonOf, wordOf } from "./reasons";
+import { NODE_TOO_OLD, UNNAMED, isAway, reasonOf } from "./reasons";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -27,8 +29,9 @@ export interface SandboxAsker {
   terminalList(node?: string): Promise<unknown>;
 }
 
-/** A sandbox whose link is down. */
+/** A sandbox whose link is down, and one whose Pill Node is too old: kept as these, and said in the app's language as each is drawn (`sandboxTerminal`). */
 export const DISCONNECTED = "Disconnected";
+const UPDATE_NEEDED = "Update needed";
 
 /**
  * How each sandbox that is `away` stands, as a token, by `node_id`. Its row says the same of a link that is down and of
@@ -43,10 +46,7 @@ export async function awayWords(items: readonly Row[], hub: SandboxAsker): Promi
     .map((node) =>
       hub.terminalList(node).then(
         () => void out.set(node, ""),
-        (err: unknown) => {
-          const reason = reasonOf(err);
-          out.set(node, reason.includes(NODE_TOO_OLD) ? wordOf(reason, DISCONNECTED) : DISCONNECTED);
-        },
+        (err: unknown) => void out.set(node, reasonOf(err).includes(NODE_TOO_OLD) ? UPDATE_NEEDED : DISCONNECTED),
       ),
     );
   await Promise.all(asked);
@@ -72,7 +72,7 @@ export function sandboxTerminal(s: Row, away: ReadonlyMap<string, string>): { no
   if (!stand) return null;
   const node = str(s.node_id);
   const word = stand === "away" ? (away.get(node) ?? DISCONNECTED) : "";
-  return word ? { word } : { node };
+  return word ? { word: t(word === UPDATE_NEEDED ? "terminal.reason.updateNeeded" : "terminal.reason.disconnected") } : { node };
 }
 
 /** A sandbox that runs or is starting, as the picker and the tabs name it. */
@@ -142,7 +142,7 @@ export async function readSandboxes(read: (args: Record<string, unknown>) => Pro
       if (node) nodes.add(node);
       if (!node || s.state === "sleeping") continue;
       const provider = providers.length > 1 ? str(providers.find((p) => p.id === s.provider)?.name) : "";
-      out.set(node, { node, name: sandboxDisplayName(s, "Cloud sandbox"), open: sandboxStand(s) === "open", facts: [project(str(s.project)), provider].filter(Boolean) });
+      out.set(node, { node, name: sandboxDisplayName(s, UNNAMED), open: sandboxStand(s) === "open", facts: [project(str(s.project)), provider].filter(Boolean) });
     }
     // A provider that gave no list, or one cut at its most: what is missing may be there all the same.
     if (got.capped === true || providers.some((p) => p.error)) all = false;

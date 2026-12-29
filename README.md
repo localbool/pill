@@ -16,7 +16,7 @@
   <a href="#install"><strong>Install</strong></a> &nbsp;·&nbsp;
   <a href="#macos"><strong>macOS</strong></a> &nbsp;·&nbsp;
   <a href="#linux"><strong>Linux</strong></a> &nbsp;·&nbsp;
-  <a href="#cli--always-on-hub"><strong>CLI &amp; Always-On Hub</strong></a> &nbsp;·&nbsp;
+  <a href="#scripts--servers"><strong>Scripts &amp; Servers</strong></a> &nbsp;·&nbsp;
   <a href="#build-from-source"><strong>Build from Source</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/pill-tech/pill/releases/latest"><strong>Releases</strong></a> &nbsp;·&nbsp;
   <a href="https://pill.dev"><strong>pill.dev</strong></a> &nbsp;·&nbsp;
@@ -40,6 +40,22 @@
 
 ## Install
 
+One line, on macOS or Linux:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash
+```
+
+It asks what to install, and nothing downloaded runs until the release's signature and checksums
+check out:
+
+1. **Desktop app:** Pill in its own window on this computer.
+2. **Server:** an always-on hub for a server, a VM or a Mac with no screen, opened from your phone or
+   browser.
+3. **Join an existing hub:** lets a hub you already run use this machine for its agents.
+
+Or install the desktop app by hand:
+
 ### macOS
 
 **[Download Pill for macOS](https://pill.dev/dl/mac?utm_source=readme)** (`.dmg`, Apple Silicon & Intel)
@@ -54,7 +70,7 @@ brew install --cask pill-tech/tap/pill
 
 **[Download Pill for Linux](https://github.com/pill-tech/pill/releases/latest)** from the latest release,
 for `x86_64` and `ARM64`. In the folder you downloaded it to, set `v` to its version (for example
-`v=1.0.2`), then:
+`v=1.0.3`), then:
 
 | Package | Install the downloaded file |
 | --- | --- |
@@ -62,22 +78,16 @@ for `x86_64` and `ARM64`. In the folder you downloaded it to, set `v` to its ver
 | Fedora / RHEL (`.rpm`) | `sudo dnf install ./Pill-v$v-linux-$(uname -m).rpm` |
 | Any distribution (`.AppImage`) | `chmod +x ./Pill-v$v-linux-$(uname -m).AppImage && ./Pill-v$v-linux-$(uname -m).AppImage` |
 
-### CLI & Always-On Hub
+### Scripts & Servers
 
-On Linux or macOS, one line installs the `pill` CLI, the hub and the node. Nothing downloaded runs
-until the release's signature and checksums check out.
-
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash
-```
-
-Add `--hub` to also run an always-on hub as a service (systemd on Linux, launchd on macOS):
+Say what to install and it asks nothing. An always-on hub, as a service (systemd on Linux, launchd
+on macOS):
 
 ```bash
 curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --hub
 ```
 
-Headless servers, options and upgrades: [Install a release](#install-a-release). Building it
+`--desktop`, `--hub-only`, `--node`, `--cli-only` and upgrades: [Install a release](#install-a-release). Building it
 yourself: [Build from source](#build-from-source).
 
 ### Android
@@ -278,13 +288,13 @@ Four more pieces ship today:
 ## Integrations and plugins
 
 A project's tools live outside Pill: its repository, its tracker, its storefront, its mailbox. To
-reach them, Pill ships an audited, opt-in catalog of **246 built-in integrations**
+reach them, Pill ships an audited, opt-in catalog of **247 built-in integrations**
 ([`pill/plugins/integrations`](pill/plugins/integrations)). Nothing installs, runs or connects until
 you turn one on, and each one is granted per project.
 
 | Category | Built-in examples |
 | --- | --- |
-| Everyday & Personal | Google Workspace, Email, Apple Calendar, Slack, iMessage, WhatsApp |
+| Everyday & Personal | Google Workspace, Email, Calendar & Contacts, Apple Calendar, Slack, iMessage, WhatsApp |
 | Files, Notes & Documents | Notion, Apple Notes, Dropbox, Box, Nextcloud Files, Document Converter, Searchable PDFs |
 | Web, Media & Design | Web Browser, Your Browser, Figma, Blender (through Baku), FreeCAD, Audio & Video Converter |
 | Projects & Tasks | Asana, ClickUp, Trello, Airtable, Apple Reminders, Productboard, Canny, Dovetail, Zoho Projects |
@@ -294,7 +304,7 @@ you turn one on, and each one is granted per project.
 | Software & Cloud | GitHub, GitLab, AWS, Azure, Google Cloud, Cloudflare, Vercel, Docker, Better Stack |
 
 Audited is meant literally: every integration has an `AUDIT.md` beside its manifest and records
-its upstream source and license. Of the 246, 120 are open-source CLIs, 25 are open-source local
+its upstream source and license. Of the 247, 121 are open-source CLIs, 25 are open-source local
 MCP servers and 101 are services' official hosted MCP servers. Where a hosted MCP server asks you
 to sign in, you do it in your browser, and the hub runs that sign-in itself and keeps the token, so
 no program runs on a machine for it. Local installs pin an exact version and check every downloaded
@@ -371,7 +381,7 @@ on each machine you connect does the work.
 | **Office** (`pill-office`) | [`pill/crates/office`](pill/crates/office) | The built-in Office engine: safe, semantic `.xlsx`, `.docx` and `.pptx` validation, inspection, patching and diffing in pure Rust. |
 | **Office in the browser** (`pill-office-wasm`) | [`pill/crates/office-wasm`](pill/crates/office-wasm) | The Office engine as single-threaded WebAssembly, for the editors in the web client: no server, no container, no Docker. |
 | **PDF in the browser** (`pill-pdf-wasm`) | [`pill/crates/pdf-wasm`](pill/crates/pdf-wasm) | The PDF engine (Darkline's pure-Rust `reader-ops`) as single-threaded WebAssembly for the web client. A Cargo workspace of its own, kept out of `pill/Cargo.toml`. |
-| **Plugins and CLI** (`pill-plugin`) | [`pill/crates/plugin`](pill/crates/plugin), [`pill/plugins`](pill/plugins) | The plugin runtime and conformance test, the `pill` CLI, the 246 built-in integrations, and the built-in channels (iMessage through Sendblue, Linq or Photon, WhatsApp, Telegram) with templates for channels and integrations. |
+| **Plugins and CLI** (`pill-plugin`) | [`pill/crates/plugin`](pill/crates/plugin), [`pill/plugins`](pill/plugins) | The plugin runtime and conformance test, the `pill` CLI, the 247 built-in integrations, and the built-in channels (iMessage through Sendblue, Linq or Photon, WhatsApp, Telegram) with templates for channels and integrations. |
 | **Sandbox SDK** (`pill-sandbox-sdk`) | [`pill/crates/sandbox-sdk`](pill/crates/sandbox-sdk) | The Pill Sandbox Plugin API (v1 to v1.3) as types and helpers: what a provider's plugin is built on. v1.2 adds sizes and GPUs; v1.3 adds Apple Silicon macOS Sandboxes. |
 | **Sandboxes** (`pill-sandbox-*`) | [`pill/crates/sandbox-boat`](pill/crates/sandbox-boat) and the other `pill/crates/sandbox-*` | The nine built-in sandbox providers ([boat.dev](https://boat.dev), [instabox.sh](https://instabox.sh), [daytona.io](https://daytona.io), [e2b.dev](https://e2b.dev), [boxd.sh](https://boxd.sh), [sprites.dev](https://sprites.dev), [modal.com](https://modal.com), [blaxel.ai](https://blaxel.ai), [morph.so](https://morph.so)), each a plugin on the same protocol as a custom one. instabox.sh and daytona.io also run macOS Sandboxes. |
 | **Git confine** (`pill-git-confine`) | [`pill/crates/git-confine`](pill/crates/git-confine) | Runs Git in a folder someone else may write without reading that repository's own config. |
@@ -463,15 +473,23 @@ Found a vulnerability? Email **security@pill.dev**, not a public issue. See [`SE
 
 The quick start is under [Install](#install). The rest of this section is the detail behind it.
 
-On Linux or macOS, one line installs the `pill` CLI, the hub, the node and the rest of a signed
-release into `~/.local/bin` (`/usr/local/bin` for root with `--hub`). Nothing downloaded runs until
-the release's signature and checksums check out.
+At a terminal, the one line asks what to install. With one of these options after `| bash -s --`, it
+asks nothing:
 
-```bash
-curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash
-```
+| Option | Installs |
+| --- | --- |
+| `--desktop` | The desktop app: `Pill.app` on macOS; the `.deb`, `.rpm` or `.AppImage` that fits on Linux |
+| `--hub` | The programs, then a hub and a node beside it, as a service |
+| `--hub-only` | The same with no node on this machine. Other machines can join it once it has an address they can reach: [Add a machine](#add-a-machine) |
+| `--node` | The programs, then this machine as a node of a hub elsewhere, as a service |
+| `--cli-only` | The programs alone: the `pill` CLI, the hub, the node and the rest |
 
-Add `--hub` to also run a hub as a service: a systemd unit on Linux, and on macOS a launchd agent
+The programs go into `~/.local/bin` (`/usr/local/bin` for root with a service). With no terminal (CI,
+cloud-init), or with `--non-interactive` or `PILL_NONINTERACTIVE=1`, it never asks: the programs alone,
+unless an option says more. Whatever it installs is checked first against the release's signed
+manifest, by size and SHA-256.
+
+`--hub` runs a hub as a service: a systemd unit on Linux, and on macOS a launchd agent
 (a LaunchDaemon as root). It makes a workspace on the first run, waits until the hub says it is
 healthy, and prints a pairing link.
 
@@ -492,20 +510,33 @@ To stop and remove the service (add `sudo` if you set it up as root):
 curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --uninstall-hub
 ```
 
+To run this machine as a node of a hub elsewhere, put the join token the hub gives you in a file only
+you can read, and give its address (as root, add `--service-user <user>`):
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL https://pill.dev/install.sh | bash -s -- --node --hub-url ws://<address>:<port> --join-file <file>
+```
+
+It joins first, then runs as a service that holds no token: the node's key stays in its data folder
+(`~/.pill/node`; for root, `/var/lib/pill-node`, or on macOS
+`/Library/Application Support/Pill/node`). Run it again with `--node` alone to upgrade.
+`--uninstall-node` stops and removes the service, and keeps the data.
+
 - **Options:** `--data <dir>` sets where the data goes and `--clients <host:port>` sets where the hub
   listens (`127.0.0.1:7420` by default). `--help` lists the rest.
-- **Upgrading:** run the same line again. The hub keeps its data folder, address and user, and
-  reloads onto the new programs. Once it runs, Settings → Updates also updates the hub and every
+- **Upgrading:** run the same line again. The hub keeps its data folder, address and user, and whether
+  it has a node beside it (`--hub-only` or `--with-node` changes that), and where it takes other
+  machines (`PILL_HUB_NODES`, `PILL_HUB_NODES_URL`), and reloads onto the new programs. Once it runs, Settings → Updates also updates the hub and every
   machine you connected from the app, and can do it by itself (**Auto-update**: off by default,
   non-interrupting updates only, or all).
 - **Removing:** `--uninstall-hub` never deletes the data folder, and on Linux it leaves
   `pill-hub.service.d/` drop-ins in place.
 
-Every `--hub` run rewrites the whole unit or plist, so edits made in the file itself don't
+Every `--hub` run rewrites the whole unit or plist, so other edits made in the file itself don't
 survive. On Linux, put your changes in a drop-in instead (`systemctl edit pill-hub.service`, with
 `--user` for a user's own hub); launchd has no drop-ins. Change the data folder and address only
 with `--data` and `--clients`, never in a drop-in: a later `--hub` refuses a drop-in that sets
-`PILL_HUB_DATA` or `PILL_HUB_CLIENTS`, clears `Environment=`, has an `UnsetEnvironment=` or reads
+`PILL_HUB_DATA` or `PILL_HUB_CLIENTS`, sets a `PILL_HUB_LOCAL_NODE` other than the one asked for, clears `Environment=`, has an `UnsetEnvironment=` or reads
 an `EnvironmentFile=`, even when `--data` and `--clients` are given or the unit was removed. A
 drop-in's `User=` is read back and kept when the unit sets none (or the same user), but a later
 `--hub` refuses one that names another user than the unit's `User=` or `--service-user`. To stop

@@ -726,4 +726,6 @@ mod tests {
 
 pub(crate) mod owned;
 pub mod registry;
-pub use registry::spawn as spawn_agent;
+pub use registry::{
+    spawn as spawn_agent, spawn_with_claude_config as spawn_agent_with_claude_config,
+};

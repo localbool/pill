@@ -225,7 +225,7 @@ describe("the wiring", () => {
   test("the card head says Web deploy for the five hosts, App build for AppDrop; the old word stays exported", () => {
     const card = code("thread/DeliverableCard.tsx");
     assert.match(card, /export const RELEASE_CARD_WORD = "App build";/);
-    assert.match(card, /export function releaseCardWord\(d: \{ source\?: \{ kind\?: string; provider\?: string \} \| null \}\): string \{\s*return isWebDeploySource\(d\.source\) \? WEB_DEPLOY_CARD_WORD : RELEASE_CARD_WORD;/);
+    assert.match(card, /export function releaseCardWord\(d: \{ source\?: \{ kind\?: string; provider\?: string \} \| null \}\): string \{\s*return isWebDeploySource\(d\.source\) \? "Web deploy" : "App build";/);
     assert.match(card, /fallback=\{<span class="dlc-name">\{releaseCardWord\(props\.deliverable\)\}<\/span>\}/);
     assert.equal(R.WEB_DEPLOY_CARD_WORD, "Web deploy");
     for (const provider of ["vercel", "cloudflare", "netlify", "railway", "flyctl"]) assert.ok(R.isWebDeploySource({ kind: "provider", provider }), provider);

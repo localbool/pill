@@ -38,10 +38,15 @@ import { ProfilePage } from "./integrations/Profile";
 import { PluginDetail } from "./integrations/PluginDetail";
 import { SetupHost } from "./integrations/SetupSheet";
 import { connectionOf, integrationRows, profileBySlug, useCatalog, useMachines, usePlugins } from "./integrations/api";
-import { CATEGORIES, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, profilesNow, shownProfileName, unifiedParentOf } from "./integrations/catalog";
+import { CATEGORIES, bothNames, categoryOf, entryOf, others, readyHealth, STATUS_WORD, isUnifiedChild, profilesNow, shownProfileName, unifiedParentOf } from "./integrations/catalog";
 import { replaceIntegrations } from "./integrations/launch";
 import { TierChip } from "./integrations/parts";
 import type { Health } from "./integrations/types";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { nameComma } from "./commas";
 
 /**
  * A connection's quick action as a button: sent with `useAct`, so it shows it is busy and says why it was refused. Its
@@ -51,7 +56,7 @@ import type { Health } from "./integrations/types";
  */
 function ConnButton(props: { connection: string; act: () => ConnAct; sends?: ReturnType<typeof useAct> }): JSX.Element {
   // Each button stands for one kind of action (a Show of its own), so its refusal's words are that action's.
-  const { why, busy, act } = props.sends ?? useAct(props.act().kind === "approve" ? "Not approved" : "Not tested");
+  const { why, busy, act } = props.sends ?? useAct(() => props.act().kind === "approve" ? t("settings.integrations.notApproved") : t("settingsInline.auth.notTested"));
   const run = () => {
     const [name, args] = actCommand(props.act(), props.connection);
     void act(name, args);
@@ -79,7 +84,7 @@ function ProbeWords(props: { argv: string[] }): JSX.Element {
 /** When a connection was last checked, counting a second at a time on its own: the facts around it stay put. */
 function CheckedAt(props: { at: number }): JSX.Element {
   const now = useSecond();
-  return <>{props.at > 0 ? since(props.at, now()) : "Not yet"}</>;
+  return <>{props.at > 0 ? since(props.at, now()) : t("settingsInline.catalog.notYet")}</>;
 }
 
 /** Past this many characters the field counts them, toward the most it takes, while it is being edited. */
@@ -109,7 +114,7 @@ function UseWhenSection(props: { row: Row }): JSX.Element {
   const can = () => !tooLong() && !locked();
   // The count only while it matters: near the most it takes, and being edited (or past it).
   const counted = () => len() > USE_WHEN_COUNT_FROM && (dirty() || focused() || tooLong());
-  const { why, busy, act, setWhy } = useAct("Not saved", useWhenRefusal);
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.settings.notSaved"), useWhenRefusal);
   const ids = { count: uid("uwc"), note: uid("uwn"), head: uid("uwh") };
   const reset = () => {
     setDraft(null);
@@ -154,12 +159,12 @@ function UseWhenSection(props: { row: Row }): JSX.Element {
   onCleanup(() => seen?.disconnect());
   return (
     <LSection
-      name="When to use"
+      find="When to use" name={t("settings.integrations.whenUse")}
       id={ids.head}
       class="dsu"
       note={
-        <Help id={`${ids.head}-t`} label="When to use">
-          Plain-English guidance for agents on when to pick or skip this integration. Put the deciding words first.
+        <Help id={`${ids.head}-t`} label={t("settings.integrations.whenUse")}>
+          {t("settings.integrations.plainEnglishGuidanceAgentsWhen")}
         </Help>
       }
     >
@@ -186,9 +191,9 @@ function UseWhenSection(props: { row: Row }): JSX.Element {
             rows="2"
             dir="auto"
             enterkeyhint="done"
-            aria-label="When to use"
+            aria-label={t("settings.integrations.whenUse")}
             aria-describedby={described()}
-            placeholder="Example: Use for staging checks; skip production."
+            placeholder={t("settings.integrations.exampleUseStagingChecksSkip")}
             value={value()}
             disabled={locked()}
             onFocus={() => setFocused(true)}
@@ -210,10 +215,10 @@ function UseWhenSection(props: { row: Row }): JSX.Element {
         </div>
         <Show when={locked()}>
           <p id={ids.note} class="q uwn">
-            Approve the health check before editing.
+            {t("settings.integrations.approveHealthCheckBeforeEditing")}
           </p>
         </Show>
-        <SaveBar label="When to use" dirty={dirty()} busy={busy()} can={can()} why={why()} onReset={reset} onSave={() => void save()} />
+        <SaveBar label={t("settings.integrations.whenUse")} dirty={dirty()} busy={busy()} can={can()} why={why()} onReset={reset} onSave={() => void save()} />
       </form>
     </LSection>
   );
@@ -241,10 +246,10 @@ export function integrationsWaiting(connections: Row[], accounts: Row[], states:
   const faults = states.filter((h) => h.fault);
   const waits = waiting.length + failing.length + faults.length;
   if (waits === 1) return { waits, says: STATUS_WORD.attention };
-  if (waits > 1) return { waits, says: `${waits} need attention` };
+  if (waits > 1) return { waits, says: t("settings.places.needAttention", { waits }) };
   const ready = healths.filter(readyHealth).length + accounts.filter((g) => readyHealth(gitState(g))).length + states.filter(readyHealth).length;
   const all = connections.length + accounts.length + states.length;
-  return { waits: 0, says: !all ? "Nothing connected" : ready === all ? `${all} connected` : `${ready} of ${all} connected` };
+  return { waits: 0, says: !all ? t("settingsInline.catalog.nothingConnected") : ready === all ? t("settingsInline.catalog.connected", { all }) : t("settingsInline.catalog.connected2", { ready, all }) };
 }
 
 /** The rows the area reads, once: the connections, the routines that read them, the machines they run on. */
@@ -253,7 +258,7 @@ function useConnections() {
   const routines = useRows("routine", () => ({ kind: "routine", order: [{ field: "name" }] }));
   const nodes = useRows("node", () => ({ kind: "node" }));
   const usedBy = (c: Row) => routines().filter((r) => JSON.stringify(r.reads ?? r.does ?? "").includes(str(c.id)));
-  const users = (c: Row) => usedBy(c).map((r) => str(r.name)).join(", ") || "No routine";
+  const users = (c: Row) => usedBy(c).map((r) => str(r.name)).join(nameComma()) || t("settings.integrations.noRoutine");
   const of = (id: string) => connections().find((c) => str(c.id) === id);
   return { connections, loaded, nodes, usedBy, users, of };
 }
@@ -262,16 +267,16 @@ function useConnections() {
 function ConnectionPage(props: { id: string; go: AreaProps["go"] }): JSX.Element {
   const k = useConnections();
   return (
-    <Show when={k.of(props.id)} fallback={k.loaded() ? <p class="us-none">This integration is no longer here.</p> : null}>
+    <Show when={k.of(props.id)} fallback={k.loaded() ? <p class="us-none">{t("settings.integrations.integrationNoLongerHere")}</p> : null}>
       {(c) => {
         const l = () => connHealth(c());
         const [removing, setRemoving] = createSignal(false);
-        const { why, busy, act } = useAct("Not removed");
+        const { why, busy, act } = useAct(() => t("settingsInline.places.notRemoved"));
         const gone = (ok: boolean) => ok && props.go("integrations");
         // Made once, as on its row.
         const fix = <Show when={l().fix}>{(a) => <ConnButton connection={str(c().id)} act={a} />}</Show>;
         // Test now stands on the state's row; a refusal is said on a line of its own under it.
-        const testing = useAct("Not tested");
+        const testing = useAct(() => t("settingsInline.auth.notTested"));
         const test = <Show when={l().test}>{(a) => <ConnButton connection={str(c().id)} act={a} sends={testing} />}</Show>;
         // Its refusal goes with it: once the health no longer offers it (Try now, Approve check), it is not said again.
         createEffect(
@@ -285,19 +290,19 @@ function ConnectionPage(props: { id: string; go: AreaProps["go"] }): JSX.Element
         const b = () => connBackend(c());
         return (
           <LPage lead={str(c().summary).trim() || undefined}>
-            <LSection name="Integration" id="con-h">
+            <LSection find="Integration" name={t("settingsInline.integrations.integration")} id="con-h">
               <LRows>
-                <LRow name="Status" line={l().line || undefined} value={l().word} fault={l().bad} end={l().test ? test : undefined} />
+                <LRow find="Status" name={t("settingsInline.updates.status")} line={l().line || undefined} value={l().word} fault={l().bad} end={l().test ? test : undefined} />
                 <Show when={l().fix || l().approve}>
                   <li class="us-row-x">{l().fix ? fix : approve}</li>
                 </Show>
-                <LRow name="Type" value={backendLabel(c())} />
+                <LRow find="Type" name={t("settings.settings.type")} value={backendLabel(c())} />
                 <Show when={b().type === "cli" ? b() : null}>
                   {(x) => (
                     <>
-                      <LRow name="Program" value={(x() as { program: string }).program} />
+                      <LRow find="Program" name={t("settings.attachPlugin.program")} value={(x() as { program: string }).program} />
                       <Show when={(x() as { skill?: string }).skill}>
-                        <LRow name="Skill" value={(x() as { skill?: string }).skill} />
+                        <LRow find="Skill" name={t("settings.integrations.skill")} value={(x() as { skill?: string }).skill} />
                       </Show>
                     </>
                   )}
@@ -305,49 +310,49 @@ function ConnectionPage(props: { id: string; go: AreaProps["go"] }): JSX.Element
                 <Show when={b().type === "mcp" ? b() : null}>
                   {(x) => (
                     <>
-                      <LRow name="Server" value={(x() as { server: string }).server} />
+                      <LRow find="Server" name={t("settingsInline.git.server")} value={(x() as { server: string }).server} />
                       <Show when={(x() as { health_tool?: string }).health_tool}>
-                        <LRow name="Health tool" value={(x() as { health_tool?: string }).health_tool} />
+                        <LRow find="Health tool" name={t("settings.integrations.healthTool")} value={(x() as { health_tool?: string }).health_tool} />
                       </Show>
                     </>
                   )}
                 </Show>
                 <Show when={b().type === "reader"}>
-                  <LRow name="Reads" line={connReads(c()) || "Nothing declared"} />
+                  <LRow find="Reads" name={t("settings.integrations.reads")} line={connReads(c()) || t("settings.integrations.nothingDeclared")} />
                 </Show>
-                <LRow name="Runs on" value={runsOnLabel(c(), k.nodes())} />
+                <LRow find="Runs on" name={t("settingsInline.channels.runs")} value={runsOnLabel(c(), k.nodes())} />
                 {/* A tool connected before integrations is never reached from other machines or sandboxes. */}
                 <Show when={b().type === "cli"}>
-                  <LRow name="Remote access" line="Reconnect under Integrations" value="Host machine only" class="us-row-lvl" />
+                  <LRow find="Remote access" name={t("settings.integrations.remoteAccess")} line={t("settings.integrations.reconnectUnderIntegrations")} value={t("settings.integrations.hostMachineOnly")} class="us-row-lvl" />
                 </Show>
                 <Show when={b().type !== "reader" || Number(c().last_checked ?? 0)}>
-                  <LRow name="Last checked" value={<CheckedAt at={Number(c().last_checked ?? 0)} />} />
+                  <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={<CheckedAt at={Number(c().last_checked ?? 0)} />} />
                 </Show>
                 <Show when={b().type === "reader" || k.usedBy(c()).length}>
-                  <LRow name="Routines" value={k.users(c())} />
+                  <LRow find="Routines" name={t("settingsInline.detail.routines")} value={k.users(c())} />
                 </Show>
                 <Show when={str(c().kind).trim()}>
-                  <LRow name="Category" value={str(c().kind).trim()} />
+                  <LRow find="Category" name={t("settings.integrations.category")} value={str(c().kind).trim()} />
                 </Show>
                 {/* Quoted as the hub's ask showed it: exactly what Approve check approves. */}
                 <Show when={b().type === "cli" && (b() as { health_cmd: string[] }).health_cmd.length ? (b() as { health_cmd: string[] }).health_cmd : null}>
-                  {(argv) => <LRow name="Health check" line={<code class="cd">{<ProbeWords argv={argv()} />}</code>} />}
+                  {(argv) => <LRow find="Health check" name={t("settings.integrations.healthCheck")} line={<code class="cd">{<ProbeWords argv={argv()} />}</code>} />}
                 </Show>
               </LRows>
               <Why why={l().test ? testing.why() : ""} />
             </LSection>
             <UseWhenSection row={c()} />
             <AccessSection target={{ kind: "connection", connection: str(c().id) }} row={c()} name={str(c().name)} />
-            <LDanger label={`Remove ${str(c().name)}`} disabled={busy()} why={why()} onPress={() => setRemoving(true)} />
+            <LDanger label={t("settingsInline.form.remove", { name: str(c().name) })} disabled={busy()} why={why()} onPress={() => setRemoving(true)} />
             <Show when={removing()}>
               <StopsDialog
                 action="remove"
                 target={{ kind: "connection", connection: str(c().id) }}
-                title={`Remove ${str(c().name)}?`}
+                title={t("settingsInline.detailParts.remove", { name: str(c().name) })}
                 choices={[
-                  { label: "Remove", when: "none", run: () => void act("connection.remove", { connection: str(c().id) }).then(gone) },
-                  { label: "Remove its routines", when: "any", run: () => void act("connection.remove", { connection: str(c().id), then: "purge" }).then(gone) },
-                  { label: "Keep them off", when: "any", run: () => void act("connection.remove", { connection: str(c().id), then: "keep" }).then(gone) },
+                  { label: t("settingsInline.settings.remove3"), when: "none", run: () => void act("connection.remove", { connection: str(c().id) }).then(gone) },
+                  { label: t("settings.integrations.removeRoutines"), when: "any", run: () => void act("connection.remove", { connection: str(c().id), then: "purge" }).then(gone) },
+                  { label: t("settings.integrations.keepThemOff"), when: "any", run: () => void act("connection.remove", { connection: str(c().id), then: "keep" }).then(gone) },
                 ]}
                 onClose={() => setRemoving(false)}
               />
@@ -427,24 +432,24 @@ export function IntegrationsArea(props: AreaProps): JSX.Element {
 /** A page's name under the area, Wave B's addresses first, then a custom connection's (`[id]`). */
 function integrationsTitle(path: string[]): string {
   const [a, b, ...rest] = path;
-  if (!a) return "Integrations";
+  if (!a) return t("settingsInline.projectParts.integrations");
   if (a === "git") return gitTitle(path.slice(1));
-  if (a === "all") return b && categoryOf(b) && !rest.length ? "Integrations" : "Not found";
+  if (a === "all") return b && categoryOf(b) && !rest.length ? t("settingsInline.projectParts.integrations") : notFound();
   if (a === "plugins") {
-    if (!b || rest.length) return "Not found";
-    if (b === "add") return "Add custom plugin";
-    return usePlugins()().find((p) => p.id === b)?.name ?? "Custom plugin";
+    if (!b || rest.length) return notFound();
+    if (b === "add") return t("settings.integrations.addCustomPlugin");
+    return usePlugins()().find((p) => p.id === b)?.name ?? t("settings.integrations.customPlugin");
   }
   const e = entryOf(useCatalog()(), a);
   if (e) {
     if (!b) return entryOf(useCatalog()(), unifiedParentOf(e.id))?.name ?? e.name;
-    if (rest.length) return "Not found";
+    if (rest.length) return notFound();
     const r = integrationRows();
     const row = profileBySlug(r.profiles(), e.id, b) ?? profileBySlug(r.profiles(), e.manifestId, b);
     const p = row && profilesNow(e, connectionOf(r.connections(), e.id), [row], useMachines()())[0];
-    return p ? shownProfileName(e.id, p) : r.loaded() ? "Not found" : e.name;
+    return p ? shownProfileName(e.id, p) : r.loaded() ? notFound() : e.name;
   }
-  return b ? "Not found" : titleOf(connRows().connections(), connRows().loaded(), a, "Integration", (c) => str(c.name));
+  return b ? notFound() : titleOf(connRows().connections(), connRows().loaded(), a, t("settingsInline.integrations.integration"), (c) => str(c.name));
 }
 
 /**
@@ -461,13 +466,13 @@ function customPage(path: string[]): boolean {
 
 /** What Settings search finds in the area (spec 2): the area, Add custom plugin, each category, built-in and plugin. */
 function integrationsIndex(): Array<{ words: string; name: string; path: string[] }> {
-  const groupOf = (cat: string, group: string | undefined) => categoryOf(cat)?.groups.find((g) => g.id === group)?.name ?? "";
+  const groupOf = (cat: string, group: string | undefined) => bothNames(categoryOf(cat)?.groups.find((g) => g.id === group));
   // GitHub and GitLab are also found by what the Git page used to be found by.
   const git = (id: string) => (id === "github" || id === "gitlab" ? " git account ssh https" : "");
   return [
     { words: "connect sign in login account app tool plugin connection cli api mcp server servers", name: "Integrations", path: [] },
     { words: "plugin own tool pill-plugin.json agent brief", name: "Add custom plugin", path: ["plugins", "add"] },
-    ...CATEGORIES.map((c) => ({ words: c.groups.map((g) => g.name).join(" "), name: c.name, path: ["all", c.id] })),
+    ...CATEGORIES.map((c) => ({ words: [c.en, ...c.groups.map(bothNames)].join(" "), name: c.name, path: ["all", c.id] })),
     // One shown under another (Dia under Your Browser) is found as that one, whose names and tags say it.
     ...useCatalog()().filter((e) => !isUnifiedChild(e.id)).map((e) => ({ words: `${e.line} ${groupOf(e.cat, e.group)} ${others(e).join(" ")} ${e.tags.join(" ")}${git(e.id)}`, name: e.name, path: [e.id] })),
     ...usePlugins()().map((p) => ({ words: `${p.line} plugin ${p.program ?? ""} ${(p.aliases ?? []).join(" ")}`, name: p.name, path: ["plugins", p.id] })),

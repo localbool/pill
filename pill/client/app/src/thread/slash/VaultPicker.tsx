@@ -18,6 +18,9 @@ import { VaultItem } from "../../settings/vaultItem";
 import { nearest, vaultIndex } from "../../settings/vaultFind";
 import { refreshVault, useLineAway, useVaultOwner, vaultEntries, vaultFault } from "../../settings/vaultParts";
 import { attachable } from "./vaultItems";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/composer";
+import "../../i18n/catalogs/en/thread";
 
 /** What the picker gives back: an entry by what names it. */
 export interface PickedEntry {
@@ -112,7 +115,7 @@ function Picker(props: VaultPickerProps): JSX.Element {
         collisionPadding={8}
         initialFocus=".vpk-f input"
         finalFocus="none"
-        aria-label="Attach from vault"
+        aria-label={t("composer.slash.vault")}
         ref={(el: HTMLElement) => {
           box = el;
           // Under a finger the popover takes the focus itself; the keys are up already (the `/` was typed), so the field has it.
@@ -147,12 +150,12 @@ function Picker(props: VaultPickerProps): JSX.Element {
             <span class="vpk-m">
               <Ic i="i-search" class="ic s" />
             </span>
-            <CommandInput aria-label="Search vault" placeholder="Search vault" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />
+            <CommandInput aria-label={t("thread.slash.vaultFind")} placeholder={t("thread.slash.vaultFind")} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" />
             <Show when={found().length > MOST}>
-              <span class="vpk-n num">{`${MOST} of ${found().length}`}</span>
+              <span class="vpk-n num">{t("composer.box.of", { n: String(MOST), total: String(found().length) })}</span>
             </Show>
           </div>
-          <CommandList class="vpk-l" aria-label="Vault">
+          <CommandList class="vpk-l" aria-label={t("thread.slash.vaultName")}>
             <div class="vpk-s" role="presentation">
               <Show when={state() === "rows"}>
                 <For each={found().slice(0, MOST)} keyed={(e) => e.name}>
@@ -161,28 +164,28 @@ function Picker(props: VaultPickerProps): JSX.Element {
               </Show>
             </div>
             <Show when={owner()}>
-              <CommandItem class="mni vpk-r vpk-add" value={ADD} label="Add item to vault">
+              <CommandItem class="mni vpk-r vpk-add" value={ADD} label={t("thread.slash.vaultAdd")}>
                 <span class="vpk-m">
                   <Ic i="i-plus" class="ic s" />
                 </span>
-                <span class="pkn">Add item to vault</span>
+                <span class="pkn">{t("thread.slash.vaultAdd")}</span>
               </CommandItem>
             </Show>
           </CommandList>
           <Show when={state() !== "rows"}>
             <div class="vpk-x" data-vault={state()} role={state() === "fault" ? "alert" : "status"}>
               <Show when={state() === "reading"}>
-                <Spin label="Reading vault" />
+                <Spin label={t("thread.slash.vaultRead")} />
               </Show>
               <Show when={state() === "none"}>
-                <span>{query().trim() ? "No match" : "Vault empty"}</span>
+                <span>{t(query().trim() ? "thread.box.noMatch" : "thread.slash.vaultEmpty")}</span>
               </Show>
               <Show when={state() === "away"}>
-                <span>Hub offline</span>
+                <span>{t("thread.slash.vaultAway")}</span>
               </Show>
               <Show when={state() === "fault"}>
-                <span>Vault unavailable</span>
-                <Btn onClick={() => void refreshVault(true)}>Retry</Btn>
+                <span>{t("thread.slash.vaultFault")}</span>
+                <Btn onClick={() => void refreshVault(true)}>{t("composer.box.retry")}</Btn>
               </Show>
             </div>
           </Show>

@@ -6,8 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
-const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+const read = (f) => asEnglish(readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8"));
 const DIR = "settings/integrations";
 const SHEET = read(`${DIR}/SetupSheet.tsx`);
 const KINDS = read(`${DIR}/SetupKinds.tsx`);

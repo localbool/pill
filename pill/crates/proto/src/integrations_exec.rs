@@ -25,9 +25,9 @@
 //!   `~/Library` and the login Keychain are found from it) and each
 //!   manifest's config flag or variable keeps a profile apart there, unless
 //!   the manifest opts in to the profile's own `HOME` there too
-//!   (`profiles.isolate_home`, [`IntegrationRunSpec::isolate_home`]: a CLI
-//!   that needs neither). No variable the hub sends may move any of them
-//!   ([`env_reserved`]).
+//!   (`profiles.isolate_home`, [`IntegrationRunSpec::isolate_home`]: a CLI,
+//!   or a built-in's `stdio_mcp` server, that needs neither). No variable the
+//!   hub sends may move any of them ([`env_reserved`]).
 //! - **A call from elsewhere is contained** ([`IntegrationRunSpec::proxied`]):
 //!   it runs in a folder made for it alone, empty but for the files the
 //!   caller gave it ([`ExecInputFile`]) (or, for a tool that keeps its own
@@ -1344,7 +1344,11 @@ pub const INTEGRATION_SECRET_CONFIG_FILE_FEATURE: &str = "integration_secret_con
 /// such a run: an older node would drop the ask without a word, and on
 /// macOS the tool would read and write its owner's own home
 /// (`~/.cache/cntb/token`) in its place. The hub says to update that
-/// machine.
+/// machine. The one exception is a Telegram sign-out
+/// ([`OwnerStep::Logout`] of an [`IntegrationRunSpec::telegram_auth`] run):
+/// the node only removes the kept session, launching no program and
+/// touching no `HOME`, so an older Mac is still sent it
+/// ([`IntegrationOp::needs_isolate_home_feature`]).
 pub const INTEGRATION_ISOLATE_HOME_FEATURE: &str = "integration_isolate_home";
 
 /// The feature that says a node starts a run in the folder it names
@@ -1806,9 +1810,12 @@ pub struct IntegrationRunSpec {
     pub secret_config_file: Option<SecretConfigFileSpec>,
     /// `HOME` is the profile's own folder ([`ISOLATED_HOME`]) on macOS too
     /// (`profiles.isolate_home`: Contabo's `cntb` keeps its token cache
-    /// under `~/.cache` whatever `XDG_CACHE_HOME` says). Never for a program
+    /// under `~/.cache` whatever `XDG_CACHE_HOME` says, and Telegram's
+    /// `stdio_mcp` server its lock under `~`). Never for a CLI or a server
     /// that needs the Keychain or `~/Library`. Only to a node with
-    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
+    /// [`INTEGRATION_ISOLATE_HOME_FEATURE`], but for a Telegram sign-out,
+    /// which runs nothing in any `HOME`
+    /// ([`IntegrationOp::needs_isolate_home_feature`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_home: bool,
     /// It drives a browser this machine holds for a call from elsewhere
@@ -2823,7 +2830,9 @@ pub struct ExtensionPairSpec {
     /// How the helper says how it stands, as JSON: `["doctor", "--json"]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verify_args: Vec<String>,
-    /// The browsers connected to it, as JSON: `["browsers", "--json"]`.
+    /// The browsers connected to it, as JSON: `["browsers", "--json"]`. One
+    /// that leaves out its `session_count` is taken to have a session open
+    /// (see `stop_args`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub browsers_args: Vec<String>,
     /// Which browsers are paired, as JSON: `["daemon", "devices", "--json"]`.
@@ -2850,7 +2859,10 @@ pub struct ExtensionPairSpec {
     /// Revokes one browser's, [`BROWSER_ID`] standing for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revoke_one_args: Vec<String>,
-    /// Stops the helper's local service, for a cancelled setup.
+    /// Stops the helper's local service: for a cancelled setup, and after Pill
+    /// updates a helper whose profiles share one folder ([`SHARED_DIR`])
+    /// and that has no `daemon_args`, once every browser `browsers_args`
+    /// lists says `"session_count": 0`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop_args: Vec<String>,
 }
@@ -3663,9 +3675,14 @@ impl IntegrationOp {
     /// Whether only a node with [`INTEGRATION_ISOLATE_HOME_FEATURE`] may be
     /// sent it: any run (an agent's call, a probe, an owner's step) whose
     /// `HOME` is the profile's own, never dropped by a node that does not
-    /// know to move it.
+    /// know to move it. A Telegram sign-out alone needs none: the node
+    /// forgets the session itself (`telegram_auth`) and runs nothing in any
+    /// `HOME`, so an older one can still sign out.
     pub fn needs_isolate_home_feature(&self) -> bool {
-        self.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature)
+        match self {
+            IntegrationOp::OwnerStep { run, step: OwnerStep::Logout, .. } if run.telegram_auth.is_some() => false,
+            other => other.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature),
+        }
     }
 
     /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may be
@@ -17066,6 +17083,32 @@ mod tests {
         let wire = serde_json::to_value(&plain).unwrap();
         assert!(wire.get("isolate_home").is_none(), "left out when off");
         assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().isolate_home, "off when an older hub leaves it out");
+    }
+
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: a Telegram sign-out runs nothing in
+    /// any `HOME`, so a node from before `integration_isolate_home` is sent
+    /// it; every other order of the same run, and any other integration's
+    /// sign-out, still needs one that says it.
+    #[test]
+    fn an_isolate_home_telegram_sign_out_alone_needs_no_isolate_home_feature() {
+        let homed = IntegrationRunSpec { integration_id: "telegram".into(), profile: DEFAULT_PROFILE.into(), program: "telegram-mcp".into(), isolate_home: true, ..IntegrationRunSpec::default() };
+        let telegram = IntegrationRunSpec { telegram_auth: Some(TelegramAuthRun::default()), ..homed.clone() };
+        let step = |run: &IntegrationRunSpec, step: OwnerStep| IntegrationOp::OwnerStep { run: run.clone(), step, timeout_ms: 1, code: None };
+        let start = |step: OwnerStep| IntegrationOp::OwnerStepStart { session_id: "ostep_01".into(), run: telegram.clone(), step, timeout_ms: 1, stdin_pipe: false };
+        assert!(!step(&telegram, OwnerStep::Logout).needs_isolate_home_feature());
+        assert!(telegram.needs_isolate_home_feature(), "the run itself still asks for it");
+        for op in [
+            step(&homed, OwnerStep::Logout),
+            step(&telegram, OwnerStep::Login),
+            step(&telegram, OwnerStep::LoginComplete),
+            step(&telegram, OwnerStep::Probe),
+            start(OwnerStep::Login),
+            start(OwnerStep::Logout),
+            IntegrationOp::Exec { run: telegram.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None },
+            IntegrationOp::Probe { run: telegram.clone(), timeout_ms: 1, cleanup_args: Vec::new(), http: None, mcp: None, expect_json: BTreeMap::new() },
+        ] {
+            assert!(op.needs_isolate_home_feature(), "{op:?}");
+        }
     }
 
     /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a run that reads a secret from a

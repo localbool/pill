@@ -60,7 +60,7 @@ import type { Contracts } from "./contracts";
 import { editViewBrief, fixViewBrief, type FaultKind } from "./briefs";
 import { approveAction, deleteView, hideView, pinView, readyAck, reportError, revertView } from "./commands";
 import { viewPlace, viewsPlace } from "./data";
-import { dataNow, iconOf, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
+import { dataNow, iconOf, kitAt, layoutCss, pendingActions, refreshable, runRefresh, titleOf, VIEW_READY_MS, type ViewLayout, type ViewRow } from "./model";
 import { frameFonts } from "./fonts";
 import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 import { palette, shadeFor } from "../appearance/active";
@@ -348,6 +348,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         fontCss: fonts,
         host: untrack(preview) === null ? host : readOnlyHost(host),
         theme: themeNow(),
+        kit: kitAt(at, mounted),
         title: titleOf(view),
         localStorage: ls,
         memberStore: member,
@@ -442,7 +443,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     }
     mounted = next.version;
     readied = false;
-    mount.reload({ html: next.html, force: true });
+    mount.reload({ html: next.html, kit: kitAt(untrack(v), next.version), force: true });
     // The lease moves on with the version shown.
     prime();
   };

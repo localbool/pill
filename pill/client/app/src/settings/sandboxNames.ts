@@ -2,6 +2,8 @@
 // picker and tabs. Pure, with no imports of the app, so the Terminal loads nothing of Settings and a test reads it alone.
 
 import type { Row } from "@pill/sync";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -21,7 +23,7 @@ export function sandboxDisplayName(s: Row, fallback: string): string {
   const title = str(s.thread_title).trim();
   const job = str(s.job_name).trim();
   const kind = str(s.kind);
-  if (kind === "thread") return title || own || "Untitled thread";
+  if (kind === "thread") return title || own || t("settings.sandboxNames.untitledThread");
   if (kind === "job") return job || own || title || fallback;
   return title || job || own || fallback;
 }

@@ -15,6 +15,9 @@ import { usingStandIn } from "../chat/inAppData";
 import { LRow } from "./DetailParts";
 import { keepOpenOn, openOnOfValue, openOnValue, readOpenOn } from "./openOn";
 import type { OpenOn } from "./openOn";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 interface Choice {
   value: string;
@@ -37,12 +40,12 @@ export function OpenOnRow(): JSX.Element {
   const assistant = () => str(m.workspace()?.assistant_name) || ASSISTANT_NAME;
   const projects = createMemo(() => m.projects().filter((p) => str(p.state) !== "archived" && str(p.id)));
   const fixed = createMemo<Choice[]>(() => [
-    { value: "home", label: "Home", icon: "i-home", meta: "Default" },
-    { value: "new", label: "New thread", icon: "i-compose" },
-    { value: "inbox", label: "Inbox", icon: "i-ask" },
+    { value: "home", label: t("settingsInline.vaultAccess.home"), icon: "i-home", meta: t("settings.sandboxes.default3") },
+    { value: "new", label: t("settings.openOnRow.newThread"), icon: "i-compose" },
+    { value: "inbox", label: t("settings.openOnRow.inbox"), icon: "i-ask" },
     ...(inApp() ? [{ value: "in_app", label: assistant(), icon: "i-bubble" }] : []),
   ]);
-  const listed = createMemo<Choice[]>(() => projects().map((p) => ({ value: `project:${str(p.id)}`, label: str(p.name) || "Project", project: { name: str(p.name) || "Project", icon: p.icon } })));
+  const listed = createMemo<Choice[]>(() => projects().map((p) => ({ value: `project:${str(p.id)}`, label: str(p.name) || t("settings.sandboxes.project2"), project: { name: str(p.name) || t("settings.sandboxes.project2"), icon: p.icon } })));
   // What the pill names: the choice, or Home where it names something gone (as the start would open).
   const shown = createMemo<Choice>(() => {
     const v = openOnValue(pref());
@@ -65,7 +68,7 @@ export function OpenOnRow(): JSX.Element {
       <span class="u-menu-l">
         {c.label}
         <Show when={openOnValue(pref()) === c.value}>
-          <span class="u-sr">, chosen</span>
+          <span class="u-sr">{t("settings.openOnRow.chosen")}</span>
         </Show>
       </span>
       <Show when={c.meta}>
@@ -79,11 +82,11 @@ export function OpenOnRow(): JSX.Element {
   return (
     <>
       <LRow
-        name="Open on"
+        find="Open on" name={t("settings.openOnRow.open")}
         class="oo-row"
         end={
           <UiMenu open={open()} onOpenChange={(o: boolean) => setOpen(o)} onAction={(v: string) => choose(v)} presentation={phone() ? "sheet" : "popover"}>
-            <MenuTrigger class={open() ? "oo-pill open" : "oo-pill"} aria-label={`Open on: ${shown().label}`}>
+            <MenuTrigger class={open() ? "oo-pill open" : "oo-pill"} aria-label={t("settings.openOnRow.open2", { label: shown().label })}>
               <span class="oo-lead">{lead(shown())}</span>
               <span class="oo-pn">{shown().label}</span>
               <Ic i="i-down" class="ic s oo-chev" />
@@ -91,14 +94,14 @@ export function OpenOnRow(): JSX.Element {
             <MenuContent class={phone() ? "u-menu u-menu-sheet u-on-float oo-menu" : "u-menu u-on-float oo-menu"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
               <Show when={phone()}>
                 <div class="oo-title" aria-hidden="true">
-                  Open on
+                  {t("settings.openOnRow.open")}
                 </div>
               </Show>
               <For each={fixed()}>{(c) => item(c)}</For>
               <Show when={listed().length}>
                 <MenuSeparator class="u-menu-r" />
                 <div class="oo-lbl" aria-hidden="true">
-                  Projects
+                  {t("settingsInline.settings.projects")}
                 </div>
                 <For each={listed()}>{(c) => item(c)}</For>
               </Show>

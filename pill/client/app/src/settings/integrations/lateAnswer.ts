@@ -5,7 +5,8 @@
 
 import { createRoot, onCleanup } from "solid-js";
 import { dismissToast, onAddressChange, toast } from "../../kit";
-import { asSentence, plainWords } from "../../shell/refusals";
+import { plainWords } from "../../shell/refusals";
+import { asSentence } from "./sentence";
 
 /** Longer than a word's: where the page was left, nothing else says it. */
 const REFUSED_MS = 10_000;

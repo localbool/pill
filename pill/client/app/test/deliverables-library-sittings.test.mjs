@@ -36,8 +36,12 @@ const freshHeld = () => {
 const PICTURE = { k: "picture", src: "", w: 1, h: 1, fit: "mat", mat: "", clear: false, edge: "" };
 let made = 0;
 const detail = (over = {}, head = {}) => ({ deliverable: { id: `del_${++made}`, name: "a.png", media_type: "image/png", source: { kind: "artifact" }, rev: 1, ...over }, head: { id: `rev_${made}`, byte_size: 40, ...head } });
-/** What a tile of `d` is given first. */
-const drawn = (S, d) => new Promise((ok) => S.askSpecimen(d, (s) => ok(s)));
+/** What a tile is given first. The tile is then let go: one not reached is tried again 4 s on, in whichever test runs by then. */
+const first = (ask) => {
+  let letGo;
+  return new Promise((ok) => (letGo = ask(ok))).finally(() => letGo?.());
+};
+const drawn = (S, d) => first((ok) => S.askSpecimen(d, (s) => ok(s)));
 const turn = () => new Promise((r) => setTimeout(r, 5));
 
 beforeEach(() => {
@@ -162,6 +166,7 @@ test("a drawing that ended the app is not drawn in the next tab; one being drawn
   kept.clear();
   T.sit = async () => PICTURE;
   T.sat = [];
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const soon = await fresh();
   assert.equal((await drawn(soon, stops)).k, "plain");
   assert.deepEqual(T.sat, [], "not known yet: its kind, until it is");
@@ -169,12 +174,17 @@ test("a drawing that ended the app is not drawn in the next tab; one being drawn
   assert.equal((await drawn(await fresh(), stops)).k, "plain");
   assert.deepEqual(T.sat, []);
   assert.deepEqual(JSON.parse(onDevice.get("pill.deliverables.slow")), { slow: [`${stops.deliverable.id}|${stops.head.id}`], begun: [] });
+  // As the next test starts: nothing known of it on the device, and the clock running on.
+  onDevice.clear();
+  t.mock.timers.tick(5_000);
+  for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(T.sat, [], "its tile was let go, and it is not tried again");
 });
 
 test("a page an agent wrote is read as the file it is opened as: its words from whoever has them, never from the hub's files, and once", async () => {
   const S = await fresh();
   const words = { md: 0, html: 0 };
-  const ask = (page, text) => new Promise((ok) => S.askPage({ revs: 2, ...page }, async () => (words[page.ext]++, text), (s, isNew) => ok([s, isNew])));
+  const ask = (page, text) => first((ok) => S.askPage({ revs: 2, ...page }, async () => (words[page.ext]++, text), (s, isNew) => ok([s, isNew])));
   const [plan, isNew] = await ask({ id: "pag_1", name: "Rollout plan v1.2", ext: "md" }, "# Words");
   assert.deepEqual([plan.k, plan.title, isNew], ["prose", "Words", true]);
   await ask({ id: "pag_2", name: "Board", ext: "html" }, "<h1>Board</h1>");

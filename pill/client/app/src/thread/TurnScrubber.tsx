@@ -25,6 +25,8 @@ import { hapticTick } from "../platform/haptics";
 import { Ic } from "../ui";
 import { KIND_WORD, RAIL_SIZE, dragEnd, filterLandmarks, hopTarget, nearestRow, outlineFilters, outlineMost, placeOf, rollOf, scrubFrom, scrubPull, scrubSlop, scrubStrayed, scrubTo } from "./turnScrubberModel";
 import type { Landmark, LandmarkKind, OutlineFilter } from "./turnScrubberModel";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "./thread-ergonomics.css";
 
 // A prompt row is its words alone; an ask's and a deliverable's end in a mark, after what there is to say of it (an ask's
@@ -402,7 +404,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
         type="button"
         class="te-step"
         data-dir={dir < 0 ? "back" : "on"}
-        aria-label={dir < 0 ? "Previous turn" : "Next turn"}
+        aria-label={dir < 0 ? t("thread.scrub.previous") : t("thread.scrub.next")}
         aria-keyshortcuts={keyOf(dir)}
         aria-disabled={to() ? undefined : "true"}
         onPointerEnter={(e) => {
@@ -432,7 +434,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
           class="te-rail"
           ref={(el: HTMLDivElement) => (railEl = el)}
           role="group"
-          aria-label="Turns"
+          aria-label={t("thread.scrub.turns")}
           data-coarse={props.coarse() ? "" : undefined}
           data-open={props.open() ? "" : undefined}
           data-scrub={scrubbed() ? "" : undefined}
@@ -445,7 +447,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
             type="button"
             class={props.open() && props.pinned() ? "te-trg on" : "te-trg"}
             ref={(el: HTMLButtonElement) => (trigger = el)}
-            aria-label={place().at ? `Turn outline, ${place().at} of ${place().of}` : "Turn outline"}
+            aria-label={place().at ? t("thread.scrub.outlineAt", { at: String(place().at), of: String(place().of) }) : t("thread.scrub.outline")}
             aria-expanded={props.open() ? "true" : "false"}
             aria-controls={props.open() ? props.id : undefined}
             onClick={clicked}
@@ -496,7 +498,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
           </Show>
           <div class="te-hd">
             <h2 class="te-t" id={`${props.id}-t`} tabindex="-1">
-              Turn outline
+              {t("thread.scrub.outline")}
             </h2>
             <Show when={!props.coarse() && props.mode() !== "sheet"}>
               <span class="te-kh num" dir="ltr" aria-hidden="true">
@@ -509,18 +511,18 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
               when={props.mode() !== "pop"}
               fallback={
                 <button type="button" class="sr" tabindex="-1" onClick={close}>
-                  Close turn outline
+                  {t("thread.scrub.closeOutline")}
                 </button>
               }
             >
-              <button type="button" class="ib te-x" aria-label="Close turn outline" title="Close" onClick={close}>
+              <button type="button" class="ib te-x" aria-label={t("thread.scrub.closeOutline")} title={t("thread.scrub.close")} onClick={close}>
                 <Ic i="i-x" class="ic s" />
               </button>
             </Show>
           </div>
           <Show when={pills().length > 2}>
             <div class="te-fl" data-scroll-x="">
-              <div class="te-seg" role="toolbar" aria-label="Show">
+              <div class="te-seg" role="toolbar" aria-label={t("thread.scrub.show")}>
                 <For each={pills()} keyed={(p) => p.id}>
                   {(p) => (
                     <button type="button" class="te-pill" aria-pressed={props.filter() === p().id ? "true" : "false"} onClick={() => props.setFilter(p().id)}>
@@ -536,7 +538,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
               further down than a filtered list goes never gives it something to scroll to. No stop for Tab: Firefox makes
               one of any box that scrolls, here a nameless one between the filter and the rows, which the keys go to. */}
           <div class="te-ol-list" tabindex="-1" ref={(el: HTMLDivElement) => (listEl = el)} onScroll={edges}>
-            <ol class="te-list" aria-label="Landmarks" style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}>
+            <ol class="te-list" aria-label={t("thread.scrub.landmarks")} style={{ "--_dg": `${Math.max(2, `${props.landmarks().length}`.length)}` }}>
               <Show when={props.more()}>
                 <li class="te-li">
                   <button
@@ -549,7 +551,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
                     onClick={props.onEarlier}
                   >
                     <Ic i="i-up" class="ic s te-ri" />
-                    <span class="te-rn one">{props.busy() ? "Loading earlier…" : "Show earlier"}</span>
+                    <span class="te-rn one">{props.busy() ? t("thread.scrub.loadingEarlier") : t("thread.scrub.showEarlier")}</span>
                   </button>
                 </li>
               </Show>
@@ -563,7 +565,7 @@ export function TurnScrubber(props: TurnScrubberProps): JSX.Element {
                       data-kind={l().kind}
                       data-lit={lit() === l().id ? "" : undefined}
                       aria-current={props.active() === l().id ? "location" : undefined}
-                      aria-label={`${KIND_WORD[l().kind]}, ${l().label}${l().meta ? `, ${l().meta}` : ""}`}
+                      aria-label={l().meta ? t("thread.scrub.rowMeta", { kind: KIND_WORD[l().kind], label: l().label, meta: l().meta }) : t("thread.scrub.row", { kind: KIND_WORD[l().kind], label: l().label })}
                       title={l().label}
                       onClick={() => jump(l())}
                     >

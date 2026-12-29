@@ -6,6 +6,8 @@
 
 import { CUA_PERMISSIONS, CUA_WORDS, allAppsLine, cuaSays, leadLine, overrideSteps } from "../kit/permission";
 import type { Machine, PermissionSays, Press } from "../kit/permission";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 type Rec = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -124,64 +126,78 @@ export const RECHECK_MS = 5000;
 
 /** The panel's mark and title, by phase, for the machine named (`here`: this computer, never named). */
 export function phaseHead(phase: CuaPhase, machine: string, here: boolean): { icon: string; title: string; fault?: boolean } {
-  const on = here || !machine ? "" : ` on ${machine}`;
-  const m = machine || "This machine";
+  const named = !here && !!machine;
   switch (phase) {
     case "unknown":
-      return { icon: "i-laptop", title: "This machine isn't connected to the hub" };
+      return { icon: "i-laptop", title: t("jobs.cua.unknown") };
     case "offline":
-      return { icon: "i-laptop", title: `${m} is offline` };
+      return { icon: "i-laptop", title: machine ? t("jobs.cua.offline", { machine }) : t("jobs.cua.offlineThis") };
     case "off":
-      return { icon: "i-laptop", title: `Computer use is off${on}` };
+      return { icon: "i-laptop", title: named ? t("jobs.cua.offOn", { machine }) : t("jobs.cua.off") };
     case "checking":
-      return { icon: "i-laptop", title: `Checking computer use${on}` };
+      return { icon: "i-laptop", title: named ? t("jobs.cua.checkingOn", { machine }) : t("jobs.cua.checking") };
     case "no_driver":
-      return { icon: "i-laptop", title: `Computer use isn't available${on}` };
+      return { icon: "i-laptop", title: named ? t("jobs.cua.noDriverOn", { machine }) : t("jobs.cua.noDriver") };
     case "driver_error":
-      return { icon: "i-fault", title: "Computer use didn't start", fault: true };
+      return { icon: "i-fault", title: t("jobs.cua.driverError"), fault: true };
     case "ready":
-      return { icon: "i-check", title: "Computer use is ready" };
+      return { icon: "i-check", title: t("jobs.cua.ready") };
     default:
-      return { icon: "i-lock", title: `Computer use needs access${on}` };
+      return { icon: "i-lock", title: named ? t("jobs.cua.needsOn", { machine }) : t("jobs.cua.needs") };
   }
 }
 
 /** The fallback for a machine's reason that is not plain words (CU 8.3). */
-export const DRIVER_FALLBACK = "Computer use stopped before it was ready";
+export const DRIVER_FALLBACK = (): string => t("jobs.cua.driverFallback");
 
 /** The panel's one line under its title, by phase. A restart's line is said under the rows, beside its button. */
 export function phaseLine(phase: CuaPhase, machine: string): string {
-  const m = machine || "the machine";
   switch (phase) {
     case "unknown":
-      return "Computer use can be set up once the machine connects again";
+      return t("jobs.cua.line.unknown");
     case "offline":
-      return `Computer use can be set up once ${m} is back online`;
+      return machine ? t("jobs.cua.line.offline", { machine }) : t("jobs.cua.line.offlineThis");
     case "off":
-      return "Turn it on to let the agent use the screen";
+      return t("jobs.cua.line.off");
     case "no_driver":
-      return "Computer use isn't installed on this machine, so there is nothing to set up here";
+      return t("jobs.cua.line.noDriver");
     case "ready":
-      return "The agent can use the screen now";
+      return t("jobs.cua.line.ready");
     default:
       return "";
   }
 }
 
 /** The line beside Restart (CU 8.3). */
-export const RESTART_LINE = "Restart computer use to apply the new access";
+export const RESTART_LINE = (): string => t("jobs.cua.line.restart");
 
 /** The words of the panel's buttons (CU 8.3), and what each says while its answer is out. */
 export const CUA_ACT = {
-  turnOn: "Turn on computer use",
-  turningOn: "Turning on",
-  restart: "Restart computer use",
-  restarting: "Restarting",
-  tryAgain: "Ask the agent to try again",
-  sending: "Sending",
-  settings: "Computer use settings",
-  notNow: "Not now",
-} as const;
+  get turnOn() {
+    return t("jobs.cua.act.turnOn");
+  },
+  get turningOn() {
+    return t("jobs.cua.act.turningOn");
+  },
+  get restart() {
+    return t("jobs.cua.act.restart");
+  },
+  get restarting() {
+    return t("jobs.cua.act.restarting");
+  },
+  get tryAgain() {
+    return t("jobs.cua.act.tryAgain");
+  },
+  get sending() {
+    return t("jobs.cua.act.sending");
+  },
+  get settings() {
+    return t("jobs.cua.act.settings");
+  },
+  get notNow() {
+    return t("jobs.cua.act.notNow");
+  },
+};
 
 /** What the thread is told by "Ask the agent to try again": the member's own message, sent as from the composer. */
 export const TRY_AGAIN_TEXT = "Computer use is ready now. Please try that again.";
@@ -200,7 +216,7 @@ export interface AccessRow {
 /** A permission's wire name as words: `screen_and_input` is "Screen and input". */
 export const wireName = (name: string) => {
   const w = name.replace(/_/g, " ").trim();
-  return w ? w[0]!.toUpperCase() + w.slice(1) : "Permission";
+  return w ? w[0]!.toUpperCase() + w.slice(1) : t("jobs.cua.permission");
 };
 
 /**
@@ -214,13 +230,13 @@ export function plainSays(p: Rec): PermissionSays {
   if (st === "granted" || st === "not_applicable") return { ...base, word: CUA_WORDS.granted, stands: false, icon: "i-check" };
   if (st === "restart_required") return { ...base, word: CUA_WORDS.restart, stands: true, icon: "i-lock" };
   if (st === "not_found") return { ...base, word: CUA_WORDS.not_found, stands: p.required === true, icon: "i-minus" };
-  if (st === "unavailable") return { ...base, word: "Unavailable", stands: p.required === true, icon: "i-minus" };
+  if (st === "unavailable") return { ...base, word: t("jobs.cua.unavailable"), stands: p.required === true, icon: "i-minus" };
   if (st === "denied") return { ...base, word: p.required === true ? CUA_WORDS.needed : CUA_WORDS.not_granted, stands: p.required === true, icon: p.required === true ? "i-lock" : "i-minus" };
   return { ...base, word: CUA_WORDS.checking, stands: false, icon: "i-minus" };
 }
 
 /** The line under a row's own: the asked marker, then the node's hint where it says more than the row does. */
-export const ASKED_LINE = "Asked for by the agent";
+export const ASKED_LINE = (): string => t("jobs.cua.asked");
 
 /** The command a permission row's pill sends. */
 export type AccessPress = "node.cua_permission_open" | "node.cua_permission_request";
@@ -268,10 +284,11 @@ export function askFirst(p: Rec): AccessPress | null {
 
 /** The pill a press is drawn as: its label, its name with the row's, and what it says once the machine took it. */
 export function pressWords(press: AccessPress, name: string, m: Machine): Press {
-  if (press === "node.cua_permission_request") return { label: "Allow", name: `Allow ${name}`, after: "Asked" };
+  if (press === "node.cua_permission_request") return { label: t("jobs.cua.allow"), name: t("jobs.cua.allowNamed", { name }), after: t("jobs.cua.allowed") };
   // Only a Mac has System Settings: another system's pane is its settings, and no macOS word is said there.
-  const label = isMac(m.os) ? "Open System Settings" : "Open settings";
-  return { label, name: `${label} for ${name}`, after: "Opened" };
+  const after = t("jobs.cua.opened");
+  if (isMac(m.os)) return { label: t("jobs.cua.openSystem"), name: t("jobs.cua.openSystemFor", { name }), after };
+  return { label: t("jobs.cua.openSettings"), name: t("jobs.cua.openSettingsFor", { name }), after };
 }
 
 const isMac = (os: string) => /^mac/i.test(os.trim()) || os.trim().toLowerCase() === "darwin";
@@ -371,8 +388,8 @@ export function askMachineNode(ask: Rec | null | undefined): string {
 export function cuaAnswerLine(answer: Rec | null | undefined): string {
   const v = rec(answer?.value);
   const kind = s(v.kind);
-  if (kind === "yes") return s(answer?.through) === "computer_use_ready" ? "Computer use is ready" : "Set up";
-  if (kind === "no") return "Not now";
-  if (kind === "text") return s(v.text).split("\n").map((l) => l.trim()).filter(Boolean)[0] ?? "Answered";
-  return "Answered";
+  if (kind === "yes") return s(answer?.through) === "computer_use_ready" ? t("jobs.cua.ready") : t("jobs.cua.answer.setUp");
+  if (kind === "no") return t("jobs.cua.act.notNow");
+  if (kind === "text") return s(v.text).split("\n").map((l) => l.trim()).filter(Boolean)[0] ?? t("jobs.cua.answer.answered");
+  return t("jobs.cua.answer.answered");
 }

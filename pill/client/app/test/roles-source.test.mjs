@@ -152,6 +152,9 @@ test("offered: a role's source is picked in its model picker, on the list, its p
     await add();
     await eventually(() => role("Tester copy"), "the copy made");
     assert.deepEqual([role("Tester copy").source, role().source], [PIN, "pill_router"]);
+    // Its card drawn before it is removed: the wait for the card to be gone also holds before it is ever drawn, and a row
+    // that comes after that has the next copy named "Tester copy 2".
+    await app.until(`!!(${card("Tester copy")})`, 10_000);
     cmd("role.remove", { role: role("Tester copy").id });
 
     step("with nothing picked, the copy's is the role's own");
@@ -160,6 +163,7 @@ test("offered: a role's source is picked in its model picker, on the list, its p
     await add();
     await eventually(() => role("Tester copy"), "the copy made");
     assert.equal(role("Tester copy").source, "pill_router");
+    await app.until(`!!(${card("Tester copy")})`, 10_000);
     cmd("role.remove", { role: role("Tester copy").id });
 
     // OpenCode's own account is not signed in on the demo, so with pill-router off OpenRouter alone runs the model: one

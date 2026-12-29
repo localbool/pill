@@ -25,7 +25,8 @@ target=x86_64-pc-windows-msvc
 mkdir -p "$repo/pill/scripts" "$repo/pill/desktop/windows" "$repo/pill/desktop/binaries" "$repo/pill/desktop/lib" "$repo/pill/packaging" "$tmp/bin/cua" "$tmp/bin/lib" "$tmp/app/assets" "$tmp/tools"
 cp "$here/build-windows-desktop.sh" "$here/check-windows-crt.py" "$here/windows-files-list.py" "$repo/pill/scripts/"
 cp "$pill/desktop/tauri.windows.conf.json" "$repo/pill/desktop/"
-cp "$pill/desktop/windows/installer-hooks.nsh" "$repo/pill/desktop/windows/"
+cp "$pill/desktop/windows/"*.nsh "$repo/pill/desktop/windows/"
+cp -R "$pill/desktop/chinese" "$repo/pill/desktop/chinese"
 cp "$pill/packaging/WRITTEN_OFFER.txt" "$repo/pill/packaging/"
 # What an earlier build left: neither is packed, and neither stays.
 echo old >"$repo/pill/desktop/binaries/pill-old-$target.exe"; echo old >"$repo/pill/desktop/lib/old.dll"
@@ -54,8 +55,12 @@ cat >"$tmp/tools/cargo" <<'SH'
 set -euo pipefail
 echo "$*" >"$FAKE/args"
 echo "${PILL_DESKTOP_RELEASES_BASE:-none}" >"$FAKE/base"
-conf="$(printf '%s\n' "$@" | sed -n '/^--config$/{n;p;}')"
-jq -s '.[0] * .[1]' tauri.windows.conf.json "$conf" >"$FAKE/conf.json"
+# Every --config over the one before, as Tauri merges them.
+confs=(tauri.windows.conf.json)
+while IFS= read -r conf; do confs+=("$conf"); done < <(printf '%s\n' "$@" | sed -n '/^--config$/{n;p;}')
+jq -s 'reduce .[1:][] as $more (.[0]; . * $more)' "${confs[@]}" >"$FAKE/conf.json"
+# Tauri reads each language's file from the app's folder.
+while IFS= read -r from; do [ -f "$from" ] || { echo "no language file $from" >&2; exit 1; }; done < <(jq -r '.bundle.windows.nsis.customLanguageFiles // {} | .[]' "$FAKE/conf.json")
 # As tauri-build does: every resource is there before anything is built.
 while IFS= read -r from; do [ -e "$from" ] || { echo "no resource $from" >&2; exit 1; }; done < <(jq -r '.bundle.resources | keys[]' "$FAKE/conf.json")
 rel=target/x86_64-pc-windows-msvc/release
@@ -93,7 +98,7 @@ build() { # name exit-code change
   local got=0
   rm -rf "$tmp/dist"
   FAKE="$tmp" FAKE_PE="$here/tests/fake-pe.py" CHANGE="${3:-}" PATH="$tmp/tools:$PATH" \
-    env -u PILL_READOBJ PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" \
+    env -u PILL_READOBJ PILL_I18N_CHINESE="${CHINESE:-}" PILL_DESKTOP_RELEASES_BASE="${BASE:-}" PILL_DESKTOP_TEST_BUILD="${TEST_BUILD:-}" NO_HOOK="${NO_HOOK:-}" \
     bash "$repo/pill/scripts/build-windows-desktop.sh" 1.2.3 "$tmp/bin" "$tmp/app" "$tmp/dist" >"$tmp/out" 2>&1 || got=$?
   if [ "$got" = "$2" ]; then ok "$1"; else bad "$1: exit $got, not $2: $(cat "$tmp/out")"; fi
   [ "$2" = 0 ] || holds "  ... nothing to publish" test ! -e "$tmp/dist/pill-desktop-v1.2.3-windows-x86_64.exe"
@@ -115,6 +120,15 @@ holds "  ... with their sizes" test "$(jq -r '.files["app/assets/a.js"], .files[
 holds "  ... but the two the installer or this makes" test "$(jq -r '.files | to_entries[] | select(.value == null) | .key' "$list" | paste -sd' ' -)" = "pill-files.json uninstall.exe"
 NO_HOOK=1 build "a list made before Pill.exe was" 1
 says "  ... said" "holds a list made before Pill.exe was"
+# The installer's languages: English alone, but where Chinese is asked for.
+one_config() { [ "$(grep -o -- '--config' "$tmp/args" | wc -l | tr -d ' ')" = 1 ] && [ "$(jq -c '.bundle.windows.nsis | keys' "$tmp/conf.json")" = '["installMode","installerHooks"]' ]; }
+for off in "" 0 true; do
+  CHINESE="$off" build "an installer with PILL_I18N_CHINESE='$off'" 0
+  holds "  ... in English alone, as ever" one_config
+done
+CHINESE=1 build "an installer with PILL_I18N_CHINESE=1" 0
+holds "  ... in English and both Chineses" test "$(jq -c .bundle.windows.nsis.languages "$tmp/conf.json")" = '["English","TradChinese","SimpChinese"]'
+holds "  ... with all else as it was" test "$(jq -c '.bundle.windows.nsis | keys' "$tmp/conf.json")" = '["customLanguageFiles","installMode","installerHooks","languages"]'
 # Where an installed app looks for its updates.
 holds "  ... the live site, when nothing says otherwise" grep -qx none "$tmp/base"
 BASE=https://example.com/feed build "a build that looks elsewhere for updates, not said to be a test" 1

@@ -98,7 +98,7 @@ impl Keys {
     /// spend under the same id; one done stays done. Every spend is kept
     /// with the claim it went to, so none is taken up twice and none lost.
     pub fn claim_for(&self, account: &str, reset_id: &str, spend: &str, fresh_id: impl FnOnce() -> String, expect_left: Option<u32>, now: Millis) -> Result<Claim, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let find = |tx: &rusqlite::Transaction<'_>, request_id: &str| {
             tx.query_row(&format!("SELECT {COLUMNS} FROM reset_claim WHERE request_id = ?1"), params![request_id], claim_of).optional().map_err(|err| err.to_string())
@@ -165,7 +165,7 @@ impl Keys {
 
     /// Where a claim stands now; `sent` counts one more try.
     pub fn claim_set(&self, request_id: &str, state: ClaimState, detail: &str, sent: bool, now: Millis) -> Result<(), String> {
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "UPDATE reset_claim SET state = ?2, detail = ?3, tries = tries + ?4, at = ?5 WHERE request_id = ?1",
                 params![request_id, state.as_str(), detail, i64::from(sent), now],
@@ -177,7 +177,7 @@ impl Keys {
     /// Settles a claim still open as done: a reading said it went through.
     /// False where it was not open.
     pub fn claim_settle(&self, request_id: &str, detail: &str, now: Millis) -> Result<bool, String> {
-        self.conn()
+        self.conn_to_write()?
             .execute("UPDATE reset_claim SET state = 'done', detail = ?2, at = ?3 WHERE request_id = ?1 AND state IN ('pending', 'unconfirmed')", params![request_id, detail, now])
             .map(|n| n > 0)
             .map_err(|err| err.to_string())

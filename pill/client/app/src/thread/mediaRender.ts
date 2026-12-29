@@ -7,6 +7,10 @@
 
 import type { TrayItem } from "./blocks";
 import { plainWords } from "../shell/refusals";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 export type MediaProvider = "runway" | "elevenlabs" | "replicate" | "blender";
 export type MediaRenderState = "awaiting_approval" | "queued" | "running" | "succeeded" | "failed" | "canceled" | "timed_out";
@@ -117,22 +121,22 @@ export function providerOf(p: string | null | undefined): { word: string; icon: 
   const known = PROVIDER[(p ?? "") as MediaProvider];
   if (known) return known;
   const w = String(p ?? "").trim();
-  return { word: w ? w[0]!.toUpperCase() + w.slice(1) : "Render", icon: "i-layers" };
+  return { word: w ? w[0]!.toUpperCase() + w.slice(1) : t("thread.media.render"), icon: "i-layers" };
 }
 
 /** What a render makes, in the locked words. */
-export const ROLE_WORD: Readonly<Record<DeliverableRole, string>> = { final_deliverable: "Deliverable", working_asset: "Working asset" };
-export const roleWord = (r: DeliverableRole | string | null | undefined): string => (r === "working_asset" ? ROLE_WORD.working_asset : ROLE_WORD.final_deliverable);
+export const ROLE_WORD = { final_deliverable: "thread.media.deliverable", working_asset: "thread.media.workingAsset" } as const satisfies Record<DeliverableRole, Key>;
+export const roleWord = (r: DeliverableRole | string | null | undefined): string => t(r === "working_asset" ? ROLE_WORD.working_asset : ROLE_WORD.final_deliverable);
 
 /** A running render's stage, in one word. */
-export const STAGE_WORD: Readonly<Record<string, string>> = {
-  queued: "Queued",
-  allocating: "Allocating",
-  rendering: "Rendering",
-  encoding: "Encoding",
-  uploading: "Uploading",
-  complete: "Finishing",
-};
+export const STAGE_WORD = {
+  queued: "thread.media.queued",
+  allocating: "thread.media.allocating",
+  rendering: "thread.media.rendering",
+  encoding: "thread.media.encoding",
+  uploading: "thread.media.uploading",
+  complete: "thread.media.finishing",
+} as const satisfies Record<MediaRenderStage, Key>;
 
 export type ChipTone = "wait" | "live" | "done" | "bad" | "quiet";
 
@@ -140,21 +144,21 @@ export type ChipTone = "wait" | "live" | "done" | "bad" | "quiet";
 export function stateChip(j: Pick<MediaRenderJob, "state" | "progress">): { word: string; tone: ChipTone } {
   switch (j.state) {
     case "awaiting_approval":
-      return { word: "Pre-flight", tone: "wait" };
+      return { word: t("thread.media.preflight"), tone: "wait" };
     case "queued":
-      return { word: "Queued", tone: "live" };
+      return { word: t("thread.media.queued"), tone: "live" };
     case "running":
-      return { word: STAGE_WORD[String(j.progress?.stage ?? "")] ?? "Running", tone: "live" };
+      return { word: t(STAGE_WORD[String(j.progress?.stage ?? "") as MediaRenderStage] ?? "thread.media.running"), tone: "live" };
     case "succeeded":
-      return { word: "Done", tone: "done" };
+      return { word: t("thread.media.done"), tone: "done" };
     case "failed":
-      return { word: "Failed", tone: "bad" };
+      return { word: t("thread.media.failed"), tone: "bad" };
     case "canceled":
-      return { word: "Canceled", tone: "quiet" };
+      return { word: t("thread.media.canceled"), tone: "quiet" };
     case "timed_out":
-      return { word: "Timed out", tone: "bad" };
+      return { word: t("thread.media.timedOut"), tone: "bad" };
   }
-  return { word: "Running", tone: "live" };
+  return { word: t("thread.media.running"), tone: "live" };
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -165,9 +169,9 @@ export function fmtSpan(ms: number | null | undefined): string {
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
-  if (m > 0) return s > 0 ? `${m}m ${s}s` : `${m}m`;
-  return `${s}s`;
+  if (h > 0) return m > 0 ? t("threadBoot.media.spanHm", { h: String(h), m: String(m) }) : t("threadBoot.media.spanH", { h: String(h) });
+  if (m > 0) return s > 0 ? t("thread.media.spanMs", { m: String(m), s: String(s) }) : t("threadBoot.media.spanM", { m: String(m) });
+  return t("thread.media.spanS", { s: String(s) });
 }
 
 /** How far a render is, 0 to 100: its own percent, else its frames; none when neither is said. */
@@ -190,11 +194,11 @@ export function progressParts(p: MediaRenderProgress | null | undefined): string
   if (pc !== null) out.push(`${pc}%`);
   const cur = num(p.frame_current);
   const all = num(p.frame_total);
-  if (cur !== null && all !== null && all > 0) out.push(`Frame ${Math.min(cur, all)}/${all}`);
+  if (cur !== null && all !== null && all > 0) out.push(t("thread.media.frame", { n: String(Math.min(cur, all)), all: String(all) }));
   const el = num(p.elapsed_ms);
   if (el !== null && el > 0) out.push(fmtSpan(el));
   const eta = num(p.eta_s);
-  if (eta !== null && eta > 0 && p.stage !== "complete") out.push(`~${fmtSpan(eta * 1000)} left`);
+  if (eta !== null && eta > 0 && p.stage !== "complete") out.push(t("thread.media.left", { time: fmtSpan(eta * 1000) }));
   return out;
 }
 
@@ -217,7 +221,7 @@ export function usdRange(min: number | null | undefined, max: number | null | un
   return `${money(Math.min(lo, hi))}–${money(Math.max(lo, hi))}`;
 }
 
-const credits = (n: number): string => `${Math.round(n).toLocaleString("en-US")} ${Math.round(n) === 1 ? "credit" : "credits"}`;
+const credits = (n: number): string => (Math.round(n) === 1 ? t("thread.media.credits.one") : t("thread.media.credits.many", { n: Math.round(n).toLocaleString("en-US") }));
 
 /** What an estimate costs, in one token: its dollars, else its credits, else `Local GPU` for a render on a local machine. */
 export function estimateToken(e: MediaCostEstimate | null | undefined): string {
@@ -226,7 +230,7 @@ export function estimateToken(e: MediaCostEstimate | null | undefined): string {
   if (usd) return usd;
   const c = num(e.credits_est);
   if (c !== null) return credits(c);
-  if (e.local_compute || e.billing_unit === "local-gpu") return "Local GPU";
+  if (e.local_compute || e.billing_unit === "local-gpu") return t("thread.media.localGpu");
   return "";
 }
 
@@ -248,12 +252,24 @@ export function spentToken(j: Pick<MediaRenderJob, "actual_usd" | "actual_credit
 }
 
 /** The units a batch counts, by provider. */
-const BATCH_UNIT: Readonly<Record<string, [string, string]>> = {
-  runway: ["clip", "clips"],
-  elevenlabs: ["take", "takes"],
-  replicate: ["output", "outputs"],
-  blender: ["render", "renders"],
-};
+const BATCH_UNIT = {
+  runway: ["thread.media.clips.one", "thread.media.clips.many"],
+  elevenlabs: ["thread.media.takes.one", "thread.media.takes.many"],
+  replicate: ["thread.media.outputs.one", "thread.media.outputs.many"],
+  blender: ["thread.media.rendersOf.one", "thread.media.rendersOf.many"],
+} as const satisfies Record<MediaProvider, readonly [Key, Key]>;
+const ITEMS = ["thread.media.items.one", "thread.media.items.many"] as const satisfies readonly [Key, Key];
+
+/** The ledger's own rows, each by its English name: the hub's figures (`ask_figures`) are told apart from them by it. */
+const LEDGER_SAYS = {
+  Estimate: "thread.media.estimate",
+  Batch: "thread.media.batch",
+  Frames: "thread.media.frames",
+  Characters: "thread.media.characters",
+  Length: "thread.media.length",
+  "Est. time": "thread.media.estTime",
+  Output: "thread.media.output",
+} as const satisfies Record<string, Key>;
 
 export interface LedgerRow {
   k: string;
@@ -267,26 +283,33 @@ export interface LedgerRow {
 export function ledger(j: Pick<MediaRenderJob, "provider" | "cost_estimate" | "output_role">): LedgerRow[] {
   const e = j.cost_estimate ?? null;
   const rows: LedgerRow[] = [];
+  const named = new Set<string>();
+  const add = (name: keyof typeof LEDGER_SAYS, v: string) => {
+    named.add(name);
+    rows.push({ k: t(LEDGER_SAYS[name]), v });
+  };
   const est = estimateToken(e);
   const c = num(e?.credits_est);
   const usd = usdRange(e?.usd_min, e?.usd_max);
-  rows.push({ k: "Estimate", v: est ? (usd && c !== null ? `${usd} · ${credits(c)}` : est) : "Not quoted" });
+  add("Estimate", est ? (usd && c !== null ? `${usd} · ${credits(c)}` : est) : t("thread.media.notQuoted"));
   const n = Math.max(1, Math.round(num(e?.batch_count) ?? 1));
-  const [one, many] = BATCH_UNIT[String(j.provider)] ?? ["item", "items"];
-  rows.push({ k: "Batch", v: `${n} ${n === 1 ? one : many}` });
+  const [one, many] = BATCH_UNIT[String(j.provider) as MediaProvider] ?? ITEMS;
+  add("Batch", n === 1 ? t(one) : t(many, { n: String(n) }));
   const frames = num(e?.frame_count);
-  if (frames !== null && frames > 0) rows.push({ k: "Frames", v: Math.round(frames).toLocaleString("en-US") });
+  if (frames !== null && frames > 0) add("Frames", Math.round(frames).toLocaleString("en-US"));
   const chars = num(e?.character_count);
-  if (chars !== null && chars > 0) rows.push({ k: "Characters", v: Math.round(chars).toLocaleString("en-US") });
+  if (chars !== null && chars > 0) add("Characters", Math.round(chars).toLocaleString("en-US"));
   const len = num(e?.duration_s);
-  if (len !== null && len > 0) rows.push({ k: "Length", v: fmtSpan(len * 1000) });
+  if (len !== null && len > 0) add("Length", fmtSpan(len * 1000));
   const time = num(e?.duration_est_s);
-  if (time !== null && time > 0) rows.push({ k: "Est. time", v: `~${fmtSpan(time * 1000)}` });
-  rows.push({ k: "Output", v: roleWord(j.output_role) });
+  if (time !== null && time > 0) add("Est. time", t("thread.media.about", { time: fmtSpan(time * 1000) }));
+  add("Output", roleWord(j.output_role));
   for (const f of e?.ask_figures ?? []) {
     const k = cleanText(f?.label, 32);
     const v = cleanText(f?.value, 48);
-    if (k && v && !rows.some((r) => r.k === k)) rows.push({ k, v });
+    if (!k || !v || named.has(k)) continue;
+    named.add(k);
+    rows.push({ k, v });
   }
   return rows;
 }
@@ -337,7 +360,7 @@ export const warningsOf = (j: Pick<MediaRenderJob, "cost_estimate">): string[] =
 /** A provider's or a machine's timeout (`ba timed out after 300s`): never read as the hub being out of reach. */
 const TIMED_OUT = /\btimed?[\s-]?out\b/i;
 /** What a render whose time ran out says. */
-export const TIMED_OUT_TOKEN = "Timed out · not retried";
+export const timedOutToken = (): string => t("thread.media.timedOutNotRetried");
 
 /** The hub's own status tokens on a render that ended, said as they are (after their paths and names are scrubbed). */
 const HUB_TOKEN = /^(Tracking stopped|Output not registered|Interrupted|Timed out|Not started|Not run|Not registered)\b/;
@@ -352,14 +375,14 @@ export function errorToken(j: Pick<MediaRenderJob, "error"> & Partial<Pick<Media
   const raw = cleanText(scrubPaths(j.error), 400);
   // A render whose time ran out says so, whatever words its machine used: plainWords would read `timed out` as the
   // hub being out of reach.
-  if (j.state === "timed_out" || (raw && !HUB_TOKEN.test(raw) && TIMED_OUT.test(raw))) return TIMED_OUT_TOKEN;
+  if (j.state === "timed_out" || (raw && !HUB_TOKEN.test(raw) && TIMED_OUT.test(raw))) return timedOutToken();
   if (!raw) return "";
-  const said = HUB_TOKEN.test(raw) ? cleanText(scrub(raw), 400) : plainWords(raw, "Provider error");
+  const said = HUB_TOKEN.test(raw) ? cleanText(scrub(raw), 400) : plainWords(raw, t("thread.media.providerError"));
   return cleanText(said, 160);
 }
 
 /** A refused press, as the member reads it: the hub's sentence when it is plain words, else `fallback`. */
-export const refusalWords = (reason: unknown, fallback = "Couldn't do that. Try again."): string => cleanText(plainWords(scrubPaths(typeof reason === "string" ? reason : reason instanceof Error ? reason.message : ""), fallback), 120);
+export const refusalWords = (reason: unknown, fallback = t("thread.media.refused")): string => cleanText(plainWords(scrubPaths(typeof reason === "string" ? reason : reason instanceof Error ? reason.message : ""), fallback), 120);
 
 /** Whether the agent said yes to a pre-flight's cost itself (`approved: true`), not the member. */
 export const agentApproved = (j: Pick<MediaRenderJob, "approved_by">): boolean => j.approved_by === "agent";
@@ -389,7 +412,7 @@ export function modelLine(j: Pick<MediaRenderJob, "model" | "operation">): strin
 }
 
 /** What a card calls its render: its label, else what it makes, else its provider's render. */
-export const nameOf = (j: Pick<MediaRenderJob, "label" | "deliverable_name" | "provider">): string => cleanText(j.label, 120) || cleanText(j.deliverable_name, 120) || `${providerOf(j.provider).word} render`;
+export const nameOf = (j: Pick<MediaRenderJob, "label" | "deliverable_name" | "provider">): string => cleanText(j.label, 120) || cleanText(j.deliverable_name, 120) || t("thread.media.renderBy", { provider: providerOf(j.provider).word });
 
 export interface Planned {
   command: string;
@@ -415,7 +438,7 @@ export function renderTrayItems(renders: readonly MediaRenderJob[]): TrayItem[] 
     if (!isActive(j)) continue;
     const prov = providerOf(j.provider);
     const pc = percentOf(j.progress);
-    const how = j.state === "awaiting_approval" ? "Pre-flight" : pc !== null ? `${pc}%` : stateChip(j).word;
+    const how = j.state === "awaiting_approval" ? t("thread.media.preflight") : pc !== null ? `${pc}%` : stateChip(j).word;
     out.push({
       key: `rnd:${j.id}`,
       kind: "render",

@@ -11,6 +11,7 @@ import { noticeRefOfferedBy } from "./attach/noticeRef";
 import { viewRefOfferedBy } from "./attach/viewRef";
 import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
+import { chineseOfferedBy } from "./i18n/offered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
 import { status } from "./sync";
 import { terminalOfferedBy } from "./terminal/offered";
@@ -95,6 +96,7 @@ export const PRODUCT_FEATURE_IDS = [
   "view_references",
   "cards_ux_v2",
   "antigravity_verification",
+  "views_kit_3",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -118,6 +120,8 @@ outwardDraftsOfferedBy(() => hasFeature("outward_email_cal_drafts"));
 archivesOfferedBy(() => hasFeature("deliverable_archive_browser"));
 // So does what draws a project's icon: null until the hub has said what it offers.
 capsulesSaidBy(() => (status()?.features ? hasFeature("capsules") : null));
+// So does what sets a Chinese text in its own type: null until the hub has said what it offers.
+chineseOfferedBy(() => (status()?.features ? hasFeature("i18n_chinese") : null));
 // And what says what a machine's Remote commands switch covers (no gated part: every hub that holds threads back says it).
 remoteThreadsSaidBy(() => status()?.features?.includes(REMOTE_THREADS_FEATURE) === true);
 // And those that tell the Terminal's screen from a thread's Terminal drawer.
@@ -133,3 +137,8 @@ noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === tr
  */
 export const VIEW_REF_FEATURE = "view_ref";
 viewRefOfferedBy(() => status()?.features?.includes(VIEW_REF_FEATURE) === true && hasFeature("view_references"));
+
+// And whether a device may be linked to the machine it runs on (`device.set_node`): a feature of the frames, not a part of
+// the app (`@pill/sync` `DEVICE_NODE_LINK`), on a hub that shows when devices were last active, which is all the link is for.
+export const DEVICE_NODE_LINK_FEATURE = "device_node_link";
+export const deviceNodeOffered = (): boolean => hasFeature("device_last_active") && status()?.features?.includes(DEVICE_NODE_LINK_FEATURE) === true;

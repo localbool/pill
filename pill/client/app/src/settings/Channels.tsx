@@ -29,9 +29,13 @@ import { BUILT_IN, LINES_SEL, builtIn, channelNameOf, declared, featureOf, field
 export { BUILT_IN, FEATURE, builtIn, channelNameOf, declared, defaultChannelName, featureOf, oneEach, providerName, requiredFilled, viaOf, type Declared } from "./channelPlugins";
 import "../design/r5b-ops.css";
 import "../design/places2.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-const STATE: Record<string, string> = { degraded: "Degraded", down: "Down", signed_out: "Signed out" };
+const STATE: Record<string, string> = { get degraded() { return t("settings.channels.degraded"); }, get down() { return t("settings.channels.down"); }, get signed_out() { return t("settingsInline.deviceConnections.signedOut"); } };
 
 const MIN = 60_000;
 
@@ -52,13 +56,13 @@ export function setupOf(plugin: Row | undefined, catalog?: Catalog | null): { ur
 }
 
 /** On a channel that keeps a sign-in already: its field stays empty, and empty keeps it. */
-const SAVED = "Saved. Paste to replace";
+const SAVED = () => t("settingsInline.sandboxes.savedPasteReplace");
 
 /** One sign-in as a field: pasted, sent once as its value and kept by the hub, never shown again. */
 function SecretIn(props: { id: string; label: string; value: string; onInput: (v: string) => void; saved?: boolean; optional?: boolean; help?: string }): JSX.Element {
   return (
     <FormRow label={props.label} id={props.id} help={props.help}>
-      <TextIn id={props.id} type="password" value={props.value} onInput={props.onInput} placeholder={props.saved ? SAVED : props.optional ? "Optional" : ""} />
+      <TextIn id={props.id} type="password" value={props.value} onInput={props.onInput} placeholder={props.saved ? SAVED() : props.optional ? t("settings.places.optional") : ""} />
     </FormRow>
   );
 }
@@ -67,10 +71,10 @@ function SecretIn(props: { id: string; label: string; value: string; onInput: (v
  * What a sign-in does, where its kind alone does not say: a webhook secret, which a third-party plugin may still declare,
  * proves a message came from the provider. The built-in plugins declare none.
  */
-const helpOf = (f: { kind?: string }) => (f.kind === "webhook_secret" ? "Proves new messages come from the provider." : undefined);
+const helpOf = (f: { kind?: string }) => (f.kind === "webhook_secret" ? t("settings.channels.provesNewMessagesComeProvider") : undefined);
 
 /** The channel's own-line toggle, as it reads on the wizard and on the channel's page. */
-const MINE = { label: "Message your assistant here", help: "What you send on this channel goes to your assistant, and it can write to you here." };
+const MINE = { get label() { return t("settings.channels.messageAssistantHere"); }, get help() { return t("settings.channels.whatSendChannelGoesAssistant"); } };
 
 /** A channel plugin as the hub's catalog lists it (`channels.catalog`): one entry a service and provider (`via`), its debounce read-only. */
 export interface CatalogPlugin {
@@ -106,7 +110,7 @@ export function catalogOf(a: Row): Catalog {
     .filter((p) => str(p.id))
     .map((p) => ({
       id: str(p.id),
-      name: str(p.name) || "A plugin",
+      name: str(p.name) || t("settings.channels.plugin"),
       via: str(p.via),
       version: str(p.version),
       builtIn: p.built_in === true,
@@ -207,20 +211,20 @@ function PlanCard(props: { check: Row | undefined }): JSX.Element {
   const pending = () => tier()?.id === "unknown";
   return (
     <Show when={tier()}>
-      {(t) => (
-        <Section title="Plan & capabilities" class="dst">
+      {(one) => (
+        <Section title={t("settings.channels.planCapabilities")} class="dst">
           <div class={{ tier: true, pend: pending() }}>
             <p class="tln">
-              <Show when={!pending()} fallback={<span class="tnd">{t().label && t().label !== "unknown" ? t().label : "Plan pending detection"}</span>}>
-                <b>{t().label}</b>
+              <Show when={!pending()} fallback={<span class="tnd">{one().label && one().label !== "unknown" ? one().label : t("settings.channels.planPendingDetection")}</span>}>
+                <b>{one().label}</b>
               </Show>
-              <Show when={!pending() && t().source === "config"}>
-                <span class="q">As set</span>
+              <Show when={!pending() && one().source === "config"}>
+                <span class="q">{t("settings.channels.set")}</span>
               </Show>
             </p>
-            <Show when={t().available.length}>
-              <ul class="tcl" aria-label="Available">
-                <For each={t().available}>
+            <Show when={one().available.length}>
+              <ul class="tcl" aria-label={t("settings.updates.available2")}>
+                <For each={one().available}>
                   {(f) => (
                     <li>
                       <Ic i="i-check" />
@@ -230,9 +234,9 @@ function PlanCard(props: { check: Row | undefined }): JSX.Element {
                 </For>
               </ul>
             </Show>
-            <Show when={t().unavailable.length}>
-              <ul class="tcl no" aria-label="Not on this plan">
-                <For each={t().unavailable}>
+            <Show when={one().unavailable.length}>
+              <ul class="tcl no" aria-label={t("settings.channels.notPlan")}>
+                <For each={one().unavailable}>
                   {(u) => (
                     <li>
                       <Ic i="i-lock" />
@@ -280,7 +284,7 @@ function Configuration(props: { channel: Row }): JSX.Element {
   const mineNow = () => mine() ?? !!c().assistant;
   // The names the hub keeps this channel's sign-ins under: sent back as they are for each sign-in not pasted again.
   const had = () => ((c().secrets as Row[] | undefined) ?? []).map((x) => ({ name: str(x.name), secret_ref: str(x.secret_ref) })).filter((x) => x.name && x.secret_ref);
-  const { why, busy, act, setWhy } = useAct("Not changed");
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.form.notChanged"));
   const id = uid("ch");
   const valueOf = (f: Declared) => values()[f.name] ?? str(set()[f.name]);
   const savedOf = (name: string) => had().some((x) => x.name === name);
@@ -328,22 +332,22 @@ function Configuration(props: { channel: Row }): JSX.Element {
     if (ok) reset();
   };
   return (
-    <Section title="Configuration">
+    <Section title={t("settings.channels.configuration")}>
       <form
         class="stf dsf"
-        aria-label={`Change ${str(c().name)}`}
+        aria-label={t("settings.auth.change", { name: str(c().name) })}
         onSubmit={(e) => {
           e.preventDefault();
           void save();
         }}
       >
         <div class="stfb">
-          <FormRow label="Fresh after" id={`${id}-f`} help="A conversation quiet this long starts fresh next time.">
-            <NumIn id={`${id}-f`} value={freshNow()} onInput={(v) => setFresh(v)} min={1} placeholder="Never" unit="min" />
+          <FormRow label={t("settings.channels.freshAfter")} id={`${id}-f`} help={t("settings.channels.conversationQuietLongStartsFresh")}>
+            <NumIn id={`${id}-f`} value={freshNow()} onInput={(v) => setFresh(v)} min={1} placeholder={t("settingsInline.advancedWords.never")} unit="min" />
           </FormRow>
           <Show when={runsOn().length > 0}>
-            <FormRow label="Runs on" id={`${id}-r`}>
-              <SelectIn id={`${id}-r`} value={whereNow()} options={[{ value: "", name: "The hub" }, ...runsOn().map((p) => ({ value: p.id, name: p.name }))]} onChange={(v) => setWhere(v)} />
+            <FormRow label={t("settingsInline.channels.runs")} id={`${id}-r`}>
+              <SelectIn id={`${id}-r`} value={whereNow()} options={[{ value: "", name: t("settings.channels.hub") }, ...runsOn().map((p) => ({ value: p.id, name: p.name }))]} onChange={(v) => setWhere(v)} />
             </FormRow>
           </Show>
           <FormRow label={MINE.label} id={`${id}-l`} help={MINE.help}>
@@ -356,7 +360,7 @@ function Configuration(props: { channel: Row }): JSX.Element {
             {(f, i) => <SecretIn id={`${id}-k${i()}`} label={f.label} value={pasted()[f.name] ?? ""} onInput={(v) => setPasted({ ...pasted(), [f.name]: v })} saved={savedOf(f.name)} optional={f.optional} help={helpOf(f)} />}
           </For>
         </div>
-        <SaveBar label="Configuration" dirty={dirty()} busy={busy()} can={requiredFilled(fields().settings, valueOf)} why={why()} onReset={reset} onSave={() => void save()} />
+        <SaveBar label={t("settings.channels.configuration")} dirty={dirty()} busy={busy()} can={requiredFilled(fields().settings, valueOf)} why={why()} onReset={reset} onSave={() => void save()} />
       </form>
     </Section>
   );
@@ -369,12 +373,12 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
   // An opaque id (Telegram's bot id, WhatsApp's `user:…`) is never shown: the Address fact is left out.
   const own = () => shownAddress(c().own_address as Row | undefined);
   const paused = () => ((c().line ?? {}) as Row).paused === true;
-  const toggle = useAct("Not changed");
-  const remove = useAct("Not removed");
+  const toggle = useAct(() => t("settingsInline.form.notChanged"));
+  const remove = useAct(() => t("settingsInline.places.notRemoved"));
   const pluginName = () => (props.plugin ? str(props.plugin.name) || channelNameOf(props.plugin) : props.catalog?.name ?? "");
   const version = () => props.catalog?.version || str(props.plugin?.version);
   const setup = () => setupOf(props.plugin ?? (props.catalog ? { id: props.catalog.id } : undefined), props.all);
-  const state = () => (paused() ? { word: "Disabled" } : props.line ? { word: props.line.line.replace(/ since .*$/, ""), bad: props.line.bad } : { word: "Working", ok: true });
+  const state = () => (paused() ? { word: t("settings.channels.disabled") } : props.line ? { word: props.line.line.replace(/ since .*$/, ""), bad: props.line.bad } : { word: t("settings.isolatedVms.working"), ok: true });
   return (
     <section class="sdp dpg" aria-label={name()}>
       <PageHead
@@ -383,12 +387,12 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
         line={!paused() && props.line ? props.line.line : undefined}
         controls={
           <label class="dpe">
-            <span class="q">{paused() ? "Disabled" : "Enabled"}</span>
+            <span class="q">{paused() ? t("settings.channels.disabled") : t("settings.channels.enabled")}</span>
             <Toggle
               class="u-switch"
               checked={!paused()}
               disabled={toggle.busy()}
-              aria-label={`${paused() ? "Enable" : "Disable"} ${name()}`}
+              aria-label={t(paused() ? "settings.channels.disable.yes" : "settings.channels.disable.no", { name: name() })}
               onCheckedChange={(on: boolean) => void toggle.act("assistant.line.update", { line: name(), paused: !on })}
             >
               <i />
@@ -396,14 +400,14 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
           </label>
         }
         facts={[
-          ["Plugin", [pluginName(), version() && `version ${version()}`].filter(Boolean).join(", ")],
-          ["Address", own()],
-          ["Runs on", props.place || "The hub"],
-          ["Assistant", c().assistant ? "You message it here" : ""],
+          [t("settings.attachPlugin.plugin"), [pluginName(), version() && t("settings.channels.version", { version: version() })].filter(Boolean).join(factComma())],
+          [t("settingsInline.devices.address"), own()],
+          [t("settingsInline.channels.runs"), props.place || t("settings.channels.hub")],
+          [t("settings.auth.assistant"), c().assistant ? t("settings.channels.messageHere") : ""],
         ]}
         foot={
           <Show when={setup().url}>
-            <OutLink href={setup().url}>Open {siteName(setup().url)} dashboard</OutLink>
+            <OutLink href={setup().url}>{t("settings.attachPlugin.openDashboard", { siteName: siteName(setup().url) })}</OutLink>
           </Show>
         }
       />
@@ -412,9 +416,9 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
       <Configuration channel={c()} />
       <AccessSection target={{ kind: "channel", channel: name() }} row={c()} name={name()} />
       <DangerZone
-        action="Remove channel"
-        consequence="People stop reaching the assistant on it."
-        label={`Remove ${name()}`}
+        action={t("settings.channels.removeChannel")}
+        consequence={t("settings.channels.peopleStopReachingAssistant")}
+        label={t("settingsInline.form.remove", { name: name() })}
         name={name()}
         why={remove.why()}
         busy={remove.busy()}
@@ -432,8 +436,8 @@ function ChannelPage(props: { channel: Row; line: { line: string; bad: boolean }
  */
 function PluginGroup(props: { plugin: Row; via: string; waits: string; bundled: boolean; channels: Row[]; onAdd: () => void; item: (c: Row) => JSX.Element; catalog: Catalog | null }): JSX.Element {
   const p = () => props.plugin;
-  const name = () => str(p().name) || "A plugin";
-  const { why, act } = useAct("Not removed");
+  const name = () => str(p().name) || t("settings.channels.plugin");
+  const { why, act } = useAct(() => t("settingsInline.places.notRemoved"));
   const head = uid("chg");
   // How it waits, in the plugin's own words ("Waits 2s…"): never "waits Waits" (Delta 4).
   const about = () => pluginAbout(str(p().version), props.via, props.waits);
@@ -443,13 +447,13 @@ function PluginGroup(props: { plugin: Row; via: string; waits: string; bundled: 
       <div class="chh">
         <h3 id={head}>{name()}</h3>
         <span class="cpa">
-          <button type="button" class="btn ton" aria-label={`Add a channel with ${name()}`} onClick={props.onAdd}>
+          <button type="button" class="btn ton" aria-label={t("settings.channels.addChannel", { name: name() })} onClick={props.onAdd}>
             <Ic i="i-plus" class="ic s" />
-            Add a channel
+            {t("settings.channels.addChannel2")}
           </button>
           <Show when={removable(p(), props.bundled, props.channels.length)}>
-            <button type="button" class="lk" aria-label={`Remove ${name()}`} onClick={() => void act("plugin.remove", { plugin: str(p().id) })}>
-              Remove
+            <button type="button" class="lk" aria-label={t("settingsInline.form.remove", { name: name() })} onClick={() => void act("plugin.remove", { plugin: str(p().id) })}>
+              {t("settingsInline.settings.remove3")}
             </button>
           </Show>
         </span>
@@ -460,7 +464,7 @@ function PluginGroup(props: { plugin: Row; via: string; waits: string; bundled: 
           <Show when={setup().url}>
             {" "}
             <OutLink href={setup().url} class="lk">
-              {siteName(setup().url)} dashboard
+              {t("settings.channels.dashboard", { siteName: siteName(setup().url) })}
             </OutLink>
           </Show>
         </p>
@@ -490,11 +494,11 @@ function ChannelRow(props: { channel: Row; line: { line: string; bad: boolean } 
       name={name()}
       onOpen={() => openDetail("Assistant", `chn:${name()}`, name())}
       detailKey={`chn:${name()}`}
-      meta={paused() ? "Disabled" : props.line?.line || (props.plugin && props.plugin !== name() ? props.plugin : undefined)}
+      meta={paused() ? t("settings.channels.disabled") : props.line?.line || (props.plugin && props.plugin !== name() ? props.plugin : undefined)}
       bad={!paused() && !!props.line?.bad}
       right={
         <Show when={c().assistant}>
-          <span class="n">Your channel</span>
+          <span class="n">{t("settings.channels.channel")}</span>
         </Show>
       }
     />
@@ -515,7 +519,7 @@ export function ChannelsPart(props: { close?: () => void }): JSX.Element {
     const word = STATE[str(h?.state)];
     if (!h || !word) return null;
     const since = Number(h.since ?? 0);
-    return { line: since ? `${word} since ${hhmm(since)}` : word, bad: h.state !== "degraded" };
+    return { line: since ? t("settings.channels.since", { word, hhmm: hhmm(since) }) : word, bad: h.state !== "degraded" };
   };
   const placeName = (id: unknown) => placeLabel(places().find((p) => p.id === id), nodes(), str(workspaces()[0]?.local_node));
   const pluginOf = (c: Row) => plugins().find((x) => x.id === (c.plugin ?? c.kind));
@@ -569,20 +573,20 @@ export function ChannelsPart(props: { close?: () => void }): JSX.Element {
         <div class="stk s10g plc asg">
           <section class="sec pls" aria-labelledby="ch-h">
             <div class="plh">
-              <h2 id="ch-h">Channels</h2>
+              <h2 id="ch-h">{t("settingsInline.channels.channels")}</h2>
               <span class="cpa">
                 <button type="button" class="btn ton" onClick={() => addChannel(undefined, props.close)}>
                   <Ic i="i-plus" class="ic s" />
-                  Add a channel
+                  {t("settings.channels.addChannel2")}
                 </button>
                 <button type="button" class="btn ton" onClick={() => setAttaching(true)}>
                   <Ic i="i-plug" class="ic s" />
-                  Attach a plugin
+                  {t("settings.sandboxes.attachPlugin")}
                 </button>
-                <BuildWithAgent label="Create a plugin with an agent" class="btn ton" brief={newChannelPlugin} close={props.close} />
+                <BuildWithAgent label={t("settings.sandboxes.createPluginAgent")} class="btn ton" brief={newChannelPlugin} close={props.close} />
               </span>
             </div>
-            <Show when={groups().plugins.length || groups().other.length} fallback={<p class="q nil">No channels yet.</p>}>
+            <Show when={groups().plugins.length || groups().other.length} fallback={<p class="q nil">{t("settings.channels.noChannelsYet")}</p>}>
               <For each={groups().plugins} keyed={(g) => g.id}>
                 {(g) => (
                   <PluginGroup
@@ -600,7 +604,7 @@ export function ChannelsPart(props: { close?: () => void }): JSX.Element {
               <Show when={groups().other.length}>
                 <div class="tl k-pl chg">
                   <div class="chh">
-                    <h3 id="ch-o">Other</h3>
+                    <h3 id="ch-o">{t("settings.nodeStorageModel.other")}</h3>
                   </div>
                   <ul class="num" aria-labelledby="ch-o">
                     <For each={groups().other} keyed={(c) => str(c.name)}>
@@ -611,7 +615,7 @@ export function ChannelsPart(props: { close?: () => void }): JSX.Element {
               </Show>
             </Show>
           </section>
-          <Drawer open={attaching()} title="Attach a plugin" onClose={() => setAttaching(false)}>
+          <Drawer open={attaching()} title={t("settings.sandboxes.attachPlugin")} onClose={() => setAttaching(false)}>
             <AttachPlugin kind="channel" done={() => setAttaching(false)} />
           </Drawer>
         </div>

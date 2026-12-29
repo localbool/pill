@@ -408,8 +408,13 @@ async fn a_ring_across_the_wall_reads_with_seen_counts_and_its_own_revisions() {
     let open_thread = member.created("thread.create", json!({ "project": launch, "title": "Print run" }));
 
     // `last` waits on `first` through a sealed item, and on a ready task.
-    let first = filed(&mut member, json!({ "project": launch, "title": "Print the brochure proofs" }));
-    let last = filed(&mut member, json!({ "project": launch, "title": "Ship the brochure boxes" }));
+    // The member holds both, so filing them opens no worker to place them:
+    // once `first`'s started its turn (`gather_ms` after the filing), the
+    // thread's `wait.add` on it below would be refused (`check_placing`).
+    let mine = json!({ "kind": "member", "member": owner.to_string() });
+    let first = filed(&mut member, json!({ "project": launch, "title": "Print the brochure proofs", "holder": mine }));
+    let last = filed(&mut member, json!({ "project": launch, "title": "Ship the brochure boxes", "holder": mine }));
+    assert_eq!(by_id(&mut member, "items", &first)["placing"], Value::Null, "no worker places what the member holds");
     let ready = filed(&mut member, json!({ "project": launch, "title": "Order the shipping boxes" }));
     let hidden = filed(&mut member, json!({ "project": client_a, "title": "Check the client trademark" }));
     waits(&mut member, &hidden, &first);

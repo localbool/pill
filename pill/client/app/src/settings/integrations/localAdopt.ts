@@ -7,6 +7,8 @@
 // look reads and keeps nothing; the sign-in is used only by the member's press.
 
 import type { ProfileRow, RawWay } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** What the hub says of a look (`integration.local_signin_detect`). Never a secret, nor a path. */
 export interface LocalSigninSaid {
@@ -102,26 +104,26 @@ export function foundOn(integration: string, node: string, said: LocalSigninSaid
   return { node, label: said.source_label, account: adoptAccount(said.account_hint), way: said.provider_hint ?? "", detail: said.detail ?? "", adopts: !s.readinessOnly };
 }
 
-const STATE: Readonly<Record<string, string>> = { running: "Running", installed: "Installed", set_up: "Set up" };
+const STATE: Readonly<Record<string, string>> = { get running() { return t("settingsInline.projectPage.running"); }, get installed() { return t("settingsInline.skills.installed"); }, get set_up() { return t("settingsInline.localAdopt.setUp"); } };
 
 /** What the panel says under its name (`adoptTitle`), as facts: whose it is, how it signs in and where the copy is kept. */
 export function adoptFacts(integration: string, f: LocalSignin, o: { machine: string; way?: Pick<RawWay, "name"> }): { k: string; v: string }[] {
   const state = Object.hasOwn(STATE, f.detail) ? STATE[f.detail]! : "";
   return [
-    { k: "Source", v: f.label },
-    ...(f.account ? [{ k: "Account", v: f.account }] : []),
-    ...(f.way && o.way?.name ? [{ k: "Sign-in", v: o.way.name }] : []),
-    ...(f.detail === "temporary" ? [{ k: "Keys", v: "Temporary" }] : []),
-    ...(state ? [{ k: "Status", v: state }] : []),
-    ...(sourceOf(integration)?.uncopied ? [] : [{ k: "Stored", v: `Isolated on ${o.machine}` }]),
+    { k: t("settingsInline.harnesses.source"), v: f.label },
+    ...(f.account ? [{ k: t("settingsInline.harnesses.account"), v: f.account }] : []),
+    ...(f.way && o.way?.name ? [{ k: t("settingsInline.profile.sign"), v: o.way.name }] : []),
+    ...(f.detail === "temporary" ? [{ k: t("settingsInline.vaultList.keys"), v: t("settingsInline.deviceConnections.temporary") }] : []),
+    ...(state ? [{ k: t("settingsInline.updates.status"), v: state }] : []),
+    ...(sourceOf(integration)?.uncopied ? [] : [{ k: t("settingsInline.setupKinds.stored"), v: t("settingsInline.localAdopt.isolated", { machine: o.machine }) }]),
   ];
 }
 
 /** The panel's name: the machine it was found on. */
-export const adoptTitle = (machine: string): string => `Found on ${machine}`;
+export const adoptTitle = (machine: string): string => t("settingsInline.localAdopt.found", { machine });
 
 /** The press's words; `missed`, after one that was not used: the same press again, once it is renewed on the machine. */
-export const adoptLabel = (machine: string, missed = false): string => (missed ? "Check again" : `Use existing sign-in on ${machine}`);
+export const adoptLabel = (machine: string, missed = false): string => (missed ? t("settingsInline.places.checkAgain") : t("settingsInline.localAdopt.useExistingSign", { machine }));
 
 /** A new press's own name: 32 random hex digits (`randomUUID` is missing over plain http). */
 export const attemptId = (): string => [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");

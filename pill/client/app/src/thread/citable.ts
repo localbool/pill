@@ -10,6 +10,8 @@ import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
 import { citableViews, iconOf, titleOf, viewMark, viewWhere } from "../views/model";
 import type { ViewOwnIcon, ViewRow } from "../views/model";
 import { hubCheckIn } from "./messageable";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -33,6 +35,7 @@ export interface Cite {
   mark?: string;
 }
 export interface CiteGroup {
+  /** Its kind in English, which the composer knows it by and says in the app's language. */
   label: string;
   items: Cite[];
 }
@@ -79,7 +82,7 @@ export function citeGroupsOf(to: { project: string | null; row: Row | null; self
   return [
     { label: "Threads", items: threads.map((t) => cite("thread", t, "i-bubble", scope.where(t, nameOf))) },
     { label: "Outcomes", items: outcomes.map((o) => cite("outcome", o, "i-flag", outcomeWhere(nameOf.get(s(o.project)) ?? "", o.state))) },
-    { label: "Tasks", items: items.map((i) => cite("item", i, "i-allow", nameOf.get(s(i.project)) ?? "Home")) },
+    { label: "Tasks", items: items.map((i) => cite("item", i, "i-allow", nameOf.get(s(i.project)) ?? t("threadBoot.attach.home"))) },
     {
       label: "Views",
       items: views.map((v) => ({

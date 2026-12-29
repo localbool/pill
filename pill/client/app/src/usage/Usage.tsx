@@ -29,41 +29,23 @@ import { UsageRhythm, rhythmFacts } from "./UsageRhythm";
 import { UsageShares } from "./UsageShares";
 import { ShareCard } from "./ShareCard";
 import type { ShareData } from "./ShareCard";
-import {
-  GROUP_BY,
-  MANY,
-  RANGE_LABEL,
-  RANGE_WORDS,
-  REST,
-  cap,
-  harnessName,
-  lanesOf,
-  money,
-  neverUsed,
-  openingMetric,
-  pct,
-  pricesAddress,
-  providerName,
-  splitMoney,
-  statsOf,
-  tok,
-  rankTones,
-  breakdownRows,
-  openingChoices,
-  zoneWords,
-} from "./price";
+import { GROUP_BY, MANY, RANGE_LABEL, RANGE_WORDS, REST, cap, harnessName, lanesOf, money, neverUsed, openingMetric, pct, pricesAddress, providerName, splitMoney, statsOf, tok, rankTones, breakdownRows, openingChoices, zoneWords, dateLocale } from "./price";
 import type { Choices, UsageBy } from "./price";
 import { useUsage } from "./usageStore";
 import { centLanes, reconcileRows, toCents } from "./cents";
 import { projectWords } from "./projects";
 import "../design/usage2.css";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
+import { Within, asPart } from "../settings/Within";
+import { factComma } from "../settings/commas";
 
 const PRICES = "#/settings/models/prices";
 const GENERAL = "#/settings/general";
-const RANGES = USAGE_RANGES.map((r) => ({ value: r, name: RANGE_LABEL[r] ?? r }));
-const MEASURES: ReadonlyArray<{ value: "usd" | "tokens"; name: string }> = [
-  { value: "usd", name: "API value" },
-  { value: "tokens", name: "Tokens" },
+const RANGES = () => USAGE_RANGES.map((r) => ({ value: r, name: RANGE_LABEL[r] ?? r }));
+const MEASURES = (): ReadonlyArray<{ value: "usd" | "tokens"; name: string }> => [
+  { value: "usd", name: t("usage.usage.apiValue") },
+  { value: "tokens", name: t("usage.usage.tokens") },
 ];
 
 /** The screen's own choices (the address names the range alone): kept while the member stays and on a step back. */
@@ -74,18 +56,18 @@ let leftWith: Choices | null = null;
 function bucketOf(view: UsageView, i: number): Bucket {
   const tz = view.tz || "UTC";
   const at = view.range.starts[i] ?? view.range.from;
-  const f = (t: number, o: Intl.DateTimeFormatOptions) => new Date(t).toLocaleString("en-GB", { ...o, timeZone: tz }).replace("Sept", "Sep");
+  const f = (at: number, o: Intl.DateTimeFormatOptions) => new Date(at).toLocaleString(dateLocale(), { ...o, timeZone: tz }).replace("Sept", "Sep");
   const part = view.range.partialLast && i === view.range.buckets - 1;
-  const day = (t: number) => f(t, { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
-  const date = (t: number) => f(t, { day: "numeric", month: "short" });
+  const day = (at: number) => f(at, { weekday: "short", day: "numeric", month: "short" }).replace(",", "");
+  const date = (at: number) => f(at, { day: "numeric", month: "short" });
   if (view.range.grain === "hour") {
     const clock = f(at, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-    return { tick: clock, long: `${day(at)}, ${clock}`, part };
+    return { tick: clock, long: t("usage.usage.dayAt", { day: day(at), clock }), part };
   }
   if (view.range.grain === "day") return { tick: date(at), long: day(at), part };
   const next = view.range.starts[i + 1];
   const end = Math.min(next !== undefined ? next - 1 : view.range.to - 1, view.asOf);
-  return { tick: date(at), long: date(end) === date(at) ? day(at) : `${date(at)} to ${date(end)}`, part };
+  return { tick: date(at), long: date(end) === date(at) ? day(at) : t("usage.usage.dateToDate", { from: date(at), to: date(end) }), part };
 }
 
 export function Usage(): JSX.Element {
@@ -121,7 +103,7 @@ export function Usage(): JSX.Element {
   const name = (group: UsageGroup, id: number | string): string => {
     const v = u.view();
     if (!v) return "";
-    if (id === "other") return isByGroup(group) ? REST[group] : "Other";
+    if (id === "other") return isByGroup(group) ? REST[group] : t("usage.usage.other");
     const raw = dimName(v, group, id);
     if (group === "harness") return harnessName(raw === String(id) ? "" : raw);
     if (group === "provider") return providerName(raw);
@@ -132,7 +114,7 @@ export function Usage(): JSX.Element {
         m.projects().map((p) => ({ id: str(p.id), name: str(p.name) })),
         compartments().map((r) => ({ id: str(r.id), name: str(r.name) })),
       );
-    if (group === "role") return str(roles().find((r) => r.id === raw)?.name) || raw || "No role";
+    if (group === "role") return str(roles().find((r) => r.id === raw)?.name) || raw || t("usage.usage.noRole");
     return raw;
   };
 
@@ -176,7 +158,7 @@ export function Usage(): JSX.Element {
     if (!v || shownRange() !== "all") return undefined;
     const i = across().tokens.findIndex((t) => t > 0);
     const at = v.range.starts[Math.max(0, i)] ?? v.range.from;
-    return { day: new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: v.tz || "UTC" }), weeks: (v.asOf - at) / (7 * 86_400_000) };
+    return { day: new Date(at).toLocaleDateString(dateLocale(), { day: "numeric", month: "short", year: "numeric", timeZone: v.tz || "UTC" }), weeks: (v.asOf - at) / (7 * 86_400_000) };
   };
   const stats = createMemo(() => (u.view() ? statsOf(centView(u.view()!), shownRange(), since()) : []));
   const facts = createMemo(() =>
@@ -202,13 +184,13 @@ export function Usage(): JSX.Element {
 
   // The state word: the line down, a history still coming in, or the hub answering and the view following it.
   const offline = () => status()?.line !== "open";
-  const updated = () => new Date(u.updated()).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const updated = () => new Date(u.updated()).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" });
   const state = () => {
     const v = u.view();
     if (!v) return "";
-    if (offline()) return `Offline, updated ${updated()}`;
-    if (v.importing.length) return `Importing history from ${v.importing.map((p) => `${harnessName(p.harness)}, ${pct(p.total > 0 ? p.done / p.total : 0)}`).join("; ")}`;
-    return u.live() ? "Live" : "";
+    if (offline()) return t("usage.usage.offlineUpdated", { updated: updated() });
+    if (v.importing.length) return t("usage.usage.importingHistory", { importing: v.importing.map((p) => `${harnessName(p.harness)}${factComma()}${pct(p.total > 0 ? p.done / p.total : 0)}`).join("; ") });
+    return u.live() ? t("usage.usage.live") : "";
   };
 
   // Said to a screen reader: a change of range once, with its words; a tick at most once in ten seconds.
@@ -223,7 +205,7 @@ export function Usage(): JSX.Element {
       toldRange = r;
       saidValue = money(cent().total);
       saidAt = Date.now();
-      setSaid(`API list value ${saidValue}, ${RANGE_WORDS[r] ?? ""}`);
+      setSaid(t("usage.usage.apiListValue", { saidValue, words: RANGE_WORDS[r] ?? "" }));
     },
   );
   const say = setInterval(() => {
@@ -233,7 +215,7 @@ export function Usage(): JSX.Element {
     if (now === saidValue) return;
     saidValue = now;
     saidAt = Date.now();
-    setSaid(`API list value ${now}`);
+    setSaid(t("usage.usage.apiListValue2", { now }));
   }, 2_000);
   onCleanup(() => clearInterval(say));
 
@@ -273,7 +255,7 @@ export function Usage(): JSX.Element {
       tokens: v.totals.input + v.totals.output + v.totals.cacheRead + v.totals.cacheWriteShort + v.totals.cacheWriteLong,
       cacheShare: fed > 0 ? v.totals.cacheRead / fed : 0,
       perDay: total / Math.max(1, shownRange() === "24h" ? 24 : Math.ceil((Math.min(v.asOf, v.range.to) - v.range.from) / 86_400_000)),
-      per: shownRange() === "24h" ? "an hour" : "a day",
+      per: shownRange() === "24h" ? t("usage.usage.hour") : t("usage.usage.day"),
       streak: v.rhythm.streak,
     };
   };
@@ -285,34 +267,34 @@ export function Usage(): JSX.Element {
   const V = (): UsageView => u.view()!;
 
   const settings = () => {
-    const prices = () => `List prices as of ${new Date(`${V().pricesAsOf}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })}`;
+    const prices = () => t("usage.usage.listPrices", { date: new Date(`${V().pricesAsOf}T00:00:00Z`).toLocaleDateString(dateLocale(), { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) });
     const zone = () => zoneWords(V().tz);
-    const note = () => (V().tzApprox ? "Read from hours, to the nearest hour." : "");
+    const note = () => (V().tzApprox ? t("usage.usage.readHoursNearestHour") : "");
     return (
       <Show
         when={phone()}
         fallback={
-          <Sec title="Settings" id="uu-set" class="uu-set">
+          <Sec title={t("usage.usage.settings")} id="uu-set" class="uu-set">
             <Facts
               facts={[
                 {
-                  k: "Model prices",
+                  k: t("usage.usage.modelPrices"),
                   v: (
                     <>
                       {`${prices()}. `}
                       <a class="uu-link" href={PRICES}>
-                        Set prices
+                        {t("usage.usage.setPrices")}
                       </a>
                     </>
                   ),
                 },
                 {
-                  k: "Days begin in",
+                  k: t("usage.usage.daysBegin"),
                   v: (
                     <>
                       {`${zone()}. `}
                       <a class="uu-link" href={GENERAL}>
-                        Change
+                        {t("usage.usage.change")}
                       </a>
                     </>
                   ),
@@ -323,14 +305,14 @@ export function Usage(): JSX.Element {
           </Sec>
         }
       >
-        <Sec title="Settings" id="uu-set">
-          <List label="Settings">
+        <Sec title={t("usage.usage.settings")} id="uu-set">
+          <List label={t("usage.usage.settings")}>
             <li>
-              <Row name="Model prices" second={prices()} href={PRICES} chevron />
+              <Row name={t("usage.usage.modelPrices")} second={prices()} href={PRICES} chevron />
             </li>
             <li>
               {/* A row's second line is one line: where the note takes it, the zone goes up beside the name. */}
-              <Row name={note() ? `Days begin in ${zone()}` : "Days begin in"} second={note() || zone()} href={GENERAL} chevron />
+              <Row name={note() ? t("usage.usage.daysBegin2", { zone: zone() }) : t("usage.usage.daysBegin")} second={note() || zone()} href={GENERAL} chevron />
             </li>
           </List>
         </Sec>
@@ -343,7 +325,7 @@ export function Usage(): JSX.Element {
   const near = () => V().estimated.filter((e) => (V().breakdown.model.find((r) => r[0] === e.model)?.[6] ?? 0) > 0);
   const priceNote = () => {
     const whole = (s: string) => <span class="uu-nb">{s}</span>;
-    const list = (names: string[]) => names.flatMap((n, i) => (i ? [", ", whole(n)] : [whole(n)]));
+    const list = (names: string[]) => names.flatMap((n, i) => (i ? [t("usage.usage.listComma"), whole(n)] : [whole(n)]));
     return (
       <Show when={bare().length || near().length}>
       <div class="uu-notes">
@@ -351,20 +333,18 @@ export function Usage(): JSX.Element {
           <bdi>
             <Show when={bare().length}>
               {list(bare().map((x) => name("model", x.model)))}
-              {` ${bare().length > 1 ? "have" : "has"} no price yet, so ${tok(bare().reduce((t, x) => t + x.tokens, 0))} tokens are left out of the total. `}
+              {" "}
+              {t(bare().length > 1 ? "usage.usage.noPriceYet.many" : "usage.usage.noPriceYet.one", { tok: tok(bare().reduce((sum, x) => sum + x.tokens, 0)) })}{" "}
             </Show>
             <For each={near()}>
               {(e) => (
                 <>
-                  {whole(name("model", e.model))}
-                  {" is priced as "}
-                  {whole(e.asName || e.as)}
-                  {" for now. "}
+                  <Within words={t("usage.usage.pricedAsForNow", { name: asPart(name("model", e.model)), as: asPart(e.asName || e.as) })} draw={whole} />{" "}
                 </>
               )}
             </For>
             <a class="uu-link" href={pricesAddress(bare())}>
-              Set prices in Settings
+              {t("usage.usage.setPricesSettings")}
             </a>
           </bdi>
         </Note>
@@ -377,25 +357,25 @@ export function Usage(): JSX.Element {
   // the two rows stand over it, so the switch stays under the thumb while the chart gives way (the order is the
   // stylesheet's: the rows never move, the chart does).
   const phoneView = () => (
-    <List class="uu-view" label="View">
+    <List class="uu-view" label={t("usage.usage.view")}>
       <li>
         <Menu
-          label="Measure"
+          label={t("usage.usage.measure")}
           triggerClass="u-row uu-measure"
           trigger={
             <>
               <span class="u-row-t">
-                <span class="u-row-n">Measure</span>
+                <span class="u-row-n">{t("usage.usage.measure")}</span>
               </span>
-              <span class="u-row-e">{MEASURES.find((x) => x.value === measure())?.name}</span>
+              <span class="u-row-e">{MEASURES().find((x) => x.value === measure())?.name}</span>
             </>
           }
-          items={MEASURES.map((x) => ({ value: x.value, label: x.name, checked: x.value === measure() }))}
+          items={MEASURES().map((x) => ({ value: x.value, label: x.name, checked: x.value === measure() }))}
           onSelect={(x) => setPicked(x === "tokens" ? "tokens" : "usd")}
         />
       </li>
       <li>
-        <Toggle label="Show as a table" checked={asTable()} onChange={(on) => setAsTable(on)} />
+        <Toggle label={t("usage.usage.showTable")} checked={asTable()} onChange={(on) => setAsTable(on)} />
       </li>
     </List>
   );
@@ -406,25 +386,25 @@ export function Usage(): JSX.Element {
   const body = () => (
     <>
       <div class="uu-range">
-        <Seg label="Range" value={range() as string} options={RANGES} onChange={goRange} />
+        <Seg label={t("usage.usage.range")} value={range() as string} options={RANGES()} onChange={goRange} />
       </div>
       {/* A range or grouping that did not load: said here, under the controls that can switch back (P1-1). */}
       <Show when={u.failed()}>
         <div class="uu-notes">
-          <Fail text="Usage did not load. Check the connection and try again." onRetry={() => u.retry()} />
+          <Fail text={t("usage.usage.usageDidNotLoadCheck")} onRetry={() => u.retry()} />
         </div>
       </Show>
       <div class="uu-lead" {...waits()}>
         <div class="uu-fig">
           <p class="uu-num" ref={(el) => (fig = el)}>
             <Show when={V().totals.estimatedUsd > 0}>
-              <span class="u-sr">About </span>
+              <span class="u-sr">{t("usage.usage.about")}{" "}</span>
               <span aria-hidden="true">≈ </span>
             </Show>
             {splitMoney(cent().total)[0]}
             <span class="uu-cents">{splitMoney(cent().total)[1]}</span>
           </p>
-          <p class="uu-what">API list value, {words()}</p>
+          <p class="uu-what">{t("usage.usage.apiListValue3", { words: words() })}</p>
           <Show when={state()}>
             <p class="uu-state">{state()}</p>
           </Show>
@@ -445,13 +425,13 @@ export function Usage(): JSX.Element {
       </div>
       {priceNote()}
       <section class="u-sec uu-time" aria-labelledby="uu-ot" data-table={asTable() ? "" : undefined}>
-        <h2 id="uu-ot">Over time</h2>
+        <h2 id="uu-ot">{t("usage.usage.overTime")}</h2>
         <div class="uu-by">
-          <Seg label="Group by" value={by()} options={GROUP_BY} onChange={(g) => setBy(g)} />
+          <Seg label={t("usage.usage.group")} value={by()} options={GROUP_BY} onChange={(g) => setBy(g)} />
           <Show when={!phone()}>
-            <Seg label="Measure" value={measure()} options={MEASURES} onChange={(x) => setPicked(x)} />
+            <Seg label={t("usage.usage.measure")} value={measure()} options={MEASURES()} onChange={(x) => setPicked(x)} />
             <Btn aria-controls="uu-over" onClick={() => setAsTable(!asTable())}>
-              {asTable() ? "View as chart" : "View as table"}
+              {asTable() ? t("usage.usage.viewChart") : t("usage.usage.viewTable")}
             </Btn>
           </Show>
         </div>
@@ -460,7 +440,7 @@ export function Usage(): JSX.Element {
             lanes={lanes()}
             buckets={buckets()}
             measure={measure()}
-            label={`${measure() === "tokens" ? "Tokens" : "API value"} by ${GROUP_BY.find((g) => g.value === shownBy())!.name.toLowerCase()}, ${words()}`}
+            label={t(measure() === "tokens" ? "usage.usage.tokensBy" : "usage.usage.valueBy", { group: GROUP_BY.find((g) => g.value === shownBy())!.name.toLowerCase(), words: words() })}
             step={V().range.grain}
             head={cap(words())}
             table={asTable()}
@@ -470,9 +450,9 @@ export function Usage(): JSX.Element {
         <Show when={phone()}>{phoneView()}</Show>
       </section>
       <Show when={phone()}>
-        <Sec title="Totals" id="uu-tot">
+        <Sec title={t("usage.usage.totals")} id="uu-tot">
           <div class="uu-totals">
-            <List label="Totals">
+            <List label={t("usage.usage.totals")}>
               <For each={stats()}>
                 {(s) => (
                   <li>
@@ -488,12 +468,12 @@ export function Usage(): JSX.Element {
         <h2 id="uu-bd">{MANY[shownBy()]}</h2>
         <Show
           when={phone()}
-          fallback={<UsageLedger rows={cent().rows} head={GROUP_BY.find((g) => g.value === shownBy())!.name} label={`${MANY[shownBy()]}, ${words()}`} total={cent().total} part={part} />}
+          fallback={<UsageLedger rows={cent().rows} head={GROUP_BY.find((g) => g.value === shownBy())!.name} label={`${MANY[shownBy()]}${factComma()}${words()}`} total={cent().total} part={part} />}
         >
-          <UsageShares rows={cent().rows} label={`${MANY[shownBy()]}, ${words()}`} total={cent().total} part={part} />
+          <UsageShares rows={cent().rows} label={`${MANY[shownBy()]}${factComma()}${words()}`} total={cent().total} part={part} />
         </Show>
       </section>
-      <Sec title="Rhythm" id="uu-rh">
+      <Sec title={t("usage.usage.rhythm")} id="uu-rh">
         <UsageRhythm view={V()} facts={facts()} phone={phone()} />
       </Sec>
       {settings()}
@@ -504,14 +484,14 @@ export function Usage(): JSX.Element {
   return (
     <div class="main uu-host">
       <Page
-        title="Usage"
+        title={t("usage.usage.usage")}
         layout="wide"
         class="uu"
         trail={<ScreenTrail />}
         tools={
           <Show when={canShare()}>
-            <Show when={phone()} fallback={<Btn icon="i-upl" aria-haspopup="dialog" onClick={() => setSharing(true)}>Share</Btn>}>
-              <IconBtn icon="i-upl" label="Share card" aria-haspopup="dialog" onClick={() => setSharing(true)} />
+            <Show when={phone()} fallback={<Btn icon="i-upl" aria-haspopup="dialog" onClick={() => setSharing(true)}>{t("usage.usage.share")}</Btn>}>
+              <IconBtn icon="i-upl" label={t("usage.usage.shareCard")} aria-haspopup="dialog" onClick={() => setSharing(true)} />
             </Show>
           </Show>
         }
@@ -520,7 +500,7 @@ export function Usage(): JSX.Element {
           when={u.view()}
           fallback={
             <Show when={u.failed()} fallback={<Skeleton lines={6} />}>
-              <Fail text="Usage did not load. Check the connection and try again." onRetry={() => u.retry()} />
+              <Fail text={t("usage.usage.usageDidNotLoadCheck")} onRetry={() => u.retry()} />
             </Show>
           }
         >
@@ -528,7 +508,7 @@ export function Usage(): JSX.Element {
             when={!neverUsed(V())}
             fallback={
               <>
-                <Empty icon="i-chart" title="No usage yet" text="What your agents use shows here as turns finish." />
+                <Empty icon="i-chart" title={t("usage.usage.noUsageYet")} text={t("usage.usage.whatAgentsUseShowsHere")} />
                 {settings()}
               </>
             }

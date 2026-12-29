@@ -12,6 +12,8 @@ import type { Row } from "@pill/sync";
 import { steps } from "./standing";
 import { beforeLastWord } from "./words";
 import type { Health, HealthIcon, Names, OutcomeIcon, PageRow, PageSection, PageValue } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 /** The sprite of a watcher's health. */
 export const HEALTH_ICON: Readonly<Record<HealthIcon, string>> = { stop: "i-stop", power: "i-power", pulse: "i-pulse", pause: "i-pause", loop: "i-loop", fault: "i-fault" };
@@ -30,7 +32,7 @@ export function HealthLine(props: { health: Health; mark?: "icon" | "word"; deta
     <span class={["rt-hl", props.class ?? ""].filter(Boolean).join(" ")} data-fault={fault() ? on() : undefined}>
       <Ic i={HEALTH_ICON[props.health.icon]} class="u-ic rt-hl-i" />
       <span class="rt-hl-w">
-        <span class="u-sr">Watcher: </span>
+        <span class="u-sr">{t("jobs.screen.watcherIs")} </span>
         {props.health.word}
       </span>
       <Show when={props.detail !== false && props.health.detail}>
@@ -227,7 +229,7 @@ export function Section(props: { section: PageSection; id: string; restart?: () 
               <Show when={crashed(row()) && props.restart}>
                 <span class="rt-acts">
                   <Btn icon="i-power" onClick={() => props.restart!()}>
-                    Turn off and on
+                    {t("jobs.screen.turnOffAndOn")}
                   </Btn>
                 </span>
               </Show>
@@ -249,7 +251,7 @@ export function Steps(props: { r: Row; names: Names }): JSX.Element {
           <>
             <Show when={i() > 0}>
               <Ic i="i-chev" class="u-ic rt-then" />
-              <span class="u-sr">, then </span>
+              <span class="u-sr">{t("jobs.screen.then")} </span>
             </Show>
             <span>{iso(s().word)}</span>
           </>

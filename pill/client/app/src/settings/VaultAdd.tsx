@@ -21,24 +21,27 @@ import { TypedSecretFields } from "../secret-form/TypedSecretFields";
 import type { TypedSecretHandle } from "../secret-form/TypedSecretFields";
 import { plainWords } from "../shell/refusals";
 import { vaultChip } from "../thread/composerModel";
-import { NO_LINE, lineUp, refreshVault, vaultEntries } from "./vaultParts";
+import { noLine, lineUp, refreshVault, vaultEntries } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { FieldWhy } from "./vaultForm";
 import { asked, setAsked } from "./vaultAddState";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 const TITLES: Readonly<Partial<Record<SecretKind, { add: string; like: string }>>> = {
-  password: { add: "Add password", like: "GitHub" },
-  card: { add: "Add card", like: "Travel card" },
-  api_key: { add: "Add API key", like: "Stripe API key" },
-  totp: { add: "Add one-time code", like: "AWS root" },
+  password: { get add() { return t("settings.vaultList.addPassword"); }, like: "GitHub" },
+  card: { get add() { return t("settings.vaultList.addCard"); }, get like() { return t("settings.vaultAdd.travelCard"); } },
+  api_key: { get add() { return t("settings.vaultList.addApiKey"); }, get like() { return t("settings.vaultAdd.stripeApiKey"); } },
+  totp: { get add() { return t("settings.vaultAdd.addOneTimeCode"); }, like: "AWS root" },
 };
 
 /** The kinds picked between, where the sheet was opened for none. */
 const KINDS: ReadonlyArray<{ value: SecretKind; name: string }> = [
-  { value: "password", name: "Password" },
-  { value: "card", name: "Card" },
-  { value: "api_key", name: "API key" },
-  { value: "totp", name: "One-time code" },
+  { value: "password", get name() { return t("settings.vaultList.password"); } },
+  { value: "card", get name() { return t("settingsInline.vaultList.card"); } },
+  { value: "api_key", get name() { return t("settings.sandboxes.apiKey"); } },
+  { value: "totp", get name() { return t("settings.vaultList.oneTimeCode"); } },
 ];
 
 /** An entry just saved, by what names it alone. */
@@ -77,7 +80,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
   // The kind picked in the sheet (`pick`), until it closes.
   const [picked, setPicked] = createSignal<SecretKind | null>(null);
   const kindNow = (): SecretKind => (props.pick ? picked() : null) ?? props.kind ?? "password";
-  const title = () => (props.pick ? "Add to vault" : (TITLES[kindNow()]?.add ?? "Add secret"));
+  const title = () => (props.pick ? t("settings.vaultList.addVault") : (TITLES[kindNow()]?.add ?? t("settings.vaultAdd.addSecret")));
   /** Another kind picked: its own fields, empty. What was typed in the last one's is emptied, never carried over. */
   const pickKind = (k: SecretKind) => {
     if (busy()) return;
@@ -115,8 +118,8 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
     const n = nameNow().trim();
     const kind = kindNow();
     const built = buildPayload(kind, fields?.read() ?? {});
-    if (!label().trim() && !n) setLabelWhy("Required");
-    else if (!secretNameOk(n)) (setNaming(true), setNameWhy(n ? "Letters, digits and _ . - only" : "Required"));
+    if (!label().trim() && !n) setLabelWhy(t("settings.vaultSources.required"));
+    else if (!secretNameOk(n)) (setNaming(true), setNameWhy(n ? t("settings.vaultAdd.lettersDigitsOnly") : t("settings.vaultSources.required")));
     if (!built.ok) {
       fields?.show(built.problems);
       return;
@@ -131,7 +134,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
     // `secret.save` is never kept in the device's outbox (`disk.ts` ALWAYS_SECRET): sent from memory, once. The fields
     // keep the value only until the hub answers: emptied when it is kept or refused, kept for a name taken meanwhile.
     // With the line down nothing is sent, now or later: what was typed stays.
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const value = payloadText(built.payload);
     const mine = session;
     const called = label().trim() || n;
@@ -141,7 +144,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       if (a.ok) {
         void refreshVault(true);
         // Closed while it was out: kept all the same, so it is said.
-        if (mine !== session) return void toast({ text: props.onSaved ? `${called} saved to vault` : `${called} saved` });
+        if (mine !== session) return void toast({ text: props.onSaved ? t("settings.vaultAdd.savedVault", { called }) : t("settings.vaultAdd.saved", { called }) });
         props.onSaved?.({ name: n, label: called, kind });
         close();
         return;
@@ -158,12 +161,12 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       }
       fields?.wipe();
       // The hub's refusal in plain words; a refusal typing again cannot change (not the owner's) says no more.
-      setWhy(plainWords(reason, "Not saved") || "Not saved");
+      setWhy(plainWords(reason, t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved"));
     } catch {
       if (mine !== session) return;
       setBusy(false);
       fields?.wipe();
-      setWhy("Not sent. Enter it again.");
+      setWhy(t("settings.vaultEntry.notSentEnterAgain"));
     }
   };
   return (
@@ -175,7 +178,7 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
             <span>{title()}</span>
             <span class="u-chip vt-att">
               <Ic i="i-clip" class="u-ic" />
-              Attaches to composer
+              {t("settings.vaultAdd.attachesComposer")}
             </span>
           </span>
         </Show>
@@ -185,9 +188,9 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       initialFocus=".vt-add .vf-in"
       foot={
         <>
-          <Btn onClick={close}>Cancel</Btn>
+          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
           <Btn kind="pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void save()}>
-            {busy() ? "Saving" : "Save"}
+            {busy() ? t("settingsInline.sandboxes.saving") : t("settingsInline.settings.save")}
           </Btn>
         </>
       }
@@ -202,12 +205,12 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
         }}
       >
         <Show when={props.pick}>
-          <Seg label="Kind" class="vt-seg vt-kinds" value={kindNow()} options={KINDS} onChange={pickKind} disabled={busy()} />
+          <Seg label={t("settings.places.kind")} class="vt-seg vt-kinds" value={kindNow()} options={KINDS} onChange={pickKind} disabled={busy()} />
         </Show>
         <div class="u-field vf-f" data-state={labelWhy() ? "error" : undefined}>
-          <label for="vt-label">Name</label>
+          <label for="vt-label">{t("settingsInline.devices.name")}</label>
           <div class="vf-box">
-            <input id="vt-label" class="u-input vf-in" data-u-plain="" value={label()} maxlength={80} autocomplete="off" placeholder={TITLES[kindNow()]?.like ?? "Name"} readonly={busy()} aria-invalid={labelWhy() ? "true" : undefined} aria-describedby="vt-label-h" onInput={(e) => (setLabel(e.currentTarget.value), setLabelWhy(""))} />
+            <input id="vt-label" class="u-input vf-in" data-u-plain="" value={label()} maxlength={80} autocomplete="off" placeholder={TITLES[kindNow()]?.like ?? t("settingsInline.devices.name")} readonly={busy()} aria-invalid={labelWhy() ? "true" : undefined} aria-describedby="vt-label-h" onInput={(e) => (setLabel(e.currentTarget.value), setLabelWhy(""))} />
           </div>
           <FieldWhy id="vt-label-h" why={labelWhy()} />
         </div>
@@ -216,17 +219,17 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
           fallback={
             <Show when={nameNow()}>
               <p class="vt-ref">
-                <span>Agents ask for</span>
+                <span>{t("settings.vaultList.agentsAsk")}</span>
                 <code>{nameNow()}</code>
                 <Btn class="vt-ref-b" onClick={() => (setNaming(true), requestAnimationFrame(() => document.getElementById("vt-name")?.focus()))}>
-                  Change
+                  {t("settings.settings.change")}
                 </Btn>
               </p>
             </Show>
           }
         >
           <div class="u-field vf-f" data-state={nameWhy() ? "error" : undefined}>
-            <label for="vt-name">Agents ask for</label>
+            <label for="vt-name">{t("settings.vaultList.agentsAsk")}</label>
             <div class="vf-box">
               <input
                 id="vt-name"
@@ -258,10 +261,10 @@ export function AddSheet(props: AddSheetProps): JSX.Element {
       </form>
       <Confirm
         open={!!replacing()}
-        title={`Replace ${replacing()}?`}
-        lead="The value kept under this name goes. Nothing can bring it back."
-        ok="Replace"
-        safe="Keep it"
+        title={t("settings.vaultAdd.replace", { replacing: replacing() })}
+        lead={t("settings.vaultAdd.valueKeptUnderNameGoes")}
+        ok={t("settings.desktopIntegrationSection.replace")}
+        safe={t("settings.vaultAdd.keep")}
         danger
         busy={busy()}
         onOk={() => void save(true)}
@@ -287,7 +290,7 @@ export function VaultAddHost(): JSX.Element {
       onSaved={(e) => {
         // The chip in the words says it went in there; the toast, what was kept.
         untrack(asked)?.hold?.attach(vaultChip(e.name, e.label, e.kind));
-        toast(`${e.label} saved to vault`);
+        toast(t("settings.vaultAdd.savedVault2", { label: e.label }));
       }}
       onClose={() => {
         const hold = untrack(asked)?.hold;

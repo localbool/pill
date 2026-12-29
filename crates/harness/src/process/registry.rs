@@ -152,6 +152,17 @@ fn state() -> std::sync::MutexGuard<'static, State> {
 /// forced direct), which would tie the new child to whichever thread spawns
 /// it. Build a fresh `Command` and pass it here instead.
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    spawn_with_claude_config(command, None)
+}
+
+/// [`spawn`], for a caller that knows which folder the agent's Claude renews
+/// its sign-in in: `claude_config`, recorded as it is. Its launch settings
+/// and its home's say so too, and `command` shows neither. `None`: worked
+/// out from `command`'s environment.
+pub fn spawn_with_claude_config(
+    command: &mut Command,
+    claude_config: Option<PathBuf>,
+) -> std::io::Result<Child> {
     #[cfg(unix)]
     {
         let cwd = command.as_std().get_current_dir().map(Path::to_path_buf);
@@ -160,7 +171,7 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
             .get_program()
             .to_string_lossy()
             .into_owned();
-        let claude_config = claude_config_of(command);
+        let claude_config = claude_config.unwrap_or_else(|| claude_config_of(command));
         // A command the spawn hook carries is the hook's to start: a
         // `pre_exec` would force it direct (out of its coalition).
         #[cfg(target_os = "linux")]
@@ -179,7 +190,11 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
         Ok(child)
     }
     #[cfg(not(unix))]
-    command.spawn()
+    {
+        // No ledger to record it in.
+        let _ = claude_config;
+        command.spawn()
+    }
 }
 
 /// The Claude config dir `command` will lock: an administrator's, else by
@@ -261,6 +276,16 @@ fn record(pid: i32, program: String, cwd: Option<PathBuf>, claude_config: PathBu
         claude_config,
     });
     write_ledgers(&mut state);
+}
+
+/// The record of the running agent launched as `program`.
+#[cfg(all(test, unix))]
+pub(crate) fn recorded_as(program: &Path) -> Option<Record> {
+    let state = state();
+    let mut agents = state.agents.iter();
+    agents
+        .find(|agent| Path::new(&agent.program) == program)
+        .cloned()
 }
 
 /// When `pid` started, as the process table reports it: with its pid, what
@@ -1189,6 +1214,45 @@ mod tests {
         assert_eq!(at(&sign_in, &command), PathBuf::from("/own"));
         command.env_remove(crate::ISOLATED_VM_ENV);
         assert_eq!(at(&sign_in, &command), PathBuf::from("/admins"));
+    }
+
+    /// A caller's word on where its agent's Claude renews its sign-in is
+    /// recorded as it is, whatever the command's environment says; with none,
+    /// the environment's is.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_callers_claude_config_is_recorded_over_the_commands_own() {
+        let data = tempfile::tempdir().unwrap();
+        let attached = attach(data.path());
+        let sleeper = || {
+            let mut command = Command::new("sleep");
+            command
+                .arg("30")
+                .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/tmp/secure")
+                .kill_on_drop(true);
+            command
+        };
+        let by_environment = claude_config_of(&sleeper());
+        for (said, want) in [
+            (Some(PathBuf::from("/tmp/said")), PathBuf::from("/tmp/said")),
+            (None, by_environment),
+        ] {
+            let mut child = match &said {
+                Some(_) => spawn_with_claude_config(&mut sleeper(), said.clone()).unwrap(),
+                None => spawn(&mut sleeper()).unwrap(),
+            };
+            let pid = child.id().unwrap() as i32;
+            // As the next engine on this data dir reads it.
+            let ledger = data
+                .path()
+                .join(LEDGER_DIR)
+                .join(ledger_name(this_engine().unwrap()));
+            let ledger: Ledger = serde_json::from_slice(&std::fs::read(ledger).unwrap()).unwrap();
+            let agent = ledger.agents.iter().find(|agent| agent.pid == pid);
+            assert_eq!(agent.unwrap().claude_config, want, "{said:?}");
+            child.kill().await.unwrap();
+        }
+        drop(attached);
     }
 
     /// A pid reused by a later agent: the earlier agent's late `forget`

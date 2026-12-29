@@ -10,6 +10,8 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { type LeaseWaitInfo, leaseCountdown, leaseReasonShown, leaseWaitMeta, leaseWaitTitle } from "./leaseWait";
 import { useParked, whileShown } from "./parked";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 /**
  * `stop`: the thread has no composer (a task, a helper, a routine's run), so its single Stop is here; one with a
@@ -75,7 +77,7 @@ export function LeaseWait(props: { thread: string; wait: LeaseWaitInfo | null; s
       {/* Stop, a column of its own beside the words: a 44px one never makes the title row taller. */}
       <Show when={props.stop}>
         <button type="button" class="btn lsw-stop" disabled={props.stopping} aria-busy={props.stopping ? "true" : undefined} onClick={() => props.onStop()}>
-          {props.stopping ? "Stopping" : "Stop"}
+          {t(props.stopping ? "composer.box.stopping" : "composer.box.stop")}
         </button>
       </Show>
     </section>

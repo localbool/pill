@@ -18,6 +18,10 @@ import { BadgeLine, capabilityChips } from "./sandboxBadges";
 import type { BadgeWords } from "./sandboxBadges";
 import "../design/detail-pages.css";
 import "../design/r5b-ops.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 // A stack trace, a panic, JSON or a record id: never shown as it is.
 const RAW = /\bat \S+ \(|\.[a-z]{1,4}:\d+:\d+|\bpanicked\b|\bbacktrace\b|\btraceback\b|^\s*[{[]|\b[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{20,}\b/i;
@@ -44,23 +48,23 @@ export function Said(props: { text: string; class?: string; role?: "alert" | "st
 }
 
 const CHECK: Record<string, string> = {
-  path: "Location",
-  manifest: "Manifest",
-  program: "Program",
-  secret: "Key",
-  describe: "Describes itself",
-  errors: "Handles errors",
-  count: "Counts sandboxes",
-  name: "Name",
-  probe: "Conformance",
+  get path() { return t("settings.desktopIntegrationSection.location"); },
+  get manifest() { return t("settings.attachPlugin.manifest"); },
+  get program() { return t("settings.attachPlugin.program"); },
+  get secret() { return t("settings.attachPlugin.key"); },
+  get describe() { return t("settings.attachPlugin.describesItself"); },
+  get errors() { return t("settings.attachPlugin.handlesErrors"); },
+  get count() { return t("settings.attachPlugin.countsSandboxes"); },
+  get name() { return t("settingsInline.devices.name"); },
+  get probe() { return t("settings.attachPlugin.conformance"); },
 };
 
 /** A check's name as a person reads it: `probe: sends a reply` reads "Conformance, sends a reply". */
 export function checkLabel(name: string): string {
   const [head, ...rest] = name.split(":");
-  const base = CHECK[head!.trim()] ?? (head!.trim() ? head!.trim()[0]!.toUpperCase() + head!.trim().slice(1) : "Check");
+  const base = CHECK[head!.trim()] ?? (head!.trim() ? head!.trim()[0]!.toUpperCase() + head!.trim().slice(1) : t("settings.attachPlugin.check"));
   const more = rest.join(":").trim();
-  return more ? `${base}, ${more}` : base;
+  return more ? `${base}${factComma()}${more}` : base;
 }
 
 /**
@@ -100,31 +104,31 @@ const validationOf = (a: Row): Validation => ({
 function Checks(props: { v: Validation }): JSX.Element {
   return (
     <div class="apv" data-ok={props.v.ok ? "" : undefined}>
-      <ul class="apc" aria-label="Checks">
+      <ul class="apc" aria-label={t("settings.places.checks")}>
         <For each={props.v.checks}>
           {(c) => (
             <li class={c.ok ? "ok" : "bad"}>
               <Ic i={c.ok ? "i-check" : "i-fail"} class="ic s" />
               <span class="apcn">
                 <b>{checkLabel(c.name)}</b>
-                <span class="sr">{c.ok ? ", passed" : ", failed"}</span>
+                <span class="sr">{c.ok ? t("settings.attachPlugin.passed") : t("settings.attachPlugin.failed")}</span>
               </span>
               <Show when={c.detail}>
-                <Said class="apcd" text={hubWords(c.detail, c.ok ? "Passed" : "Failed")} />
+                <Said class="apcd" text={hubWords(c.detail, c.ok ? t("settingsInline.attachPlugin.passed2") : t("settingsInline.updates.failed"))} />
               </Show>
             </li>
           )}
         </For>
       </ul>
       <Show when={props.v.summary}>
-        <Said class={props.v.ok ? "aps" : "aps bad"} role="status" text={hubWords(props.v.summary, props.v.ok ? "It can be attached" : "It can't be attached yet")} />
+        <Said class={props.v.ok ? "aps" : "aps bad"} role="status" text={hubWords(props.v.summary, props.v.ok ? t("settings.attachPlugin.canAttached") : t("settings.attachPlugin.cantAttachedYet"))} />
       </Show>
     </div>
   );
 }
 
 /** A refusal of `plugin.attach` (7.8, ruled 13 December): the hub's own reason when it sends one, else this. */
-export const NOT_ATTACHED = "The hub did not attach it. Try again.";
+export const NOT_ATTACHED = () => t("settings.attachPlugin.hubDidNotAttachTry");
 
 /**
  * The form: where the plugin is, what to call it, its key and heavy jobs (a sandbox's), Validate, then Attach.
@@ -162,7 +166,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
       const a = await read<Row>("plugin.validate", { kind: props.kind, path: target });
       if (mine === n) setChecked({ path: target, v: validationOf(a) });
     } catch (e) {
-      if (mine === n) setWhy(hubWords(e, "Couldn't check it. Try again."));
+      if (mine === n) setWhy(hubWords(e, t("settings.attachPlugin.couldntCheckTryAgain")));
     } finally {
       if (mine === n) setChecking(false);
     }
@@ -180,9 +184,9 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
         ...(props.kind === "sandbox" && heavy() ? { use_for_heavy_jobs: true } : {}),
       }).answer;
       if (a.ok) return props.done(name().trim() || current()?.name || "");
-      setWhy(hubWords((a as { reason?: unknown }).reason, NOT_ATTACHED));
+      setWhy(hubWords((a as { reason?: unknown }).reason, NOT_ATTACHED()));
     } catch {
-      setWhy(NOT_ATTACHED);
+      setWhy(NOT_ATTACHED());
     } finally {
       setAttaching(false);
     }
@@ -190,7 +194,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
   return (
     <form
       class="stf apf"
-      aria-label="Attach a plugin"
+      aria-label={t("settings.sandboxes.attachPlugin")}
       onSubmit={(e) => {
         e.preventDefault();
         void (current()?.ok ? attach() : validate());
@@ -199,7 +203,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
       <div class="stfb">
         <Show when={found()?.length}>
           <fieldset class="popts">
-            <legend class="sr">Plugin</legend>
+            <legend class="sr">{t("settings.attachPlugin.plugin")}</legend>
             <For each={found()!}>
               {(p, i) => {
                 const pick = () => {
@@ -251,7 +255,7 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
                           </span>
                         </Show>
                         <Show when={p.setupUrl}>
-                          <OutLink href={p.setupUrl}>Open {siteName(p.setupUrl)} dashboard</OutLink>
+                          <OutLink href={p.setupUrl}>{t("settings.attachPlugin.openDashboard", { siteName: siteName(p.setupUrl) })}</OutLink>
                         </Show>
                       </span>
                     </div>
@@ -271,24 +275,24 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
                 }}
               />
               <span>
-                <b>Another folder</b>
+                <b>{t("settings.attachPlugin.anotherFolder")}</b>
               </span>
             </label>
           </fieldset>
         </Show>
         <Show when={other()}>
-          <FormRow label={props.kind === "sandbox" ? "Folder or program" : "Folder"} id={`${id}-p`}>
+          <FormRow label={props.kind === "sandbox" ? t("settings.attachPlugin.folderProgram") : t("settings.attachPlugin.folder")} id={`${id}-p`}>
             <TextIn id={`${id}-p`} value={path()} onInput={setPath} placeholder={props.kind === "sandbox" ? "/opt/plugins/lab-boxes" : "/opt/plugins/my-channel"} required code />
           </FormRow>
         </Show>
-        <FormRow label="Name" id={`${id}-n`}>
-          <TextIn id={`${id}-n`} value={name()} onInput={setName} placeholder={current()?.name || "From its manifest"} />
+        <FormRow label={t("settingsInline.devices.name")} id={`${id}-n`}>
+          <TextIn id={`${id}-n`} value={name()} onInput={setName} placeholder={current()?.name || t("settings.attachPlugin.manifest2")} />
         </FormRow>
         <Show when={props.kind === "sandbox"}>
-          <FormRow label="API key" id={`${id}-k`}>
-            <TextIn id={`${id}-k`} type="password" value={key()} onInput={setKey} placeholder="Optional" />
+          <FormRow label={t("settings.sandboxes.apiKey")} id={`${id}-k`}>
+            <TextIn id={`${id}-k`} type="password" value={key()} onInput={setKey} placeholder={t("settings.places.optional")} />
           </FormRow>
-          <KitToggle class="bwz-heavy" label="Use for heavy jobs" hint="Builds, test suites, installs and containers run here instead of on your machines." checked={heavy()} onChange={(v) => setHeavy(v)} />
+          <KitToggle class="bwz-heavy" label={t("settings.sandboxes.useHeavyJobs")} hint={t("settings.sandboxes.buildsTestSuitesInstallsContainers")} checked={heavy()} onChange={(v) => setHeavy(v)} />
         </Show>
       </div>
       <Show when={current()}>{(v) => <Checks v={v()} />}</Show>
@@ -297,15 +301,15 @@ export function AttachPlugin(props: { kind: "sandbox" | "channel"; done: (attach
       </Show>
       <div class="set stfa">
         <button type="button" class="btn ton" onClick={() => props.done()}>
-          Cancel
+          {t("settingsInline.form.cancel")}
         </button>
         <span class="sp" />
         <button type={current()?.ok ? "button" : "submit"} class="btn ton" disabled={!at() || checking()} data-busy={checking() ? "" : undefined} onClick={current()?.ok ? () => void validate() : undefined}>
-          {checking() ? "Checking" : current() ? "Check again" : "Validate"}
+          {checking() ? t("settingsInline.updates.checking") : current() ? t("settingsInline.places.checkAgain") : t("settings.attachPlugin.validate")}
         </button>
         {/* The hub probes the plugin again as it attaches (up to a minute): the button says so meanwhile. */}
         <button type={current()?.ok ? "submit" : "button"} class="btn pri" disabled={!current()?.ok || attaching()} data-busy={attaching() ? "" : undefined}>
-          {attaching() ? "Attaching" : "Attach"}
+          {attaching() ? t("settings.attachPlugin.attaching") : t("settings.attachPlugin.attach")}
         </button>
       </div>
     </form>

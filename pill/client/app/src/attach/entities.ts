@@ -16,12 +16,14 @@ import { setTitles } from "./userText";
 import type { Entity, EntityKind, Resolver } from "./entityIds";
 import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
 import { iconOf, ownIconOf, titleOf, viewOf, type ViewOwnIcon } from "../views/model";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const s = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** A row of the device's copy as an entity: its title, name or slug, as each kind keeps it; a notice's first line. */
 export function entityOfRow(kind: EntityKind, row: Row): Entity {
-  if (kind === "notice") return { kind, id: s(row.id), title: noticeSheetParts(s(row.text)).title || "Notice", project: s(row.project) || null, state: row.past ? "dismissed" : "active" };
+  if (kind === "notice") return { kind, id: s(row.id), title: noticeSheetParts(s(row.text)).title || t("threadBoot.entity.kind.notice"), project: s(row.project) || null, state: row.past ? "dismissed" : "active" };
   if (kind === "view") {
     const v = viewOf(row);
     if (v) return { kind, id: v.id, title: titleOf(v), project: v.project, state: v.status, slug: v.slug || null, icon: iconOf(v, ICON_NAMES), icon_custom: v.own, deliverable: v.deliverable, wiki_page: v.wiki_page };

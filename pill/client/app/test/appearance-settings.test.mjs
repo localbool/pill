@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { SRC, load, random, randomHex } from "./appearance-lib.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const kept = new Map();
 const heard = [];
@@ -21,7 +22,7 @@ const D = await load("appearance/drafts.ts");
 const I = await load("appearance/importExport.ts");
 const { radioStep } = await load("settings/appearance/radio.ts");
 const { flush } = await import(import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js"));
-const src = (f) => readFileSync(join(SRC, f), "utf8");
+const src = (f) => asEnglish(readFileSync(join(SRC, f), "utf8"));
 const TOKENS = R.GROUPS.flatMap((g) => g.rows.map(([t]) => t));
 
 test("a preset started from draws as the preset does, saying no more than it must", () => {

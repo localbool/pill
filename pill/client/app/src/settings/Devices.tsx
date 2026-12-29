@@ -12,13 +12,14 @@ import type { Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
-import { hasFeature } from "../features";
+import { deviceNodeOffered, hasFeature } from "../features";
 import { useModel } from "../model";
 import { qrSvg } from "../qr";
-import { asked, read, send, status, useRows, useRowsLoaded } from "../sync";
+import { asked, read, send, status, useRow, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
-import { Why, uid, useAct } from "./Form";
-import { Cmd, clock, plural, useSecond } from "./Overlay";
+import { LWords, Why, uid, useAct } from "./Form";
+import { Cmd, clock, useSecond } from "./Overlay";
+import { agoWithin } from "./since";
 import { makerOf } from "./pairing";
 import { hubWords } from "./AttachPlugin";
 import { DeviceConnections, connectionWord } from "./DeviceConnections";
@@ -40,9 +41,14 @@ import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
-import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, runsOf, selfDevice, sortDevices } from "./deviceState";
+import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, linkableMachines, mayBeMachine, runsOf, selfDevice, sortDevices } from "./deviceState";
 import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { said } from "./findWords";
+import { factComma } from "./commas";
 
 export { connectionOf, defaultVia, selfDevice };
 export type { Via };
@@ -72,21 +78,21 @@ export function SignOutHere(props: { us?: boolean }): JSX.Element {
         fallback={
           <div class="u-set-danger" data-sign-out-here="">
             <Btn kind="danger" onClick={() => setAsking(true)}>
-              {SIGN_OUT_HERE}
+              {said(SIGN_OUT_HERE)}
             </Btn>
           </div>
         }
       >
         <div data-sign-out-here="">
-          <LDanger label={SIGN_OUT_HERE} onPress={() => setAsking(true)} />
+          <LDanger label={said(SIGN_OUT_HERE)} onPress={() => setAsking(true)} />
         </div>
       </Show>
       <Show when={desktopMode() !== "connected"} fallback={<DisconnectOther open={asking()} onClose={() => setAsking(false)} />}>
         <Confirm
           open={asking()}
-          title="Sign out this device?"
-          lead="It has to be paired again to sign in."
-          ok="Sign out"
+          title={t("settings.devices.signOutDevice")}
+          lead={t("settings.devices.hasPairedAgainSign")}
+          ok={t("settingsInline.devices.signOut")}
           danger
           busy={busy()}
           onCancel={() => !busy() && setAsking(false)}
@@ -116,7 +122,7 @@ export function useMaker(): (request: Row) => { mine: boolean; name: string } {
  * lets the screen in (`device.approve_pairing`): anyone else sees Approve held, and who can.
  */
 export function Asking(props: { request: Row; maker: { mine: boolean; name: string }; onDenied: (request: Row) => void }): JSX.Element {
-  const { why, busy, act } = useAct("Not answered");
+  const { why, busy, act } = useAct(() => t("settings.devices.notAnswered"));
   const r = () => props.request;
   const hint = uid("pa");
   return (
@@ -124,11 +130,11 @@ export function Asking(props: { request: Row; maker: { mine: boolean; name: stri
       <Ic i="i-bubble" />
       <span>
         <b>{str(r().name)}</b>
-        <span class="q">{str(r().os) ? `${str(r().os)}, wants to sign in` : "Wants to sign in"}</span>
+        <span class="q">{str(r().os) ? t("settings.devices.wantsSign", { os: str(r().os) }) : t("settings.devices.wantsSign2")}</span>
       </span>
       <span class="ppab">
         <button type="button" class="btn ton" disabled={busy()} onClick={() => void act("device.deny_pairing", { request: str(r().id) }).then((ok) => ok && props.onDenied(r()))}>
-          Deny
+          {t("settingsInline.devices.deny")}
         </button>
         <button
           type="button"
@@ -137,12 +143,12 @@ export function Asking(props: { request: Row; maker: { mine: boolean; name: stri
           aria-describedby={props.maker.mine ? undefined : hint}
           onClick={() => void act("device.approve_pairing", { request: str(r().id) })}
         >
-          Approve
+          {t("settingsInline.devices.approve")}
         </button>
       </span>
       <Show when={!props.maker.mine}>
         <span class="q ppaw" id={hint}>
-          {props.maker.name ? `Only ${props.maker.name} can approve` : "Only whoever made the link can approve"}
+          {props.maker.name ? t("settings.devices.onlyCanApprove", { name: props.maker.name }) : t("settings.devices.onlyWhoeverMadeLinkCan")}
         </span>
       </Show>
       <Why why={why()} />
@@ -189,7 +195,7 @@ function usePairLink(via: () => Via | null) {
     } catch (e) {
       if (mine !== seq || gone) return;
       setLink(null);
-      setWhy("Couldn't make a pairing link. Try again in a moment.");
+      setWhy(t("settings.devices.couldntMakePairingLinkTry"));
     } finally {
       if (mine === seq) setLoading(false);
     }
@@ -256,7 +262,7 @@ export function PairBox(props: { via: Via }): JSX.Element {
   return (
     <div class="ppx">
       <Show when={waiting().length}>
-        <ul class="ppas" aria-label="Waiting to sign in">
+        <ul class="ppas" aria-label={t("settings.devices.waitingSign")}>
           {/* Keyed by the request: a row keeps its own busy state and refusal while the list around it changes. */}
           <For each={waiting()} keyed={(r) => str(r.id)}>
             {(r) => <Asking request={r()} maker={maker(r())} onDenied={(d) => d.enrollment === link()?.enrollment && void mint(props.via)} />}
@@ -269,9 +275,9 @@ export function PairBox(props: { via: Via }): JSX.Element {
         when={!stale() || joined.device()}
         fallback={
           <div class="pwt" data-stale={stale()}>
-            <span>{stale() === "revoked" ? "Link replaced" : "Link expired"}</span>
+            <span>{stale() === "revoked" ? t("settings.devices.linkReplaced") : t("settings.devices.linkExpired")}</span>
             <button type="button" class="btn" onClick={() => void mint(props.via)}>
-              New link
+              {t("settingsInline.devices.newLink")}
             </button>
           </div>
         }
@@ -286,21 +292,21 @@ export function PairBox(props: { via: Via }): JSX.Element {
           when={url() || p.loading()}
           fallback={
             <div class="pwt" data-failed="">
-              <span role="alert">Couldn't make a pairing link.</span>
+              <span role="alert">{t("settings.devices.couldntMakePairingLink")}</span>
               <button type="button" class="btn" onClick={() => void mint(props.via)}>
-                Try again
+                {t("settingsInline.settings.tryAgain")}
               </button>
             </div>
           }
         >
         <div class="ppr">
-          <Show when={url()} fallback={<Making class="pqw" pending="link" label="Generating pairing link…" />}>
-            <div class="pqr" innerHTML={qrSvg(url(), { label: "Pairing code" })} />
+          <Show when={url()} fallback={<Making class="pqw" pending="link" label={t("settings.devices.generatingPairingLink")} />}>
+            <div class="pqr" innerHTML={qrSvg(url(), { label: t("settings.devices.pairingCode") })} />
             <div class="pplk">
-              <Cmd lines={[url()]} label="Copy pairing link" />
+              <Cmd lines={[url()]} label={t("settings.devices.copyPairingLink")} />
               <Show when={!held()}>
                 <span class="q num" data-ttl>
-                  Expires in {clock(left())}. Works once.
+                  {t("settings.devices.expiresWorksOnce", { clock: clock(left()) })}
                 </span>
               </Show>
             </div>
@@ -357,10 +363,10 @@ function Joined(props: { device: Row; onAnother: () => void }): JSX.Element {
         </Seal>
       </div>
       <div class="ppj-w" role="status" ref={(el: HTMLDivElement) => (words = el)}>
-        <b>{str(props.device.name) || "A device"}</b>
-        <span class="q">{["Paired", str(props.device.os)].filter(Boolean).join(" · ")}</span>
+        <b>{str(props.device.name) || t("settings.devices.device")}</b>
+        <span class="q">{[t("settingsInline.devices.paired"), str(props.device.os)].filter(Boolean).join(" · ")}</span>
         <button type="button" class="btn" onClick={() => props.onAnother()}>
-          Pair another
+          {t("settings.devices.pairAnother")}
         </button>
       </div>
     </div>
@@ -375,10 +381,10 @@ export function TailscaleSetup(props: { line: string }): JSX.Element {
   return (
     <details class="ptsu">
       <summary>
-        <span>Tailscale isn't sharing the hub yet</span>
-        <span class="lk">How to turn it on</span>
+        <span>{t("settings.devices.tailscaleIsntSharingHubYet")}</span>
+        <span class="lk">{t("settings.devices.howTurn")}</span>
       </summary>
-      <Cmd lines={[props.line]} label="Copy the line to run on the hub's computer" />
+      <Cmd lines={[props.line]} label={t("settings.devices.copyLineRunHubsComputer")} />
     </details>
   );
 }
@@ -392,12 +398,12 @@ export function LanSetup(props: { setup: string }): JSX.Element {
   return (
     <details class="ptsu">
       <summary>
-        <span>Only this computer can reach the hub</span>
-        <span class="lk">How to open it to your network</span>
+        <span>{t("settings.devices.onlyComputerCanReachHub")}</span>
+        <span class="lk">{t("settings.devices.howOpenNetwork")}</span>
       </summary>
-      <Show when={line()} fallback={<p class="q">Set the hub to listen on your network where it starts, then restart it.</p>}>
-        <p class="q">Set this where the hub starts, then restart it.</p>
-        <Cmd lines={[line()]} label="Copy the setting" />
+      <Show when={line()} fallback={<p class="q">{t("settings.devices.setHubListenNetworkWhere")}</p>}>
+        <p class="q">{t("settings.devices.setWhereHubStartsThen")}</p>
+        <Cmd lines={[line()]} label={t("settings.devices.copySetting")} />
       </Show>
     </details>
   );
@@ -472,14 +478,14 @@ type Tone = "ok" | "wait" | "bad" | "off";
 /** The relay's state in a word, and how it reads. */
 export function relayWord(st: Row | null, on: boolean): { word: string; tone: Tone } {
   // Off is the switch's word at once: never a state from before it was turned off.
-  if (!on) return { word: "Off", tone: "off" };
+  if (!on) return { word: t("settingsInline.advancedWords.off"), tone: "off" };
   const s = str(st?.state) || "connecting";
-  if (s === "connected") return { word: "Connected", tone: "ok" };
-  if (s === "connecting") return { word: "Connecting", tone: "wait" };
-  if (s === "disconnected") return { word: "Reconnecting", tone: "wait" };
-  if (s === "error") return { word: "Can't reach", tone: "bad" };
-  if (s === "replaced") return { word: "Replaced", tone: "bad" };
-  return { word: "Off", tone: "off" };
+  if (s === "connected") return { word: t("settingsInline.devices.connected"), tone: "ok" };
+  if (s === "connecting") return { word: t("settings.devices.connecting"), tone: "wait" };
+  if (s === "disconnected") return { word: t("settings.devices.reconnecting"), tone: "wait" };
+  if (s === "error") return { word: t("settings.devices.cantReach"), tone: "bad" };
+  if (s === "replaced") return { word: t("settings.devices.replaced"), tone: "bad" };
+  return { word: t("settingsInline.advancedWords.off"), tone: "off" };
 }
 
 /**
@@ -490,7 +496,7 @@ export function RelayControl(): JSX.Element {
   const m = useModel();
   const c = () => connectionOf(m.workspace());
   const live = useRelayStatus(() => c().relayOn);
-  const { why, busy, act } = useAct("Not changed", (r) => hubWords(r, "Not changed"));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => hubWords(r, t("settingsInline.form.notChanged")));
   const id = uid("rl");
   const w = () => relayWord(live(), c().relayOn);
   const tunnels = () => Number(live()?.tunnels ?? 0);
@@ -498,7 +504,7 @@ export function RelayControl(): JSX.Element {
   const detail = () => {
     const st = str(live()?.state);
     if (!c().relayOn) return "";
-    if (st === "replaced") return "Another hub with this key took over. Turn the relay off and on again.";
+    if (st === "replaced") return t("settings.devices.anotherHubKeyTookOver");
     if ((st === "error" || st === "connecting" || st === "disconnected") && str(live()?.error)) return hubWords(live()?.error, "");
     return "";
   };
@@ -510,7 +516,7 @@ export function RelayControl(): JSX.Element {
       <div class="rlyh">
         <Ic i="i-shield" />
         <span class="rlyn">
-          <b id={`${id}-t`}>pill.link relay</b>
+          <b id={`${id}-t`}>{t("settings.devices.pillLinkRelay")}</b>
           <span class="q one">{host()}</span>
         </span>
         <span class="rlys" role="status">
@@ -519,7 +525,7 @@ export function RelayControl(): JSX.Element {
           </Show>
           <span class="num">{w().word}</span>
           <Show when={w().tone === "ok" && tunnels() > 0}>
-            <span class="q num">{plural(tunnels(), "screen")}</span>
+            <span class="q num">{t(tunnels() === 1 ? "settings.devices.screens.one" : "settings.devices.screens.many", { n: tunnels() })}</span>
           </Show>
         </span>
         <Toggle class="u-switch" checked={c().relayOn} disabled={busy() || (!c().relayOn && !c().relayKeyed)} aria-labelledby={`${id}-t`} aria-describedby={!c().relayKeyed && !c().relayOn ? `${id}-k` : undefined} onCheckedChange={(v: boolean) => void act("workspace.set_connection", { relay: v })}>
@@ -528,7 +534,7 @@ export function RelayControl(): JSX.Element {
       </div>
       <Show when={!c().relayKeyed && !c().relayOn}>
         <p class="q rlyx" id={`${id}-k`}>
-          This hub hasn't made its relay key yet. Restart it on a version with the relay.
+          {t("settings.devices.hubHasntMadeRelayKey")}
         </p>
       </Show>
       <Show when={detail()}>
@@ -536,7 +542,7 @@ export function RelayControl(): JSX.Element {
       </Show>
       <Collapsible class="rlyo" open={own()} onOpenChange={(o: boolean) => setOwn(o)}>
         <CollapsibleTrigger class="lk rlyt">
-          {c().relayUrl ? "Your own relay" : "Use your own relay"}
+          {c().relayUrl ? t("settings.devices.ownRelay") : t("settings.devices.useOwnRelay")}
           <Ic i="i-chev" class="ic s rlyv" />
         </CollapsibleTrigger>
         <CollapsiblePanel class="rlyp">
@@ -548,15 +554,15 @@ export function RelayControl(): JSX.Element {
             }}
           >
             <label class="fld cd">
-              <span class="sr">Relay address</span>
+              <span class="sr">{t("settings.devices.relayAddress")}</span>
               <input type="url" inputmode="url" value={url()} placeholder={c().relayUrl || "https://relay.example.com"} autocomplete="off" autocorrect="off" spellcheck="false" onInput={(e) => setUrl(e.currentTarget.value)} />
             </label>
             <button type="submit" class="btn ton" disabled={busy() || !url().trim()}>
-              Save
+              {t("settingsInline.settings.save")}
             </button>
             <Show when={c().relayUrl}>
               <button type="button" class="lk" disabled={busy()} onClick={() => saveUrl("")}>
-                Use pill.link
+                {t("settings.devices.usePillLink")}
               </button>
             </Show>
           </form>
@@ -569,7 +575,7 @@ export function RelayControl(): JSX.Element {
 
 // ------------------------------------------------------------ pairing
 
-const VIA_NAME: Record<Via, string> = { relay: "pill.link", tailscale: "Tailscale", custom: "Address", local: "Local" };
+const VIA_NAME: Record<Via, string> = { relay: "pill.link", tailscale: "Tailscale", get custom() { return t("settingsInline.devices.address"); }, get local() { return t("settings.devices.local"); } };
 
 /** Pair a device: the way the link goes (each says if it is not ready, and what makes it), then the link. */
 function PairSection(): JSX.Element {
@@ -579,15 +585,15 @@ function PairSection(): JSX.Element {
   const via = (): Via => pick() ?? defaultVia(c());
   const ready = (v: Via) => (v === "relay" ? c().relayReady : v === "tailscale" ? c().tsOn && !!c().tsFound : v === "custom" ? !!c().custom : true);
   const sub = (v: Via) =>
-    v === "relay" ? "End-to-end encrypted, from anywhere" : v === "tailscale" ? "Devices on your tailnet" : v === "custom" ? c().custom || "Your own address" : c().local || "This network only";
-  const { why, busy, act } = useAct("Not turned on", (r) => hubWords(r, "Not turned on"));
+    v === "relay" ? t("settings.devices.endEndEncryptedAnywhere") : v === "tailscale" ? t("settings.devices.devicesTailnet") : v === "custom" ? c().custom || t("settings.devices.ownAddress") : c().local || t("settings.devices.networkOnly");
+  const { why, busy, act } = useAct(() => t("settings.settings.notTurned"), (r) => hubWords(r, t("settings.settings.notTurned")));
   const shown = (): Via | null => (ready(via()) ? via() : null);
   return (
     <section class="sec pls pair" aria-labelledby="pair-h">
       <div class="plh">
-        <h2 id="pair-h">Pair a device</h2>
+        <h2 id="pair-h">{t("settings.devices.pairDevice")}</h2>
       </div>
-      <SegmentedControl class="seg pairv" aria-label="Pair through" value={via()} onValueChange={(v: string | null) => v && setPick(v as Via)}>
+      <SegmentedControl class="seg pairv" aria-label={t("settings.devices.pairThrough")} value={via()} onValueChange={(v: string | null) => v && setPick(v as Via)}>
         <For each={["relay", "tailscale", "custom", "local"] as Via[]}>
           {(v) => (
             <SegmentedControlItem value={v} data-ready={ready(v) ? "" : undefined}>
@@ -603,9 +609,9 @@ function PairSection(): JSX.Element {
         fallback={
           <div class="pwt pairn">
             <Show when={via() === "relay"}>
-              <span>Turn on the pill.link relay to pair through it.</span>
+              <span>{t("settings.devices.turnPillLinkRelayPair")}</span>
               <button type="button" class="btn" disabled={!c().relayKeyed || busy()} onClick={() => void act("workspace.set_connection", { relay: true })}>
-                Turn on relay
+                {t("settings.devices.turnRelay")}
               </button>
             </Show>
             <Show when={via() === "tailscale"}>
@@ -613,16 +619,16 @@ function PairSection(): JSX.Element {
                 when={!(c().tsOn && c().tsSetup)}
                 fallback={<TailscaleSetup line={c().tsSetup} />}
               >
-                <span>{c().tsFound ? "Turn on Tailscale to pair through it." : "Tailscale isn't on the hub's computer."}</span>
+                <span>{c().tsFound ? t("settings.devices.turnTailscalePairThrough") : t("settings.devices.tailscaleIsntHubsComputer")}</span>
                 <Show when={c().tsFound}>
                   <button type="button" class="btn" disabled={busy()} onClick={() => void act("workspace.set_connection", { tailscale: true })}>
-                    Turn on Tailscale
+                    {t("settings.devices.turnTailscale")}
                   </button>
                 </Show>
               </Show>
             </Show>
             <Show when={via() === "custom"}>
-              <span>No address of your own is set for this hub.</span>
+              <span>{t("settings.devices.noAddressOwnSetHub")}</span>
             </Show>
             <Why why={why()} />
           </div>
@@ -639,27 +645,27 @@ export function DevicesPart(): JSX.Element {
   const shown = createMemo(() => devices().filter((d) => !d.revoked));
   const self = createMemo(selfDevice);
   const now = useSecond();
-  const { why, act } = useAct("Not revoked");
+  const { why, act } = useAct(() => t("settings.devices.notRevoked"));
   const client = () => shown().some((d) => str(d.client));
   const active = (d: Row) => deviceActivityOf(d, d.id === self(), now(), activityKept());
   return (
     <div class="stk s10g plc">
       <section class="sec pls" aria-labelledby="dev-h">
         <div class="plh">
-          <h2 id="dev-h">Signed in</h2>
-          <span class="q num">{plural(shown().length, "device")}</span>
+          <h2 id="dev-h">{t("settingsInline.devices.signed")}</h2>
+          <span class="q num">{t(shown().length === 1 ? "settings.devices.devices.one" : "settings.devices.devices.many", { n: shown().length })}</span>
         </div>
-        <Show when={shown().length} fallback={<p class="q">No devices yet</p>}>
+        <Show when={shown().length} fallback={<p class="q">{t("settings.devices.noDevicesYet")}</p>}>
           <table class="ptb dev">
             <thead>
               <tr>
-                <th>Device</th>
+                <th>{t("settings.devices.device2")}</th>
                 <Show when={client()}>
-                  <th>Client</th>
+                  <th>{t("settingsInline.devices.client")}</th>
                 </Show>
-                <th>{activityKept() ? "Last active" : "Last seen"}</th>
+                <th>{activityKept() ? t("settings.devices.lastActive") : t("settingsInline.devices.lastSeen")}</th>
                 <th>
-                  <span class="sr">Actions</span>
+                  <span class="sr">{t("settings.devices.actions")}</span>
                 </th>
               </tr>
             </thead>
@@ -687,11 +693,11 @@ export function DevicesPart(): JSX.Element {
                     <td class="pac">
                       <Show
                         when={d.id !== self()}
-                        fallback={<span class="chip">This device</span>}
+                        fallback={<span class="chip">{t("settings.settings.device")}</span>}
                       >
-                        <button type="button" class="btn ton" aria-label={`Sign out ${str(d.name)}`} onClick={() => void act("device.revoke", { device: str(d.id) })}>
+                        <button type="button" class="btn ton" aria-label={t("settings.devices.signOut2", { name: str(d.name) })} onClick={() => void act("device.revoke", { device: str(d.id) })}>
                           <Ic i="i-x" class="ic s" />
-                          Sign out
+                          {t("settingsInline.devices.signOut")}
                         </button>
                       </Show>
                     </td>
@@ -705,7 +711,7 @@ export function DevicesPart(): JSX.Element {
       </section>
       <section class="sec pls" aria-labelledby="rly-h">
         <div class="plh">
-          <h2 id="rly-h">Relay</h2>
+          <h2 id="rly-h">{t("settings.devices.relay")}</h2>
         </div>
         <RelayControl />
       </section>
@@ -727,22 +733,22 @@ export type SettingsGo = (area: string, path?: string[]) => void;
 
 /** What a way is called, as Places' page "Connection" names it: the relay is pill.link's unless the hub has its own. */
 export function wayName(c: ReturnType<typeof connectionOf>, v: Via): string {
-  if (v === "relay") return c.relayUrl ? "Your relay" : "pill.link";
-  return { tailscale: "Tailscale", custom: "Your address", local: "Local network" }[v];
+  if (v === "relay") return c.relayUrl ? t("settings.devices.relay2") : "pill.link";
+  return { tailscale: "Tailscale", custom: t("settings.devices.address2"), local: t("settings.devices.localNetwork") }[v];
 }
 /** What a way reaches, under its name. The owner's address has none: the link under it starts with the address. */
-export const WAY_LINE: Record<Via, string> = { relay: "End-to-end encrypted, from anywhere", tailscale: "Devices on your tailnet", custom: "", local: "This network only" };
+export const WAY_LINE: Record<Via, string> = { get relay() { return t("settings.devices.endEndEncryptedAnywhere"); }, get tailscale() { return t("settings.devices.devicesTailnet"); }, custom: "", get local() { return t("settings.devices.networkOnly"); } };
 /** Why a way cannot carry a link now, in the Connection page's words; "" when it can. It can still be picked. */
 export function wayLacks(c: ReturnType<typeof connectionOf>, v: Via): string {
-  if (v === "relay") return c.relayReady ? "" : "Off";
+  if (v === "relay") return c.relayReady ? "" : t("settingsInline.advancedWords.off");
   if (v === "tailscale") {
     if (c.tsOn && c.tsFound) return "";
     // The hub fills `found` and `setup` whatever the owner's switch says: Tailscale is on its computer with either.
-    if (!c.tsFound && !c.tsSetup) return "Not on the hub's computer";
-    if (!c.tsOn) return "Off";
-    return "Not sharing the hub yet";
+    if (!c.tsFound && !c.tsSetup) return t("settings.devices.notHubsComputer");
+    if (!c.tsOn) return t("settingsInline.advancedWords.off");
+    return t("settings.devices.notSharingHubYet");
   }
-  if (v === "custom") return c.custom ? "" : "Not set";
+  if (v === "custom") return c.custom ? "" : t("settingsInline.form.notSet");
   return "";
 }
 /**
@@ -762,10 +768,10 @@ export function lanReady(c: ReturnType<typeof connectionOf>): boolean {
 export function waysInUse(c: ReturnType<typeof connectionOf>): string {
   // As `lanReady` says (inline: the tests read this function alone).
   const lan = c.lanKnown ? c.lanOn && !!c.lanFound : true;
-  const names = [c.relayOn ? (c.relayUrl ? "your relay" : "pill.link") : "", lan ? "local network" : "this computer", c.tsOn && c.tsFound ? "Tailscale" : "", c.custom ? "your address" : ""].filter(Boolean);
-  if (names.length === 1) return lan ? "Local network only" : "This computer only";
+  const names = [c.relayOn ? (c.relayUrl ? t("settings.devices.relay3") : "pill.link") : "", lan ? t("settings.devices.localNetwork2") : t("settings.devices.computer"), c.tsOn && c.tsFound ? "Tailscale" : "", c.custom ? t("settings.devices.address3") : ""].filter(Boolean);
+  if (names.length === 1) return lan ? t("settings.devices.localNetworkOnly") : t("settings.devices.computerOnly");
   if (names[0] !== "pill.link") names[0] = names[0]!.replace(/^./, (l) => l.toUpperCase());
-  return names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.length} ways`;
+  return names.length === 2 ? t("settings.devices.and", { names: names[0], names2: names[1]! }) : t("settings.devices.ways", { n: names.length });
 }
 /** A person's first name, from the member row. */
 const first = (name: string) => name.trim().split(/\s+/)[0] ?? "";
@@ -777,10 +783,10 @@ const [deviceNames, setDeviceNames] = createSignal<Array<{ id: string; name: str
 
 /** The bar's name for a page of the area. */
 export function devicesTitle(path: string[]): string {
-  if (!path.length) return "Devices";
-  if (path[0] === "pair") return "Pair a device";
-  if (path[0] === "connections") return "Connections";
-  return deviceNames().find((d) => d.id === path[0])?.name || "Device";
+  if (!path.length) return t("settingsInline.devices.devices2");
+  if (path[0] === "pair") return t("settings.devices.pairDevice");
+  if (path[0] === "connections") return t("settings.devices.connections");
+  return deviceNames().find((d) => d.id === path[0])?.name || t("settings.devices.device2");
 }
 
 /** What the search of Settings finds in the area, area-relative. Its Connected to row is General's too, and found there. */
@@ -796,8 +802,8 @@ export function devicesIndex(): Array<{ words: string; name: string; path: strin
 
 /** What Devices says of itself on the list of areas: "Approve sign-in" while one waits, else how many are signed in. */
 export function devicesSaysOf(devices: number, waiting: number): string {
-  if (waiting) return "Approve sign-in";
-  return devices ? (devices === 1 ? "1 device" : `${devices} devices`) : "No devices yet";
+  if (waiting) return t("settings.devices.approveSign");
+  return devices ? (devices === 1 ? t("settings.devices.n1Device") : t("settings.devices.devices3", { devices })) : t("settings.devices.noDevicesYet");
 }
 // The rows the list of areas reads Devices by, made once, outside any page of Devices.
 let devicesLook: (() => { devices: number; waiting: number }) | null = null;
@@ -855,8 +861,8 @@ function WaitingSection(props: { onAnswered?: (request: Row, yes: boolean) => vo
   const maker = useMaker();
   return (
     <Show when={waiting().length}>
-      <Sec title="Waiting to sign in" id={uid("dw")} class="u-set-sec">
-        <ul class="u-list" aria-label="Waiting to sign in">
+      <Sec title={t("settings.devices.waitingSign")} id={uid("dw")} class="u-set-sec">
+        <ul class="u-list" aria-label={t("settings.devices.waitingSign")}>
           <For each={waiting()} keyed={(r) => str(r.id)}>
             {(r) => <WaitingRow request={r()} maker={maker(r())} onAnswered={props.onAnswered} />}
           </For>
@@ -867,10 +873,10 @@ function WaitingSection(props: { onAnswered?: (request: Row, yes: boolean) => vo
 }
 
 function WaitingRow(props: { request: Row; maker: { mine: boolean; name: string }; onAnswered?: (request: Row, yes: boolean) => void }): JSX.Element {
-  const { why, busy, act } = useAct("Not answered");
+  const { why, busy, act } = useAct(() => t("settings.devices.notAnswered"));
   const r = () => props.request;
-  const what = () => (props.maker.mine ? "wants to sign in" : props.maker.name ? `only ${first(props.maker.name)} can approve` : "only whoever made the link can approve");
-  const second = () => (str(r().os) ? `${str(r().os)}, ${what()}` : what().replace(/^./, (l) => l.toUpperCase()));
+  const what = () => (props.maker.mine ? t("settings.devices.wantsSign3") : props.maker.name ? t("settings.devices.onlyCanApprove2", { first: first(props.maker.name) }) : t("settings.devices.onlyWhoeverMadeLinkCan2"));
+  const second = () => (str(r().os) ? `${str(r().os)}${factComma()}${what()}` : what().replace(/^./, (l) => l.toUpperCase()));
   const answer = (yes: boolean) =>
     void act(yes ? "device.approve_pairing" : "device.deny_pairing", { request: str(r().id) }).then((ok) => ok && props.onAnswered?.(r(), yes));
   return (
@@ -880,12 +886,12 @@ function WaitingRow(props: { request: Row; maker: { mine: boolean; name: string 
         second={second()}
         trail={
           <span class="u-set-acts">
-            <Btn disabled={busy()} aria-label={`Deny ${str(r().name)}`} onClick={() => answer(false)}>
-              Deny
+            <Btn disabled={busy()} aria-label={t("settings.devices.deny2", { name: str(r().name) })} onClick={() => answer(false)}>
+              {t("settingsInline.devices.deny")}
             </Btn>
             <Show when={props.maker.mine}>
-              <Btn kind="pri" disabled={busy()} aria-label={`Approve ${str(r().name)}`} onClick={() => answer(true)}>
-                Approve
+              <Btn kind="pri" disabled={busy()} aria-label={t("settings.devices.approve2", { name: str(r().name) })} onClick={() => answer(true)}>
+                {t("settingsInline.devices.approve")}
               </Btn>
             </Show>
           </span>
@@ -901,12 +907,12 @@ function HubSection(props: { go: SettingsGo; c: ReturnType<typeof connectionOf> 
   const live = useRelayStatus(() => props.c.relayOn);
   const replaced = () => props.c.relayOn && str(live()?.state) === "replaced";
   return (
-    <Sec title="Hub" id={uid("dh")} class="u-set-sec">
+    <Sec title={t("settings.updates.hub")} id={uid("dh")} class="u-set-sec">
       <ul class="u-list">
         <li>
           <LRow
-            name="Connection"
-            trail={<span class={replaced() ? "u-set-v fault" : "u-set-v"}>{replaced() ? "Relay replaced" : waysInUse(props.c)}</span>}
+            name={t("settingsInline.devices.connection")}
+            trail={<span class={replaced() ? "u-set-v fault" : "u-set-v"}>{replaced() ? t("settings.devices.relayReplaced") : waysInUse(props.c)}</span>}
             chevron
             onClick={() => props.go("places", ["connection"])}
           />
@@ -933,7 +939,7 @@ function LastActive(props: { d: Row; here: boolean; now: number; page?: boolean 
     <span class={a().active ? "u-set-v is-live" : "u-set-v num"} title={a().title || undefined}>
       <Show when={!a().text && activityKept()} fallback={a().text}>
         <span aria-hidden="true">—</span>
-        <span class="sr">Not recorded</span>
+        <span class="sr">{t("settings.devices.notRecorded")}</span>
       </Show>
     </span>
   );
@@ -942,10 +948,10 @@ function LastActive(props: { d: Row; here: boolean; now: number; page?: boolean 
 /** A device's row: its name over what it runs and whose it is, when it was last active at its end, to its page. */
 function DeviceRow(props: { d: Row; here: boolean; who: string; go: SettingsGo; more?: LMoreProps }): JSX.Element {
   const now = useSecond();
-  const mark = () => (props.here ? "this device" : props.who ? `paired by ${props.who}` : "");
+  const mark = () => (props.here ? t("settings.devices.device3") : props.who ? t("settings.devices.paired2", { who: props.who }) : "");
   const second = () => {
     const runs = runsOf(props.d);
-    return runs ? [runs, mark()].filter(Boolean).join(", ") : mark().replace(/^./, (l) => l.toUpperCase());
+    return runs ? [runs, mark()].filter(Boolean).join(factComma()) : mark().replace(/^./, (l) => l.toUpperCase());
   };
   return (
     <li data-device={str(props.d.id)} class={props.more ? "us-more-r" : undefined}>
@@ -971,13 +977,14 @@ export function signOutWhich(d: Row, now: number, kept: boolean): string {
  */
 export function deviceMoreLabel(d: Row, peers?: readonly Row[], now = Date.now(), kept = false): string {
   const called = (x: Row, ...more: string[]) => {
-    const told = [runsOf(x), ...more].filter(Boolean).join(", ");
-    return `More for ${str(x.name).trim() || "device"}${told ? ` (${told})` : ""}`;
+    const name = str(x.name).trim() || t("settings.devices.unnamed");
+    const told = [runsOf(x), ...more].filter(Boolean).join(factComma());
+    return told ? t("settings.devices.moreForTold", { name, told }) : t("settings.devices.moreFor", { name });
   };
   const own = called(d);
   if (!kept || !peers?.some((p) => p !== d && str(p.id) !== str(d.id) && called(p) === own)) return own;
   const a = deviceActivityOf(d, false, now, kept);
-  return called(d, a.active ? "active now" : a.text && `last active ${a.text === "Just now" ? "just now" : a.text}`);
+  return called(d, a.active ? t("settings.devices.moreActiveNow") : a.text && t("settings.devices.moreLastActive", { ago: agoWithin(a.text) }));
 }
 
 /** Signing out one of the member's other devices, asked first: which one it is on a line of its own, then what it takes to undo. */
@@ -987,10 +994,10 @@ function SignOutConfirm(props: { d: Row | null; open: boolean; now: number; busy
   return (
     <Confirm
       open={props.open}
-      title={`Sign out ${str(props.d?.name)}?`}
+      title={t("settings.devices.signOut3", { name: str(props.d?.name) })}
       lead=""
       describedBy={which() ? `${id}-which ${id}-undo` : `${id}-undo`}
-      ok="Sign out"
+      ok={t("settingsInline.devices.signOut")}
       danger
       busy={props.busy}
       why={props.why}
@@ -1003,7 +1010,7 @@ function SignOutConfirm(props: { d: Row | null; open: boolean; now: number; busy
         </p>
       </Show>
       <p class="u-sheet-d" id={`${id}-undo`}>
-        It has to be paired again to sign in.
+        {t("settings.devices.hasPairedAgainSign")}
       </p>
     </Confirm>
   );
@@ -1013,13 +1020,13 @@ function SignOutConfirm(props: { d: Row | null; open: boolean; now: number; busy
 function ThisDeviceSection(props: { go: SettingsGo }): JSX.Element {
   const said = () => connectionWord();
   return (
-    <Sec title="This device" id={uid("dt")} class="u-set-sec">
+    <Sec title={t("settings.settings.device")} id={uid("dt")} class="u-set-sec">
       <ul class="u-list">
         <ConnectedTo kit />
         <li>
           <LRow
-            name="Connections"
-            second="Ways to reach your hub"
+            name={t("settings.devices.connections")}
+            second={t("settings.devices.waysReachHub")}
             trail={<span class={said().fault ? "u-set-v fault" : "u-set-v"}>{said().word}</span>}
             chevron
             onClick={() => props.go("devices", ["connections"])}
@@ -1036,7 +1043,7 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
   const whoOf = (x: Row) => (d.mine(x) ? "" : first(str(d.person(str(x.member))?.name)));
   // Sign out from the list on the phone: only this member's other devices (the hub lets only whoever paired one sign
   // it out), through the same confirm as the device's page.
-  const out = useAct("Not revoked");
+  const out = useAct(() => t("settings.devices.notRevoked"));
   const now = useSecond();
   const [asking, setAsking] = createSignal<Row | null>(null);
   // As it stands now, not as it stood when More was pressed: it may come or go while the confirm is open.
@@ -1049,7 +1056,7 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
           get label() {
             return deviceMoreLabel(x, d.shown().filter(signsOut), now(), activityKept());
           },
-          items: [{ value: "out", label: "Sign out", danger: true }],
+          items: [{ value: "out", label: t("settingsInline.devices.signOut"), danger: true }],
           onSelect: () => (out.setWhy(""), setAsking(x)),
         }
       : undefined;
@@ -1060,20 +1067,20 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
     void out.act("device.revoke", { device: str(x.id) }).then((ok) => {
       if (!ok) return;
       setAsking(null);
-      toast(`${n} signed out`);
+      toast(t("settings.devices.signedOut", { n }));
     });
   };
   return (
     <div class="u-set-col u-set-dev">
       <WaitingSection />
-      <Sec title="Signed in" id={uid("ds")} class="u-set-sec">
+      <Sec title={t("settingsInline.devices.signed")} id={uid("ds")} class="u-set-sec">
         <div class="u-set-head-act">
           <Btn icon="i-plus" onClick={() => props.go("devices", ["pair"])}>
-            Pair a device
+            {t("settings.devices.pairDevice")}
           </Btn>
         </div>
-        <Show when={d.shown().length} fallback={<p class="u-set-none">No devices yet</p>}>
-          <ul class="u-list" aria-label="Signed in">
+        <Show when={d.shown().length} fallback={<p class="u-set-none">{t("settings.devices.noDevicesYet")}</p>}>
+          <ul class="u-list" aria-label={t("settingsInline.devices.signed")}>
             <For each={d.shown()} keyed={(x) => str(x.id)}>
               {(x) => <DeviceRow d={x()} here={x().id === d.self()} who={whoOf(x())} go={props.go} more={moreOf(x())} />}
             </For>
@@ -1087,17 +1094,78 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
   );
 }
 
+/**
+ * "Machine": which of the workspace's machines a device runs on, `None` until one is said. The device's own member, and
+ * the owner, choose it from a sheet; anyone else reads it. Drawn on a hub that keeps it alone, where there is a machine
+ * to choose or one is chosen; for a phone or a tablet, which is no machine, only while one is. `nodes`, and whether they
+ * are all here (`loaded`), are the page's own, read as its devices are, so the row comes with the others.
+ */
+function MachineRow(props: { d: Row; mine: boolean; nodes: Row[]; loaded: boolean }): JSX.Element {
+  const me = useRow("member", () => status()?.member);
+  const { busy, run } = useAct(() => t("settingsInline.settings.notSaved"));
+  const [open, setOpen] = createSignal(false);
+  // What was picked, shown at once and until the row holds it: the hub answers a write (`rev`) before its row comes, and
+  // the row as it was would show in between.
+  const [chosen, setChosen] = createSignal<{ node: string; rev: number } | null>(null);
+  const linked = () => {
+    const c = chosen();
+    return c && Number(props.d.rev ?? 0) < c.rev ? c.node : str(props.d.node);
+  };
+  const machines = createMemo(() => linkableMachines(props.nodes, linked()));
+  const name = () => (linked() ? str(machines().find((n) => str(n.id) === linked())?.name) || (props.loaded ? t("settings.devices.aMachine") : "") : t("settingsInline.projectPage.none"));
+  const mayChoose = () => props.mine || me()?.role === "owner";
+  const choose = (node: string) => {
+    if (busy()) return;
+    setOpen(false);
+    if (node === linked()) return;
+    setChosen({ node, rev: Infinity });
+    void run("device.set_node", { device: str(props.d.id), node: node || null }).then((a) => {
+      setChosen(a.ok ? { node, rev: a.rev } : null);
+      if (!a.ok) toast({ text: a.why, tone: "fault" });
+    });
+  };
+  const value = () => <span class="u-set-v">{name()}</span>;
+  const option = (node: string, label: string, line?: string) => (
+    <li role="none">
+      <button type="button" class="us-row" role="radio" data-machine={node} aria-checked={node === linked() ? "true" : "false"} onClick={() => choose(node)}>
+        <LWords name={label} line={line} />
+        <span class="us-row-e">
+          <Ic i="i-check" class="ic s" />
+        </span>
+      </button>
+    </li>
+  );
+  return (
+    <Show when={deviceNodeOffered() && (!!linked() || (mayBeMachine(props.d) && machines().length > 0))}>
+      <li>
+        <Show when={mayChoose()} fallback={<LRow name={t("settingsInline.projectPage.machine")} trail={value()} />}>
+          <LRow name={t("settingsInline.projectPage.machine")} trail={value()} chevron onClick={() => busy() || setOpen(true)} />
+        </Show>
+        <Sheet open={open()} title={t("settingsInline.projectPage.machine")} onClose={() => setOpen(false)} initialFocus="[role=radio][aria-checked=true]">
+          <ul class="us-rows us-checks" role="radiogroup" aria-label={t("settingsInline.projectPage.machine")}>
+            {option("", t("settingsInline.projectPage.none"))}
+            <For each={machines()} keyed={(n) => str(n.id)}>
+              {(n) => option(str(n().id), str(n().name) || t("settings.devices.aMachine"), str(n().os) || undefined)}
+            </For>
+          </ul>
+        </Sheet>
+      </li>
+    </Show>
+  );
+}
+
 /** A device's page: its name (a text that renames it), its facts, what is kept on this one, and signing it out last. */
 function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
   const d = useDevicesData();
+  const nodes = useRowsLoaded("node", () => (deviceNodeOffered() ? { kind: "node", order: [{ field: "name" }] } : null));
   const now = useSecond();
   const x = createMemo(() => (d.shown().find((r) => str(r.id) === props.id) ?? null) as Row | null);
   const here = () => props.id === d.self();
   const own = () => !!x() && d.mine(x()!);
   const who = () => (x() && !own() ? d.person(str(x()!.member)) : null);
   const lastAt = () => (x() ? devicePageLastActive(x()!, here(), now(), activityKept()).second : undefined);
-  const rename = useAct("Not renamed");
-  const out = useAct("Not revoked");
+  const rename = useAct(() => t("settings.devices.notRenamed"));
+  const out = useAct(() => t("settings.devices.notRevoked"));
   const [naming, setNaming] = createSignal(false);
   const [name, setName] = createSignal("");
   const [asking, setAsking] = createSignal(false);
@@ -1112,21 +1180,21 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
       setAsking(false);
       if (!ok) return;
       props.go("devices");
-      toast(`${n} signed out`);
+      toast(t("settings.devices.signedOut", { n }));
     });
   };
   return (
-    <Show when={x()} fallback={<p class="u-set-none">{d.loaded() ? "This device isn't signed in any more." : ""}</p>}>
+    <Show when={x()} fallback={<p class="u-set-none">{d.loaded() ? t("settings.devices.deviceIsntSignedAnyMore") : ""}</p>}>
       <div class="u-set-col u-set-dev">
         <Show when={here()}>
-          <p class="u-set-lead">This device</p>
+          <p class="u-set-lead">{t("settings.settings.device")}</p>
         </Show>
-        <Sec title="Device" id={uid("dd")} class="u-set-sec">
+        <Sec title={t("settings.devices.device2")} id={uid("dd")} class="u-set-sec">
           <ul class="u-list">
             <li>
               {/* Any member renames any device (`device.rename`); only signing out is the pairer's. */}
               <LRow
-                name="Name"
+                name={t("settingsInline.devices.name")}
                 trail={<span class="u-set-v">{str(x()!.name)}</span>}
                 chevron
                 onClick={() => {
@@ -1138,36 +1206,37 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
             </li>
             <Show when={str(x()!.os)}>
               <li>
-                <LRow name="System" trail={<span class="u-set-v">{str(x()!.os)}</span>} />
+                <LRow name={t("settings.devices.system")} trail={<span class="u-set-v">{str(x()!.os)}</span>} />
               </li>
             </Show>
             <Show when={str(x()!.client)}>
               <li>
-                <LRow name="Client" trail={<span class="u-set-v">{str(x()!.client)}</span>} />
+                <LRow name={t("settingsInline.devices.client")} trail={<span class="u-set-v">{str(x()!.client)}</span>} />
               </li>
             </Show>
             <Show when={who()}>
               {(w) => (
                 <li>
-                  <LRow name="Paired by" second={`Only ${first(str(w().name))} can sign out this device.`} trail={<span class="u-set-v">{str(w().name)}</span>} />
+                  <LRow name={t("settings.devices.paired3")} second={t("settings.devices.onlyCanSignOutDevice", { first: first(str(w().name)) })} trail={<span class="u-set-v">{str(w().name)}</span>} />
                 </li>
               )}
             </Show>
+            <MachineRow d={x()!} mine={own()} nodes={nodes.rows()} loaded={nodes.loaded()} />
             <Show when={activityKept()}>
               <li>
-                <LRow name="Last active" second={lastAt()} trail={<LastActive page d={x()!} here={here()} now={now()} />} />
+                <LRow name={t("settings.devices.lastActive")} second={lastAt()} trail={<LastActive page d={x()!} here={here()} now={now()} />} />
               </li>
             </Show>
           </ul>
         </Sec>
         <Show when={here()}>
-          <Sec title="Kept on this device" id={uid("dk")} class="u-set-sec">
+          <Sec title={t("settings.devices.keptDevice")} id={uid("dk")} class="u-set-sec">
             <ul class="u-list">
               <li>
-                <LRow name="Appearance" chevron onClick={() => props.go(appearanceListed() ? "appearance" : "general")} />
+                <LRow name={t("settings.settings.appearance")} chevron onClick={() => props.go(appearanceListed() ? "appearance" : "general")} />
               </li>
               <li>
-                <LRow name="Snooze intervals" chevron onClick={() => props.go("general", ["snooze"])} />
+                <LRow name={t("settings.settings.snoozeIntervals")} chevron onClick={() => props.go("general", ["snooze"])} />
               </li>
             </ul>
           </Sec>
@@ -1182,7 +1251,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
         <Show when={own() && !here()}>
           <div class="u-set-danger">
             <Btn kind="danger" onClick={() => (out.setWhy(""), setAsking(true))}>
-              {`Sign out ${str(x()!.name)}`}
+              {t("settings.devices.signOut2", { name: str(x()!.name) })}
             </Btn>
             <Show when={!asking()}>
               <Why why={out.why()} />
@@ -1191,12 +1260,12 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
         </Show>
         <Sheet
           open={naming()}
-          title="Name"
+          title={t("settingsInline.devices.name")}
           onClose={() => setNaming(false)}
           initialFocus=".u-input"
           foot={
             <Btn kind="pri" disabled={rename.busy() || !name().trim()} onClick={saveName}>
-              Save
+              {t("settingsInline.settings.save")}
             </Btn>
           }
         >
@@ -1206,7 +1275,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
               saveName();
             }}
           >
-            <Field label="Name" value={name()} onInput={setName} error={rename.why() || undefined} required />
+            <Field label={t("settingsInline.devices.name")} value={name()} onInput={setName} error={rename.why() || undefined} required />
           </form>
         </Sheet>
         <SignOutConfirm d={x()} open={asking()} now={now()} busy={out.busy()} why={asking() ? out.why() : ""} onCancel={() => setAsking(false)} onOk={signOut} />
@@ -1217,15 +1286,15 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
 
 /** What stands in place of the link while the way picked cannot carry one: one line, and the press that readies it. */
 function WayLacks(props: { via: Via; c: ReturnType<typeof connectionOf> }): JSX.Element {
-  const { why, busy, act } = useAct("Not turned on", (r) => hubWords(r, "Not turned on"));
+  const { why, busy, act } = useAct(() => t("settings.settings.notTurned"), (r) => hubWords(r, t("settings.settings.notTurned")));
   const c = () => props.c;
   return (
     <div class="u-set-lack" data-via={props.via}>
       <Show when={props.via === "relay"}>
-        <Show when={c().relayKeyed} fallback={<p class="u-set-none">This hub hasn't made its relay key yet. Restart it on a version with the relay.</p>}>
-          <p class="u-set-none">{c().relayUrl ? "Turn on your relay to pair through it." : "Turn on the pill.link relay to pair through it."}</p>
+        <Show when={c().relayKeyed} fallback={<p class="u-set-none">{t("settings.devices.hubHasntMadeRelayKey")}</p>}>
+          <p class="u-set-none">{c().relayUrl ? t("settings.devices.turnRelayPairThrough") : t("settings.devices.turnPillLinkRelayPair")}</p>
           <Btn disabled={busy()} aria-busy={busy() ? "true" : undefined} onClick={() => void act("workspace.set_connection", { relay: true })}>
-            {busy() ? "Turning on…" : "Turn on relay"}
+            {busy() ? t("settings.devices.turning") : t("settings.devices.turnRelay")}
           </Btn>
         </Show>
       </Show>
@@ -1234,21 +1303,21 @@ function WayLacks(props: { via: Via; c: ReturnType<typeof connectionOf> }): JSX.
           when={!(c().tsOn && c().tsSetup)}
           fallback={
             <>
-              <p class="u-set-none">Tailscale isn't sharing the hub yet. Run this on the hub's computer.</p>
-              <Code code={c().tsSetup} bare label="The line to run on the hub's computer" copyLabel="Copy the line to run on the hub's computer" compact />
+              <p class="u-set-none">{t("settings.devices.tailscaleIsntSharingHubYet2")}</p>
+              <Code code={c().tsSetup} bare label={t("settings.devices.lineRunHubsComputer")} copyLabel={t("settings.devices.copyLineRunHubsComputer")} compact />
             </>
           }
         >
-          <Show when={c().tsFound || c().tsSetup} fallback={<p class="u-set-none">Tailscale isn't on the hub's computer.</p>}>
-            <p class="u-set-none">Turn on Tailscale to pair through it.</p>
+          <Show when={c().tsFound || c().tsSetup} fallback={<p class="u-set-none">{t("settings.devices.tailscaleIsntHubsComputer")}</p>}>
+            <p class="u-set-none">{t("settings.devices.turnTailscalePairThrough")}</p>
             <Btn disabled={busy()} aria-busy={busy() ? "true" : undefined} onClick={() => void act("workspace.set_connection", { tailscale: true })}>
-              {busy() ? "Turning on…" : "Turn on Tailscale"}
+              {busy() ? t("settings.devices.turning") : t("settings.devices.turnTailscale")}
             </Btn>
           </Show>
         </Show>
       </Show>
       <Show when={props.via === "custom"}>
-        <p class="u-set-none">No address set</p>
+        <p class="u-set-none">{t("settings.devices.noAddressSet")}</p>
       </Show>
       <Why why={why()} />
     </div>
@@ -1270,27 +1339,27 @@ function WayLink(props: { via: Via; denied?: string }): JSX.Element {
         when={!p.stale()}
         fallback={
           <>
-            <p class="u-set-none">{p.stale() === "revoked" ? "Link replaced" : "Link expired"}</p>
-            <Btn onClick={() => void p.mint()}>New link</Btn>
+            <p class="u-set-none">{p.stale() === "revoked" ? t("settings.devices.linkReplaced") : t("settings.devices.linkExpired")}</p>
+            <Btn onClick={() => void p.mint()}>{t("settingsInline.devices.newLink")}</Btn>
           </>
         }
       >
         <Show
           when={p.url()}
           fallback={
-            <Show when={!p.loading()} fallback={<Making class="u-set-qr" pending="link" label="Generating pairing link…" />}>
+            <Show when={!p.loading()} fallback={<Making class="u-set-qr" pending="link" label={t("settings.devices.generatingPairingLink")} />}>
               <p class="u-set-fail" role="alert">
-                Couldn't make a pairing link.
+                {t("settings.devices.couldntMakePairingLink")}
               </p>
-              <Btn onClick={() => void p.mint()}>Try again</Btn>
+              <Btn onClick={() => void p.mint()}>{t("settingsInline.settings.tryAgain")}</Btn>
             </Show>
           }
         >
-          <div class="u-set-qr" innerHTML={qrSvg(p.url(), { label: "Pairing code" })} />
-          <Code code={p.url()} bare wrap label="Pairing link" copyLabel="Copy pairing link" compact />
+          <div class="u-set-qr" innerHTML={qrSvg(p.url(), { label: t("settings.devices.pairingCode") })} />
+          <Code code={p.url()} bare wrap label={t("settings.devices.pairingLink")} copyLabel={t("settings.devices.copyPairingLink")} compact />
           <Show when={!p.held()}>
             <p class="u-set-lead" data-ttl>
-              Expires in 15 minutes. Works once.
+              {t("settings.devices.expires15MinutesWorksOnce")}
             </p>
           </Show>
         </Show>
@@ -1320,7 +1389,7 @@ function PairPage(props: { go: SettingsGo }): JSX.Element {
   return (
     <div class="u-set-col u-set-dev">
       <Show when={paired().length}>
-        <Sec title="Signed in" id={uid("dp")} class="u-set-sec">
+        <Sec title={t("settingsInline.devices.signed")} id={uid("dp")} class="u-set-sec">
           <ul class="u-list">
             <For each={paired()} keyed={(x) => str(x.id)}>
               {(x) => <DeviceRow d={x()} here={false} who="" go={props.go} />}
@@ -1329,13 +1398,13 @@ function PairPage(props: { go: SettingsGo }): JSX.Element {
         </Sec>
       </Show>
       <WaitingSection onAnswered={(r, yes) => void (!yes && setDenied(str(r.enrollment)))} />
-      <Sec title="Pairing link" id={uid("dl")} class="u-set-sec">
+      <Sec title={t("settings.devices.pairingLink")} id={uid("dl")} class="u-set-sec">
         <ul class="u-list">
           <li>
             <div class="u-row u-set-choice">
               <span class="u-row-t">
                 <label class="u-row-n" for={pid}>
-                  Pair through
+                  {t("settings.devices.pairThrough")}
                 </label>
                 <Show when={WAY_LINE[via()]}>
                   <span class="u-row-s">{WAY_LINE[via()]}</span>
@@ -1347,7 +1416,7 @@ function PairPage(props: { go: SettingsGo }): JSX.Element {
                   value={via()}
                   options={(["relay", "tailscale", "custom", "local"] as Via[]).map((v) => {
                     const lacks = wayLacks(d.c(), v);
-                    return { value: v, name: lacks ? `${wayName(d.c(), v)}, ${lacks.toLowerCase()}` : wayName(d.c(), v) };
+                    return { value: v, name: lacks ? `${wayName(d.c(), v)}${factComma()}${lacks.toLowerCase()}` : wayName(d.c(), v) };
                   })}
                   onChange={(v) => setPick(v as Via)}
                 />

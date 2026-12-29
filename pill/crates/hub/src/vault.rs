@@ -938,7 +938,7 @@ impl ApprovedUses {
     /// anything of the value reached a page, the first
     /// [`SPEND_PRE_ENTRY_REFUSALS_MOST`] times. The last given back leaves the
     /// approval in no tab, its window not begun. One that cannot be given
-    /// back in `keys.db` stays counted. `job`: what is set as the command of
+    /// back in `keys.db` (as a move copies it, and after) stays counted. `job`: what is set as the command of
     /// the job it was held for is handed over.
     fn ended(&self, of: &Approval, ended: Ended, job: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
         let mut under_way = self.under_way();
@@ -1601,9 +1601,10 @@ impl WayIn {
     /// checked ([`WayIn::check_spend_cards`]) on the heap, built here
     /// rather than in the frame of `WayIn::apply`, which awaits it; and its
     /// `vault_unlock` parts, each stamped with its item's kind
-    /// ([`WayIn::check_vault_unlock_parts`]); and its `secret_lease` parts,
-    /// each one its target could take
-    /// ([`crate::integrations::vault_lease::check_targets`]).
+    /// ([`WayIn::check_vault_unlock_parts`]); and a raise's `secret_lease`
+    /// parts, each one its target could take
+    /// ([`crate::integrations::vault_lease::check_targets`]): a change is
+    /// given none, which the record says itself.
     pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a mut Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
         Box::pin(async move {
             match &mut envelope.command {
@@ -1616,7 +1617,6 @@ impl WayIn {
                     for parts in [&mut update.add_parts, &mut update.replace_parts] {
                         self.check_spend_cards(&envelope.actor, parts).await?;
                         self.check_vault_unlock_parts(&envelope.actor, parts).await?;
-                        crate::integrations::vault_lease::check_targets(self, parts)?;
                     }
                     Ok(())
                 }
@@ -2202,7 +2202,10 @@ impl WayIn {
         let lost = |refused: Rejected| if hidden { not_kept() } else { refused };
         // Held last, right before it goes to the machine: counted from here
         // on, and given back only if it ends as one that reached no page
-        // ([`fill_ended`]).
+        // ([`fill_ended`]). Not while a move copies the hub, nor once it has
+        // moved: a count kept here alone would let the same yes pay again
+        // there. Let go of before the machine is asked.
+        let writing = self.vault_writing().await?;
         let (mut value, mut held) = match &unlock {
             Some(unlock) => {
                 let (material, held) = self.vault_taken(&card, unlock, Some(place.as_ref())).map_err(lost)?;
@@ -2222,6 +2225,7 @@ impl WayIn {
                 (value, held)
             }
         };
+        drop(writing);
         // The order owns the one copy, wiped when it goes (`VaultCardFill`'s
         // `Drop`).
         let order = pill_proto::wire::VaultCardFill {
@@ -2364,7 +2368,10 @@ impl WayIn {
         // Held last, as a fill's is: counted from here on, and given back if
         // the job is never handed it.
         let held = match (on, start) {
-            (Some(UsedOn::Ask(ask)), Some(handed_over)) => Some(self.approved_uses.login_held_for_job(ask, name, handed_over, self.clock.now()).map_err(told)?),
+            (Some(UsedOn::Ask(ask)), Some(handed_over)) => {
+                let _writing = self.vault_writing().await.map_err(|refused| told(said(refused)))?;
+                Some(self.approved_uses.login_held_for_job(ask, name, handed_over, self.clock.now()).map_err(told)?)
+            }
             _ => None,
         };
         Ok((password, held))
@@ -2435,10 +2442,14 @@ impl WayIn {
 
     /// One use of a login or a code held on what lets it be, right before it
     /// is made: `unlocked` is what its unlock handed over with it, if one
-    /// did ([`WayIn::item_sealed`]).
-    fn login_held<'a>(&'a self, on: &UsedOn, unlocked: Option<FillLeaseGuard<'a>>) -> Result<FillHeld<'a>, Rejected> {
+    /// did ([`WayIn::item_sealed`]). One an ask counts is not made while a
+    /// move copies the hub, nor once it has moved.
+    async fn login_held<'a>(&'a self, on: &UsedOn, unlocked: Option<FillLeaseGuard<'a>>) -> Result<FillHeld<'a>, Rejected> {
         match on {
-            UsedOn::Ask(ask) => self.approved_uses.login_reserved(ask, self.clock.now()).map(FillHeld::Approval).map_err(Rejected::not_allowed),
+            UsedOn::Ask(ask) => {
+                let _writing = self.vault_writing().await?;
+                self.approved_uses.login_reserved(ask, self.clock.now()).map(FillHeld::Approval).map_err(Rejected::not_allowed)
+            }
             UsedOn::Grant | UsedOn::Unlock(_) => Ok(unlocked.map_or(FillHeld::Free, FillHeld::Unlock)),
         }
     }
@@ -2489,7 +2500,7 @@ impl WayIn {
         // hidden item than one refused then.
         let lost = |refused: Rejected| if hidden && matches!(refused, Rejected::NotAllowed { .. }) { not_kept() } else { refused };
         let (sealed, _) = self.item_sealed(caller, name, prov.as_ref(), on.unlock(), None).await.map_err(lost)?;
-        let held = self.login_held(&on, None).map_err(lost)?;
+        let held = self.login_held(&on, None).await.map_err(lost)?;
         let now = self.clock.now();
         let code = match typed.kind {
             SecretKind::Password => password_totp_code(&sealed, now),
@@ -2607,7 +2618,7 @@ impl WayIn {
         let (sealed, unlocked) = self.item_sealed(&caller, &login, prov.as_ref(), on.unlock(), Some(place.as_ref())).await.map_err(lost)?;
         let mut value = login_field(&sealed, fill.field, self.clock.now()).map_err(Rejected::invalid)?;
         drop(sealed);
-        let mut held = self.login_held(&on, unlocked).map_err(lost)?;
+        let mut held = self.login_held(&on, unlocked).await.map_err(lost)?;
         let order = pill_proto::wire::VaultLoginFill {
             id: String::new(),
             login: login.clone(),
@@ -2735,11 +2746,15 @@ impl WayIn {
         // it: a placeholder is, and the link is made as it goes to him.
         if mode == SecretIntakeMode::CardApprove {
             let id = crate::cards::approve_link::new_id().map_err(|error| Rejected::Failed { error })?;
+            let _writing = self.vault_writing().await?;
             self.keys.put_intake_token(&crate::cards::approve_link::row_of(&id), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
             return Ok(self.vault_done(Output::SecretIntakeLink { url: crate::cards::approve_link::placeholder(&id), name: ticket.name, expires_at }));
         }
         let token = format!("{}{}", v::INTAKE_TOKEN_PREFIX, crate::keys::random_hex(32).map_err(|error| Rejected::Failed { error })?);
-        self.keys.put_intake_token(&crate::keys::digest(&token), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
+        {
+            let _writing = self.vault_writing().await?;
+            self.keys.put_intake_token(&crate::keys::digest(&token), &spec, &minter, now, expires_at).map_err(|error| Rejected::Failed { error })?;
+        }
         let url = self.intake_address(&token).await.map_err(|error| Rejected::Failed { error })?;
         Ok(self.vault_done(Output::SecretIntakeLink { url, name: ticket.name, expires_at }))
     }
@@ -2836,7 +2851,11 @@ impl WayIn {
         let found = row.part(part);
         let target = self.vault_unlock_target(ask, part, found.map(pill_proto::ask::Part::changed_rev), false).await;
         let typed = match found.and_then(crate::vault_unlock::unlocks_item) {
-            Some((secret, _)) => self.vault_unlock_for_link(&row, part, secret, self.keys.secret_typed(secret), caller.thread.is_none() || caller.assistant).await?,
+            Some((secret, _)) => {
+                // One that could not be read is not one that is not kept.
+                let typed = self.keys.try_secret_typed(secret).map_err(|error| Rejected::Failed { error })?;
+                self.vault_unlock_for_link(&row, part, secret, typed, caller.thread.is_none() || caller.assistant).await?
+            }
             None => Typed::default(),
         };
         let target = target?;
@@ -2880,7 +2899,7 @@ impl WayIn {
         let row = row.ok_or_else(gone)?;
         // Read before any wall is looked at: what is shown is never of an
         // item saved behind one put up meanwhile.
-        let typed = self.keys.secret_typed(&ticket.name);
+        let typed = self.keys.try_secret_typed(&ticket.name);
         // The member's own link, or the asking thread's: any other thread's
         // is outside the ask's walls.
         let members = pill_proto::MemberId::parse(minter).is_ok();
@@ -2888,6 +2907,8 @@ impl WayIn {
         if !own && crate::cards::approve_link::walled(self, &row).await.map_err(|error| Rejected::Failed { error })? {
             return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is taken for it"));
         }
+        // Not read is not "not kept": asked for again, the link as good as it was.
+        let typed = typed.map_err(|error| Rejected::Failed { error })?;
         // His assistant by the workspace's own word, as `vault_caller` reads
         // it: any other thread outside projects is not.
         let assistants = ws.as_ref().and_then(|ws| ws.assistant_thread.as_ref()).is_some_and(|thread| thread.as_str() == minter);
@@ -3401,6 +3422,27 @@ mod tests {
         fn untouched(&self) {
             assert_eq!((self.rows(SPEND_USE), self.rows(LOGIN_USE)), (vec![], vec![]), "as if never asked");
         }
+    }
+
+    /// While a move copies the hub no use is held, and one that ends as one
+    /// that would be given back stays counted: here as in the copy, never
+    /// good again there alone.
+    #[tokio::test]
+    async fn an_approval_is_neither_used_nor_given_back_as_a_move_copies_the_hub() {
+        let folder = Folder::new("moving");
+        let uses = folder.uses(NOW);
+        let unsent = uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).unwrap();
+        let turned_down = uses.login_reserved(&ask(1), NOW).unwrap();
+        uses.keys.closed_for_copy().await;
+        assert!(uses.spend_reserved(&ask(1), "pay", &tab("T1"), None, NOW).is_err());
+        assert!(uses.login_reserved(&ask(2), NOW).is_err());
+        drop(unsent);
+        assert!(turned_down.settle(Ended::Refused), "counted");
+        assert_eq!((folder.rows(SPEND_USE), folder.rows(LOGIN_USE)), (vec![(1, 0, Some("T1".into()))], vec![(1, 0, None)]));
+        // The copy called off: used on from there.
+        uses.keys.opened_after_copy();
+        SPENT(&uses, &ask(1), NOW).unwrap();
+        assert_eq!(folder.rows(SPEND_USE), [(2, 0, Some("T1".into()))]);
     }
 
     /// A restart gives nothing back: neither the uses, nor the window, nor

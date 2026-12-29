@@ -14,6 +14,8 @@ import { effectiveTarget } from "../thread/execLocation";
 import { CopyButton, WrapButton } from "../kit/Code";
 import { announce } from "../shell/Announcer";
 import { CODE_FACE, afterFonts, commandStop } from "../md/codeStop";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 /**
  * Whether a thread runs in an Isolated VM: where it runs as the hub places it (`effectiveTarget`: its own target,
@@ -57,10 +59,10 @@ export async function runJob(thread: string, command: string): Promise<{ job: st
   const job = the().newId("job_");
   try {
     const a = await send("job.start", { id: job, thread, command }).answer;
-    if (!a.ok) return { why: plainReason((a as { reason?: unknown }).reason, "It did not run") };
+    if (!a.ok) return { why: plainReason((a as { reason?: unknown }).reason, t("jobs.job.didNotRun")) };
     return { job };
   } catch {
-    return { why: "It did not run" };
+    return { why: t("jobs.job.didNotRun") };
   }
 }
 
@@ -121,16 +123,16 @@ export function Play(props: { thread: string; body: string; commands: string[]; 
         {/* Wrap and Copy work wherever the block is read; Run only where its thread's machine takes it. */}
         <div class="cba">
           <WrapButton wrapped={wrap} onToggle={() => setWrap((w) => !w)} />
-          <CopyButton text={() => props.body} label="Copy code" say={announce} />
+          <CopyButton text={() => props.body} label={t("jobs.job.copyCode")} say={announce} />
           <Show when={!isolated()}>
-            <button type="button" class="btn cbp" disabled={busy()} onClick={play} aria-label={`Run ${props.commands[0] ?? "the command"}`}>
+            <button type="button" class="btn cbp" disabled={busy()} onClick={play} aria-label={props.commands[0] === undefined ? t("jobs.job.runTheCommand") : t("jobs.job.runNamed", { command: props.commands[0] })}>
               <Ic i="i-play" class="ic s" />
-              <span>{job() ? "Run again" : "Run"}</span>
+              <span>{job() ? t("jobs.job.runAgain") : t("jobs.job.run")}</span>
             </button>
           </Show>
         </div>
       </div>
-      <pre class="cbc" role="group" aria-label={props.lang ? `Code, ${props.lang}` : "Code"} ref={watch}>
+      <pre class="cbc" role="group" aria-label={props.lang ? t("jobs.job.codeIn", { lang: props.lang }) : t("jobs.job.code")} ref={watch}>
         <code>{props.body}</code>
       </pre>
       <Show when={why()}>

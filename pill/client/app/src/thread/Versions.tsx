@@ -12,9 +12,12 @@ import { editRefusal } from "../shell/refusals";
 import { CopyButton, ForkButton } from "./MessageActions";
 import type { ForkAt } from "./MessageActions";
 import { DictatedBadge } from "../dictation/DictatedBadge";
+import { bodyLang } from "../md/bodyLang";
 import { editToSend } from "./pasteSend";
 import { stripSentPasteMarkers } from "./sentPaste";
 import { resigned, spokenParts } from "./spoken";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /**
  * A dictated message's mark: in its bubble, under the spoken words on their start edge, always shown (never while the
@@ -38,14 +41,14 @@ export function VersionSwitch(props: { at: Switcher; onPick: (n: number) => void
     if (n !== undefined) props.onPick(n);
   };
   return (
-    <span class="vsw" role="group" aria-label="Versions">
-      <button type="button" class="ib" aria-label="Previous version" disabled={props.at.at <= 0} onClick={() => pick(props.at.at - 1)}>
+    <span class="vsw" role="group" aria-label={t("thread.versions.versions")}>
+      <button type="button" class="ib" aria-label={t("thread.versions.previous")} disabled={props.at.at <= 0} onClick={() => pick(props.at.at - 1)}>
         <Ic i="i-back" class="ic s" />
       </button>
       <span class="num" aria-live="polite">
-        {props.at.at + 1} of {count()}
+        {t("thread.versions.at", { n: String(props.at.at + 1), all: String(count()) })}
       </span>
-      <button type="button" class="ib vsw-next" aria-label="Next version" disabled={props.at.at >= count() - 1} onClick={() => pick(props.at.at + 1)}>
+      <button type="button" class="ib vsw-next" aria-label={t("thread.versions.next")} disabled={props.at.at >= count() - 1} onClick={() => pick(props.at.at + 1)}>
         <Ic i="i-back" class="ic s" />
       </button>
     </span>
@@ -132,7 +135,7 @@ export function EditableMessage(props: {
     <>
       {/* The bubble: the words (and a dictated message's mark under them), or the edit's field in their place. Its
           time and actions go under it. */}
-      <div class="me-b" data-dict={props.dictated && !editing() ? "" : undefined}>
+      <div class="me-b" data-dict={props.dictated && !editing() ? "" : undefined} lang={bodyLang(props.text)}>
         <Show
           when={editing()}
           fallback={
@@ -152,7 +155,7 @@ export function EditableMessage(props: {
             <textarea
               ref={(el) => (box = el)}
               class="me-ed-t"
-              aria-label="Message"
+              aria-label={t("thread.versions.message")}
               rows={Math.min(12, Math.max(2, draft().split("\n").length))}
               value={draft()}
               onInput={(e) => setDraft(e.currentTarget.value)}
@@ -169,10 +172,10 @@ export function EditableMessage(props: {
             <Show when={failed()}>{(why) => <p class="me-ed-why" role="alert">{why()}</p>}</Show>
             <span class="me-ed-a">
               <button type="button" class="btn" onClick={() => setEditing(false)}>
-                Cancel
+                {t("thread.versions.cancel")}
               </button>
               <button type="submit" class="btn pri" disabled={busy() || !draft().trim()}>
-                Send
+                {t("thread.versions.send")}
               </button>
             </span>
           </form>
@@ -182,9 +185,9 @@ export function EditableMessage(props: {
         <span class="me-tl" data-vsw={props.switcher ? "" : undefined} data-three={props.copy && props.editable && props.fork ? "" : undefined}>
           <Stamp at={props.at} class="me-ts" />
           <Show when={props.switcher}>{(s) => <VersionSwitch at={s()} onPick={props.onPick} />}</Show>
-          <Show when={props.copy}>{(words) => <CopyButton text={words} label="Copy message" class="me-copy" />}</Show>
+          <Show when={props.copy}>{(words) => <CopyButton text={words} label={t("thread.versions.copyMessage")} class="me-copy" />}</Show>
           <Show when={props.editable}>
-            <button type="button" class="ib me-edit" aria-label="Edit message" title="Edit" onClick={open}>
+            <button type="button" class="ib me-edit" aria-label={t("thread.versions.editMessage")} title={t("thread.versions.edit")} onClick={open}>
               <Ic i="i-edit" class="ic s" />
             </button>
           </Show>

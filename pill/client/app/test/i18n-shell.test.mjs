@@ -137,6 +137,8 @@ test("a source read in English is as it was before its words had keys", () => {
     ['t("shell.side.moved", { name: a(b, "c, d"), n: String(at + 1), of: String(of) })', '`${a(b, "c, d")} moved to ${at + 1} of ${of}`'],
     ['t("shell.settle.not.settled", {\n  title: f(`x ${y}`),\n})', "`Couldn't settle “${f(`x ${y}`)}”`"],
     ['t("shell.no.such.key") + part("common.home")', 't("shell.no.such.key") + part("common.home")'],
+    // A plain .ts file: `<T>(` is no tag there, and what comes after it is still read.
+    ['const top = <T>(x: T) => x;\nconst b = t("common.home");', 'const top = <T>(x: T) => x;\nconst b = "Home";'],
     ['import "../i18n/catalogs/en/shell";\nimport { t } from "../i18n/t";\nimport { x } from "./x";', 'import { x } from "./x";'],
   ]) assert.equal(asEnglish(source), english);
 });

@@ -12,7 +12,7 @@ import { asEnglish } from "./i18n-english.mjs";
 
 const N = await load("settings/nodeSignIn");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (path) => readFileSync(resolve(SRC, path), "utf8");
+const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const row = (node, name, state, more = {}) => ({ node, name, online: state !== "offline", supported: !["offline", "unsupported"].includes(state), state, ...more });
 
@@ -357,7 +357,7 @@ test("the Harnesses list reads no node's sign-in: each row says what the hub run
 
 test("the panel and the list share one store, and the panel reads it before asking", () => {
   const panel = read("settings/NodeSignIn.tsx");
-  const pure = readFileSync(resolve(SRC, "settings/nodeSignIn.ts"), "utf8");
+  const pure = asEnglish(readFileSync(resolve(SRC, "settings/nodeSignIn.ts"), "utf8"));
   assert.ok(!/from "solid-js"|from "@solidjs|from "\.\.\/sync"|document\.|window\./.test(pure), "the pure module needs no page");
   assert.match(panel, /createSignal<ReadonlyMap<string, NodeSignInEntry>>\(entries, \{ ownedWrite: true \}\)/);
   for (const name of ["nodeSignInWordsOf", "refreshNodeSignIn", "ensureNodeSignIn"]) assert.match(panel, new RegExp(`export function ${name}\\(harness: string\\)`), name);

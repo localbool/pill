@@ -3,7 +3,11 @@
 // a finger), Dark and Light. What each page says is checked as it is taken, and that a device which leaves, and one
 // which comes back, is told on the open page. The confirm that signs a device out, from its page and (on the phone) from
 // its row's More, whose own name says it too, says which of two of one name it is on a line of its own; its scrim covers
-// the window and it stands in the middle.
+// the window and it stands in the middle. A device linked to a machine is told by both: one away on a machine that is
+// connected is active, and one older than its machine says when the machine was last seen. Its page's Machine row opens
+// the sheet that links it, or lets it go: the sheet closes on the press and the row says the pick from then on, never the
+// one before it again. A phone has no such row; another member's device has one that is only read; and on the phone a
+// long machine name is cut in the row and whole in the sheet. The desktop app's own screen is linked once.
 //   node test/device-last-active-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
 // SHOTS=desktop,tablet,phone picks the frames.
 //
@@ -53,7 +57,7 @@ function line(hub, token) {
 
 for (const frame of only) {
   const [width, height, touch] = FRAMES[frame];
-  const app = await openApp({ width, height, hover: !touch, restartable: true, quiet: true });
+  const app = await openApp({ width, height, hover: !touch, restartable: true, quiet: true, studioOs: "Ubuntu 24.04" });
   try {
     if (touch) {
       await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
@@ -66,10 +70,15 @@ for (const frame of only) {
       days: { name: "Mac mini", os: "macOS 26", client: "Chrome", at: Date.now() - 3 * DAY },
       weeks: { name: "MacBook Air", os: "macOS 15", client: "Chrome", at: Date.now() - 14 * DAY },
       never: { name: "Studio iMac", os: "macOS 14", client: "Firefox" },
+      // On machines of the workspace's: one connected, one last seen two hours ago; both screens away for longer.
+      onup: { name: "Studio screen", os: "Ubuntu 24.04", client: "Firefox", at: Date.now() - 5 * DAY, node: "Studio server" },
+      ondown: { name: "Home screen", os: "Ubuntu 24.04", client: "Chrome", at: Date.now() - 6 * DAY, node: "Home server" },
     };
+    const machine = Object.fromEntries(rows(app.hub, "node").filter((n) => !n.revoked).map((n) => [n.name, n.id]));
+    const HOME_AT = Date.now() - 2 * 60 * MIN - 30_000;
     for (const [key, d] of Object.entries(others)) {
       d.token = `demo-token-${key}-${frame}`;
-      const made = cmd(app.hub, "device.pair", { name: `${d.name} (pairing)`, public_key: `sha256:${createHash("sha256").update(d.token).digest("hex")}` });
+      const made = cmd(app.hub, "device.pair", { name: `${d.name} (pairing)`, public_key: `sha256:${createHash("sha256").update(d.token).digest("hex")}`, ...(d.node ? { node: machine[d.node] } : {}) });
       d.id = made.result?.output?.id ?? rows(app.hub, "device").find((r) => r.name === `${d.name} (pairing)` && !Object.values(others).some((o) => o.id === r.id))?.id;
       assert.ok(d.id, `${key} paired: ${J(made).slice(0, 300)}`);
     }
@@ -81,6 +90,9 @@ for (const frame of only) {
       const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(d.id).body);
       put.run(J({ ...row, os: d.os, client: d.client, ...(d.at ? { last_seen: d.at } : {}) }), d.id);
     }
+    const home = JSON.parse(db.prepare("SELECT body FROM r_node WHERE id = ?").get(machine["Home server"]).body);
+    assert.ok(home.last_seen > 0, "the hub kept when the Home server was last seen");
+    db.prepare("UPDATE r_node SET body = ? WHERE id = ?").run(J({ ...home, last_seen: HOME_AT }), home.id);
     db.close();
     await app.restartHub();
     // Named last, so the open page is sent every one of them again.
@@ -98,13 +110,15 @@ for (const frame of only) {
     };
     /** Each device's row: its id, and what its end says. */
     const listed = () => app.run(`[...document.querySelectorAll('[data-device]')].map((li) => [li.dataset.device, li.querySelector('.u-set-v')?.textContent ?? ''])`);
-    const value = `[...document.querySelectorAll('.u-set-dev .u-row')].find((r) => r.querySelector('.u-row-n')?.textContent === 'Last active')`;
+    const rowOf = (name) => `[...document.querySelectorAll('.u-set-dev .u-row')].find((r) => r.querySelector('.u-row-n')?.textContent === '${name}')`;
+    const value = rowOf("Last active");
+    const chosen = `${rowOf("Machine")}?.querySelector('.u-set-v')?.textContent`;
     /** When each of those gone was last active, as it is said now: a regular expression's words. */
-    const gone = { mins: () => minsOf(others.mins.at), days: () => "3 d ago", weeks: () => dateOf(others.weeks.at) };
+    const gone = { mins: () => minsOf(others.mins.at), days: () => "3 d ago", weeks: () => dateOf(others.weeks.at), ondown: () => "2 h ago" };
     const exactly = (key) => () => new RegExp(`^${gone[key]()}$`);
     const [NOW, NEVER] = [() => /^Active now$/, () => /^—Not recorded$/];
-    const wanted = [[self, NOW], [others.iphone.id, NOW], [others.mins.id, exactly("mins")], [others.days.id, exactly("days")], [others.weeks.id, exactly("weeks")], [others.never.id, NEVER]];
-    const LIST = `document.querySelectorAll('[data-device]').length === ${wanted.length} && [...document.querySelectorAll('[data-device]')].filter((li) => li.textContent.includes('Active now')).length === 2`;
+    const wanted = [[self, NOW], [others.iphone.id, NOW], [others.onup.id, NOW], [others.mins.id, exactly("mins")], [others.ondown.id, exactly("ondown")], [others.days.id, exactly("days")], [others.weeks.id, exactly("weeks")], [others.never.id, NEVER]];
+    const LIST = `document.querySelectorAll('[data-device]').length === ${wanted.length} && [...document.querySelectorAll('[data-device]')].filter((li) => li.textContent.includes('Active now')).length === 3`;
 
     const LIST_ANY = `document.querySelectorAll('[data-device]').length >= ${wanted.length}`;
 
@@ -122,14 +136,74 @@ for (const frame of only) {
       const ends = await app.run(`[...document.querySelectorAll('[data-device]')].map((li) => { const e = li.querySelector('.u-set-v'); const v = document.createRange(); v.selectNodeContents(e.querySelector('[aria-hidden]') ?? e); return Math.round(v.getBoundingClientRect().right * 10) / 10; })`);
       assert.ok(Math.max(...ends) - Math.min(...ends) <= 0.5, `${frame} ${theme}: the values end at ${J(ends)}`);
 
-      for (const [n, key, text, second] of [[2, "mins", exactly("mins"), FULL], [3, "iphone", NOW, null], [4, "never", NEVER, null], [5, "self", NOW, null], [11, "weeks", () => new RegExp(`^${dateOf(others.weeks.at).replace(/ \d{4}$/, "")} \\d{4}, \\d\\d:\\d\\d$`), null]]) {
+      for (const [n, key, text, second] of [[2, "mins", exactly("mins"), FULL], [3, "iphone", NOW, null], [4, "never", NEVER, null], [5, "self", NOW, null], [11, "weeks", () => new RegExp(`^${dateOf(others.weeks.at).replace(/ \d{4}$/, "")} \\d{4}, \\d\\d:\\d\\d$`), null], [13, "onup", NOW, null], [14, "ondown", exactly("ondown"), FULL]]) {
         await go(`devices/${key === "self" ? self : others[key].id}`, `!!${value}`);
         const row = await app.run(`(() => { const r = ${value}; return { text: r.querySelector('.u-set-v').textContent, second: r.querySelector('.u-row-s')?.textContent ?? null, title: r.querySelector('.u-set-v').title, over: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, ...[r, r.querySelector('.u-row-n'), r.querySelector('.u-set-v')].map((e) => e.scrollWidth - e.clientWidth)) }; })()`);
         assert.match(row.text, text(), `${frame} ${theme} ${key}: ${J(row)}`);
         // From a week on the moment in full is the value itself: no second line and no tooltip say the day again.
         second ? (assert.match(row.second, second), assert.equal(row.title, row.second)) : assert.deepEqual([row.second, row.title], [null, ""], J(row));
         assert.ok(row.over <= 0, `${frame} ${theme} ${key}: the row fits: ${J(row)}`);
+        // A phone is no machine: no row to say one in.
+        if (key === "iphone") assert.equal(await app.run(`!!${rowOf("Machine")}`), false, `${frame} ${theme}: a phone has no Machine row`);
+        else {
+          assert.equal(await app.run(chosen), others[key]?.node ?? "None", `${frame} ${theme} ${key}: its machine`);
+          assert.ok(await app.run(`!!(${rowOf("Machine")}.compareDocumentPosition(${value}) & Node.DOCUMENT_POSITION_FOLLOWING)`), "Machine stands above Last active");
+        }
         await app.shot(`${out}/${frame}-${theme}-${n}-device-${key}.png`);
+      }
+
+      // Its machine chosen from the sheet, and taken away again: the page says so at once, with nothing loaded again.
+      const openMachines = async () => {
+        await app.run(`(${rowOf("Machine")}.click(), true)`);
+        await app.until("document.querySelectorAll('.u-sheet [role=radio]').length >= 3", 10_000);
+        await wait(500);
+        return app.run(`(() => { const s = document.querySelector('.u-sheet'); const b = s.getBoundingClientRect(); return { title: s.querySelector('h2').textContent, names: [...s.querySelectorAll('[role=radio] .us-row-n')].map((n) => n.textContent.trim()), on: [...s.querySelectorAll('[role=radio][aria-checked=true] .us-row-n')].map((n) => n.textContent.trim()), checks: [...s.querySelectorAll('[role=radio] .us-row-e > .ic')].filter((i) => getComputedStyle(i).visibility !== 'hidden').length, in: b.left >= 0 && b.top >= 0 && b.right <= innerWidth && b.bottom <= innerHeight, over: s.scrollWidth - s.clientWidth, taps: Math.min(...[...s.querySelectorAll('[role=radio]')].map((r) => r.getBoundingClientRect().height)), focus: document.activeElement?.getAttribute('role') }; })()`);
+      };
+      /** Presses one in the sheet: the row says it from the next frame on, and nothing else after, its row come or not. */
+      const choose = async (id, name) => {
+        await app.run(`(() => { const said = (window.__said = []); const look = () => { if (window.__said !== said) return; const now = ${chosen}; if (said.at(-1) !== now) said.push(now); requestAnimationFrame(look); }; document.querySelector('.u-sheet [data-machine="${id}"]').click(); requestAnimationFrame(look); return true; })()`);
+        await app.until(`!document.querySelector('.u-sheet') && ${chosen} === ${J(name)}`, 10_000);
+        await wait(1_000);
+        assert.deepEqual(await app.run("(() => { const said = window.__said; window.__said = null; return said; })()"), [name], `${frame} ${theme}: the pick is said at once and stays`);
+      };
+      const active = `${value}?.querySelector('.u-set-v')?.textContent`;
+      // The one on a server that is up: let go of, it is told by its own time; linked again, it is active.
+      await go(`devices/${others.onup.id}`, `!!${value}`);
+      assert.deepEqual((await openMachines()).on, ["Studio server"]);
+      await choose("", "None");
+      await app.until(`${active} === '5 d ago'`, 10_000);
+      const sheet = await openMachines();
+      assert.equal(sheet.title, "Machine", J(sheet));
+      assert.deepEqual([sheet.names[0], sheet.names.slice(1)], ["None", [...sheet.names.slice(1)].sort((a, b) => a.localeCompare(b))], J(sheet));
+      assert.ok(["Home server", "Studio server"].every((n) => sheet.names.includes(n)), J(sheet));
+      assert.deepEqual([sheet.on, sheet.checks], [["None"], 1], J(sheet));
+      assert.ok(sheet.in && sheet.over <= 0 && (!touch || sheet.taps >= 44), `${frame} ${theme}: the sheet fits: ${J(sheet)}`);
+      await app.shot(`${out}/${frame}-${theme}-15-machine-sheet-none.png`);
+      await choose(machine["Studio server"], "Studio server");
+      await app.until(`${active} === 'Active now'`, 10_000);
+      assert.deepEqual((await openMachines()).on, ["Studio server"]);
+      await app.shot(`${out}/${frame}-${theme}-16-machine-sheet-linked.png`);
+      // The same again closes it and changes nothing.
+      await choose(machine["Studio server"], "Studio server");
+      assert.equal(await app.run(active), "Active now");
+
+      // A machine of a long name, on the phone: cut in the row, whole in the sheet, and the page no wider for it.
+      if (frame === "phone") {
+        const long = "Studio server in the rack by the window";
+        cmd(app.hub, "node.rename", { node: machine["Studio server"], name: long });
+        await app.until(`${chosen} === ${J(long)}`, 10_000);
+        await wait(300);
+        const cut = await app.run(`(() => { const v = ${rowOf("Machine")}.querySelector('.u-set-v'); return { over: v.scrollWidth - v.clientWidth, how: getComputedStyle(v).textOverflow, page: document.documentElement.scrollWidth - document.documentElement.clientWidth }; })()`);
+        assert.ok(cut.over > 0 && cut.how === "ellipsis" && cut.page <= 0, `${theme}: the row's long name: ${J(cut)}`);
+        await app.shot(`${out}/${frame}-${theme}-17-machine-long-row.png`);
+        const full = await openMachines();
+        assert.deepEqual([full.on, full.in, full.over <= 0], [[long], true, true], J(full));
+        const name = await app.run("(() => { const n = document.querySelector('.u-sheet [aria-checked=true] .us-row-n'); return { over: n.scrollWidth - n.clientWidth, down: n.scrollHeight - n.clientHeight }; })()");
+        assert.ok(name.over <= 0 && name.down <= 0, `${theme}: the sheet says all of it: ${J(name)}`);
+        await app.shot(`${out}/${frame}-${theme}-18-machine-long-sheet.png`);
+        await choose(machine["Studio server"], long);
+        cmd(app.hub, "node.rename", { node: machine["Studio server"], name: "Studio server" });
+        await app.until(`${chosen} === 'Studio server'`, 10_000);
       }
 
       // Signing one out asks first, saying which of the two MacBook Airs it is: from its page, and from its row on the phone.
@@ -175,7 +249,7 @@ for (const frame of only) {
       const NOTIFY = `[...document.querySelectorAll('.us-row')].filter((r) => r.dataset.detailKey?.startsWith('notify-device:'))`;
       await go("notifications", `${NOTIFY}.length === ${wanted.length}`);
       const lines = await app.run(`${NOTIFY}.map((r) => r.textContent)`);
-      const expected = [/^MacBook PromacOS 26, Chrome, this device/, /^iPhoneiOS 26, pill\.dev app, active now/, new RegExp(`^MacBook AirmacOS 26, Safari, last active ${gone.mins()}`), /^Mac minimacOS 26, Chrome, last active 3 d ago/, new RegExp(`^MacBook AirmacOS 15, Chrome, last active ${gone.weeks()}`), /^Studio iMacmacOS 14, Firefox(?!, )/];
+      const expected = [/^MacBook PromacOS 26, Chrome, this device/, /^iPhoneiOS 26, pill\.dev app, active now/, /^Studio screenUbuntu 24\.04, Firefox, active now/, new RegExp(`^MacBook AirmacOS 26, Safari, last active ${gone.mins()}`), /^Home screenUbuntu 24\.04, Chrome, last active 2 h ago/, /^Mac minimacOS 26, Chrome, last active 3 d ago/, new RegExp(`^MacBook AirmacOS 15, Chrome, last active ${gone.weeks()}`), /^Studio iMacmacOS 14, Firefox(?!, )/];
       assert.equal(lines.length, expected.length);
       expected.forEach((line, i) => assert.match(lines[i], line, `${frame} ${theme}: ${J(lines)}`));
       await app.run(`(${NOTIFY}[0].closest('section, .us-sec')?.scrollIntoView({ block: 'center' }), true)`);
@@ -189,31 +263,64 @@ for (const frame of only) {
     phone.close();
     await app.until(`${other} === 'Just now'`, 10_000);
     const left = await listed();
-    assert.deepEqual(left.map(([id]) => id), wanted.map(([id]) => id), "the last to leave stands first of those gone");
+    const [first, , up, ...rest] = wanted.map(([id]) => id);
+    assert.deepEqual(left.map(([id]) => id), [first, up, others.iphone.id, ...rest], "the last to leave stands first of those gone");
     phone = await line(app.hub, others.iphone.token);
     await app.until(`${other} === 'Active now'`, 10_000);
     phone.close();
+
+    // The demo has one member: another, as a second person signed in to the hub would be, whose `device` this is.
+    const ROBIN = "mem_01KDEM0SEC0ND0MEMBER000000";
+    const robins = async (device, role) => {
+      const db = new DatabaseSync(join(app.hub, "record.db"));
+      db.exec("PRAGMA busy_timeout = 5000");
+      const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(device).body);
+      const me = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(self).body).member;
+      const mine = db.prepare("SELECT * FROM r_member WHERE id = ?").get(me);
+      const theirs = { ...mine, id: ROBIN, body: J({ ...JSON.parse(mine.body), id: ROBIN, name: "Robin Example", role }) };
+      const columns = Object.keys(theirs);
+      db.prepare(`INSERT OR REPLACE INTO r_member (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...Object.values(theirs));
+      // The workspace is one's own: with it theirs, this page's member is no owner.
+      if (role === "owner") db.prepare("UPDATE r_member SET body = ? WHERE id = ?").run(J({ ...JSON.parse(mine.body), role: "member" }), me);
+      db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...row, member: ROBIN }), device);
+      db.close();
+      await app.restartHub();
+      return { me, name: JSON.parse(mine.body).name };
+    };
+
+    // The desktop app says which machine it is on: its own screen is linked to it once, and taken away it stays away.
+    if (frame === "desktop") {
+      const mine = () => rows(app.hub, "device").find((r) => r.id === self).node ?? null;
+      const until = async (what, ok) => {
+        for (const end = Date.now() + 15_000; !ok(); await wait(200)) assert.ok(Date.now() < end, what);
+      };
+      assert.equal(mine(), null, "a browser is never linked by itself");
+      const { identifier } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `globalThis.__pillHere = () => ${J(machine["Studio server"])};` });
+      await app.send("Page.reload");
+      await until("the desktop app's screen was never linked", () => mine() === machine["Studio server"]);
+      await app.until("Object.keys(localStorage).some((k) => k.startsWith('pill.device-node.'))", 10_000);
+      cmd(app.hub, "device.set_node", { device: self });
+      assert.equal(mine(), null);
+      await app.send("Page.reload");
+      await go(`devices/${self}`, `!!${value}`);
+      await wait(3_000);
+      assert.equal(mine(), null, "taken away, it stays away");
+      await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    }
 
     // On the phone: a long name and another member's device beside their values, and the list a new link's device joins.
     if (frame === "phone") {
       await go("devices", LIST_ANY);
       cmd(app.hub, "device.rename", { device: others.mins.id, name: "Studio MacBook Pro 16-inch by the window" });
-      // The demo has one member: another, as a second person signed in to the hub would be, whose device this is.
-      const member = "mem_01KDEM0SEC0ND0MEMBER000000";
+      // The Mac mini runs what the first MacBook Air does: given its name too (below), nothing but time tells them apart.
+      // Read again as the hub starts anew, in `robins`.
       const db = new DatabaseSync(join(app.hub, "record.db"));
       db.exec("PRAGMA busy_timeout = 5000");
-      const row = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(others.weeks.id).body);
-      const mine = db.prepare("SELECT * FROM r_member WHERE id = ?").get(row.member);
-      const theirs = { ...mine, id: member, body: J({ ...JSON.parse(mine.body), id: member, name: "Robin Example", role: "member" }) };
-      const columns = Object.keys(theirs);
-      db.prepare(`INSERT INTO r_member (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...Object.values(theirs));
-      db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...row, member }), others.weeks.id);
-      // The Mac mini runs what the first MacBook Air does: given its name too (below), nothing but time tells them apart.
       const mini = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(others.days.id).body);
       db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...mini, os: others.mins.os, client: others.mins.client }), others.days.id);
       db.close();
-      await app.restartHub();
-      cmd(app.hub, "member.rename", { member, name: "Robin Example Smith" });
+      await robins(others.weeks.id, "member");
+      cmd(app.hub, "member.rename", { member: ROBIN, name: "Robin Example Smith" });
       cmd(app.hub, "device.rename", { device: others.weeks.id, name: "MacBook Air" });
       for (const theme of ["dark", "light"]) {
         await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
@@ -250,6 +357,21 @@ for (const frame of only) {
       await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     }
+    // Another member's device, to one who is no owner: the machine it runs on is read, and nothing opens.
+    const { me, name: myName } = await robins(others.onup.id, "owner");
+    cmd(app.hub, "member.rename", { member: ROBIN, name: "Robin Example" });
+    cmd(app.hub, "member.rename", { member: me, name: myName });
+    cmd(app.hub, "device.rename", { device: others.onup.id, name: others.onup.name });
+    for (const theme of ["dark", "light"]) {
+      await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), dispatchEvent(new StorageEvent('storage', { key: 'pill.theme', newValue: ${J(theme)}, storageArea: localStorage })), true)`);
+      await go(`devices/${others.onup.id}`, `!!${rowOf("Paired by")} && ${chosen} === 'Studio server' && ${rowOf("Machine")}.tagName !== 'BUTTON'`);
+      const read = await app.run(`(() => { const r = ${rowOf("Machine")}; r.click(); return { opens: r.matches('button, [role=button], a') || !!r.closest('button, a') || !!r.querySelector('button, a'), active: ${value}.querySelector('.u-set-v').textContent }; })()`);
+      assert.deepEqual(read, { opens: false, active: "Active now" }, `${frame} ${theme}`);
+      await wait(500);
+      assert.equal(await app.run("!!document.querySelector('.u-sheet')"), false, "nothing opens");
+      await app.shot(`${out}/${frame}-${theme}-19-machine-read-only.png`);
+    }
+
     // The hub replaced by one that does not say it keeps this (an older one, say) while this page holds the other
     // device as connected: nothing is said of any but this one, as before.
     phone = await line(app.hub, others.iphone.token);
@@ -260,6 +382,7 @@ for (const frame of only) {
     const older = await listed();
     assert.deepEqual([older[0], ...new Set(older.slice(1).map(([, text]) => text))], [[self, "Now"], ""], J(older));
     await go(`devices/${others.mins.id}`, "[...document.querySelectorAll('.u-set-danger button')].some((b) => b.textContent.startsWith('Sign out'))");
+    assert.equal(await app.run(`!!${rowOf("Machine")}`), false, "an older hub: no machine to say");
     await app.run("([...document.querySelectorAll('.u-set-danger button')].find((b) => b.textContent.startsWith('Sign out')).click(), true)");
     await app.until("!!document.querySelector('.u-confirm .u-sheet-d')", 10_000);
     assert.deepEqual(await app.run("[...document.querySelectorAll('.u-confirm .u-sheet-d')].map((p) => p.textContent)"), ["macOS 26, Safari", UNDO], "an older hub: what it runs alone");

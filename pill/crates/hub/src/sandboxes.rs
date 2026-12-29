@@ -195,7 +195,8 @@ pub struct Described {
 /// The optional options of `create` a plugin may say it takes. A heavy job
 /// passes `project` and `ttl`, `from` when it names a warm base, and
 /// `isolated` and `inbound` (the provider's most closed mode) wherever the
-/// plugin takes them, `ephemeral` unless it keeps its sandbox, v1.2 `size`,
+/// plugin takes them, `ephemeral` when its sandbox goes without background
+/// snapshots (one it does not keep, or `snapshots: false`), v1.2 `size`,
 /// `vcpu`, `ram_gb` and `gpu` when it asks them, and v1.3 `os` for a macOS
 /// job ([`JobRun::create_args`]); a thread's sandbox as it asks
 /// ([`thread_create_args`]), never sized, never macOS and never ephemeral.
@@ -3628,8 +3629,12 @@ impl JobRun {
     /// (`from`); and, wherever the plugin takes them, none of the provider
     /// account's environment (`--isolated`) and the provider's most closed
     /// inbound mode (`--inbound`), so no job's sandbox holds its creator's
-    /// logins or is open to all; and, unless the job keeps it,
-    /// `--ephemeral`: it is destroyed as the job ends. A warm base or a
+    /// logins or is open to all; and `--ephemeral` where it goes without
+    /// background snapshots ([`pill_proto::JobSandbox::without_snapshots`]):
+    /// one destroyed as the job ends, or one kept with `snapshots: false`. A
+    /// plugin that does not declare `ephemeral` offers no such switch: the
+    /// flag is left out there, never refused, so a job still moves on to it,
+    /// and whether it takes snapshots is its own affair. A warm base or a
     /// time to live asked of a plugin that cannot keep it is refused, never
     /// left out: the sandbox would not be the one asked for.
     pub fn create_args(&self) -> Result<Vec<String>, String> {
@@ -3657,9 +3662,11 @@ impl JobRun {
         if takes("isolated") {
             args.push("--isolated".into());
         }
-        // Never for one it keeps: that one may stop and be resumed, which
-        // needs the snapshots an ephemeral sandbox goes without.
-        if !self.asked.keep && takes("ephemeral") {
+        // Not for one it keeps, unless asked (`snapshots: false`): that one
+        // may stop and be resumed, which needs the snapshots an ephemeral
+        // sandbox goes without. Never refused of a plugin that takes no
+        // `ephemeral`: the job may still move to any provider.
+        if self.asked.without_snapshots() && takes("ephemeral") {
             args.push("--ephemeral".into());
         }
         if let Some(mode) = self.closed_inbound.as_ref().filter(|_| takes("inbound")) {
@@ -9935,10 +9942,11 @@ esac
     }
 
     /// A sandbox destroyed as its job ends is made `--ephemeral`, only by a
-    /// plugin that takes it. One the job keeps never is (it may stop and be
-    /// resumed), nor a thread's own or a warm base's staging.
+    /// plugin that takes it. One the job keeps is not (it may stop and be
+    /// resumed) unless it says `snapshots: false`; a thread's own or a warm
+    /// base's staging never is.
     #[test]
-    fn only_a_sandbox_destroyed_with_its_job_is_ephemeral() {
+    fn only_a_jobs_sandbox_without_snapshots_is_ephemeral() {
         let said = |args: Vec<String>| args.iter().filter(|a| *a == "--ephemeral").count();
         let all: Vec<String> = CREATE_OPTIONS.iter().map(|o| (*o).to_owned()).collect();
         let mut run = job_run(Path::new("/opt/mock/pill-sandbox-mock"), "true", pill_proto::JobSandbox::default());
@@ -9953,6 +9961,19 @@ esac
         run.create = all.clone();
         run.asked.keep = true;
         assert_eq!(said(run.create_args().unwrap()), 0, "a kept one may be resumed");
+        // What `snapshots` says decides, kept or not; a plugin that takes no
+        // `ephemeral` makes the same sandbox either way, never a refusal.
+        let none: Vec<String> = all.iter().filter(|o| *o != "ephemeral").cloned().collect();
+        for (keep, snapshots, times) in [(false, None, 1), (true, None, 0), (true, Some(false), 1), (false, Some(false), 1), (true, Some(true), 0), (false, Some(true), 0)] {
+            run.asked.keep = keep;
+            run.asked.snapshots = snapshots;
+            run.create = all.clone();
+            let with = run.create_args().unwrap();
+            assert_eq!(said(with.clone()), times, "keep {keep}, snapshots {snapshots:?}");
+            run.create = none.clone();
+            let without = run.create_args().unwrap();
+            assert_eq!(without, with.into_iter().filter(|a| a != "--ephemeral").collect::<Vec<_>>(), "keep {keep}, snapshots {snapshots:?}");
+        }
         let thread = ThreadSandbox { thread: "thr_1".into(), isolated: true, ..Default::default() };
         let staging = ThreadSandbox { ttl: Some(3_600), from: Some("rust-warm".into()), ..thread.clone() };
         for asked in [thread, staging] {

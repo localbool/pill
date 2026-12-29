@@ -140,7 +140,7 @@ async function suite(label, frameScript) {
     assert.throws(() => vm.runInContext('"use strict"; window.pill.call = () => 1', w.ctx));
     assert.equal(vm.runInContext("window.pill", w.ctx), w.pill);
     assert.equal(w.pill.kit, 1);
-    assert.equal(w.pill.icons.length, 27, "24, the wiki pin's book-open, and Built-In Views' shield and message");
+    assert.equal(w.pill.icons.length, 81, "the 27 a View's row may wear, and kit 3's 54");
     assert.ok(w.defined.has("pill-icon"), "<pill-icon> is defined");
     for (const fn of ["ready", "dirty", "saved", "call", "open", "menu", "confirm", "select", "toast"]) assert.equal(typeof w.pill[fn], "function", fn);
     for (const [ns, fns] of Object.entries({ data: ["list", "subscribe"], files: ["list", "read", "pick"], actions: ["cached", "run", "subscribe"], store: ["get", "set", "delete", "subscribe"], export: ["csv"], clipboard: ["write"], route: ["get", "set", "subscribe"], charts: ["bar", "stackedBar", "line", "sparkline", "render", "readout", "format"], ui: ["virtualTable", "kanban", "num"] }))

@@ -23,6 +23,9 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush
 import type { JSX } from "@solidjs/web";
 import { isMachine } from "@pill/sync";
 import type { Row, TerminalSessionInfo } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
+import type { Key } from "../i18n/types";
 import { isImeComposing } from "../kit/ime";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { Empty } from "../kit/States";
@@ -51,7 +54,7 @@ import { openAt, reuseAsked, reuseDone } from "./projectTarget";
 import type { Pane } from "./pane";
 import { TerminalView } from "./TerminalView";
 import type { ViewApi } from "./TerminalView";
-import { NODE_TOO_OLD, NOT_FOUND, REMOTE_OFF, isAway, reasonOf, wordOf } from "./reasons";
+import { NODE_TOO_OLD, NOT_FOUND, REMOTE_OFF, both, isAway, reasonOf, sandboxNamed, wordOf } from "./reasons";
 import { LostSandboxes, nodesAway, readSandboxes } from "./sandboxes";
 import type { TerminalSandbox } from "./sandboxes";
 import { exitOf } from "./pane";
@@ -79,22 +82,26 @@ export interface Target {
   facts?: string[];
 }
 
-const KIND_WORD: Record<Target["kind"], string> = { machine: "Machine", cloud: "Cloud node", sandbox: "Cloud sandbox" };
+const KIND_WORD = { machine: "terminal.screen.machine", cloud: "terminal.screen.cloudNode", sandbox: "terminal.screen.cloudSandbox" } as const satisfies Record<Target["kind"], Key>;
 /** Over the places of each kind, where more than one kind is listed. */
-const KIND_HEAD: Record<Target["kind"], string> = { machine: "Machines", cloud: "Cloud nodes", sandbox: "Cloud sandboxes" };
+const KIND_HEAD = { machine: "terminal.screen.machines", cloud: "terminal.screen.cloudNodes", sandbox: "terminal.screen.cloudSandboxes" } as const satisfies Record<Target["kind"], Key>;
 const KIND_ICON: Record<Target["kind"], string> = { machine: "i-laptop", cloud: "i-server", sandbox: "i-cloud" };
+/** A new terminal at a place, and one closed, as their buttons are said aloud. */
+const newAt = (at: Target): string => t(at.kind === "sandbox" ? "terminal.screen.newInSandbox" : "terminal.screen.newOn", { name: at.name });
+const closeWord = (): string => t("terminal.screen.close");
+const closeSays = (name: string): string => t("terminal.screen.closeOne", { name });
 
 /**
  * Every place a terminal can start, in the picker's order: the node rows Health says are online, and the threads'
  * sandboxes a terminal can be opened in now, each by its link's own id (one with a node row too is listed once).
  */
 export function targetsOf(nodes: readonly Row[], online: (n: Row) => boolean, sandboxes: readonly TerminalSandbox[] = []): Target[] {
-  const out: Target[] = sandboxes.filter((s) => s.open).map((s) => ({ node: s.node, name: s.name, kind: "sandbox", watchOnly: false, facts: s.facts }));
+  const out: Target[] = sandboxes.filter((s) => s.open).map((s) => ({ node: s.node, name: sandboxNamed(s.name), kind: "sandbox", watchOnly: false, facts: s.facts }));
   const listed = new Set(sandboxes.map((s) => s.node));
   for (const n of nodes) {
     if (n.revoked || !online(n) || listed.has(str(n.id))) continue;
     const kind: Target["kind"] = isMachine(n) ? "machine" : n.agent_managed ? "cloud" : str(n.sandbox) ? "sandbox" : "machine";
-    out.push({ node: str(n.id), name: str(n.name) || KIND_WORD[kind], kind, watchOnly: kind === "machine" && !n.remote_commands });
+    out.push({ node: str(n.id), name: str(n.name) || t(KIND_WORD[kind]), kind, watchOnly: kind === "machine" && !n.remote_commands });
   }
   const rank = { machine: 0, cloud: 1, sandbox: 2 } as const;
   return out.sort((a, b) => rank[a.kind] - rank[b.kind] || a.name.localeCompare(b.name));
@@ -103,9 +110,10 @@ export function targetsOf(nodes: readonly Row[], online: (n: Row) => boolean, sa
 /** Each place with what the last list said of its machine (`terminalList`'s notes); one that is ready comes first. */
 export function targetsNoted(targets: readonly Target[], notes: readonly { node: string; reason: string }[]): Target[] {
   const said = new Map(notes.map((n) => [n.node, n.reason]));
+  const silent = t("terminal.reason.noAnswer");
   const out = targets.map((t): Target => {
     const reason = said.get(t.node);
-    if (reason !== undefined) return { ...t, tooOld: reason.includes(NODE_TOO_OLD), note: wordOf(reason, "No answer") };
+    if (reason !== undefined) return { ...t, tooOld: reason.includes(NODE_TOO_OLD), note: wordOf(reason, silent) };
     return t.watchOnly ? { ...t, note: wordOf(REMOTE_OFF, "") } : t;
   });
   return [...out.filter((t) => !t.note), ...out.filter((t) => t.note)];
@@ -114,7 +122,7 @@ export function targetsNoted(targets: readonly Target[], notes: readonly { node:
 /** The places of each kind, under its name (`head`: none over machines alone). */
 export function targetGroups(targets: readonly Target[]): { kind: Target["kind"]; head: string; targets: Target[] }[] {
   const kinds = (["machine", "cloud", "sandbox"] as const).filter((k) => targets.some((t) => t.kind === k));
-  return kinds.map((kind) => ({ kind, head: kinds.length > 1 || kind !== "machine" ? KIND_HEAD[kind] : "", targets: targets.filter((t) => t.kind === kind) }));
+  return kinds.map((kind) => ({ kind, head: kinds.length > 1 || kind !== "machine" ? t(KIND_HEAD[kind]) : "", targets: targets.filter((t) => t.kind === kind) }));
 }
 
 /** The first `most` places, half of them at least left to the sandboxes where there are both: many machines never hide every sandbox. */
@@ -269,7 +277,7 @@ export function TerminalScreen(): JSX.Element {
   /** What a machine or sandbox refused: its name over the word for why, as its row in the picker reads. Never the word alone, which the terminal on screen would seem to say. */
   const refused = (node: string, reason: string, action?: ToastAction, id?: string): void => {
     const [name, word] = [nodeName(node), wordOf(reason, reason)];
-    toast({ ...(id ? { id } : {}), text: name, subtitle: word, heard: `${name}, ${word}`, tone: "fault", ...(action ? { action } : {}) });
+    toast({ ...(id ? { id } : {}), text: name, subtitle: word, heard: both(name, word), tone: "fault", ...(action ? { action } : {}) });
   };
   /**
    * A new shell on `node`, then shown: its address in place of the one it was asked at (`replace`), or after it
@@ -301,10 +309,10 @@ export function TerminalScreen(): JSX.Element {
       // An address that names no terminal has nothing to show once none could start there: it is left behind.
       const bare = stayed() && !untrack(screen).session && !!untrack(screen).node;
       if (!reason.includes(REMOTE_OFF)) {
-        refused(node, reason, reason.includes(NODE_TOO_OLD) ? { label: "Updates", run: updates } : undefined);
+        refused(node, reason, reason.includes(NODE_TOO_OLD) ? { label: t("terminal.screen.updates"), run: updates } : undefined);
         if (bare) replacePlace({ project: null, screen: { kind: "terminal" } });
       } else if (stayed() && how !== "beside") remoteSettings(node, bare);
-      else refused(node, reason, { label: "Turn on", run: () => remoteSettings(node) });
+      else refused(node, reason, { label: t("terminal.screen.turnOn"), run: () => remoteSettings(node) });
       return null;
     } finally {
       setOpening("");
@@ -509,8 +517,8 @@ export function TerminalScreen(): JSX.Element {
         <input
           ref={(el) => (findInput = el)}
           class="tm-find-i"
-          aria-label="Find in terminal"
-          placeholder="Find"
+          aria-label={t("terminal.screen.findIn")}
+          placeholder={t("terminal.screen.find")}
           autocomplete="off"
           autocapitalize="off"
           enterkeyhint="search"
@@ -535,24 +543,24 @@ export function TerminalScreen(): JSX.Element {
       </span>
       <Show when={phone()}>{closeFindB()}</Show>
       <span class="tm-find-g">
-        <button type="button" class="tm-find-t" aria-label="Match case" title="Match case" aria-pressed={findCase() ? "true" : "false"} onClick={() => {
+        <button type="button" class="tm-find-t" aria-label={t("terminal.screen.matchCase")} title={t("terminal.screen.matchCase")} aria-pressed={findCase() ? "true" : "false"} onClick={() => {
             const on = !findCase();
             setFindCase(on);
             findGo(false, { caseSensitive: on });
           }}>
           Aa
         </button>
-        <button type="button" class="tm-find-t" aria-label="Regular expression" title="Regular expression" aria-pressed={findRegex() ? "true" : "false"} onClick={() => {
+        <button type="button" class="tm-find-t" aria-label={t("terminal.screen.regex")} title={t("terminal.screen.regex")} aria-pressed={findRegex() ? "true" : "false"} onClick={() => {
             const on = !findRegex();
             setFindRegex(on);
             findGo(false, { regex: on });
           }}>
           .*
         </button>
-        <button type="button" class="tm-find-b" aria-label="Previous match" title="Previous match" onClick={() => findGo(true)}>
+        <button type="button" class="tm-find-b" aria-label={t("terminal.screen.previousMatch")} title={t("terminal.screen.previousMatch")} onClick={() => findGo(true)}>
           <Ic i="i-upc" class="u-ic" />
         </button>
-        <button type="button" class="tm-find-b" aria-label="Next match" title="Next match" onClick={() => findGo(false)}>
+        <button type="button" class="tm-find-b" aria-label={t("terminal.screen.nextMatch")} title={t("terminal.screen.nextMatch")} onClick={() => findGo(false)}>
           <Ic i="i-down" class="u-ic" />
         </button>
       </span>
@@ -560,20 +568,20 @@ export function TerminalScreen(): JSX.Element {
     </div>
   );
   const closeFindB = () => (
-    <button type="button" class="tm-find-b" aria-label="Close find" title="Close find" onClick={closeFind}>
+    <button type="button" class="tm-find-b" aria-label={t("terminal.screen.closeFind")} title={t("terminal.screen.closeFind")} onClick={closeFind}>
       <Ic i="i-x" class="u-ic" />
     </button>
   );
   /** The type size, in the bar or in the deck. */
   const sizeSeg = () => (
-    <span class="tm-seg" role="group" aria-label="Type size">
-      <button type="button" class="tm-seg-b" aria-label="Smaller type" title="Smaller type" onClick={() => font(-1)}>
+    <span class="tm-seg" role="group" aria-label={t("terminal.screen.typeSize")}>
+      <button type="button" class="tm-seg-b" aria-label={t("terminal.screen.smallerType")} title={t("terminal.screen.smallerType")} onClick={() => font(-1)}>
         <Ic i="i-minus" class="u-ic" />
       </button>
-      <button type="button" class="tm-seg-b tm-seg-v num" aria-label={`Type size ${fontPct()}%, reset`} title="Reset type size" onClick={() => font(0)}>
+      <button type="button" class="tm-seg-b tm-seg-v num" aria-label={t("terminal.screen.typeSizeReset", { n: String(fontPct()) })} title={t("terminal.screen.resetTypeSize")} onClick={() => font(0)}>
         {fontPct()}%
       </button>
-      <button type="button" class="tm-seg-b" aria-label="Larger type" title="Larger type" onClick={() => font(1)}>
+      <button type="button" class="tm-seg-b" aria-label={t("terminal.screen.largerType")} title={t("terminal.screen.largerType")} onClick={() => font(1)}>
         <Ic i="i-plus" class="u-ic" />
       </button>
     </span>
@@ -636,7 +644,7 @@ export function TerminalScreen(): JSX.Element {
     name: nodeName,
     toast: (o, pastesInto) => void (alive && clipToast(o, pastesInto)),
     refused: (node, reason) =>
-      void (alive && ((pasteFor = ""), refused(node, reason, reason.includes(NODE_TOO_OLD) ? { label: "Updates", run: updates } : reason.includes(REMOTE_OFF) ? { label: "Turn on", run: () => remoteSettings(node) } : undefined, CLIPBOARD_TOAST))),
+      void (alive && ((pasteFor = ""), refused(node, reason, reason.includes(NODE_TOO_OLD) ? { label: t("terminal.screen.updates"), run: updates } : reason.includes(REMOTE_OFF) ? { label: t("terminal.screen.turnOn"), run: () => remoteSettings(node) } : undefined, CLIPBOARD_TOAST))),
     asking: (on) => void (alive && setAskingClip(on)),
     unavailable: (node) => void (alive && setNoClipboard((was) => new Set([...was, node]))),
   });
@@ -648,14 +656,14 @@ export function TerminalScreen(): JSX.Element {
     // Asked from the desktop's bar: the keyboard goes back to the shell, as after Clear.
     if (!byFinger()) api()?.focus();
   };
-  const pasteFailed = (reason: "blocked" | "empty") => clipToast({ text: reason === "empty" ? "Clipboard empty" : "Clipboard blocked", ...(reason === "blocked" ? { tone: "fault" as const } : {}) });
+  const pasteFailed = (reason: "blocked" | "empty") => clipToast({ text: t(reason === "empty" ? "terminal.reason.clipboardEmpty" : "terminal.reason.clipboardBlocked"), ...(reason === "blocked" ? { tone: "fault" as const } : {}) });
   /** Copied by a press here: said where it could not be. */
   const copyHere = async (text: string): Promise<boolean> => {
     const ok = await copyText(text);
-    if (!ok) clipToast({ text: text ? "Clipboard blocked" : "Screen empty", ...(text ? { tone: "fault" as const } : {}) });
+    if (!ok) clipToast({ text: t(text ? "terminal.reason.clipboardBlocked" : "terminal.screen.screenEmpty"), ...(text ? { tone: "fault" as const } : {}) });
     return ok;
   };
-  const copyScreen = () => void copyHere(api()?.screenText() ?? "").then((ok) => ok && clipToast({ text: "Screen copied", icon: "i-copy" }));
+  const copyScreen = () => void copyHere(api()?.screenText() ?? "").then((ok) => ok && clipToast({ text: t("terminal.screen.screenCopied"), icon: "i-copy" }));
 
   // ------------------------------------------------------------------ closing
   const [ending, setEnding] = createSignal<CloseAsk<TerminalSessionInfo> | null>(null, { ownedWrite: true });
@@ -704,10 +712,10 @@ export function TerminalScreen(): JSX.Element {
   const askFacts = (a: CloseAsk<TerminalSessionInfo> | null): [string, string][] => {
     if (!a) return [];
     return [
-      ["Program", programOf(a.t)],
-      ["Status", a.running ? "Running" : "Unknown"],
-      ["Folder", a.t.cwd || "~"],
-      [isSandboxNode(a.t.node) ? "Sandbox" : "Machine", nodeName(a.t.node)],
+      [t("terminal.screen.program"), programOf(a.t)],
+      [t("terminal.screen.status"), t(a.running ? "terminal.screen.running" : "terminal.screen.unknown")],
+      [t("terminal.screen.folder"), a.t.cwd || "~"],
+      [t(isSandboxNode(a.t.node) ? "terminal.screen.sandbox" : "terminal.screen.machine"), nodeName(a.t.node)],
     ];
   };
   const facts = (rows: () => [string, string][]) => (
@@ -783,7 +791,7 @@ export function TerminalScreen(): JSX.Element {
         data-kind={t().kind}
         data-node={t().node}
         data-note={t().note ? "" : undefined}
-        aria-label={[t().kind === "sandbox" ? `New terminal in ${t().name}, ${KIND_WORD.sandbox}` : `New terminal on ${t().name}`, ...words()].join(", ")}
+        aria-label={[newAt(t()), ...words()].reduce(both)}
         onClick={press}
       >
         <Ic i={KIND_ICON[t().kind]} class="u-ic" />
@@ -797,7 +805,7 @@ export function TerminalScreen(): JSX.Element {
     <div class="tm-groups">
       <For each={targetGroups(list())} keyed={(g) => g.kind}>
         {(g) => (
-          <div class="tm-group" role="group" aria-label={KIND_HEAD[g().kind]}>
+          <div class="tm-group" role="group" aria-label={t(KIND_HEAD[g().kind])}>
             <Show when={g().head}>
               <span class="tm-group-h" aria-hidden="true">
                 {g().head}
@@ -823,6 +831,7 @@ export function TerminalScreen(): JSX.Element {
     // Read once, untracked: the list changing (a status, a pane's own subscribe) must never make the pane again.
     return untrack(t) ? pane(k, t) : null;
   };
+  const inputLost = () => toast({ id: "terminal-input", text: t("terminal.screen.inputNotSent"), tone: "fault" });
   const pane = (k: string, t: () => TerminalSessionInfo) => (
     <TerminalView
       session={t()}
@@ -851,7 +860,7 @@ export function TerminalScreen(): JSX.Element {
         const gone = t() as TerminalSessionInfo | undefined;
         if (gone && reason.includes(NOT_FOUND)) forget(gone);
       }}
-      onInputLost={() => toast({ id: "terminal-input", text: "Input not sent", tone: "fault" })}
+      onInputLost={inputLost}
       onSelection={(text) => void ((text || untrack(selection).key === k) && setSelection({ key: k, text }))}
       onPasteFailed={pasteFailed}
       onStands={(p) => setStands((was) => ({ ...was, [k]: p }))}
@@ -862,7 +871,7 @@ export function TerminalScreen(): JSX.Element {
 
   return (
     <div class="main tm-host" ref={(el) => (root = el)} data-coarse={coarse() ? "" : undefined} data-phone={phone() ? "" : undefined}>
-      <section class="u-page tm-page" data-layout="full" aria-label="Terminal">
+      <section class="u-page tm-page" data-layout="full" aria-label={t("terminal.screen.title")}>
         <header class="u-bar tm-bar">
           <ScreenTrail />
           <Show
@@ -870,19 +879,19 @@ export function TerminalScreen(): JSX.Element {
             fallback={
               <div class="u-bar-who tm-who">
                 <h1 class="u-bar-t" tabindex={-1}>
-                  Terminal
+                  {t("terminal.screen.title")}
                 </h1>
               </div>
             }
           >
             <div class="u-bar-who tm-who">
-              <h1 class="sr">Terminal</h1>
+              <h1 class="sr">{t("terminal.screen.title")}</h1>
               <button type="button" class="tm-sess" aria-haspopup="dialog" onClick={() => (reach(), setSessionSheet(true))}>
                 {/* On a phone a terminal's words stand alone: the mark only took the folder's room. */}
                 <Show when={!phone() || !active()}>
                   <Ic i="i-term" class="u-ic" />
                 </Show>
-                <Show when={active()} fallback={<span class="one">Terminal</span>}>
+                <Show when={active()} fallback={<span class="one">{t("terminal.screen.title")}</span>}>
                   {(t) => tabWords(t)}
                 </Show>
                 <Show when={sessions().length > 1}>
@@ -899,7 +908,7 @@ export function TerminalScreen(): JSX.Element {
               <Show
                 when={finding() && !findAtFoot()}
                 fallback={
-                  <button type="button" class="tm-tool" aria-label="Find" title={apple ? "Find (⌘F)" : "Find (Ctrl+Shift+F)"} aria-pressed={finding() ? "true" : "false"} onClick={() => (finding() ? closeFind() : openFind())}>
+                  <button type="button" class="tm-tool" aria-label={t("terminal.screen.find")} title={t(apple ? "terminal.screen.findApple" : "terminal.screen.findCtrl")} aria-pressed={finding() ? "true" : "false"} onClick={() => (finding() ? closeFind() : openFind())}>
                     <Ic i="i-search" class="u-ic" />
                   </button>
                 }
@@ -907,18 +916,18 @@ export function TerminalScreen(): JSX.Element {
                 {findBar()}
               </Show>
               <Show when={splitFits()}>
-                <button type="button" class="tm-tool" aria-label="Split" title="Split" aria-pressed={split() ? "true" : "false"} onClick={toggleSplit}>
+                <button type="button" class="tm-tool" aria-label={t("terminal.screen.split")} title={t("terminal.screen.split")} aria-pressed={split() ? "true" : "false"} onClick={toggleSplit}>
                   <Ic i="i-beside" class="u-ic" />
                 </button>
               </Show>
               <Show when={toolsInBar()}>
                 <Show when={clipboardOffered()}>
                   <button type="button" class="tm-tool tm-tool-w" aria-busy={asking() ? "true" : undefined} onClick={getClipboard}>
-                    Get clipboard
+                    {t("terminal.screen.getClipboard")}
                   </button>
                 </Show>
                 <button type="button" class="tm-tool tm-tool-w" onClick={clearScreen}>
-                  Clear
+                  {t("terminal.screen.clear")}
                 </button>
                 {sizeSeg()}
               </Show>
@@ -929,7 +938,7 @@ export function TerminalScreen(): JSX.Element {
         {/* Tabs: on a desktop and an iPad with a pointer; a finger has the session pill and its sheet. None open, the page
             itself says where one can start, and holds no empty row of them (unless there are more places than it shows). */}
         <Show when={!byFinger() && (sessions().length > 0 || targets().length > STARTS_MOST)}>
-          <nav class="tm-tabs" aria-label="Terminals">
+          <nav class="tm-tabs" aria-label={t("terminal.screen.terminals")}>
             {/* These scroll sideways on purpose (layout-lint's data-scroll-x). */}
             <div class="tm-tabs-l" role="tablist" data-scroll-x="">
               <For each={sessions()} keyed={(t) => keyOf(t)}>
@@ -946,7 +955,7 @@ export function TerminalScreen(): JSX.Element {
                         </Show>
                         {tabWords(t)}
                       </button>
-                      <button type="button" class="tm-tab-x" aria-label={`Close ${tabLabel(t())}`} title="Close" onClick={() => void closer.want(t())}>
+                      <button type="button" class="tm-tab-x" aria-label={closeSays(tabLabel(t()))} title={closeWord()} onClick={() => void closer.want(t())}>
                         <Ic i="i-x" class="u-ic" />
                       </button>
                     </span>
@@ -956,7 +965,7 @@ export function TerminalScreen(): JSX.Element {
             </div>
             <Show when={targets().length > 0}>
               <span class="tm-new-w" onPointerEnter={reach} onFocusIn={reach}>
-                <Menu label="New terminal" triggerClass="tm-new" trigger={<><Ic i="i-plus" class="u-ic" /><span>New terminal</span></>} groups={pickGroups()} onSelect={pick} align="end" />
+                <Menu label={t("terminal.screen.newTerminal")} triggerClass="tm-new" trigger={<><Ic i="i-plus" class="u-ic" /><span>{t("terminal.screen.newTerminal")}</span></>} groups={pickGroups()} onSelect={pick} align="end" />
               </span>
             </Show>
           </nav>
@@ -972,21 +981,21 @@ export function TerminalScreen(): JSX.Element {
                 <span class="tm-chip" data-tone="busy">
                   <Ic i="i-term" class="u-ic" />
                   <span>{nodeName(opening())}</span>
-                  <span class="tm-chip-q">Opening</span>
+                  <span class="tm-chip-q">{t("terminal.screen.opening")}</span>
                 </span>
               </div>
             </Match>
             <Match when={!active() && targets().length === 0 && sessions().length === 0}>
               <Empty
                 icon="i-term"
-                title="No machine online"
+                title={t("terminal.screen.noMachine")}
                 actions={
                   <>
                     <button type="button" class="tm-pill" onClick={() => go(settingsAt("places"))}>
-                      Places
+                      {t("terminal.screen.places")}
                     </button>
                     <button type="button" class="tm-pill" onClick={() => go(settingsAt("places", "sandboxes"))}>
-                      Sandboxes
+                      {t("terminal.screen.sandboxes")}
                     </button>
                   </>
                 }
@@ -995,7 +1004,7 @@ export function TerminalScreen(): JSX.Element {
             <Match when={!active()}>
               <Empty
                 icon="i-term"
-                title="No terminal open"
+                title={t("terminal.screen.noTerminal")}
                 actions={starts(() => startsShown(targets(), STARTS_MOST), (t) => pick(t.node))}
               />
             </Match>
@@ -1044,8 +1053,8 @@ export function TerminalScreen(): JSX.Element {
           />
         </Show>
       </section>
-      <Sheet open={sessionSheet()} title="Terminals" onClose={() => setSessionSheet(false)} class="tm-sheet">
-        <ul class="tm-sheet-l" aria-label="Open terminals">
+      <Sheet open={sessionSheet()} title={t("terminal.screen.terminals")} onClose={() => setSessionSheet(false)} class="tm-sheet">
+        <ul class="tm-sheet-l" aria-label={t("terminal.screen.openTerminals")}>
           <For each={sessions()} keyed={(t) => keyOf(t)}>
             {(t) => (
               <li class="tm-sheet-r" data-on={keyOf(t()) === activeKey() ? "" : undefined}>
@@ -1056,7 +1065,7 @@ export function TerminalScreen(): JSX.Element {
                     <span class="tm-chip num">{exitOf({ code: t().exit_code ?? null }).word}</span>
                   </Show>
                 </button>
-                <button type="button" class="tm-tab-x" data-tip="Close" aria-label={`Close ${tabLabel(t())}`} onClick={() => void closer.want(t())}>
+                <button type="button" class="tm-tab-x" data-tip={closeWord()} aria-label={closeSays(tabLabel(t()))} onClick={() => void closer.want(t())}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </li>
@@ -1064,14 +1073,14 @@ export function TerminalScreen(): JSX.Element {
           </For>
         </ul>
         <Show when={targets().length > 0}>
-          <h3 class="tm-sheet-h">New terminal</h3>
+          <h3 class="tm-sheet-h">{t("terminal.screen.newTerminal")}</h3>
           {starts(targets, (t) => (setSessionSheet(false), pick(t.node)))}
         </Show>
       </Sheet>
-      <Confirm open={!!ending()} title="Close terminal?" lead="" ok="Close" danger busy={closing()} onOk={() => closer.yes()} onCancel={() => closer.cancel()}>
+      <Confirm open={!!ending()} title={t("terminal.screen.closeAsk")} lead="" ok={t("terminal.screen.close")} danger busy={closing()} onOk={() => closer.yes()} onCancel={() => closer.cancel()}>
         {facts(() => askFacts(ending()))}
       </Confirm>
-      <Confirm open={!!restarting()} title="Restart terminal?" lead="" ok="Restart" danger onOk={() => restarter.yes()} onCancel={() => restarter.cancel()}>
+      <Confirm open={!!restarting()} title={t("terminal.screen.restartAsk")} lead="" ok={t("terminal.screen.restart")} danger onOk={() => restarter.yes()} onCancel={() => restarter.cancel()}>
         {facts(() => askFacts(restarting()))}
       </Confirm>
     </div>

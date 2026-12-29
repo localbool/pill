@@ -7,7 +7,7 @@
 //     staging folder (`pill-share-inbox`) are the same numbers on all three sides.
 //   - The native-only keys (`share.pending`, `share.targets`, `share.intent`) never reach the web's vault.
 //   - iOS: a declarative activation rule (never TRUEPREDICATE), Safari's preprocessing kept, no `openURL` (or any way of
-//     opening Pill) from the extension, App Intents for iOS 16 with `\(.applicationName)` phrases, no Speech.
+//     opening Pill) from the extension, App Intents with `\(.applicationName)` phrases, no Speech.
 //   - Android: `ShareTargetActivity` takes SEND and SEND_MULTIPLE of the four kinds, `MainActivity` no longer does, R8
 //     keeps it, and it applies the orientation lock.
 //   - `pill://intent/*` and `pill://share` are never notification links, on any side.
@@ -145,7 +145,7 @@ test("iOS: the share extension's activation rule is declarative and its sheet ne
   noMatch(sheet + design, /D8D8D1/i, "no border tone");
 });
 
-test("iOS: App Intents for iOS 16, opened in the app, with phrases naming the app; no Speech anywhere", () => {
+test("iOS: App Intents, opened in the app, with phrases naming the app; no Speech anywhere", () => {
   const dir = "ios/App/App/AppIntents";
   assert.ok(existsSync(join(MOBILE, dir)), dir);
   const src = swiftUnder(dir);
@@ -161,8 +161,7 @@ test("iOS: App Intents for iOS 16, opened in the app, with phrases naming the ap
   const phrases = [...src.matchAll(/"([^"\n]*\\\([^"\n]*)"/g)].map((m) => m[1]).filter((p) => /applicationName|\\\(\\\.\$/.test(p));
   assert.ok(phrases.length >= 3, "phrases");
   for (const p of phrases) match(p, /\\\(\.applicationName\)/, p);
-  // iOS 17-only API only behind #available (or not at all), and the prompt never in a link.
-  if (/shortcutTileColor/.test(code)) match(code, /#available\s*\(\s*iOS\s+17/);
+  // The prompt is never in a link.
   noMatch(src, /intent\/ask\?[^"]*prompt=/);
   match(code, /\bIntentHandoff\b/);
   // No speech recognition: not in the app's sources, not in its Info.plist.
@@ -375,7 +374,6 @@ test("round 2: no SF Symbols, Material icons, borders, mid-dots, capitals for ki
     noMatch(src, /\u00B7/, `${f}: a mid-dot`);
     noMatch(src, /"(IMAGE|PDF|AUDIO|FILE|URL|TEXT)"/, `${f}: a kind in capitals`);
     noMatch(src, /FF4019|FF5A33|F23A13|FF7A55|D2300B/i, `${f}: orange outside Glossy Buddy`);
-    noMatch(code, /UnevenRoundedRectangle/, `${f}: not on iOS 16.0`);
     noMatch(src, /✓/, `${f}: a tick`);
   }
 });

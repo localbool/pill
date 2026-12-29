@@ -6,6 +6,8 @@
 
 import { WIDEST_FRAGMENT, base64Cost } from "../../../sync/src/pace.js";
 import type { OnProgress } from "../files/progress";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 /** The size of one piece: a file at most this is sent whole, one larger in pieces of this; also what a read asks. */
 export const CHUNK_BYTES = 4 * 1024 * 1024;
@@ -331,7 +333,7 @@ export async function uploadFile(
     direct?: DirectUpload;
   } = {},
 ): Promise<Kept> {
-  const fail = (reason: unknown) => new Error(opts.fail ? opts.fail(reason) : `Couldn't upload ${name}`);
+  const fail = (reason: unknown) => new Error(opts.fail ? opts.fail(reason) : t("threadBoot.attach.file.notUploaded", { name }));
   const halt = () => {
     if (opts.stopped?.()) throw new UploadStopped(name);
   };
@@ -339,7 +341,7 @@ export async function uploadFile(
     try {
       return await base64OfBlob(blob);
     } catch {
-      throw new Error(`Couldn't read ${name}`);
+      throw new Error(t("threadBoot.attach.file.notRead", { name }));
     }
   };
   const kept = (a: Answer): Kept => {
@@ -358,7 +360,7 @@ export async function uploadFile(
     try {
       return new Uint8Array(await blob.arrayBuffer());
     } catch {
-      throw new Error(`Couldn't read ${name}`);
+      throw new Error(t("threadBoot.attach.file.notRead", { name }));
     }
   };
   // One piece (or the whole file) read and sent, as bytes or base64 as `binary` says (asked once, by the caller).
@@ -426,7 +428,7 @@ export async function uploadFile(
     opts.onProgress?.(offset);
     if (done) return kept(a);
     if ((a.output as { kind?: unknown } | undefined)?.kind !== "done") {
-      throw new Error(`Couldn't upload ${name}: update the hub to send files over ${sizeWords(piece)}`);
+      throw new Error(t("threadBoot.attach.file.oldHub", { name, size: sizeWords(piece) }));
     }
   }
   // The rest: up to UPLOAD_PIECES_AHEAD (RELAY_UPLOAD_PIECES_AHEAD) sent before the oldest is answered where the hub takes
@@ -603,7 +605,7 @@ export async function readKeptPieces(
     let bytes: Uint8Array;
     if (got?.bytes instanceof Uint8Array) bytes = got.bytes;
     else if (typeof got?.bytes_b64 === "string") bytes = bytesOfBase64(got.bytes_b64);
-    else throw new Error("File unavailable");
+    else throw new Error(t("threadBoot.attach.file.unavailable"));
     parts.push(bytes);
     total += bytes.length;
     opts.onHeld?.(parts.length);
@@ -619,7 +621,7 @@ export async function readKeptPieces(
   // The first piece alone: it says what the file is, and whether more is wanted.
   const first = take(await read({ ...args, offset: 0, length: Math.min(probe, most()) }), 0);
   if (first.end) complete = true;
-  else if (first.bytes.length === 0) throw new Error("File ended early");
+  else if (first.bytes.length === 0) throw new Error(t("threadBoot.attach.file.endedEarly"));
   else if (!opts.more || opts.more(head)) {
     if (parts.length >= BLOB_BATCH) fold();
     let offset = first.bytes.length;
@@ -632,7 +634,7 @@ export async function readKeptPieces(
           complete = true;
           break;
         }
-        if (got.bytes.length === 0) throw new Error("File ended early");
+        if (got.bytes.length === 0) throw new Error(t("threadBoot.attach.file.endedEarly"));
         if (parts.length >= BLOB_BATCH) fold();
         offset += got.bytes.length;
       }
@@ -679,7 +681,7 @@ export async function readKeptPieces(
           const got = take(result.piece, a.offset);
           takenN++;
           if (got.end) complete = true;
-          else if (got.bytes.length === 0) throw new Error("File ended early");
+          else if (got.bytes.length === 0) throw new Error(t("threadBoot.attach.file.endedEarly"));
           if (parts.length >= BLOB_BATCH) fold();
           offset += got.bytes.length;
           if (complete) break;
@@ -699,7 +701,7 @@ export async function readKeptPieces(
           out.push(ask(asked, length));
           asked += length;
         }
-        if (!out.length) throw new Error("File ended early");
+        if (!out.length) throw new Error(t("threadBoot.attach.file.endedEarly"));
         if (!out[0]!.got) await new Promise<void>((resolve) => (wake = () => resolve()));
         wake = null;
       }

@@ -247,7 +247,7 @@ describe("the wiring", () => {
 
   test("the tray row carries its provider's icon; a render is a kind of its own", () => {
     assert.match(code("thread/Tray.tsx"), /item\(\)\.icon \?\? KIND\[item\(\)\.kind\]\.icon/);
-    assert.match(code("thread/blocks.ts"), /render: \{ icon: "i-layers", word: "Render", stop: "Cancel" \}/);
+    assert.match(code("thread/blocks.ts"), /render: \{ icon: "i-layers", get word\(\) \{ return say\("thread\.note\.render"\); \}, get stop\(\) \{ return say\("thread\.note\.cancel"\); \} \}/);
   });
 
   test("the surface's banner region holds the working-asset banner and the strip, never in a card or Compare", () => {

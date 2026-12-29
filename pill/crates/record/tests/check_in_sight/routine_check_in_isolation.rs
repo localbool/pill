@@ -23,6 +23,14 @@
 //!    makes the turn it starts, and what that turn starts, the routine's;
 //!    and with room, a routine's event still opens an item's own worker
 //!    marked as the routine's.
+//! 6. An item a routine's run hands back to Hive or lets go of (or whose
+//!    hand-on the loop guard stops) opens no item worker of that run's,
+//!    which would hide it from the project's check-in: the project is
+//!    marked, and the check-in that follows, no routine's, places it. Only
+//!    for a live routine or one turned off since a run of its own: one in
+//!    test (or turned off from there), only proposed or gone keeps its
+//!    run's marked item worker. So does an item that check-in would not
+//!    take: its project paused, or the role it is held for full.
 //!
 //! Run with `cargo test -p pill-record --test check_in_sight routine_check_in_isolation::`.
 
@@ -1160,4 +1168,527 @@ fn a_routines_items_readied_on_a_tick_keep_rows_within_the_record() {
             assert!(text.contains(item.as_str()), "many: {many}: {item}: {text}");
         }
     }
+}
+
+// ------------------------------- 6. a routine's run's item handed back to Hive
+
+/// How a routine's run's worker lets its item go for Hive to place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LetGo {
+    /// `item_hold` to Hive's role, `auto_dispatch` off or left out.
+    HandedBack(Option<bool>),
+    /// `item_release`.
+    Released,
+    /// `item_hold` to its own role: the loop guard leaves it to Hive.
+    SameRole,
+    /// `item_hold` to another role once the hub has started it as often as
+    /// it may: so too.
+    StartedOut,
+    /// `item_hold` to Hive's role once the hub has: the guard and the
+    /// hand-back both, in one change.
+    StartedOutToHive,
+}
+
+const EVERY_WAY: [LetGo; 6] = [LetGo::HandedBack(Some(false)), LetGo::HandedBack(None), LetGo::Released, LetGo::SameRole, LetGo::StartedOut, LetGo::StartedOutToHive];
+
+/// A project whose routine's run filed an item the hub started a worker on.
+struct Run {
+    pill: Launch,
+    hive_role: RoleId,
+    routine: RoutineId,
+    item: ItemId,
+    /// The worker that holds its claim, the run's own.
+    worker: ThreadId,
+}
+
+fn hand_on(item: &ItemId, to: &RoleId, auto: Option<bool>) -> Command {
+    Command::ItemHold(ItemHold {
+        retention_sources: Default::default(),
+        item: item.clone(),
+        holder: Holder::Agent { role: Some(to.clone()) },
+        note: Some("Reviewed; push it".into()),
+        epoch: None,
+        auto_dispatch: auto,
+        target: None,
+        clear_target: false,
+        handoff: None,
+        handoff_post: None,
+    })
+}
+
+/// Hive starts a worker of `role` on the item.
+fn dispatches(project: &ProjectId, item: &ItemId, role: &RoleId) -> Command {
+    Command::ItemBatch(ItemBatch {
+        retention_sources: Default::default(),
+        project: Some(project.clone()),
+        action: BatchAction::Dispatch,
+        items: vec![item.clone()],
+        role: Some(role.clone()),
+        lease_ms: None,
+        reason: None,
+        recheck_condition: None,
+        auto_dispatch: None,
+        note: None,
+        prompt: None,
+        target: None,
+    })
+}
+
+fn claimer(w: &World, item: &ItemId) -> ThreadId {
+    w.item(item).claim.unwrap_or_else(|| panic!("{item} is claimed")).thread
+}
+
+/// A project with no schedule of check-ins, and a worker of a routine's run
+/// there the hub started on an item that run filed.
+fn a_routines_worker(w: &mut World) -> Run {
+    let pill = launch(w, "Pill");
+    no_heartbeat(w, &pill.project);
+    let hive_role = w.project_role(&pill.project, ProjectRole::Hive);
+    let (routine, sweeper) = routine_in(w, &pill.project, "Nightly sweep");
+    let filer = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+    on_a_routines_turn(w, &sweeper, &routine, &filer);
+    let mut file = item_under(&pill.outcome, "Fix the bounds");
+    file.holder = Some(Holder::Agent { role: Some(pill.workhorse.clone()) });
+    file.auto_dispatch = Some(true);
+    let item = w.file(World::agent(&filer), file).0;
+    let worker = claimer(w, &item);
+    assert_eq!(thread_row(w, &worker).from_routine_turn.as_ref(), Some(&routine), "the premise: the hub started it as the routine's run's");
+    Run { pill, hive_role, routine, item, worker }
+}
+
+/// The run's worker lets the item go, `way`: what that change did.
+fn lets_go(w: &mut World, run: &Run, way: LetGo) -> Applied {
+    let (worker, command) = about_to_let_go(w, run, way);
+    w.ok(World::agent(&worker), command)
+}
+
+/// All that comes before the run's worker lets the item go, `way`: the
+/// worker that will (the hub's last start), and the command it sends.
+fn about_to_let_go(w: &mut World, run: &Run, way: LetGo) -> (ThreadId, Command) {
+    let mut worker = run.worker.clone();
+    let mut to = run.hive_role.clone();
+    if matches!(way, LetGo::StartedOut | LetGo::StartedOutToHive) {
+        // Workhorse, reviewer, workhorse: the hub's three starts.
+        let scope = Scope::Project { project: run.pill.project.clone() };
+        let reviewer = w.role("Reviewer", |r| r.scope = scope);
+        for role in [&reviewer, &run.pill.workhorse] {
+            w.ok(World::agent(&worker), hand_on(&run.item, role, None));
+            worker = claimer(w, &run.item);
+        }
+        assert_eq!(w.item(&run.item).auto_dispatches, MAX_AUTO_DISPATCHES, "{way:?}: the premise: started as often as it may");
+        if way == LetGo::StartedOut {
+            to = reviewer;
+        }
+    }
+    assert!(!project_row(w, &run.pill.project).dispatch_pending, "{way:?}: the premise: nothing pending");
+    assert!(item_worker(w, &run.pill.project, &run.item).is_none(), "{way:?}: the premise: no Hive worker for it yet");
+    let command = match way {
+        LetGo::HandedBack(auto) => hand_on(&run.item, &to, auto),
+        LetGo::Released => Command::ItemRelease(ItemRelease { item: run.item.clone(), note: Some("Reviewed; push it".into()) }),
+        LetGo::SameRole => hand_on(&run.item, &run.pill.workhorse, None),
+        LetGo::StartedOut | LetGo::StartedOutToHive => hand_on(&run.item, &to, None),
+    };
+    (worker, command)
+}
+
+/// The item is left to the project's own check-in: no Hive thread opened or
+/// told for the run, nobody placing the item, the project marked.
+fn left_to_the_check_in(w: &World, run: &Run, applied: &Applied, what: &str) {
+    assert!(events_of(&applied.events, EventKind::ThreadCreated).is_empty(), "{what}: no thread opens: {:?}", applied.events);
+    assert!(events_of(&applied.events, EventKind::HiveTold).is_empty(), "{what}: no Hive thread is told: {:?}", applied.events);
+    assert!(item_worker(w, &run.pill.project, &run.item).is_none(), "{what}: no worker of the item's own");
+    let item = w.item(&run.item);
+    assert!(item.claim.is_none() && item.placing.is_none(), "{what}: free for a check-in to place: {item:?}");
+    assert!(!item.auto_dispatch || matches!(&item.holder, Holder::Agent { role: Some(role) } if *role == run.hive_role), "{what}: the hub starts it no more: {item:?}");
+    let row = project_row(w, &run.pill.project);
+    assert!(row.dispatch_pending, "{what}: the project is marked for a check-in of the hub's own");
+    assert!(!row.check_in_shown.contains(&run.item), "{what}: it is news to that check-in");
+    check_in_clean(w, &run.pill.project, what);
+}
+
+/// Hive is told of the item at once, in the item's own worker, as that
+/// run's: the project's check-in is neither asked for nor opened, and the
+/// turn that worker runs stays the run's (capped).
+fn told_in_the_runs_own_worker(w: &World, run: &Run, applied: &Applied, what: &str) -> ThreadId {
+    let project = project_row(w, &run.pill.project);
+    assert!(!project.dispatch_pending, "{what}: the project's own check-in is not asked for");
+    assert!(project.check_in.is_none(), "{what}: nor opened");
+    let worker = item_worker(w, &run.pill.project, &run.item).unwrap_or_else(|| panic!("{what}: the item's own worker opened"));
+    assert_eq!(events_of(&applied.events, EventKind::HiveTold).len(), 1, "{what}: told once: {:?}", applied.events);
+    let waiting = told(&worker);
+    assert!(waiting.iter().any(|m| m.text.contains(run.item.as_str())), "{what}: it names the item: {:?}", worker.queued);
+    assert!(waiting.iter().all(|m| m.from_routine.as_ref() == Some(&run.routine)), "{what}: marked the run's: {:?}", worker.queued);
+    worker.id
+}
+
+/// The project's check-in now names the item, and it and its turn are no
+/// routine's: the mark is taken up.
+fn a_clean_check_in_names_it(w: &mut World, run: &Run, what: &str) -> ThreadId {
+    let row = project_row(w, &run.pill.project);
+    assert!(!row.dispatch_pending, "{what}: the mark is taken up");
+    let check_in = row.check_in.unwrap_or_else(|| panic!("{what}: the project's check-in opened"));
+    let thread = thread_row(w, &check_in);
+    assert_eq!(thread.origin.hub_scope(), Some(&ReactionScope::Project { project: run.pill.project.clone() }), "{what}");
+    assert!(told(&thread).iter().any(|m| m.text.contains(run.item.as_str())), "{what}: it names the item: {:?}", thread.queued);
+    check_in_clean(w, &run.pill.project, what);
+    let running = start(w, &check_in);
+    assert!(running.turn_routine.is_none(), "{what}: its turn is no routine's run: {running:?}");
+    check_in
+}
+
+/// The live incident: a routine's run's worker hands its item back to Hive,
+/// lets it go, or is stopped by the loop guard. No worker of that run's
+/// opens for the item (it could push only `wip/`, and would hide the item
+/// while it held it): the hub's own check-in places it, and what that
+/// starts is no routine's.
+#[test]
+fn what_a_routines_worker_lets_go_of_is_the_projects_check_ins_to_place() {
+    for way in EVERY_WAY {
+        let what = format!("{way:?}");
+        let mut w = World::new();
+        let run = a_routines_worker(&mut w);
+        let applied = lets_go(&mut w, &run, way);
+        left_to_the_check_in(&w, &run, &applied, &what);
+
+        w.pass(10 * MINUTE);
+        w.tick();
+        let check_in = a_clean_check_in_names_it(&mut w, &run, &what);
+        let coordinator = spawns(&mut w, &check_in, &run.pill.project, &run.pill.workhorse, "Coordinator");
+        assert!(coordinator.from_routine_turn.is_none(), "{what}: what the check-in starts is no routine's: {coordinator:?}");
+
+        // It places that very item, in the role of its next step (never the
+        // one whose run just handed it on): the worker it starts is no
+        // routine's, nor is the turn that worker runs.
+        let scope = Scope::Project { project: run.pill.project.clone() };
+        let publisher = w.role("Publisher", |r| r.scope = scope);
+        assert_eq!(w.item(&run.item).from_routine.as_ref(), Some(&run.routine), "{what}: the premise: the run's until it is placed");
+        let placed = w.ok(World::agent(&check_in), dispatches(&run.pill.project, &run.item, &publisher));
+        assert!(matches!(&placed.output, Output::Batched { succeeded: 1, .. }), "{what}: {:?}", placed.output);
+        assert_eq!(w.item(&run.item).from_routine, None, "{what}: placed by the check-in, it is the run's no more");
+        let next = claimer(&w, &run.item);
+        assert_ne!(next, run.worker, "{what}: a worker of its own");
+        assert!(thread_row(&w, &next).from_routine_turn.is_none(), "{what}: begun on no routine's turn");
+        let running = start(&mut w, &next);
+        assert!(running.turn_routine.is_none(), "{what}: its turn is no routine's run: {running:?}");
+    }
+}
+
+/// Sub-case A: the schedule's check-in comes due just after the hand-back.
+/// It opens as no routine's, its digest names the item, and it takes the
+/// mark up, so no other opens for it.
+#[test]
+fn the_schedules_check_in_takes_in_a_routines_hand_back() {
+    for auto in [Some(false), None] {
+        let what = format!("{auto:?}");
+        let mut w = World::new();
+        let run = a_routines_worker(&mut w);
+        w.ok(w.member(), Command::ProjectSetHiveHeartbeat(ProjectSetHiveHeartbeat { project: run.pill.project.clone(), minutes: Some(10), skip_when_inactive: None }));
+        w.pass(9 * MINUTE);
+        let applied = lets_go(&mut w, &run, LetGo::HandedBack(auto));
+        left_to_the_check_in(&w, &run, &applied, &what);
+
+        w.pass(MINUTE);
+        w.tick();
+        let check_in = a_clean_check_in_names_it(&mut w, &run, &what);
+        let pending = project_row(&w, &run.pill.project).periodic_pending.expect("the schedule's check-in");
+        assert_eq!(pending.thread, check_in, "{what}: the schedule opened it");
+    }
+}
+
+/// Sub-case B: no schedule. A check-in was shown the item and left it; a
+/// routine's worker then took it and handed it back. It is news again: no
+/// check-in opens within the project's window of the last, and the first
+/// tick past it opens one that names the item.
+#[test]
+fn an_events_check_in_takes_in_a_routines_hand_back_once_cooled() {
+    for auto in [Some(false), None] {
+        let what = format!("{auto:?}");
+        let mut w = World::new();
+        let pill = launch(&mut w, "Pill");
+        let hive = w.hive(&pill.project);
+        let hive_role = w.project_role(&pill.project, ProjectRole::Hive);
+        let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+        let worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+        let item = w.file(World::agent(&hive), held_for(&pill.outcome, "Fix the bounds", &pill.workhorse)).0;
+        w.pass(10 * MINUTE);
+        w.tick();
+        no_heartbeat(&mut w, &pill.project);
+        let first = check_in_of(&w, &pill.project);
+        run_all(&mut w, &first);
+        end(&mut w, &first);
+        on_a_routines_turn(&mut w, &sweeper, &routine, &worker);
+        w.claim(&worker, &item, HOUR).unwrap();
+        let row = project_row(&w, &pill.project);
+        assert!(row.check_in_shown.contains(&item) && !row.dispatch_pending, "{what}: the premise: shown it and left it, nothing pending: {row:?}");
+
+        let run = Run { pill, hive_role, routine, item, worker };
+        let applied = lets_go(&mut w, &run, LetGo::HandedBack(auto));
+        left_to_the_check_in(&w, &run, &applied, &what);
+        let window = project_row(&w, &run.pill.project).check_in_policy.event_coalesce_ms();
+        w.pass(window / 2);
+        w.tick();
+        let row = project_row(&w, &run.pill.project);
+        assert!(row.dispatch_pending && row.check_in.as_ref() == Some(&first), "{what}: none opens within the window, and the mark stays: {row:?}");
+
+        w.pass(window);
+        w.tick();
+        let check_in = a_clean_check_in_names_it(&mut w, &run, &what);
+        assert_ne!(check_in, first, "{what}: a check-in of its own");
+        assert!(project_row(&w, &run.pill.project).periodic_pending.is_none_or(|p| p.thread != check_in), "{what}: an event's, not the schedule's");
+    }
+}
+
+/// With another discussion in Hive's one room, an item a routine's run
+/// handed back to Hive is still ready: the mark is never dropped as
+/// "nothing new", and the check-in that opens names it.
+#[test]
+fn a_full_hive_never_hides_what_a_routines_worker_handed_back() {
+    let mut w = World::new();
+    let run = a_routines_worker(&mut w);
+    let one: Command = serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": run.hive_role, "at_once": 1 } })).unwrap();
+    w.ok(w.member(), one);
+    let busy = w.discussion(&run.pill.project, "Weekly tidy");
+    assert_eq!(w.hub(wants(&busy)).unwrap().output, Output::Started, "the premise: another discussion takes Hive's one room");
+    let applied = lets_go(&mut w, &run, LetGo::HandedBack(Some(false)));
+    left_to_the_check_in(&w, &run, &applied, "handed back");
+
+    w.pass(10 * MINUTE);
+    let ticked = w.tick();
+    let passed: Vec<&Event> = events_of(&ticked, EventKind::ProjectHiveCheckedIn).into_iter().filter(|e| e.detail["passed"] == "nothing new").collect();
+    assert!(passed.is_empty(), "never dropped as nothing new: {passed:?}");
+    let check_in = check_in_of(&w, &run.pill.project);
+    let row = thread_row(&w, &check_in);
+    assert!(told(&row).iter().any(|m| m.text.contains(run.item.as_str())), "it names the item: {:?}", row.queued);
+    check_in_clean(&w, &run.pill.project, "the hub's check-in");
+    let wanted = w.hub(wants(&check_in)).unwrap();
+    assert!(matches!(wanted.output, Output::Queued { .. }), "the premise: Hive's room was full all along: {:?}", wanted.output);
+}
+
+/// A routine that made its last run is off while its worker is still at
+/// work: what that worker lets go of is delegated all the same.
+#[test]
+fn a_finished_routines_worker_still_leaves_its_item_to_the_check_in() {
+    for way in EVERY_WAY {
+        let what = format!("{way:?}");
+        let mut w = World::new();
+        let run = a_routines_worker(&mut w);
+        w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
+        let row = w.store.find::<Routine>(run.routine.as_str()).unwrap().unwrap();
+        assert!(row.state == RoutineState::Off && row.since_on > 0, "{what}: the premise: it ran live, and is off since: {row:?}");
+        let applied = lets_go(&mut w, &run, way);
+        left_to_the_check_in(&w, &run, &applied, &what);
+        w.pass(10 * MINUTE);
+        w.tick();
+        a_clean_check_in_names_it(&mut w, &run, &what);
+    }
+}
+
+/// A scratch folder, removed as the test ends.
+struct Scratch(std::path::PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A world whose record is a file of its own, so a test may write a row no
+/// command leaves.
+fn world_on_disk() -> (World, std::path::PathBuf, Scratch) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("pill-routine-hand-back-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("record.db");
+    (World::with(SqliteStore::open(&db).unwrap()), db, Scratch(dir))
+}
+
+/// Fail closed: a routine in test, turned off from there (whether or not it
+/// ran live before the test), only proposed, or whose row is gone never
+/// reaches the project's own check-in this way. Whichever way its
+/// run's worker lets the item go, Hive is told in the item's own worker,
+/// that run's (its turn stays capped), and the project is not marked.
+#[test]
+fn a_routine_in_test_proposed_or_gone_never_delegates_what_it_lets_go_of() {
+    #[derive(Debug, Clone, Copy)]
+    enum Routines {
+        InTest,
+        /// Never live: in test, then off.
+        TestThenOff,
+        /// It ran live, was put in test, then turned off.
+        LiveThenTestThenOff,
+        Proposed,
+        Gone,
+    }
+    for state in [Routines::InTest, Routines::TestThenOff, Routines::LiveThenTestThenOff, Routines::Proposed, Routines::Gone] {
+        for way in EVERY_WAY {
+            let what = format!("{state:?}, {way:?}");
+            let (mut w, db, _scratch) = world_on_disk();
+            let run = a_routines_worker(&mut w);
+            let raw = |sql: &str| {
+                let raw = rusqlite::Connection::open(&db).unwrap();
+                assert_eq!(raw.execute(sql, [run.routine.as_str()]).unwrap(), 1, "{sql}");
+            };
+            let row = |w: &World| w.store.find::<Routine>(run.routine.as_str()).unwrap().map(|r| r.state);
+            match state {
+                Routines::InTest => {
+                    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: run.routine.clone() }));
+                    assert_eq!(row(&w), Some(RoutineState::Test), "{what}: the premise");
+                }
+                Routines::TestThenOff => {
+                    // As a routine made and put straight in test stands: a
+                    // test run counts none.
+                    raw("UPDATE r_routine SET body = json_set(body, '$.state', 'test', '$.runs', 0, '$.since_on', 0) WHERE id = ?1");
+                    assert_eq!(row(&w), Some(RoutineState::Test), "{what}: the premise");
+                    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
+                    assert_eq!(row(&w), Some(RoutineState::Off), "{what}: the premise");
+                }
+                Routines::LiveThenTestThenOff => {
+                    let live = w.store.find::<Routine>(run.routine.as_str()).unwrap().unwrap();
+                    assert!(live.state == RoutineState::On && live.since_on > 0, "{what}: the premise: it ran live: {live:?}");
+                    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: run.routine.clone() }));
+                    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: run.routine.clone() }));
+                    assert_eq!(row(&w), Some(RoutineState::Off), "{what}: the premise");
+                }
+                Routines::Proposed => {
+                    raw("UPDATE r_routine SET body = json_set(body, '$.state', 'proposed') WHERE id = ?1");
+                    assert_eq!(row(&w), Some(RoutineState::Proposed), "{what}: the premise");
+                }
+                Routines::Gone => {
+                    raw("DELETE FROM r_routine WHERE id = ?1");
+                    assert_eq!(row(&w), None, "{what}: the premise");
+                }
+            }
+
+            let applied = lets_go(&mut w, &run, way);
+            let worker = told_in_the_runs_own_worker(&w, &run, &applied, &what);
+            assert_eq!(w.item(&run.item).placing.as_ref(), Some(&worker), "{what}: that worker's to place");
+            let running = start(&mut w, &worker);
+            assert_eq!(running.turn_routine.as_ref(), Some(&run.routine), "{what}: its turn stays that run's");
+        }
+    }
+}
+
+/// The loop guard stops a routine's run's hand-on in a paused project. No
+/// check-in opens there, and resuming it asks for none: the guard has just
+/// turned the hub off for the item, so Hive is told at once, and takes it up
+/// once the project is resumed.
+#[test]
+fn what_the_loop_guard_stops_in_a_paused_project_is_told_and_kept_for_its_resume() {
+    for way in [LetGo::SameRole, LetGo::StartedOut, LetGo::StartedOutToHive] {
+        let what = format!("{way:?}");
+        let mut w = World::new();
+        let run = a_routines_worker(&mut w);
+        let (worker, command) = about_to_let_go(&mut w, &run, way);
+        w.ok(w.member(), Command::ProjectPause(ProjectPause { project: run.pill.project.clone(), reason: "On hold".into(), keep: Keep::default() }));
+        let applied = w.ok(World::agent(&worker), command);
+        assert!(!w.item(&run.item).auto_dispatch, "{what}: the premise: the guard stopped it");
+        let hives = told_in_the_runs_own_worker(&w, &run, &applied, &what);
+
+        w.pass(HOUR);
+        w.tick();
+        w.ok(w.member(), Command::ProjectResume(OnProject { project: run.pill.project.clone() }));
+        let waiting = thread_row(&w, &hives);
+        assert!(told(&waiting).iter().any(|m| m.text.contains(run.item.as_str())), "{what}: still told of it, resumed: {waiting:?}");
+        let running = start(&mut w, &hives);
+        assert_eq!(running.turn_routine.as_ref(), Some(&run.routine), "{what}: Hive takes it up, in that run's turn");
+    }
+}
+
+/// The loop guard stops a routine's run's hand-on of an item a check-in
+/// would not be shown, an open blocking ask about it or its outcome parked:
+/// Hive is told at once, never left to a check-in that would pass it by.
+#[test]
+fn what_the_loop_guard_stops_and_a_check_in_would_pass_by_is_told_at_once() {
+    for parked in [false, true] {
+        let what = if parked { "its outcome parked" } else { "an open blocking ask" };
+        let mut w = World::new();
+        let run = a_routines_worker(&mut w);
+        if parked {
+            w.ok(w.member(), Command::OutcomePark(OutcomePark { outcome: run.pill.outcome.clone(), wake: None }));
+        } else {
+            let Command::AskRaise(mut ask) = question(&run.worker, "May it go out?") else { unreachable!() };
+            ask.item = Some(run.item.clone());
+            ask.blocking = true;
+            // The member's alone to answer: Hive is not told of it.
+            ask.to = Some(w.owner.clone());
+            let ask = raised(&w.ok(World::agent(&run.worker), Command::AskRaise(ask)));
+            assert!(ask.blocking && ask.item.as_ref() == Some(&run.item), "{what}: the premise: {ask:?}");
+        }
+        assert_eq!(claimer(&w, &run.item), run.worker, "{what}: the premise: its worker still holds it");
+        let applied = lets_go(&mut w, &run, LetGo::SameRole);
+        told_in_the_runs_own_worker(&w, &run, &applied, what);
+    }
+}
+
+/// The loop guard stops a routine's run's hand-on to a worker role that is
+/// full, by that worker's own turn: a check-in would be shown no such item
+/// and drop the mark as nothing new. So Hive is told at once, and still is
+/// however that turn ends, for an item with a gate too (which no freed slot
+/// brings up again).
+#[test]
+fn what_the_loop_guard_stops_for_a_full_role_is_told_at_once() {
+    for gated in [false, true] {
+        for how in [HowEnded::Completed, HowEnded::Failed] {
+            let what = format!("gated: {gated}, {how:?}");
+            let mut w = World::new();
+            let pill = launch(&mut w, "Pill");
+            no_heartbeat(&mut w, &pill.project);
+            let hive = w.hive(&pill.project);
+            let hive_role = w.project_role(&pill.project, ProjectRole::Hive);
+            let (routine, sweeper) = routine_in(&mut w, &pill.project, "Nightly sweep");
+            let worker = w.thread_in(&pill.project, &pill.workhorse, "Marked worker");
+            on_a_routines_turn(&mut w, &sweeper, &routine, &worker);
+            let one: Command = serde_json::from_value(serde_json::json!({ "name": "role.update", "args": { "role": pill.workhorse, "at_once": 1 } })).unwrap();
+            w.ok(w.member(), one);
+            let mut file = held_for(&pill.outcome, "Fix the bounds", &pill.workhorse);
+            file.auto_dispatch = Some(true);
+            if gated {
+                file.gate = vec!["outside".into()];
+            }
+            let item = w.file(World::agent(&hive), file).0;
+            let row = w.item(&item);
+            assert!(row.claim.is_none() && row.auto_dispatch, "{what}: the premise: no room to start it: {row:?}");
+            let project = project_row(&w, &pill.project);
+            assert!(!project.dispatch_pending && project.check_in.is_none(), "{what}: the premise: nothing pending: {project:?}");
+            assert!(item_worker(&w, &pill.project, &item).is_none(), "{what}: the premise: Hive not told of it yet");
+
+            let run = Run { pill, hive_role, routine, item, worker };
+            let applied = w.ok(World::agent(&run.worker), hand_on(&run.item, &run.pill.workhorse, None));
+            assert!(!w.item(&run.item).auto_dispatch, "{what}: the premise: the guard stopped it");
+            let hives = told_in_the_runs_own_worker(&w, &run, &applied, &what);
+
+            let turn = thread_row(&w, &run.worker).turn;
+            let reason = (how == HowEnded::Failed).then(|| "the provider is down".to_owned());
+            w.hub(Command::HubTurnEnd(TurnEnd { thread: run.worker.clone(), turn, how, reason })).unwrap();
+            w.pass(MINUTE);
+            w.tick();
+            let waiting = thread_row(&w, &hives);
+            assert!(told(&waiting).iter().any(|m| m.text.contains(run.item.as_str())), "{what}: still told of it: {waiting:?}");
+            let running = start(&mut w, &hives);
+            assert_eq!(running.turn_routine.as_ref(), Some(&run.routine), "{what}: Hive takes it up, in that run's turn");
+        }
+    }
+}
+
+/// The control: a worker of no routine's run hands its item back, and Hive
+/// is woken at once in the item's own worker, the project not marked.
+#[test]
+fn a_plain_workers_hand_back_still_wakes_hive_in_the_items_worker() {
+    let mut w = World::new();
+    let pill = launch(&mut w, "Pill");
+    let hive_role = w.project_role(&pill.project, ProjectRole::Hive);
+    let mut file = held_for(&pill.outcome, "Fix the bounds", &pill.workhorse);
+    file.auto_dispatch = Some(true);
+    let item = w.file(w.member(), file).0;
+    let worker = claimer(&w, &item);
+    let applied = w.ok(World::agent(&worker), hand_on(&item, &hive_role, Some(false)));
+    let hives = item_worker(&w, &pill.project, &item).expect("the item's own worker opened at once");
+    assert_eq!(events_of(&applied.events, EventKind::HiveTold).len(), 1, "{:?}", applied.events);
+    assert!(told(&hives).iter().all(|m| m.from_routine.is_none()), "no routine's: {:?}", hives.queued);
+    assert_eq!(w.item(&item).placing.as_ref(), Some(&hives.id));
+    assert!(!project_row(&w, &pill.project).dispatch_pending, "nothing waits for the project's check-in");
+    let running = start(&mut w, &hives.id);
+    assert!(running.turn_routine.is_none(), "{running:?}");
 }

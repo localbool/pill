@@ -277,6 +277,29 @@ test("iOS and Android say one thing one way", () => {
   }
 });
 
+test("the desktop's shell says the same things the same way", () => {
+  // `T`'s words in the desktop's i18n.rs, each with its English and both Chineses; the sign-in page's English is a constant's.
+  const words = [...read("../desktop/src/i18n.rs").matchAll(/^    (\w+): (?:"([^"]*)"|crate::oauth_capture::(\w+)\.(\d)), "([^"]*)", "([^"]*)";$/gm)];
+  assert.ok(words.length >= 45, `${words.length} read`);
+  const page = Object.fromEntries([...read("../desktop/src/oauth_capture.rs").matchAll(/const (RECEIVED|CANCELLED|FAILED): \(&str, &str\) = \("([^"]*)", "([^"]*)"\);/g)].map((m) => [m[1], [m[2], m[3]]]));
+  const plain = (s) => s.replace(/%(?:\d+\$)?[@s]|\{n\}/g, "%@").toLowerCase();
+  let shared = 0;
+  for (const [, key, literal, constant, at, hans, hant] of words) {
+    // A tooltip's parts are joined as clauses are, names on a phone as a list.
+    if (key === "TooltipJoin") continue;
+    const en = literal ?? page[constant][at];
+    for (const [name, t] of [["Android", ANDROID], ["iOS", IOS]]) {
+      const theirs = [...t.en].filter(([, said]) => plain(said) === plain(en)).map(([k]) => k);
+      if (!theirs.length) continue;
+      shared++;
+      for (const [l, ours] of [["hans", hans], ["hant", hant]]) {
+        assert.ok(theirs.some((k) => plain(t[l].get(k)) === plain(ours)), `${key}, "${en}": the desktop's "${ours}", ${name}'s "${theirs.map((k) => t[l].get(k)).join('", "')}"`);
+      }
+    }
+  }
+  assert.ok(shared >= 16, `${shared} said on both`);
+});
+
 // ------------------------------------------------------------------------------------------------- the builds
 
 test("Android: Chinese is in a build only when it asks for it, and Hong Kong and Macao read Taiwan's", () => {
@@ -291,9 +314,28 @@ test("Android: Chinese is in a build only when it asks for it, and Hong Kong and
   // Android matches a language by its script (ResTable_config::match, on 8 and up as here): a phone set to zh-Hant-HK or
   // zh-Hant-MO takes zh-rTW's table, and one set to zh-Hans-SG zh-rCN's. A values-zh, or one for Hong Kong alone, would
   // come first and have to be kept whole.
-  assert.deepEqual(readdirSync(join(MOBILE, ZH_RES)).sort(), ["values-zh-rCN", "values-zh-rTW"]);
-  for (const d of readdirSync(join(MOBILE, ZH_RES))) assert.deepEqual(readdirSync(join(MOBILE, ZH_RES, d)).sort(), ["strings.xml", "widget_strings.xml"], d);
+  assert.deepEqual(readdirSync(join(MOBILE, ZH_RES)).sort(), ["values-zh-rCN", "values-zh-rTW", "xml"]);
+  for (const d of ["values-zh-rCN", "values-zh-rTW"]) assert.deepEqual(readdirSync(join(MOBILE, ZH_RES, d)).sort(), ["strings.xml", "widget_strings.xml"], d);
   assert.ok(Number(/minSdkVersion = (\d+)/.exec(read("android/variables.gradle"))[1]) >= 26);
+});
+
+test("Android 13's settings offer Pill's own languages, in a build with Chinese alone", () => {
+  const gradle = read("android/app/build.gradle.kts");
+  assert.match(gradle, /^if \(chinese\) androidComponents\.onVariants \{ variant -> variant\.sources\.manifests\.addStaticManifestFile\("src\/chinese\/AndroidManifest\.xml"\) \}$/m);
+  // Gradle's own list would be of every library's languages too, and it refuses one written by hand beside it.
+  assert.doesNotMatch(gradle, /generateLocaleConfig/);
+  assert.deepEqual(readdirSync(join(MOBILE, "android/app/src/chinese")).sort(), ["AndroidManifest.xml", "res"]);
+  const bare = (rel) => read(rel).replace(/<!--[\s\S]*?-->/g, "").replace(/\s+/g, " ");
+  const over = bare("android/app/src/chinese/AndroidManifest.xml");
+  assert.match(over, /<application android:localeConfig="@xml\/locales_config" tools:targetApi="33" \/> <\/manifest>/);
+  assert.equal(over.match(/<(?!\?|\/)/g).length, 2, "nothing else is laid over");
+  assert.deepEqual(readdirSync(join(MOBILE, ZH_RES, "xml")), ["locales_config.xml"]);
+  assert.deepEqual([...bare(`${ZH_RES}/xml/locales_config.xml`).matchAll(/<locale android:name="([^"]*)" \/>/g)].map((m) => m[1]), Object.values(LPROJ));
+  for (const set of ["main", "play", "foss"]) {
+    const manifest = `android/app/src/${set}/AndroidManifest.xml`;
+    if (existsSync(join(MOBILE, manifest))) assert.doesNotMatch(read(manifest), /localeConfig/, set);
+    assert.ok(!existsSync(join(MOBILE, `android/app/src/${set}/res/xml/locales_config.xml`)), set);
+  }
 });
 
 test("Android: a widget is drawn again when the phone's language changes", () => {

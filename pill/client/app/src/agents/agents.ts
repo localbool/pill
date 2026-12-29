@@ -9,6 +9,9 @@
 import type { Row } from "@pill/sync";
 import { hubCheckIn, wroteIn } from "../thread/messageable";
 import { runsNow } from "../shell/grouping";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -23,10 +26,10 @@ export const AGENTS_LOAD_MS = 8000;
 
 /** The filter: every one, those running, and what Pill opened. */
 export type AgentsFilter = "all" | "running" | "checkins";
-export const AGENTS_FILTERS: ReadonlyArray<[AgentsFilter, string]> = [
-  ["all", "All"],
-  ["running", "Running"],
-  ["checkins", "Check-ins"],
+export const AGENTS_FILTERS = (): ReadonlyArray<[AgentsFilter, string]> => [
+  ["all", t("settings.agents.all")],
+  ["running", t("settings.agents.running")],
+  ["checkins", t("settings.agents.checkIns")],
 ];
 
 /** The fields of each Hive thread the list tells apart, orders and counts by: one subscription for the whole role. */
@@ -111,7 +114,8 @@ export function agentsRows(keys: readonly string[], picked: Readonly<Record<stri
 }
 
 /** A state word (ruling 33's vocabulary, 7.5's order): never a dot or an icon. */
-export type AgentsState = "Waiting on you" | "Stuck" | "Queued" | "Running" | "Settled" | "Failed" | "Idle";
+/** One of `stateWord`'s words, in the language the app speaks: "Waiting on you", "Stuck", "Queued", "Running", "Settled", "Failed", "Idle". */
+export type AgentsState = string;
 
 /**
  * The one word a row's "State" shows, the first that fits: an open ask waits for the member (`needs`, the threads
@@ -119,51 +123,51 @@ export type AgentsState = "Waiting on you" | "Stuck" | "Queued" | "Running" | "S
  * (the last turn failed), else idle.
  */
 export function stateWord(row: Row, needs: ReadonlySet<string>): AgentsState {
-  if (needs.has(s(row.id))) return "Waiting on you";
-  if ((row.quiet as Row | null | undefined)?.stuck_at) return "Stuck";
-  if (row.state === "queued") return "Queued";
-  if (runsNow(row)) return "Running";
-  if (row.state === "archived") return "Settled";
-  if (s((row.last_turn as Row | null | undefined)?.how) === "failed") return "Failed";
-  return "Idle";
+  if (needs.has(s(row.id))) return t("settings.agents.waiting");
+  if ((row.quiet as Row | null | undefined)?.stuck_at) return t("settings.agents.stuck");
+  if (row.state === "queued") return t("settings.agents.queued");
+  if (runsNow(row)) return t("settings.agents.running");
+  if (row.state === "archived") return t("settings.agents.settled");
+  if (s((row.last_turn as Row | null | undefined)?.how) === "failed") return t("fleet.progress.failed");
+  return t("settings.agents.idle");
 }
 
 /** The fault colour is for what is broken or waits on the member (ruling 46): "Waiting on you", "Stuck" and "Failed". */
 export function faultWord(word: AgentsState): boolean {
-  return word === "Waiting on you" || word === "Stuck" || word === "Failed";
+  return word === t("settings.agents.waiting") || word === t("settings.agents.stuck") || word === t("fleet.progress.failed");
 }
 
 /** The rows under one filter: "Running" holds the rows whose word is "Running"; "Check-ins" what Pill opened. */
 export function filterAgents(rows: Row[], filter: AgentsFilter, needs: ReadonlySet<string>): Row[] {
-  if (filter === "running") return rows.filter((r) => stateWord(r, needs) === "Running");
+  if (filter === "running") return rows.filter((r) => stateWord(r, needs) === t("settings.agents.running"));
   if (filter === "checkins") return rows.filter(isCheckIn);
   return rows;
 }
 
 /** The count beside the filter, for what it leaves: "12 discussions", "3 running", "5 check-ins", or none. */
 export function countWords(n: number, filter: AgentsFilter): string {
-  if (filter === "running") return n ? `${n} running` : "None running";
-  if (filter === "checkins") return n === 0 ? "No check-ins" : n === 1 ? "1 check-in" : `${n} check-ins`;
-  return n === 1 ? "1 discussion" : `${n} discussions`;
+  if (filter === "running") return n ? t("settings.agents.running2", { n }) : t("settings.agents.noneRunning");
+  if (filter === "checkins") return n === 0 ? t("settings.agents.noCheckIns") : n === 1 ? t("settings.agents.n1Check") : t("settings.agents.checkIns2", { n });
+  return n === 1 ? t("settings.agents.n1Discussion") : t("settings.agents.discussions", { n });
 }
 
 /** What "Show more" adds and says (ruling 15, a paged list): "Show 60 more", or the number left when it is fewer. */
 export function moreWords(left: number, page = AGENTS_PAGE): string | null {
-  return left > 0 ? `Show ${Math.min(page, left)} more` : null;
+  return left > 0 ? t("settings.agents.showMore", { left: Math.min(page, left) }) : null;
 }
 
 /** Empty: nothing yet, or nothing under a filter, with what it says under its title. */
 export function emptyWords(filter: AgentsFilter): { title: string; text?: string } {
-  if (filter === "running") return { title: "None running" };
-  if (filter === "checkins") return { title: "No check-ins yet", text: "In a check-in, Pill asks Hive to look at a task, an outcome or the project." };
-  return { title: "No Agent Activity yet", text: "Discussions that agents open in this project show up here, along with Pill's check-ins." };
+  if (filter === "running") return { title: t("settings.agents.noneRunning") };
+  if (filter === "checkins") return { title: t("settings.agents.noCheckInsYet"), text: t("settings.agents.checkPillAsksHiveLook") };
+  return { title: t("settings.agents.noAgentActivityYet"), text: t("settings.agents.discussionsAgentsOpenProjectShow") };
 }
 
 /** The failed load (ruling 30). */
-export const AGENTS_FAILED = "Agent Activity did not load. Check the connection and try again.";
+export const AGENTS_FAILED = () => t("settings.agents.agentActivityDidNotLoad");
 
 /** What a check-in was opened for, from its scope (`origin.scope.kind`). */
-const PILL_FOR: Record<string, string> = { item: "Pill, for a task", outcome: "Pill, for an outcome", project: "Pill, for the project" };
+const PILL_FOR: Record<string, string> = { get item() { return t("settings.agents.pillTask"); }, get outcome() { return t("settings.agents.pillOutcome"); }, get project() { return t("settings.agents.pillProject"); } };
 
 /**
  * "Started by", in words and never an id: for what an agent opened, its role and its thread's title ("Review in
@@ -175,11 +179,11 @@ export function startedBy(row: Row, opener: { title?: string; role?: string } | 
   if (s(origin.kind) === "hub") return PILL_FOR[s((origin.scope as Row | null | undefined)?.kind)] ?? "Pill";
   const title = s(opener?.title).trim();
   const role = s(opener?.role).trim();
-  if (!title) return "Another discussion";
-  return role ? `${role} in ${title}` : title;
+  if (!title) return t("settings.agents.anotherDiscussion");
+  return role ? t("settings.agents.in", { role, title }) : title;
 }
 
 /** A row's title, or "Untitled discussion". Every row here is Hive's, so the "Hive:" a task's discussion is titled with goes unsaid. */
 export function titleOf(row: Row): string {
-  return s(row.title).trim().replace(/^Hive:\s+(?=\S)/, "") || "Untitled discussion";
+  return s(row.title).trim().replace(/^Hive:\s+(?=\S)/, "") || t("settings.agents.untitledDiscussion");
 }

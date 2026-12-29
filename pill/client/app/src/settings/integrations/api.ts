@@ -38,6 +38,8 @@ import { LINK_ID, readMethod, readWallet } from "./stripeLink";
 import type { LocalSigninSaid } from "./localAdopt";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
 import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSetupValue, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -885,7 +887,7 @@ export function machineOf(n: Row, places: readonly Row[], hubNode: string, heard
   const sandboxNode = !!n.sandbox;
   return {
     id: str(n.id),
-    name: str(n.name) || "A machine",
+    name: str(n.name) || t("settingsInline.skills.machine"),
     os,
     connected: h ? h.up === true : false,
     ...(heard ? {} : { heard: false }),
@@ -1228,9 +1230,9 @@ export async function disconnectAll(integration: string, connection: string, pro
 /** The toast's second sentence after a removal that left something on a machine: why, in words. */
 export function leftSays(r: { left: boolean; away: boolean; earlier?: true }, machine: string, one: boolean): string {
   if (!r.left) return "";
-  if (r.away) return one ? ` Its sign-in is still on ${machine}, which is not connected.` : " A sign-in is still on a machine that is not connected.";
-  if (one && r.earlier) return " Its sign-in is still on a machine it was on before.";
-  return one ? ` Pill could not confirm its sign-in was removed from ${machine}.` : " Pill could not confirm every sign-in was removed from its machine.";
+  if (r.away) return one ? t("settingsInline.api.signStillWhichNotConnected", { machine }) : t("settingsInline.api.signStillMachineNotConnected");
+  if (one && r.earlier) return t("settingsInline.api.signStillMachineWasBefore");
+  return one ? t("settingsInline.api.pillCouldNotConfirmSign", { machine }) : t("settingsInline.api.pillCouldNotConfirmEvery");
 }
 
 /**
@@ -1312,7 +1314,7 @@ export async function profileSecretSet(a: { integration: string; profile: string
   const args = { integration_id: a.integration, profile_id: a.profile, ...(a.node ? { node_id: a.node } : {}), secrets: a.secrets };
   // Fail closed (merge gate G1): a command the sync engine would keep in this device's outbox is never sent with a
   // secret in it. Nothing is sent, and the sheet says it could not be kept.
-  if (!secretsStayOffDevice()) return { ok: false, reason: "This version of Pill cannot send a secret safely. Update Pill, then try again." };
+  if (!secretsStayOffDevice()) return { ok: false, reason: t("settingsInline.api.versionPillCannotSendSecret") };
   if (!a.profile || !Object.keys(a.secrets).length) return { ok: false, reason: "" };
   return owned("integration.profile_secret_set", args);
 }
@@ -1403,7 +1405,7 @@ export const useRules = shared(() => {
  * own: the hub refuses it from anyone else. Never sent before the rules have come (`loaded`).
  */
 export async function setAutoReauth(e: Pick<Entry, "id" | "name">, on: boolean, rules: readonly Row[], loaded = true): Promise<Answer> {
-  if (!loaded) return { ok: false, reason: "Still loading" };
+  if (!loaded) return { ok: false, reason: t("settingsInline.api.stillLoading") };
   if (on) return autoReauthState(rules, e.id) === "all" ? { ok: true, output: {} } : call("rule.add", autoReauthAdd(e));
   for (const r of autoReauthRules(rules, e.id)) {
     const a = await call("rule.remove", { rule: str(r.id) });
@@ -1563,7 +1565,7 @@ export const ownerStepStart = (a: { integration: string; profile?: string; provi
  * Fails closed as `profileSecretSet` does: never sent where the sync engine would keep it in this device's outbox.
  */
 export const ownerStepInput = async (session: string, kind: PromptKind, value: string): Promise<Answer<{ kind?: "integration_owner_step_input_accepted"; session_id: string }>> => {
-  if (!keptOffDevice("integration.owner_step_input", { session_id: session })) return { ok: false, reason: "This version of Pill cannot send that safely. Update Pill, then try again." };
+  if (!keptOffDevice("integration.owner_step_input", { session_id: session })) return { ok: false, reason: t("settingsInline.api.versionPillCannotSendSafely") };
   return call("integration.owner_step_input", { session_id: session, kind, value });
 };
 
@@ -1580,17 +1582,20 @@ export const ownerStepCancel = (session: string) => call<{ kind?: "integration_o
 export const codesStayOffDevice = (): boolean =>
   keptOffDevice("integration.owner_step_input", { session_id: "x", code: "x" }) && keptOffDevice("integration.owner_step", { integration_id: "x", step: "login_complete", code: "x" });
 
-const CODE_UNSAFE = "This version of Pill cannot send a sign-in code safely. Update Pill, then try again.";
+const CODE_UNSAFE = () => t("settingsInline.api.versionPillCannotSendSign");
 
 /** Hands the code its page showed to a live sign-in waiting for it, once. Fails closed: never sent where it could be kept. */
 export async function ownerStepCode(a: { session: string; code: string }): Promise<Answer<{ kind?: "integration_owner_step_input_accepted"; session_id: string }>> {
-  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE };
+  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE() };
   return call("integration.owner_step_input", { session_id: a.session, code: a.code });
 }
 
+/** A program killed, as a live session says it (`killed`). */
+const CUT_OFF = () => t("settingsInline.api.endedBySignal");
+
 /** Finishes a sign-in whose program takes the code its page showed in a second step. Fails closed, as `ownerStepCode`. */
 export async function ownerStepComplete(a: { integration: string; code: string; profile?: string; provider?: string; node?: string }): Promise<Answer<OwnerStepOutput>> {
-  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE };
+  if (!codesStayOffDevice()) return { ok: false, reason: CODE_UNSAFE() };
   const s = await call<OwnerStepOutput>("integration.owner_step", {
     integration_id: a.integration,
     step: "login_complete",
@@ -1602,7 +1607,7 @@ export async function ownerStepComplete(a: { integration: string; code: string; 
   if (!s.ok || s.output.ok !== false) return s;
   // The hub gives a program that ran no error, only its exit code, and one killed has none: said as a live session says it.
   const none = !str(s.output.error) && typeof s.output.exit_code !== "number";
-  return { ok: false, reason: none ? "it was ended by a signal" : str(s.output.error) };
+  return { ok: false, reason: none ? CUT_OFF() : str(s.output.error) };
 }
 
 /** What a sign-in showed, as the sheet draws it: a code, the page to type it on, a QR (and its number), how long it works. */
@@ -1628,13 +1633,13 @@ const SESSION_HINT = /^[A-Za-z0-9-]{4,16}$/;
  */
 const BARE_EXIT = /^(?:\S+ )?(?:(?:(?:ended|exited|failed) )?(?:with )?(?:exit )?(?:code|status):? -?\d+|was ended by a signal)\.?$/i;
 /** Whether a reason says only that a program ended, or nothing: the sheet's own sentence is then the plainer one. */
-export const bareExit = (reason: string): boolean => !reason.trim() || BARE_EXIT.test(reason.trim());
+export const bareExit = (reason: string): boolean => !reason.trim() || BARE_EXIT.test(reason.trim()) || killed(reason);
 const BARE_SIGNAL = /^(?:\S+ )?was ended by a signal\.?$/i;
 /**
  * Whether a reason says only that a program was killed. An exit code may be the vendor's no; this never is, so nobody is
  * named for it: not the member (a wrong code), not the vendor (a refusal).
  */
-export const killed = (reason: string): boolean => BARE_SIGNAL.test(reason.trim());
+export const killed = (reason: string): boolean => BARE_SIGNAL.test(reason.trim()) || reason.trim() === CUT_OFF();
 
 /**
  * A QR's own payload on one line (`wacli auth --qr-format text`), at most 1 KiB: bare (`2@<ref>,<key>,<key>,<secret>`) or
@@ -1791,7 +1796,7 @@ export function runOwnerStepStream(a: Parameters<typeof ownerStepStart>[0], onFo
     ended = true;
   });
   const input = async (code: string): Promise<Answer> => (session && !cancelled && !ended ? ownerStepCode({ session, code }) : { ok: false, reason: "" });
-  const answer: OwnerStepRun["answer"] = async (kind, value) => (session && !cancelled && !ended ? ownerStepInput(session, kind, value) : { ok: false, reason: "That sign-in has ended. Try again." });
+  const answer: OwnerStepRun["answer"] = async (kind, value) => (session && !cancelled && !ended ? ownerStepInput(session, kind, value) : { ok: false, reason: t("settingsInline.setupSheet.signHasEndedTryAgain") });
   return { done, input, cancel, answer };
 }
 
@@ -2009,7 +2014,7 @@ export function waitRemoteMcpOauth(flow: string, everyMs = REMOTE_MCP_POLL_MS, e
     if (!a.ok) {
       const asked = poll();
       if (a.reason) await asked;
-      return ended ? taken : { said: a.reason || "Pill could not reach the hub. Try again.", away: !a.reason };
+      return ended ? taken : { said: a.reason || t("settingsInline.setupKinds.pillCouldNotReachHub"), away: !a.reason };
     }
     misses = 0;
     // Done or run out ends the wait; `pending` is a finish already under way (the vendor's own return): keep waiting.

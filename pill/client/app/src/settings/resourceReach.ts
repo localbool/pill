@@ -4,6 +4,9 @@
 import type { Reach, ReachTarget, Row } from "@pill/sync";
 import { isEverywhere, tidy } from "@pill/sync";
 import { RAW_ID, plainWords } from "../shell/refusals";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma, nameComma } from "./commas";
 
 const text = (v: unknown): string => (typeof v === "string" ? v : v == null ? "" : String(v));
 const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -34,8 +37,8 @@ export function inheritModeOf(inheriting: boolean, own: Reach, customizing: bool
 /** The choices of "Mode": `same` names what it inherits ("Same as this machine", "Everywhere"). */
 export const inheritModes = (same: string): Array<{ value: InheritMode; name: string }> => [
   { value: "inherit", name: same },
-  { value: "home", name: "Personal & Home only" },
-  { value: "custom", name: "Custom" },
+  { value: "home", name: t("settingsInline.resourceReach.personalHomeOnly") },
+  { value: "custom", name: t("settingsInline.settings.custom2") },
 ];
 
 /**
@@ -46,7 +49,7 @@ export function accessTokens(machine: Reach, vm: Reach | null, say: (r: Reach) =
   const out: Array<{ kind: "machine" | "vm"; words: string }> = [];
   if (!isEverywhere(machine)) out.push({ kind: "machine", words: say(machine) });
   // Its own reach set to everywhere narrows nothing: no token, as for the machine.
-  if (vm && !isEverywhere(vm)) out.push({ kind: "vm", words: `Isolated VM · ${say(vm)}` });
+  if (vm && !isEverywhere(vm)) out.push({ kind: "vm", words: t("settingsInline.resourceReach.isolatedVm", { say: say(vm) }) });
   return out;
 }
 
@@ -57,7 +60,7 @@ export const NAMED_AT_MOST = 3;
 function fewNames(list: string): string {
   const names = list.split(", ").filter(Boolean);
   if (names.length <= NAMED_AT_MOST) return list;
-  return `${names.slice(0, NAMED_AT_MOST).join(", ")} and ${names.length - NAMED_AT_MOST} more`;
+  return t("settingsInline.resourceReach.more", { names: names.slice(0, NAMED_AT_MOST).join(nameComma()), n: names.length - NAMED_AT_MOST });
 }
 
 // The record's sentences for a reach that leaves out what stands on the thing (pill-record reach.rs): the list between
@@ -76,7 +79,7 @@ const LEFT_OUT: readonly RegExp[] = [
  * past `NAMED_AT_MOST` names, "and N more". One of the record's own sentences is said as it is, whatever the names
  * hold (an agent names a resource `gpu_slot` or `boat.dev`); any other goes through `plainWords`.
  */
-export function reachRefusal(reason: string, fallback = "Not changed"): string {
+export function reachRefusal(reason: string, fallback = t("settingsInline.form.notChanged")): string {
   const named = reason
     .trim()
     .replace(/\s+/g, " ")
@@ -110,11 +113,11 @@ export const offersUnbind = (rejected: string, force: boolean): boolean => !forc
 export function resourceUse(r: Row): string {
   const most = Math.max(1, count(r.at_once));
   const held = Array.isArray(r.holders) ? r.holders.length : 0;
-  const parts = [!held ? "Free" : most === 1 && held === 1 ? "In use" : `${held} of ${most} in use`];
+  const parts = [!held ? t("settingsInline.resourceReach.free") : most === 1 && held === 1 ? t("settingsInline.deviceConnections.use") : t("settingsInline.resourceReach.use", { held, most })];
   const stock = r.stock as Row | null | undefined;
-  if (stock && typeof stock.amount === "number") parts.push(`${stock.amount}${text(stock.unit) ? ` ${text(stock.unit)}` : ""} left`);
-  if (resourceLow(r)) parts.push("running low");
-  return parts.join(", ");
+  if (stock && typeof stock.amount === "number") parts.push(t("settingsInline.resourceReach.left", { amount: String(stock.amount), v: text(stock.unit) ? ` ${text(stock.unit)}` : "" }));
+  if (resourceLow(r)) parts.push(t("settingsInline.resourceReach.runningLow"));
+  return parts.join(factComma());
 }
 
 /** Whether its stock is at or under the line below which it is low. */
@@ -147,7 +150,7 @@ export function targetedRefusal(reason: string): TargetedRefusal | null {
   if (!m) return null;
   const id = "[a-z]+_[0-9A-Za-z]{10,}";
   // Each "{title} ({id})", joined with ", ": read by the id, so a title with a comma in it stays one name.
-  const names = [...m[1]!.matchAll(new RegExp(`(?:^|, )(.*?) \\(${id}\\)`, "g"))].map((x) => x[1]?.trim() || "a thread");
+  const names = [...m[1]!.matchAll(new RegExp(`(?:^|, )(.*?) \\(${id}\\)`, "g"))].map((x) => x[1]?.trim() || t("settingsInline.reach.thread"));
   const keeps = m[2] === "keep them blocked there" ? "all" : m[2] === "clear where they run" ? null : "some";
   return keeps ? { names, keeps } : { names };
 }

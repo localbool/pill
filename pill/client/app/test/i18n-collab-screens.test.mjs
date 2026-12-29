@@ -97,17 +97,18 @@ test("a line, a page, a version and a time-out are said as they stand, past 999 
 });
 
 test("what was written is marked with its script only where the hub offers the app's languages", async () => {
-  const [C, Now] = await loadMany(["i18n/contentLang", "i18n/current"], { "../features": "const hasFeature = (id) => id === 'i18n_chinese' && globalThis.__offered === true;" });
+  const [C, Now, Offered] = await loadMany(["i18n/contentLang", "i18n/current", "i18n/offered"]);
   let speaking = "en";
+  let offered = false;
   Now.localeReadBy(() => speaking);
+  Offered.chineseOfferedBy(() => offered);
   assert.deepEqual([C.contentLang("请检查发布"), C.contentLang("Check the release"), C.ownWordsLang()], [undefined, undefined, undefined], "a page as it always was");
-  globalThis.__offered = true;
+  offered = true;
   assert.deepEqual([C.contentLang("请检查发布"), C.contentLang("請檢查發佈"), C.contentLang("Check the release"), C.ownWordsLang()], ["zh-Hans", "zh-Hant", "", "en"]);
   // A start in Chinese, before the hub has said what it offers.
-  globalThis.__offered = false;
+  offered = null;
   speaking = "zh-TW";
   assert.deepEqual([C.contentLang("請檢查發佈"), C.ownWordsLang()], ["zh-Hant", "zh-Hant"]);
-  delete globalThis.__offered;
   // Nothing drawn asks for the script itself.
   for (const f of readdirSync(SRC, { recursive: true })) if (/\.tsx$/.test(f)) assert.doesNotMatch(source(f), /lang=\{scriptLangForText/, f);
 });

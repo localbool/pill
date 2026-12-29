@@ -7,6 +7,8 @@
 import { splitAttached } from "../attach/format";
 import { hidePastes } from "./sentPaste";
 import type { Brief } from "../route";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 const HEAD = "Brief: ";
 /**
@@ -113,7 +115,7 @@ export function briefDeliverable(full: string): BriefDeliverableTarget | null {
   if (head !== DELIVERABLE_HEAD && !head.startsWith(`${DELIVERABLE_HEAD}, `)) return null;
   const tail = stripBriefContext(full).tail;
   if (!tail) return null;
-  const name = (head === DELIVERABLE_HEAD ? "" : head.slice(DELIVERABLE_HEAD.length + 2).trim()) || DELIVERABLE_HEAD;
+  const name = (head === DELIVERABLE_HEAD ? "" : head.slice(DELIVERABLE_HEAD.length + 2).trim()) || t("threadBoot.note.brief.deliverable");
   for (const [kind, re] of DELIVERABLE_REFS) {
     const id = re.exec(tail)?.[1];
     if (id) return { kind, id, name };
@@ -121,17 +123,14 @@ export function briefDeliverable(full: string): BriefDeliverableTarget | null {
   return null;
 }
 
-/** What the line under a brief says of the context that goes with it, unless the brief says otherwise. */
-export const CONTEXT_NOTE = "The full spec and its checks go with it.";
-
 /**
  * The line under an opened brief about what goes with it unseen (`Brief.context`): none without a context, or when the
  * brief says none (`contextNote: null`: a file's or a deliverable's references, which are no spec); its own words when
- * it gives them; else `CONTEXT_NOTE`.
+ * it gives them; else that the full spec and its checks go with it.
  */
 export function briefContextLine(b: Pick<Brief, "context" | "contextNote">): string | null {
   if (!b.context?.trim() || b.contextNote === null) return null;
-  return b.contextNote?.trim() || CONTEXT_NOTE;
+  return b.contextNote?.trim() || t("threadBoot.note.brief.context");
 }
 
 /**

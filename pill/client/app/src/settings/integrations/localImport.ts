@@ -9,10 +9,12 @@
 import { endStop } from "../../shell/refusals";
 import { osWord } from "./catalog";
 import type { RawWay } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** Each importer the node carries, by its manifest name: the app it reads, its one system, and what a profile reads. */
 export const IMPORT_SOURCES: Readonly<Record<string, { app: string; os: string; reads: string }>> = {
-  flighty_macos_app: { app: "Flighty", os: "macOS", reads: "Flights, gates, delays, friends" },
+  flighty_macos_app: { app: "Flighty", os: "macOS", get reads() { return t("settingsInline.localImport.flightsGatesDelaysFriends"); } },
 };
 
 /** The way signs in on one click from an app on its machine. */
@@ -81,6 +83,20 @@ export const IMPORT_REFUSALS: readonly string[] = [
   "This machine can't read that sign-in: update Pill on it, or switch to Account token.",
   "Sign-in was canceled before it finished.",
 ];
+/** Each of them as the sheet says it, in the same order. */
+const REFUSAL_SAID = [
+  "settingsInline.localImport.notFound",
+  "settingsInline.localImport.blocked",
+  "settingsInline.localImport.notSignedIn",
+  "settingsInline.localImport.badFormat",
+  "settingsInline.localImport.macOnly",
+  "settingsInline.localImport.updateForFlighty",
+  "settingsInline.localImport.notKept",
+  "settingsInline.localImport.unsafe",
+  "settingsInline.localImport.waiting",
+  "settingsInline.localImport.updateMachine",
+  "settingsInline.localImport.canceled",
+] as const;
 
 /** What a refusal is about: `app` (install, sign in or open it), `access` (allow it, or answer macOS's prompt),
  * `update`, `os`, `keep` (read, then not kept). */
@@ -92,7 +108,7 @@ export function importRefusal(reason: string): { words: string; miss: ImportMiss
   const known = IMPORT_REFUSALS.find((r) => said === r || said.endsWith(r));
   if (!known) return { words: "", miss: "" };
   // "pill.dev" is the program a machine runs: the sheet says Pill, as everywhere else.
-  const words = endStop(known.replace("pill.dev", "Pill"));
+  const words = endStop(t(REFUSAL_SAID[IMPORT_REFUSALS.indexOf(known)]!));
   const miss: ImportMiss = /Full Disk Access|waiting for permission/.test(known)
     ? "access"
     : /^Update |update Pill on it/.test(known)

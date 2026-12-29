@@ -21,6 +21,8 @@ import type { Turn } from "./blocks";
 import type { LinkWord } from "../shell/link";
 import { hidePastes } from "./sentPaste";
 import { SELF_SENT, summarizeSystemMessage, templateSummary } from "./systemMessage";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 export interface Pending {
   id: string;
@@ -1029,10 +1031,10 @@ export function sentWait(queued: Row[], drawn: Pending[], ahead: string | null, 
   const unsent = (x: Pending): { waits: HeadWait | null; says: PendingFeedback | null } => {
     const { word, lingering } = link;
     // The app's own Offline bar stands over the thread and says that word; signed out has no bar.
-    if (word === "Offline") return { waits: "unsent", says: { kind: "unsent", text: "Waiting to send" } };
-    if (word === "Signed out") return { waits: "unsent", says: { kind: "unsent", line: word, text: "Waiting to send" } };
-    if (lingering && (word === "Reconnecting" || word === "Connecting")) return { waits: "sending", says: { kind: "sending", line: word, text: "Sending" } };
-    return { waits: "sending", says: past(x) ? { kind: "sending", text: "Sending" } : null };
+    if (word === "Offline") return { waits: "unsent", says: { kind: "unsent", text: t("composer.pending.toSend") } };
+    if (word === "Signed out") return { waits: "unsent", says: { kind: "unsent", line: word, text: t("composer.pending.toSend") } };
+    if (lingering && (word === "Reconnecting" || word === "Connecting")) return { waits: "sending", says: { kind: "sending", line: word, text: t("composer.box.sending") } };
+    return { waits: "sending", says: past(x) ? { kind: "sending", text: t("composer.box.sending") } : null };
   };
   const head = queued.find((q) => String(q.id) !== ahead);
   if (!head) {
@@ -1049,7 +1051,7 @@ export function sentWait(queued: Row[], drawn: Pending[], ahead: string | null, 
   const x = untaken.find((p) => p.held && p.qid === String(head.id));
   if (!x) return only("rests");
   if (head.local === true) return unsent(x);
-  return { waits: "starting", says: past(x) ? { kind: "starting", text: "Starting" } : null };
+  return { waits: "starting", says: past(x) ? { kind: "starting", text: t("composer.pending.starting") } : null };
 }
 
 /** Wakes the drawing at the soonest moment any of the callers asked for: a later ask never puts off a sooner one. */

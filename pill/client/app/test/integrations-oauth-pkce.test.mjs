@@ -10,11 +10,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const PLUGINS = resolve(HERE, "../../../plugins/integrations");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const KINDS = source("settings/integrations/SetupKinds.tsx");
 const PROFILE = source("settings/integrations/Profile.tsx");
 const ROSTER = source("settings/integrations/roster.gen.ts");

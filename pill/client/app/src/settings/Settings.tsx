@@ -71,7 +71,7 @@ import { usePickerData } from "../thread/pickerData";
 import { ASSISTANT_NAME, Ic, ProjectIcon, cap, str } from "../ui";
 import { DEFAULT_SNOOZE_PRESETS, resetSnoozePresets, setSnoozePresets, snoozePresets } from "../shell/settle";
 import type { SnoozePresetSpec } from "../shell/settle";
-import { THEMES, setTheme, shownTheme } from "../theme";
+import { setTheme, shownTheme } from "../theme";
 import { openOnboarding } from "../onboarding/parts";
 import type { Theme } from "../theme";
 import { coreIn, listed, openSettings, routeArea, useSettings } from "./state";
@@ -88,6 +88,7 @@ import { CONNECTED_FINDS, ConnectedTo, connectedToDrawn } from "./ConnectedTo";
 import { hasFeature } from "../features";
 import { UI_LOCALES } from "@pill/sync";
 import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
 import { htmlLangFor } from "../i18n/detect";
 import { activeLocale, localePref, preloadLocales, setLocalePref, wordsMissing } from "../i18n/store";
 import { formatLocaleLabel, t } from "../i18n/t";
@@ -102,6 +103,11 @@ import "../design/settings-lineless.css";
 import "../design/settings-ends.css";
 import "../design/settings-surfaces.css";
 import "../design/settings-next.css";
+import { languageShown } from "./languageShown";
+import { notFound } from "./shared";
+import { modeChoices } from "../appearance/modeWords";
+import { said, saidFind } from "./findWords";
+import { factComma, nameComma } from "./commas";
 
 const scopeOf = (s: Row) => str(s.scope);
 
@@ -139,9 +145,9 @@ export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.El
     <Picker
       placeless
       side={props.side}
-      none="Choose a model"
+      none={t("settings.settings.chooseModel")}
       // Its speed named as the chip says it (`chipSpeedWord`): never one its model or harness no longer offers.
-      label={(v, row) => (am() ? [`Assistant model: ${str(am()!.model)}`, chipSpeedWord(row, v)].filter(Boolean).join(", ") : "Assistant model: choose a model")}
+      label={(v, row) => (am() ? [t("settings.settings.assistantModel", { model: str(am()!.model) }), chipSpeedWord(row, v)].filter(Boolean).join(factComma()) : t("settings.settings.assistantModelChooseModel"))}
       value={{ model: am() ? str(am()!.model) || null : null, harness: am() ? str(am()!.harness) || null : null, effort: am() ? str(am()!.effort) || null : null, speed: am() ? str(am()!.speed) || null : null, place: null }}
       onChange={(c) => {
         if (!c.model) return;
@@ -156,15 +162,15 @@ export function AssistantModelPicker(props: { side?: "top" | "bottom" }): JSX.El
 const GENERAL_WAIT_MS = 2500;
 
 /** Auto-settle presets: inactivity in ms (`""` is off), or a custom amount. */
-const AUTO_SETTLE: Array<[string, string]> = [
-  ["", "Off"],
-  ["3600000", "1 hour"],
-  ["21600000", "6 hours"],
-  ["43200000", "12 hours"],
-  ["86400000", "24 hours"],
-  ["259200000", "3 days"],
-  ["604800000", "7 days"],
-  ["custom", "Custom…"],
+const AUTO_SETTLE = (): Array<[string, string]> => [
+  ["", t("settingsInline.advancedWords.off")],
+  ["3600000", t("settingsInline.advancedWords.n1Hour")],
+  ["21600000", t("settings.settings.n6Hours")],
+  ["43200000", t("settings.settings.n12Hours")],
+  ["86400000", t("settings.settings.n24Hours")],
+  ["259200000", t("settings.settings.n3Days")],
+  ["604800000", t("settings.settings.n7Days")],
+  ["custom", t("settings.settings.custom")],
 ];
 const SETTLE_UNITS: Array<[string, number]> = [
   ["minutes", 60_000],
@@ -174,25 +180,26 @@ const SETTLE_UNITS: Array<[string, number]> = [
 const SETTLE_LEAST = 60_000;
 const SETTLE_MOST = 365 * 86_400_000;
 const unitMs = (unit: string) => SETTLE_UNITS.find(([u]) => u === unit)?.[1] ?? 3_600_000;
+const unitName = (unit: string): string => t(unit === "days" ? "settings.settings.days" : unit === "hours" ? "settings.settings.hours" : "settings.settings.minutes");
 const settleUnitOf = (ms: number) => (ms % 86_400_000 === 0 ? "days" : ms % 3_600_000 === 0 ? "hours" : "minutes");
 
 /** How much a harness asks before it acts, the workspace's default. */
-const ASKS_FIRST: Array<[string, string]> = [
-  ["nothing", "Accept everything"],
-  ["escalated", "Ask when escalated"],
-  ["commands", "Ask before commands"],
-  ["everything", "Ask before everything"],
+const ASKS_FIRST = (): Array<[string, string]> => [
+  ["nothing", t("settings.settings.acceptEverything")],
+  ["escalated", t("settings.settings.askWhenEscalated")],
+  ["commands", t("settings.settings.askBeforeCommands")],
+  ["everything", t("settings.settings.askBeforeEverything")],
 ];
 
-const DRAFTS: Array<[number, string]> = [
-  [0, "Never"],
-  [60_000, "Within 1 min"],
-  [5 * 60_000, "Within 5 min"],
-  [15 * 60_000, "Within 15 min"],
-  [60 * 60_000, "Within 1 hour"],
+const DRAFTS = (): Array<[number, string]> => [
+  [0, t("settingsInline.advancedWords.never")],
+  [60_000, t("settings.settings.within1Min")],
+  [5 * 60_000, t("settings.settings.within5Min")],
+  [15 * 60_000, t("settings.settings.within15Min")],
+  [60 * 60_000, t("settings.settings.within1Hour")],
 ];
 
-const draftsWords = (ms: number) => (ms % 60_000 === 0 ? `Within ${ms / 60_000} min` : `Within ${Math.round(ms / 1000)} s`);
+const draftsWords = (ms: number) => (ms % 60_000 === 0 ? t("settings.settings.withinMin", { ms: ms / 60_000 }) : t("settings.settings.withinS", { ms: Math.round(ms / 1000) }));
 
 const pad2 = (n: number) => String(n).padStart(2, "0"); /* taste-skill-ignore: a clock (18:00) */
 
@@ -210,36 +217,42 @@ const pad2 = (n: number) => String(n).padStart(2, "0"); /* taste-skill-ignore: a
 export type GoTo = (area: string, path?: string[], opts?: { replace?: boolean; taken?: () => void }) => void;
 
 /** A write as a row answers it: `true` when the hub took it (`held` is told the revision), else its refusal in plain words. */
-async function wrote(name: string, args: Record<string, unknown>, fallback = "Not saved", held?: (rev: number) => void): Promise<Wrote> {
+async function wrote(name: string, args: Record<string, unknown>, fallback = t("settingsInline.settings.notSaved"), held?: (rev: number) => void): Promise<Wrote> {
   try {
     const a = await send(name, args).answer;
     if (a.ok) {
       held?.(Number((a as { rev?: unknown }).rev ?? 0) || 0);
       return true;
     }
-    if (a.rejected?.why === "expect") return "Changed elsewhere. Try again.";
+    if (a.rejected?.why === "expect") return t("settingsInline.settings.changedElsewhereTryAgain");
     return plainWords(str((a as { reason?: unknown }).reason), fallback) || fallback;
   } catch {
-    return "Couldn't reach your hub. Try again.";
+    return t("settingsInline.settings.couldntReachHubTryAgain");
   }
+}
+
+/** "3 hours", "1 day": an amount and its unit. */
+function amountWords(n: number, unit: string): string {
+  if (unit === "days") return t(n === 1 ? "settings.settings.days.one" : "settings.settings.days.many", { n });
+  if (unit === "hours") return t(n === 1 ? "settings.settings.hours.one" : "settings.settings.hours.many", { n });
+  return t(n === 1 ? "settings.settings.minutes.one" : "settings.settings.minutes.many", { n });
 }
 
 /** An amount of time in words, as Auto-settle says one of the member's own: "45 minutes", "2 hours", "10 days". */
 export function settleWords(ms: number): string {
   const u = settleUnitOf(ms);
   const n = ms / unitMs(u);
-  const word = u === "days" ? "day" : u === "hours" ? "hour" : "minute";
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
+  return amountWords(n, u);
 }
 
 /** Auto-settle's choices: Off, the presets, a saved amount the list lacks in its place by length, then Custom. */
 export function settleOptions(saved: number | null): Array<{ value: string; name: string }> {
-  const presets = AUTO_SETTLE.filter(([v]) => v !== "custom").map(([value, name]) => ({ value, name }));
+  const presets = AUTO_SETTLE().filter(([v]) => v !== "custom").map(([value, name]) => ({ value, name }));
   if (saved !== null && !presets.some((o) => o.value === String(saved))) {
     const at = presets.findIndex((o) => o.value !== "" && Number(o.value) > saved);
     presets.splice(at < 0 ? presets.length : at, 0, { value: String(saved), name: settleWords(saved) });
   }
-  return [...presets, { value: "custom", name: "Custom" }];
+  return [...presets, { value: "custom", name: t("settingsInline.settings.custom2") }];
 }
 
 /** The sheet "Auto-settle": an amount (1 to 999) and its unit, then Save. Leaving it changes nothing. */
@@ -262,30 +275,30 @@ function SettleSheet(props: { open: boolean; saved: number | null; onClose: () =
   const save = async () => {
     if (busy()) return;
     const ms = amount() * unitMs(unit());
-    if (ms < SETTLE_LEAST || ms > SETTLE_MOST) return void setWrong("From 1 minute to 365 days");
+    if (ms < SETTLE_LEAST || ms > SETTLE_MOST) return void setWrong(t("settings.settings.n1Minute365Days"));
     setBusy(true);
     // The hub's own words where it gave a reason ("Changed elsewhere. Try again.", "Couldn't reach your hub. Try
     // again."), else the sheet's sentence.
-    const w = await wrote("workspace.set_auto_settle", { after_ms: ms }, "Not saved. Try again.");
+    const w = await wrote("workspace.set_auto_settle", { after_ms: ms }, t("settingsInline.settings.notSavedTryAgain"));
     setBusy(false);
     if (w === true) props.onClose();
-    else setWrong(typeof w === "string" && w ? w : "Not saved. Try again.");
+    else setWrong(typeof w === "string" && w ? w : t("settingsInline.settings.notSavedTryAgain"));
   };
   return (
     <KitSheet
       open={props.open}
-      title="Auto-settle"
+      title={t("settings.settings.autoSettle")}
       class="us-sheet"
       onClose={props.onClose}
       foot={
         <button type="button" class="u-btn pri" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={() => void save()}>
-          Save
+          {t("settingsInline.settings.save")}
         </button>
       }
     >
       <LRows>
-        <LCount name="Amount" value={amount()} min={1} max={999} onChange={(n) => (setWrong(""), setAmount(n))} />
-        <LChoice name="Unit" value={unit()} options={SETTLE_UNITS.map(([u]) => ({ value: u, name: cap(u) }))} onChange={(v) => (setWrong(""), setUnit(v), true)} />
+        <LCount find="Amount" name={t("settings.settings.amount")} value={amount()} min={1} max={999} onChange={(n) => (setWrong(""), setAmount(n))} />
+        <LChoice find="Unit" name={t("settings.settings.unit")} value={unit()} options={SETTLE_UNITS.map(([u]) => ({ value: u, name: unitName(u) }))} onChange={(v) => (setWrong(""), setUnit(v), true)} />
       </LRows>
       <Show when={wrong()}>
         <p class="q why" role="alert">
@@ -296,18 +309,17 @@ function SettleSheet(props: { open: boolean; saved: number | null; onClose: () =
   );
 }
 
-const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEKDAY_NAMES = () => [t("settings.settings.sunday"), t("settings.settings.monday"), t("settings.settings.tuesday"), t("settings.settings.wednesday"), t("settings.settings.thursday"), t("settings.settings.friday"), t("settings.settings.saturday")];
 
 /** When an interval wakes, as its row ends: "In 1 hour", "Today at 18:00", "Tomorrow at 09:00", "Monday at 09:00". */
 export function wakesWords(p: SnoozePresetSpec): string {
   if (p.kind === "relative") {
-    const word = p.unit === "days" ? "day" : p.unit === "hours" ? "hour" : "minute";
-    return `In ${p.amount} ${word}${p.amount === 1 ? "" : "s"}`;
+    return t("settings.settings.inAmount", { amount: amountWords(p.amount, p.unit) });
   }
   const at = `${pad2(p.hour)}:${pad2(p.minute)}`;
-  if (p.kind === "today") return `Today at ${at}`;
-  if (p.kind === "tomorrow") return `Tomorrow at ${at}`;
-  return `${WEEKDAY_NAMES[p.weekday] ?? "Monday"} at ${at}`;
+  if (p.kind === "today") return t("settings.settings.today", { at });
+  if (p.kind === "tomorrow") return t("settings.settings.tomorrow", { at });
+  return t("settings.settings.at", { names: WEEKDAY_NAMES()[p.weekday] ?? t("settings.settings.monday"), at });
 }
 
 /** A time of day typed as text ("18:00", "9:30"), or null. */
@@ -320,10 +332,10 @@ export function timeOf(text: string): { hour: number; minute: number } | null {
 }
 
 const SNOOZE_KINDS: Array<{ value: SnoozePresetSpec["kind"]; name: string }> = [
-  { value: "relative", name: "Relative" },
-  { value: "today", name: "Today" },
-  { value: "tomorrow", name: "Tomorrow" },
-  { value: "weekday", name: "Next weekday" },
+  { value: "relative", get name() { return t("settings.settings.relative"); } },
+  { value: "today", get name() { return t("settings.settings.today2"); } },
+  { value: "tomorrow", get name() { return t("settings.settings.tomorrow2"); } },
+  { value: "weekday", get name() { return t("settings.settings.nextWeekday"); } },
 ];
 const isDefault = (list: SnoozePresetSpec[]) => JSON.stringify(list) === JSON.stringify(DEFAULT_SNOOZE_PRESETS);
 
@@ -332,12 +344,12 @@ function SnoozeList(props: { go: GoTo }): JSX.Element {
   const [asking, setAsking] = createSignal(false);
   const add = () => {
     const id = `custom-${Date.now().toString(36)}`;
-    setSnoozePresets([...snoozePresets(), { id, label: "3 hours", kind: "relative", amount: 3, unit: "hours" }]);
+    setSnoozePresets([...snoozePresets(), { id, label: t("settings.settings.n3Hours"), kind: "relative", amount: 3, unit: "hours" }]);
   };
   const labels = () => DEFAULT_SNOOZE_PRESETS.map((p) => p.label);
   return (
     <LPage>
-      <LSection name="Intervals" action={{ label: "Add interval", add: true, onPress: add }}>
+      <LSection find="Intervals" name={t("settings.settings.intervals")} action={{ label: t("settings.settings.addInterval"), add: true, onPress: add }}>
         <LRows>
           <For each={snoozePresets()} keyed={(p) => p.id}>
             {(p) => <LRow name={p().label} value={wakesWords(p())} onOpen={() => props.go("general", ["snooze", p().id])} detailKey={`snooze:${p().id}`} />}
@@ -345,17 +357,17 @@ function SnoozeList(props: { go: GoTo }): JSX.Element {
         </LRows>
         <LActs>
           <button type="button" class="u-btn" disabled={isDefault(snoozePresets())} onClick={() => setAsking(true)}>
-            Reset to defaults
+            {t("settings.settings.resetDefaults")}
           </button>
         </LActs>
       </LSection>
       <Confirm
         open={asking()}
-        title="Reset to defaults?"
-        lead={`Your intervals are replaced by ${labels().slice(0, -1).join(", ")} and ${labels().at(-1)}.`}
-        ok="Reset"
+        title={t("settings.settings.resetDefaults2")}
+        lead={t("settings.settings.intervalsReplaced", { labels: labels().slice(0, -1).join(nameComma()), labels2: labels().at(-1)! })}
+        ok={t("settingsInline.settings.reset")}
         strong
-        onOk={() => (resetSnoozePresets(), setAsking(false), toast("Intervals reset"))}
+        onOk={() => (resetSnoozePresets(), setAsking(false), toast(t("settings.settings.intervalsReset")))}
         onCancel={() => setAsking(false)}
       />
     </LPage>
@@ -380,26 +392,26 @@ function SnoozePage(props: { id: string; go: GoTo }): JSX.Element {
     setAsking(false);
     setSnoozePresets(snoozePresets().filter((x) => x.id !== props.id));
     props.go("general", ["snooze"]);
-    toast(`${label} removed`);
+    toast(t("settings.settings.removed", { label }));
   };
   return (
     <Show when={p()} fallback={<SettingsNotFound go={props.go} />}>
       {(now) => (
         <LPage>
           <LRows>
-            <LText name="Label" value={now().label} most={40} check={(v) => (v ? "" : "Enter a name.")} onSave={(v) => (put({ ...now(), label: v }), true)} />
-            <LChoice name="Type" value={now().kind} options={SNOOZE_KINDS} onChange={(v) => (kind(v as SnoozePresetSpec["kind"]), true)} />
+            <LText find="Label" name={t("settings.settings.label")} value={now().label} most={40} check={(v) => (v ? "" : t("settingsInline.projectPage.enterName"))} onSave={(v) => (put({ ...now(), label: v }), true)} />
+            <LChoice find="Type" name={t("settings.settings.type")} value={now().kind} options={SNOOZE_KINDS} onChange={(v) => (kind(v as SnoozePresetSpec["kind"]), true)} />
             <Show when={now().kind === "relative" ? (now() as Extract<SnoozePresetSpec, { kind: "relative" }>) : null}>
               {(r) => (
                 <>
-                  <LCount name="Amount" value={r().amount} min={1} max={999} onChange={(n) => put({ ...r(), amount: n })} />
+                  <LCount find="Amount" name={t("settings.settings.amount")} value={r().amount} min={1} max={999} onChange={(n) => put({ ...r(), amount: n })} />
                   <LChoice
-                    name="Unit"
+                    find="Unit" name={t("settings.settings.unit")}
                     value={r().unit}
                     options={[
-                      { value: "minutes", name: "Minutes" },
-                      { value: "hours", name: "Hours" },
-                      { value: "days", name: "Days" },
+                      { value: "minutes", name: t("settings.settings.minutes") },
+                      { value: "hours", name: t("settings.settings.hours") },
+                      { value: "days", name: t("settings.settings.days") },
                     ]}
                     onChange={(v) => (put({ ...r(), unit: v as "minutes" | "hours" | "days" }), true)}
                   />
@@ -407,24 +419,24 @@ function SnoozePage(props: { id: string; go: GoTo }): JSX.Element {
               )}
             </Show>
             <Show when={now().kind === "weekday" ? (now() as Extract<SnoozePresetSpec, { kind: "weekday" }>) : null}>
-              {(w) => <LChoice name="Weekday" value={String(w().weekday)} options={WEEKDAY_NAMES.map((name, i) => ({ value: String(i), name }))} onChange={(v) => (put({ ...w(), weekday: Number(v) }), true)} />}
+              {(w) => <LChoice find="Weekday" name={t("settings.settings.weekday")} value={String(w().weekday)} options={WEEKDAY_NAMES().map((name, i) => ({ value: String(i), name }))} onChange={(v) => (put({ ...w(), weekday: Number(v) }), true)} />}
             </Show>
             <Show when={now().kind !== "relative" ? (now() as Extract<SnoozePresetSpec, { hour: number }>) : null}>
-              {(t) => (
+              {(one) => (
                 <LText
-                  name="Time"
-                  value={`${pad2(t().hour)}:${pad2(t().minute)}`}
+                  find="Time" name={t("settings.settings.time")}
+                  value={`${pad2(one().hour)}:${pad2(one().minute)}`}
                   placeholder="18:00"
-                  check={(v) => (timeOf(v) ? "" : "Enter a time, like 18:00.")}
-                  onSave={(v) => (put({ ...t(), ...timeOf(v)! }), true)}
+                  check={(v) => (timeOf(v) ? "" : t("settings.settings.enterTimeLike1800"))}
+                  onSave={(v) => (put({ ...one(), ...timeOf(v)! }), true)}
                 />
               )}
             </Show>
           </LRows>
           <Show when={snoozePresets().length > 1}>
-            <LDanger label={`Remove ${now().label}`} onPress={() => setAsking(true)} />
+            <LDanger label={t("settings.settings.remove", { label: now().label })} onPress={() => setAsking(true)} />
           </Show>
-          <Confirm open={asking()} title={`Remove ${now().label}?`} lead="What is already snoozed keeps its time." ok="Remove" strong onOk={remove} onCancel={() => setAsking(false)} />
+          <Confirm open={asking()} title={t("settings.settings.remove2", { label: now().label })} lead={t("settings.settings.whatAlreadySnoozedKeepsTime")} ok={t("settingsInline.settings.remove3")} strong onOk={remove} onCancel={() => setAsking(false)} />
         </LPage>
       )}
     </Show>
@@ -477,22 +489,22 @@ function DaysBeginIn(): JSX.Element {
       when={!d.failed()}
       fallback={
         <LRow
-          name="Days begin in"
-          line="Sets the day in Usage."
-          value="Not read"
+          find="Days begin in" name={t("settings.settings.daysBegin")}
+          line={t("settings.settings.setsDayUsage")}
+          value={t("settingsInline.skills.notRead")}
           fault
           end={
             <button type="button" class="u-btn" onClick={() => void d.read()}>
-              Try again
+              {t("settingsInline.settings.tryAgain")}
             </button>
           }
         />
       }
     >
       <LLongChoice
-        name="Days begin in"
-        line="Sets the day in Usage."
-        search="Search time zones"
+        find="Days begin in" name={t("settings.settings.daysBegin")}
+        line={t("settings.settings.setsDayUsage")}
+        search={t("settings.settings.searchTimeZones")}
         pinTop
         value={zoneShown({ auto: auto(), value: saved(), inUse: inUse(), hubDefault: true })}
         options={options()}
@@ -514,9 +526,9 @@ function TimeZoneRow(): JSX.Element {
   const options = createMemo(() => workspaceZoneOptions(value(), detected() || undefined));
   return (
     <LLongChoice
-      name="Time zone"
+      find="Time zone" name={t("settings.settings.timeZone")}
       line={auto() && detected() ? hubZoneName(detected()) : undefined}
-      search="Search time zones"
+      search={t("settings.settings.searchTimeZones")}
       pinTop
       value={value()}
       options={options()}
@@ -549,11 +561,11 @@ interface SectionSwitch {
 /** The sidebar's sections a member may show or hide: Working and Waiting fold their threads out of the list; Snoozed and
  *  the three Settled ones hold what is put away. All shown at first but Waiting. */
 export const SECTION_SWITCHES: readonly SectionSwitch[] = [
-  { name: "Working", spoken: "Show working section", help: "Running threads fold into a section of their own. Off, they stay in the list.", on: (p) => !p.hideWorkingSection, field: "hide_working_section", flip: true, words: "sidebar sections working running fold" },
+  { name: "Working", spoken: "Show working section", get help() { return t("settings.settings.runningThreadsFoldIntoSection"); }, on: (p) => !p.hideWorkingSection, field: "hide_working_section", flip: true, words: "sidebar sections working running fold" },
   {
     name: "Waiting",
     spoken: "Show waiting section",
-    help: "Threads waiting on a background thread, tool or task fold into a section of their own. Off, they stay in the list.",
+    get help() { return t("settings.settings.threadsWaitingBackgroundThreadTool"); },
     on: (p) => p.showWaitingSection,
     field: "show_waiting_section",
     words: "sidebar sections waiting background jobs helpers fold",
@@ -575,9 +587,9 @@ function SidebarSections(): JSX.Element {
   const me = () => mine() ?? null;
   const prefs = createMemo(() => resolveMemberUiPrefs(me()));
   return (
-    <LSection name="Sidebar" id="us-ss" note="Hidden sections stay in Search">
+    <LSection find="Sidebar" name={t("settings.settings.sidebar")} id="us-ss" note={t("settings.settings.hiddenSectionsStaySearch")}>
       <LRows>
-        <For each={SECTION_SWITCHES}>{(k) => <LSwitch name={k.name} label={k.spoken} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
+        <For each={SECTION_SWITCHES}>{(k) => <LSwitch find={k.name} name={said(k.name)} label={said(k.spoken)} help={k.help} describedBy="us-ss-n" checked={k.on(prefs())} disabled={!me()} onChange={(on) => wrote("member.set_ui_prefs", { [k.field]: k.flip ? !on : on })} />}</For>
       </LRows>
     </LSection>
   );
@@ -585,8 +597,8 @@ function SidebarSections(): JSX.Element {
 
 /** The App lock row's line: by the biometric's name, the passcode when there is none. */
 function appLockLine(kind: string | null): string {
-  if (!kind) return "Unlock Pill with your passcode";
-  return kind === "Biometrics" ? "Unlock Pill with your fingerprint or face" : `Unlock Pill with ${kind}`;
+  if (!kind) return t("settings.settings.unlockPillPasscode");
+  return kind === "Biometrics" ? t("settings.settings.unlockPillFingerprintFace") : t("settings.settings.unlockPill", { kind });
 }
 
 /**
@@ -603,14 +615,14 @@ function AppLockRow(): JSX.Element {
   const flip = async (want: boolean): Promise<Wrote> => {
     // Turned on only once the person shows the biometric works here: a lock that cannot open is never set.
     // Counted as the lock's own prompts are (`promptOwner`): its sheet coming and going never locks the app.
-    if (want && !(await promptOwner((r) => platform.biometrics.authenticate(r), "Turn on App lock"))) return "Not turned on";
+    if (want && !(await promptOwner((r) => platform.biometrics.authenticate(r), t("settings.settings.turnAppLock")))) return t("settings.settings.notTurned");
     setAppLock(globalThis.localStorage, want);
     setOn(want);
     return true;
   };
   return (
     <Show when={kind() || on()}>
-      <LSwitch name="App lock" line={appLockLine(kind())} checked={on()} onChange={flip} />
+      <LSwitch find="App lock" name={t("settings.settings.appLock")} line={appLockLine(kind())} checked={on()} onChange={flip} />
     </Show>
   );
 }
@@ -631,7 +643,7 @@ function AssistantPictureRow(): JSX.Element {
   };
   return (
     <LRow
-      name="Assistant picture"
+      find="Assistant picture" name={t("settings.settings.assistantPicture")}
       class="aavr"
       line={edit.why() ? <span role="alert">{edit.why()}</span> : undefined}
       lineFault={!!edit.why()}
@@ -641,16 +653,16 @@ function AssistantPictureRow(): JSX.Element {
           <Btn
             class="aavr-up"
             ref={(el) => (up = el)}
-            aria-label={at() ? "Change assistant picture" : "Upload assistant picture"}
+            aria-label={at() ? t("settings.settings.changeAssistantPicture") : t("settings.settings.uploadAssistantPicture")}
             aria-busy={edit.busy() ? "true" : undefined}
             aria-disabled={edit.busy() ? "true" : undefined}
             onClick={() => !edit.busy() && edit.choose()}
           >
-            {at() ? "Change" : "Upload"}
+            {at() ? t("settings.settings.change") : t("settings.settings.upload")}
           </Btn>
           <Show when={at()}>
-            <Btn kind="quiet" class="aavr-rm" aria-label="Remove assistant picture" aria-disabled={edit.busy() ? "true" : undefined} onClick={() => void remove()}>
-              Remove
+            <Btn kind="quiet" class="aavr-rm" aria-label={t("settings.settings.removeAssistantPicture")} aria-disabled={edit.busy() ? "true" : undefined} onClick={() => void remove()}>
+              {t("settingsInline.settings.remove3")}
             </Btn>
           </Show>
           {edit.input()}
@@ -673,6 +685,7 @@ const LANGUAGES = UI_LOCALES.map((locale) => ({ value: locale as string, name: f
 function LanguageRow(): JSX.Element {
   let row: HTMLLIElement | undefined;
   const options = createMemo(() => [{ value: "auto", name: t("settings.language.system") }, ...LANGUAGES]);
+  const shown = () => languageShown(wordsMissing(), localePref(), activeLocale());
   const choose = async (v: string): Promise<Wrote> => {
     const held = await setLocalePref(v as LocalePref, {
       anchor: row,
@@ -687,9 +700,8 @@ function LanguageRow(): JSX.Element {
       ref={(el) => (row = el)}
       name={t("settings.language.name")}
       line={localePref() === "auto" && !wordsMissing() ? formatLocaleLabel(activeLocale()) : undefined}
-      // Where the chosen one's words did not come, the row says the language the page is in, so choosing the other again
-      // is a change, and asks for them again.
-      value={wordsMissing() ? activeLocale() : localePref()}
+      value={shown().value}
+      none={shown().none}
       options={options()}
       onNear={preloadLocales}
       onChange={choose}
@@ -746,24 +758,24 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
           </div>
         }
       >
-        <LSection name="Workspace">
+        <LSection find="Workspace" name={t("settings.settings.workspace")}>
           <LRows>
             <Show when={drawn().yourName && me()}>
-              <LText name="Your name" value={str(me()!.name)} check={(v) => (v ? "" : "Enter a name.")} onSave={(v) => wrote("member.rename", { member: str(me()!.id), name: v }, "Not saved. Try again.")} />
+              <LText find="Your name" name={t("settings.settings.name")} value={str(me()!.name)} check={(v) => (v ? "" : t("settingsInline.projectPage.enterName"))} onSave={(v) => wrote("member.rename", { member: str(me()!.id), name: v }, t("settingsInline.settings.notSavedTryAgain"))} />
             </Show>
             <Show when={hasFeature(I18N_CHINESE)}>
               <LanguageRow />
             </Show>
-            <LText name="Assistant name" value={str(ws()?.assistant_name) || ASSISTANT_NAME} most={40} check={(v) => (v ? "" : "Enter a name.")} onSave={(v) => wrote("workspace.name_assistant", { name: v }, "Not saved. Try again.")} />
+            <LText find="Assistant name" name={t("settings.settings.assistantName")} value={str(ws()?.assistant_name) || ASSISTANT_NAME} most={40} check={(v) => (v ? "" : t("settingsInline.projectPage.enterName"))} onSave={(v) => wrote("workspace.name_assistant", { name: v }, t("settingsInline.settings.notSavedTryAgain"))} />
             <Show when={drawn().assistantPicture}>
               <AssistantPictureRow />
             </Show>
             <Show when={drawn().mergeDrafts}>
               <LChoice
-                name="Merge drafts"
-                line="Drafts to one person become one ask."
+                find="Merge drafts" name={t("settings.settings.mergeDrafts")}
+                line={t("settings.settings.draftsOnePersonBecomeOne")}
                 value={String(drafts())}
-                options={(DRAFTS.some(([v]) => v === drafts()) ? DRAFTS : [...DRAFTS, [drafts(), draftsWords(drafts())] as [number, string]]).map(([v, n]) => ({ value: String(v), name: n }))}
+                options={(DRAFTS().some(([v]) => v === drafts()) ? DRAFTS() : [...DRAFTS(), [drafts(), draftsWords(drafts())] as [number, string]]).map(([v, n]) => ({ value: String(v), name: n }))}
                 onChange={(v) => wrote("workspace.set_drafts_window", { window: Number(v) })}
               />
             </Show>
@@ -773,10 +785,10 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
             <DaysBeginIn />
             {/* The setup guide (src/onboarding), opened again at any time: its own address, so Settings is left for it. */}
             <LRow
-              name="Setup guide"
+              find="Setup guide" name={t("settings.settings.setupGuide")}
               end={
                 <Btn class="sys-guide onb-open-guide" onClick={() => openOnboarding()}>
-                  Open setup guide
+                  {t("settings.settings.openSetupGuide")}
                 </Btn>
               }
             />
@@ -784,15 +796,15 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
         </LSection>
         <ResourcesSection />
         <SidebarSections />
-        <LSection name="This device" note="Not synced">
+        <LSection find="This device" name={t("settings.settings.device")} note={t("settings.settings.notSynced")}>
           <LRows>
             <ConnectedTo />
             {/* A hub that keeps the member's Appearance choices has an area for them, with the mode in it. */}
             <Show when={!appearanceListed()}>
-              <LChoice seg name="Appearance" value={shownTheme()} options={THEMES.map(([value, name]) => ({ value, name }))} onChange={(v) => (setTheme(v as Theme), true)} />
+              <LChoice seg find="Appearance" name={t("settings.settings.appearance")} value={shownTheme()} options={modeChoices()} onChange={(v) => (setTheme(v as Theme), true)} />
             </Show>
             <OpenOnRow />
-            <LRow name="Snooze intervals" value={String(snoozePresets().length)} onOpen={() => props.go("general", ["snooze"])} detailKey="general:snooze" />
+            <LRow find="Snooze intervals" name={t("settings.settings.snoozeIntervals")} value={String(snoozePresets().length)} onOpen={() => props.go("general", ["snooze"])} detailKey="general:snooze" />
             <AppLockRow />
           </LRows>
         </LSection>
@@ -800,12 +812,12 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
         <DesktopIntegrationSection />
         {/* The desktop app's Menu Bar and global shortcut, both off until turned on: in a desktop shell alone. */}
         <DesktopCompanionSection />
-        <LSection name="About">
+        <LSection find="About" name={t("settings.settings.about")}>
           <LRows>
             {LEGAL_LINKS.map((l) => (
-              <LLink name={l.name} href={l.href} />
+              <LLink find={l.name} name={said(l.name)} href={l.href} />
             ))}
-            <LRow name="Open Source Licenses" onOpen={() => props.go("general", ["licenses"])} detailKey="general:licenses" />
+            <LRow find="Open Source Licenses" name={t("settings.settings.openSourceLicenses")} onOpen={() => props.go("general", ["licenses"])} detailKey="general:licenses" />
           </LRows>
         </LSection>
         {/* This device signing itself out: the page's last thing, alone. */}
@@ -817,16 +829,16 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
 
 /** The title of a General page, for the bar: the area's own, "Snooze intervals", an interval's label, or a licence page's. */
 export function generalTitle(path: string[]): string {
-  if (!path.length) return "General";
+  if (!path.length) return t("settings.settings.general");
   if (path[0] === "licenses") return licensesTitle(path.slice(1), appNotices());
-  if (path[0] !== "snooze" || path.length > 2) return "Not found";
-  if (path.length === 1) return "Snooze intervals";
-  return snoozePresets().find((p) => p.id === path[1])?.label ?? "Not found";
+  if (path[0] !== "snooze" || path.length > 2) return notFound();
+  if (path.length === 1) return t("settings.settings.snoozeIntervals");
+  return snoozePresets().find((p) => p.id === path[1])?.label ?? notFound();
 }
 
 /** General's pages by their path: the page, the intervals, an interval, the licences, a licence. */
 export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }): JSX.Element {
-  const licenses = () => props.path[0] === "licenses" && licensesTitle(props.path.slice(1), appNotices()) !== "Not found";
+  const licenses = () => props.path[0] === "licenses" && licensesTitle(props.path.slice(1), appNotices()) !== notFound();
   return (
     <Show when={props.path.length} fallback={<GeneralPage settings={props.settings} go={props.go} />}>
       <Show when={!licenses()} fallback={<Licenses path={props.path.slice(1)} open={(id) => props.go("general", ["licenses", id])} />}>
@@ -883,18 +895,18 @@ function AgentsAdvanced(): JSX.Element {
   const leasts = createMemo(() => presetOptions(IDLE_LEAST, least()));
   return (
     <AdvancedRow id={AGENTS_ADVANCED} list>
-      <LRows label="Advanced">
+      <LRows label={t("settings.settings.advanced")}>
         <LChoice
-          name="Auto-compact idle threads"
-          help="Shortens a thread's context just before its prompt cache expires, so picking it up again costs less."
+          find="Auto-compact idle threads" name={t("settings.settings.autoCompactIdleThreads")}
+          help={t("settings.settings.shortensThreadsContextJustBefore")}
           value={idle.value().mode}
           options={IDLE_MODES}
           disabled={!m.workspace()}
           onChange={(v) => set({ mode: v })}
         />
         <Show when={idle.value().mode !== "off"}>
-          <LChoice name="Time before cache expires" value={String(lead())} options={leads()} onChange={(v) => set({ lead_ms: Number(v) })} />
-          <LChoice name="Minimum context" value={String(least())} options={leasts()} onChange={(v) => set({ min_tokens: Number(v) })} />
+          <LChoice find="Time before cache expires" name={t("settings.settings.timeBeforeCacheExpires")} value={String(lead())} options={leads()} onChange={(v) => set({ lead_ms: Number(v) })} />
+          <LChoice find="Minimum context" name={t("settings.settings.minimumContext")} value={String(least())} options={leasts()} onChange={(v) => set({ min_tokens: Number(v) })} />
         </Show>
       </LRows>
     </AdvancedRow>
@@ -928,20 +940,20 @@ function AgentsPage(props: { settings: Row[] }): JSX.Element {
           </div>
         }
       >
-        <LRows label="Agents">
+        <LRows label={t("settings.settings.agents")}>
           <Show when={drawn().approvals}>
             <LChoice
-              name="Approvals"
+              find="Approvals" name={t("settings.settings.approvals")}
               value={str(ws()?.asks_first) || "nothing"}
-              options={ASKS_FIRST.map(([value, name]) => ({ value, name }))}
+              options={ASKS_FIRST().map(([value, name]) => ({ value, name }))}
               disabled={!ws()}
               onChange={(v) => wrote("workspace.set_asks_first", { asks_first: v })}
             />
           </Show>
           <Show when={drawn().autoSettle}>
             <LChoice
-              name="Auto-settle"
-              help="Quiet discussions and threads settle after this long, once nothing is open or waiting. Those already past it settle soon after you turn it on. Restore any from Settled."
+              find="Auto-settle" name={t("settings.settings.autoSettle")}
+              help={t("settings.settings.quietDiscussionsThreadsSettleAfter")}
               value={settle() === null ? "" : String(settle())}
               options={settleOptions(settle())}
               disabled={!ws()}
@@ -962,7 +974,7 @@ function AgentsPage(props: { settings: Row[] }): JSX.Element {
 }
 
 /** The title of an Agents page: the area's own, and nothing under it. */
-export const agentsTitle = (path: string[]): string => (path.length ? "Not found" : "Agents");
+export const agentsTitle = (path: string[]): string => (path.length ? notFound() : t("settings.settings.agents"));
 
 /** Agents' one page. */
 export function AgentsArea(props: { path: string[]; go: GoTo; settings: Row[] }): JSX.Element {
@@ -1007,7 +1019,10 @@ export const SETTINGS_AREAS: readonly SettingsArea[] = [
   { id: "devices", name: "Devices", group: "System" },
   { id: "updates", name: "Updates", group: "System" },
 ];
+/** An area's name in English: what a find of the area itself is known by. */
 const AREA_NAME = new Map(SETTINGS_AREAS.map((a) => [a.id, a.name]));
+/** An area's name as the app says it. */
+const areaName = (id: string): string | undefined => (AREA_NAME.has(id) ? said(AREA_NAME.get(id)!) : undefined);
 /** Each area's mark on the list, from the app's one sprite: a hallmark for what is Pill's own (the Vault), a line icon for the rest. */
 const AREA_ICON: Readonly<Record<string, string>> = {
   general: "i-gear",
@@ -1082,7 +1097,8 @@ export const findKey = (area: string, f: SettingsFind): string => (area === "pro
  * looked in too, and what they list.
  */
 export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects: ReadonlyArray<{ id: string; name: string }> = [], inView: { name: string; finds: PageFind[] } | null = null): Array<{ area: string; name: string; finds: SettingsFind[] }> {
-  const found = (list: readonly PageFind[]) => list.filter((e) => wordsFound(`${e.name} ${e.words}`, q)).map(({ words: _, ...e }): SettingsFind => e);
+  // Each list names its finds in English, what their rows are marked with: said here in the app's language, found by either.
+  const found = (list: readonly PageFind[]) => list.map(saidFind).filter((e) => wordsFound(`${e.name} ${e.words}`, q)).map(({ words: _, ...e }): SettingsFind => e);
   const nameFirst = (hits: SettingsFind[]) => {
     const byName = hits.filter((h) => wordsFound(h.name, q));
     return { byName, finds: [...byName, ...hits.filter((h) => !byName.includes(h))] };
@@ -1091,17 +1107,18 @@ export function settingsFinds(q: string, defs: Record<string, AreaDef>, projects
   for (const a of SETTINGS_AREAS) {
     if (!shownArea(defs[a.id])) continue;
     const seen = new Set<string>();
-    const own: SettingsFind[] = wordsFound(a.name, q) ? [{ name: a.name, path: [] }] : [];
+    const { words: named, ...area } = saidFind({ name: a.name, words: "", path: [] });
+    const own: SettingsFind[] = wordsFound(`${area.name} ${named}`, q) ? [area] : [];
     const hits = [...own, ...found(defs[a.id]?.index?.() ?? [])].filter((e) => {
       const k = findKey(a.id, e);
       return !seen.has(k) && !!seen.add(k);
     });
     if (!hits.length) continue;
     const { byName, finds } = nameFirst(hits);
-    groups.push({ area: a.id, name: a.name, finds, rank: own.length ? 0 : byName.length ? 1 : 2 });
+    groups.push({ area: a.id, name: area.name, finds, rank: own.length ? 0 : byName.length ? 1 : 2 });
   }
   const live = projects.filter((p) => wordsFound(p.name, q)).map((p): SettingsFind => ({ name: p.name, path: [p.id] }));
-  if (live.length) groups.push({ area: "projects", name: "Projects", finds: live, rank: 1 });
+  if (live.length) groups.push({ area: "projects", name: t("settingsInline.settings.projects"), finds: live, rank: 1 });
   const inProject = nameFirst(found(inView?.finds ?? []));
   if (inView && inProject.finds.length) groups.push({ area: IN_PROJECT, name: inView.name, finds: inProject.finds, rank: inProject.byName.length ? 1 : 2 });
   return groups.sort((x, y) => x.rank - y.rank).map(({ rank: _, ...g }) => g);
@@ -1159,7 +1176,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
   const sections = usePageSections(() => props.at.join("/"));
   const OnPage = (p: { of: string }) => (
     <Show when={sections.names().length}>
-      <div class="us-side-on" role="group" aria-label={`Sections of ${p.of}`}>
+      <div class="us-side-on" role="group" aria-label={t("settings.settings.sections", { of: p.of })}>
         <For each={sections.names()}>
           {(n) => (
             <button type="button" class="us-side-sub" aria-current={sections.at() === n ? "location" : undefined} onClick={() => sections.show(n)}>
@@ -1186,8 +1203,8 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
   };
   const search = (
     <KitSearch
-      label="Search settings"
-      placeholder="Search settings"
+      label={t("settings.settings.searchSettings")}
+      placeholder={t("settings.settings.searchSettings")}
       value={q()}
       onInput={type}
       onEnter={() => finds()[0] && openFind(finds()[0]!.area, finds()[0]!.finds[0]!)}
@@ -1197,13 +1214,13 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
   // The last row where the hub offers it: what was typed, handed to an agent in a new thread not sent until Start. The
   // words stay while the page on show is not left (its unsaved change asked about, and kept).
   const askAgent = () => discussBrief(changeSetting(q().trim()), () => setQ(""));
-  const askWords = () => `Ask an agent about \u201c${q().trim()}\u201d`;
+  const askWords = () => t("settings.settings.askAgentAbout", { q: q().trim() });
   const found = () => (
     <Show
       when={!phone()}
       fallback={
         <div class="us-find" onKeyDown={walk}>
-          <Show when={finds().length} fallback={<p class="us-none" role="status">Nothing found</p>}>
+          <Show when={finds().length} fallback={<p class="us-none" role="status">{t("settings.settings.nothingFound")}</p>}>
             <For each={finds()} keyed={(g) => g.area}>
               {(g) => (
                 <LSection name={g().name}>
@@ -1212,7 +1229,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                       {(f) => <LRow name={f().name} onOpen={() => openFind(g().area, f())} />}
                     </For>
                     <Show when={g().finds.length > drawn(g()).length}>
-                      <LRow name={`${g().finds.length - drawn(g()).length} more`} class="us-find-more" onOpen={() => unfold(g().area)} />
+                      <LRow find={`${g().finds.length - drawn(g()).length} more`} name={t("settings.settings.more", { n: g().finds.length - drawn(g()).length })} class="us-find-more" onOpen={() => unfold(g().area)} />
                     </Show>
                   </LRows>
                 </LSection>
@@ -1228,7 +1245,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
       }
     >
       <div class="us-find" onKeyDown={walk}>
-        <Show when={finds().length} fallback={<p class="us-none" role="status">Nothing found</p>}>
+        <Show when={finds().length} fallback={<p class="us-none" role="status">{t("settings.settings.nothingFound")}</p>}>
           <For each={finds()} keyed={(g) => g.area}>
             {(g) => (
               <div class="us-side-g">
@@ -1242,7 +1259,7 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
                 </For>
                 <Show when={g().finds.length > drawn(g()).length}>
                   <button type="button" class="us-side-row us-side-more" onClick={() => unfold(g().area)}>
-                    {`${g().finds.length - drawn(g()).length} more`}
+                    {t("settings.settings.more", { n: g().finds.length - drawn(g()).length })}
                   </button>
                 </Show>
               </div>
@@ -1262,24 +1279,24 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
     <Show
       when={!phone()}
       fallback={
-        <Page title="Settings" layout="reading" class="us-page us-root" trail={<ScreenTrail />}>
+        <Page title={t("settingsInline.settings.settings")} layout="reading" class="us-page us-root" trail={<ScreenTrail />}>
           {search}
           <Show when={!q().trim()} fallback={found()}>
             <For each={["Workspace", "System"] as const}>
               {(group) => (
-                <LSection name={group}>
+                <LSection find={group} name={said(group)}>
                   <LRows>
                     <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                       {(a) => {
                         const waits = () => defs()[a.id]?.waits?.() ?? 0;
-                        return <LRow name={a.name} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
+                        return <LRow find={a.name} name={said(a.name)} lead={<AreaMark area={a.id} />} value={defs()[a.id]?.says?.() ?? ""} fault={waits() > 0} onOpen={() => open(a.id)} />;
                       }}
                     </For>
                   </LRows>
                 </LSection>
               )}
             </For>
-            <LSection name="Projects" action={{ label: "New project", add: true, onPress: () => openNewProject() }}>
+            <LSection find="Projects" name={t("settingsInline.settings.projects")} action={{ label: t("settings.settings.newProject"), add: true, onPress: () => openNewProject() }}>
               <LRows>
                 <For each={live()} keyed={(p) => str(p.id)}>
                   {(p) => <LRow name={str(p().name)} lead={<ProjectIcon name={str(p().name)} icon={p().icon} class="us-side-ic" />} onOpen={() => open("projects", [str(p().id)])} />}
@@ -1290,30 +1307,30 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
         </Page>
       }
     >
-      <nav class="us-side" aria-label="Settings">
+      <nav class="us-side" aria-label={t("settingsInline.settings.settings")}>
         <div class="us-side-top">
           <div class="us-side-name">
-            <h2>Settings</h2>
+            <h2>{t("settingsInline.settings.settings")}</h2>
           </div>
           {search}
         </div>
         <Show when={!q().trim()} fallback={found()}>
           <For each={["Workspace", "System"] as const}>
             {(group) => (
-              <div class="us-side-g" role="group" aria-label={group}>
+              <div class="us-side-g" role="group" aria-label={said(group)}>
                 <For each={SETTINGS_AREAS.filter((a) => a.group === group && shownArea(defs()[a.id]))}>
                   {(a) => {
                     const waits = () => defs()[a.id]?.waits?.() ?? 0;
                     return (<>
-                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? `${a.name}, ${defs()[a.id]?.says?.() ?? ""}` : undefined} onClick={() => open(a.id)}>
-                        <span class="us-side-t">{a.name}</span>
+                      <button type="button" class="us-side-row" aria-current={current(a.id) ? "page" : undefined} aria-label={waits() ? `${said(a.name)}, ${defs()[a.id]?.says?.() ?? ""}` : undefined} onClick={() => open(a.id)}>
+                        <span class="us-side-t">{said(a.name)}</span>
                         <AreaMark area={a.id} />
                         <Show when={waits()}>
                           <span class="us-side-n">{waits()}</span>
                         </Show>
                       </button>
                       <Show when={current(a.id)}>
-                        <OnPage of={a.name} />
+                        <OnPage of={said(a.name)} />
                       </Show>
                     </>);
                   }}
@@ -1323,8 +1340,8 @@ export function SettingsAreaList(props: { at: string[]; go: GoTo; areas?: Record
           </For>
           <div class="us-side-g">
             <div class="us-side-h">
-              <h3>Projects</h3>
-              <button type="button" class="u-ib" aria-label="New project" title="New project" onClick={() => openNewProject()}>
+              <h3>{t("settingsInline.settings.projects")}</h3>
+              <button type="button" class="u-ib" aria-label={t("settings.settings.newProject")} title={t("settings.settings.newProject")} onClick={() => openNewProject()}>
                 <Ic i="i-plus" class="u-ic" />
               </button>
             </div>
@@ -1399,7 +1416,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
         {(at) => {
           const def = () => defs()[at] ?? null;
           const rest = () => props.path.slice(1);
-          const title = () => (def() ? def()!.title(rest()) : "Not found");
+          const title = () => (def() ? def()!.title(rest()) : notFound());
           // Up: the area's own way up, else one step; none from an area's own page (Settings is above it), what is shown within it,
           // or an address that names nothing.
           const up = () => (def() && rest().length && !def()!.within?.(rest()) ? (def()!.up?.(rest()) ?? rest().slice(0, -1)) : null);
@@ -1429,7 +1446,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
               key: u.join("/"),
               to: null,
               run: () => props.go(at, u),
-              label: u.length ? def()!.title(u) : (AREA_NAME.get(at) ?? "Settings"),
+              label: u.length ? def()!.title(u) : (areaName(at) ?? t("settingsInline.settings.settings")),
               icon: { kind: "sprite", i: "i-gear" },
               pending: false,
             }));
@@ -1514,8 +1531,8 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
               tools={def()?.tools?.(rest(), props.go)}
               trail={props.routed ? <ScreenTrail at={page} crowded={crowded()} /> : <Crumbs trail={hosted()} crowded={crowded()} />}
             >
-              <Show when={def()?.found?.(rest()) ?? (!!def() && title() !== "Not found")} fallback={<SettingsNotFound go={props.go} />}>
-                <Errored fallback={<p class="us-none" role="alert">This page did not open.</p>}>
+              <Show when={def()?.found?.(rest()) ?? (!!def() && title() !== notFound())} fallback={<SettingsNotFound go={props.go} />}>
+                <Errored fallback={<p class="us-none" role="alert">{t("settings.settings.pageDidNotOpen")}</p>}>
                   {(() => {
                     const Area = def()!.Area;
                     return <Area path={rest()} go={props.go} />;
@@ -1532,7 +1549,7 @@ export function SettingsAt(props: { path: string[]; go: GoTo; areas?: Record<str
 
 /** An address that names nothing: "Nothing at this address", "The setting may have moved.", and "Open Settings". */
 export function SettingsNotFound(props: { go: GoTo }): JSX.Element {
-  return <Empty title="Nothing at this address" text="The setting may have moved." icon="i-search" actions={<Btn onClick={() => props.go("")}>Open Settings</Btn>} />;
+  return <Empty title={t("settingsInline.settings.nothingAddress")} text={t("settings.settings.settingMayHaveMoved")} icon="i-search" actions={<Btn onClick={() => props.go("")}>{t("settings.settings.openSettings")}</Btn>} />;
 }
 
 // ------------------------------------------------------------ sign-in links
@@ -1567,13 +1584,13 @@ function listenForSignIns() {
  * them; one that is not shows once the hub knows it.
  */
 const HARNESS_WORDS: Array<{ name: string; label: string; desc: string; listed: boolean }> = [
-  { name: "claude-code", label: "Claude", desc: "Anthropic's coding agent.", listed: true },
-  { name: "codex", label: "ChatGPT", desc: "OpenAI's coding agent.", listed: true },
-  { name: "codex-security", label: "Codex Security", desc: "OpenAI's security scanning agent.", listed: true },
-  { name: "opencode", label: "OpenCode", desc: "Open source, any provider models.dev lists.", listed: true },
-  { name: "antigravity", label: "Antigravity", desc: "Google's coding agent.", listed: true },
-  { name: "pi", label: "Pi", desc: "The Pi coding agent, on any provider.", listed: true },
-  { name: "muse", label: "Muse", desc: "Meta's coding agent.", listed: true },
+  { name: "claude-code", label: "Claude", get desc() { return t("settings.settings.anthropicsCodingAgent"); }, listed: true },
+  { name: "codex", label: "ChatGPT", get desc() { return t("settings.settings.openaisCodingAgent"); }, listed: true },
+  { name: "codex-security", label: "Codex Security", get desc() { return t("settings.settings.openaisSecurityScanningAgent"); }, listed: true },
+  { name: "opencode", label: "OpenCode", get desc() { return t("settings.settings.openSourceAnyProviderModels"); }, listed: true },
+  { name: "antigravity", label: "Antigravity", get desc() { return t("settings.settings.googlesCodingAgent"); }, listed: true },
+  { name: "pi", label: "Pi", get desc() { return t("settings.settings.piCodingAgentAnyProvider"); }, listed: true },
+  { name: "muse", label: "Muse", get desc() { return t("settings.settings.metasCodingAgent"); }, listed: true },
 ];
 
 /** Every harness the record has, added or only available, by any name it goes by, then any listed one it lacks. */
@@ -1655,7 +1672,10 @@ export const settingsAreaSlots = (): Record<string, AreaDef> => (slots ??= {
 
 /** The areas' own titles, by area: what a Back to one of their pages says ("Back to Claude Code"), never its address's words. */
 const OWN_TITLES: Readonly<Record<string, (path: string[]) => string>> = { general: generalTitle, agents: agentsTitle, memory: memoryTitle };
-nameSettingsPages((area, path) => (settingsAreaSlots()[area]?.title ?? OWN_TITLES[area])?.(path) ?? "");
+nameSettingsPages((area, path) => {
+  const name = (settingsAreaSlots()[area]?.title ?? OWN_TITLES[area])?.(path) ?? "";
+  return name === notFound() ? "" : name;
+});
 
 /** The list of areas as the sidebar's body on the desktop, the page at the address beside it. */
 export function SettingsSide(): JSX.Element {
@@ -1714,7 +1734,7 @@ export function SettingsPlace(): JSX.Element {
 /** "Not found" as a page of its own, for a project's address that names nothing. */
 function NotFoundPage(): JSX.Element {
   return (
-    <Page title="Not found" layout="reading" class="us-page" trail={<ScreenTrail />}>
+    <Page title={notFound()} layout="reading" class="us-page" trail={<ScreenTrail />}>
       <SettingsNotFound go={goTo} />
     </Page>
   );

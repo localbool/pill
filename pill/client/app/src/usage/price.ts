@@ -5,8 +5,14 @@
 import { rateFor, valueOf } from "@pill/sync";
 import type { BreakdownRow, UsageDelta, UsageView } from "@pill/sync";
 import { knownHarnessName } from "../harnessNames";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
+import { localeNow } from "../i18n/current";
 
 export { valueOf };
+
+/** The language a day of the usage view is written in: `7 Dec`, `12月7日`. */
+export const dateLocale = (): string => (localeNow() === "en" ? "en-GB" : localeNow());
 
 const nf2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
@@ -26,7 +32,7 @@ export function tok(v: number): string {
   if (v >= 1e3) return whole((v / 1e3).toFixed(v >= 1e5 ? 0 : 1)) + "K";
   return nf0.format(v);
 }
-export const pct = (v: number) => (!Number.isFinite(v) || v <= 0 ? "0%" : v >= 0.0995 ? Math.round(v * 100) + "%" : v < 0.0005 ? "under 0.1%" : (v * 100).toFixed(1) + "%");
+export const pct = (v: number) => (!Number.isFinite(v) || v <= 0 ? "0%" : v >= 0.0995 ? Math.round(v * 100) + "%" : v < 0.0005 ? t("usage.price.under01") : (v * 100).toFixed(1) + "%");
 /** `$6,217` and `.72`: the cents are drawn in the second colour. */
 export function splitMoney(v: number): [string, string] {
   const s = money(v);
@@ -45,11 +51,11 @@ export function deltaUsd(view: UsageView, d: UsageDelta): number | null {
 const PROVIDERS: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", moonshot: "Moonshot", xai: "xAI", deepseek: "DeepSeek", mistral: "Mistral" };
 
 export function harnessName(name: string): string {
-  if (!name) return "Through Pill";
+  if (!name) return t("usage.price.throughPill");
   return knownHarnessName(name) ?? name;
 }
 export function providerName(name: string): string {
-  if (!name) return "Other";
+  if (!name) return t("usage.usage.other");
   return PROVIDERS[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
 }
 
@@ -75,23 +81,23 @@ export function openingMetric(view: UsageView | null | undefined): "usd" | "toke
 
 // ------------------------------------------------------------------ the words of the page
 
-export const RANGE_LABEL: Record<string, string> = { "24h": "24h", "7d": "7d", "30d": "30d", "90d": "90d", all: "All" };
-export const RANGE_WORDS: Record<string, string> = { "24h": "last 24 hours", "7d": "last 7 days", "30d": "last 30 days", "90d": "last 90 days", all: "all time" };
-export const PRIOR_WORDS: Record<string, string> = { "24h": "the 24 hours before", "7d": "the 7 days before", "30d": "the 30 days before", "90d": "the 90 days before" };
+export const RANGE_LABEL: Record<string, string> = { "24h": "24h", "7d": "7d", "30d": "30d", "90d": "90d", get all() { return t("usage.price.all"); } };
+export const RANGE_WORDS: Record<string, string> = { get "24h"() { return t("usage.price.last24Hours"); }, get "7d"() { return t("usage.price.last7Days"); }, get "30d"() { return t("usage.price.last30Days"); }, get "90d"() { return t("usage.price.last90Days"); }, get all() { return t("usage.price.allTime"); } };
+export const PRIOR_WORDS: Record<string, string> = { get "24h"() { return t("usage.price.n24HoursBefore"); }, get "7d"() { return t("usage.price.n7DaysBefore"); }, get "30d"() { return t("usage.price.n30DaysBefore"); }, get "90d"() { return t("usage.price.n90DaysBefore"); } };
 export const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 
 /** The four groupings of "Group by", as the page names them; `role` is the wire's group for a swarm role. */
 export type UsageBy = "model" | "project" | "role" | "harness";
 export const GROUP_BY: ReadonlyArray<{ value: UsageBy; name: string }> = [
-  { value: "model", name: "Model" },
-  { value: "project", name: "Project" },
-  { value: "role", name: "Role" },
-  { value: "harness", name: "Harness" },
+  { value: "model", get name() { return t("usage.price.model"); } },
+  { value: "project", get name() { return t("usage.price.project"); } },
+  { value: "role", get name() { return t("usage.price.role"); } },
+  { value: "harness", get name() { return t("usage.price.harness"); } },
 ];
 /** The breakdown's name for each grouping. */
-export const MANY: Record<UsageBy, string> = { model: "Models", project: "Projects", role: "Swarm roles", harness: "Harnesses" };
+export const MANY: Record<UsageBy, string> = { get model() { return t("usage.price.models"); }, get project() { return t("usage.price.projects"); }, get role() { return t("usage.price.swarmRoles"); }, get harness() { return t("usage.price.harnesses"); } };
 /** The one lane that holds the rest. */
-export const REST: Record<UsageBy, string> = { model: "Other models", project: "Other projects", role: "Other roles", harness: "Other harnesses" };
+export const REST: Record<UsageBy, string> = { get model() { return t("usage.price.otherModels"); }, get project() { return t("usage.price.otherProjects"); }, get role() { return t("usage.price.otherRoles"); }, get harness() { return t("usage.price.otherHarnesses"); } };
 export const isBy = (v: unknown): v is UsageBy => v === "model" || v === "project" || v === "role" || v === "harness";
 
 // ------------------------------------------------------------------ lanes
@@ -237,29 +243,29 @@ export interface Stat {
 export function changeStat(range: string, total: number, prior: number | null, since?: { day: string; weeks: number }): Stat {
   if (range === "all") {
     const w = Math.max(0, Math.round(since?.weeks ?? 0));
-    return { name: "Since", value: since?.day ?? "", second: `${w} ${w === 1 ? "week" : "weeks"}` };
+    return { name: t("usage.price.since"), value: since?.day ?? "", second: t(w === 1 ? "usage.price.weeks.one" : "usage.price.weeks.many", { w }) };
   }
-  const before = PRIOR_WORDS[range] ?? "the span before";
-  if (!prior || prior <= 0) return { name: "Change", value: "New", second: `nothing in ${before}` };
+  const before = PRIOR_WORDS[range] ?? t("usage.price.spanBefore");
+  if (!prior || prior <= 0) return { name: t("usage.price.change"), value: t("usage.price.new"), second: t("usage.price.nothing", { before }) };
   const d = total / prior - 1;
-  if (Math.abs(d) < 0.005) return { name: "Change", value: "Level", second: `on ${before}` };
-  return { name: "Change", value: `${d > 0 ? "Up" : "Down"} ${pct(Math.abs(d))}`, second: `on ${before}` };
+  if (Math.abs(d) < 0.005) return { name: t("usage.price.change"), value: t("usage.price.level"), second: t("usage.price.on", { before }) };
+  return { name: t("usage.price.change"), value: t(d > 0 ? "usage.price.down.yes" : "usage.price.down.no", { pct: pct(Math.abs(d)) }), second: t("usage.price.on", { before }) };
 }
 
 /** The stats under the figure, in their order: Change, Per day (Per hour), Tokens, Cache saved, Turns. */
 export function statsOf(view: UsageView, range: string, since?: { day: string; weeks: number }): Stat[] {
-  const t = view.totals;
-  const all = t.input + t.output + t.cacheRead + t.cacheWriteShort + t.cacheWriteLong;
-  const fed = t.input + t.cacheRead + t.cacheWriteShort + t.cacheWriteLong;
+  const one = view.totals;
+  const all = one.input + one.output + one.cacheRead + one.cacheWriteShort + one.cacheWriteLong;
+  const fed = one.input + one.cacheRead + one.cacheWriteShort + one.cacheWriteLong;
   const hourly = range === "24h";
   const span = Math.max(0, Math.min(view.asOf, view.range.to) - view.range.from);
   const units = Math.max(1, hourly ? Math.ceil(span / 3_600_000) : Math.ceil(span / 86_400_000));
   return [
-    changeStat(range, t.usd, view.prior?.usd ?? null, since),
-    { name: hourly ? "Per hour" : "Per day", value: money(t.usd / units), second: "on average" },
-    { name: "Tokens", value: tok(all), second: `${pct(fed > 0 ? t.cacheRead / fed : 0)} from cache` },
-    { name: "Cache saved", value: money(t.usdSaved), second: "against fresh input" },
-    { name: "Turns", value: count(t.events), second: `${tok(t.output)} output tokens` },
+    changeStat(range, one.usd, view.prior?.usd ?? null, since),
+    { name: hourly ? t("usage.price.perHour") : t("usage.price.perDay"), value: money(one.usd / units), second: t("usage.price.average") },
+    { name: t("usage.usage.tokens"), value: tok(all), second: t("usage.price.cache", { pct: pct(fed > 0 ? one.cacheRead / fed : 0) }) },
+    { name: t("usage.price.cacheSaved"), value: money(one.usdSaved), second: t("usage.price.againstFreshInput") },
+    { name: t("usage.usageRhythm.turns2"), value: count(one.events), second: t("usage.price.outputTokens", { tok: tok(one.output) }) },
   ];
 }
 
@@ -268,7 +274,7 @@ export function statsOf(view: UsageView, range: string, since?: { day: string; w
 /** "Dubai time" of "Asia/Dubai"; "UTC time" of "UTC". */
 export function zoneWords(tz: string): string {
   const city = (tz || "UTC").split("/").pop()!.replace(/_/g, " ");
-  return `${city} time`;
+  return t("usage.price.time", { city });
 }
 
 /** Where "Set prices" leads: the one model's own page when exactly one used model has no price, else the prices. */

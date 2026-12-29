@@ -17,7 +17,7 @@ import { isOutcomeId } from "../ids";
 import { status, useList, usePage, useRowsOf } from "../sync";
 import { PAGE_LIMIT, RELINK_PAGES, loadMoreLabel } from "../paging";
 import { str } from "../ui";
-import { HIVE_ACTIVITY_LIMIT, agentTitle, checkInFor, checkInsSummary, heldWorkerKeys, hiveActivityPageQuery, hiveActivitySpec, newestFirst, runningCount, statusLabel, stickyHeld, stickyWorkerIds, workerAt, workerStatus } from "../thread/hive-activity";
+import { HIVE_ACTIVITY_LIMIT, agentTitle, checkInFor, checkInsSummary, heldWorkerKeys, hiveActivityPageQuery, hiveActivitySpec, newestFirst, runningCount, stickyHeld, stickyWorkerIds, workerAt, workerSaid, workerStatus } from "../thread/hive-activity";
 import type { StickyIds } from "../thread/hive-activity";
 import { agoInLine } from "./past";
 import { t } from "../i18n/t";
@@ -104,7 +104,7 @@ export function useHiveWorkers(project: () => string | null | undefined, outcome
 
 function CheckInRow(props: { row: Rec; project: string; outcome: string }): JSX.Element {
   const title = () => agentTitle(props.row);
-  const word = () => statusLabel(workerStatus(props.row));
+  const word = () => workerSaid(workerStatus(props.row));
   const second = () => {
     const when = agoInLine(ago(workerAt(props.row)));
     const what = checkInFor(props.row, props.outcome);

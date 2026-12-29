@@ -19,7 +19,10 @@ globalThis.CSS ??= { escape: (s) => s };
 globalThis.requestAnimationFrame ??= (f) => setTimeout(f, 0);
 globalThis.cancelAnimationFrame ??= (h) => clearTimeout(h);
 const { firstInlineKey, inlinePendingFor, isInlineQueued, pendingFor, drawnAsSent, droppedHere, forget, idPart, blockedByAsk, takesNow, TURN_HANDOFF_MS, AHEAD_MS } = pending;
-const { sysHeading, SELF_SENT } = await load("thread/systemMessage");
+const { SELF_SENT } = await load("thread/systemMessage");
+const { sysHeading } = await load("thread/systemSaid");
+const { thread: WORDS } = await load("i18n/catalogs/en/thread");
+const t = (key, params = {}) => WORDS[key.replace("thread.", "")].replace(/\{(\w+)\}/g, (_, name) => params[name]);
 const { hubPlace } = order;
 const { takeBackOf } = back;
 
@@ -890,7 +893,7 @@ test("QueuedNext.tsx: folded by default to one disclosure line with its count, r
   assert.match(code, /createEffect\(\s*\(\) => props\.thread,\s*\(_, was\) => void \(was !== undefined && setOpen\(false\)\),\s*\);/);
   assert.match(code, /createEffect\(\s*\(\) => props\.items\.length === 0,\s*\(empty\) => void \(empty && setOpen\(false\)\),\s*\);/);
   // Shown only with rows; the section and its one button, as the background group's line.
-  assert.match(code, /<Show when=\{props\.items\.length > 0\}>\s*<section class="th-qnext" aria-label="Queued" onFocusIn=\{onFocusIn\} onFocusOut=\{onFocusOut\} data-open=\{open\(\) \? "" : undefined\}>/);
+  assert.match(code, /<Show when=\{props\.items\.length > 0\}>\s*<section class="th-qnext" aria-label=\{t\("composer\.box\.queued"\)\} onFocusIn=\{onFocusIn\} onFocusOut=\{onFocusOut\} data-open=\{open\(\) \? "" : undefined\}>/);
   const btn = code.slice(code.indexOf("<button"), code.indexOf("</button>"));
   assert.match(btn, /type="button"/);
   assert.match(btn, /class="th-qnext-h"/);
@@ -899,7 +902,7 @@ test("QueuedNext.tsx: folded by default to one disclosure line with its count, r
   assert.match(btn, /onClick=\{\(\) => setOpen\(!open\(\)\)\}/);
   // One icon, the chevron (no clock), then the word and the count, always (its rows are hidden while folded), in one
   // run of text with a space between, so the line and its accessible name say "Queued 2", never "Queued2".
-  assert.match(btn, /<Ic i="i-chev" class="ic s chv" \/>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<span class="th-qnext-t">\s*Queued <span class="th-qnext-n num">\{props\.items\.length\}<\/span>\s*<\/span>/);
+  assert.match(btn, /<Ic i="i-chev" class="ic s chv" \/>\s*(?:\{\/\*[^*]*\*\/\}\s*)?<span class="th-qnext-t">\s*\{t\("composer\.box\.queued"\)\} <span class="th-qnext-n num">\{props\.items\.length\}<\/span>\s*<\/span>/);
   assert.doesNotMatch(code, /i-clock/);
   assert.equal(code.split("<Ic ").length, 2, "one icon in the section");
   // Open: the rows, keyed, in the list the button controls.
@@ -981,7 +984,7 @@ test("Thread.tsx: a waiting row is marked data-q-wait beside its data-q, and its
   }
   // The headings, as the rows build them (the expressions read from the source, run here).
   const sys = fn("SystemMessage");
-  const heading = /const heading = \(\) => (\([^\n]*\));/.exec(sys)?.[1];
+  const heading = /const heading = \(\) => (sysHeading\([^\n]*\));/.exec(sys)?.[1];
   assert.ok(heading, "SystemMessage's heading");
   const head = (summary, waiting) => new Function("props", "sysHeading", `return ${heading};`)({ turn: { summary }, waiting }, sysHeading);
   assert.equal(head("Scheduled wake fired", true), "Queued system message: Scheduled wake fired");
@@ -989,9 +992,9 @@ test("Thread.tsx: a waiting row is marked data-q-wait beside its data-q, and its
   assert.equal(head("Scheduled wake fired", false), "System message: Scheduled wake fired");
   assert.equal(head("", undefined), "System message");
   const ag = fn("AgentMessage");
-  const said = /const said = \(\) => (`[^\n]*`);/.exec(ag)?.[1];
+  const said = /const said = \(\) => \{\n([\s\S]*?)\n  \};/.exec(ag)?.[1];
   assert.ok(said, "AgentMessage's said");
-  const say = (name, waiting) => new Function("props", "known", `return ${said};`)({ waiting }, () => name);
+  const say = (name, waiting) => new Function("props", "known", "t", said)({ waiting }, () => name, t);
   assert.equal(say("Docs sweep", true), "Queued agent message from Docs sweep");
   assert.equal(say("", true), "Queued agent message");
   assert.equal(say("Docs sweep", false), "Agent message from Docs sweep");

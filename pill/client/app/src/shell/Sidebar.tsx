@@ -39,7 +39,7 @@ import { setSearching } from "../search/state";
 import { useSettings } from "../settings/state";
 import { arrived, arriving, openNewProject } from "../project/newProjectState";
 import { failing, runsOf } from "../runs/model";
-import { listedRoutine } from "../runs/scheduleWords";
+import { listedRoutine } from "../runs/listed";
 import { OUTCOME_PAGE, OUTCOME_STEP, heldFolds } from "./outcomeFolds";
 import { ASSISTANT_NAME, Ic, Pg, ProjectIcon, LOCKUP, harnessName, now, str } from "../ui";
 import { REMOVED, chatsOf } from "../chat/chat";

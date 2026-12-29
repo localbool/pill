@@ -851,8 +851,11 @@ test("wiring: iOS keeps the web view's own back gesture off (one way back), runs
 
 test("wiring: iOS gives the page a bounded while on the paired hub's push, and answers iOS exactly once", () => {
   const app = native("ios/App/App/AppDelegate.swift");
-  const push = app.slice(app.indexOf("didReceiveRemoteNotification userInfo"), app.indexOf("private func setBadge"));
-  assert.ok(push.length > 0);
+  const start = app.indexOf("didReceiveRemoteNotification userInfo");
+  assert.notEqual(start, -1, "the push handler is there");
+  const end = app.indexOf("\n    }\n", start); // its own closing brace, at a method's indent
+  assert.ok(end > start, "and its end is found");
+  const push = app.slice(start, end);
   assert.match(push, /guard dismiss != nil \|\| PushInbox\.isFromPairedHub\(userInfo, store: AppGroupKeychain\.shared\) else \{\s*completionHandler\(\.noData\)\s*return\s*\}/, "another hub's push, or none paired: nothing is woken");
   assert.equal((push.match(/completionHandler\(/g) ?? []).length, 2, "answered by the guard, or by the one guarded finish");
   assert.match(push, /let catchesUp = PillLinks\.shared\.plugin != nil && application\.applicationState != \.active/, "in front, the page is awake already: neither woken nor waited for");

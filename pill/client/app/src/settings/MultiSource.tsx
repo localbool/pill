@@ -16,13 +16,17 @@ import { SwitchSays, createModelSwitches } from "./modelSwitches";
 import { hostOf } from "./addProvider";
 import { PR_CONNECT, PR_PAGE } from "./PillRouter";
 import { EntryMeta } from "./EntryMeta";
-import { byName, harnessEntries } from "./addModels";
+import { byName, harnessEntries, kindWord } from "./addModels";
 import type { AddEntry } from "./addModels";
 import { apiOnly, apiProvidersFor, harnessId, pillRouterMeta, runnable, sameSources, setSourcesArgs, sourceAuths, sourcesCount, sourcesNow, withSource } from "./harnessAuth";
 import type { Auth, HarnessSources } from "./harnessAuth";
 import { wireName } from "./authModel";
 import { providerWords, wayWords } from "../thread/modelHarnesses";
 import "../design/add-models.css";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 export interface SourcedProps {
   harness: string;
@@ -35,12 +39,12 @@ export interface SourcedProps {
 }
 
 type Source = Parameters<typeof withSource>[1];
-const ONLY = "Only source";
+const ONLY = () => t("settings.multiSource.onlySource");
 
 /** "Sources": its own account (never Pi's), pill-router and each API provider that can serve it, any of them on at once. */
 export function SourcesSection(props: SourcedProps & { onAdd: () => void; onManage?: (account: string) => void }): JSX.Element {
   const id = uid("mss");
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
   const held = createMemo(() => sourcesNow(props.harness, props.accounts, props.routing, props.auth), { equals: sameSources });
   // What was sent last, until the hub's rows say anything new: a second switch builds on it, never on rows still behind.
   const [sent, setSent] = createSignal<HarnessSources | null>(null, { ownedWrite: true });
@@ -66,7 +70,7 @@ export function SourcesSection(props: SourcedProps & { onAdd: () => void; onMana
   const router = () => (props.pillRouter ? pillRouterMeta(props.pillRouter) : null);
   const providers = () => apiProvidersFor(props.harness, props.accounts);
 
-  const flip = (name: string, on: () => boolean, source: Source, hint: string) => <RowSwitch checked={on()} label={`${name} for ${props.label}`} describedBy={hint} disabled={busy() || last(on())} onCheckedChange={(v) => void set(source, v)} />;
+  const flip = (name: string, on: () => boolean, source: Source, hint: string) => <RowSwitch checked={on()} label={t("settings.multiSource.for", { name, label: props.label })} describedBy={hint} disabled={busy() || last(on())} onCheckedChange={(v) => void set(source, v)} />;
   const line = (o: { name: string; on: () => boolean; says: () => { tier?: string; words: readonly string[]; bad?: boolean }; source: Source; act?: JSX.Element }): JSX.Element => {
     const hint = uid("msh");
     return (
@@ -77,7 +81,7 @@ export function SourcesSection(props: SourcedProps & { onAdd: () => void; onMana
             <Show when={o.says().tier}>{(t) => <span class="u-chip">{t()}</span>}</Show>
             <For each={o.says().words}>{(w) => <span class={o.says().bad && o.on() ? "ms-tok fault" : "ms-tok"}>{w}</span>}</For>
             <Show when={last(o.on())}>
-              <span class="ms-tok">{ONLY}</span>
+              <span class="ms-tok">{ONLY()}</span>
             </Show>
           </span>
         }
@@ -92,10 +96,10 @@ export function SourcesSection(props: SourcedProps & { onAdd: () => void; onMana
   };
   const acct = uid("msh");
   return (
-    <Sec title="Sources" id={id} class="u-set-sec ms-src">
+    <Sec title={t("settings.multiSource.sources")} id={id} class="u-set-sec ms-src">
       <div class="u-set-head-act">
         <Btn icon="i-plus" onClick={props.onAdd}>
-          Add provider
+          {t("settings.harnesses.addProvider")}
         </Btn>
       </div>
       <ul class="u-list acx-rows" aria-labelledby={id}>
@@ -106,24 +110,24 @@ export function SourcesSection(props: SourcedProps & { onAdd: () => void; onMana
               label={props.label}
               accounts={props.accounts}
               onManageAccount={props.onManage}
-              source={{ name: "Account", id: acct, on: now().account, notes: last(now().account) ? [ONLY] : [], end: flip("Account", () => now().account, "account", acct) }}
+              source={{ name: t("settingsInline.harnesses.account"), id: acct, on: now().account, notes: last(now().account) ? [ONLY()] : [], end: flip(t("settingsInline.harnesses.account"), () => now().account, "account", acct) }}
             />
           </li>
         </Show>
         <li data-source="pill_router">
           <Show
             when={router()}
-            fallback={<LRow name="pill-router" second={<span class="ms-says"><span class="ms-tok">Not connected</span></span>} trail={<Btn onClick={() => openModels(PR_CONNECT, "Connect pill-router")}>Connect</Btn>} />}
+            fallback={<LRow name={t("settings.harnessAuth.pillRouter")} second={<span class="ms-says"><span class="ms-tok">{t("settingsInline.harnesses.notConnected")}</span></span>} trail={<Btn onClick={() => openModels(PR_CONNECT, t("settings.harnesses.connectPillRouter"))}>{t("settingsInline.pillRouter.connect")}</Btn>} />}
           >
             {(r) =>
               line({
-                name: "pill-router",
+                name: t("settings.harnessAuth.pillRouter"),
                 on: () => now().pill_router,
-                says: () => ({ words: [r().words], bad: r().bad || r().words === "Off" }),
+                says: () => ({ words: [r().words], bad: r().bad || r().words === t("fleet.placesWords.off") }),
                 source: "pill_router",
                 act: (
-                  <Btn kind="quiet" aria-label="Manage pill-router" onClick={() => openModels(PR_PAGE, "pill-router")}>
-                    Manage
+                  <Btn kind="quiet" aria-label={t("settings.multiSource.managePillRouter")} onClick={() => openModels(PR_PAGE, t("settings.harnessAuth.pillRouter"))}>
+                    {t("settingsInline.multiSource.manage")}
                   </Btn>
                 ),
               })
@@ -136,12 +140,12 @@ export function SourcesSection(props: SourcedProps & { onAdd: () => void; onMana
               {line({
                 name: providerWords(p(), props),
                 on: () => now().providers.includes(str(p().name)),
-                says: () => (p().state === "off" ? { words: ["Off"], bad: true } : { tier: "API", words: [(p().api as Row).preset === "custom" ? hostOf(p().address) : "", wireName((p().api as Row | undefined)?.wire)].filter(Boolean) }),
+                says: () => (p().state === "off" ? { words: [t("settingsInline.advancedWords.off")], bad: true } : { tier: "API", words: [(p().api as Row).preset === "custom" ? hostOf(p().address) : "", wireName((p().api as Row | undefined)?.wire)].filter(Boolean) }),
                 source: { provider: str(p().name) },
                 act: (
                   <Show when={props.onManage}>
-                    <Btn kind="quiet" aria-label={`Manage ${providerWords(p(), props)}`} onClick={() => props.onManage?.(str(p().name))}>
-                      Manage
+                    <Btn kind="quiet" aria-label={t("settings.multiSource.manage2", { providerWords: providerWords(p(), props) })} onClick={() => props.onManage?.(str(p().name))}>
+                      {t("settingsInline.multiSource.manage")}
                     </Btn>
                   </Show>
                 ),
@@ -165,7 +169,7 @@ export function SourceWords(props: SourcedProps): JSX.Element {
     const out: Array<{ words: string; bad: boolean }> = [];
     for (const a of auths()) if (a.mode === "account" || a.mode === "pill_router") out.push({ words: wayWords(a, props), bad: !serving(a, props.pillRouter) });
     const apis = auths().filter((a) => a.mode === "api");
-    if (apis.length) out.push({ words: apis.length === 1 ? "1 API" : `${apis.length} APIs`, bad: apis.some((a) => !serving(a, props.pillRouter)) });
+    if (apis.length) out.push({ words: apis.length === 1 ? t("settings.multiSource.n1Api") : t("settings.multiSource.apis", { n: apis.length }), bad: apis.some((a) => !serving(a, props.pillRouter)) });
     return out;
   });
   return (
@@ -179,7 +183,7 @@ export function SourceWords(props: SourcedProps): JSX.Element {
 export function SourceCount(props: SourcedProps & { models: readonly Row[] }): JSX.Element {
   const auths = createMemo(() => sourceAuths(props.harness, props.accounts, props.routing, props.auth).filter((a) => serving(a, props.pillRouter)));
   const on = createMemo(() => harnessEntries({ harness: props.harness, auths: auths(), models: props.models, accounts: props.accounts, pillRouter: props.pillRouter, routing: props.routing }).filter((e) => e.on).length);
-  return <span class="u-set-v num">{on() === 1 ? "1 model" : `${on()} models`}</span>;
+  return <span class="u-set-v num">{on() === 1 ? t("settings.pillRouter.n1Model") : t("settings.multiSource.models", { on: on() })}</span>;
 }
 
 /**
@@ -205,7 +209,7 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
     return w ? kept().filter((e) => `${e.label} ${e.model}`.toLowerCase().includes(w)) : kept();
   });
   const groups = createMemo(() => {
-    const by = new Map<string, { source: string; from: string; tier: string; rows: AddEntry[] }>();
+    const by = new Map<string, { source: string; from: string; tier: AddEntry["origins"][number] | ""; rows: AddEntry[] }>();
     for (const e of shown()) {
       // An account's or a provider's models are all paid for one way: said once, over them. pill-router's each say theirs.
       if (!by.has(e.source)) by.set(e.source, { source: e.source, from: e.from, tier: e.source === "pill_router" ? "" : (e.origins[0] ?? ""), rows: [] });
@@ -221,30 +225,30 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
   };
   return (
     <Show when={auths().length}>
-      <Sec title="Models" id={id} class="u-set-sec ms-models">
+      <Sec title={t("settings.harnesses.models2")} id={id} class="u-set-sec ms-models">
         <div class="u-set-head-act">
           <Btn kind="pri" icon="i-plus" aria-haspopup="dialog" onClick={props.onPick}>
-            Add models
+            {t("settings.pillRouter.addModels")}
           </Btn>
         </div>
         <Show when={kept().length > 8}>
           <div class="u-set-bar">
             <label class="u-set-find">
-              <span class="sr">Search models</span>
-              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder="Search models" onInput={(e) => setQ(e.currentTarget.value)} />
+              <span class="sr">{t("settings.harnesses.searchModels")}</span>
+              <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => setQ(e.currentTarget.value)} />
             </label>
           </div>
         </Show>
-        <Show when={groups().length} fallback={<p class="u-set-none">{q().trim() ? `No model called ${q().trim()}` : "No model is on"}</p>}>
+        <Show when={groups().length} fallback={<p class="u-set-none">{q().trim() ? t("settings.harnesses.noModelCalled", { q: q().trim() }) : t("settings.harnesses.noModel")}</p>}>
           <For each={groups()} keyed={(g) => g.source}>
             {(g) => (
               <section class="ms-group" aria-label={g().from} data-source={g().source}>
                 <h3>
                   {g().from}
-                  <Show when={g().tier}>{(t) => <span class="u-chip">{t()}</span>}</Show>
-                  <span class="ms-tok">{`${g().rows.filter((e) => e.on).length} on`}</span>
+                  <Show when={g().tier}>{(k) => <span class="u-chip">{kindWord(k() as Exclude<ReturnType<typeof k>, "">)}</span>}</Show>
+                  <span class="ms-tok">{t("settings.multiSource.on", { n: g().rows.filter((e) => e.on).length })}</span>
                 </h3>
-                <ul class="u-list" aria-label={`Models on ${g().from}`}>
+                <ul class="u-list" aria-label={t("settings.multiSource.models2", { from: g().from })}>
                   <For each={g().rows} keyed={(e) => e.key}>
                     {(e) => {
                       const said = uid("mss");
@@ -258,7 +262,7 @@ export function SourcedModels(props: SourcedProps & { models: readonly Row[]; /*
                               <SwitchSays of={switches} model={e().key} id={said} />
                             </>
                           }
-                          trail={<RowSwitch checked={e().on} label={`${e().label} on ${g().from}`} describedBy={switches.why(e().key) ? said : undefined} onCheckedChange={(v) => set(e(), v)} />}
+                          trail={<RowSwitch checked={e().on} label={t("settings.multiSource.on2", { label: e().label, from: g().from })} describedBy={switches.why(e().key) ? said : undefined} onCheckedChange={(v) => set(e(), v)} />}
                         />
                       </li>
                       );

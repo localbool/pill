@@ -31,9 +31,9 @@ import { NodeSpotlight } from "./NodeSpotlight";
 import { NodeStorage } from "./NodeStorage";
 import { machineAwayWord } from "./nodeStorageModel";
 import { placeLane, sentValue, writeRow } from "./writeLane";
-import { Cmd, Confirm, clock, plural, since, useSecond } from "./Overlay";
+import { Cmd, Confirm, clock, since, useSecond } from "./Overlay";
 import { plainWords } from "../shell/refusals";
-import { placeState, placeWords } from "../shell/Sidebar";
+import { placeState } from "../shell/Sidebar";
 import { LanSetup, PairBox, RelayControl, TailscaleSetup, connectionOf, defaultVia, lanReady } from "./Devices";
 import { SandboxesArea, SandboxesSection, sandboxesIndex, sandboxesTitle, sandboxesWide } from "./Sandboxes";
 import { IntegrationsPart, hostedAreas } from "./Integrations";
@@ -47,7 +47,8 @@ import { IsolatedVmsRow } from "./IsolatedVms";
 import { LActs, LDanger, LEmpty, LMore, LPage, LRow, LRows, LSection } from "./DetailParts";
 import type { LMoreProps } from "./DetailParts";
 import { phone } from "../kit/frame";
-import { HUB_LABEL, hubLabel, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
+import { HUB_LABEL, hubLabel, awaySaid, seenLabel, slotsLabel, threadsLabel } from "./placesWords";
+import type { Away } from "./placesWords";
 import { HostedSettings, leaveSettings, shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import { browserOnline, integrationRows, useCatalog, useMachines, usePlugins } from "./integrations/api";
@@ -66,6 +67,21 @@ import type { FolderMode } from "./folderAccess";
 import { knownVolumes } from "../files/Locations";
 import "../design/r5b-ops.css";
 import "../design/places2.css";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { Within, asPart } from "./Within";
+import { factComma } from "./commas";
+
+const hhmm = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/** Why a machine that is not up is away, from its health row: a key, drawn by `awaySaid`. */
+const awayOf = (h: Row | undefined): Away => {
+  const state = h ? placeState(h) : "offline";
+  return state === "updating" ? "Updating" : state === "reconnecting" ? "Reconnecting" : "Offline";
+};
 
 export function Kv(props: { k: string; children: JSX.Element }): JSX.Element {
   return (
@@ -76,19 +92,19 @@ export function Kv(props: { k: string; children: JSX.Element }): JSX.Element {
   );
 }
 
-const KIND: Record<string, string> = { here: "This computer", vm: "Virtual machines", away: "Another machine" };
-const WHEN_FULL: Record<string, string> = { queue: "Queue", next: "Next place", queue_then_next: "Queue, then next place" };
-const PLACE_KIND: Record<string, string> = { hub: "Hub", node: "Machine" };
+const KIND: Record<string, string> = { get here() { return t("settings.places.computer"); }, get vm() { return t("settings.places.virtualMachines"); }, get away() { return t("settings.places.anotherMachine"); } };
+const WHEN_FULL: Record<string, string> = { get queue() { return t("settings.places.queue"); }, get next() { return t("settings.places.nextPlace"); }, get queue_then_next() { return t("settings.places.queueThenNextPlace"); } };
+const PLACE_KIND: Record<string, string> = { get hub() { return t("settings.updates.hub"); }, get node() { return t("settingsInline.projectPage.machine"); } };
 const MIN = 60_000;
 /** The record's kind (hub or node); a place from before kinds counts by where it is, and any other kind as a node. */
 const kindOf = (p: Row) => (str(p.kind) === "hub" || (!str(p.kind) && p.where === "here") ? "hub" : "node");
 const opts = (r: Record<string, string>) => Object.entries(r).map(([value, name]) => ({ value, name }));
 
 const HELP = {
-  on: "Off: no new work starts here. What runs here keeps running.",
-  atOnce: "How many threads run here at the same time.",
-  whenFull: "What new work does when every slot here is taken: wait here, go to the next place on, or wait a while and then go.",
-  idle: "How long a finished thread stays warm here. Empty: the place's own way.",
+  get on() { return t("settings.places.offNoNewWorkStarts"); },
+  get atOnce() { return t("settings.places.howManyThreadsRunHere"); },
+  get whenFull() { return t("settings.places.whatNewWorkDoesWhen"); },
+  get idle() { return t("settings.places.howLongFinishedThreadStays"); },
 };
 
 /**
@@ -102,7 +118,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
   /** The place runs this many threads at once. A memo: the field is drawn again only when this number changes, never
    * when something else on the place does (what is typed there stays). */
   const cap = createMemo(() => Number(place()?.at_once ?? 0));
-  const ao = useAct("Not changed");
+  const ao = useAct(() => t("settingsInline.form.notChanged"));
   /** The place as it was when At once was focused or typed in. Only its At once moving on since is a conflict: a
    * rename on the row (which renames the place the hub made for the node) or any other change to the place is not. */
   let editFrom: Row | undefined;
@@ -171,7 +187,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
     } else {
       press.dropped();
       setShown(c);
-      if (s.dropped) ao.setWhy("Changed elsewhere. Try again.");
+      if (s.dropped) ao.setWhy(t("settingsInline.settings.changedElsewhereTryAgain"));
     }
     // Its own echo leaves the field as it is: it already shows that number or one stepped or typed since, and a press
     // or a key still down when the echo lands keeps its step (ui-sdk keeps nothing on release from a field put back
@@ -180,7 +196,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
     editFrom = place();
     // What was typed after its own send went is kept: sent on leaving the field, against the row its echo brought.
     if (own) return;
-    if (typed) ao.setWhy("Changed elsewhere. Try again.");
+    if (typed) ao.setWhy(t("settingsInline.settings.changedElsewhereTryAgain"));
     typed = false;
   };
   // At once changed elsewhere mid-edit: the field shows the new one, and the edit starts again from it (so typing the
@@ -253,7 +269,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
     if (!wasTyped || !pl) return;
     if (began && Number(began.at_once ?? 0) !== cap()) {
       setShown(cap());
-      return ao.setWhy("Changed elsewhere. Try again.");
+      return ao.setWhy(t("settingsInline.settings.changedElsewhereTryAgain"));
     }
     const raw = el.value.trim();
     if (raw === "") return void setShown(meant());
@@ -262,7 +278,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
       refused = true;
       // The number this row means: a step sent and not back yet stays (its own echo leaves the field as it is).
       setShown(meant());
-      return ao.setWhy("A whole number from 1 to 999");
+      return ao.setWhy(t("settings.places.wholeNumber1999"));
     }
     setShown(v);
     if (v !== meant()) sendCap(pl, v);
@@ -270,12 +286,12 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
   return (
     <li class="pao us-why">
       <div class="us-row">
-        <LWords name="At once" nameId={`${panel}-a`} />
+        <LWords name={t("settings.places.once")} nameId={`${panel}-a`} />
         <span class="us-row-e">
           {/* The Roles page's stepper: − and + step it, kept on release; typed, kept on leaving it or Enter. */}
           <NumberInput class="nst" value={shown()} min={1} max={999} onValueChange={changeCap} onValueCommit={setStep}>
             <NumberInputGroup class="nst-g">
-              <NumberInputDecrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} aria-label={`Fewer threads at once on ${props.name}`}>
+              <NumberInputDecrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} aria-label={t("settings.places.fewerThreadsOnce", { name: props.name })}>
                 <Ic i="i-minus" class="u-ic" />
               </NumberInputDecrement>
               <NumberInputControl
@@ -319,7 +335,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
               <span class="nst-v" aria-hidden="true">
                 {shown() === null ? "" : countText(shown()!)}
               </span>
-              <NumberInputIncrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} aria-label={`More threads at once on ${props.name}`}>
+              <NumberInputIncrement class="nst-b" onPointerDown={(e: PointerEvent) => press.pressed(e)} aria-label={t("settings.places.moreThreadsOnce", { name: props.name })}>
                 <Ic i="i-plus" class="u-ic" />
               </NumberInputIncrement>
             </NumberInputGroup>
@@ -335,7 +351,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
 export function idleCheck(v: string): string {
   if (!v) return "";
   const n = Number(v);
-  return Number.isInteger(n) && n >= 1 && n <= 10080 ? "" : "Enter a whole number of minutes, or leave blank.";
+  return Number.isInteger(n) && n >= 1 && n <= 10080 ? "" : t("settings.places.enterWholeNumberMinutesLeave");
 }
 
 /** A change to one place, or what to change read from the place as it is when the change goes (null: nothing). */
@@ -350,7 +366,7 @@ type PlaceChange = Record<string, unknown> | ((place: Row) => Record<string, unk
  * `up`: the page's own act, when the page says its refusals itself (a place's On). `onHeld`: told the revision a change
  * that held was applied at, inside the lane, before the next write in it reads the place (a When full a wait reads).
  */
-function usePlacePatch(up = useAct("Not changed")) {
+function usePlacePatch(up = useAct(() => t("settingsInline.form.notChanged"))) {
   return async (place: () => Row, change: PlaceChange, onHeld?: (rev: number) => void): Promise<Wrote> => {
     const id = str(place().id);
     const out = await writeRow(
@@ -383,37 +399,37 @@ function PlaceWork(props: { place: Row; name: string; named?: boolean; offOn?: b
   // wait stepped after it is read against it, so it never sets "Queue, then next place" back over the choice just made.
   const sentThen = sentValue<string>();
   const thenOf = (pl: Row) => sentThen.read(Number(pl.rev ?? 0), str(((pl.when_full ?? {}) as Row).then) || "queue");
-  const thenUp = useAct("Not changed");
+  const thenUp = useAct(() => t("settingsInline.form.notChanged"));
   const patchThen = usePlacePatch(thenUp);
   // Held inside the lane (`onHeld`): a wait already queued behind the choice reads it, never the row it was made over.
   const setThen = (v: string): Promise<Wrote> =>
     patchThen(p, (pl) => ({ when_full: v === "queue_then_next" ? { then: v, minutes: waitOf(pl) } : { then: v } }), (rev) => sentThen.held(rev, v));
   const idle = () => (p().keeps_idle ? String(Math.round(Number(p().keeps_idle) / MIN)) : "");
   return (
-    <LSection name="Work">
+    <LSection find="Work" name={t("settingsInline.places.work")}>
       <LRows>
         <Show when={props.named}>
-          <LText name="Place name" value={str(p().name)} check={(v) => (v ? "" : "Give it a name.")} onSave={(v) => patch(p, { name: v })} />
+          <LText find="Place name" name={t("settings.places.placeName")} value={str(p().name)} check={(v) => (v ? "" : t("settings.places.giveName"))} onSave={(v) => patch(p, { name: v })} />
         </Show>
         <Show when={props.offOn && p().state === "off"}>
-          <LSwitch name="On" checked={false} help={HELP.on} refused="Not changed" onChange={(v) => (v ? patch(p, { state: "on" }) : true)} />
+          <LSwitch find="On" name={t("settings.places.on")} checked={false} help={HELP.on} refused={t("settingsInline.form.notChanged")} onChange={(v) => (v ? patch(p, { state: "on" }) : true)} />
         </Show>
         <AtOnceRow place={p()} name={props.name} />
         <LChoice
-          name="When full"
+          find="When full" name={t("settings.places.whenFull")}
           value={then()}
           options={opts(WHEN_FULL)}
           help={HELP.whenFull}
-          refused="Not changed"
+          refused={t("settingsInline.form.notChanged")}
           onChange={setThen}
         />
         <Show when={then() === "queue_then_next"}>
-          <HeldCount name="Wait, minutes" saved={wait()} min={1} max={1440} write={(n) => patch(p, (pl) => (thenOf(pl) === "queue_then_next" ? { when_full: { then: "queue_then_next", minutes: n } } : null))} />
+          <HeldCount name={t("settings.places.waitMinutes")} saved={wait()} min={1} max={1440} write={(n) => patch(p, (pl) => (thenOf(pl) === "queue_then_next" ? { when_full: { then: "queue_then_next", minutes: n } } : null))} />
         </Show>
         <LText
-          name="Idle timeout (min)"
+          find="Idle timeout (min)" name={t("settings.places.idleTimeoutMin")}
           value={idle()}
-          placeholder="Optional"
+          placeholder={t("settings.places.optional")}
           help={HELP.idle}
           check={idleCheck}
           onSave={(v) => (v ? patch(p, { keeps_idle: Number(v) * MIN }) : p().keeps_idle ? patch(p, { clear_keeps_idle: true }) : true)}
@@ -433,7 +449,7 @@ export function unlinked(places: Row[], nodes: Row[]): Row[] {
 
 type NodeState = "running" | "paused" | "off";
 const stateOf = (n: Row): NodeState => (n.state === "paused" || n.state === "off" ? n.state : "running");
-const STATE_WORD: Record<NodeState, string> = { running: "Running", paused: "Paused", off: "Off" };
+const STATE_WORD: Record<NodeState, string> = { get running() { return t("settingsInline.projectPage.running"); }, get paused() { return t("settingsInline.projectPage.paused"); }, get off() { return t("settingsInline.advancedWords.off"); } };
 const osIcon = (os: string) => (/mac/i.test(os) ? "i-laptop" : "i-server");
 
 // Asked first only where it stops running work: a node turned off with threads on it, and the hub turned off
@@ -458,13 +474,13 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const hubUp = () => str(ws()?.hub_state || "running") === "running";
   /** The hub's machine runs a node that is not off. */
   const hasLocal = () => !!local() && stateOf(local()!) !== "off";
-  const mode = () => (local() && stateOf(local()!) === "running" ? "Hub + machine" : "Standalone hub");
+  const withMachine = () => !!local() && stateOf(local()!) === "running";
   const host = () => (ws()?.hub_host ?? {}) as Row;
   const hostName = () => hubLabel(str(host().name) || str(local()?.name));
   /** A machine as Places names it everywhere but its own Name field: the hub's own by `hubLabel` (UX-24). */
   const machineName = (n: Row | null | undefined) => (n && str(n.id) === localId() ? hubLabel(str(n.name)) : str(n?.name));
-  /** "on <host>", or nothing while the host has no name a person chose (never "the hub on Pill hub"). */
-  const onHost = (h: string) => (h === HUB_LABEL ? "" : ` on ${h}`);
+  /** The host as "on <host>" names it, or null while it has no name a person chose (never "the hub on Pill hub"). */
+  const onHost = (h: string) => (h === HUB_LABEL() ? null : h);
   const healthOf = (n: Row) => ((health()?.places as Row[] | undefined) ?? []).find((x) => x.kind === "node" && (x.id && n.id ? x.id === n.id : x.name === n.name));
   const online = (n: Row) => healthOf(n)?.up === true;
   // Every online machine's drives are read while Places is open, so each row below says them without its page opened.
@@ -474,18 +490,15 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   /** Its running threads, as the synced rows have them (the hub's health has no count of its own). */
   const busyOn = (n: Row) => threadsOn(n).length;
   /** Why a machine is not up, in Health's word: restarting into its update, not back yet since the hub started, else offline. */
-  const awayWord = (n: Row) => {
-    const h = healthOf(n);
-    return h && placeState(h) !== "offline" ? placeWords(h) : "Offline";
-  };
-  const shownState = (n: Row) => (!online(n) ? awayWord(n) : !hubUp() && stateOf(n) === "running" ? "Paused" : STATE_WORD[stateOf(n)]);
+  const awayWord = (n: Row) => awayOf(healthOf(n));
+  const shownState = (n: Row) => (!online(n) ? awaySaid(awayWord(n)) : !hubUp() && stateOf(n) === "running" ? t("settingsInline.projectPage.paused") : STATE_WORD[stateOf(n)]);
   /** A machine's remote commands, fact by fact: On or Off, its standing approvals counted, and its connection. */
   const remoteFacts = (n: Row) => remoteCommandsFacts(n, online(n), remote().filter((r) => r.node === str(n.id)).length, awayWord(n));
   const beat = (n: Row) => {
     const h = healthOf(n);
     if (online(n)) return h?.beat_at ? since(Number(h.beat_at), now()) : "";
     const seen = Number(h?.away_since ?? h?.beat_at ?? n.last_seen ?? 0);
-    return seen ? `${awayWord(n)}, seen ${since(seen, now())}` : awayWord(n);
+    return seen ? t("settings.places.awaySeen", { away: awaySaid(awayWord(n)), since: since(seen, now()) }) : awaySaid(awayWord(n));
   };
   const linkedPlace = (n: Row) => m.places().find((p) => str(p.node) === n.id);
   const reachNames = useReachRows().name;
@@ -495,11 +508,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   /** Its row's access tokens in the list (`accessTokens`): none while the machine and its VM reach everywhere. */
   const Access = (p: { n: Row }) => (
     <>
-      {accessTokens(machineReach(p.n), vmOwnReach(p.n), (r) => usedByWords(r, reachNames)).map((t) => (
-        <span class="pacc" data-acc={t.kind} title={`${t.kind === "vm" ? "Isolated VM access" : "Access"}: ${t.words}`}>
-          <Ic i={t.kind === "vm" ? "i-shield" : "i-users"} class="ic s" />
-          <span class="sr">{t.kind === "vm" ? "" : "Access: "}</span>
-          <span class="pacc-t">{t.words}</span>
+      {accessTokens(machineReach(p.n), vmOwnReach(p.n), (r) => usedByWords(r, reachNames)).map((one) => (
+        <span class="pacc" data-acc={one.kind} title={t(one.kind === "vm" ? "settings.places.isolatedVmAccess.yes" : "settings.places.isolatedVmAccess.no", { words: one.words })}>
+          <Ic i={one.kind === "vm" ? "i-shield" : "i-users"} class="ic s" />
+          <span class="sr">{one.kind === "vm" ? "" : t("settings.places.accessIs")}</span>
+          <span class="pacc-t">{one.words}</span>
         </span>
       ))}
     </>
@@ -509,13 +522,13 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     const mv = moving();
     if (!mv) return "";
     const d = (mv.dest ?? {}) as Row;
-    if (d.kind === "node") return str(nodes().find((n) => n.id === d.node)?.name) || "a machine";
-    return str(mv.to) || "a new machine";
+    if (d.kind === "node") return str(nodes().find((n) => n.id === d.node)?.name) || t("settingsInline.places.machine");
+    return str(mv.to) || t("settings.places.newMachine");
   };
 
   const [ask, setAsk] = createSignal<Ask | null>(null);
-  const cf = useAct("Not changed");
-  const row = useAct("Not changed");
+  const cf = useAct(() => t("settingsInline.form.notChanged"));
+  const row = useAct(() => t("settingsInline.form.notChanged"));
 
   // ---------------------------------------------------------- confirmations
   const askNode = () => {
@@ -530,11 +543,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       const n = askNode();
       const name = machineName(n);
       const k = n ? busyOn(n) : 0;
-      const tail = n?.id === localId() ? ` The hub keeps running${onHost(name)}.` : "";
-      return { title: `Turn off ${name}?`, lead: `Its ${plural(k, "running thread")} ${k === 1 ? "stops" : "stop"} now. Turn it on again from Places.${tail}`, ok: "Turn off" };
+      const tail = n?.id !== localId() ? "" : onHost(name) ? t("settings.places.hubKeepsRunningOn", { name }) : t("settings.places.hubKeepsRunning");
+      return { title: t("settings.places.turnOff", { name }), lead: t(k === 1 ? "settings.places.runningThreadStopsNowTurn.one" : "settings.places.runningThreadStopsNowTurn.many", { n: k, tail }), ok: t("settings.places.turnOff2") };
     }
-    const loc = local() && stateOf(local()!) === "running" ? "threads on this machine and " : "";
-    return { title: "Turn off the hub?", lead: `Nothing runs without the hub. Turning it off pauses ${loc}every other machine, then stops the hub. It starts again only${hostName() === HUB_LABEL ? " on its own machine" : ` on ${hostName()}`}.`, ok: "Turn off hub" };
+    const back = onHost(hostName()) ? t("settings.places.hubStartsOn", { host: hostName() }) : t("settings.places.hubStartsOwn");
+    return { title: t("settings.places.turnOffHub"), lead: t(withMachine() ? "settings.places.hubOffPausesOwn" : "settings.places.hubOffPauses", { back }), ok: t("settings.places.turnOffHub2") };
   };
   const confirm = async () => {
     const a = ask();
@@ -561,25 +574,25 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       fallback={
         <button type="button" class="u-btn pri" disabled={row.busy()} onClick={() => void row.act("workspace.resume_hub", {})}>
           <Ic i="i-play" class="u-ic" />
-          Resume hub
+          {t("settings.places.resumeHub")}
         </button>
       }
     >
       <button type="button" class="u-btn" onClick={() => void row.act("workspace.pause_hub", {})}>
         <Ic i="i-pause" class="u-ic" />
-        Pause hub
+        {t("settings.places.pauseHub")}
       </button>
       <Show when={!noOff}>
         <button type="button" class="u-btn" onClick={() => setAsk({ kind: "huboff" })}>
           <Ic i="i-power" class="u-ic" />
-          Turn off hub
+          {t("settings.places.turnOffHub2")}
         </button>
       </Show>
     </Show>
   );
   const localActs = () => {
     const n = local()!;
-    if (!hubUp()) return <span class="q">Waits for the hub</span>;
+    if (!hubUp()) return <span class="q">{t("settings.places.waitsHub")}</span>;
     return (
       <>
         <Show
@@ -587,18 +600,18 @@ export function PlacesArea(props: AreaProps): JSX.Element {
           fallback={
             <button type="button" class="u-btn" disabled={row.busy()} onClick={() => void row.act("node.enable_on_hub", {})}>
               <Ic i="i-play" class="u-ic" />
-              Resume machine
+              {t("settings.places.resumeMachine")}
             </button>
           }
         >
           <button type="button" class="u-btn" onClick={() => pause(str(n.id))}>
             <Ic i="i-pause" class="u-ic" />
-            Pause machine
+            {t("settings.places.pauseMachine")}
           </button>
         </Show>
         <button type="button" class="u-btn" onClick={() => turnOff(n)}>
           <Ic i="i-power" class="u-ic" />
-          Turn off machine
+          {t("settings.places.turnOffMachine")}
         </button>
       </>
     );
@@ -615,21 +628,21 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     return (
       <Show when={online(p.n) && hubUp()}>
         <Show when={s() === "running"}>
-          <button type="button" class="u-btn" aria-label={`Pause ${name()}`} onClick={() => pause(id())}>
+          <button type="button" class="u-btn" aria-label={t("settings.places.pause", { name: name() })} onClick={() => pause(id())}>
             <Ic i="i-pause" class="ic s" />
-            Pause
+            {t("settingsInline.projectPage.pause2")}
           </button>
         </Show>
         <Show when={s() !== "running"}>
-          <button type="button" class="u-btn" aria-label={`${s() === "off" ? "Turn on" : "Resume"} ${name()}`} disabled={row.busy()} onClick={() => void row.act(id() === localId() ? "node.enable_on_hub" : "node.resume", id() === localId() ? {} : { node: id() })}>
+          <button type="button" class="u-btn" aria-label={t(s() === "off" ? "settings.places.turn.yes" : "settings.places.turn.no", { name: name() })} disabled={row.busy()} onClick={() => void row.act(id() === localId() ? "node.enable_on_hub" : "node.resume", id() === localId() ? {} : { node: id() })}>
             <Ic i="i-play" class="ic s" />
-            {s() === "off" ? "Turn on" : "Resume"}
+            {s() === "off" ? t("settingsInline.projectPage.turn") : t("settings.updates.resume")}
           </button>
         </Show>
         <Show when={s() !== "off" && !p.noOff}>
-          <button type="button" class="u-btn" aria-label={`Turn off ${name()}`} onClick={() => turnOff(p.n)}>
+          <button type="button" class="u-btn" aria-label={t("settings.places.turnOff3", { name: name() })} onClick={() => turnOff(p.n)}>
             <Ic i="i-power" class="ic s" />
-            Turn off
+            {t("settings.places.turnOff2")}
           </button>
         </Show>
       </Show>
@@ -645,11 +658,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     const id = str(n.id);
     const s = stateOf(n);
     const items = [
-      s === "running" ? { value: "pause", label: "Pause" } : { value: "on", label: s === "off" ? "Turn on" : "Resume", disabled: row.busy() },
-      ...(s !== "off" ? ["-" as const, { value: "off", label: "Turn off", danger: true }] : []),
+      s === "running" ? { value: "pause", label: t("settingsInline.projectPage.pause2") } : { value: "on", label: s === "off" ? t("settingsInline.projectPage.turn") : t("settings.updates.resume"), disabled: row.busy() },
+      ...(s !== "off" ? ["-" as const, { value: "off", label: t("settings.places.turnOff2"), danger: true }] : []),
     ];
     return {
-      label: `More for ${machineName(n)}`,
+      label: t("settings.places.more", { machineName: machineName(n) }),
       items,
       onSelect: (v) => {
         if (v === "pause") return pause(id);
@@ -661,7 +674,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const NodeRow = (p: { n: Row; page?: boolean }) => {
     const n = () => p.n;
     const panel = uid("nd");
-    const rn = useAct("Not renamed");
+    const rn = useAct(() => t("settings.devices.notRenamed"));
     const patchPlace = usePlacePatch();
     const place = () => linkedPlace(n());
     /** The node's place runs this many threads at once (0: no place says). A memo: the At once field is drawn again
@@ -678,7 +691,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     const threadsCell = () => threadsLabel({ placeOff: place()?.state === "off", up: online(n()) && stateOf(n()) !== "off", busy: busy(), cap: cap() });
     /** The same on a line with no column over it to name it (the phone's row, an iPad's): "Off" beside a machine that says
      * Running would be the machine's. */
-    const threadsAlone = () => (threadsCell() === "Off" ? "Threads off" : threadsCell());
+    const threadsAlone = () => (threadsCell() === t("fleet.placesWords.off") ? t("settings.places.threadsOff") : threadsCell());
     /** Its name in the list: the hub's own machine by "Pill hub" while its name is only a container's hostname. */
     const shownName = () => machineName(n());
     /** Its system, or nothing when it never said (the row then has no System at all). The node row alone says it: a
@@ -702,7 +715,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                     <bdi>{shownName()}</bdi>
                   </span>
                   <Show when={n().id === localId()}>
-                    <span class="ptag">Hub</span>
+                    <span class="ptag">{t("settings.updates.hub")}</span>
                   </Show>
                 </span>
                 <span class="q pmeta">
@@ -755,7 +768,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
               <button
                 type="button"
                 class="an pnm-in"
-                aria-label={`${shownName()}${n().id === localId() ? ", Hub" : ""}, ${shownState(n())}`}
+                aria-label={t(n().id === localId() ? "settings.places.hub.yes" : "settings.places.hub.no", { shownName: shownName(), shownState: shownState(n()) })}
                 aria-describedby={`${panel}-m`}
                 onClick={() => props.go("places", [str(n().id)])}
               >
@@ -766,7 +779,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                       <bdi>{shownName()}</bdi>
                     </span>
                     <Show when={n().id === localId()}>
-                      <span class="ptag">Hub</span>
+                      <span class="ptag">{t("settings.updates.hub")}</span>
                     </Show>
                   </span>
                   <span class="q pmeta" id={`${panel}-m`}>
@@ -798,7 +811,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             </div>
             <span class="ndf" data-f="threads">
               <Show when={threadsCell()}>
-                <span class="ndf-k">Threads</span>
+                <span class="ndf-k">{t("settingsInline.places.threads")}</span>
                 <span class="ndf-v num">
                   <bdi>{threadsCell()}</bdi>
                 </span>
@@ -806,14 +819,14 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             </span>
             <span class="ndf" data-f="beat">
               <Show when={seenLabel(beat(n()))}>
-                <span class="ndf-k">Heartbeat</span>
+                <span class="ndf-k">{t("settings.places.heartbeat")}</span>
                 <span class="ndf-v num">
                   <bdi>{seenLabel(beat(n()))}</bdi>
                 </span>
               </Show>
             </span>
             <span class="ndf" data-f="state">
-              <span class="ndf-k">State</span>
+              <span class="ndf-k">{t("settings.updates.state")}</span>
               <span class="ndf-v pst-w">{shownState(n())}</span>
             </span>
             {/* The row opens its machine wherever it is pressed; what else it does is behind its More, as on the phone. */}
@@ -831,21 +844,21 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     // them (P2-9).
     return (
       <LPage>
-        <LSection name="Machine" id={`${panel}-h`}>
+        <LSection find="Machine" name={t("settingsInline.projectPage.machine")} id={`${panel}-h`}>
           <LRows>
             <LText
-              name="Name"
+              find="Name" name={t("settingsInline.devices.name")}
               value={str(n().name)}
-              check={(v) => (v ? "" : "Give it a name.")}
+              check={(v) => (v ? "" : t("settings.places.giveName"))}
               onSave={async (v) => (await rn.act("node.rename", { node: str(n().id), name: v })) || rn.why() || false}
             />
             <Show when={n().id === localId()}>
-              <LRow name="Hub" value="Runs on this machine" />
+              <LRow find="Hub" name={t("settings.updates.hub")} value={t("settings.places.hubRunsHere")} />
             </Show>
             <LRow
-              name="State"
+              find="State" name={t("settings.updates.state")}
               value={shownState(n())}
-              line={!online(n()) ? seenLabel(beat(n())) || undefined : !hubUp() ? "Waits for the hub" : undefined}
+              line={!online(n()) ? seenLabel(beat(n())) || undefined : !hubUp() ? t("settings.places.waitsHub") : undefined}
               end={
                 <Show when={online(n()) && hubUp()}>
                   <span class="phr-a" data-node={str(n().id)}>
@@ -854,16 +867,16 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                 </Show>
               }
             />
-            <LRow name="Threads" value={threadsCell() || "None"} />
+            <LRow find="Threads" name={t("settingsInline.places.threads")} value={threadsCell() || t("settingsInline.projectPage.none")} />
             <Show when={osOf()}>
-              <LRow name="System" value={osOf()} />
+              <LRow find="System" name={t("settings.devices.system")} value={osOf()} />
             </Show>
             {/* A paired machine has no provider's region, unless its place had one set before: kept settable. */}
             <Show when={place() && str(place()!.region) ? place() : undefined}>
-              {(pl) => <LText name="Region" value={str(pl().region)} none="None" line={BOAT_REGIONS[str(pl().region)]} onSave={(v) => patchPlace(pl, { region: v })} />}
+              {(pl) => <LText find="Region" name={t("settings.places.region")} value={str(pl().region)} none={t("settingsInline.projectPage.none")} line={BOAT_REGIONS[str(pl().region)]} onSave={(v) => patchPlace(pl, { region: v })} />}
             </Show>
             <Show when={nodeVersion(str(n().id))}>
-              <LRow name="Version" value={<span class="num">{iso(nodeVersion(str(n().id)))}</span>} />
+              <LRow find="Version" name={t("settingsInline.updates.version")} value={<span class="num">{iso(nodeVersion(str(n().id)))}</span>} />
             </Show>
             <IsolatedVmsRow node={n()} go={props.go} />
           </LRows>
@@ -877,9 +890,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <Show
           when={place()}
           fallback={
-            <LSection name="Access">
+            <LSection find="Access" name={t("settingsInline.detailParts.access")}>
               <LRows>
-                <LRow name="Used by" value={<UsedBy row={n()} />} />
+                <LRow find="Used by" name={t("settingsInline.detailParts.used")} value={<UsedBy row={n()} />} />
               </LRows>
             </LSection>
           }
@@ -892,12 +905,12 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <Show when={hasFeature("spotlight_exclusions_ui") && /^mac/i.test(osOf())}>
           <NodeSpotlight node={n()} online={online(n())} hubUp={hubUp()} />
         </Show>
-        <LSection name="Screen and files">
+        <LSection find="Screen and files" name={t("settings.places.screenFiles")}>
           <LRows>
-            <LRow name="Computer use" value={cuaState(n(), online(n()), awayWord(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
-            <LRow name="File access" value={nodeFileAccessValue(fileAccessOf(n()))} onOpen={() => props.go("places", [str(n().id), "file-access"])} />
+            <LRow find="Computer use" name={t("settings.places.computerUse")} value={cuaState(n(), online(n()), awayWord(n())).word} fault={cuaState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />
+            <LRow find="File access" name={t("settings.places.fileAccess")} value={nodeFileAccessValue(fileAccessOf(n()))} onOpen={() => props.go("places", [str(n().id), "file-access"])} />
             <LRow
-              name="Remote commands"
+              find="Remote commands" name={t("settings.places.remoteCommands")}
               value={
                 <span class="rcf">
                   <span>{remoteFacts(n()).remote}</span>
@@ -911,8 +924,8 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             {/* A shell on this machine in the standalone Terminal: typing needs remote commands on, watching never does. */}
             <Show when={online(n()) && terminalOffered()}>
               <LRow
-                name="Terminal"
-                value={n().remote_commands ? "Ready" : "Watch only"}
+                find="Terminal" name={t("settings.places.terminal")}
+                value={n().remote_commands ? t("settings.deviceConnections.ready") : t("settings.places.watchOnly")}
                 onOpen={() => {
                   leaveSettings();
                   go({ project: null, screen: { kind: "terminal", node: str(n().id) } });
@@ -923,14 +936,14 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         </LSection>
         <KeptHere node={str(n().id)} go={props.go} />
         <Show when={online(n()) && hubUp() && stateOf(n()) !== "off"}>
-          <LDanger label="Turn off machine" onPress={() => turnOff(n())} />
+          <LDanger label={t("settings.places.turnOffMachine")} onPress={() => turnOff(n())} />
         </Show>
       </LPage>
     );
   };
 
   // ---------------------------------------------------------- where new runs start
-  const def = useAct("Not changed");
+  const def = useAct(() => t("settingsInline.form.notChanged"));
   const defaultTarget = () => str(ws()?.default_target) || null;
 
   const nodeIds = createMemo(() => new Set(nodes().map((n) => str(n.id))));
@@ -942,7 +955,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
 
   /** Calling off a move under way asks first (Delta 2): the hub stays where it is. */
   const [callingOff, setCallingOff] = createSignal(false);
-  const callOff = useAct("Not called off");
+  const callOff = useAct(() => t("settings.places.notCalledOff"));
   const nodeById = (id: string) => nodes().find((n) => str(n.id) === id);
   const placeById = (id: string) => m.places().find((p) => str(p.id) === id && kindOf(p) !== "hub");
 
@@ -960,13 +973,13 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const offersDefault = () => !!targets()?.groups.length && showPlacePicker(targets(), m.places(), defaultTarget(), null);
   const Root = () => (
     <LPage>
-      <LSection name="Hub" id="hub-h">
+      <LSection find="Hub" name={t("settings.updates.hub")} id="hub-h">
         <LRows>
           <LRow
             name={hostName()}
-            line={moving() ? `Moving to ${movingTo()}` : hubUp() ? "Running" : "Paused"}
-            value={hubUp() ? (mode() === "Hub + machine" ? "Hub and machine" : "Standalone hub") : "Paused"}
-            label={hostName() === HUB_LABEL ? HUB_LABEL : `Hub on ${hostName()}`}
+            line={moving() ? t("settings.places.moving", { movingTo: movingTo() }) : hubUp() ? t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused")}
+            value={hubUp() ? (withMachine() ? t("settings.places.hubMachine2") : t("settings.places.standaloneHub")) : t("settingsInline.projectPage.paused")}
+            label={hostName() === HUB_LABEL() ? HUB_LABEL() : t("settings.places.hub2", { hostName: hostName() })}
             onOpen={() => props.go("places", ["hub"])}
           />
           {/* The hub's own choice, a row of its section; on the phone a section of its own under it (below). */}
@@ -975,11 +988,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
               <div class="us-row">
                 <span class="us-row-t">
                   <label class="us-row-n" for="pl-def-t">
-                    Where new runs start
+                    {t("settings.places.whereNewRunsStart")}
                   </label>
                 </span>
                 <span class="us-row-e">
-                  <PlaceTargetPicker id="pl-def-t" value={defaultTarget()} none="Anywhere with room" targets={targets()} disabled={def.busy()} onChange={(t) => void def.act("workspace.set_target", { target: t })} />
+                  <PlaceTargetPicker id="pl-def-t" value={defaultTarget()} none={t("settings.places.anywhereRoom")} targets={targets()} disabled={def.busy()} onChange={(t) => void def.act("workspace.set_target", { target: t })} />
                 </span>
               </div>
               <Why why={def.why()} />
@@ -991,11 +1004,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <section class="us-sec pdef" aria-labelledby="def-h" id="pl-def" data-sec-name="Where new runs start">
           <div class="us-sec-h">
             <h2 id="def-h">
-              <label for="pl-def-t">Where new runs start</label>
+              <label for="pl-def-t">{t("settings.places.whereNewRunsStart")}</label>
             </h2>
           </div>
           <div class="us-row pdefr">
-            <PlaceTargetPicker id="pl-def-t" class="pdefs" value={defaultTarget()} none="Anywhere with room" targets={targets()} disabled={def.busy()} onChange={(t) => void def.act("workspace.set_target", { target: t })} />
+            <PlaceTargetPicker id="pl-def-t" class="pdefs" value={defaultTarget()} none={t("settings.places.anywhereRoom")} targets={targets()} disabled={def.busy()} onChange={(t) => void def.act("workspace.set_target", { target: t })} />
           </div>
           <Why why={def.why()} />
         </section>
@@ -1006,24 +1019,24 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       <section class="us-sec pls-nodes" aria-labelledby="nds-h" id="pl-nodes" data-sec-name="Machines">
         <div class="us-sec-h">
           <span class="us-row-nb">
-            <h2 id="nds-h">Machines</h2>
-            <Help id="nds-h-t" label="Machines" class={["us-help", "us-tip"]}>
-              Machines that run threads and their commands.
+            <h2 id="nds-h">{t("settingsInline.updates.machines3")}</h2>
+            <Help id="nds-h-t" label={t("settingsInline.updates.machines3")} class={["us-help", "us-tip"]}>
+              {t("settings.places.machinesRunThreadsTheirCommands")}
             </Help>
           </span>
           <button type="button" class="u-btn us-sec-a" onClick={() => props.go("places", ["add"])}>
-            Add machine
+            {t("settings.places.addMachine")}
           </button>
         </div>
-        <Show when={nodes().length} fallback={machines().length ? null : <p class="us-none">No machines yet</p>}>
+        <Show when={nodes().length} fallback={machines().length ? null : <p class="us-none">{t("settings.places.noMachinesYet")}</p>}>
           <ul class="nds" aria-labelledby="nds-h">
             {/* What each column is, said once; each row still says it to a screen reader (`.ndf-k`). */}
             <Show when={!phone()}>
               <li class="ndh" aria-hidden="true">
                 <span />
-                <span>Threads</span>
-                <span>Heartbeat</span>
-                <span>State</span>
+                <span>{t("settingsInline.places.threads")}</span>
+                <span>{t("settings.places.heartbeat")}</span>
+                <span>{t("settings.updates.state")}</span>
                 <span />
               </li>
             </Show>
@@ -1035,26 +1048,26 @@ export function PlacesArea(props: AreaProps): JSX.Element {
         <Why why={row.why()} />
         <button type="button" class="us-row us-add" onClick={() => props.go("places", ["add"])}>
           <Ic i="i-plus" class="ic s" />
-          <span class="us-row-n">Add machine</span>
+          <span class="us-row-n">{t("settings.places.addMachine")}</span>
         </button>
       </section>
 
       {/* Machines added by address rather than paired: their own section (7.12, "Other machines"). */}
       <Show when={machines().length}>
-        <PlaceGroup id="pl-away" title="Other machines" places={machines()} nav={props.go} />
+        <PlaceGroup id="pl-away" title={t("settingsInline.places.otherMachines")} places={machines()} nav={props.go} />
       </Show>
 
       {/* Local VMs and containers are set up inside a node, not added here; ones made before stay listed. */}
       <Show when={localVms().length}>
-        <PlaceGroup id="pl-vms" title="Local VMs and containers" places={localVms()} nav={props.go} />
+        <PlaceGroup id="pl-vms" title={t("settings.places.localVmsContainers")} places={localVms()} nav={props.go} />
       </Show>
 
       <Show when={nodes().length}>
-        <LSection name="Screen and files" id="sf-h">
+        <LSection find="Screen and files" name={t("settings.places.screenFiles")} id="sf-h">
           <LRows>
-            <LRow name="Computer use" value={cuaSummary(nodes().map((n) => ({ n, online: online(n) })))} onOpen={() => props.go("places", ["computer-use"])} />
-            <LRow name="File access" value={fileAccessSummary(nodes().map(fileAccessOf))} onOpen={() => props.go("places", ["file-access"])} />
-            <LRow name="Remote commands" value={remoteCommandsSummary(nodes())} onOpen={() => props.go("places", ["remote-commands"])} />
+            <LRow find="Computer use" name={t("settings.places.computerUse")} value={cuaSummary(nodes().map((n) => ({ n, online: online(n) })))} onOpen={() => props.go("places", ["computer-use"])} />
+            <LRow find="File access" name={t("settings.places.fileAccess")} value={fileAccessSummary(nodes().map(fileAccessOf))} onOpen={() => props.go("places", ["file-access"])} />
+            <LRow find="Remote commands" name={t("settings.places.remoteCommands")} value={remoteCommandsSummary(nodes())} onOpen={() => props.go("places", ["remote-commands"])} />
           </LRows>
         </LSection>
       </Show>
@@ -1069,44 +1082,44 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   const connWays = () => {
     const c = connectionOf(ws());
     const lan = lanReady(c);
-    const ways = [c.relayOn ? (c.relayUrl ? "Your relay" : "pill.link") : "", lan ? "local network" : "this computer", c.tsOn && c.tsFound ? "Tailscale" : "", c.custom ? "your address" : ""].filter(Boolean);
-    if (ways.length === 1) return lan ? "Local network only" : "This computer only";
+    const ways = [c.relayOn ? (c.relayUrl ? t("settings.devices.relay2") : "pill.link") : "", lan ? t("settings.devices.localNetwork2") : t("settings.devices.computer"), c.tsOn && c.tsFound ? "Tailscale" : "", c.custom ? t("settings.devices.address3") : ""].filter(Boolean);
+    if (ways.length === 1) return lan ? t("settings.devices.localNetworkOnly") : t("settings.devices.computerOnly");
     if (ways[0] !== "pill.link") ways[0] = ways[0]!.replace(/^./, (l) => l.toUpperCase());
-    if (ways.length === 2) return `${ways[0]} and ${ways[1]}`;
-    return `${ways.length} ways`;
+    if (ways.length === 2) return t("settings.places.and", { ways: ways[0], ways2: ways[1]! });
+    return t("settings.devices.ways", { n: ways.length });
   };
 
   // ---------------------------------------------------------- the hub's page
   const HubPage = () => (
-    <LPage lead="The machine that runs the system and keeps its record.">
-      <LSection name="Hub machine" id="hub-m">
+    <LPage lead={t("settings.places.machineRunsSystemKeepsRecord")}>
+      <LSection find="Hub machine" name={t("settings.places.hubMachine3")} id="hub-m">
         <LRows>
-          <LRow name={hostName()} line={str(host().os)} value={hubUp() ? (mode() === "Hub + machine" ? "Hub and machine" : "Standalone hub") : "Paused"} />
-          <LRow name="State" value={hubUp() ? "Running" : "Paused"} end={<span class="phr-a">{hubActs(true)}</span>} />
+          <LRow name={hostName()} line={str(host().os)} value={hubUp() ? (withMachine() ? t("settings.places.hubMachine2") : t("settings.places.standaloneHub")) : t("settingsInline.projectPage.paused")} />
+          <LRow find="State" name={t("settings.updates.state")} value={hubUp() ? t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused")} end={<span class="phr-a">{hubActs(true)}</span>} />
           <Show when={moving()}>
             <LRow
-              name={`Moving to ${movingTo()}`}
+              find={`Moving to ${movingTo()}`} name={t("settings.places.moving", { movingTo: movingTo() })}
               end={
-                <button type="button" class="btn ton" aria-label="Call off the hub's move" onClick={() => setCallingOff(true)}>
-                  Call off
+                <button type="button" class="btn ton" aria-label={t("settings.places.callOffHubsMove")} onClick={() => setCallingOff(true)}>
+                  {t("settings.places.callOff")}
                 </button>
               }
             />
           </Show>
         </LRows>
       </LSection>
-      <LSection name="Threads on this machine" id="hub-n">
+      <LSection find="Threads on this machine" name={t("settings.places.threadsMachine")} id="hub-n">
         <LRows>
           <Show
             when={hasLocal()}
             fallback={
               <LRow
-                name="Not running threads"
+                find="Not running threads" name={t("settings.places.notRunningThreads")}
                 end={
                   <Show when={hubUp()}>
                     <button type="button" class="btn pri" disabled={row.busy()} onClick={() => void row.act("node.enable_on_hub", {})}>
                       <Ic i="i-play" class="ic s" />
-                      Run threads here
+                      {t("settings.places.runThreadsHere")}
                     </button>
                   </Show>
                 }
@@ -1115,27 +1128,27 @@ export function PlacesArea(props: AreaProps): JSX.Element {
           >
             <LRow
               name={machineName(local())}
-              line={`${!hubUp() && stateOf(local()!) === "running" ? "Paused" : stateOf(local()!) === "running" ? "Running" : "Paused"}, ${plural(busyOn(local()!), "thread")}`}
+              line={t(busyOn(local()!) === 1 ? "settings.places.threads2.one" : "settings.places.threads2.many", { v: !hubUp() && stateOf(local()!) === "running" ? t("settingsInline.projectPage.paused") : stateOf(local()!) === "running" ? t("settingsInline.projectPage.running") : t("settingsInline.projectPage.paused"), n: busyOn(local()!) })}
               onOpen={() => props.go("places", [localId()])}
             />
-            <LRow name="State" end={<span class="phr-a">{localActs()}</span>} />
+            <LRow find="State" name={t("settings.updates.state")} end={<span class="phr-a">{localActs()}</span>} />
           </Show>
         </LRows>
       </LSection>
-      <LSection name="Setup" id="hub-s">
+      <LSection find="Setup" name={t("settingsInline.places.setup")} id="hub-s">
         <LRows>
-          <LRow name="Connection" value={connWays()} onOpen={() => props.go("places", ["connection"])} />
+          <LRow find="Connection" name={t("settingsInline.devices.connection")} value={connWays()} onOpen={() => props.go("places", ["connection"])} />
           <Show when={hasUpdates(ws())}>
-            <LRow name="Updates" value={updatesLine(ws())} onOpen={() => props.go("updates")} />
+            <LRow find="Updates" name={t("settings.updates.updates")} value={updatesLine(ws())} onOpen={() => props.go("updates")} />
           </Show>
           <Show when={hubUp() && !moving()}>
-            <LRow name="Move hub" onOpen={() => props.go("places", ["move"])} />
+            <LRow find="Move hub" name={t("settings.places.moveHub")} onOpen={() => props.go("places", ["move"])} />
           </Show>
         </LRows>
       </LSection>
       <Why why={row.why()} />
       <Show when={hubUp()}>
-        <LDanger label="Turn off hub" onPress={() => setAsk({ kind: "huboff" })} />
+        <LDanger label={t("settings.places.turnOffHub2")} onPress={() => setAsk({ kind: "huboff" })} />
       </Show>
     </LPage>
   );
@@ -1143,7 +1156,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   // ---------------------------------------------------------- computer use and file access, machine by machine
   const CuaList = () => (
     <LPage>
-      <LSection name="Machines">
+      <LSection find="Machines" name={t("settingsInline.updates.machines3")}>
         <LRows>
           <For each={nodes()} keyed={(n) => str(n.id)}>
             {(n) => <LRow name={machineName(n())} value={cuaListState(n(), online(n()), awayWord(n())).word} fault={cuaListState(n(), online(n())).fault} onOpen={() => props.go("places", [str(n().id), "computer-use"])} />}
@@ -1157,7 +1170,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
   // facts take a second line under the name, said without their column names, apart by space alone.
   const RemoteList = () => (
     <LPage>
-      <LSection name="Machines">
+      <LSection find="Machines" name={t("settingsInline.updates.machines3")}>
         <ul class="us-rows prl">
           <For each={nodes()} keyed={(n) => str(n.id)}>
             {(n) => {
@@ -1167,7 +1180,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                   <button
                     type="button"
                     class="us-row prl-r"
-                    aria-label={`${machineName(n())}, remote commands ${f().remote}, ${f().approvalWords}, ${f().connection}`}
+                    aria-label={t("settings.places.remoteCommands2", { machineName: machineName(n()), remote: f().remote, approvalWords: f().approvalWords, connection: f().connection })}
                     onClick={() => props.go("places", [str(n().id), "remote-commands"])}
                   >
                     <span class="prl-id">
@@ -1175,20 +1188,20 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                       <span class="prl-n">{machineName(n())}</span>
                     </span>
                     <span class="prl-f" data-f="remote">
-                      <span class="prl-k">Remote commands</span>
+                      <span class="prl-k">{t("settings.places.remoteCommands")}</span>
                       <span class="prl-v" data-quiet={f().on ? undefined : ""}>
                         {f().remote}
                       </span>
                     </span>
                     <span class="prl-f" data-f="approvals">
-                      <span class="prl-k">Approvals</span>
+                      <span class="prl-k">{t("settings.settings.approvals")}</span>
                       <span class="prl-v num" data-quiet={f().approvals ? undefined : ""}>
-                        <span class="prl-w">{f().approvals || "None"}</span>
+                        <span class="prl-w">{f().approvals || t("settingsInline.projectPage.none")}</span>
                         <span class="prl-p">{f().approvalWords}</span>
                       </span>
                     </span>
                     <span class="prl-f" data-f="connection">
-                      <span class="prl-k">Connection</span>
+                      <span class="prl-k">{t("settingsInline.devices.connection")}</span>
                       <span class="prl-v" data-quiet={f().online ? undefined : ""}>
                         {f().connection}
                       </span>
@@ -1214,7 +1227,7 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       <Show when={hasFeature("folder_access_policy")}>
         <WorkspaceFolderAccess />
       </Show>
-      <LSection name="Machines">
+      <LSection find="Machines" name={t("settingsInline.updates.machines3")}>
         <LRows>
           <For each={nodes()} keyed={(n) => str(n.id)}>
             {(n) => <LRow name={machineName(n())} value={filesValue(n())} onOpen={() => props.go("places", [str(n().id), "file-access"])} />}
@@ -1266,11 +1279,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
             !b ? (
               <NodeRow n={n()} page />
             ) : b === "computer-use" && !rest.length ? (
-              <LPage lead={`On ${machineName(n())}`}>
+              <LPage lead={t("settings.places.on2", { machineName: machineName(n()) })}>
                 <CuaMachine n={n()} name={machineName(n())} online={() => online(n())} away={awayWord(n())} threads={running()} />
               </LPage>
             ) : b === "file-access" && !rest.length ? (
-              <LPage lead={`On ${machineName(n())}`}>
+              <LPage lead={t("settings.places.on2", { machineName: machineName(n()) })}>
                 <FileAccessMachine n={n()} name={machineName(n())} online={() => online(n())} away={awayWord(n())} />
               </LPage>
             ) : b === "remote-commands" && !rest.length ? (
@@ -1299,15 +1312,15 @@ export function PlacesArea(props: AreaProps): JSX.Element {
               <Show when={list().length}>
                 <ul class="pcl">
                   <For each={list().slice(0, 4)}>
-                    {(t) => (
+                    {(thread) => (
                       <li>
                         <Ic i="i-bubble" class="ic s" />
-                        <span class="one">{str(t.title) || "Untitled"}</span>
+                        <span class="one">{str(thread.title) || t("settingsInline.updates.untitled")}</span>
                       </li>
                     )}
                   </For>
                   <Show when={list().length > 4}>
-                    <li class="q">{list().length - 4} more</li>
+                    <li class="q">{t("settings.settings.more", { n: list().length - 4 })}</li>
                   </Show>
                 </ul>
               </Show>
@@ -1324,10 +1337,10 @@ export function PlacesArea(props: AreaProps): JSX.Element {
                       <Ic i={osIcon(str(n.os))} class="ic s" />
                       <b class="one">{machineName(n)}</b>
                       <Show when={n.id === localId()}>
-                        <span class="ptag">Hub</span>
+                        <span class="ptag">{t("settings.updates.hub")}</span>
                       </Show>
-                      <span class="q num">{busyOn(n) ? plural(busyOn(n), "thread") : ""}</span>
-                      <span class="q">Pauses</span>
+                      <span class="q num">{busyOn(n) ? t(busyOn(n) === 1 ? "settingsInline.places.threads3.one" : "settingsInline.places.threads3.many", { n: busyOn(n) }) : ""}</span>
+                      <span class="q">{t("settings.places.pauses")}</span>
                     </li>
                   )}
                 </For>
@@ -1338,9 +1351,9 @@ export function PlacesArea(props: AreaProps): JSX.Element {
       </Confirm>
       <Confirm
         open={callingOff()}
-        title="Call off the move?"
-        lead="The hub stays on this machine. A token made for the move stops working."
-        ok="Call off move"
+        title={t("settings.places.callOffMove")}
+        lead={t("settings.places.hubStaysMachineTokenMade")}
+        ok={t("settings.places.callOffMove2")}
         busy={callOff.busy()}
         why={callOff.why()}
         onOk={() => void callOff.act("workspace.move_hub", {}).then((ok) => ok && setCallingOff(false))}
@@ -1365,16 +1378,16 @@ const [placesNow, setPlacesNow] = createSignal({ waits: 0, first: "", moving: fa
 /** The names of Places' pages (`[]` is the area's own); a node's or a place's once the rows are read (P1-3). */
 export function placesTitle(path: string[]): string {
   const [a, b, ...rest] = path;
-  const plain: Record<string, string> = { hub: "Hub", connection: "Connection", add: "Add machine", move: "Move hub", "computer-use": "Computer use", "file-access": "File access", "remote-commands": "Remote commands" };
-  if (!a) return "Places";
+  const plain: Record<string, string> = { hub: t("settings.updates.hub"), connection: t("settingsInline.devices.connection"), add: t("settings.places.addMachine"), move: t("settings.places.moveHub"), "computer-use": t("settings.places.computerUse"), "file-access": t("settings.places.fileAccess"), "remote-commands": t("settings.places.remoteCommands") };
+  if (!a) return t("settingsInline.places.places");
   if (a === "sandboxes") return sandboxesTitle(path.slice(1));
-  if (plain[a]) return b ? "Not found" : plain[a]!;
+  if (plain[a]) return b ? notFound() : plain[a]!;
   const r = placeRows();
   // The hub's own machine by `hubLabel`, as its row and its page name it (UX-24); any other by its name.
-  const named = titleOf([...r.nodes(), ...r.places()], r.loaded(), a, "Places", (x) => (str(x.id) === r.localId() ? hubLabel(str(x.name)) : str(x.name)) || "Machine");
-  if (named === "Not found" || !b) return named;
-  if (rest.length) return "Not found";
-  return b === "computer-use" ? "Computer use" : b === "file-access" ? "File access" : b === "remote-commands" ? "Remote commands" : "Not found";
+  const named = titleOf([...r.nodes(), ...r.places()], r.loaded(), a, t("settingsInline.places.places"), (x) => (str(x.id) === r.localId() ? hubLabel(str(x.name)) : str(x.name)) || t("settingsInline.projectPage.machine"));
+  if (named === notFound() || !b) return named;
+  if (rest.length) return notFound();
+  return b === "computer-use" ? t("settings.places.computerUse") : b === "file-access" ? t("settings.places.fileAccess") : b === "remote-commands" ? t("settings.places.remoteCommands") : notFound();
 }
 
 /** Places (Settings 9, Delta 2) with its Cloud sandboxes (Settings 14). */
@@ -1395,11 +1408,11 @@ export const placesArea: AreaDef = {
   ],
   says: () => {
     const v = placesNow();
-    if (v.waits) return v.waits === 1 ? v.first : `${v.waits} need attention`;
-    if (v.moving) return "Hub is moving";
-    if (v.paused) return "Hub paused";
+    if (v.waits) return v.waits === 1 ? v.first : t("settings.places.needAttention", { waits: v.waits });
+    if (v.moving) return t("settings.places.hubMoving");
+    if (v.paused) return t("settings.places.hubPaused");
     if (v.places < 0) return "";
-    return v.places ? plural(v.places, "place") : "No machines yet";
+    return v.places ? t(v.places === 1 ? "settings.places.places2.one" : "settings.places.places2.many", { n: v.places }) : t("settings.places.noMachinesYet");
   },
   waits: () => placesNow().waits,
   // The nodes' table and the providers' are wide (ruling 25); a page about one thing reads at 760.
@@ -1430,24 +1443,24 @@ const cuaItems = (n: Row): Row[] => ((((n.computer_use as Row | undefined)?.perm
  * `away`: why a machine that is not online is away, as its State says it ("Updating").
  */
 export function cuaState(n: Row, online: boolean, away = "Offline"): { word: string; fault?: boolean; stands?: boolean } {
-  if (!online) return { word: away };
-  if ((n.cua as Row | undefined)?.enabled === false) return { word: "Off" };
+  if (!online) return { word: awaySaid(away) };
+  if ((n.cua as Row | undefined)?.enabled === false) return { word: t("settingsInline.advancedWords.off") };
   const st = n.computer_use as Row | undefined;
   if (!st) return { word: CUA_WORDS.checking };
-  if (!st.available) return { word: "Unavailable" };
+  if (!st.available) return { word: t("settings.places.unavailable") };
   const items = cuaItems(n);
   if (items.some((p) => str(p.state) === "restart_required")) return { word: CUA_WORDS.restart, fault: true };
-  if (!st.running && str(st.last_error)) return { word: "Didn't start", fault: true };
-  if (items.some((p) => p.required === true && kitState(p.state) === "denied")) return { word: "Needs permissions", fault: true, stands: true };
+  if (!st.running && str(st.last_error)) return { word: t("settings.places.didntStart"), fault: true };
+  if (items.some((p) => p.required === true && kitState(p.state) === "denied")) return { word: t("settings.places.needsPermissions"), fault: true, stands: true };
   if (!st.running) return { word: CUA_WORDS.checking };
-  return { word: "Ready" };
+  return { word: t("settings.deviceConnections.ready") };
 }
 
 /** A machine's computer use on the Computer use list: as `cuaState`, and when it is on and ready, whether threads at other places may drive it too. */
 export function cuaListState(n: Row, online: boolean, away?: string): { word: string; fault?: boolean; stands?: boolean } {
   const s = cuaState(n, online, away);
-  if (s.word !== "Ready") return s;
-  return { word: (n.cua as Row | undefined)?.remote_enabled === false ? "On, local only" : "On, remote" };
+  if (s.word !== t("settings.deviceConnections.ready")) return s;
+  return { word: (n.cua as Row | undefined)?.remote_enabled === false ? t("settings.places.localOnly") : t("settings.places.remote") };
 }
 
 /** The row "Computer use" on Places: the first fault of any machine, else on how many machines it is on, or Off. */
@@ -1456,7 +1469,7 @@ export function cuaSummary(list: Array<{ n: Row; online: boolean }>): string {
   const fault = states.find((s) => s.fault || s.stands);
   if (fault) return fault.word;
   const on = list.filter((x) => (x.n.cua as Row | undefined)?.enabled !== false).length;
-  return on ? `On ${plural(on, "machine")}` : "Off";
+  return on ? t(on === 1 ? "settings.places.machines.one" : "settings.places.machines.many", { n: on }) : t("settingsInline.advancedWords.off");
 }
 
 /**
@@ -1522,15 +1535,15 @@ export function volumePlace(v: Row, busy = false): Place {
 }
 
 /** A machine whose drives were not read yet (P2-2): not "Not asked yet", which is a drive's own state. */
-export const NOT_READ = "Not read";
+export const NOT_READ = (): string => t("settingsInline.skills.notRead");
 
 /** What a machine's drives come to (spec 7.12, File access): those that need access, can't be read, or all allowed. */
 export function volumeTally(vols: Row[] | null | undefined): string {
-  if (!vols) return NOT_READ;
+  if (!vols) return NOT_READ();
   const need = vols.filter((v) => str(v.status) === "needs_permission").length;
   const bad = vols.filter((v) => str(v.status) === "unreadable").length;
-  if (need) return `${need} need${need === 1 ? "s" : ""} access`;
-  if (bad) return `${bad} can't be read`;
+  if (need) return t(need === 1 ? "settings.places.needsAccess.one" : "settings.places.needsAccess.many", { need });
+  if (bad) return t("settings.places.cantRead", { bad });
   return PLACE_WORDS.ready;
 }
 
@@ -1545,7 +1558,7 @@ export interface NodeFileAccess {
 
 /** A machine's File access in one word: what was read stands while it is read again; "Not read" is unread with no read out (it failed). */
 export function nodeFileAccessValue(a: NodeFileAccess): string {
-  if (!a.online) return a.away ?? "Offline";
+  if (!a.online) return awaySaid(a.away);
   return !a.vols && a.loading ? PLACE_WORDS.checking : volumeTally(a.vols);
 }
 
@@ -1563,12 +1576,12 @@ export function fileAccessSummary(list: NodeFileAccess[]): string {
   const up = list.filter((a) => a.online);
   if (!up.length) {
     const words = new Set(list.map(nodeFileAccessValue));
-    return words.size === 1 ? [...words][0]! : "Offline";
+    return words.size === 1 ? [...words][0]! : awaySaid();
   }
   const trouble = up.map(drivesTrouble).find(Boolean);
   if (trouble) return trouble;
   const words = up.map(nodeFileAccessValue);
-  return [PLACE_WORDS.checking, PLACE_WORDS.ready].find((w) => words.includes(w)) ?? NOT_READ;
+  return [PLACE_WORDS.checking, PLACE_WORDS.ready].find((w) => words.includes(w)) ?? NOT_READ();
 }
 
 /** A machine in the File access list where the hub holds folder access: what holds there, then its drives once read. */
@@ -1618,14 +1631,14 @@ function giveBack(box: HTMLElement | undefined, id: string): void {
 
 /** One machine's computer use: its switch and state, Restart, its permissions, the screen in use and the preview. */
 function CuaMachine(props: { n: Row; name?: string; online: () => boolean; away: string; threads: Row[] }): JSX.Element {
-  const own = useAct("Not changed");
-  const stop = useAct("Not stopped");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
+  const stop = useAct(() => t("settings.places.notStopped"));
   const [asking, setAsking] = createSignal(false);
   const [askStop, setAskStop] = createSignal(false);
   const [stopping, setStopping] = createSignal(false, { ownedWrite: true });
   const id = () => str(props.n.id);
   // The machine as Places names it (`machineName`: the hub's own by `hubLabel`), else its own name.
-  const name = () => props.name || str(props.n.name) || "This machine";
+  const name = () => props.name || str(props.n.name) || t("settings.places.machine2");
   const st = () => props.n.computer_use as Row | undefined;
   const set = () => (props.n.cua ?? {}) as Row;
   const on = () => set().enabled !== false;
@@ -1638,7 +1651,7 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; away:
   // The holder is read by its own row too: a thread driving this machine from another place, between its turns, is in
   // no list of running threads here.
   const holderRow = useRow("thread", () => holder() || null);
-  const titleOf = (t: string) => str(props.threads.find((x) => x.id === t)?.title) || (t === holder() ? str(holderRow()?.title) : "") || "A thread";
+  const titleOf = (one: string) => str(props.threads.find((x) => x.id === one)?.title) || (one === holder() ? str(holderRow()?.title) : "") || t("settings.places.thread");
   const cfg = (args: Record<string, unknown>) => own.act("node.cua_configure", { node: id(), ...args });
   // Off asks first only while the screen is in use or awaited: what stops is said.
   const flip = (want: boolean) => (!want && (holder() || waitingIds().length) ? setAsking(true) : void cfg({ enabled: want }));
@@ -1686,54 +1699,54 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; away:
       },
     ),
   );
-  const restartable = () => props.online() && on() && !!st()?.available && (state().word === CUA_WORDS.restart || state().word === "Didn't start" || cuaMisattributed(st()));
+  const restartable = () => props.online() && on() && !!st()?.available && (state().word === CUA_WORDS.restart || state().word === t("settings.places.didntStart") || cuaMisattributed(st()));
   const sw = uid("cua");
   return (
     <div class="pcu" data-node={id()} ref={(el) => (box = el)}>
-      <LSection name="Status" id={`${sw}-s`}>
+      <LSection find="Status" name={t("settingsInline.updates.status")} id={`${sw}-s`}>
         <LRows>
-          <LSwitch name="Computer use" checked={on()} disabled={!props.online() || own.busy()} label={`Computer use on ${name()}`} onChange={(v) => (flip(v), true)} />
+          <LSwitch find="Computer use" name={t("settings.places.computerUse")} checked={on()} disabled={!props.online() || own.busy()} label={t("settings.places.computerUse2", { name: name() })} onChange={(v) => (flip(v), true)} />
           <LSwitch
-            name="Allow from other places"
-            line="Threads in cloud sandboxes and on other machines can use this screen."
+            find="Allow from other places" name={t("settings.places.allowOtherPlaces")}
+            line={t("settings.places.threadsCloudSandboxesOtherMachines")}
             checked={set().remote_enabled !== false}
             disabled={!props.online() || !on() || own.busy()}
-            label={`Allow computer use on ${name()} from other places`}
+            label={t("settings.places.allowComputerUseOtherPlaces", { name: name() })}
             onChange={(v) => (void cfg({ remote_enabled: v }), true)}
           />
-          <LRow name="State" value={state().word} fault={state().fault} line={state().fault && str(st()?.last_error) ? str(st()?.last_error) : undefined} />
+          <LRow find="State" name={t("settings.updates.state")} value={state().word} fault={state().fault} line={state().fault && str(st()?.last_error) ? str(st()?.last_error) : undefined} />
         </LRows>
         <Show when={restartable() || (props.online() && on() && !!st())}>
           <LActs>
             <Show when={restartable()}>
               <button type="button" class="btn ton" disabled={own.busy()} onClick={() => void own.act("node.cua_restart", { node: id() })}>
                 <Ic i="i-loop" class="ic s" />
-                Restart computer use
+                {t("settings.places.restartComputerUse")}
               </button>
             </Show>
             <Show when={props.online() && on() && !!st()}>
-              <PressPill label="Check again" name={`Check computer use on ${name()} again`} busy={CUA_WORDS.checking} onPress={() => own.act("node.cua_refresh", { node: id() })} />
+              <PressPill label={t("settingsInline.places.checkAgain")} name={t("settings.places.checkComputerUseAgain", { name: name() })} busy={CUA_WORDS.checking} onPress={() => own.act("node.cua_refresh", { node: id() })} />
             </Show>
           </LActs>
         </Show>
       </LSection>
       <Show when={items().length}>
-        <LSection name="Permissions">
-          <PermissionList class="pcup" label={`Computer use permissions on ${name()}`} lead={cuaLead(props.n, machine(), props.online(), on())} items={items()} />
+        <LSection find="Permissions" name={t("settings.places.permissions")}>
+          <PermissionList class="pcup" label={t("settings.places.computerUsePermissions", { name: name() })} lead={cuaLead(props.n, machine(), props.online(), on())} items={items()} />
         </LSection>
       </Show>
       <Show when={props.online() && on() && st()}>
-        <LSection name="Screen in use">
+        <LSection find="Screen in use" name={t("settings.places.screenUse")}>
           <LRows>
-            <Show when={holder()} fallback={<LRow name="No thread is using the screen" />}>
+            <Show when={holder()} fallback={<LRow find="No thread is using the screen" name={t("settings.places.noThreadUsingScreen")} />}>
               <LRow
                 name={titleOf(holder())}
-                value={stopping() ? "Stopping" : undefined}
+                value={stopping() ? t("settings.places.stopping") : undefined}
                 end={
                   <Show when={!stopping()}>
                     <button type="button" class="btn ton" disabled={stop.busy()} onClick={() => setAskStop(true)}>
                       <Ic i="i-stop" class="ic s" />
-                      Stop computer use
+                      {t("settings.places.stopComputerUse")}
                     </button>
                   </Show>
                 }
@@ -1743,52 +1756,52 @@ function CuaMachine(props: { n: Row; name?: string; online: () => boolean; away:
           <Why why={stop.why()} />
         </LSection>
         <Show when={waitingIds().length}>
-          <LSection name="Waiting" note={plural(waitingIds().length, "thread")}>
+          <LSection find="Waiting" name={t("settingsInline.places.waiting")} note={t(waitingIds().length === 1 ? "settingsInline.places.threads3.one" : "settingsInline.places.threads3.many", { n: waitingIds().length })}>
             <LRows>
               <For each={waitingIds()}>{(t) => <LRow name={titleOf(t)} />}</For>
             </LRows>
           </LSection>
         </Show>
-        <LSection name="Live preview">
+        <LSection find="Live preview" name={t("settings.places.livePreview")}>
           <LRows>
-            <LSwitch name="Show the preview in threads" checked={set().pip_enabled !== false} disabled={own.busy()} onChange={(v) => (void cfg({ pip_enabled: v }), true)} />
-            <LSwitch name="Minimize when idle" checked={set().auto_minimize_pip_on_idle === true} disabled={own.busy()} onChange={(v) => (void cfg({ auto_minimize_pip_on_idle: v }), true)} />
+            <LSwitch find="Show the preview in threads" name={t("settings.places.showPreviewThreads")} checked={set().pip_enabled !== false} disabled={own.busy()} onChange={(v) => (void cfg({ pip_enabled: v }), true)} />
+            <LSwitch find="Minimize when idle" name={t("settings.places.minimizeWhenIdle")} checked={set().auto_minimize_pip_on_idle === true} disabled={own.busy()} onChange={(v) => (void cfg({ auto_minimize_pip_on_idle: v }), true)} />
             <li>
               <div class="us-row">
-                <LWords name="Preview updates" nameId={`${sw}-f`} />
+                <LWords name={t("settings.places.previewUpdates")} nameId={`${sw}-f`} />
                 <span class="us-row-e">
                   <SelectIn
                     id={`${sw}-f`}
                     value={String(Number(set().pip_fps ?? 2) || 2)}
                     disabled={own.busy() || set().pip_enabled === false}
-                    options={[1, 2, 3, 4, 5].map((f) => ({ value: String(f), name: f === 1 ? "Once a second" : `${f} times a second` }))}
+                    options={[1, 2, 3, 4, 5].map((f) => ({ value: String(f), name: f === 1 ? t("settings.places.onceSecond") : t("settings.places.timesSecond", { f }) }))}
                     onChange={(v) => void cfg({ pip_fps: Number(v) })}
                   />
                 </span>
               </div>
             </li>
-            <LSwitch name="Show the agent's cursor" checked={set().cursor_highlight !== false} disabled={own.busy()} onChange={(v) => (void cfg({ cursor_highlight: v }), true)} />
+            <LSwitch find="Show the agent's cursor" name={t("settings.places.showAgentsCursor")} checked={set().cursor_highlight !== false} disabled={own.busy()} onChange={(v) => (void cfg({ cursor_highlight: v }), true)} />
           </LRows>
         </LSection>
       </Show>
       <Why why={own.why()} />
       <Confirm
         open={asking()}
-        title={`Turn off computer use on ${name()}?`}
-        lead="It stops using the screen on this machine until it is turned on again."
-        ok="Turn off"
+        title={t("settings.places.turnOffComputerUse", { name: name() })}
+        lead={t("settings.places.stopsUsingScreenMachineUntil")}
+        ok={t("settings.places.turnOff2")}
         strong
         busy={own.busy()}
         why={own.why()}
-        stops={{ groups: [{ name: "Using the screen", items: holder() ? [titleOf(holder())] : [] }, { name: "Waiting for it", items: waitingIds().map(titleOf), note: "Won't get the screen" }] }}
+        stops={{ groups: [{ name: t("settings.places.usingScreen"), items: holder() ? [titleOf(holder())] : [] }, { name: t("settings.places.waiting2"), items: waitingIds().map(titleOf), note: t("settings.places.wontGetScreen") }] }}
         onOk={() => void cfg({ enabled: false }).then((ok) => ok && setAsking(false))}
         onCancel={() => (setAsking(false), own.setWhy(""))}
       />
       <Confirm
         open={askStop()}
-        title="Stop computer use?"
-        lead={`${titleOf(holder())} goes on without the screen.`}
-        ok="Stop computer use"
+        title={t("settings.places.stopComputerUse2")}
+        lead={t("settings.places.goesWithoutScreen", { titleOf: titleOf(holder()) })}
+        ok={t("settings.places.stopComputerUse")}
         busy={stop.busy()}
         why={stop.why()}
         onOk={() => void stopNow()}
@@ -1905,7 +1918,7 @@ export function useMachineDrives(id: () => string, online: () => boolean, looked
     try {
       await readNodeVolumes(id(), fresh);
     } catch {
-      setWhy("Couldn't read this machine's drives.");
+      setWhy(t("settings.places.couldntReadMachinesDrives"));
     } finally {
       out = false;
       setPressed(null);
@@ -1928,7 +1941,7 @@ export function useMachineDrives(id: () => string, online: () => boolean, looked
 function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean; away: string }): JSX.Element {
   const id = () => str(props.n.id);
   // The machine as Places names it (`machineName`: the hub's own by `hubLabel`), else its own name.
-  const name = () => props.name || str(props.n.name) || "This machine";
+  const name = () => props.name || str(props.n.name) || t("settings.places.machine2");
   let box: HTMLDivElement | undefined;
   const { vols, os, why, looking, pressed, look } = useMachineDrives(id, () => props.online(), (row) => giveBack(box, row));
   const here = useThisComputer(id);
@@ -1958,14 +1971,14 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
   // Under its folder access, why no drive is listed stands under the drives' own name, never as if of that choice.
   const under = (words: () => JSX.Element) => (
     <Show when={access()} fallback={words()}>
-      <LSection name="Drives and folders">{words()}</LSection>
+      <LSection find="Drives and folders" name={t("settings.places.drivesFolders")}>{words()}</LSection>
     </Show>
   );
   const Failed = () => (
     <p class="q">
       {why()}{" "}
       <button type="button" class="lk" onClick={() => void look(false)}>
-        Try again
+        {t("settingsInline.settings.tryAgain")}
       </button>
     </p>
   );
@@ -1979,14 +1992,14 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
         <Show
           when={vols()}
           fallback={under(() => (
-            <Show when={access() && why()} fallback={<LEmpty text={looking() ? PLACE_WORDS.checking : NOT_READ} />}>
+            <Show when={access() && why()} fallback={<LEmpty text={looking() ? PLACE_WORDS.checking : NOT_READ()} />}>
               <Failed />
             </Show>
           ))}
         >
-          <LSection name="Drives and folders" note={volumeTally(vols())}>
+          <LSection find="Drives and folders" name={t("settings.places.drivesFolders")} note={volumeTally(vols())}>
             <PermissionList
-              label={`Drives and folders on ${name()}`}
+              label={t("settings.places.drivesFolders2", { name: name() })}
               lead={items().some((x) => x.says.stands && x.says.steps.length) ? leadLine(machine(), str(vols()?.find((v) => str(v.permission_subject))?.permission_subject)) : ""}
               items={items()}
             />
@@ -2010,11 +2023,11 @@ function FileAccessMachine(props: { n: Row; name?: string; online: () => boolean
  */
 function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boolean; connection: string; rules: () => RemoteRule[] }): JSX.Element {
   const m = useModel();
-  const own = useAct("Not changed");
-  const ruleAct = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
+  const ruleAct = useAct(() => t("settingsInline.form.notChanged"));
   const now = useSecond();
   const id = () => str(props.n.id);
-  const name = () => props.name || str(props.n.name) || "This machine";
+  const name = () => props.name || str(props.n.name) || t("settings.places.machine2");
   const on = () => remoteCommandsOn(props.n);
   // Places an Allow was sent for: off offer until their approval is listed or the hub refuses it, so a second tap
   // before the first one's rule arrives never adds the same approval twice.
@@ -2050,7 +2063,7 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
   const mark = (r: RemoteRule) => {
     if (r.place === OUTSIDE) return <Ic i="i-home" class="ic s" />;
     const p = m.projects().find((x) => str(x.id) === r.place);
-    return <ProjectIcon name={str(p?.name) || "Removed project"} icon={p?.icon} class="ic s" />;
+    return <ProjectIcon name={str(p?.name) || t("settingsInline.places.removedProject")} icon={p?.icon} class="ic s" />;
   };
   const usage = (r: () => RemoteRule) => (
     <span class="rcf prc-use">
@@ -2086,24 +2099,24 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
           <span class="prc-id-c">{props.connection}</span>
         </span>
       </div>
-      <LSection name="Status" id={`${sw}-s`} note={props.online() ? undefined : "Takes effect on reconnect"}>
+      <LSection find="Status" name={t("settingsInline.updates.status")} id={`${sw}-s`} note={props.online() ? undefined : t("settings.places.takesEffectReconnect")}>
         <LRows>
           <LSwitch
-            name={`Allow ${remoteWhat()}`}
-            line={remoteThreads() ? "From cloud sandboxes and other machines" : undefined}
+            find={`Allow ${remoteWhat()}`} name={t("settings.places.allow", { remoteWhat: remoteWhat() })}
+            line={remoteThreads() ? t("settings.places.cloudSandboxesOtherMachines") : undefined}
             describedBy={props.online() ? undefined : `${sw}-s-n`}
             checked={on()}
             disabled={own.busy()}
-            label={`Allow ${remoteWhat()} on ${name()}`}
+            label={t("settings.places.allow2", { remoteWhat: remoteWhat(), name: name() })}
             onChange={(v) => (void own.act("node.remote_commands_configure", { node: id(), enabled: v }), true)}
           />
         </LRows>
         <Why why={own.why()} />
       </LSection>
       <Show when={on() || props.rules().length > 0}>
-        <LSection name="Standing approvals" id={`${sw}-a`} note={remoteThreads() ? "Commands only" : undefined}>
-          <Show when={props.rules().length} fallback={<p class="us-none">None yet</p>}>
-            <LRows label={`Standing approvals on ${name()}`}>
+        <LSection find="Standing approvals" name={t("settings.places.standingApprovals")} id={`${sw}-a`} note={remoteThreads() ? t("settings.places.commandsOnly") : undefined}>
+          <Show when={props.rules().length} fallback={<p class="us-none">{t("settings.places.noneYet")}</p>}>
+            <LRows label={t("settings.places.standingApprovals2", { name: name() })}>
               <For each={props.rules()} keyed={(r) => r.id}>
                 {(r) => (
                   <LRow
@@ -2114,11 +2127,11 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
                     value={phone() ? undefined : usage(r)}
                     data={{ "data-rule": r().id }}
                     // On the phone Revoke is behind a quiet More (#19458), as Active VMs' Stop; the desktop keeps the button.
-                    more={phone() ? { label: `More for ${where(r())}`, items: [{ value: "revoke", label: "Revoke", danger: true, disabled: ruleAct.busy() }], onSelect: () => revoke(r()) } : undefined}
+                    more={phone() ? { label: t("settings.places.more2", { where: where(r()) }), items: [{ value: "revoke", label: t("settings.places.revoke"), danger: true, disabled: ruleAct.busy() }], onSelect: () => revoke(r()) } : undefined}
                     end={
                       phone() ? undefined : (
-                        <button type="button" class="u-btn quiet prc-rv" aria-label={`Revoke remote command approval for ${where(r())}`} disabled={ruleAct.busy()} onClick={() => revoke(r())}>
-                          Revoke
+                        <button type="button" class="u-btn quiet prc-rv" aria-label={t("settings.places.revokeRemoteCommandApproval", { where: where(r()) })} disabled={ruleAct.busy()} onClick={() => revoke(r())}>
+                          {t("settings.places.revoke")}
                         </button>
                       )
                     }
@@ -2128,14 +2141,14 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
             </LRows>
           </Show>
           <Show when={on() && options().length}>
-            <LRows label={`Add approval on ${name()}`} class="prc-add">
+            <LRows label={t("settings.places.addApproval", { name: name() })} class="prc-add">
               <li>
                 <div class="us-row">
-                  <LWords name="Add approval" nameId={`${sw}-n`} />
+                  <LWords name={t("settings.places.addApproval2")} nameId={`${sw}-n`} />
                   <span class="us-row-e">
-                    <SelectIn id={`${sw}-n`} value={picked()} options={options()} placeholder="Choose a project" disabled={ruleAct.busy()} onChange={setPick} />
+                    <SelectIn id={`${sw}-n`} value={picked()} options={options()} placeholder={t("settings.places.chooseProject")} disabled={ruleAct.busy()} onChange={setPick} />
                     <button type="button" class="u-btn pri" disabled={ruleAct.busy() || !picked()} onClick={allow}>
-                      Allow
+                      {t("settingsInline.places.allow3")}
                     </button>
                   </span>
                 </div>
@@ -2164,18 +2177,20 @@ function usePlaceState(close: () => void = leaveSettings) {
     return on(p, running().filter((t) => takesPlaceRoom(t, own)));
   };
   const queuedOn = (p: Row) => on(p, queued());
-  const placeLine = (p: Row): { line: string; act?: JSX.Element; bad?: boolean } => {
-    if (p.state === "off") return { line: "Switched off" };
+  const placeLine = (p: Row): { line: string; act?: JSX.Element; bad?: boolean; full?: boolean } => {
+    if (p.state === "off") return { line: t("settings.places.switchedOff") };
     const ran = str(p.node) ? healthOf({ id: str(p.node), name: str(p.name) }) : undefined;
-    if (ran && !ran.up) return { line: placeWords(ran), bad: placeState(ran) === "offline" };
+    if (ran && !ran.up && placeState(ran) !== "offline") return { line: awaySaid(awayOf(ran)), bad: false };
+    if (ran && !ran.up) return { line: ran.away_since ? t("settings.places.offlineSince", { hhmm: hhmm(Number(ran.away_since)) }) : t("settings.deviceConnections.offline"), bad: true };
     const n = runningOn(p);
     if (n >= Number(p.at_once ?? 0)) {
       const q = queuedOn(p);
       return {
-        line: q ? `Full with ${q} queued` : "Full",
+        full: true,
+        line: q ? t("settings.places.fullQueued", { q }) : t("settings.places.full"),
         act: (
-          <button type="button" class="lk" aria-label={`Queue behind ${str(p.name)}`} onClick={() => (close?.(), go({ project: where().project, screen: { kind: "queue" } }))}>
-            Queue
+          <button type="button" class="lk" aria-label={t("settings.places.queueBehind", { name: str(p.name) })} onClick={() => (close?.(), go({ project: where().project, screen: { kind: "queue" } }))}>
+            {t("settings.places.queue2")}
           </button>
         ),
       };
@@ -2190,7 +2205,7 @@ function PlaceGroup(props: { id: string; title: string; places: Row[]; nav: GoTo
   const st = usePlaceState();
   return (
     <LSection name={props.title} id={props.id}>
-      <Show when={props.places.length} fallback={<LEmpty text="None yet" />}>
+      <Show when={props.places.length} fallback={<LEmpty text={t("settings.places.noneYet")} />}>
         <LRows>
           <For each={props.places} keyed={(p) => str(p.id)}>
             {(acc) => (
@@ -2199,7 +2214,7 @@ function PlaceGroup(props: { id: string; title: string; places: Row[]; nav: GoTo
                 line={(acc().state !== "off" && st.placeLine(acc()).line) || undefined}
                 lineFault={st.placeLine(acc()).bad}
                 value={threadsLabel({ placeOff: acc().state === "off", up: true, busy: st.runningOn(acc()), cap: Number(acc().at_once ?? 0) })}
-                label={`${str(acc().name)}, ${threadsLabel({ placeOff: acc().state === "off", up: true, busy: st.runningOn(acc()), cap: Number(acc().at_once ?? 0) })}`}
+                label={`${str(acc().name)}${factComma()}${threadsLabel({ placeOff: acc().state === "off", up: true, busy: st.runningOn(acc()), cap: Number(acc().at_once ?? 0) })}`}
                 detailKey={str(acc().id)}
                 onOpen={() => props.nav("places", [str(acc().id)])}
               />
@@ -2223,12 +2238,12 @@ function PlacePage(props: { place: Row; go: GoTo }): JSX.Element {
   const acc = () => props.place;
   const patch = usePlacePatch();
   const [asking, setAsking] = createSignal(false);
-  const { why, busy, act, setWhy } = useAct("Not removed");
-  const turn = useAct("Not changed");
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.places.notRemoved"));
+  const turn = useAct(() => t("settingsInline.form.notChanged"));
   // On in the place's lane too, its refusal said under the section as before (`turn.why()`).
   const turnPlace = usePlacePatch(turn);
   const node = () => kindOf(acc()) === "node";
-  const kindWords = () => (node() ? (acc().where === "here" ? "Machine, on the hub's host" : "Machine") : (PLACE_KIND[kindOf(acc())] ?? KIND[str(acc().where)]));
+  const kindWords = () => (node() ? (acc().where === "here" ? t("settings.places.machineHubsHost") : t("settingsInline.projectPage.machine")) : (PLACE_KIND[kindOf(acc())] ?? KIND[str(acc().where)]));
   const l = () => st.placeLine(acc());
   const here = () => running().filter((t) => t.place === acc().id);
   const remove = async () => {
@@ -2236,31 +2251,31 @@ function PlacePage(props: { place: Row; go: GoTo }): JSX.Element {
   };
   return (
     <LPage>
-      <LSection name="Place">
+      <LSection find="Place" name={t("settings.places.place")}>
         <LRows>
-          <LText name="Name" value={str(acc().name)} check={(v) => (v ? "" : "Give it a name.")} onSave={(v) => patch(acc, { name: v })} />
-          <LSwitch name="On" checked={acc().state !== "off"} help={HELP.on} onChange={(v) => turnPlace(acc, { state: v ? "on" : "off" }).then((w) => w === true)} />
-          <LRow name="State" value={l().line || (acc().state === "off" ? "Switched off" : "Running")} fault={l().bad} />
-          <LRow name="Threads" value={acc().state === "off" ? "Off" : slotsLabel(st.runningOn(acc()), Number(acc().at_once ?? 0))} />
-          <Show when={l().line.startsWith("Full")}>
-            <LRow name="Queue" value={st.queuedOn(acc()) ? `${st.queuedOn(acc())} waiting` : "Empty"} end={l().act} />
+          <LText find="Name" name={t("settingsInline.devices.name")} value={str(acc().name)} check={(v) => (v ? "" : t("settings.places.giveName"))} onSave={(v) => patch(acc, { name: v })} />
+          <LSwitch find="On" name={t("settings.places.on")} checked={acc().state !== "off"} help={HELP.on} onChange={(v) => turnPlace(acc, { state: v ? "on" : "off" }).then((w) => w === true)} />
+          <LRow find="State" name={t("settings.updates.state")} value={l().line || (acc().state === "off" ? t("settings.places.switchedOff") : t("settingsInline.projectPage.running"))} fault={l().bad} />
+          <LRow find="Threads" name={t("settingsInline.places.threads")} value={acc().state === "off" ? t("settingsInline.advancedWords.off") : slotsLabel(st.runningOn(acc()), Number(acc().at_once ?? 0))} />
+          <Show when={l().full}>
+            <LRow find="Queue" name={t("settings.places.queue3")} value={st.queuedOn(acc()) ? t("settings.places.waiting3", { queuedOn: st.queuedOn(acc()) }) : t("settings.places.empty")} end={l().act} />
           </Show>
         </LRows>
         <Why why={turn.why()} />
       </LSection>
-      <LSection name="Machine">
+      <LSection find="Machine" name={t("settingsInline.projectPage.machine")}>
         <LRows>
           {/* What it is, in words: never set here (a place's kind is the hub's to decide). */}
-          <LRow name="Kind" value={kindWords()} />
+          <LRow find="Kind" name={t("settings.places.kind")} value={kindWords()} />
           <Show when={acc().where !== "here"}>
-            <LRow name="Where" value={KIND[str(acc().where)] ?? str(acc().where)} />
+            <LRow find="Where" name={t("settings.places.where")} value={KIND[str(acc().where)] ?? str(acc().where)} />
           </Show>
           <Show when={str(acc().provider) && acc().provider !== "here"}>
-            <LRow name="Provider" value={str(acc().provider)} />
+            <LRow find="Provider" name={t("settingsInline.places.provider")} value={str(acc().provider)} />
           </Show>
           {/* A provider's region: this computer has none, unless one was set before. */}
           <Show when={acc().where !== "here" || !!str(acc().region)}>
-            <LText name="Region" value={str(acc().region)} none="None" line={BOAT_REGIONS[str(acc().region)]} onSave={(v) => patch(acc, { region: v })} />
+            <LText find="Region" name={t("settings.places.region")} value={str(acc().region)} none={t("settingsInline.projectPage.none")} line={BOAT_REGIONS[str(acc().region)]} onSave={(v) => patch(acc, { region: v })} />
           </Show>
         </LRows>
       </LSection>
@@ -2269,16 +2284,16 @@ function PlacePage(props: { place: Row; go: GoTo }): JSX.Element {
       <Show when={node()}>
         <LReachSection target={{ kind: "place", place: str(acc().id) }} row={acc()} name={str(acc().name)} />
       </Show>
-      <LDanger label={`Remove ${str(acc().name)}`} disabled={busy()} why={why()} onPress={() => setAsking(true)} />
+      <LDanger label={t("settingsInline.form.remove", { name: str(acc().name) })} disabled={busy()} why={why()} onPress={() => setAsking(true)} />
       <Confirm
         open={asking()}
-        title={`Remove ${str(acc().name)}?`}
-        lead={here().length ? "Stop its threads first." : "Nothing runs there now."}
-        ok="Remove"
+        title={t("settingsInline.detailParts.remove", { name: str(acc().name) })}
+        lead={here().length ? t("settings.places.stopThreadsFirst") : t("settings.places.nothingRunsThereNow")}
+        ok={t("settingsInline.settings.remove3")}
         strong
         busy={busy()}
         why={why()}
-        stops={{ groups: [{ name: "Threads", items: here().map((t) => str(t.title) || "Untitled"), note: "Running" }] }}
+        stops={{ groups: [{ name: t("settingsInline.places.threads"), items: here().map((one) => str(one.title) || t("settingsInline.updates.untitled")), note: t("settingsInline.projectPage.running") }] }}
         onOk={() => void remove()}
         onCancel={() => (setAsking(false), setWhy(""))}
       />
@@ -2327,7 +2342,7 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
       setTok(got);
       replaced();
     } catch (e) {
-      if (mine === n) setWhy("Couldn't make a join command. Try again in a moment.");
+      if (mine === n) setWhy(t("settings.places.couldntMakeJoinCommandTry"));
     } finally {
       if (mine === n) setLoading(false);
     }
@@ -2349,7 +2364,7 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
     const e = str(tok()?.enrollment);
     if (!e) return;
     const a = await send("token.revoke", { enrollment: e }).answer.catch(() => null);
-    if (!a?.ok) return void setWhy(plainWords(str((a as { reason?: unknown } | null)?.reason), "Not revoked"));
+    if (!a?.ok) return void setWhy(plainWords(str((a as { reason?: unknown } | null)?.reason), t("settings.devices.notRevoked")));
     setTok(null);
     setMax(null);
     setMulti(false);
@@ -2358,30 +2373,30 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
   return (
     <>
       <div class="pdb pan">
-        <p class="q">Run this on a macOS or Linux machine to connect it to the hub.</p>
+        <p class="q">{t("settings.places.runMacosLinuxMachineConnect")}</p>
         <div class="pdg">
-          <h3>Install and join</h3>
+          <h3>{t("settings.places.installJoin")}</h3>
           <Show
             when={!loading() && lines().length}
             fallback={
-              <Show when={!loading() && why()} fallback={<Making class="pjw" pending="join" label="Generating join command…" />}>
+              <Show when={!loading() && why()} fallback={<Making class="pjw" pending="join" label={t("settings.places.generatingJoinCommand")} />}>
                 <p class="q why" role="alert">
                   {why()}{" "}
                   <button type="button" class="lk" onClick={() => setAgain(again() + 1)}>
-                    Try again
+                    {t("settingsInline.settings.tryAgain")}
                   </button>
                 </p>
               </Show>
             }
           >
-            <Cmd lines={lines()} label="Copy install and join commands" mark={str(tok()?.token) || undefined} />
+            <Cmd lines={lines()} label={t("settings.places.copyInstallJoinCommands")} mark={str(tok()?.token) || undefined} />
             <span class="q num" data-ttl>
-              {left() > 0 ? `Expires in ${clock(left())}. ` : "Expired. "}
-              {multi() ? "Any machine that runs it joins, until then or until you revoke it." : "Works on one machine."}
+              {left() > 0 ? t("settings.places.expiresIn", { clock: clock(left()) }) : t("settings.places.expired")}{" "}
+              {multi() ? t("settings.places.anyMachineRunsJoinsUntil") : t("settings.places.worksOneMachine")}
             </span>
             <Show when={left() <= 0}>
               <button type="button" class="btn ton" onClick={() => setAgain(again() + 1)}>
-                New command
+                {t("settings.places.newCommand")}
               </button>
             </Show>
             {/* A refused "Revoke token" is said here too, beside the command it left standing (P2-8). */}
@@ -2391,7 +2406,7 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
         <div class="ptg">
           <div class="ptgr">
             <span class="kl" id={`${id}-m`}>
-              Allow multiple machines
+              {t("settings.places.allowMultipleMachines")}
             </span>
             <Toggle class="u-switch" checked={multi()} aria-labelledby={`${id}-m`} onCheckedChange={(v: boolean) => setMulti(v)}>
               <i />
@@ -2399,18 +2414,18 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
           </div>
           <Show when={multi()}>
             <div class="ptgb">
-              <SegmentedControl class="seg" aria-label="Token expires after" value={exp()} onValueChange={(v: string | null) => v && setExp(v as "1h" | "24h")}>
-                <SegmentedControlItem value="1h">1 hour</SegmentedControlItem>
-                <SegmentedControlItem value="24h">24 hours</SegmentedControlItem>
+              <SegmentedControl class="seg" aria-label={t("settings.places.tokenExpiresAfter")} value={exp()} onValueChange={(v: string | null) => v && setExp(v as "1h" | "24h")}>
+                <SegmentedControlItem value="1h">{t("settingsInline.advancedWords.n1Hour")}</SegmentedControlItem>
+                <SegmentedControlItem value="24h">{t("settings.settings.n24Hours")}</SegmentedControlItem>
               </SegmentedControl>
               <label class="fld num pmx">
-                <span class="sr">Max uses</span>
+                <span class="sr">{t("settings.places.maxUses")}</span>
                 <input
                   type="number"
                   inputmode="numeric"
                   min="1"
                   step="1"
-                  placeholder="Max uses"
+                  placeholder={t("settings.places.maxUses")}
                   value={max() === null ? "" : String(max())}
                   onChange={(e) => {
                     const v = Math.round(Number(e.currentTarget.value));
@@ -2421,7 +2436,7 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
               <span class="sp" />
               <button type="button" class="btn ton" onClick={() => setRevoking(true)}>
                 <Ic i="i-x" class="ic s" />
-                Revoke token
+                {t("settings.places.revokeToken")}
               </button>
             </div>
           </Show>
@@ -2436,7 +2451,7 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
                   <span class="q">{str(j.os)}</span>
                 </Show>
               </span>
-              <span class="q">Joined</span>
+              <span class="q">{t("settings.places.joined")}</span>
             </div>
           )}
         </For>
@@ -2445,21 +2460,21 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
             <span class="run" aria-hidden="true">
               <i />
             </span>
-            <span>{joined().length ? "Waiting for more machines" : "Waiting for the machine"}</span>
+            <span>{joined().length ? t("settings.places.waitingMoreMachines") : t("settings.places.waitingMachine")}</span>
           </div>
         </Show>
         <p class="pas">
           <button type="button" class="lk" onClick={() => props.toSandbox()}>
-            Use cloud sandboxes instead
+            {t("settings.places.useCloudSandboxesInstead")}
           </button>
         </p>
       </div>
       <Confirm
         open={revoking()}
-        title="Revoke token?"
-        lead="A machine that runs the command now can't join with it."
-        ok="Revoke token"
-        stops={{ groups: [{ name: "Machines that joined", items: joined().map((j) => str(j.name)), note: "Stay joined" }] }}
+        title={t("settings.places.revokeToken2")}
+        lead={t("settings.places.machineRunsCommandNowCant")}
+        ok={t("settings.places.revokeToken")}
+        stops={{ groups: [{ name: t("settings.places.machinesJoined"), items: joined().map((j) => str(j.name)), note: t("settings.places.stayJoined") }] }}
         onOk={() => (setRevoking(false), void revoke())}
         onCancel={() => setRevoking(false)}
       />
@@ -2470,14 +2485,14 @@ function AddNode(props: { toSandbox: () => void }): JSX.Element {
 // ------------------------------------------------------------ Connection
 
 /** The way a phone pairs through, in a sentence's words (Local network's Pair phone). */
-const PAIR_THROUGH = { relay: "pill.link", tailscale: "Tailscale", custom: "your address", local: "this computer" } as const;
+const PAIR_THROUGH = { relay: "pill.link", tailscale: "Tailscale", get custom() { return t("settings.devices.address3"); }, get local() { return t("settings.devices.computer"); } } as const;
 
 function Connection(props: { host: string; os: string }): JSX.Element {
   const m = useModel();
   const c = () => connectionOf(m.workspace());
   const [qr, setQr] = createSignal(false);
   const [lanQr, setLanQr] = createSignal(false);
-  const { why, busy, act } = useAct("Not changed");
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"));
   const id = uid("cn");
   const copy = (v: string) => void navigator.clipboard?.writeText(v).catch(() => {});
   const lanOn = () => c().lanOn && !!c().lanFound;
@@ -2488,7 +2503,7 @@ function Connection(props: { host: string; os: string }): JSX.Element {
   // Hosted as a page of Places (no drawer round it now): one body, its parts a gap apart (`.plc2 .pdb`), as Add machine.
   return (
     <div class="pdb">
-      <p class="q">How your screens reach the hub{props.host === HUB_LABEL ? "" : ` on ${props.host}`}.</p>
+      <p class="q">{props.host === HUB_LABEL() ? t("settings.places.howScreensReach") : t("settings.places.howScreensReachOn", { host: props.host })}</p>
       <ul class="pcn">
         {/* The relay first (R13): pill.link is the way a screen reaches the hub from anywhere. */}
         <li class="pcnr">
@@ -2498,10 +2513,10 @@ function Connection(props: { host: string; os: string }): JSX.Element {
           <div class="pcnh">
             <Ic i={osIcon(props.os)} />
             <span>
-              <b>Local machine</b>
+              <b>{t("settings.places.localMachine")}</b>
               <span class="q cd">{c().local}</span>
             </span>
-            <span class="chip">On</span>
+            <span class="chip">{t("settings.places.on")}</span>
           </div>
         </li>
         <li class={c().tsOn && c().tsFound ? undefined : "is-off"}>
@@ -2509,7 +2524,7 @@ function Connection(props: { host: string; os: string }): JSX.Element {
             <Ic i="i-link" />
             <span>
               <b id={`${id}-t`}>Tailscale</b>
-              <span class="q">{c().tsFound ? (c().tsOn ? "On" : "Off") : c().tsSetup ? "Not sharing the hub yet" : "Not on the hub's computer"}</span>
+              <span class="q">{c().tsFound ? (c().tsOn ? t("settings.places.on3") : t("settingsInline.advancedWords.off")) : c().tsSetup ? t("settings.devices.notSharingHubYet") : t("settings.devices.notHubsComputer")}</span>
             </span>
             <Toggle class="u-switch" checked={c().tsOn && !!c().tsFound} disabled={!c().tsFound || busy()} aria-labelledby={`${id}-t`} onCheckedChange={(v: boolean) => (v || setQr(false), void act("workspace.set_connection", { tailscale: v }))}>
               <i />
@@ -2521,11 +2536,11 @@ function Connection(props: { host: string; os: string }): JSX.Element {
               <div class="pcna">
                 <button type="button" class="btn ton" onClick={() => copy(c().tsFound)}>
                   <Ic i="i-copy" class="ic s" />
-                  Copy link
+                  {t("settingsInline.places.copyLink")}
                 </button>
                 <button type="button" class="btn ton" aria-expanded={qr() ? "true" : "false"} aria-controls={`${id}-q`} onClick={() => setQr(!qr())}>
                   <Ic i="i-qr" class="ic s" />
-                  Pair phone
+                  {t("settings.places.pairPhone")}
                 </button>
               </div>
               <Show when={qr()}>
@@ -2545,8 +2560,8 @@ function Connection(props: { host: string; os: string }): JSX.Element {
           <div class="pcnh">
             <Ic i="i-link" />
             <span>
-              <b id={`${id}-l`}>Local network</b>
-              <span class="q">{c().lanFound ? (c().lanOn ? "On" : "Off") : "This computer only"}</span>
+              <b id={`${id}-l`}>{t("settings.devices.localNetwork")}</b>
+              <span class="q">{c().lanFound ? (c().lanOn ? t("settings.places.on4") : t("settingsInline.advancedWords.off")) : t("settings.devices.computerOnly")}</span>
             </span>
             <Toggle class="u-switch" checked={lanOn()} disabled={!c().lanFound || busy()} aria-labelledby={`${id}-l`} onCheckedChange={(v: boolean) => (v || setLanQr(false), void act("workspace.set_connection", { lan: v }))}>
               <i />
@@ -2558,21 +2573,21 @@ function Connection(props: { host: string; os: string }): JSX.Element {
               <div class="pcna">
                 <button type="button" class="btn ton" onClick={() => copy(c().lanFound)}>
                   <Ic i="i-copy" class="ic s" />
-                  Copy address
+                  {t("settings.places.copyAddress")}
                 </button>
                 <Show when={lanPairVia() !== "local"}>
                   <button type="button" class="btn ton" aria-expanded={lanQr() ? "true" : "false"} aria-controls={`${id}-lq`} onClick={() => setLanQr(!lanQr())}>
                     <Ic i="i-qr" class="ic s" />
-                    Pair phone
+                    {t("settings.places.pairPhone")}
                   </button>
                 </Show>
               </div>
               <Show when={lanPairVia() === "local"}>
-                <p class="q">To pair a phone, turn on pill.link or Tailscale first.</p>
+                <p class="q">{t("settings.places.pairPhoneTurnPillLink")}</p>
               </Show>
               <Show when={lanQr() && lanPairVia() !== "local"}>
                 <div id={`${id}-lq`} class="pcnq">
-                  <p class="q">Pairs through {PAIR_THROUGH[lanPairVia()]}. Then add Local network on the phone, in Settings, Devices, Connections.</p>
+                  <p class="q">{t("settings.places.pairsThroughThenAddLocal", { through: PAIR_THROUGH[lanPairVia()] })}</p>
                   <PairBox via={lanPairVia()} />
                 </div>
               </Show>
@@ -2589,12 +2604,12 @@ function Connection(props: { host: string; os: string }): JSX.Element {
             <div class="pcnh">
               <Ic i="i-link" />
               <span>
-                <b>Your address</b>
+                <b>{t("settings.devices.address2")}</b>
                 <span class="q cd one">{c().custom}</span>
               </span>
               <button type="button" class="btn ton" onClick={() => copy(c().custom)}>
                 <Ic i="i-copy" class="ic s" />
-                Copy link
+                {t("settingsInline.places.copyLink")}
               </button>
             </div>
           </li>
@@ -2610,7 +2625,7 @@ function Connection(props: { host: string; os: string }): JSX.Element {
 type Dest = "node" | "new";
 type NewMode = "standalone" | "with_node";
 type OldNodeChoice = "keep" | "pause" | "off";
-const OLD_WORD: Record<OldNodeChoice, string> = { keep: "Keeps running", pause: "Pauses", off: "Turns off" };
+const OLD_WORD: Record<OldNodeChoice, string> = { get keep() { return t("settings.places.keepsRunning"); }, get pause() { return t("settings.places.pauses2"); }, get off() { return t("settings.places.turnsOff"); } };
 
 function Opt(props: { name: string; value: string; current: string; title: string; sub?: string; right?: string; disabled?: boolean; onPick: (v: string) => void }): JSX.Element {
   return (
@@ -2644,14 +2659,14 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
   const [pre, setPre] = createSignal<Row | null>(null, { ownedWrite: true });
   const [checking, setChecking] = createSignal(false, { ownedWrite: true });
   const [starting, setStarting] = createSignal(false, { ownedWrite: true });
-  const { why, setWhy } = useAct("Not moved");
+  const { why, setWhy } = useAct(() => t("settings.places.notMoved"));
   const others = () => props.nodes.filter((n) => n.id !== props.localId);
   const tgt = () => others().find((n) => n.id === target());
   const destArg = () => (dest() === "node" ? { kind: "node", node: target() } : { kind: "new", mode: newMode() });
   const oldArg = () => (skip ? {} : { old_node: old() });
   const can = () => (step() === 0 ? (dest() === "node" ? !!tgt() && props.online(tgt()!) : true) : step() === 2 ? !!pre()?.ok && !checking() : true);
   const left = () => (minted() ? (Number(minted()!.expires_at) - now()) / 1000 : 0);
-  const toName = () => (dest() === "node" ? str(tgt()?.name) : "") || "the new machine";
+  const toName = () => (dest() === "node" ? str(tgt()?.name) : "") || t("settings.places.newMachine2");
   const check = async () => {
     setChecking(true);
     setPre(null);
@@ -2659,7 +2674,7 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
     try {
       setPre(await read<Row>("hub.move_preflight", { dest: destArg(), ...oldArg() }));
     } catch (e) {
-      setWhy(plainWords(e instanceof Error ? e.message : "", "Couldn't check. Try again."));
+      setWhy(plainWords(e instanceof Error ? e.message : "", t("settings.places.couldntCheckTryAgain")));
     } finally {
       setChecking(false);
     }
@@ -2678,9 +2693,9 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
     try {
       const out = await asked<Row>("workspace.move_hub", { dest: destArg(), ...oldArg() });
       if (str(out.token)) setMinted(out);
-      else setWhy("A move is under way already. Call it off from Places to start another.");
+      else setWhy(t("settings.places.moveUnderWayAlreadyCall"));
     } catch (e) {
-      setWhy(plainWords(e instanceof Error ? e.message : "", "Not started"));
+      setWhy(plainWords(e instanceof Error ? e.message : "", t("settings.updates.notStarted")));
     } finally {
       setStarting(false);
     }
@@ -2695,8 +2710,8 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
   };
   // Escape, the scrim and Close: a move it started stays under way (Places shows it, with Call off).
   props.bind(() => props.close());
-  const keepWord = (n: Row) => (stateOf(n) === "running" ? "Keeps running" : stateOf(n) === "paused" ? "Stays paused" : "Stays off");
-  const steps = () => ["Destination", skip ? "Local threads" : `Threads on ${props.host}`, "Preflight", "Cutover"];
+  const keepWord = (n: Row) => (stateOf(n) === "running" ? t("settings.places.keepsRunning") : stateOf(n) === "paused" ? t("settings.places.staysPaused") : t("settings.places.staysOff"));
+  const steps = () => [t("settings.places.destination"), skip ? t("settings.places.localThreads") : t("settings.places.threads4", { host: props.host }), t("settings.places.preflight"), t("settings.places.cutover")];
   const checks = () => ((pre()?.checks as Row[] | undefined) ?? []);
   const plan = () => ((pre()?.plan as unknown[] | undefined) ?? []).map((p) => (typeof p === "string" ? p : str((p as Row).step ?? (p as Row).said ?? JSON.stringify(p))));
   const from = () => (pre()?.from ?? {}) as Row;
@@ -2718,7 +2733,7 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
   return (
     <>
       <div class="pdb pwz" data-unsaved={step() > 0 || minted() ? "" : undefined}>
-        <ol class="pwzs" aria-label="Steps">
+        <ol class="pwzs" aria-label={t("settingsInline.updates.steps")}>
           <For each={steps()}>
             {(s, i) => {
               const st = () => (i() === 1 && skip ? "skip" : i() < step() ? "done" : i() === step() ? "cur" : "");
@@ -2732,7 +2747,7 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
                     {s}
                   </span>
                   <Show when={st() === "skip"}>
-                    <span class="q">Skipped</span>
+                    <span class="q">{t("settings.places.skipped")}</span>
                   </Show>
                 </li>
               );
@@ -2740,11 +2755,11 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
           </For>
         </ol>
         <Show when={step() === 0}>
-          <h3>Where should the hub go?</h3>
+          <h3>{t("settings.places.whereShouldHubGo")}</h3>
           <fieldset class="popts two">
-            <legend class="sr">Destination</legend>
-            <Opt name="dest" value="node" current={dest()} title="Existing machine" sub={plural(others().length, "machine") + " paired"} onPick={(v) => (setDest(v as Dest), setTarget(""))} />
-            <Opt name="dest" value="new" current={dest()} title="New machine" sub="Install pill there" onPick={(v) => (setDest(v as Dest), setTarget(""))} />
+            <legend class="sr">{t("settings.places.destination")}</legend>
+            <Opt name="dest" value="node" current={dest()} title={t("settings.places.existingMachine")} sub={t(others().length === 1 ? "settings.places.machinesPaired.one" : "settings.places.machinesPaired.many", { n: others().length })} onPick={(v) => (setDest(v as Dest), setTarget(""))} />
+            <Opt name="dest" value="new" current={dest()} title={t("settings.places.newMachine3")} sub={t("settings.places.installPillThere")} onPick={(v) => (setDest(v as Dest), setTarget(""))} />
           </fieldset>
           {/* The second level, under the destination: its own quiet label and flat rows, never a third and fourth
               option of the same group. With no other machine paired there is nothing to choose: one line says so. */}
@@ -2753,33 +2768,34 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
             fallback={
               <>
                 <p class="pwz-sub" aria-hidden="true">
-                  What to run there
+                  {t("settings.places.whatRunThere")}
                 </p>
                 <fieldset class="popts sub">
-                  <legend class="sr">What to run on the new machine</legend>
-                  <Opt name="mode" value="standalone" current={newMode()} title="Standalone hub" sub="Threads run on your other machines." onPick={(v) => setNewMode(v as NewMode)} />
-                  <Opt name="mode" value="with_node" current={newMode()} title="Hub + machine" sub="Runs threads there too." onPick={(v) => setNewMode(v as NewMode)} />
+                  <legend class="sr">{t("settings.places.whatRunNewMachine")}</legend>
+                  <Opt name="mode" value="standalone" current={newMode()} title={t("settings.places.standaloneHub")} sub={t("settings.places.threadsRunOtherMachines")} onPick={(v) => setNewMode(v as NewMode)} />
+                  <Opt name="mode" value="with_node" current={newMode()} title={t("settings.places.hubMachine")} sub={t("settings.places.runsThreadsThereToo")} onPick={(v) => setNewMode(v as NewMode)} />
                 </fieldset>
               </>
             }
           >
-            <Show when={others().length} fallback={<p class="q pwz-empty">No other machine is paired yet. Choose New machine to pair one for this hub.</p>}>
+            <Show when={others().length} fallback={<p class="q pwz-empty">{t("settings.places.noOtherMachinePairedYet")}</p>}>
               <p class="pwz-sub" aria-hidden="true">
-                Choose a machine
+                {t("settings.places.chooseMachine")}
               </p>
               <fieldset class="popts sub">
-                <legend class="sr">Machine to host the hub</legend>
+                <legend class="sr">{t("settings.places.machineHostHub")}</legend>
                 <For each={others()}>
                   {(n) => <Opt name="target" value={str(n.id)} current={target()} title={str(n.name)} sub={str(n.os)} right={props.online(n) ? keepWord(n) : props.beat(n)} disabled={!props.online(n)} onPick={setTarget} />}
                 </For>
               </fieldset>
             </Show>
             <Show when={tgt()}>
-              {(t) => (
+              {(to) => (
                 <p class="pnt">
                   <Ic i="i-check" class="ic s" />
                   <span>
-                    <b>{str(t().name)}</b> becomes {stateOf(t()) === "running" ? "hub + machine" : "the hub"}.{stateOf(t()) === "running" && props.busyOn(t()) ? ` Its ${plural(props.busyOn(t()), "thread")} ${props.busyOn(t()) === 1 ? "keeps" : "keep"} running.` : ""}
+                    <Within words={t(stateOf(to()) === "running" ? "settings.places.becomesHubMachine" : "settings.places.becomesHub", { name: asPart(str(to().name)) })} draw={(v) => <b>{v}</b>} />
+                    <Show when={stateOf(to()) === "running" && props.busyOn(to())}>{(n) => <>{" "}{t(n() === 1 ? "settings.places.itsThreadsKeep.one" : "settings.places.itsThreadsKeep.many", { n: n() })}</>}</Show>
                   </span>
                 </p>
               )}
@@ -2787,42 +2803,42 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
           </Show>
         </Show>
         <Show when={step() === 1}>
-          <h3>And threads on {props.host}?</h3>
+          <h3>{t("settings.places.threads5", { host: props.host })}</h3>
           <fieldset class="popts">
-            <legend class="sr">Work on the old machine</legend>
-            <Opt name="old" value="keep" current={old()} title="Keep running threads" sub={local && props.busyOn(local) ? `Reconnects to the new hub with its ${plural(props.busyOn(local), "thread")}.` : "Reconnects to the new hub."} onPick={(v) => setOld(v as OldNodeChoice)} />
-            <Opt name="old" value="pause" current={old()} title="Pause machine" sub="Running threads finish. It takes no new work." onPick={(v) => setOld(v as OldNodeChoice)} />
-            <Opt name="old" value="off" current={old()} title="Turn off machine" sub="Running threads stop. Turn it back on from Places." onPick={(v) => setOld(v as OldNodeChoice)} />
+            <legend class="sr">{t("settings.places.workOldMachine")}</legend>
+            <Opt name="old" value="keep" current={old()} title={t("settings.places.keepRunningThreads")} sub={local && props.busyOn(local) ? t(props.busyOn(local) === 1 ? "settings.places.reconnectsNewHubThreads.one" : "settings.places.reconnectsNewHubThreads.many", { n: props.busyOn(local) }) : t("settings.places.reconnectsNewHub")} onPick={(v) => setOld(v as OldNodeChoice)} />
+            <Opt name="old" value="pause" current={old()} title={t("settings.places.pauseMachine")} sub={t("settings.places.runningThreadsFinishTakesNo")} onPick={(v) => setOld(v as OldNodeChoice)} />
+            <Opt name="old" value="off" current={old()} title={t("settings.places.turnOffMachine")} sub={t("settings.places.runningThreadsStopTurnBack")} onPick={(v) => setOld(v as OldNodeChoice)} />
           </fieldset>
         </Show>
         <Show when={step() === 2}>
-          <h3>{checking() ? "Checking" : pre()?.ok ? "Ready to move" : "Not ready to move"}</h3>
+          <h3>{checking() ? t("settingsInline.updates.checking") : pre()?.ok ? t("settings.places.readyMove") : t("settings.places.notReadyMove")}</h3>
           <Show when={pre()}>
             <dl class="pfa">
               <div>
-                <dt class="q">From</dt>
+                <dt class="q">{t("settings.updates.from")}</dt>
                 <dd>
                   <b>{str(from().name) ? hubLabel(str(from().name)) : props.host}</b>
-                  <span class="q">{from().has_node ? "Hub + machine" : "Standalone hub"}</span>
+                  <span class="q">{from().has_node ? t("settings.places.hubMachine") : t("settings.places.standaloneHub")}</span>
                 </dd>
               </div>
               <div>
-                <dt class="q">To</dt>
+                <dt class="q">{t("settings.places.to")}</dt>
                 <dd>
-                  <b>{str(toRow().name) || str(tgt()?.name) || "New machine"}</b>
+                  <b>{str(toRow().name) || str(tgt()?.name) || t("settings.places.newMachine3")}</b>
                   <span class="q">{str(toRow().role)}</span>
                 </dd>
               </div>
               <Show when={!skip}>
                 <div>
-                  <dt class="q">Threads on {props.host}</dt>
+                  <dt class="q">{t("settings.places.threads4", { host: props.host })}</dt>
                   <dd>
                     <b>{OLD_WORD[old()]}</b>
                   </dd>
                 </div>
               </Show>
             </dl>
-            <ul class="pck" aria-label="Checks">
+            <ul class="pck" aria-label={t("settings.places.checks")}>
               <For each={checks()}>
                 {(c) => (
                   <li class={c.ok ? "ok" : "bad"}>
@@ -2834,7 +2850,7 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
               </For>
             </ul>
             <Show when={plan().length}>
-              <ol class="ppn2" aria-label="Plan">
+              <ol class="ppn2" aria-label={t("settings.places.plan")}>
                 <For each={plan()}>{(p) => <li>{p}</li>}</For>
               </ol>
             </Show>
@@ -2845,32 +2861,32 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
             when={minted()}
             fallback={
               <>
-                <h3>Start the move</h3>
-                <p class="q">You get a one-time token and three commands to run.</p>
+                <h3>{t("settings.places.startMove")}</h3>
+                <p class="q">{t("settings.places.getOneTimeTokenThree")}</p>
               </>
             }
           >
-            <h3>Move the hub to {toName()}</h3>
-            <ol class="prb" aria-label="Cutover">
+            <h3>{t("settings.places.moveHub2", { toName: toName() })}</h3>
+            <ol class="prb" aria-label={t("settings.places.cutover")}>
               <li>
-                <span>On this hub</span>
-                <Cmd lines={[`pill-hub snapshot export ${snapshot()}`]} label="Copy the export command" />
+                <span>{t("settings.places.hub3")}</span>
+                <Cmd lines={[`pill-hub snapshot export ${snapshot()}`]} label={t("settings.places.copyExportCommand")} />
               </li>
               <li>
                 <span>
-                  Copy <code>{snapshot()}</code> to {toName()}
+                  <Within words={t("settings.places.copyTo", { file: asPart(snapshot()), name: toName() })} draw={(v) => <code>{v}</code>} />
                 </span>
               </li>
               <li>
-                <span>On {toName()}</span>
-                <Cmd lines={[str(minted()!.install), moveIn(), "pill-hub run"].filter(Boolean)} label="Copy the move-in commands" mark={str(minted()!.token) || undefined} />
+                <span>{t("settings.places.on5", { toName: toName() })}</span>
+                <Cmd lines={[str(minted()!.install), moveIn(), "pill-hub run"].filter(Boolean)} label={t("settings.places.copyMoveCommands")} mark={str(minted()!.token) || undefined} />
                 <Show when={moveIn().includes("--existing-node")}>
-                  <span class="q">Then restart Pill there. move-in prints the line.</span>
+                  <span class="q">{t("settings.places.thenRestartPillThereMove")}</span>
                 </Show>
               </li>
             </ol>
             <span class="q num" data-ttl>
-              {left() > 0 ? `Token expires in ${clock(left())}` : "Token expired"}
+              {left() > 0 ? t("settings.places.tokenExpires", { clock: clock(left()) }) : t("settings.places.tokenExpired")}
             </span>
           </Show>
         </Show>
@@ -2881,12 +2897,12 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
           when={step() === 3 && minted()}
           fallback={
             <button type="button" class="btn ton" onClick={() => (step() ? back() : props.close())}>
-              {step() ? "Back" : "Cancel"}
+              {step() ? t("settingsInline.places.back") : t("settingsInline.form.cancel")}
             </button>
           }
         >
           <button type="button" class="btn ton" onClick={callOff}>
-            Call off move
+            {t("settings.places.callOffMove2")}
           </button>
         </Show>
         <span class="sp" />
@@ -2894,7 +2910,7 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
           when={step() === 3}
           fallback={
             <button type="button" class="btn pri" disabled={!can()} onClick={next}>
-              Continue
+              {t("settingsInline.places.continue")}
             </button>
           }
         >
@@ -2903,21 +2919,21 @@ function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host
             fallback={
               <button type="button" class="btn pri" disabled={starting()} aria-busy={starting() ? "true" : undefined} onClick={() => void start()}>
                 <Ic i="i-swap" class="ic s" />
-                Start move
+                {t("settings.places.startMove2")}
               </button>
             }
           >
             <button type="button" class="btn pri" onClick={props.close}>
-              Done
+              {t("settingsInline.form.done")}
             </button>
           </Show>
         </Show>
       </div>
       <Confirm
         open={askOff()}
-        title="Call off the move?"
-        lead="The hub stays on this machine. The token made for the move stops working."
-        ok="Call off move"
+        title={t("settings.places.callOffMove")}
+        lead={t("settings.places.hubStaysMachineTokenMade2")}
+        ok={t("settings.places.callOffMove2")}
         onOk={sureOff}
         onCancel={() => setAskOff(false)}
       />
@@ -3017,7 +3033,7 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
   });
   return (
     <Show when={kept().length}>
-      <LSection name="Integrations kept here">
+      <LSection find="Integrations kept here" name={t("settings.places.integrationsKeptHere")}>
         <LRows>
           <For each={kept()} keyed={(x) => x.key}>
             {(x) => <LRow name={x().name} line={withReason(x().line, statusShort(x().s)) || undefined} value={x().s.word || undefined} fault={x().s.fault} onOpen={() => props.go("integrations", x().path)} detailKey={`int:${x().key}`} />}
@@ -3029,4 +3045,4 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
 }
 
 /** boat.dev regions by their code, as the provider names them. */
-const BOAT_REGIONS: Record<string, string> = { fra1: "Frankfurt", iad1: "Virginia", sin1: "Singapore" };
+const BOAT_REGIONS: Record<string, string> = { get fra1() { return t("settings.places.frankfurt"); }, get iad1() { return t("settings.places.virginia"); }, get sin1() { return t("settings.places.singapore"); } };

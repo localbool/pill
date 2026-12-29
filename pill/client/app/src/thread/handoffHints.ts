@@ -9,6 +9,8 @@ import { effortWord, harnessApplies, pickedSpeed, rowName, speedBolts, speedWord
 import type { HandoffEndOf, HandoffTurn } from "./blocks";
 import { canRunOn } from "./startOn";
 import type { RunsBy } from "./startOn";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 /** A harness, a model and an effort, each possibly unknown, and the speed (left out or none: Standard). */
 export interface Target {
@@ -164,10 +166,10 @@ export function targetLabel(t: Target, withEffort = true): string {
 }
 
 /** The words of an effort cleared on the same harness and model: the switch's only change, back to the model's default. */
-export const DEFAULT_EFFORT = "Default effort";
+const defaultEffort = (): string => say("threadBoot.handoff.defaultEffort");
 
 /** The words of a speed dropped back to Standard: a switch's only change. */
-export const STANDARD_SPEED = "Standard";
+const standardSpeed = (): string => say("threadBoot.handoff.standardSpeed");
 
 /**
  * A switch's speed in words. A new model starts at Standard, which is not said, so any other speed always is, the one
@@ -177,7 +179,7 @@ export const STANDARD_SPEED = "Standard";
 function speedSaid(prev: Target, next: Target): string {
   const to = pickedSpeed(next.speed);
   if (!sameWord(prev.model, next.model)) return speedWord(to);
-  return to === pickedSpeed(prev.speed) ? "" : to ? speedWord(to) : STANDARD_SPEED;
+  return to === pickedSpeed(prev.speed) ? "" : to ? speedWord(to) : standardSpeed();
 }
 
 /** Whether `next` only clears `prev`'s effort: the same harness and model, an effort before and none after. */
@@ -187,7 +189,7 @@ function effortCleared(prev: Target, next: Target): boolean {
 
 /** A switch's change of effort in words: the new one, `Default effort` where it is cleared; none where it does not change. */
 function effortSaid(prev: Target, next: Target): string {
-  if (effortCleared(prev, next)) return DEFAULT_EFFORT;
+  if (effortCleared(prev, next)) return defaultEffort();
   return sameWord(prev.effort, next.effort) ? "" : effortWord(next.effort);
 }
 
@@ -196,7 +198,7 @@ function effortSaid(prev: Target, next: Target): string {
  * same model, `Default effort`) and the speed where it changes or a new model runs at any but Standard (`speedSaid`).
  */
 export function switchLabel(prev: Target, next: Target): string {
-  return `Switches to ${[targetLabel({ harness: next.harness, model: next.model, effort: null }), effortSaid(prev, next), speedSaid(prev, next)].filter(Boolean).join(" · ")}`;
+  return say("threadBoot.handoff.switchesTo", { target: [targetLabel({ harness: next.harness, model: next.model, effort: null }), effortSaid(prev, next), speedSaid(prev, next)].filter(Boolean).join(" · ") });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -204,14 +206,14 @@ export function switchLabel(prev: Target, next: Target): string {
 
 /** The seam's destination, as its folded line says it: the model it went on in (its harness where that changed), or the kind of move. */
 export function seamTarget(t: Pick<HandoffTurn, "from" | "to">): string {
-  if (t.from.kind === "place" || t.to.kind === "place") return "Place move";
-  if (t.from.kind === "account" || t.to.kind === "account") return "Account switch";
-  if (t.to.kind !== "model") return "Handoff";
+  if (t.from.kind === "place" || t.to.kind === "place") return say("threadBoot.handoff.place");
+  if (t.from.kind === "account" || t.to.kind === "account") return say("threadBoot.handoff.account");
+  if (t.to.kind !== "model") return say("threadBoot.handoff.title");
   const to = t.to;
   const from = t.from.kind === "model" ? t.from : null;
   if (from && (!to.harness || sameHarness(from.harness, to.harness))) {
     // The same model: only its effort changed, or was cleared back to the model's own.
-    if (sameWord(from.model, to.model)) return [to.model, effortWord(to.effort) || (from.effort ? DEFAULT_EFFORT : "")].filter(Boolean).join(" · ");
+    if (sameWord(from.model, to.model)) return [to.model, effortWord(to.effort) || (from.effort ? defaultEffort() : "")].filter(Boolean).join(" · ");
     return to.model;
   }
   return [to.harness ? harnessLabel(to.harness) : "", to.model].filter(Boolean).join(" ");
@@ -219,21 +221,21 @@ export function seamTarget(t: Pick<HandoffTurn, "from" | "to">): string {
 
 /** The seam's mode word: how the conversation was carried, or where the switch stands. Never a count. */
 export function seamMode(t: Pick<HandoffTurn, "state" | "mode">): string {
-  if (t.state === "running") return "Switching…";
-  if (t.state === "failed") return "Failed";
+  if (t.state === "running") return say("threadBoot.handoff.mode.running");
+  if (t.state === "failed") return say("threadBoot.note.state.failed");
   switch (t.mode) {
     case "compacted":
-      return "Condensed";
+      return say("threadBoot.handoff.mode.compacted");
     case "pruned":
-      return "Pruned";
+      return say("threadBoot.handoff.mode.pruned");
     case "verbatim":
-      return "Full context";
+      return say("threadBoot.handoff.mode.verbatim");
     case "resumed_delta":
-      return "Resumed";
+      return say("threadBoot.handoff.mode.resumed");
     case "in_place":
-      return "In place";
+      return say("threadBoot.handoff.mode.inPlace");
     case "recovery":
-      return "Recovery";
+      return say("threadBoot.handoff.mode.recovery");
     default:
       return "";
   }
@@ -250,11 +252,11 @@ type EndNames = { place?: string; account?: string };
 function endPlain(e: HandoffEndOf, names: EndNames = {}): string {
   if (e.kind === "model") {
     const name = [e.harness ? harnessLabel(e.harness) : "", e.model].filter(Boolean).join(" ");
-    return e.effort ? `${name} (${effortWord(e.effort)})` : name;
+    return e.effort ? say("threadBoot.handoff.withEffort", { name, effort: effortWord(e.effort) }) : name;
   }
-  if (e.kind === "place") return names.place || "Another place";
-  if (e.kind === "account") return names.account || "Another account";
-  return "Unknown";
+  if (e.kind === "place") return names.place || say("threadBoot.handoff.anotherPlace");
+  if (e.kind === "account") return names.account || say("threadBoot.handoff.anotherAccount");
+  return say("threadBoot.handoff.unknown");
 }
 
 /**
@@ -263,9 +265,9 @@ function endPlain(e: HandoffEndOf, names: EndNames = {}): string {
  */
 export function seamDetail(t: HandoffTurn, names: { from?: EndNames; to?: EndNames } = {}): string[] {
   const move = t.from.kind === "place" || t.to.kind === "place" || t.from.kind === "account" || t.to.kind === "account";
-  const out = [move ? `From ${endPlain(t.from, names.from)} → ${endPlain(t.to, names.to)}` : `From ${endPlain(t.from, names.from)}`];
+  const out = [move ? say("threadBoot.handoff.fromTo", { from: endPlain(t.from, names.from), to: endPlain(t.to, names.to) }) : say("threadBoot.handoff.from", { from: endPlain(t.from, names.from) })];
   if (t.carriedTokens !== null || t.targetWindow !== null) out.push([t.carriedTokens !== null ? tokens(t.carriedTokens) : "", t.targetWindow !== null ? tokens(t.targetWindow) : ""].filter(Boolean).join(" / "));
-  if (t.mode === "compacted" || t.mode === "pruned") out.push("Full history kept");
+  if (t.mode === "compacted" || t.mode === "pruned") out.push(say("threadBoot.handoff.historyKept"));
   return out;
 }
 

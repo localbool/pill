@@ -17,10 +17,13 @@ import { LRows, LSection } from "./DetailParts";
 import { acceleratorCaps, companionApi, keycaps, modsOf, needsMacModifier, problemWords, recommendedFor, recordPress, shortcutLine, statusIsFault, statusWords, trayWords } from "../shell/desktopCompanion";
 import type { CompanionApi, CompanionState, HotkeyAction, Mods, Problem } from "../shell/desktopCompanion";
 import "../design/desktop-companion.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 const ACTIONS: ReadonlyArray<{ value: HotkeyAction; name: string }> = [
-  { value: "quick_capture", name: "Quick-Capture" },
-  { value: "summon", name: "Summon Pill" },
+  { value: "quick_capture", get name() { return t("settings.desktopCompanionSection.quickCapture"); } },
+  { value: "summon", get name() { return t("settings.desktopCompanionSection.summonPill"); } },
 ];
 
 /** The section, in a desktop shell with a companion alone. */
@@ -60,7 +63,7 @@ function CompanionRows(props: { api: CompanionApi }): JSX.Element {
   const keyId = uid("dcs-k");
   const platform = () => st()?.platform ?? "macos";
   const took = (s: CompanionState): Wrote => (setSt(s), true);
-  const refused = (): Wrote => "Not saved";
+  const refused = (): Wrote => t("settingsInline.settings.notSaved");
   /**
    * The Menu bar refused: a tray build that failed (or panicked) leaves it off and the shell says why in its state,
    * which the row's line shows (`Tray unavailable`). Said there alone, never again as a "Not saved" toast.
@@ -68,7 +71,7 @@ function CompanionRows(props: { api: CompanionApi }): JSX.Element {
   const trayRefused = async (on: boolean): Promise<Wrote> => {
     const s = await props.api.getState().catch(() => null);
     if (s) setSt(s);
-    return on && s && !s.tray_enabled && s.tray_reason === "failed" ? true : "Not saved";
+    return on && s && !s.tray_enabled && s.tray_reason === "failed" ? true : t("settingsInline.settings.notSaved");
   };
 
   let listening = false;
@@ -161,9 +164,9 @@ function CompanionRows(props: { api: CompanionApi }): JSX.Element {
     return acceleratorCaps(st()?.hotkey_accelerator, platform());
   };
   const line = (): { words: string; fault: boolean } => {
-    if (rec()) return { words: "Press keys, or Esc to cancel", fault: false };
-    const t = tried();
-    if (t) return { words: problemWords(t.problem), fault: true };
+    if (rec()) return { words: t("settings.desktopCompanionSection.pressKeysEscCancel"), fault: false };
+    const one = tried();
+    if (one) return { words: problemWords(one.problem), fault: true };
     const s = st()!;
     // Refused for want of ⌘ or ⌃ (macOS 15.0–15.1): said here, on the keys' own row, in the fault colour.
     if (needsMacModifier(s.hotkey)) return { words: statusWords(s), fault: true };
@@ -175,14 +178,14 @@ function CompanionRows(props: { api: CompanionApi }): JSX.Element {
   return (
     <Show when={st()}>
       {(s) => (
-        <LSection name="Menu bar & shortcut" note="This device" class="dcs" data={{ "data-companion": s().platform }}>
+        <LSection find="Menu bar & shortcut" name={t("settings.desktopCompanionSection.menuBarShortcut")} note={t("settings.settings.device")} class="dcs" data={{ "data-companion": s().platform }}>
           <LRows>
-            <LSwitch name="Menu bar" line={trayWords(s())} checked={s().tray_enabled} onChange={(on) => props.api.setTray(on).then(took, () => trayRefused(on))} />
+            <LSwitch find="Menu bar" name={t("settings.desktopCompanionSection.menuBar")} line={trayWords(s())} checked={s().tray_enabled} onChange={(on) => props.api.setTray(on).then(took, () => trayRefused(on))} />
             <Show when={s().tray_enabled}>
-              <LSwitch name="Close to menu bar" line={s().close_to_tray ? "Keeps Pill running" : ""} checked={s().close_to_tray} onChange={(on) => props.api.setCloseToTray(on).then(took, refused)} />
+              <LSwitch find="Close to menu bar" name={t("settings.desktopCompanionSection.closeMenuBar")} line={s().close_to_tray ? t("settings.desktopCompanionSection.keepsPillRunning") : ""} checked={s().close_to_tray} onChange={(on) => props.api.setCloseToTray(on).then(took, refused)} />
             </Show>
             <LSwitch
-              name="Global shortcut"
+              find="Global shortcut" name={t("settings.desktopCompanionSection.globalShortcut")}
               line={shortcutLine(s())}
               checked={s().hotkey_enabled}
               onChange={(on) => {
@@ -195,32 +198,32 @@ function CompanionRows(props: { api: CompanionApi }): JSX.Element {
             <Show when={s().hotkey_enabled}>
               <li class="dcs-key">
                 <div class="us-row dcs-row" data-recording={rec() ? "" : undefined} data-fault={line().fault ? "" : undefined}>
-                  <LWords name="Shortcut key" nameId={keyId} line={line().words} lineFault={line().fault} />
+                  <LWords name={t("settings.desktopCompanionSection.shortcutKey")} nameId={keyId} line={line().words} lineFault={line().fault} />
                   <span class="us-row-e dcs-end">
                     <button type="button" class="dcs-rec" aria-labelledby={keyId} aria-pressed={rec() ? "true" : "false"} onClick={start}>
-                      <Show when={shownCaps().length} fallback={<span class="dcs-rec-none">{rec() ? "Press keys…" : "Not set"}</span>}>
+                      <Show when={shownCaps().length} fallback={<span class="dcs-rec-none">{rec() ? t("settings.desktopCompanionSection.pressKeys") : t("settingsInline.form.notSet")}</span>}>
                         <Keycaps caps={shownCaps()} fault={!!tried()} />
                         <Show when={rec()}>
-                          <span class="dcs-rec-none">Press keys…</span>
+                          <span class="dcs-rec-none">{t("settings.desktopCompanionSection.pressKeys")}</span>
                         </Show>
                       </Show>
                     </button>
                     <Show when={!rec() && (s().hotkey_accelerator || tried())}>
-                      <button type="button" class="u-ib dcs-clear" aria-label="Clear shortcut" title="Clear shortcut" onClick={() => (setTried(null), void save(null))}>
+                      <button type="button" class="u-ib dcs-clear" aria-label={t("settings.desktopCompanionSection.clearShortcut")} title={t("settings.desktopCompanionSection.clearShortcut")} onClick={() => (setTried(null), void save(null))}>
                         <Ic i="i-x" class="u-ic" />
                       </button>
                     </Show>
                     <Show when={!rec() && (s().hotkey_accelerator !== recommendedFor(platform()) || tried())}>
                       <span class="dcs-acts">
                         <button type="button" class="u-btn quiet dcs-act" onClick={() => void save(recommendedFor(platform()), true)}>
-                          Reset
+                          {t("settingsInline.settings.reset")}
                         </button>
                       </span>
                     </Show>
                   </span>
                 </div>
               </li>
-              <LChoice name="Shortcut action" value={s().hotkey_action} options={ACTIONS} onChange={(v) => props.api.setHotkey({ enabled: s().hotkey_enabled, action: v as HotkeyAction }).then(took, refused)} />
+              <LChoice find="Shortcut action" name={t("settings.desktopCompanionSection.shortcutAction")} value={s().hotkey_action} options={ACTIONS} onChange={(v) => props.api.setHotkey({ enabled: s().hotkey_enabled, action: v as HotkeyAction }).then(took, refused)} />
             </Show>
           </LRows>
         </LSection>

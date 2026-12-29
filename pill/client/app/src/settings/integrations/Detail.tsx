@@ -50,6 +50,9 @@ import { TriggerRoutineSheet } from "./TriggerRoutineSheet";
 import { StripeLinkWallet } from "./StripeLinkWallet";
 import { LINK_ID } from "./stripeLink";
 import { BrowserDetail } from "./BrowserDetail";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { colon } from "../commas";
 
 // ------------------------------------------------------------------ words (pure: the unit tests read them)
 
@@ -66,9 +69,9 @@ export const keepsEach = (e: Pick<Entry, "id" | "perMachine"> & Partial<Pick<Ent
  * signed in to again as any other is, never unlocked here: it unlocks per lease in Inbox (NI-W4).
  */
 export function againWords(e: Pick<Entry, "auth">): [fix: string, gone: string] {
-  if (e.auth === "local_permission") return ["Allow again", "Not allowed"];
-  if (e.auth === "extension_pair") return ["Pair again", "Not paired"];
-  return ["Sign in again", "Signed out"];
+  if (e.auth === "local_permission") return [t("settingsInline.setupSheet.allowAgain2"), t("settingsInline.catalog.notAllowed")];
+  if (e.auth === "extension_pair") return [t("settingsInline.catalog.pairAgain"), t("settingsInline.catalog.notPaired")];
+  return [t("settingsInline.deviceConnections.signAgain"), t("settingsInline.deviceConnections.signedOut")];
 }
 
 /**
@@ -80,10 +83,10 @@ export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow |
   const at = profileMachine(k, p);
   const m = machines.find((x) => x.id === at);
   const wrong = (detail: string, fault = true) => ({ word: fault ? STATUS_WORD.attention : STATUS_WORD.disconnected, fault, detail });
-  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return wrong("Not answering");
+  if (e.tier !== "remote" && m && m.heard !== false && !m.connected) return wrong(t("settingsInline.catalog.notAnswering"));
   if (p.auth_state === "expired") return wrong(againWords(e)[1]);
-  if (e.auth === "extension_pair" && online === false) return wrong("Not answering");
-  if (p.auth_state === "permission_revoked") return wrong("Not allowed");
+  if (e.auth === "extension_pair" && online === false) return wrong(t("settingsInline.catalog.notAnswering"));
+  if (p.auth_state === "permission_revoked") return wrong(t("settingsInline.catalog.notAllowed"));
   // Every other state the record keeps says itself (IH-1); only a profile signed in shows its level, a vault at rest
   // among them where it unlocks per lease.
   if (!(perLease && isLeaseVault(e)) && profileLocked(k, p)) return wrong(AUTH_STATE_WORD.locked, false);
@@ -93,7 +96,7 @@ export function profileState(e: Pick<Entry, "auth" | "tier">, k: ConnectionRow |
 }
 
 /** Reasons that are the one profile's own: with a single profile the word says it all, its name nothing more. */
-const ONE_PROFILE_SAYS: ReadonlySet<string> = new Set(["Signed out", "Not paired", "Not allowed", AUTH_STATE_WORD.missing_binary, AUTH_STATE_WORD.unreachable, AUTH_STATE_WORD.unchecked]);
+const ONE_PROFILE_SAYS = (): ReadonlySet<string> => new Set([t("settingsInline.deviceConnections.signedOut"), t("settingsInline.catalog.notPaired"), t("settingsInline.catalog.notAllowed"), AUTH_STATE_WORD.missing_binary, AUTH_STATE_WORD.unreachable, AUTH_STATE_WORD.unchecked]);
 
 /**
  * The line under Health's Status: why it is not connected, in a word or two ("Signed out"). Whose it is, and which machine,
@@ -102,7 +105,7 @@ const ONE_PROFILE_SAYS: ReadonlySet<string> = new Set(["Signed out", "Not paired
 export function healthDetailLine(h: Pick<Health, "word" | "status" | "why" | "line" | "facts">, profileCount: number): string | undefined {
   if (h.word === STATUS_WORD.connected) return undefined;
   if (h.line) return h.line;
-  if (h.status && (h.facts || (profileCount <= 1 && ONE_PROFILE_SAYS.has(h.status)))) return h.status;
+  if (h.status && (h.facts || (profileCount <= 1 && ONE_PROFILE_SAYS().has(h.status)))) return h.status;
   return statusHint(h) || undefined;
 }
 
@@ -135,13 +138,13 @@ export function entryLetsIn(e: Pick<Entry, "raw">, node: string, machines: reado
 /** Who may use an entry that only threads on its own machine use, in one sentence. */
 export function othersSays(e: Pick<Entry, "auth">, on: boolean, names: readonly string[]): string {
   const pair = e.auth === "extension_pair";
-  if (on) return pair ? "Agents on other machines and in cloud sandboxes use it through Pill. Your sign-ins never leave the browser." : `Agents on other machines and in cloud sandboxes use it through Pill. It always runs on ${said(names) || "its machine"}.`;
-  if (names.length === 1) return `Only threads on ${names[0]} can use it.`;
-  return pair ? "Only threads on a browser's own machine can use it." : "Only threads on a profile's own machine can use it.";
+  if (on) return pair ? t("settingsInline.detail.agentsOtherMachinesCloudSandboxes") : t("settingsInline.detail.agentsOtherMachinesCloudSandboxes2", { said: said(names) || t("settingsInline.git.machine") });
+  if (names.length === 1) return t("settingsInline.detail.onlyThreadsCanUse", { names: names[0]! });
+  return pair ? t("settingsInline.detail.onlyThreadsBrowsersOwnMachine") : t("settingsInline.detail.onlyThreadsProfilesOwnMachine");
 }
 
 /** A machine that keeps it, not listed yet before the machines have come: never named, never said to be gone. */
-export const UNHEARD_HOST = "its machine";
+export const UNHEARD_HOST = () => t("settingsInline.git.machine");
 
 /** Why a machine that keeps it shuts others out: `hostBlocked`'s reason, or `gone` where it is no longer listed. */
 export type ShutWhy = HostBlocked | "gone";
@@ -153,26 +156,26 @@ export type ShutWhy = HostBlocked | "gone";
  */
 export function othersCannot(e: Pick<Entry, "auth">, blocked: ReadonlyArray<{ name: string; why: ShutWhy }>, names: readonly string[]): string {
   // No machine keeps it yet: there is nothing to let other machines reach.
-  if (!blocked.length) return `Once a profile is on a machine, other machines can be let in here. ${othersSays(e, false, names)}`;
+  if (!blocked.length) return t("settingsInline.detail.onceProfileMachineOtherMachines", { othersSays: othersSays(e, false, names) });
   // "its machine" said once (r5, M5): two machines not listed yet, before the machines have come, are both that. Two
   // machines listed under one name stay two. The gone are counted, never named, so each counts.
   const of = (why: ShutWhy) =>
     blocked
       .filter((b) => b.why === why)
       .map((b) => b.name)
-      .filter((n, i, all) => n !== UNHEARD_HOST || all.indexOf(n) === i);
+      .filter((n, i, all) => n !== UNHEARD_HOST() || all.indexOf(n) === i);
   const lines: string[] = [];
   const gone = blocked.filter((b) => b.why === "gone").length;
-  if (gone) lines.push(gone === 1 ? "A machine that keeps it is gone, so other machines cannot be let in." : `${gone} machines that keep it are gone, so other machines cannot be let in.`);
+  if (gone) lines.push(gone === 1 ? t("settingsInline.detail.machineKeepsGoneSoOther") : t("settingsInline.detail.machinesKeepGoneSoOther", { gone }));
   const cannot = of("cannot");
-  if (cannot.length) lines.push(`${cap(said(cannot))} cannot hold calls from other machines in ${cannot.length === 1 ? "its" : "their"} own sandbox yet.`);
+  if (cannot.length) lines.push(t(cannot.length === 1 ? "settingsInline.detail.cannotHoldCallsOtherMachines.one" : "settingsInline.detail.cannotHoldCallsOtherMachines.many", { said: cap(said(cannot)) }));
   const offline = of("offline");
   if (offline.length) {
     const one = offline.length === 1;
-    lines.push(`${cap(said(offline))} ${one ? "is" : "are"} offline, so Pill cannot confirm whether ${one ? "it" : "they"} can hold calls from other machines yet.`);
+    lines.push(t(one ? "settingsInline.detail.offlineSoPillCannotConfirm.yes" : "settingsInline.detail.offlineSoPillCannotConfirm.no", { said: cap(said(offline)) }));
   }
   const unknown = of("unknown");
-  if (unknown.length) lines.push(`Pill has not heard yet whether ${said(unknown)} can hold calls from other machines.`);
+  if (unknown.length) lines.push(t("settingsInline.detail.pillHasNotHeardYet", { said: said(unknown) }));
   // No machine still listed keeps it (its one machine is gone): no "who may use it" to say.
   return names.length ? `${lines.join(" ")} ${othersSays(e, false, names)}` : lines.join(" ");
 }
@@ -189,15 +192,15 @@ export const othersOn = (k: Pick<ConnectionRow, "proxy_allowed"> | undefined): b
  * MCP server's on that machine through Pill's bridge (never sandboxed). Any other says only who can then reach it.
  */
 export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "local" | "raw">>, profiles: number): { title: string; lead: string } {
-  const need = `They still need access to ${profiles ? "a profile" : "it"}.`;
-  const how = e.raw?.runtime?.mode === "stdio_mcp" ? "on this machine through Pill" : "here through Pill, held in its sandbox";
+  const need = t(profiles ? "settingsInline.detail.theyStillNeedAccessProfile.yes" : "settingsInline.detail.theyStillNeedAccessProfile.no");
+  const how = e.raw?.runtime?.mode === "stdio_mcp" ? t("settingsInline.detail.machineThroughPill") : t("settingsInline.detail.hereThroughPillHeldSandbox");
   const lead =
     e.auth === "extension_pair"
-      ? "Agents that run on another machine or in a cloud sandbox can then work in these browsers, signed in as you. They still need access to a profile."
+      ? t("settingsInline.detail.agentsRunAnotherMachineCloud")
       : e.local
-        ? `${e.name} acts with this machine's own access. Agents that run on another machine or in a cloud sandbox can then use it ${how}. ${need}`
-        : `Agents that run on another machine or in a cloud sandbox can then use it through Pill. ${need}`;
-  return { title: `Let other machines use ${e.name}?`, lead };
+        ? t("settingsInline.detail.actsMachinesOwnAccessAgents", { name: e.name, how, need })
+        : t("settingsInline.detail.agentsRunAnotherMachineCloud2", { need });
+  return { title: t("settingsInline.detail.letOtherMachinesUse", { name: e.name }), lead };
 }
 
 /**
@@ -208,12 +211,12 @@ export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, 
  */
 export function moveSays(e: Pick<Entry, "name">, from: string, to: string, signs: number, along: readonly string[]): { title: string; lead: string } {
   const first = signs
-    ? `You sign in again on ${to}${signs > 1 ? ", once for each profile" : ""}. A sign-in is never copied between machines.`
+    ? t(signs > 1 ? "settingsInline.detail.signAgainOnceEachProfile.yes" : "settingsInline.detail.signAgainOnceEachProfile.no", { to })
     : from
-      ? `${e.name} is added to ${to} and removed from ${from}.`
+      ? t("settingsInline.detail.addedRemoved", { name: e.name, to, from })
       : "";
-  const more = along.length ? `${said(along, "integrations")} ${along.length === 1 ? "moves" : "move"} with it.` : "";
-  return { title: `Move ${e.name} to ${to}?`, lead: [first, more].filter(Boolean).join(" ") };
+  const more = along.length ? t(along.length === 1 ? "settingsInline.detail.moves.one" : "settingsInline.detail.moves.many", { said: said(along, "integrations") }) : "";
+  return { title: t("settingsInline.detail.move", { name: e.name, to }), lead: [first, more].filter(Boolean).join(" ") };
 }
 
 /**
@@ -224,12 +227,12 @@ export function moveSays(e: Pick<Entry, "name">, from: string, to: string, signs
 export function leaveSays(e: Pick<Entry, "auth" | "name" | "tier"> & Partial<Pick<Entry, "raw" | "setup">>, k: Pick<ConnectionRow, "way"> | undefined, profiles: ReadonlyArray<Pick<ProfileRow, "provider">>, host: string): { title: string; lead: string; ok: string } {
   const n = profiles.length;
   const signed = profiles.filter((p) => profileSignsIn(e, p, k)).length;
-  const verb = n ? "Disconnect" : "Remove";
+  const verb = n ? t("settingsInline.agentManagedSandboxes.disconnect2") : t("settingsInline.settings.remove3");
   let lead: string;
   if (e.auth === "extension_pair" && n)
-    lead = `${n === 1 ? `Its pairing is revoked on ${host}` : `Its ${n} pairings are revoked`}, and work agents have open there stops. The extension stays in ${n === 1 ? "the" : "each"} browser until you remove it there.`;
-  else if (signed) lead = `${signed === 1 ? "Its sign-in is" : `Its ${signed} sign-ins are`} removed from ${host}.`;
-  else lead = hostedByHub(e) ? "" : `This removes it from ${host}.`;
+    lead = t(n === 1 ? "settingsInline.detail.workAgentsHaveOpenThere.one" : "settingsInline.detail.workAgentsHaveOpenThere.many", { v: n === 1 ? t("settingsInline.detail.pairingRevoked", { host }) : t("settingsInline.detail.pairingsRevoked", { n }) });
+  else if (signed) lead = t("settingsInline.detail.removed", { v: signed === 1 ? t("settingsInline.detail.sign") : t("settingsInline.detail.signIns", { signed }), host });
+  else lead = hostedByHub(e) ? "" : t("settingsInline.detail.removes", { host });
   return { title: `${verb} ${e.name}?`, lead, ok: verb };
 }
 
@@ -239,18 +242,18 @@ export function leaveSays(e: Pick<Entry, "auth" | "name" | "tier"> & Partial<Pic
  * and a connection with no profile yet starts its first.
  */
 export function healthFix(e: Pick<Entry, "auth">, h: Health, profiles: readonly ProfileRow[]): { label: string; profile?: ProfileRow } | null {
-  if (!h.fix || h.fix === "Test connection") return null;
-  if (h.fix === "Sign in" || h.fix === "Pair" || h.fix === "Allow") {
+  if (!h.fix || h.fix === t("settingsInline.auth.testConnection")) return null;
+  if (h.fix === t("settingsInline.harnesses.sign2") || h.fix === t("settingsInline.catalog.pair") || h.fix === t("settingsInline.places.allow3")) {
     const open = profiles.filter((p) => authStateOf(p) === "unchecked");
     const first = open[0];
-    return { label: open.length > 1 ? `${h.fix}: ${first!.name}` : h.fix, ...(first ? { profile: first } : {}) };
+    return { label: open.length > 1 ? `${h.fix}${colon()}${first!.name}` : h.fix, ...(first ? { profile: first } : {}) };
   }
   const wrong = (p: ProfileRow) =>
-    h.fix === "Allow again" ? p.auth_state === "permission_revoked" : p.auth_state === "expired";
+    h.fix === t("settingsInline.setupSheet.allowAgain2") ? p.auth_state === "permission_revoked" : p.auth_state === "expired";
   const out = profiles.filter(wrong);
   const first = out[0] ?? profiles[0];
-  const fix = h.fix === "Allow again" ? "Allow again" : againWords(e)[0];
-  return { label: out.length > 1 ? `${fix.replace(/ again$/, "")}: ${first!.name}` : fix, profile: first };
+  const fix = h.fix === t("settingsInline.setupSheet.allowAgain2") ? t("settingsInline.setupSheet.allowAgain2") : againWords(e)[0];
+  return { label: out.length > 1 ? `${fix.replace(/ again$/, "")}${colon()}${first!.name}` : fix, profile: first };
 }
 
 /** "Last checked" on an integration's page: the newest check of any profile, the connection's, or this screen's test. */
@@ -265,20 +268,20 @@ export function lastCheckedOf(integration: string, k: Pick<ConnectionRow, "last_
 export function lastErrorOf(profiles: readonly ProfileRow[]): { name: string; text: string; details: string } | null {
   const p = failingProfile(profiles);
   if (!p) return null;
-  return { name: profiles.length > 1 ? `Last error: ${p.name}` : "Last error", text: healthError(p), details: healthErrorDetails(p) };
+  return { name: profiles.length > 1 ? t("settingsInline.detail.lastError", { name: p.name }) : t("settingsInline.detail.lastError2"), text: healthError(p), details: healthErrorDetails(p) };
 }
 
 /** What a test of every profile said, as a toast: passed, or the profiles that did not, or the hub's one reason. */
 export function testedSays(tried: readonly ProfileRow[], failed: ReadonlyArray<{ profile: ProfileRow; reason: string }>): { text: string; fault: boolean } {
-  if (!failed.length) return { text: "Test passed", fault: false };
-  if (tried.length > 1) return { text: `Test failed: ${said(failed.map((f) => f.profile.name), "profiles")}`, fault: true };
-  return { text: plainWords(failed[0]!.reason, "Test failed") || "Test failed", fault: true };
+  if (!failed.length) return { text: t("settingsInline.detail.testPassed"), fault: false };
+  if (tried.length > 1) return { text: t("settingsInline.detail.testFailed", { said: said(failed.map((f) => f.profile.name), "profiles") }), fault: true };
+  return { text: plainWords(failed[0]!.reason, t("settingsInline.detail.testFailed2")) || t("settingsInline.detail.testFailed2"), fault: true };
 }
 
 /** A stretch of time: "42 minutes", "2 hours". */
 export function span(ms: number): string {
   const m = Math.max(1, Math.round(ms / 60_000));
-  return m < 90 ? count(m, "minute") : count(Math.round(m / 60), "hour");
+  return m < 90 ? t(m === 1 ? "settingsInline.detail.minutes.one" : "settingsInline.detail.minutes.many", { n: m }) : t(Math.round(m / 60) === 1 ? "settingsInline.nodeStorageModel.hours.one" : "settingsInline.nodeStorageModel.hours.many", { n: Math.round(m / 60) });
 }
 
 /** Whether a vault stands open for a time its connection kept: not run out, and no profile of it locked. */
@@ -294,18 +297,18 @@ export function endsOf(e: Pick<Entry, "id">, k: Pick<ConnectionRow, "vault_state
   const out: Fact[] = [];
   const v = k?.vault_state;
   if (v?.state === "unlocked" && vaultStandsOpen(k, profiles, now))
-    out.push(v.until_ms ? { name: "Auto-lock", value: `In ${span(v.until_ms - now)}` } : { name: "Auto-lock", value: "Off" });
+    out.push(v.until_ms ? { name: t("settingsInline.detail.autoLock"), value: t("settingsInline.detail.in", { span: span(v.until_ms - now) }) } : { name: t("settingsInline.detail.autoLock"), value: t("settingsInline.advancedWords.off") });
   const once = grants.filter((g) => g.integration_id === e.id && g.expires_at > now && (!g.profile || profiles.some((p) => p.id === g.profile)));
   if (once.length) {
     const left = span(Math.min(...once.map((g) => g.expires_at)) - now);
     const threads = new Set(once.map((g) => g.thread)).size;
-    out.push(threads > 1 ? { name: "One-time access", line: count(threads, "thread"), value: `First expires in ${left}` } : { name: "One-time access", value: `Expires in ${left}` });
+    out.push(threads > 1 ? { name: t("settingsInline.detail.oneTimeAccess"), line: t(threads === 1 ? "settingsInline.places.threads3.one" : "settingsInline.places.threads3.many", { n: threads }), value: t("settingsInline.detail.firstExpires", { left }) } : { name: t("settingsInline.detail.oneTimeAccess"), value: t("settingsInline.detail.expires", { left }) });
   }
   return out;
 }
 
 /** The stores an extension comes from, as the end of a sentence: "the Chrome Web Store or Edge Add-ons". */
-export const storesSay = (e: Pick<Entry, "setup">): string => [...new Set((e.setup.extension_pair?.stores ?? []).map((q) => q.label))].map((l, i) => (i ? l : `the ${l}`)).join(" or ");
+export const storesSay = (e: Pick<Entry, "setup">): string => [...new Set((e.setup.extension_pair?.stores ?? []).map((q) => q.label))].map((l, i) => (i ? l : t("settingsInline.detail.the", { l }))).join(t("settingsInline.catalog.or"));
 
 /** The integrations a tool signs in for: the connected ones whose sign-in needs it (Web Browser for Slack and Uber). */
 export function leaning(catalog: readonly Entry[], e: Pick<Entry, "id" | "manifestId">, connections: readonly ConnectionRow[]): Entry[] {
@@ -323,8 +326,8 @@ export type StopGroup = Stop & { items: string[] };
 
 /** The places that lose it and the routines that stop with it, as every confirm here says them. */
 export const stopsWith = (places: string[], routines: string[]): StopGroup[] => [
-  { name: "Places", items: places, note: "Access removed" },
-  { name: "Routines", items: routines, note: "Won't run" },
+  { name: t("settingsInline.places.places"), items: places, note: t("settingsInline.detail.accessRemoved") },
+  { name: t("settingsInline.detail.routines"), items: routines, note: t("settingsInline.detail.wontRun") },
 ];
 
 /** The names of the routines `wakesOf` found. */
@@ -334,8 +337,8 @@ export const wokenNames = (wakes: ReadonlyArray<{ routine: Row }>): string[] => 
 export function StopsRows(props: { groups: readonly StopGroup[] }): JSX.Element {
   const shown = () => props.groups.filter((g) => g.items.length);
   return (
-    <Show when={shown().length} fallback={<p class="us-none">Nothing uses it now.</p>}>
-      <ul class="us-rows us-stops" aria-label="What stops">
+    <Show when={shown().length} fallback={<p class="us-none">{t("settingsInline.detail.nothingUsesNow")}</p>}>
+      <ul class="us-rows us-stops" aria-label={t("settingsInline.detail.whatStops")}>
         <For each={shown()}>
           {(g) => (
             <li>
@@ -386,37 +389,37 @@ export function WhatRuns(props: { entry: Entry; k?: ConnectionRow; profiles?: re
   const ext = () => (e().auth === "extension_pair" ? e().setup.extension_pair : undefined);
   /** Another tool the page's entry runs too (Dia's, under Your Browser): its own rows, after the entry's. */
   const also = () => props.also ?? [];
-  const alsoRow = (x: Entry) => <LRow name={`Tool for ${x.name.replace(/ Browser$/, "")}`} line={x.runs.by ? `By ${x.runs.by}` : undefined} end={<ToolSays entry={x} />} />;
+  const alsoRow = (x: Entry) => <LRow find={`Tool for ${x.name.replace(/ Browser$/, "")}`} name={t("settingsInline.setupKinds.tool2", { name: x.name.replace(/ Browser$/, "") })} line={x.runs.by ? t("settingsInline.detail.by", { by: x.runs.by }) : undefined} end={<ToolSays entry={x} />} />;
   const ver = () => versionSays(e());
   const server = () => serverRow(e(), props.profiles);
   return (
-    <LSection name="What runs" id="int-runs">
+    <LSection find="What runs" name={t("settingsInline.detail.whatRuns")} id="int-runs">
       <Show
         when={e().tier !== "remote"}
         fallback={
-          <LRows label="What runs">
+          <LRows label={t("settingsInline.detail.whatRuns")}>
             {/* Where it runs, never who runs it: an integration's name is not always its operator's (Frame.io is Adobe's). */}
-            <Show when={server().address} fallback={<LRow name="Server" value={server().says} />}>
-              <LRow name="Server" end={<code title={server().says}>{server().says}</code>} />
+            <Show when={server().address} fallback={<LRow find="Server" name={t("settingsInline.git.server")} value={server().says} />}>
+              <LRow find="Server" name={t("settingsInline.git.server")} end={<code title={server().says}>{server().says}</code>} />
             </Show>
             <Show when={props.profiles?.some((p) => profileSignsIn(e(), p, props.k))}>
-              <LRow name="Sign-in kept on" value={hubName(machines())} />
+              <LRow find="Sign-in kept on" name={t("settingsInline.setupSheet.signKept")} value={hubName(machines())} />
             </Show>
-            <LRow name="Source" value="Pill cannot inspect it" />
+            <LRow find="Source" name={t("settingsInline.harnesses.source")} value={t("settingsInline.detail.cannotInspect")} />
           </LRows>
         }
       >
-        <LRows label="What runs">
-          <LRow name="Tool" line={e().runs.by ? `By ${e().runs.by}` : undefined} end={<ToolSays entry={e()} />} />
+        <LRows label={t("settingsInline.detail.whatRuns")}>
+          <LRow find="Tool" name={t("settingsInline.setupKinds.tool")} line={e().runs.by ? t("settingsInline.detail.by", { by: e().runs.by! }) : undefined} end={<ToolSays entry={e()} />} />
           <Show when={ext()}>
-            {(x) => <LRow name="Extension" line={`${x().extension_name ? `${x().extension_name}, from` : "From"} ${storesSay(e())}`} value="Updated by the browser" />}
+            {(x) => <LRow find="Extension" name={t("settingsInline.detail.extension")} line={`${x().extension_name ? t("settingsInline.detail.from", { extensionName: x().extension_name! }) : t("settingsInline.detail.from2")} ${storesSay(e())}`} value={t("settingsInline.detail.updatedByBrowser")} />}
           </Show>
           <For each={[...also()]} keyed={(x) => x.id}>
             {(x) => alsoRow(x())}
           </For>
-          <LRow name="Source" value={[...new Set([e(), ...also()].map(licenseSays))].join("; ")} />
-          <LRow name="Version" line={ver().line} value={ver().value} />
-          <Show when={need()}>{(n) => <LRow name="Signs in with" value={n().name} onOpen={() => props.go("integrations", [n().id])} />}</Show>
+          <LRow find="Source" name={t("settingsInline.harnesses.source")} value={[...new Set([e(), ...also()].map(licenseSays))].join("; ")} />
+          <LRow find="Version" name={t("settingsInline.updates.version")} line={ver().line} value={ver().value} />
+          <Show when={need()}>{(n) => <LRow find="Signs in with" name={t("settingsInline.git.signs")} value={n().name} onOpen={() => props.go("integrations", [n().id])} />}</Show>
         </LRows>
       </Show>
     </LSection>
@@ -433,7 +436,7 @@ function LegacyGit(props: { entry: Entry; profiles: readonly ProfileRow[]; go: G
   };
   return (
     <For each={waiting()} keyed={(g) => str(g.id)}>
-      {(g) => <LRow name={gitLabel(g())} line="From Git settings" onOpen={() => props.go("integrations", ["git", str(g().id)])} detailKey={`git:${str(g().id)}`} />}
+      {(g) => <LRow name={gitLabel(g())} line={t("settingsInline.detail.gitSettings")} onOpen={() => props.go("integrations", ["git", str(g().id)])} detailKey={`git:${str(g().id)}`} />}
     </For>
   );
 }
@@ -450,7 +453,7 @@ export function IntegrationDetail(props: { id: string; go: GoTo }): JSX.Element 
       when={entry()}
       fallback={
         <LPage>
-          <LEmpty text="Nothing at this address" />
+          <LEmpty text={t("settingsInline.settings.nothingAddress")} />
         </LPage>
       }
     >
@@ -498,24 +501,24 @@ export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }
     <LPage>
       <Head entry={e()} go={props.go} act={can()}>
         <Btn kind="pri" class="um-int-connect" onClick={() => openSetup({ integration: e().id })}>
-          {e().auth === "none" ? `Add ${e().name}` : "Connect"}
+          {e().auth === "none" ? t("settingsInline.deviceConnections.add", { name: e().name }) : t("settingsInline.pillRouter.connect")}
         </Btn>
       </Head>
       {/* Before the machines have come, none is said to be missing. */}
       <Show when={machines.loaded() && !can()}>
         <p class="u-note fault um-int-stuck">
           <Ic i="i-fault" class="u-ic" />
-          <span>{`${e().name} needs ${needs(e())} that is connected. None is.`}</span>
+          <span>{t("settingsInline.setupSheet.needsScreenConnectedNone.no", { name: e().name, needs: needs(e()) })}</span>
         </p>
         <LActs>
-          <Btn onClick={() => props.go("places")}>Add a machine</Btn>
+          <Btn onClick={() => props.go("places")}>{t("settingsInline.setupSheet.addMachine")}</Btn>
         </LActs>
       </Show>
       <Show when={isGitForge(e().id)}>
         <LegacySection entry={e()} profiles={profilesOf(rows.profiles(), e().id)} go={props.go} />
       </Show>
       <Show when={guided(e())}>
-        <LSection name="Setup" id="int-setup">
+        <LSection find="Setup" name={t("settingsInline.places.setup")} id="int-setup">
           <SetupGuide entry={e()} />
           {/* A browser of its own backend (Dia) asks for more than an extension: what, and its steps, under the entry's. */}
           <For each={(props.also ?? []).filter((x) => guided(x))} keyed={(x) => x.id}>
@@ -524,8 +527,8 @@ export function Offer(props: { entry: Entry; go: GoTo; also?: readonly Entry[] }
         </LSection>
       </Show>
       <Show when={triggersHere(e()).length}>
-        <LSection name="Triggers" id="int-triggers">
-          <LRows label="Triggers">
+        <LSection find="Triggers" name={t("settingsInline.detail.triggers")} id="int-triggers">
+          <LRows label={t("settingsInline.detail.triggers")}>
             <For each={triggersHere(e())} keyed={(t) => t.id}>
               {(t) => <LRow name={t().name} value={howSays(t())} />}
             </For>
@@ -543,8 +546,8 @@ function LegacySection(props: { entry: Entry; profiles: readonly ProfileRow[]; g
   const any = () => git.accounts().some((g) => str(g.forge) === props.entry.id && !props.profiles.some((p) => p.git_config?.legacy_git_account === str(g.id)));
   return (
     <Show when={any()}>
-      <LSection name="Profiles" id="int-profiles">
-        <LRows label="Profiles">
+      <LSection find="Profiles" name={t("settingsInline.detail.profiles")} id="int-profiles">
+        <LRows label={t("settingsInline.detail.profiles")}>
           <LegacyGit entry={props.entry} profiles={props.profiles} go={props.go} />
         </LRows>
       </LSection>
@@ -583,7 +586,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
       <Show when={e().id === LINK_ID}>
         <StripeLinkWallet k={props.k} profiles={profiles()} />
       </Show>
-      <LSection name="Access" id="int-access">
+      <LSection find="Access" name={t("settingsInline.detailParts.access")} id="int-access">
         <AccessRows
           of={e().name}
           places={places()}
@@ -597,8 +600,8 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
         />
       </LSection>
       <Show when={along().length}>
-        <LSection name="Signs in for" id="int-leans">
-          <LRows label="Signs in for">
+        <LSection find="Signs in for" name={t("settingsInline.detail.signs")} id="int-leans">
+          <LRows label={t("settingsInline.detail.signs")}>
             <For each={along()} keyed={(x) => x.id}>
               {(x) => {
                 const k = () => connectionOf(rows.connections(), x().id);
@@ -615,24 +618,24 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
         <RunsOn entry={e()} k={props.k} profiles={profiles()} along={along()} />
       </Show>
       <Show when={triggersHere(e()).length}>
-        <LSection name="Triggers" id="int-triggers">
-          <LRows label="Triggers">
+        <LSection find="Triggers" name={t("settingsInline.detail.triggers")} id="int-triggers">
+          <LRows label={t("settingsInline.detail.triggers")}>
             <For each={triggersHere(e())} keyed={(t) => t.id}>
-              {(t) => (
+              {(one) => (
                 <LRow
-                  name={t().name}
-                  line={howSays(t())}
+                  name={one().name}
+                  line={howSays(one())}
                   end={
                     // No trigger runs yet (Wave C): no "Create routine" that could only make a routine that never wakes.
                     !triggerRuntime() ? undefined : <Btn
-                      aria-label={`Create routine: ${t().name}`}
+                      aria-label={t("settingsInline.detail.createRoutine", { name: one().name })}
                       aria-haspopup="dialog"
                       onClick={() => {
-                        setTrigger(t());
+                        setTrigger(one());
                         setRoutineOpen(true);
                       }}
                     >
-                      Create routine
+                      {t("settingsInline.detail.createRoutine2")}
                     </Btn>
                   }
                 />
@@ -641,17 +644,17 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
           </LRows>
           {/* Never beside a routine one of them already wakes (What they wake, just below): an agent can make one. */}
           <Show when={!triggerRuntime() && !wakes().length}>
-            <p class="um-int-say um-int-after">{`Pill cannot start routines from ${e().name}'s triggers yet.`}</p>
+            <p class="um-int-say um-int-after">{t("settingsInline.detail.pillCannotStartRoutinesS", { name: e().name })}</p>
           </Show>
         </LSection>
       </Show>
       <Show when={wakes().length}>
-        <LSection name="What they wake" id="int-wakes">
-          <LRows label="What they wake">
+        <LSection find="What they wake" name={t("settingsInline.detail.whatTheyWake")} id="int-wakes">
+          <LRows label={t("settingsInline.detail.whatTheyWake")}>
             <For each={wakes()} keyed={(w) => str(w.routine.id)}>
               {(w) => (
                 <LRow
-                  name={str(w().routine.name) || "A routine"}
+                  find={str(w().routine.name) || "A routine"} name={str(w().routine.name) || t("settingsInline.detail.routine")}
                   line={w().trigger?.name}
                   value={places().find((pl) => pl.key === w().place)?.name}
                 />
@@ -677,7 +680,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
 export async function lockVaults(profiles: readonly Pick<ProfileRow, "id">[]): Promise<{ ok: true } | { ok: false; why: string }> {
   const answers = await Promise.all(profiles.map((p) => secretLeaseLock({ vault_profile_id: p.id })));
   const refused = answers.find((a) => !a.ok);
-  return refused && !refused.ok ? { ok: false, why: plainWords(refused.reason, "Not locked") || "Not locked" } : { ok: true };
+  return refused && !refused.ok ? { ok: false, why: plainWords(refused.reason, t("settingsInline.detail.notLocked")) || t("settingsInline.detail.notLocked") } : { ok: true };
 }
 
 /** How long a vault still stands open for a lease in Inbox (`4:32`), moving once a second while it does; none: locked. */
@@ -716,7 +719,7 @@ export function VaultRow(props: { integration: string; profiles: readonly Pick<P
   };
   return (
     <LRow
-      name="Vault"
+      find="Vault" name={t("settingsInline.detail.vault")}
       class="um-int-vault"
       line={left() ? undefined : VAULT_LOCKED.how}
       value={
@@ -743,9 +746,9 @@ export function VaultRow(props: { integration: string; profiles: readonly Pick<P
       }
       end={
         <button type="button" class="u-btn um-int-lock" aria-busy={busy() ? "true" : undefined} disabled={busy() || !props.profiles.length} onClick={() => void lockNow()}>
-          <span class="um-int-lock-w">Lock now</span>
+          <span class="um-int-lock-w">{t("settingsInline.detail.lockNow")}</span>
           <Show when={busy()}>
-            <Spin label="Locking" />
+            <Spin label={t("settingsInline.detail.locking")} />
           </Show>
         </button>
       }
@@ -783,30 +786,30 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
     const f = fix();
     if (f) return { label: f.label, onPress: () => openSetup({ integration: props.entry.id, again: f.profile?.id }) };
     if (!props.profiles.length) return undefined;
-    return { label: "Test connection", busy: testing() ? "Testing" : undefined, onPress: () => void test() };
+    return { label: t("settingsInline.auth.testConnection"), busy: testing() ? t("settingsInline.deviceConnections.testing") : undefined, onPress: () => void test() };
   };
   /** Unchecked, with the sign-in as the section's action: Test connection stays on the Status row, for one that is fine. */
   const testToo = () => props.h.status === AUTH_STATE_WORD.unchecked && !!fix() && props.profiles.length > 0;
   const err = () => lastErrorOf(props.profiles);
   return (
-    <LSection name="Health" id="int-health" action={action()}>
-      <LRows label="Health">
+    <LSection find="Health" name={t("settingsInline.detail.health")} id="int-health" action={action()}>
+      <LRows label={t("settingsInline.detail.health")}>
         <LRow
-          name="Status"
+          find="Status" name={t("settingsInline.updates.status")}
           line={healthDetailLine(props.h, props.profiles.length)}
-          value={testing() ? <Spin label="Testing" /> : props.h.word}
+          value={testing() ? <Spin label={t("settingsInline.deviceConnections.testing")} /> : props.h.word}
           fault={!testing() && props.h.fault}
           end={
             testToo() && !testing() ? (
               <button type="button" class="u-btn" onClick={() => void test()}>
-                Test connection
+                {t("settingsInline.auth.testConnection")}
               </button>
             ) : undefined
           }
         />
         <FactRows facts={props.h.facts ?? []} />
         <Show when={props.profiles.length}>
-          <LRow name="Last checked" value={testing() ? undefined : lastCheckedOf(props.entry.id, props.k, props.profiles)} />
+          <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={testing() ? undefined : lastCheckedOf(props.entry.id, props.k, props.profiles)} />
         </Show>
         <Show when={err()}>
           {(e) => (
@@ -820,7 +823,7 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
         <Show when={vault() && !open()}>
           <VaultRow integration={props.entry.id} profiles={props.profiles} />
         </Show>
-        <Show when={accessLevelSays(props.entry, props.profiles)}>{(l) => <LRow name="Access level" value={l()} />}</Show>
+        <Show when={accessLevelSays(props.entry, props.profiles)}>{(l) => <LRow find="Access level" name={t("settingsInline.detail.accessLevel")} value={l()} />}</Show>
         <Show when={autoReauthEligible(props.entry)}>
           <AutoReauthSwitch entry={props.entry} />
         </Show>
@@ -831,10 +834,10 @@ function HealthSection(props: { entry: Entry; k: ConnectionRow; profiles: readon
 
 /** The words of Assistant auto re-sign-in, the same on the integration's page and a profile's. */
 export const AUTO_REAUTH = {
-  name: "Assistant auto re-sign-in",
-  all: "Workspace standing rule",
-  some: "Some profiles",
-  help: (name: string) => `Your assistant signs ${name} in again when it signs out, then tests it. Off: one ask in Inbox.`,
+  get name() { return t("settingsInline.detail.assistantAutoReSign"); },
+  get all() { return t("settingsInline.detail.workspaceStandingRule"); },
+  get some() { return t("settingsInline.detail.someProfiles"); },
+  help: (name: string) => t("settingsInline.detail.assistantSignsAgainWhenSigns", { name }),
 } as const;
 
 /** The switch's line: what is on, the whole integration or some profiles alone; none while off. */
@@ -905,15 +908,15 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
     noteTested(props.entry.id, mute.map(browserIdOf), Date.now(), tried.map(browserIdOf).filter(Boolean));
     setTesting(false);
     refocus();
-    if (mute.length) toast({ text: `${said(mute.map((p) => p.name), "browsers")} did not answer`, tone: "fault" });
-    else if (why) toast({ text: plainWords(why.trim(), "Not tested") || "Not tested", tone: "fault" });
-    else toast(`${said(tried.map((p) => p.name), "browsers")} answered`);
+    if (mute.length) toast({ text: t("settingsInline.detail.didNotAnswer", { said: said(mute.map((p) => p.name), "browsers") }), tone: "fault" });
+    else if (why) toast({ text: plainWords(why.trim(), t("settingsInline.auth.notTested")) || t("settingsInline.auth.notTested"), tone: "fault" });
+    else toast(t("settingsInline.detail.answered", { said: said(tried.map((p) => p.name), "browsers") }));
   };
   const action = () => {
     if (testing()) return undefined;
     const o = out();
-    if (o.length) return { label: o.length > 1 ? `Pair: ${o[0]!.name}` : "Pair again", onPress: () => openSetup({ integration: props.entry.id, again: o[0]!.id }) };
-    if (props.profiles.length) return { label: "Test connection", onPress: () => void test() };
+    if (o.length) return { label: o.length > 1 ? t("settingsInline.detail.pair", { name: o[0]!.name }) : t("settingsInline.catalog.pairAgain"), onPress: () => openSetup({ integration: props.entry.id, again: o[0]!.id }) };
+    if (props.profiles.length) return { label: t("settingsInline.auth.testConnection"), onPress: () => void test() };
     return undefined;
   };
   const checked = () => {
@@ -921,16 +924,16 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
     return lastCheckedOf(props.entry.id, props.k, props.profiles);
   };
   return (
-    <LSection name="Health" id="int-health" action={action()}>
-      <LRows label="Health">
+    <LSection find="Health" name={t("settingsInline.detail.health")} id="int-health" action={action()}>
+      <LRows label={t("settingsInline.detail.health")}>
         <LRow
-          name="Status"
+          find="Status" name={t("settingsInline.updates.status")}
           line={testing() ? undefined : healthDetailLine(props.h, props.profiles.length)}
-          value={testing() ? <Spin label="Testing" /> : props.h.word}
+          value={testing() ? <Spin label={t("settingsInline.deviceConnections.testing")} /> : props.h.word}
           fault={!testing() && props.h.fault}
         />
         <FactRows facts={props.h.facts ?? []} />
-        <LRow name="Last checked" value={testing() ? undefined : checked()} />
+        <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={testing() ? undefined : checked()} />
         <Show when={!testing() && lastErrorOf(props.profiles)}>
           {(e) => (
             <>
@@ -940,7 +943,7 @@ function PairHealth(props: { entry: Entry; k: ConnectionRow; profiles: readonly 
           )}
         </Show>
         <FactRows facts={endsOf(props.entry, props.k, props.profiles, rows.grants())} />
-        <Show when={accessLevelSays(props.entry, props.profiles)}>{(l) => <LRow name="Access level" value={l()} />}</Show>
+        <Show when={accessLevelSays(props.entry, props.profiles)}>{(l) => <LRow find="Access level" name={t("settingsInline.detail.accessLevel")} value={l()} />}</Show>
       </LRows>
     </LSection>
   );
@@ -962,7 +965,7 @@ function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: read
   const action = () =>
     can()
       ? {
-          label: pair() ? "Pair another browser" : "New profile",
+          label: pair() ? t("settingsInline.setupSheet.pairAnotherBrowser") : t("settingsInline.detail.newProfile"),
           // Both add a profile: the phone's row keeps its plus for "Pair another browser" too.
           add: true,
           onPress: () => openSetup(pair() ? { integration: props.entry.id, stage: "working" } : { integration: props.entry.id }),
@@ -971,8 +974,8 @@ function ProfilesSection(props: { entry: Entry; k: ConnectionRow; profiles: read
   const line = (p: ProfileRow) => (each() ? machineUnder(p.name, machineName(machines(), profileMachine(props.k, p))) : [who(p), p.host].filter(Boolean).join(" on "));
   return (
     <Show when={props.profiles.length || legacy()}>
-      <LSection name="Profiles" id="int-profiles" action={action()}>
-        <LRows label="Profiles">
+      <LSection find="Profiles" name={t("settingsInline.detail.profiles")} id="int-profiles" action={action()}>
+        <LRows label={t("settingsInline.detail.profiles")}>
           <For each={[...props.profiles]} keyed={(p) => p.id}>
             {(p) => {
               const s = () => profileState(props.entry, props.k, p(), machines(), browserOnline(props.entry.id, p()), hasFeature("vault_lease"));
@@ -992,7 +995,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
   const catalog = useCatalog();
   const e = () => props.entry;
   // No machine named at all is said as that, never as one gone.
-  const here = () => (props.k.default_node_id ? machineName(machines(), props.k.default_node_id) : "No machine yet");
+  const here = () => (props.k.default_node_id ? machineName(machines(), props.k.default_node_id) : t("settingsInline.detail.noMachineYet"));
   /** The same, inside a sentence. */
   const hereIn = () => machineIn(machines(), props.k.default_node_id);
   const hosts = () => hostsOf(e(), props.k, props.profiles);
@@ -1007,9 +1010,9 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
     setAskBusy(true);
     const a = await updateConnection({ connection: props.k.id, proxy_allowed: true });
     setAskBusy(false);
-    if (!a.ok) return void setAskWhy(whySays(a.reason, "Not allowed"));
+    if (!a.ok) return void setAskWhy(whySays(a.reason, t("settingsInline.detail.notAllowed")));
     setAsking(false);
-    toast("Other machines can use it");
+    toast(t("settingsInline.detail.otherMachinesCanUse"));
   };
   const flip = async (on: boolean) => {
     // Turning it on asks first, and the switch stays off until it is agreed; turning it off holds at once.
@@ -1051,9 +1054,9 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
     setMoveBusy(true);
     const a = await updateConnection({ connection: props.k.id, default_node: to });
     setMoveBusy(false);
-    if (!a.ok) return void setMoveWhy(whySays(a.reason, "Not moved"));
+    if (!a.ok) return void setMoveWhy(whySays(a.reason, t("settingsInline.sandboxes.notMoved")));
     setMoving(null);
-    toast(`${e().name} moved to ${machineIn(machines(), to)}`);
+    toast(t("settingsInline.detail.moved", { name: e().name, machineIn: machineIn(machines(), to) }));
   };
 
   // Who else may use it is the owner's switch on every entry a machine runs, a machine's own (Docker, Dia) included: on
@@ -1067,23 +1070,23 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
       const m = machines().find((x) => x.id === id);
       // Gone only once the machines have come; before then an unlisted machine is "its machine", never one gone.
       const gone = !m && machines.loaded();
-      return { name: m?.name ?? (gone ? machineIn(machines(), id) : UNHEARD_HOST), why: gone ? ("gone" as const) : hostBlocked(nodeCapabilities(id), hostConnected(m)) };
+      return { name: m?.name ?? (gone ? machineIn(machines(), id) : UNHEARD_HOST()), why: gone ? ("gone" as const) : hostBlocked(nodeCapabilities(id), hostConnected(m)) };
     });
   // The machines still listed that keep it: one that is gone is never named in "Only threads on …".
   const listed = () => hosts().flatMap((id) => machines().find((m) => m.id === id)?.name ?? []);
   const othersLine = () => (gate().open ? othersSays(e(), on(), names()) : othersCannot(e(), blocked(), listed()));
-  const Others = () => <LSwitch name="Other machines and sandboxes" checked={on()} disabled={!gate().open && !on()} onChange={flip} />;
+  const Others = () => <LSwitch find="Other machines and sandboxes" name={t("settingsInline.setupSheet.otherMachinesSandboxes")} checked={on()} disabled={!gate().open && !on()} onChange={flip} />;
   // One of several under one page's Runs on (Your Browser's extension, and Dia): its row alone, named by its browsers,
   // with who may use it under the name.
   if (props.as !== undefined)
     return (
       <>
-        <LSwitch name={props.as} line={gate().open ? "Other machines and sandboxes" : `Other machines and sandboxes. ${othersCannot(e(), blocked(), [])}`} checked={on()} disabled={!gate().open && !on()} onChange={flip} />
+        <LSwitch name={props.as} line={gate().open ? t("settingsInline.setupSheet.otherMachinesSandboxes") : t("settingsInline.detail.otherMachinesSandboxes", { othersCannot: othersCannot(e(), blocked(), []) })} checked={on()} disabled={!gate().open && !on()} onChange={flip} />
         <Confirm
           open={asking()}
-          title={`Let other machines use ${browsersIn(props.as)}?`}
+          title={t("settingsInline.detail.letOtherMachinesUse2", { browsersIn: browsersIn(props.as) })}
           lead={othersAsk(e(), props.profiles.length).lead}
-          ok="Allow"
+          ok={t("settingsInline.places.allow3")}
           busy={askBusy()}
           why={askWhy()}
           onOk={() => void allow()}
@@ -1093,18 +1096,18 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
     );
 
   return (
-    <LSection name="Runs on" id="int-host">
+    <LSection find="Runs on" name={t("settingsInline.channels.runs")} id="int-host">
       <Show
         when={keepsEach(e())}
         fallback={
           <>
-            <LRows label="Runs on">
+            <LRows label={t("settingsInline.channels.runs")}>
               <Show
                 when={!e().local && !tied() && options().length > 1}
-                fallback={<LRow name="Machine" line={tied() ? `Moves with ${need()!.name}` : undefined} value={here()} />}
+                fallback={<LRow find="Machine" name={t("settingsInline.projectPage.machine")} line={tied() ? t("settingsInline.detail.moves2", { name: need()!.name }) : undefined} value={here()} />}
               >
                 <LChoice
-                  name="Machine"
+                  find="Machine" name={t("settingsInline.projectPage.machine")}
                   value={props.k.default_node_id ?? ""}
                   options={options()}
                   onChange={(to) => {
@@ -1123,7 +1126,7 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
           </>
         }
       >
-        <LRows label="Runs on">
+        <LRows label={t("settingsInline.channels.runs")}>
           <Others />
         </LRows>
         <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
@@ -1132,13 +1135,13 @@ export function RunsOn(props: { entry: Entry; k: ConnectionRow; profiles: readon
         open={asking()}
         title={othersAsk(e(), props.profiles.length).title}
         lead={othersAsk(e(), props.profiles.length).lead}
-        ok="Allow"
+        ok={t("settingsInline.places.allow3")}
         busy={askBusy()}
         why={askWhy()}
         onOk={() => void allow()}
         onCancel={() => setAsking(false)}
       />
-      <Confirm open={!!moving()} title={asked().title} lead={asked().lead} ok="Move" busy={moveBusy()} why={moveWhy()} onOk={() => void move()} onCancel={() => setMoving(null)} />
+      <Confirm open={!!moving()} title={asked().title} lead={asked().lead} ok={t("settingsInline.detail.move2")} busy={moveBusy()} why={moveWhy()} onOk={() => void move()} onCancel={() => setMoving(null)} />
     </LSection>
   );
 }
@@ -1160,7 +1163,7 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
   };
   const says = () => leaveSays(props.entry, props.k, props.profiles, host());
   const groups = () => [
-    { name: "Integrations", items: props.along.map((x) => x.name) },
+    { name: t("settingsInline.projectParts.integrations"), items: props.along.map((x) => x.name) },
     ...stopsWith(placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name), [...props.wakes]),
   ];
   const late = lateAnswer({ id: () => refusedId(props.entry.id), open: asking });
@@ -1176,13 +1179,13 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
     const still = stayed();
     setBusy(false);
     if (!a.ok) {
-      setWhy(whySays(a.reason, signed ? "Not disconnected" : "Not removed"));
-      return late.refused([k.id], refusedToast(signed ? `${entry.name} did not disconnect.` : `${entry.name} not removed.`, plainWords(a.reason, "")));
+      setWhy(whySays(a.reason, signed ? t("settingsInline.agentManagedSandboxes.notDisconnected") : t("settingsInline.places.notRemoved")));
+      return late.refused([k.id], refusedToast(signed ? t("settingsInline.browserDetail.didNotDisconnect2", { name: entry.name }) : t("settingsInline.detail.notRemoved", { name: entry.name }), plainWords(a.reason, "")));
     }
     setAsking(false);
     // Its profiles went too, and so what a Remove of theirs was refused.
     late.done(...profiles.map((p) => refusedId(p.id)));
-    const done = `${entry.name} ${signed ? "disconnected" : "removed"}`;
+    const done = t(signed ? "settingsInline.detail.disconnected.yes" : "settingsInline.detail.disconnected.no", { name: entry.name });
     const left = leftAfter(entry, k, profiles, a, at);
     toast(left ? `${done}.${left}` : done);
     if (still) props.go("integrations");

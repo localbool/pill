@@ -291,12 +291,17 @@ A hub leaves out any option it does not know:
   its id is known, a later refusal (a `429`, a key taken back) is about that
   call alone: delete the sandbox if you know its id, and fail with
   `create_failed`, naming the id.
-- `--ephemeral` (a flag with no value): the sandbox is destroyed when its
-  job ends, and is never resumed, forked or saved as a warm base, so the
-  provider may turn off background snapshots of it (boat.dev:
-  `"snapshots": false`). It may be given with `--from`. pill passes it for
-  a heavy job's sandbox unless the job keeps it (`sandbox.keep`), and never
-  for a thread's own sandbox or one a warm base is saved from.
+- `--ephemeral` (a flag with no value): the sandbox is never stopped to be
+  resumed, forked or saved as a warm base, so the provider turns off
+  background snapshots of it (boat.dev: `"snapshots": false`), and stopping
+  it may erase it. It may be given with `--from`. pill passes it for a heavy
+  job's sandbox destroyed when the job ends (the default), and for one the
+  job keeps (`sandbox.keep`) only with `sandbox.snapshots: false`; never for
+  a thread's own sandbox or one a warm base is saved from. A kept one lives
+  on after its job, until its time to live ends it or it is destroyed: never
+  take the flag as leave to delete it sooner. A plugin that takes no
+  background snapshots leaves `ephemeral` out of its `create`: pill then
+  never passes it, and refuses no job for it.
 
 A heavy job's sandbox is made hardened wherever the plugin takes it:
 `--isolated`, and the plugin's most closed `--inbound`

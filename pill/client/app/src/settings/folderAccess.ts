@@ -3,6 +3,11 @@
 // project's on one machine (`settings.folder_access_machines`). The hub decides (`effective_folder_access`,
 // `crates/proto/src/rows.rs`); this reads the same rows the same way, so a page says what holds. Pure: no page, no sync.
 
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+import { awaySaid } from "./placesWords";
+import { factComma } from "./commas";
+
 export type FolderMode = "all_folders" | "fine_grained";
 /** A control's value: a mode, or "" for none of its own (Inherit). */
 export type FolderPick = FolderMode | "";
@@ -11,13 +16,13 @@ type Row = Record<string, unknown>;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
 
-export const ACCESS_WORDS = { all_folders: "All folders", fine_grained: "Fine-grained", readWrite: "Read & write", inherited: "Inherited", none: "None", varies: "Varies" } as const;
+export const ACCESS_WORDS = { get all_folders() { return t("fleet.folderAccess.allFolders"); }, get fine_grained() { return t("fleet.folderAccess.fineGrained"); }, get readWrite() { return t("fleet.folderAccess.readWrite"); }, get inherited() { return t("fleet.folderAccess.inherited"); }, get none() { return t("fleet.folderAccess.none"); }, get varies() { return t("fleet.folderAccess.varies"); } } as const;
 
 /** The choices of a machine's control, a project's, and a machine's inside a project's sheet. */
 export const ACCESS_CHOICES: ReadonlyArray<{ value: FolderPick; name: string }> = [
-  { value: "", name: "Inherit" },
-  { value: "all_folders", name: ACCESS_WORDS.all_folders },
-  { value: "fine_grained", name: ACCESS_WORDS.fine_grained },
+  { value: "", get name() { return t("fleet.folderAccess.inherit"); } },
+  { value: "all_folders", get name() { return ACCESS_WORDS.all_folders; } },
+  { value: "fine_grained", get name() { return ACCESS_WORDS.fine_grained; } },
 ];
 
 /** A mode as a row holds it, or none. One from a newer hub reads as the narrower: never as every folder. */
@@ -67,9 +72,9 @@ export function inheritedMode(ws: Row | null | undefined, node: Row, project?: R
 }
 
 /** What a control on Inherit stands on: "Inherited, All folders". */
-export const inheritedLine = (mode: FolderMode): string => `${ACCESS_WORDS.inherited}, ${ACCESS_WORDS[mode]}`;
+export const inheritedLine = (mode: FolderMode): string => `${ACCESS_WORDS.inherited}${factComma()}${ACCESS_WORDS[mode]}`;
 
-const named = (node: Row): string => str(node.name) || "Machine";
+const named = (node: Row): string => str(node.name) || t("fleet.folderAccess.machine");
 
 /**
  * The second line of a project's Agent access. On Inherit, what its machines come to: the one mode, or that they
@@ -80,13 +85,13 @@ export function projectAccessLine(ws: Row | null | undefined, nodes: ReadonlyArr
   const own = projectMode(project);
   if (!own) {
     const modes = new Set(nodes.map((n) => effectiveMode(ws, n, project)));
-    if (modes.size > 1) return `${ACCESS_WORDS.inherited}, ${ACCESS_WORDS.varies}`;
+    if (modes.size > 1) return `${ACCESS_WORDS.inherited}${factComma()}${ACCESS_WORDS.varies}`;
     return inheritedLine([...modes][0] ?? workspaceMode(ws));
   }
   const apart = nodes.filter((n) => effectiveMode(ws, n, project) !== own);
   if (!apart.length) return "";
-  const on = [...apart.slice(0, 2).map(named), ...(apart.length > 2 ? [`+${apart.length - 2}`] : [])].join(", ");
-  return `${ACCESS_WORDS[own === "all_folders" ? "fine_grained" : "all_folders"]} on ${on}`;
+  const on = [...apart.slice(0, 2).map(named), ...(apart.length > 2 ? [`+${apart.length - 2}`] : [])].join(factComma());
+  return t("fleet.folderAccess.on", { words: ACCESS_WORDS[own === "all_folders" ? "fine_grained" : "all_folders"], on });
 }
 
 /** The row "Machine overrides": none, the one by its machine, or how many. */
@@ -94,8 +99,8 @@ export function overridesValue(project: Row | null | undefined, nodes: ReadonlyA
   const all = overridesOf(project);
   if (!all.length) return ACCESS_WORDS.none;
   const one = all.length === 1 ? nodes.find((n) => str(n.id) === all[0]!.node) : undefined;
-  if (one) return `${ACCESS_WORDS[all[0]!.mode]} on ${named(one)}`;
-  return `${all.length} override${all.length === 1 ? "" : "s"}`;
+  if (one) return t("fleet.folderAccess.on2", { words: ACCESS_WORDS[all[0]!.mode], named: named(one) });
+  return t(all.length === 1 ? "fleet.folderAccess.overrides.one" : "fleet.folderAccess.overrides.many", { n: all.length });
 }
 
 /**
@@ -103,10 +108,10 @@ export function overridesValue(project: Row | null | undefined, nodes: ReadonlyA
  * look. `drives`: how many it said (none: not read yet). Away, its drives are not known and what holds still does; `away`
  * says why, as its State does.
  */
-export function machineAccessValue(mode: FolderMode, online: boolean, drives: number | null, attention: string, away = "Offline"): string {
-  if (!online) return `${away}, ${ACCESS_WORDS[mode]}`;
-  const rest = attention || (drives === null ? "" : `${drives} drive${drives === 1 ? "" : "s"}`);
-  return [ACCESS_WORDS[mode], rest].filter(Boolean).join(", ");
+export function machineAccessValue(mode: FolderMode, online: boolean, drives: number | null, attention: string, away?: string): string {
+  if (!online) return [awaySaid(away), ACCESS_WORDS[mode]].join(factComma());
+  const rest = attention || (drives === null ? "" : t(drives === 1 ? "fleet.folderAccess.drives.one" : "fleet.folderAccess.drives.many", { drives }));
+  return [ACCESS_WORDS[mode], rest].filter(Boolean).join(factComma());
 }
 
 const ASKS = new Set(["workspace.set_folder_access", "node.set_folder_access", "project.set_folder_access"]);
@@ -115,5 +120,5 @@ export const isFolderAccess = (name: string): boolean => ASKS.has(name);
 /** What a yes to such an ask does, as its button says it. */
 export function accessAskLabel(args: Row | null | undefined): string {
   const mode = modeOf(args?.mode);
-  return mode === "all_folders" ? "Allow all folders" : mode === "fine_grained" ? "Set to fine-grained" : "Set to inherited";
+  return mode === "all_folders" ? t("fleet.folderAccess.allowAllFolders") : mode === "fine_grained" ? t("fleet.folderAccess.setFineGrained") : t("fleet.folderAccess.setInherited");
 }

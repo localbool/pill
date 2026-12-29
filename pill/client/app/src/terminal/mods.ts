@@ -7,6 +7,8 @@
 // - They combine, and go with letters, the bar and the deck alike: `take()` says what a key goes with, and spends those
 //   held for one key.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { NO_MODS } from "./input";
 import type { Mods } from "./input";
 
@@ -21,7 +23,8 @@ const NAMES: readonly ModName[] = ["ctrl", "alt", "meta", "shift"];
 export const MODS_OFF: ModStates = { ctrl: "off", alt: "off", meta: "off", shift: "off" };
 
 /** How one is said: `Alt`, `Alt, next key`, `Alt, locked`. */
-export const modSaid = (name: ModName, state: ModState): string => `${MOD_LABEL[name]}${state === "next" ? ", next key" : state === "locked" ? ", locked" : ""}`;
+export const modSaid = (name: ModName, state: ModState): string =>
+  state === "off" ? MOD_LABEL[name] : t(state === "next" ? "terminal.foot.nextKey" : "terminal.foot.locked", { key: MOD_LABEL[name] });
 
 export class ModKeys {
   private states: ModStates = { ...MODS_OFF };

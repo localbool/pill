@@ -41,6 +41,8 @@ import {
 import type { MediaRenderJob, Planned } from "./mediaRender";
 import { threadCache } from "./threadCache";
 import { afterPaint } from "../kit/afterPaint";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 import "./media-render.css";
 
 /** Each thread's renders as this page last read them. */
@@ -152,7 +154,7 @@ export interface RenderCardsProps {
 export function MediaRenderCards(props: RenderCardsProps): JSX.Element {
   return (
     <Show when={props.renders.length > 0}>
-      <section class="mrc-list" role="group" aria-label="Renders">
+      <section class="mrc-list" role="group" aria-label={t("thread.media.renders")}>
         <For each={props.renders} keyed={(j) => j.id}>
           {(j) => <MediaRenderCard job={j()} open={props.open} revisionsOf={props.revisionsOf} onChanged={props.onChanged} />}
         </For>
@@ -200,7 +202,7 @@ export function MediaRenderCard(props: { job: MediaRenderJob; open: RenderCardsP
       }
     } catch {
       setPressedOn(null);
-      setSaid("Not sent. Try again.");
+      setSaid(t("thread.media.notSent"));
     } finally {
       setBusy(null);
     }
@@ -217,7 +219,7 @@ export function MediaRenderCard(props: { job: MediaRenderJob; open: RenderCardsP
     </button>
   );
   return (
-    <article class="mrc" data-render-key={props.job.id} data-kind={kind()} data-state={props.job.state} aria-label={`${name()}, ${chip().word}`} tabindex={-1}>
+    <article class="mrc" data-render-key={props.job.id} data-kind={kind()} data-state={props.job.state} aria-label={t("thread.media.named", { name: name(), state: chip().word })} tabindex={-1}>
       <header class="mrc-h">
         <span class="mrc-prov">
           <Ic i={prov().icon} class="ic s" />
@@ -261,7 +263,7 @@ export function MediaRenderCard(props: { job: MediaRenderJob; open: RenderCardsP
 
       <Show when={kind() === "live"}>
         <div class="mrc-prog">
-          <div class="mrc-bar" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pc() ?? undefined} data-indeterminate={pc() === null ? "" : undefined}>
+          <div class="mrc-bar" role="progressbar" aria-label={t("thread.media.progress")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pc() ?? undefined} data-indeterminate={pc() === null ? "" : undefined}>
             <span style={{ width: `${pc() ?? 0}%` }} />
           </div>
           <p class="mrc-read num">{progressLine(props.job.progress) || chip().word}</p>
@@ -270,9 +272,9 @@ export function MediaRenderCard(props: { job: MediaRenderJob; open: RenderCardsP
 
       <Show when={kind() === "asset" && props.job.parent_deliverable}>
         <div class="mrc-kv">
-          <span class="mrc-k">Parent</span>
+          <span class="mrc-k">{t("thread.media.parent")}</span>
           <button type="button" class="mrc-link" onClick={() => props.open(props.job.parent_deliverable!, false)}>
-            {parentName() || "Deliverable"}
+            {parentName() || t("thread.media.deliverable")}
           </button>
         </div>
       </Show>
@@ -288,39 +290,39 @@ export function MediaRenderCard(props: { job: MediaRenderJob; open: RenderCardsP
             <span class="mrc-tok">{roleWord(props.job.output_role)}</span>
           </Show>
           <Show when={kind() === "ended" ? spentToken(props.job) : kind() !== "preflight" && cost()}>
-            <span class="mrc-tok num">{kind() === "ended" ? `Spent ${spentToken(props.job)}` : cost()}</span>
+            <span class="mrc-tok num">{kind() === "ended" ? t("thread.media.spent", { cost: spentToken(props.job) }) : cost()}</span>
           </Show>
           <Show when={kind() !== "preflight" && agentApproved(props.job)}>
-            <span class="mrc-tok">Approved by agent</span>
+            <span class="mrc-tok">{t("thread.media.agentApproved")}</span>
           </Show>
         </span>
         <span class="mrc-a">
           <Show when={kind() === "preflight"}>
-            <Btn what="cancel" label={`Cancel ${name()}`} onClick={cancel}>
-              Cancel
+            <Btn what="cancel" label={t("thread.media.cancelNamed", { name: name() })} onClick={cancel}>
+              {t("thread.media.cancel")}
             </Btn>
-            <Btn what="approve" pri label={`Approve ${name()}`} onClick={approve}>
-              Approve
+            <Btn what="approve" pri label={t("thread.media.approveNamed", { name: name() })} onClick={approve}>
+              {t("thread.media.approve")}
             </Btn>
           </Show>
           <Show when={kind() === "live"}>
-            <Btn what="cancel" label={`Cancel ${name()}`} onClick={cancel}>
-              Cancel
+            <Btn what="cancel" label={t("thread.media.cancelNamed", { name: name() })} onClick={cancel}>
+              {t("thread.media.cancel")}
             </Btn>
           </Show>
           <Show when={kind() === "asset" && deliverable()}>
-            <Btn what="preview" label={`Preview ${name()}`} onClick={() => props.open(deliverable()!, false)}>
-              Preview
+            <Btn what="preview" label={t("thread.media.previewNamed", { name: name() })} onClick={() => props.open(deliverable()!, false)}>
+              {t("thread.media.preview")}
             </Btn>
           </Show>
           <Show when={kind() === "final" && deliverable()}>
             <Show when={compares()}>
-              <Btn what="compare" label={`Compare ${name()}`} onClick={() => props.open(deliverable()!, true)}>
-                Compare
+              <Btn what="compare" label={t("thread.media.compareNamed", { name: name() })} onClick={() => props.open(deliverable()!, true)}>
+                {t("thread.media.compare")}
               </Btn>
             </Show>
-            <Btn what="open" label={`Open ${name()}`} onClick={() => props.open(deliverable()!, false)}>
-              Open
+            <Btn what="open" label={t("thread.media.openNamed", { name: name() })} onClick={() => props.open(deliverable()!, false)}>
+              {t("thread.media.open")}
             </Btn>
           </Show>
         </span>

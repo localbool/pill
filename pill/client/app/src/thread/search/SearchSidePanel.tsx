@@ -6,6 +6,8 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/thread";
 import { snippetParts, viewingDate } from "./model";
 import type { FindHit, FoundThread } from "./model";
 import type { ThreadSearch } from "./useThreadSearch";
@@ -29,7 +31,7 @@ function Found(props: { t: FoundThread; find: ThreadSearch; current: string | nu
   return (
     <li class="tf-pt" data-current={props.t.thread === props.current ? "" : undefined}>
       <div class="tf-pt-h">
-        <span class="tf-pt-t one">{props.t.title || "Untitled thread"}</span>
+        <span class="tf-pt-t one">{props.t.title || t("thread.search.untitled")}</span>
         <span class="u-chip num">{props.t.matches}</span>
       </div>
       <ul class="tf-ph-l">
@@ -51,7 +53,7 @@ function Found(props: { t: FoundThread; find: ThreadSearch; current: string | nu
       </ul>
       <Show when={!all() && more() > 0}>
         <button type="button" class="lk tf-pt-more" onClick={() => setAll(true)}>
-          <span class="num">{more()}</span> more
+          <span class="num">{more()}</span> {t("thread.search.moreHits")}
         </button>
       </Show>
     </li>
@@ -64,7 +66,7 @@ export function FoundList(props: { find: ThreadSearch; thread: string | null }):
   return (
     <Show
       when={f.groups().length > 0}
-      fallback={<p class="tf-panel-nil">{!f.query().trim() ? "Type to find" : f.busy() ? "Finding…" : f.failed() ? "Find failed" : "No matches"}</p>}
+      fallback={<p class="tf-panel-nil">{!f.query().trim() ? t("thread.search.type") : f.busy() ? t("thread.search.finding") : f.failed() ? t("thread.search.findFailed") : t("thread.search.none")}</p>}
     >
       <For each={f.groups()} keyed={(g) => g.id}>
         {(g) => (
@@ -93,15 +95,15 @@ export function SearchSidePanel(props: { find: ThreadSearch; thread: string | nu
     <div class="lnp-in tf-panel" id={props.id} data-find-skip="">
       <div class="lnp-hd">
         <h2 class="lnp-t" tabindex="-1">
-          Linked results
+          {t("thread.search.results")}
         </h2>
         <Show when={f.page()}>
           <span class="tf-panel-n num">
-            <span class="sr">{`${threads()} threads matched of ${linkedCount() + 1} searched`}</span>
+            <span class="sr">{t("thread.search.matched", { n: String(threads()), all: String(linkedCount() + 1) })}</span>
             <span aria-hidden="true">{`${threads()} / ${linkedCount() + 1}${f.page()?.linked_truncated ? "+" : ""}`}</span>
           </span>
         </Show>
-        <button type="button" class="u-ib" aria-label="Close linked results" onClick={() => props.onClose()}>
+        <button type="button" class="u-ib" aria-label={t("thread.search.closeResults")} onClick={() => props.onClose()}>
           <Ic i="i-x" class="u-ic" />
         </button>
       </div>

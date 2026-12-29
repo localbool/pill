@@ -26,7 +26,15 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src/terminal");
 // The modules name each other with no extension, as the app's bundler reads them.
 // `sessions.ts` asks the running client: `globalThis.__client` here.
 const CLIENT = `data:text/javascript,${encodeURIComponent("export const the = () => globalThis.__client;")}`;
-registerHooks({ resolve: (name, at, next) => name === "../sync" && at.parentURL?.includes("/src/terminal/sessions.ts") ? { url: CLIENT, shortCircuit: true } : next(/^\.\.?\/[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
+// The words are the app's English ones (`i18n/t.ts`): no page here holds a language (`i18n/store.ts`).
+const ENGLISH = `data:text/javascript,${encodeURIComponent('export const activeLocale = () => "en";')}`;
+registerHooks({ resolve: (name, at, next) => {
+  const from = at.parentURL ?? "";
+  if (name === "../sync" && from.includes("/src/terminal/sessions.ts")) return { url: CLIENT, shortCircuit: true };
+  if (name === "./store" && from.includes("/src/i18n/")) return { url: ENGLISH, shortCircuit: true };
+  if (name.startsWith("@pill/sync/")) return next(pathToFileURL(resolve(SRC, `../../../sync/src/${name.slice(11)}.ts`)).href, at);
+  return next(/^(?:\.\.?\/)+[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance|settings|i18n)\//.test(from) ? `${name}.ts` : name, at);
+} });
 const load = (name) => import(pathToFileURL(resolve(SRC, name)).href);
 const { cleanPaste, stripHostReplies, typedOnly } = await load("hostReplies.ts");
 const { copiedBy, takeCopies } = await load("clipboard.ts");

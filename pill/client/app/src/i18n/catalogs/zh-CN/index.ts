@@ -21,12 +21,14 @@ import { wiki } from "./wiki";
 import { roles } from "./roles";
 import { project } from "./project";
 import { thread } from "./thread";
+import { threadBoot } from "./threadBoot";
 import { composer } from "./composer";
 import { actions } from "./actions";
 import { voice } from "./voice";
 import { terminal } from "./terminal";
 import { jobs } from "./jobs";
 import { settings } from "./settings";
+import { settingsInline } from "./settingsInline";
 import { appearance } from "./appearance";
 import { usage } from "./usage";
 import { fleet } from "./fleet";
@@ -60,12 +62,14 @@ export const words: { readonly [N in keyof English]: Translated<English[N]> } = 
   roles,
   project,
   thread,
+  threadBoot,
   composer,
   actions,
   voice,
   terminal,
   jobs,
   settings,
+  settingsInline,
   appearance,
   usage,
   fleet,

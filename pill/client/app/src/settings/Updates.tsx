@@ -50,42 +50,48 @@ import { BUILT_IN, MOBILE_APP, MobileOtaSection } from "./MobileOtaSection";
 import { otaState } from "../shell/mobileOta";
 import { reveal, revealing } from "./reveal";
 import { defaults, readDefaults } from "./workspaceDefaults";
-import { Confirm, plural, since, useSecond } from "./Overlay";
+import { Confirm, since, useSecond } from "./Overlay";
 import type { Stops } from "./Overlay";
 import { LActs, LEmpty, LLink, LPage, LRow, LRows, LSection, LTable } from "./DetailParts";
 import type { AreaDef, AreaProps } from "./areaPage";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { said } from "./findWords";
+import { factComma } from "./commas";
 
 /** The release tracks the whole fleet can follow (Delta 5): a plain choice, Stable first. */
 export const TRACKS = [
-  { value: "stable", name: "Stable" },
+  { value: "stable", get name() { return t("settings.updates.stable"); } },
   { value: "redpill", name: "Redpill" },
 ];
 /** A track's second line, under the choice. */
-export const trackLine = (t: ReleaseChannel): string => (t === "redpill" ? "Internal builds, ahead of Stable" : "Public releases");
+export const trackLine = (one: ReleaseChannel): string => (one === "redpill" ? t("settings.updates.internalBuildsAheadStable") : t("settings.updates.publicReleases"));
 
 /** Auto-update's choices (`workspace.set_auto_update`): whether verified releases on the track roll out by themselves. */
 export const AUTO_UPDATES: Array<{ value: AutoUpdate; name: string }> = [
-  { value: "off", name: "Off" },
-  { value: "non_interrupting", name: "Non-interrupting only" },
-  { value: "all", name: "All updates" },
+  { value: "off", get name() { return t("settingsInline.advancedWords.off"); } },
+  { value: "non_interrupting", get name() { return t("settings.updates.nonInterruptingOnly"); } },
+  { value: "all", get name() { return t("settings.updates.allUpdates"); } },
 ];
 /** A mode's second line, under the choice. */
 export const autoLine = (a: AutoUpdate, app = false): string =>
-  app && a !== "off" ? "Download automatically; install on quit" : a === "all" ? "Install every release on this track automatically" : a === "non_interrupting" ? "Install updates that don't interrupt running threads" : "Check automatically; start updates manually";
+  app && a !== "off" ? t("settings.updates.downloadAutomaticallyInstallQuit") : a === "all" ? t("settings.updates.installEveryReleaseTrackAutomatically") : a === "non_interrupting" ? t("settings.updates.installUpdatesDontInterruptRunning") : t("settings.updates.checkAutomaticallyStartUpdatesManually");
 
 /** How a release found reaches the member: "In-app", "In-app · Push", "Push" or "Off". */
 export function updatesSaid(p: Prefs): string {
-  return [p.updatesInApp ? "In-app" : "", p.enabled && p.categories[UPDATES] ? "Push" : ""].filter(Boolean).join(" · ") || "Off";
+  return [p.updatesInApp ? t("settings.updates.app") : "", p.enabled && p.categories[UPDATES] ? t("settings.updates.push") : ""].filter(Boolean).join(" · ") || t("settingsInline.advancedWords.off");
 }
 /** A span of the day, as a schedule says it: "02:00–05:00". */
 export const spanWords = (w: readonly [number, number]): string => `${minuteWords(w[0])}–${minuteWords(w[1])}`;
 /** When auto-update starts updates (`workspace.set_auto_update`'s `schedule`), each named window with its span. */
 export const SCHEDULES: Array<{ value: AutoUpdateTiming; name: string }> = [
-  { value: "immediately", name: "Immediately" },
-  { value: "night", name: `At night · ${spanWords(TIMING_WINDOW.night)}` },
-  { value: "morning", name: `Early morning · ${spanWords(TIMING_WINDOW.morning)}` },
-  { value: "evening", name: `Evening · ${spanWords(TIMING_WINDOW.evening)}` },
-  { value: "custom", name: "Custom" },
+  { value: "immediately", get name() { return t("settings.updates.immediately"); } },
+  { value: "night", get name() { return t("settings.updates.night", { spanWords: spanWords(TIMING_WINDOW.night) }); } },
+  { value: "morning", get name() { return t("settings.updates.earlyMorning", { spanWords: spanWords(TIMING_WINDOW.morning) }); } },
+  { value: "evening", get name() { return t("settings.updates.evening", { spanWords: spanWords(TIMING_WINDOW.evening) }); } },
+  { value: "custom", get name() { return t("settingsInline.settings.custom2"); } },
 ];
 /** A schedule in a few words: "Immediately", "At night · 02:00–05:00", or a custom one's span, "23:00–01:00". */
 export function scheduleWords(s: AutoUpdateSchedule): string {
@@ -105,9 +111,9 @@ export function pickSchedule(was: AutoUpdateSchedule, to: AutoUpdateTiming): Aut
  * Asia/Dubai": its own, or the one the workspace runs in (`settings.defaults`). None until that is known.
  */
 export function scheduleLine(s: AutoUpdateSchedule, off: boolean, inUse: string | undefined): string | undefined {
-  if (off) return "Needs Auto-update";
+  if (off) return t("settings.updates.needsAutoUpdate");
   const zone = s.timezone || inUse;
-  return s.timing !== "immediately" && zone ? `In ${zone.replace(/_/g, " ")}` : undefined;
+  return s.timing !== "immediately" && zone ? t("settings.updates.in", { zone: zone.replace(/_/g, " ") }) : undefined;
 }
 /**
  * Whether auto-update will start the release offered at a later window: its mode takes it, the schedule is not
@@ -120,13 +126,13 @@ export function startsLater(mode: AutoUpdate, s: AutoUpdateSchedule, a: UpdateAv
 }
 /** How the release offered stands downloaded ahead of time: "Downloading · 42%", "Ready to install" or "Failed", with why. */
 export function downloadWords(d: UpdateDownload): { value: string; line?: string; fault?: boolean } | null {
-  if (d.state === "ready") return { value: "Ready to install" };
-  if (d.state === "not_needed") return { value: "Nothing to download" };
-  if (d.state === "failed") return { value: "Failed", line: failure(d.code) || undefined, fault: true };
+  if (d.state === "ready") return { value: t("settings.updates.readyInstall") };
+  if (d.state === "not_needed") return { value: t("settings.updates.nothingDownload") };
+  if (d.state === "failed") return { value: t("settingsInline.updates.failed"), line: failure(d.code) || undefined, fault: true };
   if (d.state !== "downloading") return null;
   // Never 100% while it is still at it: the last bytes are checked before the file counts.
   const pct = d.bytes_total ? Math.min(99, Math.floor(((d.bytes_done ?? 0) / d.bytes_total) * 100)) : null;
-  return { value: pct === null ? "Downloading" : `Downloading · ${pct}%` };
+  return { value: pct === null ? t("settings.updates.downloading") : t("settings.updates.downloading2", { pct }) };
 }
 /** How often the node list is read again while a rollout moves. */
 export const POLL_MS = 3_000;
@@ -182,19 +188,19 @@ export const offerKey = (a: UpdateAvailable | null | undefined): string => (a ? 
  * (`updates_hub` false), "{v} for machines": never "available" under "Running {v}".
  */
 export const offerName = (a: Pick<UpdateAvailable, "version" | "updates_hub">): string =>
-  a.updates_hub === false ? `${plainVersion(a.version)} for machines` : `${plainVersion(a.version)} available`;
+  a.updates_hub === false ? t("settings.updates.machines", { plainVersion: plainVersion(a.version) }) : t("settings.updates.available", { plainVersion: plainVersion(a.version) });
 
 /** A rollout under way's line, by how it stands. One that ended says no more than what still needs a look (`ended`). */
 function headline(r: Pick<FleetRollout, "state" | "target_version" | "include_hub">): string {
   const v = plainVersion(r.target_version);
   if (r.include_hub === false) {
-    if (r.state === "paused") return "Machine update paused";
-    if (r.state === "halted") return "Machine update stopped";
-    return `Updating machines to ${v}`;
+    if (r.state === "paused") return t("settings.updates.machineUpdatePaused");
+    if (r.state === "halted") return t("settings.updates.machineUpdateStopped");
+    return t("settings.updates.updatingMachines", { v });
   }
-  if (r.state === "paused") return `Update to ${v} paused`;
-  if (r.state === "halted") return `Update to ${v} stopped`;
-  return `Updating to ${v}`;
+  if (r.state === "paused") return t("settings.updates.updatePaused", { v });
+  if (r.state === "halted") return t("settings.updates.updateStopped", { v });
+  return t("settings.updates.updating", { v });
 }
 
 /** A rollout with machines in it: one of the hub's alone has none. */
@@ -210,10 +216,10 @@ export const showMachines = (r: FleetRollout | null | undefined): boolean => !!r
 function extras(r: FleetRollout): string[] {
   const c = r.counts;
   return [
-    c.updating ? `${c.updating} updating` : "",
-    c.failed ? `${c.failed} failed` : "",
-    c.rolled_back ? `${c.rolled_back} rolled back` : "",
-    c.queued_offline ? `${c.queued_offline} queued offline` : "",
+    c.updating ? t("settings.updates.updating2", { updating: c.updating }) : "",
+    c.failed ? t("settings.updates.failed2", { failed: c.failed }) : "",
+    c.rolled_back ? t("settings.updates.rolledBack", { rolledBack: c.rolled_back }) : "",
+    c.queued_offline ? t("settings.updates.queuedOffline", { queuedOffline: c.queued_offline }) : "",
   ].filter(Boolean);
 }
 
@@ -260,11 +266,11 @@ function NotePart(props: { block: NoteBlock }): JSX.Element {
       return (
         <details class="pfn-g">
           <summary>
-            <span class="pfn-gt"><bdi>{b.title || "More"}</bdi></span>
+            <span class="pfn-gt"><bdi>{b.title || t("settings.updates.more")}</bdi></span>
             <Show when={count}>
               <span class="pfn-n num">
                 <span aria-hidden="true">{count}</span>
-                <span class="sr">{`, ${count} ${count === 1 ? "item" : "items"}`}</span>
+                <span class="sr">{t(count === 1 ? "settings.updates.items.one" : "settings.updates.items.many", { n: count })}</span>
               </span>
             </Show>
             <Ic i="i-chev" class="ic s pfn-cv" />
@@ -290,11 +296,11 @@ export const hasUpdates = (ws: Row | undefined): boolean => {
 export function updatesAreaLine(ws: Row | undefined, checkCode?: string | null): string {
   const f = updateFields(ws);
   const r = f.rollout;
-  if (r && r.state === "halted") return "Update stopped";
-  if (r && r.state === "paused") return "Update paused";
+  if (r && r.state === "halted") return t("settings.updates.updateStopped2");
+  if (r && r.state === "paused") return t("settings.updates.updatePaused2");
   if (r && r.state === "rolling") return headline(r);
   if (f.available) return offerName(f.available);
-  return checkCode ? "Couldn't check" : "Up to date";
+  return checkCode ? t("settings.updates.couldntCheck") : t("settings.updates.upDate");
 }
 
 /**
@@ -304,17 +310,17 @@ export function updatesAreaLine(ws: Row | undefined, checkCode?: string | null):
 export function rolloutTitle(r: Pick<FleetRollout, "state" | "target_version" | "include_hub">): string {
   const v = plainVersion(r.target_version);
   if (r.include_hub === false) {
-    if (r.state === "paused") return "Machine update paused";
-    if (r.state === "halted") return "Machine update stopped";
-    if (r.state === "cancelled") return "Machine update cancelled";
-    if (r.state === "done") return `Machines updated to ${v}`;
-    return `Updating machines to ${v}`;
+    if (r.state === "paused") return t("settings.updates.machineUpdatePaused");
+    if (r.state === "halted") return t("settings.updates.machineUpdateStopped");
+    if (r.state === "cancelled") return t("settings.updates.machineUpdateCancelled");
+    if (r.state === "done") return t("settings.updates.machinesUpdated", { v });
+    return t("settings.updates.updatingMachines", { v });
   }
-  if (r.state === "paused") return `Update to ${v} paused`;
-  if (r.state === "halted") return `Update to ${v} stopped`;
-  if (r.state === "cancelled") return `Update to ${v} cancelled`;
-  if (r.state === "done") return `Updated to ${v}`;
-  return `Updating to ${v}`;
+  if (r.state === "paused") return t("settings.updates.updatePaused", { v });
+  if (r.state === "halted") return t("settings.updates.updateStopped", { v });
+  if (r.state === "cancelled") return t("settings.updates.updateCancelled", { v });
+  if (r.state === "done") return t("settings.updates.updated", { v });
+  return t("settings.updates.updating", { v });
 }
 
 /**
@@ -322,20 +328,20 @@ export function rolloutTitle(r: Pick<FleetRollout, "state" | "target_version" | 
  * runs it already) the machines alone. Machines, the locked word (never "nodes").
  */
 export function appliesTo(updatesNodes: boolean | undefined, machines: number, updatesHub?: boolean): string {
-  if (updatesHub === false) return machines > 0 ? plural(machines, "machine") : "Machines";
-  if (updatesNodes === false || machines <= 0) return "Hub only";
-  return `Hub and ${plural(machines, "machine")}`;
+  if (updatesHub === false) return machines > 0 ? t(machines === 1 ? "settings.updates.machines2.one" : "settings.updates.machines2.many", { n: machines }) : t("settingsInline.updates.machines3");
+  if (updatesNodes === false || machines <= 0) return t("settings.updates.hubOnly");
+  return t(machines === 1 ? "settings.updates.hubMachines.one" : "settings.updates.hubMachines.many", { n: machines });
 }
 
 /** The confirm's sentence before an update that interrupts running threads: the hub alone, with its machines, or the machines alone. */
 export function startLead(updatesNodes: boolean | undefined, machines: number, updatesHub?: boolean): string {
-  if (updatesHub === false) return machines > 0 ? `${plural(machines, "machine")} ${machines === 1 ? "updates" : "update"}.` : "Connected machines update.";
-  return updatesNodes === false || machines <= 0 ? "Only the hub updates." : `The hub and ${plural(machines, "machine")} update.`;
+  if (updatesHub === false) return machines > 0 ? t(machines === 1 ? "settings.updates.machineUpdates.one" : "settings.updates.machineUpdates.many", { n: machines }) : t("settings.updates.connectedMachinesUpdate");
+  return updatesNodes === false || machines <= 0 ? t("settings.updates.onlyHubUpdates") : t(machines === 1 ? "settings.updates.hubMachinesUpdate.one" : "settings.updates.hubMachinesUpdate.many", { n: machines });
 }
 
 /** The confirm's title: the machines alone when the hub runs the release already. */
 export const startTitle = (v: UpdateAvailable | null | undefined): string =>
-  v?.updates_hub === false ? `Update machines to ${plainVersion(v.version)}?` : `Update to ${plainVersion(v?.version)}?`;
+  v?.updates_hub === false ? t("settings.updates.updateMachines", { plainVersion: plainVersion(v.version) }) : t("settings.updates.update", { plainVersion: plainVersion(v?.version) });
 
 /** A machine's version as shown: the release its build is certified as (`display_version`), else its own. */
 export const shownVersion = (n: Pick<NodeUpdate, "version" | "display_version">): string => plainVersion(n.display_version || n.version);
@@ -366,14 +372,14 @@ const HELD: ReadonlySet<NodeUpdateState> = new Set(["waiting", "queued_offline",
  * holds or left failed or rolled back (see `reachedBy`), says its state.
  */
 export function rowState(n: Pick<NodeUpdate, "state" | "update_available" | "progress">, offered: UpdateAvailable | null | undefined, rollout: FleetRollout | null | undefined): string {
-  if (reachedBy(n, offered, rollout)) return "Update available";
+  if (reachedBy(n, offered, rollout)) return t("settings.updates.updateAvailable");
   // Under way, said finer when the machine says its stage ("Downloading 42%"). One that says none is still more than
   // "Updating" by its state: fetching and checking, or swapping. Its filter stays "Updating" (`NODE_STATE`).
   return stageWords(n.state, n.progress) || UNSTAGED[n.state] || NODE_STATE[n.state];
 }
 
 /** A machine under way that says no stage, by its state alone. */
-const UNSTAGED: Partial<Record<NodeUpdateState, string>> = { staging: "Downloading & verifying", swapping: "Restarting" };
+const UNSTAGED: Partial<Record<NodeUpdateState, string>> = { get staging() { return t("settings.updates.downloadingVerifying"); }, get swapping() { return t("settings.updates.restarting"); } };
 
 /** A filter of the machine list: a state, or the machines a catch-up reaches (`behind`). */
 export type MachineFilter = "" | NodeUpdateState | "behind";
@@ -390,18 +396,18 @@ export function hubStaysWords(
 ): { value: string; line: string } | null {
   if (!r || plainVersion(r.target_version) === running) return null;
   const why = hub?.code ? failure(hub.code as never) : "";
-  if (r.include_hub === false) return { value: `Stays on ${running}`, line: why };
-  if (hub?.state === "skipped") return { value: `Stays on ${running}`, line: why || "Not updated" };
+  if (r.include_hub === false) return { value: t("settings.updates.stays", { running }), line: why };
+  if (hub?.state === "skipped") return { value: t("settings.updates.stays", { running }), line: why || t("settings.updates.notUpdated") };
   return null;
 }
 
 /** What stops while an update is taken (spec 7.12, Updates): the running threads, which resume after it. */
 export function updateStops(titles: string[]): Stops {
-  return { groups: [{ name: "Running threads", items: titles, n: titles.length, note: "Resume after the update" }] };
+  return { groups: [{ name: t("settings.updates.runningThreads"), items: titles, n: titles.length, note: t("settings.updates.resumeAfterUpdate") }] };
 }
 
 /** The way back from "Cancel the update to {v}?", by how the update stands. */
-export const keepWord = (state: string | undefined): string => (state === "rolling" ? "Keep updating" : state === "paused" ? "Keep paused" : "Don't cancel");
+export const keepWord = (state: string | undefined): string => (state === "rolling" ? t("settings.updates.keepUpdating") : state === "paused" ? t("settings.updates.keepPaused") : t("settings.updates.dontCancel"));
 
 /** An update starting, before its first word of progress: no machine counted yet, the hub's wave not reached. */
 export const starting = (r: Pick<FleetRollout, "state" | "wave" | "counts">): boolean => r.state === "rolling" && r.counts.nodes === 0 && r.wave < HUB_WAVE;
@@ -416,17 +422,17 @@ export function progressBar(
   nodes: ReadonlyArray<Pick<NodeUpdate, "state" | "progress" | "at">> | null,
   hub: Pick<HubUpdate, "state" | "progress"> | null | undefined,
 ): { label: string; pct: number | null } {
-  if (starting(r)) return { label: "Starting update", pct: null };
+  if (starting(r)) return { label: t("settings.updates.startingUpdate"), pct: null };
   const share = rolloutShare(r, nodes, hub);
   const machines = withMachines(r as FleetRollout);
   const label =
-    r.state === "paused" ? (machines ? "Update paused" : "Hub update paused") : r.state === "halted" ? (machines ? "Update stopped" : "Hub update stopped") : machines ? "Update progress" : "Updating the hub";
+    r.state === "paused" ? (machines ? t("settings.updates.updatePaused2") : t("settings.updates.hubUpdatePaused")) : r.state === "halted" ? (machines ? t("settings.updates.updateStopped2") : t("settings.updates.hubUpdateStopped")) : machines ? t("settings.updates.updateProgress") : t("settings.updates.updatingHub");
   return { label, pct: share === null ? null : percent(share) };
 }
 
 /** "{done} of {n} machines" and, under it, the counts that are not zero. */
 export function nodesUpdated(r: FleetRollout): { value: string; line: string } {
-  return { value: `${r.counts.done} of ${plural(r.counts.nodes, "machine")}`, line: extras(r).join(", ") };
+  return { value: t(r.counts.nodes === 1 ? "settings.updates.machines4.one" : "settings.updates.machines4.many", { done: r.counts.done, n: r.counts.nodes }), line: extras(r).join(factComma()) };
 }
 
 /**
@@ -470,9 +476,9 @@ function workspaceRow(): Row | undefined {
 /** A page's name by its address under `updates`; "Not found" for one that names nothing (SettingsAt draws it). */
 export function updatesTitle(path: string[]): string {
   const [a, b, ...rest] = path;
-  if (!a) return "Updates";
-  if (a === "whats-new" && !rest.length) return b ? vLabel(b) : "What's new";
-  return "Not found";
+  if (!a) return t("settings.updates.updates");
+  if (a === "whats-new" && !rest.length) return b ? vLabel(b) : t("settings.updates.whatsNew");
+  return notFound();
 }
 
 /**
@@ -508,13 +514,13 @@ export const sameRelease = (a: string | null | undefined, b: string | null | und
  */
 export function whatsNewRowValue(available: UpdateAvailable | null | undefined, hasNotes: boolean, running: string, isNew: boolean): string {
   if (available && hasNotes && !sameRelease(available.version, running)) return plainVersion(available.version);
-  return isNew ? "New" : "";
+  return isNew ? t("settings.updates.new") : "";
 }
 
 /** How the update of a release on offer stands: "Updating", "Paused" or "Stopped" while it is under way, else "Available". */
 export function incomingStatus(r: FleetRollout | null | undefined, version: string | null | undefined): string {
-  if (!r || !live(r) || !sameRelease(r.target_version, version)) return "Available";
-  return r.state === "paused" ? "Paused" : r.state === "halted" ? "Stopped" : "Updating";
+  if (!r || !live(r) || !sameRelease(r.target_version, version)) return t("settings.updates.available2");
+  return r.state === "paused" ? t("settingsInline.projectPage.paused") : r.state === "halted" ? t("settingsInline.projectPage.stopped") : t("settings.updates.updating3");
 }
 
 /** The release What's new leads with: one on offer, with notes, that is not the one installed already. */
@@ -762,7 +768,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       // The hub swapping, or the line down a moment: the last list stays, and the line's return reads again (below).
       if (left || mine < statusSettled || hubUpdating() || lineDown(e)) return;
       statusSettled = mine;
-      setReadWhy("Couldn't load the machines");
+      setReadWhy(t("settings.updates.couldntLoadMachines"));
     }
   };
   onSettled(() => {
@@ -816,7 +822,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // ---------------------------------------------------------- the commands
   const [why, setWhy] = createSignal("", { ownedWrite: true });
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
-  const run = async (name: FleetCommand, args: Record<string, unknown> = {}, fallback = "Not changed") => {
+  const run = async (name: FleetCommand, args: Record<string, unknown> = {}, fallback = t("settingsInline.form.notChanged")) => {
     setBusy(true);
     setWhy("");
     try {
@@ -874,14 +880,14 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       const a = await send("workspace.set_release_channel", { release_channel: to }).answer;
       took = !!a.ok;
       if (!a.ok) {
-        const said = hubUpdating() || lineDown(str((a as { reason?: unknown }).reason)) ? "" : refusal(str((a as { reason?: unknown }).reason), "Track not changed");
+        const said = hubUpdating() || lineDown(str((a as { reason?: unknown }).reason)) ? "" : refusal(str((a as { reason?: unknown }).reason), t("settings.updates.trackNotChanged"));
         setWhy(said);
         // A row's refusal: the choice is back on what is saved, and a toast says why (U5-A's write rule).
         if (said) toast({ text: said, tone: "fault" });
       }
     } catch {
-      setWhy("Track not changed");
-      toast({ text: "Track not changed", tone: "fault" });
+      setWhy(t("settings.updates.trackNotChanged"));
+      toast({ text: t("settings.updates.trackNotChanged"), tone: "fault" });
     } finally {
       setBusy(false);
       // Taken: the pick stays shown until the workspace's row says it (its push may come after the answer), never a
@@ -911,12 +917,12 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       took = !!a.ok;
       if (!a.ok) {
         const reason = str((a as { reason?: unknown }).reason);
-        const said = hubUpdating() || lineDown(reason) ? "" : refusal(reason, "Auto-update not changed");
+        const said = hubUpdating() || lineDown(reason) ? "" : refusal(reason, t("settings.updates.autoUpdateNotChanged"));
         // A row's refusal: the choice is back on what is saved, and a toast says why (U5-A's write rule).
         if (said) toast({ text: said, tone: "fault" });
       }
     } catch {
-      toast({ text: "Auto-update not changed", tone: "fault" });
+      toast({ text: t("settings.updates.autoUpdateNotChanged"), tone: "fault" });
     } finally {
       setSavingAuto(false);
       // Refused: back on what is saved at once. Taken: the pick stays shown until the workspace's row moves (below),
@@ -938,9 +944,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const patchAuto = async (patch: { schedule: AutoUpdateSchedule } | { auto_download: boolean }, taken: () => boolean): Promise<Wrote> => {
     try {
       const a = await send("workspace.set_auto_update", patch).answer;
-      if (!a.ok) return refusal(str((a as { reason?: unknown }).reason), "Not saved");
+      if (!a.ok) return refusal(str((a as { reason?: unknown }).reason), t("settingsInline.settings.notSaved"));
     } catch {
-      return "Couldn't reach your hub. Try again.";
+      return t("settingsInline.settings.couldntReachHubTryAgain");
     }
     for (let i = 0; i < 40 && !taken() && !left; i++) await new Promise((r) => setTimeout(r, 50));
     return true;
@@ -960,7 +966,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const setTiming = (timing: AutoUpdateTiming) => setSchedule(pickSchedule(sent ?? schedule(), timing), () => schedule().timing === timing);
   const setSpan = (end: "start_minute" | "end_minute", minute: number): Promise<Wrote> | Wrote => {
     const to = { ...(sent?.timing === "custom" ? sent : schedule()), [end]: minute };
-    return to.start_minute === to.end_minute ? "Start and end can't be the same time." : setSchedule(to, () => schedule()[end] === minute);
+    return to.start_minute === to.end_minute ? t("settings.updates.startEndCantSameTime") : setSchedule(to, () => schedule()[end] === minute);
   };
   const setDownload = async (on: boolean): Promise<Wrote> => {
     const w = await patchAuto({ auto_download: on }, () => f().autoDownload === on);
@@ -994,9 +1000,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // The hub goes with it, unless the hub runs a newer release already and the nodes alone catch up (`updates_hub`).
   const start = async () => {
     const v = available();
-    if (v && (await run("fleet.update_start", { version: v.version, include_hub: v.updates_hub !== false }, "Not started"))) {
+    if (v && (await run("fleet.update_start", { version: v.version, include_hub: v.updates_hub !== false }, t("settings.updates.notStarted")))) {
       setAsking("");
-      toast("Update started");
+      toast(t("settings.updates.updateStarted"));
     }
   };
   // Asks first unless the hub says outright it interrupts nothing: a hub that does not say is read as interrupting.
@@ -1004,16 +1010,16 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // On a hub the desktop app updates, the machines alone.
   const startMachines = async () => {
     const v = available();
-    if (v && (await run("fleet.update_start", { version: v.version, include_hub: false }, "Not started"))) {
+    if (v && (await run("fleet.update_start", { version: v.version, include_hub: false }, t("settings.updates.notStarted")))) {
       setAsking("");
-      toast("Update started");
+      toast(t("settings.updates.updateStarted"));
     }
   };
   const updateMachines = (a: UpdateAvailable) => (a.interrupts_threads !== false ? setAsking("machines") : void startMachines());
   const cancel = async () => {
-    if (await run("fleet.update_cancel", {}, "Not cancelled")) {
+    if (await run("fleet.update_cancel", {}, t("settings.updates.notCancelled"))) {
       setAsking("");
-      toast("Update cancelled");
+      toast(t("settings.updates.updateCancelled2"));
     }
   };
 
@@ -1033,8 +1039,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
     const counts = new Map<Exclude<MachineFilter, "">, number>();
     for (const n of nodes()) counts.set(keyOf(n), (counts.get(keyOf(n)) ?? 0) + 1);
     const order = NODE_ORDER.flatMap((s): Array<Exclude<MachineFilter, "">> => (s === "current" ? ["behind", s] : [s]));
-    const name = (k: Exclude<MachineFilter, "">) => (k === "behind" ? "Update available" : NODE_STATE[k]);
-    return [{ value: "", name: `All (${nodes().length})` }, ...order.filter((k) => counts.has(k)).map((k) => ({ value: k, name: `${name(k)} (${counts.get(k)})` }))];
+    const name = (k: Exclude<MachineFilter, "">) => (k === "behind" ? t("settings.updates.updateAvailable") : NODE_STATE[k]);
+    return [{ value: "", name: t("settings.updates.all", { n: nodes().length }) }, ...order.filter((k) => counts.has(k)).map((k) => ({ value: k, name: `${name(k)} (${counts.get(k)})` }))];
   });
   // A filter whose state no node is in any more falls back to all of them.
   createEffect(
@@ -1119,9 +1125,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       const d = !known?.version || known.phase === "idle" || known.phase === "checking" ? await lookOwn() : known;
       if (d?.version && (d.phase === "available" || d.phase === "error")) return takeDesktopUpdate();
       // Nothing came of the look: why, never a press that does nothing.
-      if (d && (!d.version || !actionable(d))) toast(d.error_code ? { text: faultWords(d.error_code), tone: "fault" } : { text: "Up to date" });
+      if (d && (!d.version || !actionable(d))) toast(d.error_code ? { text: faultWords(d.error_code), tone: "fault" } : { text: t("settings.updates.upDate") });
       return d;
-    }, () => "Update not started");
+    }, () => t("settings.updates.updateNotStarted"));
   const restartOwn = async () => {
     await steerOwn(() => askUpdater((u) => u.restartToUpdate()), () => restartRefused(updaterRefused()));
     setAsking("");
@@ -1168,26 +1174,26 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       setLastLookFailed(!!c.check_code);
       // Its own hub's update is the app's: what the app found is what there is to say.
       if (mineNow && !sameRelease(mineNow, hadOwn)) {
-        setFound(`Update available: ${mineNow}`);
-        return void toast(`Update available: ${mineNow}`);
+        setFound(t("settings.updates.updateAvailable2", { mineNow }));
+        return void toast(t("settings.updates.updateAvailable2", { mineNow }));
       }
       if (d && ownHub()) {
-        if (ownLookFailed(d)) toast({ text: "Couldn't check for updates", tone: "fault" });
-        else if (!mineNow && !fleetOffer()) toast(d.error_code === "no_desktop_build" ? "No desktop build yet" : "Up to date");
+        if (ownLookFailed(d)) toast({ text: t("settings.updates.couldntCheckUpdates"), tone: "fault" });
+        else if (!mineNow && !fleetOffer()) toast(d.error_code === "no_desktop_build" ? t("settings.updates.noDesktopBuildYet") : t("settings.updates.upDate"));
         return;
       }
       if (c.available && c.available.version !== had) {
-        setFound(`Update available: ${plainVersion(c.available.version)}`);
-        toast(`Update available: ${plainVersion(c.available.version)}`);
-      } else if (!c.check_code && !c.available && !mineNow) toast("Up to date");
+        setFound(t("settings.updates.updateAvailable3", { plainVersion: plainVersion(c.available.version) }));
+        toast(t("settings.updates.updateAvailable3", { plainVersion: plainVersion(c.available.version) }));
+      } else if (!c.check_code && !c.available && !mineNow) toast(t("settings.updates.upDate"));
       // A look the member asked for that failed is said where they look, beside the line under "Running".
-      if (c.check_code) toast({ text: "Couldn't check for updates", tone: "fault" });
+      if (c.check_code) toast({ text: t("settings.updates.couldntCheckUpdates"), tone: "fault" });
     } catch (e) {
       if (!(hubUpdating() || lineDown(e))) {
         setCheckRefused(true);
         setAskedFailed(true);
         setLastLookFailed(true);
-        toast({ text: "Couldn't check for updates", tone: "fault" });
+        toast({ text: t("settings.updates.couldntCheckUpdates"), tone: "fault" });
       }
     } finally {
       looking = false;
@@ -1199,21 +1205,21 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   // How the last look stands, under the version that runs: what a release found says is its own section.
   // Beside a release offered or an update under way, a failed look is said only when the member asked for it.
   const checkWords = () => {
-    if (checking()) return "Checking";
+    if (checking()) return t("settingsInline.updates.checking");
     const d = ownHub() ? desktopUpdate() : null;
     if (d) {
       const shown = !!own() || !!fleetOffer() || live(rollout());
       // With nothing found, the hub's failed look counts too until the app has made one of its own.
-      if (shown ? askedFailed() : ownLookFailed(d) || (d.checked_at === null && checkFailed())) return "Couldn't check for updates";
-      return shown ? "" : "Up to date";
+      if (shown ? askedFailed() : ownLookFailed(d) || (d.checked_at === null && checkFailed())) return t("settings.updates.couldntCheckUpdates");
+      return shown ? "" : t("settings.updates.upDate");
     }
-    if (available() || live(rollout())) return askedFailed() ? "Couldn't check for updates" : "";
-    return checkFailed() ? "Couldn't check for updates" : "Up to date";
+    if (available() || live(rollout())) return askedFailed() ? t("settings.updates.couldntCheckUpdates") : "";
+    return checkFailed() ? t("settings.updates.couldntCheckUpdates") : t("settings.updates.upDate");
   };
   // One button that pauses or resumes, so focus stays on it as the update turns.
   const steer = async (r: FleetRollout) => {
     const pausing = r.state === "rolling";
-    if (await (pausing ? run("fleet.update_pause", {}, "Not paused") : run("fleet.update_resume", {}, "Not resumed"))) toast({ text: pausing ? "Update paused" : "Update resumed", icon: pausing ? "i-pause" : "i-play" });
+    if (await (pausing ? run("fleet.update_pause", {}, t("settings.updates.notPaused")) : run("fleet.update_resume", {}, t("settings.updates.notResumed")))) toast({ text: pausing ? t("settings.updates.updatePaused2") : t("settings.updates.updateResumed"), icon: pausing ? "i-pause" : "i-play" });
   };
   /** "What's new" ends "New" after an update until it is opened. */
   const isNew = () => {
@@ -1253,23 +1259,23 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
   const nodeRows = () =>
     drawn().map((n) => ({
       key: n.node,
-      cells: [n.name || "Machine", shownVersion(n), ...(anyReason() ? [failure(n.code)] : []), rowState(n, available(), rollout())],
+      cells: [n.name || t("settingsInline.projectPage.machine"), shownVersion(n), ...(anyReason() ? [failure(n.code)] : []), rowState(n, available(), rollout())],
       // On the phone the row's second line carries why it failed, as the table's Reason does (no mid-dot).
-      line: [shownVersion(n), failure(n.code)].filter(Boolean).join(", "),
+      line: [shownVersion(n), failure(n.code)].filter(Boolean).join(factComma()),
       value: rowState(n, available(), rollout()),
       fault: n.state === "failed" || n.state === "rolled_back",
     }));
 
   return (
-    <LPage label="Updates">
-        <LSection name="Version" id="upd-h" class="upa">
+    <LPage label={t("settings.updates.updates")}>
+        <LSection find="Version" name={t("settingsInline.updates.version")} id="upd-h" class="upa">
           <LRows>
             <LRow
-              name="Running"
+              find="Running" name={t("settingsInline.projectPage.running")}
               class="upr-run"
               line={
                 // Always there, empty or not: a live region added with its words is not read out.
-                <span role="status" data-check-state={checking() ? "checking" : checkWords() === "Couldn't check for updates" ? "failed" : "current"}>
+                <span role="status" data-check-state={checking() ? "checking" : checkWords() === t("settings.updates.couldntCheckUpdates") ? "failed" : "current"}>
                   {checkWords()}
                   <Show when={found()}>
                     <span class="sr">{found()}</span>
@@ -1280,15 +1286,15 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
             />
             {/* The release on offer's notes are in What's new: its version here, under the one that runs. */}
             <LRow
-              name="What's new"
-              value={whatsNew() && whatsNew() !== "New" ? <span class="num" data-incoming>{whatsNew()}</span> : whatsNew()}
+              find="What's new" name={t("settings.updates.whatsNew")}
+              value={whatsNew() && whatsNew() !== t("settings.updates.new") ? <span class="num" data-incoming>{whatsNew()}</span> : whatsNew()}
               detailKey="whats-new"
               onOpen={() => props.go("updates", ["whats-new"])}
             />
             <Show when={showTrack()}>
               <li data-row="track" ref={(el) => (trackRow = el)}>
                 <div class="us-row us-pick">
-                  <LWords name="Release track" nameId={trackId} lineId={`${trackId}-d`} line={live(rollout()) ? "Can't be changed during an update." : trackLine(track())} />
+                  <LWords name={t("settings.updates.releaseTrack")} nameId={trackId} lineId={`${trackId}-d`} line={live(rollout()) ? t("settings.updates.cantChangedDuringUpdate") : trackLine(track())} />
                   <span class="us-row-e" data-disabled={live(rollout()) ? "" : undefined}>
                     {/* On the phone the whole row is the control, as LChoice's is: the track in words and a chevron, the
                         native select over the row (#19458). The desktop's pill says it. */}
@@ -1312,7 +1318,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
             </Show>
             <li data-row="auto-update">
               <div class="us-row us-pick">
-                <LWords name="Auto-update" nameId={autoId} lineId={`${autoId}-d`} line={autoLine(autoUpdate(), managed())} />
+                <LWords name={t("settings.updates.autoUpdate")} nameId={autoId} lineId={`${autoId}-d`} line={autoLine(autoUpdate(), managed())} />
                 <span class="us-row-e">
                   {/* As the track's: on the phone the whole row is the control, the native select over it. */}
                   <span class="us-row-v us-pick-v" aria-hidden="true">
@@ -1331,7 +1337,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               </div>
             </li>
             <Show when={controls()}>
-              <LRow name="Notifications" value={me() === undefined ? "" : updatesSaid(prefsOf(me()))} detailKey="update-notifications" onOpen={() => (props.go("notifications", []), reveal(PILL_UPDATES, ".us-page"))} />
+              <LRow find="Notifications" name={t("settings.updates.notifications")} value={me() === undefined ? "" : updatesSaid(prefsOf(me()))} detailKey="update-notifications" onOpen={() => (props.go("notifications", []), reveal(PILL_UPDATES, ".us-page"))} />
             </Show>
           </LRows>
           {/* Above the release it may find, and still there once it has: focus stays on it. aria-disabled, never
@@ -1339,7 +1345,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
           <Show when={!live(rollout())}>
             <LActs>
               <button type="button" class="u-btn" data-check aria-disabled={checking() || underWay(own()) ? "true" : undefined} onClick={() => void check()}>
-                Check for updates
+                {t("settings.updates.checkUpdates")}
               </button>
             </LActs>
           </Show>
@@ -1355,7 +1361,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               released={d().published_at ? released({ published_at: d().published_at! }) : ""}
               busy={ownBusy() || adding()}
               onTake={() => void takeOwn()}
-              onCancel={() => void steerOwn(cancelDesktopUpdate, () => "Not cancelled")}
+              onCancel={() => void steerOwn(cancelDesktopUpdate, () => t("settings.updates.notCancelled"))}
               onRestart={askRestart}
               onAddToApplications={() => (props.go("general", []), reveal(APPLICATIONS, ".us-page"))}
             />
@@ -1368,9 +1374,9 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
             <LSection name={offerName(a())} class="upa upv" data={{ "data-from-desktop": "" }}>
               <LRows>
                 <Show when={released(a())}>
-                  <LRow name="Released" value={released(a())} />
+                  <LRow find="Released" name={t("settings.updates.released")} value={released(a())} />
                 </Show>
-                <LRow name="Update in" value={<span data-scope="desktop">Desktop app</span>} />
+                <LRow find="Update in" name={t("settings.updates.update2")} value={<span data-scope="desktop">{t("settings.updates.desktopApp")}</span>} />
               </LRows>
             </LSection>
           )}
@@ -1382,7 +1388,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               name={offerName(a())}
               class="upa upv"
               action={{
-                label: managed() ? "Update machines" : "Update",
+                label: managed() ? t("settings.updates.updateMachines2") : t("settings.updates.update3"),
                 // At most one main action on a page: the desktop app's own comes first.
                 primary: !own() || underWay(own()),
                 onPress: () => (managed() ? updateMachines(a()) : update(a())),
@@ -1391,20 +1397,20 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
             >
               <LRows>
                 <Show when={released(a())}>
-                  <LRow name="Released" value={released(a())} />
+                  <LRow find="Released" name={t("settings.updates.released")} value={released(a())} />
                 </Show>
                 <LRow
-                  name="Applies to"
+                  find="Applies to" name={t("settings.updates.applies")}
                   value={<span data-scope={a().updates_hub === false ? "machines" : a().updates_nodes === false ? "hub" : "nodes"}>{appliesTo(a().updates_nodes, reached(), a().updates_hub)}</span>}
                 />
                 <Show when={a().interrupts_threads !== false && runningThreads().length}>
-                  <LRow name="Interrupts" value={<span data-interrupts>{plural(runningThreads().length, "running thread")}</span>} />
+                  <LRow find="Interrupts" name={t("settings.updates.interrupts")} value={<span data-interrupts>{t(runningThreads().length === 1 ? "settings.updates.runningThreads2.one" : "settings.updates.runningThreads2.many", { n: runningThreads().length })}</span>} />
                 </Show>
                 <Show when={download() && downloadWords(download()!)}>
-                  {(d) => <LRow name="Download" line={d().line} value={<span class="num" data-download={download()?.state}>{d().value}</span>} fault={d().fault} />}
+                  {(d) => <LRow find="Download" name={t("settings.updates.download")} line={d().line} value={<span class="num" data-download={download()?.state}>{d().value}</span>} fault={d().fault} />}
                 </Show>
                 <Show when={controls() && startsLater(autoUpdate(), schedule(), a(), rollout())}>
-                  <LRow name="Installs" value={<span class="num" data-schedule>{scheduleWords(schedule())}</span>} />
+                  <LRow find="Installs" name={t("settings.updates.installs")} value={<span class="num" data-schedule>{scheduleWords(schedule())}</span>} />
                 </Show>
               </LRows>
             </LSection>
@@ -1419,7 +1425,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               </Show>
               <LRows>
                 <Show when={r().state === "halted" && failure(r().halted_code)}>
-                  <LRow name="Reason" value={<span role="alert">{failure(r().halted_code)}</span>} fault />
+                  <LRow find="Reason" name={t("settingsInline.updates.reason")} value={<span role="alert">{failure(r().halted_code)}</span>} fault />
                 </Show>
                 <Show
                   when={withMachines(r())}
@@ -1429,27 +1435,27 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
                     // is said once the hub's own wave is reached with no machine in it, never before. The bar is the
                     // progress block's, above.
                     <Show when={!starting(r())}>
-                      <LRow name="Applies to" value="Hub only" />
+                      <LRow find="Applies to" name={t("settings.updates.applies")} value={t("settings.updates.hubOnly")} />
                     </Show>
                   }
                 >
                   {/* The count alone at the row's end: the bar is the progress block's, so it never squeezes it ("0 o…"). */}
-                  <LRow name="Machines updated" class="upu-n" line={nodesUpdated(r()).line && <bdi>{nodesUpdated(r()).line}</bdi>} value={<bdi class="num">{nodesUpdated(r()).value}</bdi>} />
+                  <LRow find="Machines updated" name={t("settings.updates.machinesUpdated2")} class="upu-n" line={nodesUpdated(r()).line && <bdi>{nodesUpdated(r()).line}</bdi>} value={<bdi class="num">{nodesUpdated(r()).value}</bdi>} />
                 </Show>
                 <Show when={live(r()) && r().started_at}>
                   {/* Counts while it rolls; paused or stopped, it stands at when the update last moved. Under it, only
                       once the hub has been quiet a while, when it last heard of the update. */}
                   <LRow
-                    name="Elapsed"
+                    find="Elapsed" name={t("settings.updates.elapsed")}
                     line={
                       quietFor() !== null ? (
-                        <span class="num" data-heard data-quiet={quietFor()! > QUIET_MS ? "" : undefined}>{`Last heard ${since(heard()!, now())}`}</span>
+                        <span class="num" data-heard data-quiet={quietFor()! > QUIET_MS ? "" : undefined}>{t("settings.updates.lastHeard", { since: since(heard()!, now()) })}</span>
                       ) : undefined
                     }
                     value={<span class="num" data-elapsed>{elapsed((r().state === "rolling" ? now() : Math.max(r().updated_at, r().started_at)) - r().started_at)}</span>}
                   />
                 </Show>
-                <Show when={hubStays()}>{(h) => <LRow name="Hub" line={h().line} value={h().value} />}</Show>
+                <Show when={hubStays()}>{(h) => <LRow find="Hub" name={t("settings.updates.hub")} line={h().line} value={h().value} />}</Show>
               </LRows>
               {/* One button that pauses or resumes, so focus stays on it as the update turns; then Cancel. */}
               <Show when={live(r())}>
@@ -1457,11 +1463,11 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
                   <span class="upb">
                     <button type="button" class="u-btn" data-steer aria-disabled={busy() ? "true" : undefined} onClick={() => void (busy() || steer(r()))}>
                       <Ic i={r().state === "rolling" ? "i-pause" : "i-play"} class="ic s" />
-                      {r().state === "rolling" ? "Pause" : "Resume"}
+                      {r().state === "rolling" ? t("settingsInline.projectPage.pause2") : t("settings.updates.resume")}
                     </button>
                     <button type="button" class="u-btn" disabled={busy()} onClick={() => setAsking("cancel")}>
                       <Ic i="i-x" class="ic s" />
-                      Cancel
+                      {t("settingsInline.form.cancel")}
                     </button>
                   </span>
                 </LActs>
@@ -1472,17 +1478,17 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         <Why why={why()} />
 
         <Show when={showNodes(rollout(), available()) && st()?.nodes.length}>
-          <LSection name="Machines" id={sectionId} note={picked().length < nodes().length || picked().length > NODE_ROWS_MOST ? <span class="num">{`${drawn().length} of ${nodes().length}`}</span> : undefined}>
+          <LSection find="Machines" name={t("settingsInline.updates.machines3")} id={sectionId} note={picked().length < nodes().length || picked().length > NODE_ROWS_MOST ? <span class="num">{t("settings.updates.of", { n: drawn().length, n2: nodes().length })}</span> : undefined}>
             <Show when={filters().length > 2}>
               <div class="upf">
                 <span class="q" id={filterId}>
-                  Show
+                  {t("settings.updates.show")}
                 </span>
                 <SelectIn id={filterId} value={filter()} options={filters()} onChange={(v) => setFilter(v as MachineFilter)} />
               </div>
             </Show>
             <div class="upn">
-              <LTable label="Machines" cols={[{ name: "Machine" }, { name: "Version" }, ...(anyReason() ? [{ name: "Reason" }] : []), { name: "State" }]} rows={nodeRows()} />
+              <LTable label={t("settingsInline.updates.machines3")} cols={[{ name: t("settingsInline.projectPage.machine") }, { name: t("settingsInline.updates.version") }, ...(anyReason() ? [{ name: t("settingsInline.updates.reason") }] : []), { name: t("settings.updates.state") }]} rows={nodeRows()} />
             </div>
           </LSection>
         </Show>
@@ -1497,7 +1503,7 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
             <div class="us-sec-h upx-h">
               <h2>
                 <button type="button" class="upx-b" id={advancedId} aria-expanded={advanced() ? "true" : "false"} aria-controls={`${advancedId}-c`} onClick={() => setAdvanced(!advanced())}>
-                  <span class="upx-n">Advanced</span>
+                  <span class="upx-n">{t("settings.settings.advanced")}</span>
                   <Ic i="i-chev" class="ic s upx-c" />
                 </button>
               </h2>
@@ -1506,18 +1512,18 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
               <Show when={advanced()}>
                 <LRows>
                   <LChoice
-                    name={SCHEDULE}
-                    line={managed() && !autoOff() ? "Machines only" : scheduleLine(schedule(), autoOff(), defaults()?.timezone?.in_use)}
+                    find={SCHEDULE} name={said(SCHEDULE)}
+                    line={managed() && !autoOff() ? t("settings.updates.machinesOnly") : scheduleLine(schedule(), autoOff(), defaults()?.timezone?.in_use)}
                     value={schedule().timing}
                     options={SCHEDULES}
                     disabled={autoOff()}
                     onChange={(v) => setTiming(v as AutoUpdateTiming)}
                   />
                   <Show when={schedule().timing === "custom" && !autoOff()}>
-                    <LChoice name="From" value={String(schedule().start_minute)} options={minuteOptions(schedule().start_minute!)} onChange={(v) => setSpan("start_minute", Number(v))} />
-                    <LChoice name="Until" value={String(schedule().end_minute)} options={minuteOptions(schedule().end_minute!)} onChange={(v) => setSpan("end_minute", Number(v))} />
+                    <LChoice find="From" name={t("settings.updates.from")} value={String(schedule().start_minute)} options={minuteOptions(schedule().start_minute!)} onChange={(v) => setSpan("start_minute", Number(v))} />
+                    <LChoice find="Until" name={t("settings.updates.until")} value={String(schedule().end_minute)} options={minuteOptions(schedule().end_minute!)} onChange={(v) => setSpan("end_minute", Number(v))} />
                   </Show>
-                  <LSwitch name={DOWNLOADS} line={managed() ? "In the background; install on quit" : "In the background, without installing"} checked={f().autoDownload} onChange={setDownload} />
+                  <LSwitch find={DOWNLOADS} name={said(DOWNLOADS)} line={managed() ? t("settings.updates.backgroundInstallQuit") : t("settings.updates.backgroundWithoutInstalling")} checked={f().autoDownload} onChange={setDownload} />
                 </LRows>
               </Show>
             </div>
@@ -1528,8 +1534,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         open={asking() === "start"}
         title={startTitle(available())}
         lead={startLead(available()?.updates_nodes, reached(), available()?.updates_hub)}
-        ok="Update"
-        stops={updateStops(runningThreads().map((t) => str(t.title) || "Untitled"))}
+        ok={t("settings.updates.update3")}
+        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
         busy={busy()}
         why={why()}
         onOk={() => void start()}
@@ -1539,8 +1545,8 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
         open={asking() === "machines"}
         title={startTitle(fleetOffer())}
         lead={startLead(true, reached(), false)}
-        ok="Update"
-        stops={updateStops(runningThreads().map((t) => str(t.title) || "Untitled"))}
+        ok={t("settings.updates.update3")}
+        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
         busy={busy()}
         why={why()}
         onOk={() => void startMachines()}
@@ -1548,19 +1554,19 @@ function UpdatesPage(props: { go: AreaProps["go"] }): JSX.Element {
       />
       <Confirm
         open={asking() === "restart"}
-        title="Restart to update?"
-        lead={`Pill reopens on ${plainVersion(own()?.version)}.`}
-        ok="Restart"
-        stops={updateStops(runningThreads().map((t) => str(t.title) || "Untitled"))}
+        title={t("settings.updates.restartUpdate")}
+        lead={t("settings.updates.pillReopens", { plainVersion: plainVersion(own()?.version) })}
+        ok={t("settings.updates.restart")}
+        stops={updateStops(runningThreads().map((runningThread) => str(runningThread.title) || t("settingsInline.updates.untitled")))}
         busy={ownBusy() || adding()}
         onOk={() => void restartOwn()}
         onCancel={() => setAsking("")}
       />
       <Confirm
         open={asking() === "cancel"}
-        title={`Cancel the update to ${plainVersion(rollout()?.target_version)}?`}
-        lead="Machines that updated stay updated. The rest stay on their version."
-        ok="Cancel update"
+        title={t("settings.updates.cancelUpdate", { plainVersion: plainVersion(rollout()?.target_version) })}
+        lead={t("settings.updates.machinesUpdatedStayUpdatedRest")}
+        ok={t("settings.updates.cancelUpdate2")}
         back={keepWord(rollout()?.state)}
         busy={busy()}
         why={why()}
@@ -1598,18 +1604,18 @@ function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: b
   const stop = () => void (performance.now() - taken > CANCEL_AFTER_MS && props.onCancel());
   const action = () => {
     if (none() || byHand() || d().phase === "restarting") return undefined;
-    if (moving()) return { label: "Cancel", onPress: stop, disabled: false };
-    if (d().phase === "ready") return { label: "Restart to update", primary: true, onPress: props.onRestart, disabled: props.busy };
-    if (d().phase === "error") return { label: "Retry", primary: true, onPress: take, disabled: props.busy };
+    if (moving()) return { label: t("settingsInline.form.cancel"), onPress: stop, disabled: false };
+    if (d().phase === "ready") return { label: t("settings.updates.restartUpdate2"), primary: true, onPress: props.onRestart, disabled: props.busy };
+    if (d().phase === "error") return { label: t("settings.updates.retry"), primary: true, onPress: take, disabled: props.busy };
     // Beside another hub's own Update, it says whose it is.
-    return { label: "Update", name: props.ownHub ? undefined : "Update desktop app", primary: true, onPress: take, disabled: props.busy };
+    return { label: t("settings.updates.update3"), name: props.ownHub ? undefined : t("settings.updates.updateDesktopApp"), primary: true, onPress: take, disabled: props.busy };
   };
   const bar = () => updaterBar(d());
   const version = () => plainVersion(d().version);
   /** With no version in the section's name, the bar's word carries it. */
   const label = () => (props.ownHub ? bar().label : `${bar().label} ${version()}`);
   return (
-    <LSection name={props.ownHub ? (byHand() ? `${version()} available` : updaterTitle(d())) : "Desktop app"} class={moving() ? "upa upu upd" : "upa upd"} data={{ "data-desktop": d().phase }} action={action()}>
+    <LSection find={props.ownHub ? (byHand() ? `${version()} available` : updaterTitle(d())) : "Desktop app"} name={props.ownHub ? (byHand() ? t("settings.updates.available3", { version: version() }) : updaterTitle(d())) : t("settings.updates.desktopApp")} class={moving() ? "upa upu upd" : "upa upd"} data={{ "data-desktop": d().phase }} action={action()}>
       <Show when={moving()}>
         <div class="upg" data-progress data-state="rolling">
           <div class="upg-h">
@@ -1638,37 +1644,37 @@ function DesktopUpdate(props: { update: UpdaterState; ownHub: boolean; beside: b
       <Show when={!moving()}>
         <LRows>
           <Show when={!props.ownHub}>
-            <LRow name="Running" value={<span class="num">{plainVersion(d().current_version)}</span>} />
-            <LRow name={d().phase === "ready" ? "Ready to install" : "Available"} value={<span class="num">{version()}</span>} />
+            <LRow find="Running" name={t("settingsInline.projectPage.running")} value={<span class="num">{plainVersion(d().current_version)}</span>} />
+            <LRow find={d().phase === "ready" ? "Ready to install" : "Available"} name={d().phase === "ready" ? t("settings.updates.readyInstall") : t("settings.updates.available2")} value={<span class="num">{version()}</span>} />
           </Show>
           <Switch>
             <Match when={d().phase === "ready"}>
-              <LRow name="On quit" value="Installs automatically" />
+              <LRow find="On quit" name={t("settings.updates.quit")} value={t("settings.updates.installsAutomatically")} />
               <Show when={props.interrupts}>
-                <LRow name="Interrupts" value={<span data-interrupts>{plural(props.interrupts, "running thread")}</span>} />
+                <LRow find="Interrupts" name={t("settings.updates.interrupts")} value={<span data-interrupts>{t(props.interrupts === 1 ? "settings.updates.runningThreads2.one" : "settings.updates.runningThreads2.many", { n: props.interrupts })}</span>} />
               </Show>
             </Match>
             <Match when={d().phase === "error" && !byHand()}>
-              <LRow name="Reason" value={<span role="alert">{faultWords(d().error_code)}</span>} fault />
-              <LLink name="Download manually" href={DOWNLOAD_PAGE.href} value={DOWNLOAD_PAGE.value} />
+              <LRow find="Reason" name={t("settingsInline.updates.reason")} value={<span role="alert">{faultWords(d().error_code)}</span>} fault />
+              <LLink find="Download manually" name={t("settings.updates.downloadManually")} href={DOWNLOAD_PAGE.href} value={DOWNLOAD_PAGE.value} />
             </Match>
             <Match when={true}>
               <Show when={props.ownHub && props.released}>
-                <LRow name="Released" value={props.released} />
+                <LRow find="Released" name={t("settings.updates.released")} value={props.released} />
               </Show>
               <Show when={props.ownHub && props.beside}>
-                <LRow name="Applies to" value={<span data-scope="desktop">Desktop app</span>} />
+                <LRow find="Applies to" name={t("settings.updates.applies")} value={<span data-scope="desktop">{t("settings.updates.desktopApp")}</span>} />
               </Show>
               <Show when={!none() && !byHand() && d().bytes_total}>
-                <LRow name="Size" value={<span class="num">{size(d().bytes_total!)}</span>} />
+                <LRow find="Size" name={t("settings.updates.size")} value={<span class="num">{size(d().bytes_total!)}</span>} />
               </Show>
               <Show when={none()}>
-                <LRow name="Status" value={faultWords("no_desktop_build")} />
+                <LRow find="Status" name={t("settingsInline.updates.status")} value={faultWords("no_desktop_build")} />
               </Show>
               <Show when={!none() && byHand()}>
-                <LLink name="Download" href={DOWNLOAD_PAGE.href} value={DOWNLOAD_PAGE.value} />
-                <Show when={addable()} fallback={<Show when={install()}>{(words) => <LRow name="Install" value={words()} />}</Show>}>
-                  <LRow name="Install" value="Add to Applications" onOpen={props.onAddToApplications} />
+                <LLink find="Download" name={t("settings.updates.download")} href={DOWNLOAD_PAGE.href} value={DOWNLOAD_PAGE.value} />
+                <Show when={addable()} fallback={<Show when={install()}>{(words) => <LRow find="Install" name={t("settings.updates.install")} value={words()} />}</Show>}>
+                  <LRow find="Install" name={t("settings.updates.install")} value={t("settings.desktopIntegrationSection.addApplications")} onOpen={props.onAddToApplications} />
                 </Show>
               </Show>
             </Match>
@@ -1710,7 +1716,7 @@ function RolloutProgress(props: { rollout: FleetRollout; nodes: NodeUpdate[] | n
     const b = bar();
     if (b.pct === null) return undefined;
     const c = props.rollout.counts;
-    return c.nodes > 0 ? `${b.pct}%, ${c.done} of ${plural(c.nodes, "machine")} updated` : `${b.pct}%`;
+    return c.nodes > 0 ? t(c.nodes === 1 ? "settings.updates.machinesUpdated3.one" : "settings.updates.machinesUpdated3.many", { pct: b.pct, done: c.done, n: c.nodes }) : `${b.pct}%`;
   };
   return (
     <div class="upg" data-progress data-state={props.rollout.state}>
@@ -1732,7 +1738,7 @@ function RolloutProgress(props: { rollout: FleetRollout; nodes: NodeUpdate[] | n
         <span style={bar().pct === null ? undefined : { width: `${bar().pct}%` }} />
       </span>
       <Show when={steps().length}>
-        <ol class="upst" aria-label="Steps">
+        <ol class="upst" aria-label={t("settingsInline.updates.steps")}>
           <For each={steps()}>
             {(step, i) => (
               <li data-step={step.key} data-state={step.state} aria-current={step.state === "active" || step.state === "stopped" || (step.state === "fault" && props.rollout.state === "halted") ? "step" : undefined}>
@@ -1883,9 +1889,9 @@ function Changes(props: { sections: readonly ComposedSection[] }): JSX.Element {
     });
   return (
     <LSection
-      name="Changes"
+      find="Changes" name={t("settings.updates.changes")}
       class="upw upw-changes"
-      action={props.sections.length > 1 ? { label: all() ? "Collapse all" : "Expand all", onPress: () => setOpened(all() ? new Set() : new Set(props.sections.map((s) => s.id))) } : undefined}
+      action={props.sections.length > 1 ? { label: all() ? t("settings.updates.collapseAll") : t("settings.updates.expandAll"), onPress: () => setOpened(all() ? new Set() : new Set(props.sections.map((s) => s.id))) } : undefined}
     >
       <div class="upw-cs">
         <For each={props.sections}>
@@ -1895,7 +1901,7 @@ function Changes(props: { sections: readonly ComposedSection[] }): JSX.Element {
                 <span class="pfn-gt"><bdi>{s.title}</bdi></span>
                 <span class="pfn-n num">
                   <span aria-hidden="true">{s.count}</span>
-                  <span class="sr">{`, ${s.count} ${s.count === 1 ? "item" : "items"}`}</span>
+                  <span class="sr">{t(s.count === 1 ? "settings.updates.items.one" : "settings.updates.items.many", { n: s.count })}</span>
                 </span>
                 <Ic i="i-chev" class="ic s pfn-cv" />
               </summary>
@@ -1978,7 +1984,7 @@ function WhatsNewPage(props: { go: AreaProps["go"]; version: string | null }): J
     return unread() ? (was ?? "") : incomingStatus(rollout(), rel.version);
   });
   /** How the release that leads stands: as its update does, and "Running" once that ended with it installed. */
-  const leadStatus = () => (incoming() ? incomingSaid() : "Running");
+  const leadStatus = () => (incoming() ? incomingSaid() : t("settingsInline.projectPage.running"));
   const earlierIncoming = () => {
     const rel = lead();
     // Any feed read will do here, the last one's too: the releases before this one are the same in it.
@@ -2002,21 +2008,21 @@ function WhatsNewPage(props: { go: AreaProps["go"]; version: string | null }): J
     const o = offer();
     if (props.version || !sameRelease(o?.version, version)) return "";
     const said = incomingStatus(rollout(), version);
-    return o!.updates_hub === false || said !== "Available" ? said : "";
+    return o!.updates_hub === false || said !== t("settings.updates.available2") ? said : "";
   };
   /** The page of what runs, by either address: its "Earlier updates" too. */
   const ofInstalled = () => !props.version || sameRelease(props.version, installed());
   return (
-    <LPage label={props.version ? vLabel(props.version) : "What's new"}>
+    <LPage label={props.version ? vLabel(props.version) : t("settings.updates.whatsNew")}>
         <Show
           when={lead()}
           fallback={
-            <Show when={feed() !== undefined} fallback={<LEmpty text="Loading" />}>
-              <Show when={view()} fallback={<LEmpty text={props.version ? "This release is not in the notes." : "No release notes yet for this track."} />}>
+            <Show when={feed() !== undefined} fallback={<LEmpty text={t("settings.updates.loading")} />}>
+              <Show when={view()} fallback={<LEmpty text={props.version ? t("settings.updates.releaseNotNotes") : t("settings.updates.noReleaseNotesYetTrack")} />}>
                 {(v) => (
                   <>
                     {/* The release's own title heads the page (`upw-head`, places2.css): never one of the eyebrows below it. */}
-                    <LSection name={releaseHeadline(v().title) || "Highlights"} class="upw upw-head">
+                    <LSection find={releaseHeadline(v().title) || "Highlights"} name={releaseHeadline(v().title) || t("settings.updates.highlights")} class="upw upw-head">
                       <Show when={v().summary}>
                         <p class="us-lead"><bdi>{v().summary}</bdi></p>
                       </Show>
@@ -2027,22 +2033,22 @@ function WhatsNewPage(props: { go: AreaProps["go"]; version: string | null }): J
                     <Show when={v().sections.length}>
                       <Changes sections={v().sections} />
                     </Show>
-                    <LSection name="Release">
+                    <LSection find="Release" name={t("settings.updates.release")}>
                       <LRows>
-                        <LRow name="Version" value={<span class="num">{vLabel(v().version)}</span>} />
+                        <LRow find="Version" name={t("settingsInline.updates.version")} value={<span class="num">{vLabel(v().version)}</span>} />
                         <Show when={dayLabel(v().releasedAt)}>
-                          <LRow name="Released" value={dayLabel(v().releasedAt)} />
+                          <LRow find="Released" name={t("settings.updates.released")} value={dayLabel(v().releasedAt)} />
                         </Show>
                         <Show when={shownStatus(v().version)}>
-                          <LRow name="Status" value={<span data-release-status>{shownStatus(v().version)}</span>} />
+                          <LRow find="Status" name={t("settingsInline.updates.status")} value={<span data-release-status>{shownStatus(v().version)}</span>} />
                         </Show>
                         <Show when={isRedpillVersion(v().version)}>
-                          <LRow name="Release track" value="Redpill" />
+                          <LRow find="Release track" name={t("settings.updates.releaseTrack")} value="Redpill" />
                         </Show>
                       </LRows>
                     </LSection>
                     <Show when={ofInstalled() && v().earlierReleases.length}>
-                      <LSection name="Earlier updates">
+                      <LSection find="Earlier updates" name={t("settings.updates.earlierUpdates")}>
                         <LRows>
                           <For each={v().earlierReleases.slice(0, EARLIER_MOST)}>
                             {(r) => (
@@ -2067,17 +2073,17 @@ function WhatsNewPage(props: { go: AreaProps["go"]; version: string | null }): J
             <>
               {/* First, over the notes: a release's notes run past a screen or two, and how its update stands is read as
                   the page opens, never found at their foot. */}
-              <LSection name="Release">
+              <LSection find="Release" name={t("settings.updates.release")}>
                 <LRows>
-                  <LRow name="Version" value={<span class="num">{vLabel(rel().version)}</span>} />
+                  <LRow find="Version" name={t("settingsInline.updates.version")} value={<span class="num">{vLabel(rel().version)}</span>} />
                   <Show when={rel().published_at}>
-                    <LRow name="Released" value={dayLabel(new Date(rel().published_at * 1000).toISOString())} />
+                    <LRow find="Released" name={t("settings.updates.released")} value={dayLabel(new Date(rel().published_at * 1000).toISOString())} />
                   </Show>
                   <Show when={leadStatus()}>
-                    <LRow name="Status" value={<span data-release-status>{leadStatus()}</span>} />
+                    <LRow find="Status" name={t("settingsInline.updates.status")} value={<span data-release-status>{leadStatus()}</span>} />
                   </Show>
                   <Show when={isRedpillVersion(rel().version)}>
-                    <LRow name="Release track" value="Redpill" />
+                    <LRow find="Release track" name={t("settings.updates.releaseTrack")} value="Redpill" />
                   </Show>
                 </LRows>
               </LSection>
@@ -2090,14 +2096,14 @@ function WhatsNewPage(props: { go: AreaProps["go"]; version: string | null }): J
               </div>
               {/* Under them, once the feed is read: the release that runs first, then those before it. */}
               <Show when={earlierIncoming().length}>
-                <LSection name="Earlier updates">
+                <LSection find="Earlier updates" name={t("settings.updates.earlierUpdates")}>
                   <LRows>
                     <For each={earlierIncoming()}>
                       {(r) => (
                         <LRow
                           name={vLabel(r.version)}
                           line={releaseHeadline(r.title) || dayLabel(r.released_at)}
-                          value={!unread() && sameRelease(r.version, installed()) ? "Running" : r.title ? dayLabel(r.released_at) : undefined}
+                          value={!unread() && sameRelease(r.version, installed()) ? t("settingsInline.projectPage.running") : r.title ? dayLabel(r.released_at) : undefined}
                           onOpen={() => props.go("updates", ["whats-new", normalizeVersion(r.version) ?? r.version])}
                         />
                       )}

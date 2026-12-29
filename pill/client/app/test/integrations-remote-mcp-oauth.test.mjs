@@ -13,9 +13,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { captureBridge } from "./capture-bridge.mjs";
 import { FEATURES_STUB, load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const KINDS = source("settings/integrations/SetupKinds.tsx");
 const PROFILE = source("settings/integrations/Profile.tsx");
 const SHEET = source("settings/integrations/SetupSheet.tsx");
@@ -295,7 +296,7 @@ test("the callback page wakes the sheet: a message of this origin alone, or the 
 
 test("the hosted sheet says where the server runs, never that the integration's namesake runs it", () => {
   const whose = KINDS.slice(KINDS.indexOf('data-k="whose"'), KINDS.indexOf("{f.el()}", KINDS.indexOf('data-k="whose"'))).replace(/\{\/\*.*?\*\/\}/gs, "");
-  assert.match(whose, /This server runs outside Pill\n\s+<Show when=\{host\(\)\} fallback=\{subdomain\(\) \? " at your company's own address" : ""\}>/, "at its address, where it has one; at the company's own until that is typed");
+  assert.match(whose, /words=\{host\(\) \? `This server runs outside Pill at \$\{host\(\)\}, [^`]*` : subdomain\(\) \? "This server runs outside Pill at your company's own address, [^"]*" : "This server runs outside Pill, /, "at its address, where it has one; at the company's own until that is typed");
   assert.doesNotMatch(whose, /\bwho\b|x\.vendor|runs this server/, "Adobe runs Frame.io's, Atlassian Trello's");
 });
 
@@ -319,7 +320,7 @@ test("the sheet's hosted sign-in is the hub's: inputs asked first, the secret se
   assert.match(body, /const startSecrets = secrets \?\? \{\};\n\s+secrets = undefined;\n\s+const sent = remoteMcpOauthStart\(/, "let go before the hub has answered");
   assert.match(body, /\} finally \{\n\s+secrets = undefined;\n\s+if \(mine === tries\) setTesting\(false\);\n\s+\}\n\s+\};/, "let go on every way out, and the check with it, unless a newer try has one of its own");
   assert.match(body, /waitRemoteMcpOauth\(s\.flow_id, undefined, s\.expires_in_secs, \(hub\) => hearHub\(w, hub, true\)\)/, "the hub's own deadline, kept here too");
-  assert.match(body, /end\.away \? lost :/, "a hub never reached is not a closed page");
+  assert.match(body, /end\.away \? lost\(\) :/, "a hub never reached is not a closed page");
   assert.match(body, /serverHost\(x\.entry\.runs\.host, x\.way, x\.values\(\)\)/, "the vendor's server as the way's choices fill it in");
   assert.match(body, /const redirect = \(\): string \| undefined => redirectShown\(x\.way, cli, routeOf\(x\.way, cli, by\(\)\), \{ made, hasGuide, moved: moved\(\) \}\);/, "a program's own sign-in, or the member's own client: the one address sent, by how this screen is connected");
   assert.match(KINDS, /return way\.remote_mcp_oauth\?\.client_id && pages\.length && !pages\.some\(\(u\) => readyMade\(u, pinned\)\) \? pinned : undefined;/, "only for a client the member makes, and the address pinned for it alone");
@@ -557,7 +558,7 @@ const PASTE_SAYS = {
 
 test("why a hosted sign-in could not finish is said plainly: only the member's own no at the vendor is not approved", () => {
   const who = "Linear";
-  assert.equal(words.NOT_APPROVED, NOT_APPROVED);
+  assert.equal(words.NOT_APPROVED(), NOT_APPROVED);
   const said = (reason) => words.remoteFinishWords(reason, who);
   const check = "Signed in, but Linear's check did not pass. Try again.";
   const reach = "Your hub could not reach Linear's server. Check the hub's internet connection, then try again.";
@@ -815,7 +816,7 @@ async function remoteSheet({ start, end = { state: "done" }, again = false, conn
     ...(way.remote_mcp_oauth?.client_id ? { "./catalog": { connectedRoute: C.connectedRoute } } : {}),
     ...(cli ? { "./catalog": { brokered: () => false, cliRoute: () => ({ mode: "paste", uri: "http://127.0.0.1:51180/" }) } } : {}),
   };
-  const K = await loadTsx("settings/integrations/SetupKinds", { "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({}) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "../../shell/refusals": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
+  const K = await loadTsx("settings/integrations/SetupKinds", { "../../sync": { hubConnectsRedirects: () => true, hubHeard: () => true }, "../../platform": { getPlatform: () => ({}) }, "solid-js": { createSignal: signal, createEffect: (of, then) => redraw < 0 && effects.push(() => then(of())), createMemo: (of) => of, onCleanup: () => {}, Show }, "../../kit": { phone: () => phone, Btn }, "./sentence": { asSentence }, "../oauthCapture": captures, "./api": api, "./remoteWords": words, "./profileWrites": writes, "./SetupFields": { openOut: (url) => (tried.push(url), capture && hubCalls.push(["open", url]), opens(page), true), Inputs, WayLine, Wait, SettingUp }, ...caught }, h);
   const rows = { connections: connected ? ["con_had"] : [], profiles: again ? ["ipr_again"] : [] };
   const sent = [];
   const holds = [];
@@ -1301,7 +1302,7 @@ test("the frame's take-back waits for every create on its way, then is its own u
   // A program's own sign-in (IC-4 `oauth_pkce`) adds the program to the machine after the wait, before the connection.
   assert.match(remote, /const gen = x\.gen\(\);\n\s+\/\/[^\n]*\n\s+if \(cli\) x\.settingUp\(\);\n\s+await back;\n\s+if \(!x\.live\(gen\)\) return;\n(?:\s+\/\/[^\n]*\n)*(?:\s+if \(cli(?: && !x\.again)?\) \{\n\s+const added = await x\.install\(\);\n\s+if \(!x\.live\(gen\)\) return;\n\s+if \(added\) return void x\.to\("failed", added\);\n\s+\}\n)?\s+const k = await x\.connection\(\);/, "a new try waits for the last take-back");
   assert.doesNotMatch(remote, /await x\.takeBack\(\)/, "the stage never waits on a take-back (Review 1 M1)");
-  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\}<\/p>\}>\n\s+<Show when=\{testing\(\)\} fallback=\{<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\}>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
+  assert.match(remote, /<SettingUp x=\{x\}>\n\s+<Show when=\{!started\(\) \|\| testing\(\) \|\| opened\(\)\} fallback=\{<p class="um-int-say um-int-now">\{asksToOpen\(\)\}<\/p>\}>\n\s+<Show when=\{testing\(\)\} fallback=\{<Wait>\{started\(\) \? `Waiting for you to approve in \$\{who\}\.` : `Waiting for \$\{who\}\.`\}<\/Wait>\}>\n\s+<Wait label="Checking">\{checks\(\)\}<\/Wait>/, "nothing to approve until the vendor's page is open (Review 2 M-b), nothing spinning while that is the member's to do, and all under the sheet's own words for an install");
 });
 
 // ------------------------------------------------------------------ the member's own client: steps, the address, the fields
@@ -2469,8 +2470,7 @@ test("a start names the port listened on, and a pending poll says how the catche
 });
 
 test("where to copy the link from is said only in the paste, and only while nothing listens; a link where returns are caught", () => {
-  const COPY = 'After you approve, the page may not load. Copy its ${auto() ? "link" : "address"} from the address bar.';
-  assert.equal(KINDS.split(COPY).length, 2, "said in one place");
+  for (const it of ["link", "address"]) assert.equal(KINDS.split(`After you approve, the page may not load. Copy its ${it} from the address bar.`).length, 2, "said in one place");
   assert.match(KINDS, /label=\{auto\(\) \? "Link you landed on" : "Address you were sent to"\}/);
   assert.match(KINDS, /const waits = \(\) => view\(\)\.phase === "starting" \|\| view\(\)\.phase === "listening";/);
   assert.match(KINDS, /hint=\{waits\(\) \? undefined : started\(\)/);
@@ -2845,12 +2845,13 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
     if (n === null || n === undefined || typeof n === "boolean") return "";
     if (typeof n !== "object") return String(n);
     if (Array.isArray(n)) return n.map(words).filter(Boolean).join(" ");
+    if (n.type === "within") return words(n.props.words);
     if (n.type === "scopes") return n.props.lines.map((l) => `+${l}`).join(" ");
     if (typeof n.type === "function" && OWN_PARTS.has(n.type.name)) return words(n.type(n.props));
     return words(n.kids);
   };
   const OWN_PARTS = new Set(["Can", "Rise"]);
-  const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
+  const buttons = (n) => (!n || typeof n !== "object" ? [] : Array.isArray(n) ? n.flatMap(buttons) : [...(n.type === "btn" ? [{ label: words(n.kids).replace(/\s+/g, " "), pri: n.props.kind === "pri", press: n.props.onClick }] : []), ...buttons(n.kids)]);
   const [writes, setupEnd, rowsMade, creates] = await loadMany(["settings/integrations/profileWrites", "settings/integrations/setupEnd", "settings/integrations/madeRows", "settings/integrations/inFlight"]);
   const S = await loadTsx("settings/integrations/SetupSheet", {
     "solid-js": { For, Show, createSignal: signal, createMemo: (f) => f, createEffect: () => {}, onSettled: (f) => void f(), onCleanup: (f) => void cleanups.push(f), untrack: (f) => f() },
@@ -2869,6 +2870,7 @@ async function raiseSheet({ levels = ["standard"], tier, level, isNew = false, p
       ...Object.fromEntries(COMMANDS.map((name) => [name, async (...args) => (sent.push([name, ...args]), answer(name, ...args))])),
     },
     "./catalog": { ...C, entryOf: (all) => all[0] },
+    "../Within": { Within: "within", asPart: (v) => v },
     "./SetupFields": { waysMode: () => "", quietWay: () => undefined },
     "./stripeLink": { isLinkScoped: () => false },
     "./localImport": { againWays: (ways) => ways, waysByMachine: () => false },
@@ -2936,7 +2938,7 @@ test("a legacy Read-only profile signed in again where only Standard is offered:
     assert.deepEqual(s.sent, []);
   });
   // Said in the profile page's own words, but for whose it is: that page has its name at the top.
-  assert.match(PROFILE, /`Agents cannot use this profile until you \$\{offered\(\)\.length > 1 \? "choose a level" : "raise it"\}\.`/);
+  assert.match(PROFILE, /offered\(\)\.length > 1 \? "Agents cannot use this profile until you choose a level\." : "Agents cannot use this profile until you raise it\."/);
   // Neither says the level it was kept at is gone: what it goes to is all there is to act on (the owner's word).
   for (const words of [PROFILE, SHEET]) assert.doesNotMatch(words, /is no longer offered/);
   // One line where the sentence that takes its place is two: mid-screen it keeps two, so agreeing moves nothing. On the

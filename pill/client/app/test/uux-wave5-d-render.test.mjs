@@ -145,7 +145,7 @@ test("ProjectPage, drawn: one page in the kit's Page, the sections in order, eve
   for (const n of ["How often, Hive check-in", "How often, Wiki review", "Disable when inactive, Hive check-in", "Disable when inactive, Wiki review", "Disable when inactive, Hive check-in help", "Disable when inactive, Wiki review help"]) assert.ok(html.includes(`aria-label="${n}"`), n);
   assert.ok(count(html, /class="u-switch"/g) >= 5, "the kit's switch");
   // Every ledger row ends in its control (A21).
-  const rows = html.split(/<div class="pjr" data-a21>/).slice(1);
+  const rows = html.split(/<div class="pjr" data-a21[^>]*>/).slice(1);
   assert.ok(rows.length >= 8, `${rows.length} rows`);
   for (const r of rows) {
     const row = r.slice(0, r.indexOf("</div>"));

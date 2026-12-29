@@ -2002,7 +2002,7 @@ test("Rules: words and privacy changed and removed at once; a thread's way of wo
 test("not drawn ahead in OPT-2: what the hub acts on first or finishes, removed commands, catalogs, secrets and cascades", () => {
   for (const name of [
     "workspace.set_default_model", "workspace.set_assistant_model", "workspace.set_release_channel", "workspace.set_auto_update", "workspace.set_routing", "workspace.set_api_routing",
-    "role.remove", "place.remove", "node.rename", "node.enable_on_hub", "device.rename", "device.revoke", "harness.set_model", "harness.set_auth",
+    "role.remove", "place.remove", "node.rename", "node.enable_on_hub", "device.rename", "device.set_node", "device.revoke", "harness.set_model", "harness.set_auth",
     "harness.remove", "account.set_cap", "account.set_order", "account.set_model", "account.remove_model", "account.remove", "channel.update",
     "channel.remove", "dictation.set_transcription", "skill.set_access", "skill.delete", "connection.update", "connection.remove",
     "sandbox_provider.update", "sandbox_provider.remove", "git_account.update", "git_account.remove", "integration.update", "integration.disconnect",

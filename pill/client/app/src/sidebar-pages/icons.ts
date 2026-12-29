@@ -1,9 +1,11 @@
 // The curated icons a Page draws with `<pill-icon name="...">`: Pill's own icon system, one line and one solid pill, in
-// the text colour.
-// No other icon, no emoji, no external picture. The same names are the only icons a Page's sidebar row may take.
+// the text colour. No other icon, no emoji, no external picture.
+//
+// Two lists, never one. The 27 of `ICON_NAMES` are also the only icons a Page's sidebar row, its picker and its badge
+// take. The 54 kit 3 adds (signs, states, actions) are drawn inside a Page alone: a chevron is no Page's identity.
 
-// ---- Written by assets/brand/icon-system/tools/build.mjs --sprite, from its `views` map. Never edited here.
-/** The sprite's symbol for each name: what the app itself draws (`ViewIcon`). */
+// ---- Written by assets/brand/icon-system/tools/build.mjs --sprite, from its `views` and `views_kit` maps. Never edited here.
+/** The sprite's symbol for each name a Page's row may take: what the app itself draws (`ViewIcon`). */
 export const ICON_SYMBOLS: Readonly<Record<string, string>> = {
   "layout-dashboard": "i-overview",
   "bar-chart": "i-chart",
@@ -34,7 +36,65 @@ export const ICON_SYMBOLS: Readonly<Record<string, string>> = {
   message: "i-bubble",
 };
 
-/** Each icon's body, its symbol's at rest: a View's frame has no sprite to read (the element supplies the <svg>). */
+/** The sprite's symbol for each name `<pill-icon>` alone draws, beside those. */
+export const KIT_ICON_SYMBOLS: Readonly<Record<string, string>> = {
+  "git-merge": "i-pr-merged",
+  "git-pr-draft": "i-pr-draft",
+  "git-pr-closed": "i-pr-closed",
+  "git-branch": "i-git",
+  "git-commit": "i-commit",
+  "git-fork": "i-fork",
+  diff: "i-diff",
+  check: "i-check",
+  "check-circle": "i-ok",
+  "alert-circle": "i-fault",
+  "alert-triangle": "i-warn",
+  "minus-circle": "i-fail",
+  info: "i-tip",
+  loader: "i-ring",
+  skip: "i-skip",
+  pause: "i-pause",
+  stop: "i-stop",
+  x: "i-x",
+  plus: "i-plus",
+  minus: "i-minus",
+  more: "i-more",
+  "chevron-down": "i-down",
+  "chevron-up": "i-upc",
+  "chevron-right": "i-chev",
+  "chevron-left": "i-back",
+  "arrow-up": "i-up",
+  "arrow-down": "i-arrow-d",
+  "arrow-right": "i-go",
+  "external-link": "i-open",
+  expand: "i-full",
+  collapse: "i-small",
+  refresh: "i-loop",
+  filter: "i-filter",
+  edit: "i-edit",
+  copy: "i-copy",
+  link: "i-link",
+  pin: "i-pin",
+  trash: "i-trash",
+  download: "i-dl",
+  upload: "i-upl",
+  send: "i-send",
+  reply: "i-reply",
+  play: "i-play",
+  eye: "i-eye",
+  lock: "i-lock",
+  star: "i-star",
+  user: "i-user",
+  agent: "i-models",
+  bell: "i-bell",
+  bolt: "i-bolt",
+  flag: "i-flag",
+  code: "i-code",
+  server: "i-server",
+  box: "i-box",
+};
+
+/** Each icon's body, the row's first, its symbol's at rest: a View's frame has no sprite to read (the element supplies the <svg>). */
 export const ICONS: Record<string, string> = {
   "layout-dashboard": '<rect x="4" y="4" width="16" height="16" rx="4.5"/><rect fill="currentColor" stroke="none" x="7" y="7.5" width="8" height="4" rx="2"/><path d="M8 15.5h8"/>',
   "bar-chart": '<path d="M5 20v-6M19 20v-9"/><rect fill="currentColor" stroke="none" x="10" y="4" width="4" height="17" rx="2"/>',
@@ -63,6 +123,60 @@ export const ICONS: Record<string, string> = {
   "book-open": '<path d="M19 15.5v-11A1.5 1.5 0 0 0 17.5 3H8a3 3 0 0 0-3 3v12a2.5 2.5 0 0 1 2.5-2.5Z"/><path d="M5 18a2.5 2.5 0 0 0 2.5 2.5H19"/><rect fill="currentColor" stroke="none" x="8" y="7" width="8" height="4" rx="2"/>',
   shield: '<path d="M10.95 3.2a3 3 0 0 1 2.1 0l5 1.85A3 3 0 0 1 20 7.86V12c0 4.2-2.8 7.3-6.9 9a2.9 2.9 0 0 1-2.2 0C6.8 19.3 4 16.2 4 12V7.86a3 3 0 0 1 1.95-2.81Z"/><rect fill="currentColor" stroke="none" x="10" y="7.5" width="4" height="8" rx="2"/>',
   message: '<path d="M9 4h6a6 6 0 0 1 6 6v1a6 6 0 0 1-6 6H9.5L5.7 20.1A.7.7 0 0 1 4.5 19.6V15a6 6 0 0 1-1.5-4v-1A6 6 0 0 1 9 4Z"/><rect fill="currentColor" stroke="none" x="8" y="8.5" width="8" height="4" rx="2"/>',
+  "git-merge": '<circle cx="6" cy="5.75" r="2.75"/><path d="M6 8.5v12.5M6 9a8 8 0 0 0 8 8h2.5"/><rect fill="currentColor" stroke="none" x="16" y="13" width="4" height="8" rx="2"/>',
+  "git-pr-draft": '<circle cx="6" cy="5.75" r="2.75"/><path d="M6 8.5v12.5"/><path d="M18 4.5h.01M18 9h.01" stroke-width="2.5"/><rect fill="currentColor" stroke="none" x="16" y="13" width="4" height="8" rx="2"/>',
+  "git-pr-closed": '<circle cx="6" cy="5.75" r="2.75"/><path d="M6 8.5v12.5M15.5 3.5l5 5M20.5 3.5l-5 5"/><rect fill="currentColor" stroke="none" x="16" y="13" width="4" height="8" rx="2"/>',
+  "git-branch": '<circle cx="17.5" cy="6" r="2.75"/><path d="M17.5 8.75V10a5 5 0 0 1-5 5H7"/><rect fill="currentColor" stroke="none" x="4" y="3" width="4" height="18" rx="2"/>',
+  "git-commit": '<circle cx="12" cy="12" r="6"/><path d="M2 12h4M18 12h4"/><rect fill="currentColor" stroke="none" x="10" y="9" width="4" height="6" rx="2"/>',
+  "git-fork": '<path d="M9 12h1.5a3 3 0 0 0 3-3 3 3 0 0 1 3-3H21M9 12h1.5a3 3 0 0 1 3 3 3 3 0 0 0 3 3H21"/><rect fill="currentColor" stroke="none" x="2.5" y="10" width="8" height="4" rx="2"/>',
+  diff: '<path d="M12 3v9M7.5 7.5h9"/><rect fill="currentColor" stroke="none" x="7.5" y="16.5" width="9" height="4" rx="2"/>',
+  check: '<path d="m5.5 12.5 4.25 4.25L18.5 8" stroke-width="2.5"/>',
+  "check-circle": '<circle cx="12" cy="12" r="8.75"/><path d="m8 11.75 2.75 2.75"/><path fill="currentColor" stroke="none" d="M12.16 15.91a2 2 0 0 1-2.83-2.83l3.9-3.9a2 2 0 0 1 2.83 2.83Z"/>',
+  "alert-circle": '<circle cx="12" cy="12" r="8.75"/><path d="M12 17.25h.01" stroke-width="2.5"/><rect fill="currentColor" stroke="none" x="10" y="6" width="4" height="8" rx="2"/>',
+  "alert-triangle": '<path d="M9.82 5.61A2.5 2.5 0 0 1 14.18 5.61L20.42 16.78A2.5 2.5 0 0 1 18.24 20.5L5.76 20.5A2.5 2.5 0 0 1 3.58 16.78Z"/><rect fill="currentColor" stroke="none" x="10" y="10" width="4" height="7" rx="2"/>',
+  "minus-circle": '<circle cx="12" cy="12" r="8.75"/><rect fill="currentColor" stroke="none" x="7" y="10" width="10" height="4" rx="2"/>',
+  info: '<circle cx="12" cy="12" r="8.75"/><path d="M12 6.75h.01" stroke-width="2.5"/><rect fill="currentColor" stroke="none" x="10" y="10" width="4" height="8" rx="2"/>',
+  loader: '<path d="M11.3 4.03a8 8 0 1 0 8.67 8.67"/><path fill="currentColor" stroke="none" d="M14.83 6.34A2 2 0 0 1 17.65 3.52L20.48 6.35A2 2 0 0 1 17.66 9.17Z"/>',
+  skip: '<path d="m7 6.5 5.5 5.5L7 17.5M17 6.5v11"/>',
+  pause: '<path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="2.5"/>',
+  stop: '<path d="M8.5 5.5h7a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-7a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3Z" stroke-width="2.5"/>',
+  x: '<path d="m6.5 6.5 11 11M17.5 6.5l-11 11" stroke-width="2.5"/>',
+  plus: '<path d="M12 5v14M5 12h14" stroke-width="2.5"/>',
+  minus: '<path d="M5 12h14" stroke-width="2.5"/>',
+  more: '<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="3"/>',
+  "chevron-down": '<path d="m6.5 9.5 5.5 5.5 5.5-5.5"/>',
+  "chevron-up": '<path d="m6.5 14.5 5.5-5.5 5.5 5.5"/>',
+  "chevron-right": '<path d="m9.5 6.5 5.5 5.5-5.5 5.5"/>',
+  "chevron-left": '<path d="M14.5 5.5 8 12l6.5 6.5"/>',
+  "arrow-up": '<path d="M12 19.5v-15M5.5 11 12 4.5l6.5 6.5"/>',
+  "arrow-down": '<path d="M12 4.5v15M5.5 13l6.5 6.5 6.5-6.5"/>',
+  "arrow-right": '<path d="M4.5 12h15M13 5.5l6.5 6.5-6.5 6.5"/>',
+  "external-link": '<path d="M14 4h6v6M20 4l-8.5 8.5M19 14.5v2A3.5 3.5 0 0 1 15.5 20h-8A3.5 3.5 0 0 1 4 16.5v-8A3.5 3.5 0 0 1 7.5 5h2"/>',
+  expand: '<path d="M9 4H7a3 3 0 0 0-3 3v2M15 4h2a3 3 0 0 1 3 3v2M9 20H7a3 3 0 0 1-3-3v-2M15 20h2a3 3 0 0 0 3-3v-2"/>',
+  collapse: '<path d="M9 4v2a3 3 0 0 1-3 3H4M15 4v2a3 3 0 0 0 3 3h2M9 20v-2a3 3 0 0 0-3-3H4M15 20v-2a3 3 0 0 1 3-3h2"/>',
+  refresh: '<path d="M4 11v-1a4.5 4.5 0 0 1 4.5-4.5H20M17 2.5l3 3-3 3M20 13v1a4.5 4.5 0 0 1-4.5 4.5H4M7 21.5l-3-3 3-3"/><rect fill="currentColor" stroke="none" x="8" y="10" width="8" height="4" rx="2"/>',
+  filter: '<path d="M3.5 6h17M6.5 11.5h11"/><rect fill="currentColor" stroke="none" x="8" y="15.5" width="8" height="4" rx="2"/>',
+  edit: '<path d="M8.6 15.4 5 19M13.5 20h7"/><path fill="currentColor" stroke="none" d="M10.37 17.17A2.5 2.5 0 0 1 6.83 13.63L16.03 4.43A2.5 2.5 0 0 1 19.57 7.97Z"/>',
+  copy: '<path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2"/><rect x="8" y="8" width="13" height="13" rx="3.5"/><rect fill="currentColor" stroke="none" x="10.5" y="12.5" width="8" height="4" rx="2"/>',
+  link: '<path d="M9 17H7A5 5 0 0 1 7 7h2M15 7h2a5 5 0 0 1 0 10h-2"/><rect fill="currentColor" stroke="none" x="8" y="10" width="8" height="4" rx="2"/>',
+  pin: '<path d="M9.5 5v5.2l-3 3v1.3h11v-1.3l-3-3V5Z"/><path d="M12 14.5v7"/><rect fill="currentColor" stroke="none" x="7" y="2.5" width="10" height="4" rx="2"/>',
+  trash: '<path d="M9.5 6V4.5a2 2 0 0 1 2-2h1a2 2 0 0 1 2 2V6"/><path d="M5.5 11.5v6A3.5 3.5 0 0 0 9 21h6a3.5 3.5 0 0 0 3.5-3.5v-6"/><path d="M10 13v4M14 13v4"/><rect fill="currentColor" stroke="none" x="3" y="5" width="18" height="4" rx="2"/>',
+  download: '<rect fill="currentColor" stroke="none" x="10" y="2.5" width="4" height="8" rx="2"/><path d="m6 10.5 4.6 4.6a2 2 0 0 0 2.8 0L18 10.5M5 20.5h14"/>',
+  upload: '<path d="m6 8.5 4.6-4.6a2 2 0 0 1 2.8 0L18 8.5M5 20.5h14"/><rect fill="currentColor" stroke="none" x="10" y="8.5" width="4" height="8" rx="2"/>',
+  send: '<path d="m5.5 10 5.1-5.1a2 2 0 0 1 2.8 0L18.5 10"/><rect fill="currentColor" stroke="none" x="10" y="9.5" width="4" height="11" rx="2"/>',
+  reply: '<path d="M9 4.5 4.9 8.6a2 2 0 0 0 0 2.8L9 15.5M16 10a4.5 4.5 0 0 1 4.5 4.5V20"/><rect fill="currentColor" stroke="none" x="9.5" y="8" width="8" height="4" rx="2"/>',
+  play: '<path d="M7.02 4.65 19.6 11.15a1 1 0 0 1 0 1.7L7.02 19.35Z"/><rect fill="currentColor" stroke="none" x="4.5" y="3.5" width="4" height="17" rx="2"/>',
+  eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><rect fill="currentColor" stroke="none" x="10" y="8.5" width="4" height="7" rx="2"/>',
+  lock: '<path d="M7.5 10V7.5a4.5 4.5 0 0 1 9 0V10"/><path d="M5 10h14v4a7 7 0 0 1-14 0Z"/><rect fill="currentColor" stroke="none" x="10" y="12.5" width="4" height="6" rx="2"/>',
+  star: '<path d="M11.14 4.22A1 1 0 0 1 12.86 4.22L15.18 8.09A0.5 0.5 0 0 0 15.5 8.32L19.89 9.33A1 1 0 0 1 20.42 10.96L17.46 14.37A0.5 0.5 0 0 0 17.34 14.74L17.73 19.23A1 1 0 0 1 16.35 20.24L12.2 18.48A0.5 0.5 0 0 0 11.8 18.48L7.65 20.24A1 1 0 0 1 6.27 19.23L6.66 14.74A0.5 0.5 0 0 0 6.54 14.37L3.58 10.96A1 1 0 0 1 4.11 9.33L8.5 8.32A0.5 0.5 0 0 0 8.82 8.09Z"/><rect fill="currentColor" stroke="none" x="10" y="9.8" width="4" height="6" rx="2"/>',
+  user: '<circle cx="12" cy="8" r="4.5"/><rect fill="currentColor" stroke="none" x="6" y="15.5" width="12" height="5.5" rx="2.75"/>',
+  agent: '<rect x="5.5" y="5.5" width="13" height="13" rx="3.5"/><path d="M9.5 2.75V5.5M14.5 2.75V5.5M9.5 18.5v2.75M14.5 18.5v2.75M2.75 9.5H5.5M2.75 14.5H5.5M18.5 9.5h2.75M18.5 14.5h2.75"/><rect fill="currentColor" stroke="none" x="10" y="8" width="4" height="8" rx="2"/>',
+  bell: '<path d="M6.5 8.5a5.5 5.5 0 0 1 11 0v2.3l1.77 2.55A1.05 1.05 0 0 1 18.4 15H5.6a1.05 1.05 0 0 1-.87-1.65L6.5 10.8Z"/><rect fill="currentColor" stroke="none" x="8" y="17.5" width="8" height="4" rx="2"/>',
+  bolt: '<path d="M14 3 8 11M16 13l-6 8"/><rect fill="currentColor" stroke="none" x="7" y="10" width="10" height="4" rx="2"/>',
+  flag: '<path d="M6 5L17.63 5A1 1 0 0 1 18.46 6.55L16.68 9.22A0.5 0.5 0 0 0 16.68 9.78L18.46 12.45A1 1 0 0 1 17.63 14L6 14Z"/><rect fill="currentColor" stroke="none" x="4" y="3" width="4" height="18" rx="2"/>',
+  code: '<path d="m8.5 7-5 5 5 5M15.5 7l5 5-5 5"/>',
+  server: '<rect fill="currentColor" stroke="none" x="3" y="3.5" width="18" height="7" rx="3.5"/><rect x="4" y="13.5" width="16" height="7" rx="2.5"/><path d="M8 17h1.5"/>',
+  box: '<path d="M10.79 2.97A2.5 2.5 0 0 1 13.21 2.97L19.21 6.29A2.5 2.5 0 0 1 20.5 8.47L20.5 15.53A2.5 2.5 0 0 1 19.21 17.71L13.21 21.03A2.5 2.5 0 0 1 10.79 21.03L4.79 17.71A2.5 2.5 0 0 1 3.5 15.53L3.5 8.47A2.5 2.5 0 0 1 4.79 6.29Z"/><path d="M4.2 7.6 12 12l7.8-4.4"/><rect fill="currentColor" stroke="none" x="10" y="11" width="4" height="10" rx="2"/>',
 };
 
 /** The grid of an icon that is not on 24: Pill's own marks are drawn on 48. */
@@ -71,7 +185,11 @@ export const ICON_BOXES: Record<string, string> = {
 };
 // ---- End of what build.mjs writes.
 
-export const ICON_NAMES: readonly string[] = Object.freeze(Object.keys(ICONS));
+/** The icons a Page's row, its picker and its badge take. */
+export const ICON_NAMES: readonly string[] = Object.freeze(Object.keys(ICON_SYMBOLS));
+
+/** Every icon `<pill-icon>` draws inside a Page: those, then kit 3's (`pill.icons`). */
+export const KIT_ICON_NAMES: readonly string[] = Object.freeze(Object.keys(ICONS));
 
 /**
  * Defines `<pill-icon>` in the frame it runs in. Runs inside the Page's frame (serialized into the bootstrap), so it

@@ -7,6 +7,9 @@
 
 import { createMemo } from "solid-js";
 import { inLane } from "./writeLane";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 export interface Sent {
   ok: boolean;
@@ -55,7 +58,7 @@ export function presses(o: PressesOf) {
       // Refused: back to what the hub took last, else to its row.
       const now = took.get(key);
       o.change(key, now ? { on: now.on, rev: now.rev } : null);
-      if (!got.ok) o.fault(key, got.why || "Not changed", sent);
+      if (!got.ok) o.fault(key, got.why || t("settingsInline.form.notChanged"), sent);
     });
   };
   return {
@@ -68,7 +71,7 @@ export function presses(o: PressesOf) {
 /** Why the hub refused a switch: at a provider's limit, what to do about it. */
 export function limitWords(reason: string): string {
   const most = /serves at most (\d+)/.exec(reason)?.[1];
-  return most ? `${most} models at most. Turn one off first.` : "";
+  return most ? t("settings.modelSwitches.modelsMost", { most }) : "";
 }
 
 /** Rows in the places they had, those not seen before after them, by `cmp` among themselves once there were any. */

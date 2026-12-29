@@ -20,6 +20,8 @@ import { knownHarnessName } from "../harnessNames";
 import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
 import type { Auth, NamedAmong } from "../settings/harnessAuth";
 import { blockedForCodexSecurity, familyOf, modelFamily, runsFamily } from "./modelFamily";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -574,9 +576,6 @@ export const harnessLabel = (harness: string) => knownHarnessName(harnessId(harn
 /** What an OpenCode or Pi row on pill-router names as its provider. */
 export const PILL_ROUTER_PROVIDER = "pill-router";
 
-/** What a row on a harness's own account names as its source, beside its other sources. */
-export const ACCOUNT_SOURCE = "Account";
-
 /** What one picker row shows beside the model: the harness, and the provider for OpenCode and Pi (null for the rest). */
 export interface ModelRowFace {
   harness: string;
@@ -656,7 +655,7 @@ export function nativeBound(harness: string, auth: Auth, models: readonly Row[],
 }
 
 /** The words for a source of a harness on several: Account, pill-router, or the API provider's own name. */
-export const wayWords = (auth: Auth, among?: NamedAmong): string => (auth.mode === "account" ? ACCOUNT_SOURCE : auth.mode === "pill_router" ? PILL_ROUTER_PROVIDER : auth.mode === "api" && auth.provider ? providerWords(auth.provider, among) : "");
+export const wayWords = (auth: Auth, among?: NamedAmong): string => (auth.mode === "account" ? t("composer.wait.account") : auth.mode === "pill_router" ? PILL_ROUTER_PROVIDER : auth.mode === "api" && auth.provider ? providerWords(auth.provider, among) : "");
 
 /** A model under a harness that runs it and, where the harness is on several sources, on one of them. */
 export interface RunRow {

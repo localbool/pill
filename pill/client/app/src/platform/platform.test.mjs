@@ -417,10 +417,6 @@ test("kept strings are well formed: lone surrogates become U+FFFD, pairs stay", 
   assert.equal(crypto.wellFormed("\ud83d\ude80 ok"), "\u{1F680} ok");
   assert.equal(crypto.wellFormed("end\ud83d"), "end\ufffd");
   assert.equal(crypto.wellFormed(""), "");
-  // The app runs on iOS 16: no regex lookbehind anywhere in the bridge (Safari has it from 16.4).
-  for (const f of ["pushCrypto.ts", "deepLink.ts", "native.ts", "web.ts", "index.ts"]) {
-    assert.doesNotMatch(readFileSync(resolve(HERE, f), "utf8"), /\(\?<[=!]/, f);
-  }
 });
 
 test("link schemes and kinds fold ASCII letters only", () => {

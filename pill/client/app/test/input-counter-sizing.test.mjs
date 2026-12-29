@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { asEnglish } from "./i18n-english.mjs";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
-const read = (p) => readFileSync(join(src, p), "utf8");
+const read = (p) => asEnglish(readFileSync(join(src, p), "utf8"));
 const s2 = read("design/settings2.css");
 const stepper = read("design/stepper.css");
 const places2 = read("design/places2.css");

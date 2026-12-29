@@ -8,6 +8,8 @@ import { str } from "../ui";
 import { WAITING, entryOf, placeInQueue, slotWords } from "../queue/waits";
 import type { WaitFacts } from "../queue/waits";
 import { useSandboxNow } from "../queue/sandboxNow";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 export type SlotWaitWords = { entry: Row | undefined; reason: string; what: string; runNext: boolean; place: number };
 
@@ -55,7 +57,7 @@ export function useSlotWait(thread: () => string, queued: () => boolean): () => 
     projectState: (id) => str(projects().find((p) => p.id === id)?.state),
     running: running(),
     ownAssistant: str(workspace()[0]?.assistant_thread) || null,
-    projectName: (id) => str(projects().find((p) => p.id === id)?.name) || "Home",
+    projectName: (id) => str(projects().find((p) => p.id === id)?.name) || t("composer.box.home"),
     sandboxes: (workspace()[0]?.sandbox_providers as Row[] | undefined) ?? [],
     sandboxNow: sandboxNow(),
   }));

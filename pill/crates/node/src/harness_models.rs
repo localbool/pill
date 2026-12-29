@@ -891,8 +891,8 @@ pub const CLAUDE_PROBE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// listed, and whether Claude Code was signed in since: a look within
 /// [`CLAUDE_PROBE_EVERY`] of the last starts none (a welcome, a reconnect
 /// and a settings change close together each start no CLI), and gives the
-/// list the last one gave for the same config folder, as reported, or
-/// nothing. A fresh sign-in ([`harness_signed_in`]) lets the next look
+/// list the last one gave for the same config folder and sign-in, as
+/// reported, or nothing. A fresh sign-in ([`harness_signed_in`]) lets the next look
 /// start one at once.
 #[derive(Default)]
 struct ProbeGate {
@@ -903,8 +903,8 @@ struct ProbeGate {
 struct ProbeState {
     /// When the last `claude` was started for a look.
     last: Option<std::time::Instant>,
-    /// What the last look that worked listed, and the config folder it read.
-    listed: Option<(PathBuf, Vec<DiscoveredHarnessModel>)>,
+    /// What the last look that worked listed, and the folders it was of.
+    listed: Option<(PathBuf, PathBuf, Vec<DiscoveredHarnessModel>)>,
     /// Claude Code was signed in since: the next look is not held back.
     signed_in: bool,
 }
@@ -915,22 +915,23 @@ impl ProbeGate {
     }
 
     /// Whether a look may start a `claude` at `now`; if it may, it is
-    /// counted as started. Otherwise, the list the last look gave for
-    /// `config`, if any.
-    fn take(&self, now: std::time::Instant, config: &Path) -> Result<(), Option<Vec<DiscoveredHarnessModel>>> {
+    /// counted as started. Otherwise, the list the last look gave for the
+    /// config folder and the sign-in's (the same one, unless another is named
+    /// for it), if any: neither another home's nor another account's.
+    fn take(&self, now: std::time::Instant, (config, sign_in): (&Path, &Path)) -> Result<(), Option<Vec<DiscoveredHarnessModel>>> {
         let mut state = self.lock();
         let held = state.last.is_some_and(|last| now.saturating_duration_since(last) < CLAUDE_PROBE_EVERY);
         if held && !state.signed_in {
-            return Err(state.listed.as_ref().filter(|(at, _)| at == config).map(|(_, models)| models.clone()));
+            return Err(state.listed.as_ref().filter(|(at, signed_in_at, _)| at == config && signed_in_at == sign_in).map(|(_, _, models)| models.clone()));
         }
         state.signed_in = false;
         state.last = Some(now);
         Ok(())
     }
 
-    /// What a look that worked listed, for `config`.
-    fn listed(&self, config: &Path, models: &[DiscoveredHarnessModel]) {
-        self.lock().listed = Some((config.to_path_buf(), models.to_vec()));
+    /// What a look that worked listed, for those folders.
+    fn listed(&self, (config, sign_in): (&Path, &Path), models: &[DiscoveredHarnessModel]) {
+        self.lock().listed = Some((config.to_path_buf(), sign_in.to_path_buf(), models.to_vec()));
     }
 }
 
@@ -967,18 +968,21 @@ const CLAUDE_QUIET: &[(&str, &str)] = &[
 /// answered by a short-lived `claude` in its home inside the node's folder
 /// with that home's variables alone ([`signin::cli_env`]). None where its
 /// table names no home, its home was never made, it is not signed in there
-/// (no grant of the hub's held, no `claudeAiOauth` in its credentials), or
-/// it is not installed: nothing run. Within [`CLAUDE_PROBE_EVERY`] of this
+/// (no grant of the hub's held, no `claudeAiOauth` in the credentials of the
+/// folder its sign-in is in, [`zeron_harness::claude::sign_in_dir`]), or it
+/// is not installed: nothing run. Within [`CLAUDE_PROBE_EVERY`] of this
 /// process's last `claude` look, none is started: the list that look gave
-/// for the same config folder, as reported, or none ([`ProbeGate`]). An
+/// for the same folders, as reported, or none ([`ProbeGate`]). An
 /// error where it could not be asked, did not answer within `limit`, or
 /// listed nothing.
 async fn discover_claude(settings: &Settings, paths: &Paths, harness: &str, limit: Duration) -> Result<Option<Vec<DiscoveredHarnessModel>>, String> {
-    discover_claude_with(settings, paths, harness, limit, claude_probes()).await
+    let managed = zeron_harness::claude::refresh_lock::administrators_env();
+    discover_claude_with(settings, paths, harness, limit, claude_probes(), &managed).await
 }
 
-/// [`discover_claude`], held back by `gate`.
-async fn discover_claude_with(settings: &Settings, paths: &Paths, harness: &str, limit: Duration, gate: &ProbeGate) -> Result<Option<Vec<DiscoveredHarnessModel>>, String> {
+/// [`discover_claude`], held back by `gate`, where an administrator's
+/// settings say `managed` of where its sign-in is.
+async fn discover_claude_with(settings: &Settings, paths: &Paths, harness: &str, limit: Duration, gate: &ProbeGate, managed: &std::collections::BTreeMap<String, String>) -> Result<Option<Vec<DiscoveredHarnessModel>>, String> {
     let home = paths.harness_home(harness)?;
     if !home.is_dir() {
         return Ok(None);
@@ -988,13 +992,17 @@ async fn discover_claude_with(settings: &Settings, paths: &Paths, harness: &str,
     };
     let env = signin::cli_env(settings, harness, paths, false).map_err(|why| format!("{why:#}"))?;
     let config = env.get("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".claude"));
-    if !claude_signed_in(paths, harness, &config) {
+    // Where the look's `claude` has its sign-in, and not `config` where an
+    // administrator, or its home's variables or settings, name another.
+    let dropped = claude_dropped(std::env::vars_os().map(|(name, _)| name));
+    let sign_in = zeron_harness::claude::sign_in_dir_over(managed, &look_env(&env, &config, &dropped));
+    if !claude_signed_in(paths, harness, &sign_in) {
         return Ok(None);
     }
     let Some(exe) = table.setup.as_ref().and_then(crate::setup::find) else {
         return Ok(None);
     };
-    if let Err(listed) = gate.take(std::time::Instant::now(), &config) {
+    if let Err(listed) = gate.take(std::time::Instant::now(), (&config, &sign_in)) {
         return Ok(listed);
     }
     let answer = claude_initialize(&exe, &env, &config, limit).await?;
@@ -1002,17 +1010,18 @@ async fn discover_claude_with(settings: &Settings, paths: &Paths, harness: &str,
     if models.is_empty() {
         return Err(format!("{harness} listed no models"));
     }
-    gate.listed(&config, &models);
+    gate.listed((&config, &sign_in), &models);
     Ok(Some(models))
 }
 
 /// Whether Claude Code is signed in in its home: the hub's grant held, or a
-/// `claudeAiOauth` with an access token in `config`'s credentials.
-fn claude_signed_in(paths: &Paths, harness: &str, config: &Path) -> bool {
+/// `claudeAiOauth` with an access token in the credentials in `sign_in`, the
+/// folder its sign-in is in.
+fn claude_signed_in(paths: &Paths, harness: &str, sign_in: &Path) -> bool {
     if crate::grants::account_name(paths, harness).is_some() {
         return true;
     }
-    let Ok(text) = std::fs::read_to_string(config.join(CLAUDE_CREDENTIALS)) else { return false };
+    let Ok(text) = std::fs::read_to_string(sign_in.join(CLAUDE_CREDENTIALS)) else { return false };
     serde_json::from_str::<Value>(&text).is_ok_and(|whole| whole["claudeAiOauth"]["accessToken"].as_str().is_some_and(|token| !token.trim().is_empty()))
 }
 
@@ -1054,16 +1063,22 @@ impl Drop for LookFolder {
     }
 }
 
-/// What a look's `claude` with `env` and `config` is launched with, over what
-/// its home's state file says, and in a config folder of its own, so that no
-/// organization's settings planted in `config` are gone by
-/// ([`zeron_harness::claude::LookSettings`]): of this process's environment
-/// without what is `dropped` of it.
-fn look_settings(env: &std::collections::BTreeMap<String, String>, config: &Path, dropped: &[std::ffi::OsString]) -> Result<zeron_harness::claude::LookSettings, String> {
+/// The environment a look's `claude` with `env` and `config` goes by, over
+/// this process's without what is `dropped` of it.
+fn look_env(env: &std::collections::BTreeMap<String, String>, config: &Path, dropped: &[std::ffi::OsString]) -> std::collections::BTreeMap<String, String> {
     let mut own = env.clone();
     own.insert("CLAUDE_CONFIG_DIR".to_owned(), config.to_string_lossy().into_owned());
     own.insert(zeron_harness::SCRUB_ENV.to_owned(), dropped.iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("\n"));
-    zeron_harness::claude::LookSettings::new(&own).map_err(|why| format!("Claude's settings for a look could not be written: {why}"))
+    own
+}
+
+/// What a look's `claude` with `env` and `config` is launched with, over what
+/// its home's state file says, and in a config folder of its own, so that no
+/// organization's settings planted in `config` are gone by
+/// ([`zeron_harness::claude::LookSettings`]): of its environment
+/// ([`look_env`]).
+fn look_settings(env: &std::collections::BTreeMap<String, String>, config: &Path, dropped: &[std::ffi::OsString]) -> Result<zeron_harness::claude::LookSettings, String> {
+    zeron_harness::claude::LookSettings::new(&look_env(env, config, dropped)).map_err(|why| format!("Claude's settings for a look could not be written: {why}"))
 }
 
 /// The answer to `initialize` (the `control_response`'s `response`) from a
@@ -1086,9 +1101,9 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
     for (name, value) in CLAUDE_QUIET {
         cmd.env(name, value);
     }
-    // The folder the look found it signed in in, said outright. Its
-    // settings say that one of its sign-in alone, but where another is named
-    // for it (an administrator's), and give it a config folder of its own,
+    // Its home's config folder, said outright. Its settings say that one of
+    // its sign-in alone, but where another is named for it (an
+    // administrator's, its home's), and give it a config folder of its own,
     // where nothing is planted ([`look_settings`]). Its refresh lock is
     // where they say its sign-in is, and that is what the look settles on.
     cmd.env("CLAUDE_CONFIG_DIR", config);
@@ -1911,7 +1926,28 @@ fi
 
         /// A look held back by no earlier one.
         async fn look(&self, limit: Duration) -> Result<Option<Vec<DiscoveredHarnessModel>>, String> {
-            discover_claude_with(&self.settings, &self.paths, "claude-code", limit, &ProbeGate::default()).await
+            self.look_by(limit, &ProbeGate::default(), &[]).await
+        }
+
+        /// A look held back by `gate`, where an administrator's settings say
+        /// `managed`, whatever this machine's own say.
+        async fn look_by(&self, limit: Duration, gate: &ProbeGate, managed: &[(&str, &Path)]) -> Result<Option<Vec<DiscoveredHarnessModel>>, String> {
+            let managed = managed.iter().map(|(name, dir)| ((*name).to_owned(), dir.to_string_lossy().into_owned())).collect();
+            discover_claude_with(&self.settings, &self.paths, "claude-code", limit, gate, &managed).await
+        }
+
+        /// A folder of its own, `name`, with the credentials of a sign-in.
+        fn signed_in_at(&self, name: &str) -> PathBuf {
+            let at = self.dir.join(name);
+            std::fs::create_dir(&at).unwrap();
+            std::fs::write(at.join(CLAUDE_CREDENTIALS), r#"{"claudeAiOauth":{"accessToken":"elsewhere"}}"#).unwrap();
+            at
+        }
+
+        /// Its home's settings name `dir` for its sign-in.
+        fn signs_in_at(&self, dir: &Path) {
+            std::fs::create_dir_all(&self.config).unwrap();
+            std::fs::write(self.config.join("settings.json"), json!({ "env": { "CLAUDE_SECURESTORAGE_CONFIG_DIR": dir } }).to_string()).unwrap();
         }
     }
 
@@ -2126,9 +2162,8 @@ fi
     async fn a_claude_renewing_a_sign_in_kept_elsewhere_is_waited_out_there() {
         let claude = StandInClaude::new("claude-renews-elsewhere");
         claude.signed_in();
-        let elsewhere = claude.dir.join("sign-in");
-        std::fs::create_dir(&elsewhere).unwrap();
-        std::fs::write(claude.config.join("settings.json"), json!({ "env": { "CLAUDE_SECURESTORAGE_CONFIG_DIR": elsewhere } }).to_string()).unwrap();
+        let elsewhere = claude.signed_in_at("sign-in");
+        claude.signs_in_at(&elsewhere);
         claude.told("renew", true);
         claude.look(LOOK_LASTS).await.expect("listed").expect("signed in");
         assert!(claude.log("env.log")[0].starts_with(&format!("{} ", elsewhere.display())), "{:?}", claude.log("env.log"));
@@ -2136,6 +2171,55 @@ fi
         assert_eq!(claude.log("lingered.log"), ["done"], "ended on its own after its input closed");
         assert!(claude.gone(), "reaped");
         assert!(!elsewhere.join(".oauth_refresh.lock").exists());
+    }
+
+    /// It is signed in where its `claude` has its sign-in: the folder its
+    /// home's settings name, or an administrator's, theirs first, with none in
+    /// its config folder. A sign-in left in a folder that `claude` does not go
+    /// by is none, and nothing is run.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_code_is_signed_in_where_its_sign_in_is_kept() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        let claude = StandInClaude::new("claude-elsewhere");
+        let look = async |managed: &[(&str, &Path)]| claude.look_by(LOOK_LASTS, &ProbeGate::default(), managed).await.map(|models| models.is_some());
+        let (homes, admins, empty) = (claude.signed_in_at("homes"), claude.signed_in_at("admins"), claude.dir.join("empty"));
+        std::fs::create_dir(&empty).unwrap();
+        std::fs::create_dir_all(&claude.config).unwrap();
+        assert_eq!(look(&[]).await, Ok(false), "signed in nowhere it goes by");
+        // One in its config folder, where another is named for it.
+        claude.signed_in();
+        assert_eq!(look(&[(SIGN_IN, &empty)]).await, Ok(false), "an administrator's, with none");
+        claude.signs_in_at(&empty);
+        assert_eq!(look(&[]).await, Ok(false), "its home's, with none");
+        assert_eq!(look(&[(SIGN_IN, Path::new(" "))]).await, Ok(false), "a blank one of an administrator's is none");
+        assert!(claude.log("pid.log").is_empty(), "never run");
+        // None in its config folder, and one where another is named.
+        std::fs::remove_file(claude.config.join(CLAUDE_CREDENTIALS)).unwrap();
+        assert_eq!(look(&[(SIGN_IN, &admins)]).await, Ok(true), "an administrator's goes over its home's");
+        claude.signs_in_at(&homes);
+        assert_eq!(look(&[]).await, Ok(true), "its home's");
+        assert_eq!(look(&[(SIGN_IN, &empty)]).await, Ok(false), "an administrator's, with none, over its home's");
+        std::fs::remove_file(claude.config.join("settings.json")).unwrap();
+        assert_eq!(look(&[("CLAUDE_CONFIG_DIR", &admins)]).await, Ok(true), "the config folder an administrator names");
+        assert_eq!(claude.log("pid.log").len(), 3, "one `claude` for each it was signed in for");
+    }
+
+    /// A list held back is of the sign-in it was asked with: with another
+    /// named since, nothing of the last account's is given for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_held_back_look_gives_no_list_of_another_sign_in() {
+        let claude = StandInClaude::new("claude-held-elsewhere");
+        claude.signed_in();
+        let gate = ProbeGate::default();
+        let first = claude.look_by(LOOK_LASTS, &gate, &[]).await.expect("listed").expect("signed in");
+        let settings = claude.config.join("settings.json");
+        claude.signs_in_at(&claude.signed_in_at("homes"));
+        assert_eq!(claude.look_by(LOOK_LASTS, &gate, &[]).await, Ok(None));
+        std::fs::remove_file(settings).unwrap();
+        assert_eq!(claude.look_by(LOOK_LASTS, &gate, &[]).await, Ok(Some(first)));
+        assert_eq!(claude.log("pid.log").len(), 1);
     }
 
     /// Within five minutes of a look's `claude`, the next starts none and
@@ -2147,7 +2231,7 @@ fi
         let claude = StandInClaude::new("claude-held");
         claude.signed_in();
         let gate = ProbeGate::default();
-        let look = || discover_claude_with(&claude.settings, &claude.paths, "claude-code", LOOK_LASTS, &gate);
+        let look = || claude.look_by(LOOK_LASTS, &gate, &[]);
         let first = look().await.expect("listed").expect("signed in");
         assert_eq!(claude.log("pid.log").len(), 1);
         assert_eq!(look().await, Ok(Some(first.clone())), "the last list, as reported");
@@ -2163,13 +2247,14 @@ fi
     #[test]
     fn the_probe_gate_holds_by_the_clock_and_lets_one_look_through_after_a_sign_in() {
         let gate = ProbeGate::default();
-        let config = Path::new("config");
+        let config = (Path::new("config"), Path::new("config"));
         let at = std::time::Instant::now();
         let soon = at + Duration::from_secs(60);
         assert_eq!(gate.take(at, config), Ok(()));
         gate.listed(config, &[]);
         assert_eq!(gate.take(soon, config), Err(Some(Vec::new())));
-        assert_eq!(gate.take(soon, Path::new("elsewhere")), Err(None));
+        assert_eq!(gate.take(soon, (Path::new("elsewhere"), Path::new("elsewhere"))), Err(None));
+        assert_eq!(gate.take(soon, (Path::new("config"), Path::new("elsewhere"))), Err(None), "signed in elsewhere since");
         assert_eq!(gate.take(at + CLAUDE_PROBE_EVERY, config), Ok(()));
         let gate = ProbeGate::default();
         assert_eq!(gate.take(at, config), Ok(()));

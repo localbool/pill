@@ -42,6 +42,8 @@ import {
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
 import type { ConnectionRow, ProfileRow } from "./types";
 import "../../design/stripe-link.css";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 let seq = 0;
 
@@ -58,7 +60,7 @@ export function LinkScopes(props: { value: string; fixed?: boolean; onPick: (way
   return (
     <div class="um-int-f" data-k="provider">
       <span class="um-int-k" id={kid}>
-        Scope
+        {t("settingsInline.vaultAuthor.scope")}
       </span>
       <Show
         when={!props.fixed}
@@ -69,8 +71,8 @@ export function LinkScopes(props: { value: string; fixed?: boolean; onPick: (way
         }
       >
         <div class="slink-scopes" role="group" aria-labelledby={kid}>
-          <Toggle label="Agentic payments" hint="One-time cards and machine payments" checked={on().payments} disabled={on().payments && !canTurnOff(props.value, "payments")} onChange={(v) => flip("payments", v)} />
-          <Toggle label="Financial insights" hint="Balances, transactions and spending" checked={on().insights} disabled={on().insights && !canTurnOff(props.value, "insights")} onChange={(v) => flip("insights", v)} />
+          <Toggle label={t("settingsInline.stripeLinkWallet.agenticPayments")} hint={t("settingsInline.stripeLinkWallet.oneTimeCardsMachinePayments")} checked={on().payments} disabled={on().payments && !canTurnOff(props.value, "payments")} onChange={(v) => flip("payments", v)} />
+          <Toggle label={t("settingsInline.stripeLinkWallet.financialInsights")} hint={t("settingsInline.stripeLinkWallet.balancesTransactionsSpending")} checked={on().insights} disabled={on().insights && !canTurnOff(props.value, "insights")} onChange={(v) => flip("insights", v)} />
         </div>
       </Show>
     </div>
@@ -95,7 +97,7 @@ function useWallet(profile?: () => string | undefined) {
       if (a.ok) {
         setList(() => a.output);
         setWhy("");
-      } else setWhy(plainWords(a.reason, "Wallet not read") || "Wallet not read");
+      } else setWhy(plainWords(a.reason, t("settingsInline.stripeLinkWallet.walletNotRead")) || t("settingsInline.stripeLinkWallet.walletNotRead"));
     } finally {
       if (mine === n) setLoading(false);
     }
@@ -133,13 +135,13 @@ function Counts(props: { methods: readonly PaymentMethod[] }): JSX.Element {
 export function StripeLinkWallet(props: { k: ConnectionRow; profiles: readonly ProfileRow[] }): JSX.Element {
   const w = useWallet();
   return (
-    <LSection name="Wallet" id="int-wallet" class="slink" note={w.list()?.length ? <Counts methods={w.list()!.flatMap((p) => p.payment_methods)} /> : undefined}>
+    <LSection find="Wallet" name={t("settingsInline.stripeLinkWallet.wallet")} id="int-wallet" class="slink" note={w.list()?.length ? <Counts methods={w.list()!.flatMap((p) => p.payment_methods)} /> : undefined}>
       <div class="slink-bar">
         <Btn icon="i-plus" onClick={() => openSetup({ integration: LINK_ID })}>
-          Add another Link account
+          {t("settingsInline.stripeLinkWallet.addAnotherLinkAccount")}
         </Btn>
         <Btn icon="i-loop" aria-busy={w.loading() ? "true" : undefined} disabled={w.loading()} onClick={() => void w.load()}>
-          {w.loading() && w.list() ? "Refreshing" : "Refresh wallet"}
+          {w.loading() && w.list() ? t("settingsInline.stripeLinkWallet.refreshing") : t("settingsInline.stripeLinkWallet.refreshWallet")}
         </Btn>
       </div>
       <WalletBody w={{ why: () => w.why(), load: w.load, patch: w.patch, list: () => w.list() }} />
@@ -153,10 +155,10 @@ export function StripeLinkProfileWallet(props: { k: ConnectionRow | undefined; p
   const mine = () => (w.list() ?? []).filter((x) => x.profile_id === props.p.id);
   return (
     <LSection
-      name="Wallet"
+      find="Wallet" name={t("settingsInline.stripeLinkWallet.wallet")}
       id="int-wallet"
       class="slink"
-      action={{ label: w.loading() && w.list() ? "Refreshing" : "Refresh wallet", onPress: () => void w.load(), disabled: w.loading() }}
+      action={{ label: w.loading() && w.list() ? t("settingsInline.stripeLinkWallet.refreshing") : t("settingsInline.stripeLinkWallet.refreshWallet"), onPress: () => void w.load(), disabled: w.loading() }}
     >
       <WalletBody w={{ why: () => w.why(), load: w.load, patch: w.patch, list: () => (w.list() ? mine() : null) }} single />
     </LSection>
@@ -180,15 +182,15 @@ function WalletBody(props: { w: WalletView; single?: boolean }): JSX.Element {
           when={props.w.why()}
           fallback={
             <p class="slink-state" role="status">
-              <Spin label="Reading the wallet" />
-              <span>Reading</span>
+              <Spin label={t("settingsInline.stripeLinkWallet.readingWallet")} />
+              <span>{t("settingsInline.setupKinds.reading")}</span>
             </p>
           }
         >
           <div class="slink-state">
-            <Chip class="slink-fault">Not read</Chip>
+            <Chip class="slink-fault">{t("settingsInline.skills.notRead")}</Chip>
             <span class="slink-why">{props.w.why()}</span>
-            <Btn onClick={() => void props.w.load()}>Try again</Btn>
+            <Btn onClick={() => void props.w.load()}>{t("settingsInline.settings.tryAgain")}</Btn>
           </div>
         </Show>
       }
@@ -198,7 +200,7 @@ function WalletBody(props: { w: WalletView; single?: boolean }): JSX.Element {
           when={list().length}
           fallback={
             <div class="slink-state">
-              <Chip>No Link account</Chip>
+              <Chip>{t("settingsInline.stripeLinkWallet.noLinkAccount")}</Chip>
             </div>
           }
         >
@@ -244,20 +246,20 @@ function Account(props: { p: WalletProfile; single: boolean; onSaved: (m: Paymen
             )}
           </Show>
           <Btn icon="i-open" onClick={() => void openOut(props.p.wallet_url || LINK_WALLET_URL)}>
-            Open Link Wallet
+            {t("settingsInline.stripeLinkWallet.openLinkWallet")}
           </Btn>
         </div>
       </div>
       <dl class="slink-kv">
         <Show when={props.p.account_label}>
           <div>
-            <dt>Account</dt>
+            <dt>{t("settingsInline.harnesses.account")}</dt>
             <dd>{props.p.account_label}</dd>
           </div>
         </Show>
         <Show when={props.p.status === "ok"}>
           <div>
-            <dt>Methods</dt>
+            <dt>{t("settingsInline.stripeLinkWallet.methods")}</dt>
             <dd>
               <Counts methods={props.p.payment_methods} />
             </dd>
@@ -265,14 +267,14 @@ function Account(props: { p: WalletProfile; single: boolean; onSaved: (m: Paymen
         </Show>
         <Show when={props.p.status !== "ok" && props.p.error}>
           <div>
-            <dt>Reason</dt>
+            <dt>{t("settingsInline.updates.reason")}</dt>
             <dd>{plainWords(props.p.error, st().word)}</dd>
           </div>
         </Show>
       </dl>
       <Show when={props.p.status === "ok"}>
-        <Show when={methods().length} fallback={<p class="slink-state"><Chip>No payment methods</Chip></p>}>
-          <ul class="slink-pm" aria-label={`Payment methods of ${props.p.name}`}>
+        <Show when={methods().length} fallback={<p class="slink-state"><Chip>{t("settingsInline.stripeLinkWallet.noPaymentMethods")}</Chip></p>}>
+          <ul class="slink-pm" aria-label={t("settingsInline.stripeLinkWallet.paymentMethods", { name: props.p.name })}>
             <For each={methods()} keyed={(m) => m.id}>
               {(m) => <Method p={props.p} m={m()} onSaved={props.onSaved} />}
             </For>
@@ -314,10 +316,10 @@ function Method(props: { p: WalletProfile; m: PaymentMethod; onSaved: (m: Paymen
     setWhy("");
     const a = await walletUpdate({ profile: props.p.profile_id, method: props.m.id, ...(which === "name" ? { nickname } : { is_default: true }) });
     setBusy("");
-    if (!a.ok) return void setWhy(plainWords(a.reason, "Not saved") || "Not saved");
+    if (!a.ok) return void setWhy(plainWords(a.reason, t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved"));
     props.onSaved(a.output ?? { ...props.m, ...(which === "name" ? { nickname: nickname || undefined } : { is_default: true }) });
     if (which === "name") setEditing(false);
-    toast(which === "name" ? "Nickname saved" : "Default set");
+    toast(which === "name" ? t("settingsInline.stripeLinkWallet.nicknameSaved") : t("settingsInline.stripeLinkWallet.defaultSet"));
   };
   const settable = () => !props.m.is_default && props.m.kind !== "link_balance";
   return (
@@ -326,7 +328,7 @@ function Method(props: { p: WalletProfile; m: PaymentMethod; onSaved: (m: Paymen
         <Ic i={props.m.kind === "card" ? "i-card" : props.m.kind === "bank_account" ? "i-case" : "i-bag"} class="ic s" />
         <span class="slink-pm-name">{methodName(props.m)}</span>
         <Show when={props.m.is_default}>
-          <Chip class="slink-default">Default method</Chip>
+          <Chip class="slink-default">{t("settingsInline.stripeLinkWallet.defaultMethod")}</Chip>
         </Show>
       </span>
       <span class="slink-pm-mask num">{mask(props.m.last4)}</span>
@@ -335,13 +337,13 @@ function Method(props: { p: WalletProfile; m: PaymentMethod; onSaved: (m: Paymen
         <Show
           when={editing()}
           fallback={
-            <Show when={props.m.nickname} fallback={<span class="slink-none">No nickname</span>}>
+            <Show when={props.m.nickname} fallback={<span class="slink-none">{t("settingsInline.stripeLinkWallet.noNickname")}</span>}>
               {props.m.nickname}
             </Show>
           }
         >
           <label class="sr" for={fid}>
-            {`Nickname for ${methodLabel(props.m)}`}
+            {t("settingsInline.stripeLinkWallet.nickname", { methodLabel: methodLabel(props.m) })}
           </label>
           <input
             id={fid}
@@ -373,22 +375,22 @@ function Method(props: { p: WalletProfile; m: PaymentMethod; onSaved: (m: Paymen
           when={editing()}
           fallback={
             <>
-              <Btn aria-label={`Rename ${methodLabel(props.m)}`} disabled={!!busy()} onClick={begin}>
-                Rename
+              <Btn aria-label={t("settingsInline.stripeLinkWallet.rename", { methodLabel: methodLabel(props.m) })} disabled={!!busy()} onClick={begin}>
+                {t("settingsInline.stripeLinkWallet.rename2")}
               </Btn>
               <Show when={settable()}>
-                <Btn aria-label={`Set ${methodLabel(props.m)} as default`} aria-busy={busy() === "default" ? "true" : undefined} disabled={!!busy()} onClick={() => void write("default")}>
-                  {busy() === "default" ? "Setting" : "Set default"}
+                <Btn aria-label={t("settingsInline.stripeLinkWallet.setDefault", { methodLabel: methodLabel(props.m) })} aria-busy={busy() === "default" ? "true" : undefined} disabled={!!busy()} onClick={() => void write("default")}>
+                  {busy() === "default" ? t("settingsInline.form.setting") : t("settingsInline.stripeLinkWallet.setDefault2")}
                 </Btn>
               </Show>
             </>
           }
         >
           <Btn kind="pri" aria-busy={busy() === "name" ? "true" : undefined} disabled={busy() === "name"} onClick={() => void write("name")}>
-            {busy() === "name" ? "Saving" : "Save"}
+            {busy() === "name" ? t("settingsInline.sandboxes.saving") : t("settingsInline.settings.save")}
           </Btn>
           <Btn disabled={busy() === "name"} onClick={cancel}>
-            Cancel
+            {t("settingsInline.form.cancel")}
           </Btn>
         </Show>
       </span>

@@ -9,6 +9,9 @@ import type { JSX } from "@solidjs/web";
 import { lessMotion } from "../appearance/motion";
 import { Ic } from "../ui";
 import "../design/advanced.css";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 /** The part a find asked for, by its button's id, until that part is drawn and opens. */
 const [asked, setAsked] = createSignal<string | null>(null, { ownedWrite: true });
@@ -29,7 +32,7 @@ function useOpen(id: () => string) {
   );
   return [open, setOpen] as const;
 }
-const label = (...words: (string | undefined)[]) => ["Advanced", ...words].filter(Boolean).join(", ");
+const label = (...words: (string | undefined)[]) => [t("settings.settings.advanced"), ...words].filter(Boolean).join(factComma());
 
 /** In a role's page and its sheet: a pill. */
 export function Advanced(props: { id: string; /** The section it is of, for a screen reader where a page has several. */ of?: string; /** What stands in it, said while it is shut. */ says?: string; children: JSX.Element }): JSX.Element {
@@ -52,7 +55,7 @@ export function Advanced(props: { id: string; /** The section it is of, for a sc
         aria-label={label(props.of, says())}
         onClick={press}
       >
-        <span>Advanced</span>
+        <span>{t("settings.settings.advanced")}</span>
         <Show when={says()}>
           <span class="adv-s">{says()}</span>
         </Show>
@@ -85,7 +88,7 @@ export function AdvancedRow(props: { id: string; of?: string; list?: boolean; ch
         onClick={() => setOpen(!open())}
       >
         <span class={props.list ? "us-row-t" : "pjr-t"}>
-          <span class={props.list ? "us-row-n" : "pjr-n"}>Advanced</span>
+          <span class={props.list ? "us-row-n" : "pjr-n"}>{t("settings.settings.advanced")}</span>
         </span>
         <span class={props.list ? "us-row-e" : "pjr-e"}>
           <Ic i="i-down" class={props.list ? "ic s" : "u-ic"} />

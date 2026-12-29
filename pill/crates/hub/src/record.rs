@@ -825,10 +825,48 @@ pub(crate) fn frozen_out() -> Rejected {
     Rejected::conflict("the hub is being copied for its move: try again in a moment")
 }
 
+/// Why nothing is taken where a move ended with nobody able to say whether
+/// the hub went ([`Record::left_unsettled`]).
+pub(crate) const UNSETTLED: &str = "the hub's move was cut short, and it is not known whether the hub moved: start it again";
+
 /// Whether a command was refused only because the record is frozen for a
 /// move's copy: the same command can be sent again once it thaws.
 pub fn is_frozen_out(rejected: &Rejected) -> bool {
     *rejected == frozen_out()
+}
+
+/// Whether a move is copying the hub, or has taken it, read without the
+/// record's handle: held by what outlives none of the writer
+/// ([`Record::moving`]).
+#[derive(Clone)]
+pub(crate) struct Moving {
+    frozen: Arc<std::sync::atomic::AtomicBool>,
+    demoted: Arc<std::sync::atomic::AtomicBool>,
+    unsettled: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Moving {
+    /// Whether a move copies the hub now, and will say how it ended.
+    pub(crate) fn is_being_copied(&self) -> bool {
+        self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !self.unsettled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn is_demoted(&self) -> bool {
+        self.demoted.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Refused while the hub is copied for its move, and, with `moved`,
+    /// after. The freeze is read first: a move demotes the record before it
+    /// lets the freeze go, so one of the two is always seen.
+    pub(crate) fn refused(&self, moved: &str) -> Result<(), Rejected> {
+        if self.frozen.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(if self.unsettled.load(std::sync::atomic::Ordering::SeqCst) { Rejected::not_allowed(UNSETTLED) } else { frozen_out() });
+        }
+        if self.is_demoted() {
+            return Err(Rejected::not_allowed(moved));
+        }
+        Ok(())
+    }
 }
 
 /// Where the freeze for a move's copy stands, for whoever waits it out.
@@ -896,6 +934,9 @@ pub struct Record {
     /// disk at open): the writer drops every tick from then on, one queued
     /// before the demotion too, and [`Record::tick`] queues none.
     demoted: Arc<std::sync::atomic::AtomicBool>,
+    /// Set, with the freeze kept, where it could not be told whether the
+    /// demotion is on disk ([`Record::left_unsettled`]).
+    unsettled: Arc<std::sync::atomic::AtomicBool>,
     /// The freeze as those waiting for it to end see it ([`Record::thawed`]).
     /// Frozen whenever `frozen` is set, and set first: a command refused as
     /// frozen out never finds it open until the freeze is let go.
@@ -1136,6 +1177,7 @@ impl Record {
             gate: Arc::new(watch::Sender::new(if demoted.load(std::sync::atomic::Ordering::SeqCst) { Gate::Demoted } else { Gate::Open })),
             frozen,
             demoted,
+            unsettled: Arc::default(),
             listeners,
             read_depth: Arc::default(),
             fast_read_depth: Arc::default(),
@@ -1173,6 +1215,7 @@ impl Record {
             clock: Arc::new(crate::clock::SystemClock),
             frozen: Arc::default(),
             demoted: Arc::default(),
+            unsettled: Arc::default(),
             gate: Arc::new(watch::Sender::new(Gate::Open)),
             listeners: Arc::default(),
             read_depth: Arc::default(),
@@ -1295,7 +1338,7 @@ impl Record {
         // Refused here early, and by the writer for good: a command that got
         // past this as the freeze began is refused when its turn comes.
         if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
-            return Err(frozen_out());
+            return Err(self.frozen_out());
         }
         let demotes = matches!(command.command, Command::HubDemoted(_));
         let (done, wait) = oneshot::channel();
@@ -1309,10 +1352,32 @@ impl Record {
         }
         let applied = wait.await.unwrap_or_else(|_| Err(Rejected::Failed { error: "the record's writer has stopped".into() }));
         if demotes && applied.is_ok() {
-            self.demoted.store(true, std::sync::atomic::Ordering::SeqCst);
-            self.gate.send_replace(Gate::Demoted);
+            self.found_demoted();
         }
         applied
+    }
+
+    /// The demotion is on disk: this copy is the hub no longer, whatever was
+    /// answered to it.
+    pub(crate) fn found_demoted(&self) {
+        self.demoted.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.gate.send_replace(Gate::Demoted);
+    }
+
+    /// Frozen for good: whether the demotion is on disk could not be told, so
+    /// this copy takes nothing more until the hub's next start looks. Two
+    /// copies never both go on as the hub.
+    pub(crate) fn left_unsettled(&self) {
+        self.unsettled.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn is_unsettled(&self) -> bool {
+        self.unsettled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Why a frozen record refuses a command now.
+    fn frozen_out(&self) -> Rejected {
+        if self.is_unsettled() { Rejected::not_allowed(UNSETTLED) } else { frozen_out() }
     }
 
     /// Freezes the record for a move's copy, or lets it go. Every write
@@ -1383,6 +1448,20 @@ impl Record {
         self.frozen.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// [`Record::freeze`], from what cannot wait: a test's callback.
+    #[cfg(test)]
+    pub(crate) fn freeze_now(&self, on: bool) {
+        std::thread::scope(|scope| {
+            scope.spawn(|| tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(self.freeze(on)));
+        });
+    }
+
+    /// Whether a move copies or has taken the hub, as this record says it
+    /// from now on ([`Moving`]). It keeps no writer running.
+    pub(crate) fn moving(&self) -> Moving {
+        Moving { frozen: self.frozen.clone(), demoted: self.demoted.clone(), unsettled: self.unsettled.clone() }
+    }
+
     /// The hub's time, as the record goes by it.
     pub fn now(&self) -> pill_proto::Millis {
         self.clock.now()
@@ -1413,7 +1492,7 @@ impl Record {
             return Ok(None);
         }
         if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command) {
-            return Err(frozen_out());
+            return Err(self.frozen_out());
         }
         let (done, wait) = oneshot::channel();
         let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
@@ -1442,7 +1521,7 @@ impl Record {
         debug_assert!(!matches!(command, Command::HubDemoted(_)), "a demotion is applied and waited on");
         let on_err = on_err.into();
         if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command) {
-            eprintln!("pill-hub: {on_err}: {:?}", frozen_out());
+            eprintln!("pill-hub: {on_err}: {:?}", self.frozen_out());
             return;
         }
         // Counted in the writer's queue, but in no call's timing.

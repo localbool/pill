@@ -24,6 +24,10 @@ import type { AppImageState } from "../shell/desktopAppImage";
 import { LRow, LRows, LSection } from "./DetailParts";
 import type { LAction } from "./DetailParts";
 import { APPLICATIONS } from "./find";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { said } from "./findWords";
 
 /** Whether Settings → General draws the section here (its search finds it then). */
 export const appImageOffered = (): boolean => appImage() !== null;
@@ -78,51 +82,51 @@ function Applications(props: { s: AppImageState }): JSX.Element {
   const s = () => props.s;
   // The menu may have been changed since by another program, or by hand.
   onSettled(() => void askAppImage((a) => a.getState()));
-  const refused = () => void toast({ text: "Something went wrong", tone: "fault" });
+  const refused = () => void toast({ text: t("settings.desktopIntegrationSection.somethingWentWrong"), tone: "fault" });
   const undo = async () => {
     if (!(await askAppImage((a) => a.undoRemove()))) refused();
   };
   const remove = async () => {
     const at = tilde(folderOf(s().canonical_path), s().home);
     if (!(await askAppImage((a) => a.remove()))) return refused();
-    toast({ id: "app-image", text: "Removed from Applications", subtitle: `Pill stays in ${at}`, data: { appimage: "removed" }, action: { label: "Undo", undo: true, run: undo } });
+    toast({ id: "app-image", text: t("settings.desktopIntegrationSection.removedApplications"), subtitle: t("settings.desktopIntegrationSection.pillStays", { at }), data: { appimage: "removed" }, action: { label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: undo } });
   };
   // `add: false`: a label that begins with "Add" is not read as one more of a list, which the phone draws as a last row.
   const act = (label: string, onPress: () => void): LAction => ({ label, onPress, add: false, disabled: steps.waits() });
   const action = (): LAction | undefined => {
     switch (s().state) {
       case "not_added":
-        return act("Add to Applications", steps.add);
+        return act(t("settings.desktopIntegrationSection.addApplications"), steps.add);
       case "error":
-        return act("Retry", steps.add);
+        return act(t("settings.updates.retry"), steps.add);
       case "restart_pending":
-        return act("Restart", steps.restart);
+        return act(t("settings.updates.restart"), steps.restart);
       case "other_copy":
-        return s().can_replace ? act("Replace", steps.add) : undefined;
+        return s().can_replace ? act(t("settings.desktopIntegrationSection.replace"), steps.add) : undefined;
       case "added":
-        return { ...act("Remove from Applications", () => void remove()), disabled: false };
+        return { ...act(t("settings.desktopIntegrationSection.removeApplications"), () => void remove()), disabled: false };
       default:
         return undefined;
     }
   };
   const moving = () => s().state === "adding" || s().state === "restarting";
   const pct = () => (s().state === "adding" ? addingPct(s()) : null);
-  const label = () => (s().state === "adding" ? "Adding" : "Restarting");
-  const Menu = (at: { value: string }) => <LRow name="Applications menu" value={at.value} />;
+  const label = () => (s().state === "adding" ? t("settingsInline.desktopIntegrationSection.adding") : t("settings.updates.restarting"));
+  const Menu = (at: { value: string }) => <LRow find="Applications menu" name={t("settings.desktopIntegrationSection.applicationsMenu")} value={at.value} />;
   const Path = (at: { name: string; path: string }) => <PathRow name={at.name} path={at.path} home={s().home} />;
-  const VersionThere = () => <LRow name="Version there" value={<span class="num">{plainVersion(s().other_version) || "Unknown"}</span>} />;
-  const ThisVersion = () => <LRow name="This version" value={<span class="num">{plainVersion(s().current_version)}</span>} />;
+  const VersionThere = () => <LRow find="Version there" name={t("settings.desktopIntegrationSection.versionThere")} value={<span class="num">{plainVersion(s().other_version) || t("settings.desktopIntegrationSection.unknown")}</span>} />;
+  const ThisVersion = () => <LRow find="This version" name={t("settings.desktopIntegrationSection.version")} value={<span class="num">{plainVersion(s().current_version)}</span>} />;
   /** The copy that is there, beside the one this window is. */
   const Copies = () => (
     <>
-      <Path name="Location" path={s().canonical_path} />
+      <Path name={t("settings.desktopIntegrationSection.location")} path={s().canonical_path} />
       <VersionThere />
-      <Path name="Running from" path={s().running_from} />
+      <Path name={t("settings.desktopIntegrationSection.running")} path={s().running_from} />
       <ThisVersion />
     </>
   );
   return (
-    <LSection name={APPLICATIONS} note={phone() ? undefined : "This device"} class={moving() ? "apl-s upa upu upd" : "apl-s"} data={{ "data-applications": s().state }} action={action()}>
+    <LSection find={APPLICATIONS} name={said(APPLICATIONS)} note={phone() ? undefined : t("settings.settings.device")} class={moving() ? "apl-s upa upu upd" : "apl-s"} data={{ "data-applications": s().state }} action={action()}>
       <Show when={moving()}>
         <div class="upg" data-progress data-state="rolling">
           <div class="upg-h">
@@ -147,50 +151,50 @@ function Applications(props: { s: AppImageState }): JSX.Element {
         <LRows>
           <Switch>
             <Match when={s().state === "adding"}>
-              <Path name="Location" path={s().canonical_path} />
+              <Path name={t("settings.desktopIntegrationSection.location")} path={s().canonical_path} />
             </Match>
             <Match when={s().state === "not_added"}>
-              <Menu value="Not added" />
+              <Menu value={t("settingsInline.desktopIntegrationSection.notAdded")} />
               <Switch>
                 <Match when={s().copy_there}>
                   <Copies />
                 </Match>
                 <Match when={s().move_mode === "in_place"}>
-                  <Path name="Location" path={s().canonical_path} />
+                  <Path name={t("settings.desktopIntegrationSection.location")} path={s().canonical_path} />
                 </Match>
                 <Match when={true}>
-                  <Path name="Running from" path={s().running_from} />
-                  <Path name={s().move_mode === "move" ? "Moves to" : "Copies to"} path={s().canonical_path} />
+                  <Path name={t("settings.desktopIntegrationSection.running")} path={s().running_from} />
+                  <Path name={s().move_mode === "move" ? t("settings.desktopIntegrationSection.moves") : t("settings.desktopIntegrationSection.copies")} path={s().canonical_path} />
                 </Match>
               </Switch>
             </Match>
             <Match when={s().state === "restart_pending"}>
-              <Menu value="Added" />
-              <LRow name="Restart" value="Pending" />
-              <Path name="Running from" path={s().running_from} />
+              <Menu value={t("settingsInline.nodeSpotlightModel.added")} />
+              <LRow find="Restart" name={t("settings.updates.restart")} value={t("settings.desktopIntegrationSection.pending")} />
+              <Path name={t("settings.desktopIntegrationSection.running")} path={s().running_from} />
             </Match>
             <Match when={s().state === "added"}>
-              <Menu value="Added" />
-              <Path name="Location" path={s().canonical_path} />
+              <Menu value={t("settingsInline.nodeSpotlightModel.added")} />
+              <Path name={t("settings.desktopIntegrationSection.location")} path={s().canonical_path} />
             </Match>
             <Match when={s().state === "other_copy"}>
-              <Menu value="Added" />
+              <Menu value={t("settingsInline.nodeSpotlightModel.added")} />
               <Copies />
             </Match>
             <Match when={s().state === "external"}>
-              <Menu value="Externally managed" />
-              <Show when={s().external_entry}>{(name) => <Path name="Menu entry" path={name()} />}</Show>
-              <Path name="Location" path={s().running_from} />
+              <Menu value={t("settings.desktopIntegrationSection.externallyManaged")} />
+              <Show when={s().external_entry}>{(name) => <Path name={t("settings.desktopIntegrationSection.menuEntry")} path={name()} />}</Show>
+              <Path name={t("settings.desktopIntegrationSection.location")} path={s().running_from} />
             </Match>
             <Match when={s().state === "error"}>
               {/* A try to replace an older copy that failed leaves that one in the menu, as it was. */}
-              <Menu value={s().other_copy ? "Not replaced" : "Not added"} />
-              <Show when={phone()} fallback={<LRow name="Reason" value={<span role="alert">{reasonWords(s())}</span>} fault />}>
-                <LRow name="Reason" line={<span role="alert">{reasonWords(s())}</span>} lineFault />
+              <Menu value={s().other_copy ? t("settings.desktopIntegrationSection.notReplaced") : t("settingsInline.desktopIntegrationSection.notAdded")} />
+              <Show when={phone()} fallback={<LRow find="Reason" name={t("settingsInline.updates.reason")} value={<span role="alert">{reasonWords(s())}</span>} fault />}>
+                <LRow find="Reason" name={t("settingsInline.updates.reason")} line={<span role="alert">{reasonWords(s())}</span>} lineFault />
               </Show>
               <Show when={s().error_code === "no_space" && s().bytes_needed !== null}>
-                <LRow name="Needed" value={<span class="num">{size(s().bytes_needed)}</span>} />
-                <LRow name="Free" value={<span class="num">{size(s().bytes_free)}</span>} />
+                <LRow find="Needed" name={t("settings.desktopIntegrationSection.needed")} value={<span class="num">{size(s().bytes_needed)}</span>} />
+                <LRow find="Free" name={t("settings.desktopIntegrationSection.free")} value={<span class="num">{size(s().bytes_free)}</span>} />
               </Show>
               <Show when={s().other_copy}>
                 <VersionThere />

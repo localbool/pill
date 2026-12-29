@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The languages Android 13 and later offer for Pill alone, in Settings (AndroidManifest.xml beside `res`). By script, as the
+     web client's `<html lang>`: zh-Hans takes values-zh-rCN's words and zh-Hant values-zh-rTW's. -->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="en" />
+    <locale android:name="zh-Hans" />
+    <locale android:name="zh-Hant" />
+</locale-config>

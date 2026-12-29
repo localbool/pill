@@ -368,7 +368,7 @@ test("0. the shipped module exports the v2 contract as data", async () => {
   assert.equal(c.rules.length, 25, "19 and F4-A's six Kit 2 parity rules");
   assert.equal(c.ruleText, 25);
   assert.equal(c.icons, 27, "24, the wiki pin's book-open, and Built-In Views' shield and message");
-  assert.equal(c.kit, 2);
+  assert.equal(c.kit, 3);
 });
 
 test("1. a fresh mount loads the sandbox host page on its own channel, fires exactly two loads, and is not killed for them", async () => {

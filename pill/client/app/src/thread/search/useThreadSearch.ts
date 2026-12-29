@@ -16,6 +16,8 @@ import { announce } from "../../shell/Announcer";
 import { onLeave } from "../../route";
 import { ownsFindKey } from "../../kit/findInDoc";
 import { onPark, whileShown } from "../parked";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/thread";
 
 /** The most matches painted at once in what is drawn: past it, the rest are still stepped onto one by one. */
 const PAINT_MOST = 2000;
@@ -255,7 +257,7 @@ export function useThreadSearch(host: FindHost): ThreadSearch {
   });
   // Nothing counted until this query's answer is in: never the last query's page, nor a `0+` while it is asked.
   const count = createMemo(() =>
-    missed() ? "Can't open" : !host.local && !page() ? "" : countLabel({ at: host.countAll ? null : at(), loaded: host.local ? localCount() : host.countAll ? (page()?.total_matches ?? 0) : occurrences().length, total: total(), query: query() }),
+    missed() ? t("thread.search.cantOpen") : !host.local && !page() ? "" : countLabel({ at: host.countAll ? null : at(), loaded: host.local ? localCount() : host.countAll ? (page()?.total_matches ?? 0) : occurrences().length, total: total(), query: query() }),
   );
   const groups = createMemo(() => {
     const p = page();
@@ -333,7 +335,7 @@ export function useThreadSearch(host: FindHost): ThreadSearch {
       // A step said aloud: "Match 3 of 18" (the bar draws `3 / 18`).
       if (reveal && cur) {
         const c = untrack(count);
-        if (c) announce(c.includes(" / ") ? `Match ${c.replace(" / ", " of ")}` : `${c} matches`);
+        if (c) announce(c.includes(" / ") ? t("thread.search.matchOf", { at: c.slice(0, c.indexOf(" / ")), of: c.slice(c.indexOf(" / ") + 3) }) : t("thread.search.matches", { n: c }));
       }
       if (reveal && cur) {
         const c = host.clear?.() ?? { top: 0, bottom: 0 };
@@ -406,7 +408,7 @@ export function useThreadSearch(host: FindHost): ThreadSearch {
       (e) => {
         if (!alive || mine !== asked) return;
         setBusy(false);
-        setFailed(said(e) || "Find failed");
+        setFailed(said(e) || t("thread.search.findFailed"));
       },
     );
   };
@@ -462,7 +464,7 @@ export function useThreadSearch(host: FindHost): ThreadSearch {
     // A match that could not be put on screen says so where the count is, and aloud; never "Match 3 of 18".
     if (!el && host.locate) {
       setMissed(true);
-      announce("Can't open this match");
+      announce(t("thread.search.cantOpenMatch"));
     }
     repaint(reveal || !!el);
   };

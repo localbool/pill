@@ -11,12 +11,16 @@ import { Output } from "../jobs/Output";
 import { send, useRow } from "../sync";
 import { str } from "../ui";
 import { jobAlive, jobLabel } from "./blocks";
+import { saidJob } from "./actionLanguage";
 import { RETRY_MS } from "./stopping";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 export function JobSheet(props: { job: string | null; onClose: () => void }): JSX.Element {
   const row = useRow("job", () => props.job);
   const state = () => str(row()?.state);
-  const label = () => jobLabel(str(row()?.command)) || "A command";
+  const label = () => saidJob(jobLabel(str(row()?.command))) || t("thread.job.aCommand");
   const node = createMemo(() => str(row()?.node) || null);
   const nodeRow = useRow("node", node);
   /** Where it ran, as key and value: the machine (a remote command's), and its folder (its home folder when none). */
@@ -25,8 +29,8 @@ export function JobSheet(props: { job: string | null; onClose: () => void }): JS
   const machineName = createMemo(() => str(nodeRow()?.name));
   const folder = createMemo(() => str(row()?.folder));
   const where = createMemo((): Array<[string, string]> => {
-    if (node()) return [["Machine", machineName() || "Remote machine"], ["Folder", folder() || "Home folder"]];
-    return folder() ? [["Folder", folder()]] : [];
+    if (node()) return [[t("thread.job.machine"), machineName() || t("thread.job.remoteMachine")], [t("thread.job.folder"), folder() || t("thread.job.homeFolder")]];
+    return folder() ? [[t("thread.job.folder"), folder()]] : [];
   });
   const [stopping, setStopping] = createSignal(false, { ownedWrite: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -67,10 +71,10 @@ export function JobSheet(props: { job: string | null; onClose: () => void }): JS
         <>
           <Show when={jobAlive(state())}>
             <Btn disabled={stopping()} aria-busy={stopping() ? "true" : undefined} onClick={stop}>
-              {stopping() ? "Stopping" : "Stop job"}
+              {stopping() ? t("threadBoot.note.state.stopping") : t("thread.note.stopJob")}
             </Btn>
           </Show>
-          <Btn onClick={() => props.onClose()}>Close</Btn>
+          <Btn onClick={() => props.onClose()}>{t("thread.job.close")}</Btn>
         </>
       }
     >
@@ -78,7 +82,7 @@ export function JobSheet(props: { job: string | null; onClose: () => void }): JS
         {(id) => (
           <div class="js-b">
             <Show when={where().length}>
-              <dl class="js-kv" aria-label="Where it runs">
+              <dl class="js-kv" aria-label={t("thread.job.where")}>
                 <For each={where()}>
                   {([k, v]) => (
                     <div>
@@ -91,15 +95,15 @@ export function JobSheet(props: { job: string | null; onClose: () => void }): JS
             </Show>
             <section class="js-s" aria-labelledby={`js-c-${id()}`}>
               <h3 class="js-h" id={`js-c-${id()}`}>
-                Command
+                {t("thread.job.command")}
               </h3>
               <Code code={str(row()?.command)} bare />
             </section>
             <section class="js-s" aria-labelledby={`js-o-${id()}`}>
               <h3 class="js-h" id={`js-o-${id()}`}>
-                Output
+                {t("thread.job.output")}
               </h3>
-              <Output job={id()} stop={false} label={`Output of ${label()}`} />
+              <Output job={id()} stop={false} label={t("thread.job.outputOf", { name: label() })} />
             </section>
           </div>
         )}

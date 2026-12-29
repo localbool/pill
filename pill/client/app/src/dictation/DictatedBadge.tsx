@@ -6,11 +6,13 @@ import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { onPark, useParked } from "../thread/parked";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/voice";
 import { Ic } from "../ui";
 
 /** What the mark's word says, heading and body. */
-export const DICTATED_HEAD = "Sent with dictation";
-export const DICTATED_BODY = "The agent was told this message was spoken, so it can infer speech-to-text typos and ask if anything is unclear.";
+export const DICTATED_HEAD = (): string => t("voice.dictation.sentWith");
+export const DICTATED_BODY = (): string => t("voice.dictation.toldAgent");
 
 /** Four bars, the tall one the pill, in the text's own colour: a waveform at a glance. */
 export function WaveMark(props: { class?: string }): JSX.Element {
@@ -31,17 +33,17 @@ export function DictatedBadge(props: { class?: string }): JSX.Element {
     <Popover open={open()} onOpenChange={setOpen}>
       <PopoverTrigger
         class={props.class ? `me-dict ${props.class}` : "me-dict"}
-        aria-label="Dictated. The agent was told this message was spoken"
+        aria-label={t("voice.dictation.badge")}
         aria-describedby={open() ? id : undefined}
-        title={DICTATED_HEAD}
+        title={DICTATED_HEAD()}
         data-open={open() ? "" : undefined}
       >
         <WaveMark />
-        <span class="me-dict-l">Dictated</span>
+        <span class="me-dict-l">{t("voice.dictation.dictated")}</span>
       </PopoverTrigger>
-      <PopoverContent class="tipp upop dict-pop" id={id} side="bottom" align="start" sideOffset={6} collisionPadding={8} aria-label={DICTATED_HEAD}>
-        <p class="dict-pop-h">{DICTATED_HEAD}</p>
-        <p class="dict-pop-b">{DICTATED_BODY}</p>
+      <PopoverContent class="tipp upop dict-pop" id={id} side="bottom" align="start" sideOffset={6} collisionPadding={8} aria-label={DICTATED_HEAD()}>
+        <p class="dict-pop-h">{DICTATED_HEAD()}</p>
+        <p class="dict-pop-b">{DICTATED_BODY()}</p>
       </PopoverContent>
     </Popover>
   );
@@ -50,10 +52,10 @@ export function DictatedBadge(props: { class?: string }): JSX.Element {
 /** On the composer's draft: the words will go signed as dictated; × takes the mark off (they were rewritten by hand). */
 export function DictatedPill(props: { onRemove: () => void }): JSX.Element {
   return (
-    <span class="vcd-pill" title="This message will be sent as dictated">
+    <span class="vcd-pill" title={t("voice.dictation.willSend")}>
       <WaveMark />
-      <span class="vcd-l">Dictated</span>
-      <button type="button" class="ib vcd-x" aria-label="Remove dictated mark" onClick={() => props.onRemove()}>
+      <span class="vcd-l">{t("voice.dictation.dictated")}</span>
+      <button type="button" class="ib vcd-x" aria-label={t("voice.dictation.removeMark")} onClick={() => props.onRemove()}>
         <Ic i="i-x" class="ic s" />
       </button>
     </span>
@@ -63,7 +65,7 @@ export function DictatedPill(props: { onRemove: () => void }): JSX.Element {
 /** A queued message's mark: the waveform alone, named for a screen reader. */
 export function DictatedMark(): JSX.Element {
   return (
-    <span class="qdict" role="img" aria-label="Dictated" title="Dictated">
+    <span class="qdict" role="img" aria-label={t("voice.dictation.dictated")} title={t("voice.dictation.dictated")}>
       <WaveMark />
     </span>
   );

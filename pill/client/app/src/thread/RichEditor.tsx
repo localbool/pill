@@ -23,7 +23,8 @@ import { NoteEditCard, flushNoteEdits, persistNoteEdits } from "./NoteEditCard";
 import type { CloseHow } from "./NoteEditCard";
 import { dictatingIn } from "../dictation/voiceHost";
 import { Ic } from "../ui";
-import { detectPasteKind, pasteInfo, pasteLabel, pasteMetrics, pasteOf, pastePreview } from "./smartPaste";
+import { detectPasteKind, lineCount, pasteInfo, pasteMetrics, pasteOf, pastePreview } from "./smartPaste";
+import { kindSaid, linesSaid, pasteSaid } from "./sentPaste";
 import type { PasteKind } from "./smartPaste";
 import type { PendingRef } from "../attach/format";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
@@ -53,6 +54,9 @@ import { appendedWords, consumeSharedFiles, onShareHandoff, takeSharedWordsHere 
 import type { HandoffPlace } from "../platform/shareHandoff";
 import { onPark, useParked, whileShown } from "./parked";
 import "../design/inline-composer.css";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
+import type { Key } from "../i18n/types";
 
 /** What the composer does with its field. */
 export interface EditorApi {
@@ -321,6 +325,21 @@ function RefTitle(props: { id: string; label: string }): JSX.Element {
   return <>{entityOf(props.id)?.title || props.label}</>;
 }
 
+/** What a reference is, as it is drawn and read: `KIND_WORDS` keeps the English its chip is called by until its title is known. */
+const KIND_SAYS = {
+  project: "composer.box.kind.project",
+  outcome: "composer.box.kind.outcome",
+  item: "composer.box.kind.task",
+  thread: "composer.box.kind.thread",
+  ask: "composer.box.kind.ask",
+  page: "composer.box.kind.page",
+  wiki: "composer.box.kind.wiki",
+  routine: "composer.box.kind.routine",
+  board_post: "composer.box.kind.post",
+  notice: "composer.box.kind.notice",
+} as const satisfies Record<string, Key>;
+const refSaid = (kind: string): string => say(Object.hasOwn(KIND_SAYS, kind) ? KIND_SAYS[kind as keyof typeof KIND_SAYS] : "composer.box.kind.ref");
+
 /** A long paste's kind, by its mark. */
 const PASTE_ICON: Record<PasteKind, string> = { Log: "i-term", JSON: "i-code", Code: "i-code", Markdown: "i-doc", Text: "i-doc" };
 
@@ -381,13 +400,14 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
   const paste = createMemo(() => {
     const p = t().type === "paste" ? pasteOf(t().value) : null;
     if (!p) return null;
-    const label = pasteLabel(p.text);
-    const at = label.indexOf(", ");
-    return { label, kind: label.slice(0, at), count: label.slice(at + 1), icon: PASTE_ICON[detectPasteKind(p.text)], title: `${pasteMetrics(p.text)}\n${pastePreview(p.text, 80)}` };
+    const found = detectPasteKind(p.text);
+    return { label: pasteSaid(p.text), kind: kindSaid(found), count: ` ${linesSaid(lineCount(p.text))}`, icon: PASTE_ICON[found], title: `${pasteMetrics(p.text)}\n${pastePreview(p.text, 80)}` };
   });
   // A vault entry's chip: its kind's mark, from the chip as it was put in, else (a draft given back) from the vault.
   const vaultKind = useKeptKind(() => (t().type === "vault" ? t().value : null));
   const vaultIcon = () => KIND_ICON[(t().data?.kind as SecretKind | undefined) ?? vaultKind() ?? "generic"] ?? "i-lock";
+  /** A reference called by its kind alone (no title known as it was put in) says it in the app's language. */
+  const called = () => (t().type === "ref" && t().label === (KIND_WORDS[kind()] ?? "Reference") ? refSaid(kind()) : t().label);
   const name = () => paste()?.label ?? t().label;
   const icon = () => (t().type === "vault" ? vaultIcon() : t().type === "paste" ? (paste()?.icon ?? PASTE_ICON.Text) : t().type === "ref" ? refSymbol(kind(), t().value) : image() ? "i-image" : t().type === "att" ? fileIcon(t().label, mime()) : fileIcon(String(t().data?.path ?? t().label)));
   const title = () => {
@@ -398,7 +418,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
     if (t().type !== "att") return undefined;
     const size = t().data?.size;
     const more = [typeof size === "number" ? formatFileSize(size) : "", props.goes ?? ""].filter(Boolean);
-    return more.length ? [t().label, ...more].join(", ") : undefined;
+    return more.length ? [t().label, ...more].reduce((a, b) => say("composer.box.and", { a, b })) : undefined;
   };
   const what = () => (t().type === "ref" ? (KIND_WORDS[kind()] ?? "reference").toLowerCase() : fileKind(t().type === "att" ? t().label : String(t().data?.path ?? t().label), t().type === "att" ? mime() : ""));
   return (
@@ -443,12 +463,12 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
             </Show>
           }
         >
-          <RefTitle id={t().value} label={t().label} />
+          <RefTitle id={t().value} label={called()} />
         </Show>
       </span>
       {/* A finger has no title to rest on: it says so on the chip, once it is there to go. */}
       <Show when={props.goes && t().status !== "pending"}>
-        <span class="icby">by path</span>
+        <span class="icby">{say("composer.box.byPath")}</span>
       </Show>
       <Show when={pct() !== undefined}>
         <span class="icpc" aria-hidden="true">
@@ -458,7 +478,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
       <Show when={t().status === "pending"}>
         <span class="icsp" aria-hidden="true" />
       </Show>
-      <TokenInputTokenRemove class="icx" aria-label={t().type === "ref" ? `Remove the reference to ${entityOf(t().value)?.title || t().label}` : `Remove ${name()}`}>
+      <TokenInputTokenRemove class="icx" aria-label={t().type === "ref" ? say("composer.box.removeRef", { name: entityOf(t().value)?.title || called() }) : say("composer.box.removeOf", { name: name() })}>
         <Ic i="i-x" class="ic s" />
       </TokenInputTokenRemove>
     </TokenInputToken>
@@ -477,7 +497,7 @@ function QuoteView(props: { token: Token; onOpen: (chip: Chip, host: HTMLElement
       class="ich icq"
       data-type="quote"
       data-opens=""
-      title={comment() ? `\u201C${shortQuote(t().label)}\u201D \u00B7 ${shortQuote(comment())}` : `\u201C${shortQuote(t().label)}\u201D`}
+      title={comment() ? `${say("composer.box.quoted", { q: shortQuote(t().label) })} \u00B7 ${shortQuote(comment())}` : say("composer.box.quoted", { q: shortQuote(t().label) })}
       onPointerDown={(e: PointerEvent) => {
         if (!onRemove(e)) e.preventDefault();
       }}
@@ -498,7 +518,7 @@ function QuoteView(props: { token: Token; onOpen: (chip: Chip, host: HTMLElement
       <Show when={comment()}>
         <Ic i="i-bubble" class="ic s icqc" />
       </Show>
-      <TokenInputTokenRemove class="icx" aria-label={`Remove the quote ${shortQuote(t().label)}`}>
+      <TokenInputTokenRemove class="icx" aria-label={say("composer.box.removeQuote", { name: shortQuote(t().label) })}>
         <Ic i="i-x" class="ic s" />
       </TokenInputTokenRemove>
     </TokenInputToken>
@@ -544,13 +564,13 @@ function QuoteEdit(props: {
         props.onCancel("flush");
       }}
     >
-      <PopoverContent class="upop icq-pop" container={screen()} anchor={props.open.anchor} side="top" align="start" sideOffset={6} collisionPadding={phone() ? 16 : 8} aria-label="Quote">
+      <PopoverContent class="upop icq-pop" container={screen()} anchor={props.open.anchor} side="top" align="start" sideOffset={6} collisionPadding={phone() ? 16 : 8} aria-label={say("composer.box.quote")}>
         <NoteEditCard
           draft={props.draft}
           value={String(chip.data?.comment ?? "")}
           context={<q class="ctq nec-q">{chip.label}</q>}
-          label="Comment on the quote"
-          removeLabel={`Remove the quote ${shortQuote(chip.label)}`}
+          label={say("composer.box.quoteNote")}
+          removeLabel={say("composer.box.removeQuote", { name: shortQuote(chip.label) })}
           enterSaves
           allowEmpty
           autoFocus={props.autoFocus}
@@ -1022,7 +1042,7 @@ export function RichEditor(props: {
         h.release();
         // Stopped on purpose (its chip taken off, the composer gone), or a picture that came to nothing: nothing to say.
         if (e instanceof UploadStopped) return;
-        props.onError(e instanceof Error && e.message ? e.message : `Couldn't upload ${h.name()}`);
+        props.onError(e instanceof Error && e.message ? e.message : say("composer.upload.notOne", { name: h.name() }));
       },
     );
     // Settled either way: whether one is still on its way is said again once the chip has its answer.
@@ -1555,7 +1575,7 @@ export function RichEditor(props: {
         copy="label"
         submitShortcut={props.touchOnly ? "mod+enter" : "enter"}
         // A chip still uploading says so in its description (its spinner and its percent are drawn only, not read).
-        getTokenDescription={(t: Token) => (t.type === "quote" ? "quote" : t.type === "paste" ? "pasted text" : t.type === "vault" ? "vault item" : t.type === "ref" ? (KIND_WORDS[String(t.data?.kind ?? kindOfId(t.value) ?? "")] ?? "reference").toLowerCase() : t.type === "att" ? (t.status === "pending" ? "attachment, uploading" : "attachment") : "file")}
+        getTokenDescription={(t: Token) => (t.type === "quote" ? say("composer.box.chip.quote") : t.type === "paste" ? say("composer.box.chip.paste") : t.type === "vault" ? say("composer.box.chip.vault") : t.type === "ref" ? refSaid(String(t.data?.kind ?? kindOfId(t.value) ?? "")).toLowerCase() : t.type === "att" ? say(t.status === "pending" ? "composer.box.chip.going" : "composer.box.chip.att") : say("composer.box.chip.file"))}
         renderToken={(t: Token) => <ChipView token={t} goes={props.byPath?.get(t.value)} onOpen={openChip} />}
         onSubmit={() => {
           // Inside a fenced block still open, Enter is a line of it.

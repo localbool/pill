@@ -13,10 +13,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const H = readFileSync(resolve(SRC, "settings/Harnesses.tsx"), "utf8");
-const M = readFileSync(resolve(SRC, "settings/authModel.ts"), "utf8");
+const H = asEnglish(readFileSync(resolve(SRC, "settings/Harnesses.tsx"), "utf8"));
+const M = asEnglish(readFileSync(resolve(SRC, "settings/authModel.ts"), "utf8"));
 const A = await load("settings/authModel");
 
 const ON = { supported: true, default: true };

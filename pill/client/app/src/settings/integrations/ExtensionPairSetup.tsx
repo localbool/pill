@@ -33,28 +33,31 @@ import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-j
 import type { JSX } from "@solidjs/web";
 import { Btn, Note, Spin, toast } from "../../kit";
 import { LRow, LRows } from "../DetailParts";
+import { Within, asPart } from "../Within";
 import { Apart } from "./parts";
 import { browserAppOf, browserIdOf, copyPairLink, dropPairLink, hostProof, hostProofOffered, hubHereKnown, hubHereWaitMs, hubIsHere, install, integrationRows, noteTested, pairPoll, pairStep, profileUpdate, profilesOf } from "./api";
-import { count, profileMachine, said as saidList } from "./catalog";
+import { count, profileMachine, said as saidList, savedLabel } from "./catalog";
 import { SettingUp, Wait, clock } from "./SetupFields";
 import { DIA, answeredOther, storeNamed, unsureWhich } from "./browserPick";
 import { freeName } from "./SetupSheet";
 import type { Setup } from "./SetupSheet";
 import type { PairStatus, RawStore } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** `{browser}` and `{machine}` filled in a manifest's sentence. */
 export const fillWords = (text: string | undefined, vars: { browser: string; machine: string }): string =>
   (text ?? "").replace(/\{(browser|machine)\}/g, (_, k: "browser" | "machine") => vars[k]);
 
 /** Ruling 44 (and ruling 5 of #10026): where to finish, when the member is not at the machine. */
-export const awaySays = (machine: string, browser: string): string => `Open Pill on ${machine} to connect its ${browser}.`;
+export const awaySays = (machine: string, browser: string): string => t("settingsInline.extensionPairSetup.openPillConnect", { machine, browser });
 
 /**
  * Ruling 44, where this app cannot prove which machine it is on at all (no desktop host-proof bridge): pairing cannot
  * start here, and the sheet says why rather than send the member to a machine where it could not start either. A
  * browser already paired is still tested and revoked from here.
  */
-export const appSays = (machine: string, browser: string): string => `Pair ${browser} from Pill's desktop app on ${machine}.`;
+export const appSays = (machine: string, browser: string): string => t("settingsInline.extensionPairSetup.pairPillsDesktopApp", { browser, machine });
 
 /** The fields a paired browser's profile keeps, and only those (Track 1's `BOUND_BROWSER_FIELDS`). */
 export function boundFields(b: { browser_id?: string; app?: string; name?: string }): Record<string, string> {
@@ -62,7 +65,7 @@ export function boundFields(b: { browser_id?: string; app?: string; name?: strin
 }
 
 /** Ruling 38: the browser that answered is not the one chosen. Said once. */
-export const answeredSays = (answered: string, chosen: string): string => `${answered} answered, not ${chosen}.`;
+export const answeredSays = (answered: string, chosen: string): string => t("settingsInline.extensionPairSetup.answeredNot", { answered, chosen });
 
 /** The store a browser's name or app names, where one does: exactly, else the longest a name holds (`storeNamed`). */
 export const storeOf = (stores: readonly RawStore[], name: string | undefined): RawStore | undefined => storeNamed(stores, name);
@@ -71,7 +74,7 @@ export const storeOf = (stores: readonly RawStore[], name: string | undefined): 
 export function detectedSays(stores: readonly RawStore[], detected: readonly string[]): string {
   const names = [...new Set(detected.map((d) => storeOf(stores, d)?.name).filter((n): n is string => !!n))];
   if (!names.length) return "";
-  return `${saidList(names)} ${names.length === 1 ? "is" : "are"} on this machine.`;
+  return t(names.length === 1 ? "settingsInline.extensionPairSetup.machine.one" : "settingsInline.extensionPairSetup.machine.many", { saidList: saidList(names) });
 }
 
 /** A browser as the machine's checklist lists it. */
@@ -125,7 +128,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   const e = x.entry;
   const ep = x.way.extension_pair ?? {};
   const stores = ep.stores ?? [];
-  const label = ep.stores_label ?? "Browser";
+  const label = ep.stores_label ?? t("settingsInline.profile.browser");
   const tool = ep.extension_name ?? e.runs.name ?? e.name;
   const ttl = ep.pair_ttl_secs ?? 300;
   const pollMs = ep.verify_poll_ms ?? 2000;
@@ -305,7 +308,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     // taken at its word.
     if (!seen() && (b || (s.extension_connected && !s.browsers?.length))) {
       setSeen(true);
-      step(`${name()} is connected. Pairing is next.`);
+      step(t("settingsInline.extensionPairSetup.connectedPairingNext", { name: name() }));
     }
     const nowPaired = b ? b.paired : s.paired && !s.browsers?.length && !known().length && !left.length;
     if (nowPaired && !paired()) {
@@ -374,12 +377,12 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       if (!x.live(gen)) return;
       if ("reason" in p) return void x.to("failed", p.reason);
       pid = p.id;
-      x.say(`Adding ${tool} to ${x.hostName()}`);
+      x.say(t("settingsInline.extensionPairSetup.adding", { tool, hostName: x.hostName() }));
       const a = await x.whileInstalling(tool, () => install(e.id, x.host()));
       if (!x.live(gen)) return;
-      if (!a.ok) return void x.to("failed", x.words(a.reason, `${tool} could not be added to ${x.hostName()}.`));
+      if (!a.ok) return void x.to("failed", x.words(a.reason, t("settingsInline.extensionPairSetup.couldNotAdded", { tool, hostName: x.hostName() })));
       toolAdded = !hadConn && a.output.installed !== false;
-      x.say(`${tool} is running. Add the extension next.`);
+      x.say(t("settingsInline.extensionPairSetup.runningAddExtensionNext", { tool }));
     }
     setAdded(true);
     void poll();
@@ -459,7 +462,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (!x.live(gen)) return;
     if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
     setOpened(true);
-    step(`Waiting for ${name()}`);
+    step(t("settingsInline.extensionPairSetup.waiting", { name: name() }));
   };
   /** "Copy link": the machine makes one; it is put on that machine's clipboard, or handed to this screen's. */
   const newLink = async () => {
@@ -473,7 +476,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (!x.live(gen)) return void setBusy("");
     if (!clear) {
       setBusy("");
-      return void setRowWhy(`An earlier pairing on ${x.hostName()} could not be removed. Try again.`);
+      return void setRowWhy(t("settingsInline.extensionPairSetup.earlierPairingCouldNotRemoved", { hostName: x.hostName() }));
     }
     linked = true;
     const a = await pairStep(e.id, "start", { ...(s ? { browser: s.browser } : {}), ...(replacing ? { replace_browser_id: replacing } : {}), ...named() }).finally(() => setBusy(""));
@@ -481,34 +484,34 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (!a.ok) return void setRowWhy(x.words(a.reason, elsewhere()));
     setUntil(a.expiresAt ?? Date.now() + ttl * 1000);
     setOver(false);
-    const mins = count(Math.round(ttl / 60), "minute");
+    const mins = t(Math.round(ttl / 60) === 1 ? "settingsInline.detail.minutes.one" : "settingsInline.detail.minutes.many", { n: Math.round(ttl / 60) });
     if (a.copiedOnHost) {
       setHeld(false);
-      toast(`Copied on ${x.hostName()}`);
-      step(`Link copied on ${x.hostName()}. It works once, for ${mins}.`);
+      toast(t("settingsInline.extensionPairSetup.copied", { hostName: x.hostName() }));
+      step(t("settingsInline.extensionPairSetup.linkCopiedWorksOnce", { hostName: x.hostName(), mins }));
     } else if (a.linkWaiting) {
       // The hub handed the link over: the next press copies it, while the press still counts as the member's.
       setHeld(true);
       setLocal(true);
-      step("The link is ready to copy.");
+      step(t("settingsInline.extensionPairSetup.linkReadyCopy"));
     }
   };
   const copyHeld = () => {
     void copyPairLink().then((ok) => {
       setHeld(false);
       if (ok) {
-        toast("Link copied");
-        step(`Link copied. It works once, for ${count(Math.round(ttl / 60), "minute")}.`);
+        toast(t("settingsInline.setupKinds.linkCopied"));
+        step(t(Math.round(ttl / 60) === 1 ? "settingsInline.extensionPairSetup.linkCopiedWorksOnceMinutes.one" : "settingsInline.extensionPairSetup.linkCopiedWorksOnceMinutes.many", { n: Math.round(ttl / 60) }));
       } else {
         setUntil(0);
-        setRowWhy("The link could not be copied. Make a new one.");
+        setRowWhy(t("settingsInline.extensionPairSetup.linkCouldNotCopiedMake"));
       }
     });
   };
   const runTest = async (id = browserId()) => {
     setTest("run");
     setTestWhy("");
-    step("Testing");
+    step(t("settingsInline.deviceConnections.testing"));
     const gen = x.gen();
     const a = await pairStep(e.id, "test", { ...(id ? { browser_id: id } : {}), ...named() });
     if (!x.live(gen)) return;
@@ -516,30 +519,30 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (id) noteTested(e.id, a.ok ? [] : [id], Date.now(), [id]);
     if (a.ok) {
       setTest("ok");
-      step(`Test passed. ${name()} is ready to connect.`);
+      step(t("settingsInline.extensionPairSetup.testPassedReadyConnect", { name: name() }));
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(".um-int-sheet .u-sheet-f .u-btn.pri:not(:disabled)")?.focus({ preventScroll: true }));
     } else {
       setTest("bad");
-      setTestWhy(x.words(a.reason, `${name()} did not open a window. Check that it is open on ${x.hostName()}, then test again.`));
+      setTestWhy(x.words(a.reason, t("settingsInline.extensionPairSetup.didNotOpenWindowCheck", { name: name(), hostName: x.hostName() })));
     }
   };
   /** "Connect": the profile made at "Continue" (or the one paired again), bound to the browser that answered. */
   const connectIt = async () => {
     const gen = x.gen();
     const b = name();
-    const account = `${b} on ${x.hostName()}`;
+    const account = savedLabel(b, x.hostName());
     const k = await x.connection();
     if (!x.live(gen)) return;
     if ("reason" in k) return void x.to("failed", k.reason);
-    if (!pid) return void x.to("failed", `${b} could not be connected. Start again.`);
+    if (!pid) return void x.to("failed", t("settingsInline.extensionPairSetup.couldNotConnectedStartAgain", { b }));
     // The record's own fields, and only those (Track 1's `BOUND_BROWSER_FIELDS`).
     const u = await profileUpdate({ profile: pid, account_label: account, fields: boundFields({ browser_id: browserId(), app: app() || store()?.name, name: b }) });
     if (!x.live(gen)) return;
-    if (!u.ok) return void x.to("failed", x.words(u.reason, `${b} could not be connected.`));
+    if (!u.ok) return void x.to("failed", x.words(u.reason, t("settingsInline.extensionPairSetup.couldNotConnected", { b })));
     await x.finish(
       again
-        ? { closes: true, toast: `${again.name} paired again`, account, profile: pid, connection: k.id }
-        : { account, lead: "Connected to ", called: b, profile: pid, connection: k.id, reach: `Your own threads on ${x.hostName()} can use it. Projects cannot until you give them access.` },
+        ? { closes: true, toast: t("settingsInline.extensionPairSetup.pairedAgain", { name: again.name }), account, profile: pid, connection: k.id }
+        : { account, lead: "Connected to ", called: b, profile: pid, connection: k.id, reach: t("settingsInline.extensionPairSetup.ownThreadsCanUseProjects", { hostName: x.hostName() }) },
     );
   };
 
@@ -553,7 +556,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
       setLocal(false);
       setOver(true);
       dropPairLink();
-      step("The link ran out");
+      step(t("settingsInline.extensionPairSetup.linkRanOut"));
     },
   );
   // "Pair another browser" and "Pair Chrome again" start at the rows, once this screen is known to be at the machine.
@@ -566,15 +569,15 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   onCleanup(() => dropPairLink());
 
   x.use({
-    fail: () => `${tool} could not be added to ${x.hostName()}.`,
+    fail: () => t("settingsInline.extensionPairSetup.couldNotAdded", { tool, hostName: x.hostName() }),
     last: () => (uni || at() || finding() ? null : <Note>{elsewhere()}</Note>),
     onlyCloses: () => !!x.unified && !rowsOn() && !at() && !finding(),
     act: () => {
       if (!at()) return null;
-      if (rowsOn()) return { label: "Connect", on: () => void connectIt(), disabled: test() !== "ok" };
-      return { label: "Continue", on: () => void start() };
+      if (rowsOn()) return { label: t("settingsInline.pillRouter.connect"), on: () => void connectIt(), disabled: test() !== "ok" };
+      return { label: t("settingsInline.places.continue"), on: () => void start() };
     },
-    alt: () => (rowsOn() && !again && at() ? { label: "Back", on: back } : null),
+    alt: () => (rowsOn() && !again && at() ? { label: t("settingsInline.places.back"), on: back } : null),
     // Ruling 40: a tool this sheet added is taken off again; the extension stays in the browser. The step names this
     // browser's profile, so the frame takes that profile back only once it is done. "Pair X again" never cancels: the
     // hub's cancel stops the helper's service where no other profile is on that machine (#14650 R1), and the browser
@@ -591,7 +594,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     uni ? null : (
       <div class="um-int-f" data-k="browser">
         <span class="um-int-k">{label}</span>
-        <p class="um-int-v">{again ? `${name()} on ${x.hostName()}` : name()}</p>
+        <p class="um-int-v">{again ? t("settingsInline.setupKinds.on", { name: name(), hostName: x.hostName() }) : name()}</p>
       </div>
     );
   const disclosure = () => (ep.trust_disclosure ?? []).map((p, i) => <p class={i ? "um-int-say" : "um-int-say um-int-now"}>{fillWords(p, { browser: name(), machine: x.hostName() })}</p>);
@@ -599,44 +602,44 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
   // ---------------------------------------------------------------- the rows
   const rowsPart = () => {
     const s = store();
-    const by = e.runs.by ? `, by ${e.runs.by}` : "";
+    const by = e.runs.by ? t("settingsInline.setupKinds.by", { by: e.runs.by }) : "";
     return (
-      <LRows label={`Setting up ${name()} on ${x.hostName()}`} class="um-int-pairrows">
+      <LRows label={t("settingsInline.extensionPairSetup.settingUp", { name: name(), hostName: x.hostName() })} class="um-int-pairrows">
         <LRow
           lead={<span>1</span>}
-          name="Extension"
+          find="Extension" name={t("settingsInline.detail.extension")}
           line={`${tool}${by}`}
-          value={seen() ? "Connected" : <span class="u-sr">Not connected yet</span>}
+          value={seen() ? t("settingsInline.devices.connected") : <span class="u-sr">{t("settingsInline.extensionPairSetup.notConnectedYet")}</span>}
           end={
             !seen() && s ? (
-              <Btn icon="i-open" disabled={!added()} aria-busy={busy() === "open" ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} aria-label={`Open ${s.label}, in ${s.name}`} onClick={() => void openStore()}>
-                {`Open ${s.label}`}
+              <Btn icon="i-open" disabled={!added()} aria-busy={busy() === "open" ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} aria-label={t("settingsInline.extensionPairSetup.open", { label: s.label, name: s.name })} onClick={() => void openStore()}>
+                {t("settingsInline.vaultEntry.open", { label: s.label })}
               </Btn>
             ) : undefined
           }
         />
         <LRow
           lead={<span>2</span>}
-          name="Pairing"
+          find="Pairing" name={t("settingsInline.profile.pairing")}
           line={ep.pair_note ?? ""}
-          value={paired() ? "Paired" : <span class="u-sr">Not paired yet</span>}
+          value={paired() ? t("settingsInline.devices.paired") : <span class="u-sr">{t("settingsInline.extensionPairSetup.notPairedYet")}</span>}
           end={
             // Once its store page was opened too: an extension paired before, and let go since, connects only once it
             // is paired again, so the machine cannot see it until then.
             (seen() || opened() || maybe()) && !paired() ? (
               <Btn icon="i-copy" aria-busy={busy() === "link" ? "true" : undefined} aria-disabled={busy() && !held() ? "true" : undefined} onClick={() => (held() || (local() && until() > 0) ? copyHeld() : void newLink())}>
-                {over() ? "New link" : "Copy link"}
+                {over() ? t("settingsInline.devices.newLink") : t("settingsInline.places.copyLink")}
               </Btn>
             ) : undefined
           }
         />
         <LRow
           lead={<span>3</span>}
-          name="Test"
+          find="Test" name={t("settingsInline.extensionPairSetup.test")}
           line={ep.test_note ?? ""}
-          value={test() === "ok" ? "Passed" : test() === "bad" ? "Failed" : test() === "run" ? <Spin label="Testing" /> : <span class="u-sr">Not run yet</span>}
+          value={test() === "ok" ? t("settingsInline.attachPlugin.passed2") : test() === "bad" ? t("settingsInline.updates.failed") : test() === "run" ? <Spin label={t("settingsInline.deviceConnections.testing")} /> : <span class="u-sr">{t("settingsInline.extensionPairSetup.notRunYet")}</span>}
           fault={test() === "bad"}
-          end={test() === "bad" ? <Btn onClick={() => void runTest(browserId())}>Test again</Btn> : undefined}
+          end={test() === "bad" ? <Btn onClick={() => void runTest(browserId())}>{t("settingsInline.connections.testAgain")}</Btn> : undefined}
         />
       </LRows>
     );
@@ -650,25 +653,24 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
     if (adding()) return null;
     const words = { browser: name(), machine: machine() };
     if (test() === "ok" || test() === "bad") return null;
-    if (test() === "run") return <Wait label="Testing">{`Testing ${name()}.`}</Wait>;
+    if (test() === "run") return <Wait label={t("settingsInline.deviceConnections.testing")}>{t("settingsInline.extensionPairSetup.testing", { name: name() })}</Wait>;
     if (!seen() && !until() && !over()) {
       return (
         <>
-          <p class="um-int-say um-int-now">{`${fillWords(ep.enable_instructions, words)}${opened() || maybe() ? " Already added? Copy the link." : ""}`}</p>
+          <p class="um-int-say um-int-now">{t(opened() || maybe() ? "settingsInline.extensionPairSetup.alreadyAddedCopyLink.yes" : "settingsInline.extensionPairSetup.alreadyAddedCopyLink.no", { fillWords: fillWords(ep.enable_instructions, words) })}</p>
           <Show when={opened()}>
-            <Wait>{`Waiting for ${name()}. Checked every ${count(Math.round(pollMs / 1000), "second")}.`.replace("every 1 second", "every second")}</Wait>
+            <Wait>{t(Math.round(pollMs / 1000) === 1 ? "settingsInline.extensionPairSetup.checkedEverySecond" : "settingsInline.extensionPairSetup.checkedEvery", { name: name(), n: Math.round(pollMs / 1000) })}</Wait>
           </Show>
         </>
       );
     }
-    if (over()) return <p class="um-int-say um-int-now">That link ran out. Make a new one.</p>;
+    if (over()) return <p class="um-int-say um-int-now">{t("settingsInline.extensionPairSetup.linkRanOutMakeNew")}</p>;
     return (
       <>
         <p class="um-int-say um-int-now">{fillWords(ep.pair_instructions, words)}</p>
         <Show when={until() > 0 && !held()}>
           <Wait>
-            {`Waiting for ${name()}. The link works once, for `}
-            <span class="um-int-clock">{clock(secs())}</span>.
+            <Within words={t("settingsInline.extensionPairSetup.worksOnceFor", { name: name(), clock: asPart(clock(secs())) })} draw={(v) => <span class="um-int-clock">{v}</span>} />
           </Wait>
         </Show>
       </>
@@ -710,7 +712,7 @@ export function ExtensionPairSetup(props: { x: Setup }): JSX.Element {
         {/* Apart from `now`, which is drawn again as what it reads changes: a slow install keeps its one panel, its time and the member's place. */}
         <Show when={adding()}>
           <SettingUp x={x} name={tool} own>
-            <Wait>{`Adding ${tool} to ${x.hostName()}.`}</Wait>
+            <Wait>{t("settingsInline.extensionPairSetup.adding2", { tool, hostName: x.hostName() })}</Wait>
           </SettingUp>
         </Show>
         {now()}

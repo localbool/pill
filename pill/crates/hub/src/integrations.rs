@@ -7256,8 +7256,12 @@ pub fn catalog_entry(entry: &Entry) -> Value {
     // hub would refuse ([`seeded_profile_update_ok`]).
     let mut profiles = at("profiles");
     let account = account_fields_by_way(manifest);
-    if let (false, Some(profiles)) = (account.is_empty(), profiles.as_object_mut()) {
-        profiles.insert("account_fields".into(), json!(account));
+    if let Some(profiles) = profiles.as_object_mut() {
+        // How its runs are held is Pill's own, and nothing a screen shows.
+        profiles.remove("isolate_home");
+        if !account.is_empty() {
+            profiles.insert("account_fields".into(), json!(account));
+        }
     }
     json!({
         "id": entry.id,
@@ -9077,7 +9081,9 @@ pub struct WipeTarget {
 /// before the command is applied: each profile's, and, disconnected, what the
 /// connection ran with no profile ([`own_wipe_target`]). So does a profile
 /// given another slug (`integration.profile_update`), of its old one: no
-/// machine knows it by that any more, and another may be added under it.
+/// machine knows it by that any more, and another may be added under it. And
+/// the profile made for a Git account (`git_account.remove`), which may stay
+/// all the same ([`leaving_with_git_account`]).
 ///
 /// On every machine still paired that each was `used` on, moved since or not
 /// ([`used_places`]), and the one it is on now.
@@ -9088,6 +9094,7 @@ pub(crate) fn wipe_targets(store: &SqliteStore, command: &Command, used: &[used_
             let Some(slug) = update.slug.as_deref().and_then(|slug| pill_proto::profile_slug_check(slug).ok()) else { return Ok(Vec::new()) };
             (None, store.find::<IntegrationProfileRow>(update.profile.as_str())?.into_iter().filter(|row| row.slug != slug).collect())
         }
+        Command::GitAccountRemove(remove) => (None, store.all::<IntegrationProfileRow>()?.into_iter().filter(|row| row.git_config.as_ref().and_then(|git| git.legacy_git_account.as_ref()) == Some(&remove.git_account)).collect()),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
             Some(connection) => {
                 let profiles = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == connection.integration_id).collect();
@@ -9438,7 +9445,8 @@ pub(crate) async fn renaming(way: &WayIn, command: &Command) -> Renaming {
     Renaming { targets, noted }
 }
 
-/// What a profile given another slug leaves under its old one ([`renaming`]).
+/// What a profile given another slug leaves under its old one ([`renaming`]),
+/// or one that goes with its Git account ([`leaving_with_git_account`]).
 #[derive(Default)]
 pub(crate) struct Renaming {
     targets: Vec<WipeTarget>,
@@ -9453,7 +9461,8 @@ impl Renaming {
     }
 }
 
-/// What a new slug leaves, known not to be wiped yet ([`renamed`]).
+/// What a new slug or a Git account gone leaves, known not to be wiped yet
+/// ([`left_wipes`]).
 pub(crate) struct RenamedWipes(Wipes);
 
 /// The profile was given its new slug: what it left under the old one is known
@@ -9461,11 +9470,18 @@ pub(crate) struct RenamedWipes(Wipes);
 /// a machine under it. No turn is held on to: a sign-in being handed over under
 /// the old slug would wait for it, with the lock of that sign-in, which settling
 /// the change takes next ([`oauth_pkce::settle_moves`]).
-pub(crate) async fn renamed(way: &WayIn, applied: &pill_proto::Applied, Renaming { targets, noted }: Renaming) -> RenamedWipes {
+pub(crate) async fn renamed(way: &WayIn, applied: &pill_proto::Applied, renaming: Renaming) -> RenamedWipes {
+    if applied.replayed || !matches!(applied.output, pill_proto::Output::Done) {
+        return RenamedWipes(Vec::new());
+    }
+    left_wipes(way, renaming).await
+}
+
+/// The wipes of what was left, each known from here on not to be done yet.
+async fn left_wipes(way: &WayIn, Renaming { targets, noted }: Renaming) -> RenamedWipes {
+    let Some(files) = way.files() else { return RenamedWipes(Vec::new()) };
     let mut wipes = Vec::with_capacity(targets.len());
-    let files = way.files().filter(|_| !applied.replayed && matches!(applied.output, pill_proto::Output::Done));
-    for target in targets.into_iter().filter(|_| files.is_some()) {
-        let Some(files) = files else { break };
+    for target in targets {
         let turn = files.wipe_turn(&target.key()).await;
         // Unless another's first use of it had it wiped already: known only
         // where it was noted, and the list still reads.
@@ -9478,11 +9494,56 @@ pub(crate) async fn renamed(way: &WayIn, applied: &pill_proto::Applied, Renaming
     RenamedWipes(wipes)
 }
 
-/// Wipes what a new slug left, in a task of its own.
+/// Does those wipes, in a task of its own.
 pub(crate) fn spawn_renamed_wipes(way: &WayIn, RenamedWipes(wipes): RenamedWipes) {
     if let Some(files) = way.files().cloned().filter(|_| !wipes.is_empty()) {
         tokio::spawn(wipe_profiles(files, way.record.clone(), wipes));
     }
+}
+
+/// What the profile made for a Git account leaves on its machines, read and
+/// noted as [`renaming`] does before the record is told of `command`: of the
+/// account it removes, or, where it answers a thread's ask to remove one, of
+/// each. Which profile goes with its account is known only once it has
+/// ([`spawn_git_account_wipes`]).
+pub(crate) async fn leaving_with_git_account(way: &WayIn, command: &Command) -> Renaming {
+    let Some(files) = way.files() else { return Renaming::default() };
+    let removed = if let Command::GitAccountRemove(remove) = command { Some(remove.git_account.clone()) } else { None };
+    let used = files.used_places();
+    let read = way.record.read(move |store| {
+        let accounts = match removed {
+            Some(account) => vec![account],
+            None => store.all::<pill_proto::GitAccount>()?.into_iter().map(|account| account.id).collect(),
+        };
+        let mut targets = Vec::new();
+        for git_account in accounts {
+            targets.extend(wipe_targets(store, &Command::GitAccountRemove(pill_proto::command::OnGitAccount { git_account }), &used)?);
+        }
+        Ok(targets)
+    });
+    // Not read, each is found to be wiped as its place is next used.
+    let targets = read.await.unwrap_or_else(|err| {
+        eprintln!("pill-hub: what a Git account's profile left on machines could not be read: {err}");
+        Vec::new()
+    });
+    let noted = files.note_used(targets.iter().map(WipeTarget::used).collect());
+    Renaming { targets, noted }
+}
+
+/// Wipes what the profiles that went with their Git account left
+/// ([`leaving_with_git_account`]), in a task of its own. Nothing of one that
+/// stayed: it was its owner's before the account was tied to it.
+pub(crate) fn spawn_git_account_wipes(way: &WayIn, applied: &pill_proto::Applied, Renaming { mut targets, noted }: Renaming) {
+    if applied.replayed {
+        return;
+    }
+    let gone = |id: &str| applied.events.iter().any(|event| event.kind == pill_proto::EventKind::IntegrationProfileRemoved && event.detail["profile"] == id);
+    targets.retain(|target| gone(&target.id));
+    let Some(way) = way.me.get().and_then(std::sync::Weak::upgrade).filter(|_| !targets.is_empty()) else { return };
+    tokio::spawn(async move {
+        let wipes = left_wipes(&way, Renaming { targets, noted }).await;
+        spawn_renamed_wipes(&way, wipes);
+    });
 }
 
 /// Wipes off its machine what a profile kept there that now signs in to a
@@ -9572,7 +9633,17 @@ async fn wipe_one<F: std::future::Future<Output = Result<IntegrationResult, Stri
             };
             match ours {
                 Ok(true) => match (ask(IntegrationOp::ProfileWipe { integration_id: integration_id.clone(), profile: profile.clone() }).await, number) {
-                    (Ok(wiped @ IntegrationResult::ProfileWiped { .. }), Some(number)) => files.clear_unwiped(&key, number).map(|_| wiped),
+                    (Ok(IntegrationResult::ProfileWiped { removed_secrets, removed_profile_dir, left }), Some(number)) => match files.clear_unwiped(&key, number) {
+                        Ok(_) => Ok(IntegrationResult::ProfileWiped { removed_secrets, removed_profile_dir, left }),
+                        // Asked again, the machine no longer says what it left:
+                        // told now, on its own.
+                        Err(why) => {
+                            if let Some(left) = left {
+                                files.tell_left(&key, wipe.target.alert_assistant.then(|| wipe.said.clone()), &left);
+                            }
+                            Err(why)
+                        }
+                    },
                     (answered, _) => answered,
                 },
                 Ok(false) => match refused.or(failed) {
@@ -9671,11 +9742,11 @@ async fn alert_not_wiped(record: &crate::record::Record, said: &LeftAlert, slugs
 }
 
 /// What a removed profile left on its machine, said as another's first use of
-/// its slug had it wiped ([`crate::files::Files::ensure_profile_clean`]): that
-/// one goes on, and this is told in a task of its own, under a command of its
-/// own: that the wipe was not done may have been told under `alert`'s. `alert`:
-/// none where the owner's assistant may not be told, or a hub started since no
-/// longer knows.
+/// its slug had it wiped ([`crate::files::Files::ensure_profile_clean`]), or as
+/// its own wipe could not be kept as done ([`wipe_one`]): neither waits for
+/// this, told in a task of its own, under a command of its own: that the wipe
+/// was not done may have been told under `alert`'s. `alert`: none where the
+/// owner's assistant may not be told, or a hub started since no longer knows.
 pub(crate) fn tell_left(way: Option<&WayIn>, (node, integration, slug): &crate::files::ProfileOnNode, alert: Option<LeftAlert>, left: &str) {
     let left = told_why(left);
     eprintln!("pill-hub: profile {integration}/{slug} was wiped from its machine, but for some of it: {left}");
@@ -10487,7 +10558,7 @@ pub async fn drop_ended_staged_secrets_in(record: &crate::record::Record, keys: 
         .await;
     let Ok(waiting) = waiting else { return };
     for name in staged.into_iter().filter(|name| !waiting.contains(name)) {
-        if let Err(error) = keys.drop_secret(&name) {
+        if let Err(error) = keys.write(|keys| keys.drop_secret(&name)).await {
             eprintln!("pill-hub: a profile's staged secret was not dropped: {error}");
         }
     }
@@ -13834,9 +13905,6 @@ pub(crate) mod tests {
         // out for a pasted session, whose server is held the same.
         assert_eq!(served["install"]["with"], json!(["python-socks==3.2.2"]));
         served["install"].as_object_mut().unwrap().remove("with");
-        // The home of its own it has been run with since, on macOS too:
-        // where its server keeps its lock, and nothing of the way in.
-        assert_eq!(served["profiles"].as_object_mut().unwrap().remove("isolate_home"), Some(json!(true)));
         // The one word of its form said better since.
         let hint = served.pointer_mut("/auth/secrets/1/hint").unwrap();
         *hint = json!(format!("{}.", hint.as_str().unwrap().strip_suffix(SAME_APP).unwrap()));
@@ -15194,6 +15262,55 @@ pub(crate) mod tests {
         }
         // A program's runs are gated as orders, never as a server's calls.
         assert!(!mcp_needs_isolate_home(catalog.get("contabo").unwrap()));
+    }
+
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: a Mac from before a profile's own
+    /// `HOME` can still sign out of Telegram, which runs nothing in one. Its
+    /// sign-in and its check, and another integration's sign-out, are still
+    /// told to update.
+    #[test]
+    fn an_isolate_home_telegram_sign_out_goes_to_an_older_mac() {
+        let catalog = bundled();
+        let row = |id: &str, provider: &str| with_values(1, id, Some(provider), &[]);
+        let step = |id: &str, provider: &str, step: OwnerStep| {
+            let run = plan_owner_step_for(catalog.get(id).unwrap(), Some(&row(id, provider)), step).unwrap();
+            assert!(run.isolate_home, "{id}");
+            IntegrationOp::OwnerStep { run, step, timeout_ms: 1, code: None }
+        };
+        let gate = |op: &IntegrationOp| crate::files::isolate_home_gate(op, false, "Mac");
+        assert_eq!(gate(&step("telegram", "telegram_login", OwnerStep::Logout)), Ok(()));
+        let probe = plan_probe(catalog.get("telegram").unwrap(), Some(&row("telegram", "telegram_login")), 1_000).unwrap();
+        for op in [probe, step("telegram", "telegram_login", OwnerStep::Login), step("railway", "browser", OwnerStep::Logout)] {
+            assert!(gate(&op).unwrap_err().contains("update Pill on that machine"), "{op:?}");
+        }
+    }
+
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: `profiles.isolate_home` is how
+    /// Pill holds a run, so no `integration.catalog` entry says it; all else a
+    /// manifest's `profiles` says is served as it is, with its account fields.
+    #[test]
+    fn a_catalog_entry_never_says_isolate_home() {
+        let catalog = bundled();
+        for id in ["telegram", "whoop", "contabo", "openbao"] {
+            assert!(catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled")).manifest.profile_spec().isolate_home, "{id}");
+        }
+        for entry in catalog.iter() {
+            let served = catalog_entry(entry);
+            assert!(served["profiles"].get("isolate_home").is_none(), "{}", entry.id);
+            let mut expected = entry.raw.read()["profiles"].clone();
+            if let Some(profiles) = expected.as_object_mut() {
+                profiles.remove("isolate_home");
+                let account = account_fields_by_way(&entry.manifest);
+                if !account.is_empty() {
+                    profiles.insert("account_fields".into(), json!(account));
+                }
+            }
+            assert_eq!(served["profiles"], expected, "{}", entry.id);
+        }
+        // The premise: there is something of each to serve.
+        for kept in ["multi_profile", "account_fields"] {
+            assert!(catalog.iter().any(|entry| catalog_entry(entry)["profiles"].get(kept).is_some()), "{kept}");
+        }
     }
 
     /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1`: Stripe Link as the hub plans it. A
@@ -17706,30 +17823,105 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A Git account removed takes the profile made for it, with no wipe
-    /// reserved: what that kept is known to be wiped still, and stays so though
-    /// the account is added and found good again, and the hub starts again,
-    /// before the new profile runs.
+    /// GitHub's account `octo`, signed in on `node`, and the profile it is on.
+    async fn git_account(hub: &crate::Hub, actor: &Actor, node: &NodeId, id: &str) -> (String, IntegrationProfileRow) {
+        let add = json!({ "name": "git_account.add", "args": { "forge": "github", "login": "octo", "sign_in": { "kind": "cli", "node": node } } });
+        let pill_proto::Output::Created { row: account } = send_wiped(hub, actor, id, add).await else { panic!("no account") };
+        let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "github").expect("its profile");
+        (account.id, row)
+    }
+
+    /// A Git account removed, by its owner or by his yes to a thread's ask:
+    /// what the profile made for it kept is wiped at once, on the machine it
+    /// left too, with nobody using its name again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_git_accounts_profile_kept_goes_with_the_account() {
+        for by_ask in [false, true] {
+            let (dir, hub, actor, node) = connected_hub("git-account-gone").await;
+            let attic = another_machine(&hub, &actor).await;
+            let (left, now) = (Machine::connect(&hub, &node, 1), Machine::connect(&hub, &attic, 1));
+            let (account, row) = git_account(&hub, &actor, &node, "git-add").await;
+            signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+            on_the_way_in(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": attic } })).await;
+            signs_in(&hub, &attic, &row, "secret-P2").await.unwrap();
+            if by_ask {
+                let thread: ThreadId = match send_wiped(&hub, &actor, "thread", json!({ "name": "thread.create", "args": { "title": "Tidy", "target": format!("node:{node}") } })).await {
+                    pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+                    other => panic!("{other:?}"),
+                };
+                let ask = match hub.way.send(Actor::Thread { thread }, None, "git_account.remove", json!({ "git_account": account }), vec![]).await.unwrap().output {
+                    pill_proto::Output::Raised { ask } => ask.id,
+                    other => panic!("{other:?}"),
+                };
+                assert!(left.kept("github", &row.slug).is_some() && now.kept("github", &row.slug).is_some(), "only asked");
+                let raised = ask.clone();
+                let part = hub.record.read(move |store| store.find::<pill_proto::Ask>(raised.as_str())).await.unwrap().unwrap().parts[0].id.clone();
+                hub.way.send(actor.clone(), None, "ask.answer", json!({ "ask": ask, "part": part, "value": { "kind": "yes" }, "through": "web" }), vec![]).await.unwrap();
+            } else {
+                on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
+            }
+            for (machine, at) in [(&left, &node), (&now, &attic)] {
+                until_so("its wipe", || machine.kept("github", &row.slug).is_none()).await;
+                let place = (at.clone(), "github".to_owned(), row.slug.clone());
+                until_so("the wipe's end", || !hub.way.files().unwrap().wipe_pending(&place)).await;
+                assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).count(), 1, "by ask: {by_ask}");
+            }
+            assert!(hub.way.files().unwrap().used_places().is_empty());
+            assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A profile its owner had before the Git account was tied to it stays as
+    /// the account is removed, and what it keeps does too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_that_outlives_its_git_account_is_not_wiped() {
+        let (dir, hub, actor, node, row) = wiped_hub("git-account-own").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+        let (account, tied) = git_account(&hub, &actor, &node, "git-add").await;
+        assert!(tied.id == row.id && tied.git_config.is_some(), "the premise");
+        let remove: Command = serde_json::from_value(json!({ "name": "git_account.remove", "args": { "git_account": account } })).unwrap();
+        let leaving = leaving_with_git_account(&hub.way, &remove).await;
+        assert_eq!(leaving.targets.len(), 1, "which stays is not known before");
+        let applied = hub.way.apply(pill_proto::Envelope::new("git-remove", actor.clone(), remove)).await.unwrap();
+        assert!(applied.events.iter().any(|event| event.kind == pill_proto::EventKind::GitAccountRemoved));
+        spawn_git_account_wipes(&hub.way, &applied, leaving);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!hub.way.files().unwrap().wipe_pending(&work_on(&node)));
+        assert_eq!(runs(&hub, &node, &row).await.as_deref(), Ok("secret-P"));
+        assert_eq!(machine.wiped(), 0);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Where its machine could not wipe what a removed Git account's profile
+    /// kept, that is told, and is still to be done though the account is added
+    /// and found good again, and the hub starts again, before the new profile
+    /// runs.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_a_git_accounts_profile_kept_is_wiped_before_the_next_ones() {
         let (dir, hub, actor, node) = connected_hub("used-git-account").await;
         let machine = Machine::connect(&hub, &node, 1);
         let added = async |n: u8| {
-            let add = json!({ "name": "git_account.add", "args": { "forge": "github", "login": "octo", "sign_in": { "kind": "cli", "node": node } } });
-            let pill_proto::Output::Created { row: account } = send_wiped(&hub, &actor, &format!("git-add-{n}"), add).await else { panic!("no account") };
-            let row = hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "github").expect("its profile");
+            let (account, row) = git_account(&hub, &actor, &node, &format!("git-add-{n}")).await;
             let checked = pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None);
             hub.record.hub(format!("checked-{n}"), Command::HubIntegrationProfileChecked(checked)).await.unwrap();
-            (account.id, row)
+            (account, row)
         };
         let (account, old) = added(1).await;
         signs_in(&hub, &node, &old, "secret-P").await.unwrap();
+        machine.wipes(Wiping::Refuses);
         on_the_way_in(&hub, &actor, "git-remove", json!({ "name": "git_account.remove", "args": { "git_account": account } })).await;
         let place = (node.clone(), "github".to_owned(), old.slug.clone());
-        until_so("what it left known", || hub.way.files().unwrap().wipe_pending(&place)).await;
+        let told = told_at_least(&hub, 1).await;
+        assert!(told.len() == 1 && told[0].starts_with(&format!("Pill couldn't remove the sign-in kept for GitHub \u{b7} {} from ", old.slug)), "{told:?}");
+        assert!(hub.way.files().unwrap().wipe_pending(&place));
         let (_, new) = added(2).await;
         assert!(new.id != old.id && new.slug == old.slug);
         let hub = started_again(hub, &dir).await;
+        machine.wipes(Wiping::Does);
         machine.back(&hub, &node, 2);
         assert_eq!(runs(&hub, &node, &new).await.as_deref(), Ok("nothing"));
         hub.stop().await;
@@ -17785,6 +17977,55 @@ pub(crate) mod tests {
                 told = told_wiped(&hub).await;
             }
             assert!(told.len() == 1 && told[0].starts_with("Pill removed the profile GitHub \u{b7} work from Studio") && told[0].contains("moved aside"), "{told:?}");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// The hub's key store fails just as a wipe is kept as done: the machine
+    /// says only once what it left beside, so that is told all the same, once,
+    /// and the wipe is still to be done.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_a_wipe_left_beside_is_told_though_it_could_not_be_kept_as_done() {
+        for used_first in [false, true] {
+            let (dir, hub, actor, node, row) = wiped_hub("wipe-left-unkept").await;
+            let (files, key) = (hub.way.files().unwrap().clone(), work_on(&node));
+            let machine = Machine::connect(&hub, &node, 1);
+            signs_in(&hub, &node, &row, "secret-P").await.unwrap();
+            let wipe = removed_wiped(&hub, &actor, &row).await;
+            let keys = rusqlite::Connection::open(dir.join("keys.db")).unwrap();
+            keys.busy_timeout(Duration::from_secs(10)).unwrap();
+            keys.execute_batch("CREATE TRIGGER unkept BEFORE DELETE ON secret WHEN OLD.name = 'remote_mcp:@used' BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;").unwrap();
+            if used_first {
+                let turn = files.wipe_turn(&key).await;
+                files.mark_unwiped_telling(&key, Some(wipe.said.clone()));
+                drop(turn);
+                machine.wipes(Wiping::Leaves);
+                let failed = files.ensure_profile_clean(&key).await.unwrap_err();
+                assert!(failed.into_message().contains("the disk is full"));
+                assert!(files.wipe_pending(&key), "still to be done");
+                assert_eq!(told_at_least(&hub, 1).await.len(), 1);
+                machine.wipes(Wiping::Does);
+                keys.execute_batch("DROP TRIGGER unkept").unwrap();
+                assert_eq!(files.ensure_profile_clean(&key).await.map_err(|err| err.into_message()), Ok(true));
+            } else {
+                let asked = std::cell::Cell::new(0);
+                let (count, keys) = (&asked, &keys);
+                wipe_or_tell(&files, &hub.record, &wipe, removal_of(&hub, &wipe).await, &[Duration::ZERO; 2], |_| async move {
+                    count.set(count.get() + 1);
+                    if count.get() == 1 {
+                        return Ok(IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: Some("part of its folder was moved aside".into()) });
+                    }
+                    keys.execute_batch("DROP TRIGGER unkept").unwrap();
+                    Ok(NOTHING_THERE)
+                })
+                .await;
+                assert_eq!(asked.get(), 2, "asked again, for it could not be kept");
+            }
+            assert!(!files.wipe_pending(&key));
+            let told = told_at_least(&hub, 1).await;
+            assert!(told.len() == 1 && told[0].starts_with("Pill removed the profile GitHub \u{b7} work from Studio") && told[0].contains("moved aside"), "{used_first}: {told:?}");
+            drop(keys);
             hub.stop().await;
             let _ = std::fs::remove_dir_all(dir);
         }

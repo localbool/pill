@@ -321,7 +321,7 @@ test("E rollBack: the removal decided first; a kept thread keeps the member ther
   assert.match(kept, /const \{ shown: back, tail \} = stripBriefContext\(b \? withBrief\(typed, b\) : typed\);/);
   assert.match(kept, /if \(empty && b\) keepBriefTail\(id, briefHead\(b\), tail\);/);
   assert.ok(kept.indexOf("keepBriefTail(") > kept.indexOf("field?.load(back);") && kept.indexOf("keepBriefTail(") > kept.indexOf("giveBack("), "kept after the draft holds the words");
-  assert.match(kept, /const lost = empty \? "" : b \? "Brief not restored" : "";/);
+  assert.match(kept, /const told = empty \|\| !b \? why : why \? t\("composer\.box\.briefLostWhy", \{ why \}\) : t\("composer\.box\.briefLost"\);/);
 });
 
 test("E upload lane: a lead refused into a kept thread stays in New's strip, failed, and Retry opens that thread, never a second", () => {
@@ -385,7 +385,7 @@ test("Step 4 Composer: a kept brief's rest is added where words are sent now, an
   assert.doesNotMatch(up, /keptLead/, "Edit's target is where it was pressed, never its thread's state (#36910 P2-1)");
   const ui = source("thread/UploadSend.tsx");
   assert.match(source("thread/UploadBubbles.tsx"), /<Foot item=\{item\(\)\} into=\{props\.thread\} \/>/, "the thread's bubbles say their thread");
-  assert.match(ui, /<Foot item=\{item\(\)\} tag=\{[^}]+\} \/>/, "New's strip says none");
+  assert.match(ui, /<Foot item=\{item\(\)\} tag=\{[^}]+\{t\("composer\.upload\.nextTurn"\)\}[^}]+\} \/>/, "New's strip says none");
   assert.match(ui, /if \(into && went && went !== into\) go\(\{ project: item\.brief\?\.project \?\? null, screen: \{ kind: "new" \} \}\);/);
 });
 

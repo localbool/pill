@@ -11,9 +11,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { balanced, splitList } from "../css-selectors.mjs";
 import { load } from "../ts.mjs";
+import { AS_MARKUP, asEnglish } from "../i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** Anything: callable, any property, iterable (`const [a, b] = createSignal()` at a module's top). */
 const stub = new Proxy(function () {}, {
@@ -639,7 +640,7 @@ function selectors() {
   const dir = resolve(SRC, "design");
   return readdirSync(dir)
     .filter((n) => n.endsWith(".css"))
-    .flatMap((f) => selectorsIn(readFileSync(join(dir, f), "utf8"), f));
+    .flatMap((f) => selectorsIn(asEnglish(readFileSync(join(dir, f), "utf8"), {}, AS_MARKUP), f));
 }
 /** The app's own utilities, the same wherever they stand: Places' container dressing them is no layout of a page's. */
 const UTILITY = new Set(["btn", "pri", "ton", "ic", "s", "q", "sp", "why", "sr", "lk", "fld", "srch", "sw", "set", "stf", "stfa", "stfb", "u-btn", "us-row", "olk", "asl", "asr"]);
@@ -801,7 +802,7 @@ test("Active table: Name, Type, State and size; the rest on the sandbox's page; 
   // The Terminal is reached on a sandbox's own page (and from a phone's More), never from a column of the table; its row
   // leads there as a machine's does (Places), or says why not.
   assert.doesNotMatch(list, /name: "Terminal"|<LTable[^>]* act=/);
-  assert.match(page, /<Show when=\{t\(\)\.node\} fallback=\{<LRow name="Terminal" value=\{t\(\)\.word\} \/>\}>\s*\{\(node\) => <LRow name="Terminal" value="Ready" onOpen=/);
+  assert.match(page, /<Show when=\{one\(\)\.node\} fallback=\{<LRow name="Terminal" value=\{one\(\)\.word\} \/>\}>\s*\{\(node\) => <LRow name="Terminal" value="Ready" onOpen=/);
   for (const fact of ['name="Type"', 'name="Thread"', 'name="Job"', 'name="Project"', '["Image"', '["Up"', '["Last active", agoWords(', '["CPU"', '["RAM"']) assert.ok(page.includes(fact), `${fact} on the sandbox's page`);
   // What runs, as the hub counted the whole list (the same on every frame), else the provider's own count.
   assert.match(S, /<LSection name="Active" note=\{runningNow\(\) \|\| starting\(\) \? <Parts parts=\{activeNote\(runningNow\(\), listOther\(\), starting\(\)\)\} \/> : undefined\}>/);
@@ -846,12 +847,12 @@ test("Active table: the pager is one row under a Settings page, its parts never 
   // The phone: one row at any length, the page it stands on and Previous and Next alone (P2-2).
   assert.match(css, /html\[data-u-at="phone"\] \.us-page \.ppg > \.q,\s*html\[data-u-at="phone"\] \.us-page \.ppg :is\(\.ppi, \.ppe\) \{\s*display: none;/);
   assert.match(css, /@media \(pointer: coarse\) \{\s*\.us-page \.ppg \{\s*flex-wrap: nowrap;\s*\}\s*\.us-page \.ppg > \.q,\s*\.us-page \.ppg :is\(\.ppi, \.ppe\) \{\s*display: none;/, "a tablet's finger gets the phone's pager");
-  assert.match(readFileSync(resolve(SRC, "settings/Overlay.tsx"), "utf8"), /<span class="ppc">\s*Page \{props\.page\} of \{Math\.max\(1, Math\.ceil\(props\.total \/ props\.per\)\)\}/);
+  assert.match(asEnglish(readFileSync(resolve(SRC, "settings/Overlay.tsx"), "utf8"), {}, AS_MARKUP), /<span class="ppc">\s*Page \{props\.page\} of \{Math\.max\(1, Math\.ceil\(props\.total \/ props\.per\)\)\}/);
   assert.match(rule(".us-page .ppg .ppl {"), /display: flex;/);
   assert.match(rule(".us-page .ppg .ppn {"), /display: inline-flex;[\s\S]*white-space: nowrap;/);
   assert.match(rule(".us-table-b {"), /display: block;[\s\S]*overflow: hidden;[\s\S]*text-overflow: ellipsis;[\s\S]*white-space: nowrap;/);
   const places = readFileSync(resolve(SRC, "design/places2.css"), "utf8");
   assert.match(places, /\.us-sec>\.sbxl\{margin-top:12px;gap:12px\}/);
   // The name cell says the whole name on hover.
-  assert.match(readFileSync(resolve(SRC, "settings/DetailParts.tsx"), "utf8"), /class="us-table-b" title=\{cell\.c\}/);
+  assert.match(asEnglish(readFileSync(resolve(SRC, "settings/DetailParts.tsx"), "utf8"), {}, AS_MARKUP), /class="us-table-b" title=\{cell\.c\}/);
 });

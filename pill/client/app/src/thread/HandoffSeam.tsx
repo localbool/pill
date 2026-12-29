@@ -12,6 +12,8 @@ import { Ic, clock, fullTime, isoTime, now, str } from "../ui";
 import { RAW_ID } from "../shell/refusals";
 import type { HandoffEndOf, HandoffTurn } from "./blocks";
 import { seamDetail, seamLine, seamMode, seamTarget } from "./handoffHints";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
 
 /** The name a place or account end is known by, from its row; none for a model end, or one not known here. */
 function useEndName(end: () => HandoffEndOf): () => { place?: string; account?: string } {
@@ -54,7 +56,7 @@ export function HandoffSeam(props: { turn: HandoffTurn; open: boolean; onToggle:
     <div class="hseam" data-k={props.turn.key} data-state={props.turn.state} data-open={open() ? "" : undefined}>
       <div class="hseam-h">
         <span class="hseam-r" aria-hidden="true" />
-        <button type="button" class="hseam-btn" aria-expanded={open() ? "true" : "false"} aria-controls={panel()} aria-label={`Handoff: ${seamLine(props.turn)}`} onClick={() => props.onToggle()}>
+        <button type="button" class="hseam-btn" aria-expanded={open() ? "true" : "false"} aria-controls={panel()} aria-label={t("thread.handoff.named", { line: seamLine(props.turn) })} onClick={() => props.onToggle()}>
           <span class="hseam-l">
             <span class="hseam-e">{seamTarget(props.turn)}</span>
             <Show when={seamMode(props.turn)}>

@@ -12,11 +12,14 @@ import { go } from "../route";
 import { isChip, serialize } from "./composerModel";
 import type { Value } from "./composerModel";
 import { pastesToSend } from "./pasteSend";
-import { pasteLabel, pasteOf } from "./smartPaste";
+import { pasteOf } from "./smartPaste";
+import { pasteSaid } from "./sentPaste";
 import type { SmartPaste } from "./smartPaste";
 import { HELD_AS_SECRET, cancelOutgoing, editOutgoing, localFiles, outgoingStrip, progressOf, retryOutgoing, spokenValue, transcribing } from "./uploadSend";
 import { WaveMark } from "../dictation/DictatedBadge";
 import type { OutgoingSend, UploadHandle } from "./uploadSend";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
 
 /**
  * The words a waiting message shows: its own, with entities, node files and long pastes in place as it will be drawn once
@@ -30,7 +33,7 @@ export function wordsOf(value: Value, line = false): string {
     else if (seg.type === "paste") {
       const p = pasteOf(seg.value);
       if (p && !line) (pastes.push(p), shown.push(seg));
-      else shown.push(p ? pasteLabel(p.text) : seg.label);
+      else shown.push(p ? pasteSaid(p.text) : seg.label);
     } else if (seg.type !== "att") shown.push(seg);
   }
   return pastesToSend(serialize(shown).text.trim(), pastes).text;
@@ -97,34 +100,34 @@ function useStatus(item: () => OutgoingSend) {
   const label = (): JSX.Element => {
     const p = item().phase();
     if (p === "error") return null;
-    if (p === "sending") return "Sending";
+    if (p === "sending") return t("composer.box.sending");
     // Its words still being written down: said first, with the spoken mark, whatever its files are doing.
     if (transcribing(item()))
       return (
         <>
           <WaveMark class="wvm wvm-live me-up-wvm" />
-          {uploadsGo() ? "Transcribing & uploading" : "Transcribing…"}
+          {t(uploadsGo() ? "composer.upload.both" : "composer.upload.dictating")}
         </>
       );
     // Every file kept, or none to wait on: it waits for a message sent before it.
-    if (!going()) return "Waiting";
+    if (!going()) return t("composer.upload.waiting");
     const g = progress();
     if ("pct" in g)
       return (
         <>
-          {g.files > 1 ? `Uploading ${g.files} files` : "Uploading"} <span class="num">{g.pct}%</span>
+          {g.files > 1 ? t("composer.upload.goingMany", { n: String(g.files) }) : t("composer.upload.going")} <span class="num">{g.pct}%</span>
         </>
       );
     if (g.files > 1)
       return (
         <>
-          Uploading{" "}
+          {t("composer.upload.going")}{" "}
           <span class="num">
-            {Math.min(g.done + 1, g.files)} of {g.files}
+            {t("composer.box.of", { n: String(Math.min(g.done + 1, g.files)), total: String(g.files) })}
           </span>
         </>
       );
-    return "Uploading";
+    return t("composer.upload.going");
   };
   /** The hairline: how far, filled; on its way with no measure, sliding; nothing while it waits or failed. */
   const bar = () => {
@@ -217,7 +220,7 @@ export function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: stri
         <span class="me-up-st">
           <Show when={failed()} fallback={st.label()}>
             <Ic i="i-fail" class="ic s up-fail" />
-            <span class="one">{props.item.error() ?? "Not sent"}</span>
+            <span class="one">{props.item.error() === HELD_AS_SECRET ? t("composer.upload.secret") : (props.item.error() ?? t("composer.box.notSent"))}</span>
           </Show>
           {props.tag}
         </span>
@@ -225,16 +228,16 @@ export function Foot(props: { item: OutgoingSend; tag?: JSX.Element; into?: stri
           <Show when={retryable()}>
             {/* The hit area a finger's 44px where one is needed; the pill drawn inside it at its own size. */}
             <button type="button" class="btn me-up-retry" onClick={retry}>
-              <span class="me-up-retry-in">Retry</span>
+              <span class="me-up-retry-in">{t("composer.box.retry")}</span>
             </button>
           </Show>
           <Show when={settled()}>
             <Show when={editable()}>
               <button type="button" class="btn me-up-b" onClick={() => editFrom(props.item, props.into)}>
-                Edit
+                {t("composer.box.edit")}
               </button>
             </Show>
-            <button type="button" class="ib me-up-x" aria-label="Cancel send" title="Cancel send" onClick={() => cancelOutgoing(props.item.id)}>
+            <button type="button" class="ib me-up-x" aria-label={t("composer.upload.cancel")} title={t("composer.upload.cancel")} onClick={() => cancelOutgoing(props.item.id)}>
               <Ic i="i-x" class="ic s" />
             </button>
           </Show>
@@ -251,7 +254,7 @@ const STRIP_FILES = 3;
 export function UploadStrip(props: { draft: string }): JSX.Element {
   return (
     <Show when={outgoingStrip(props.draft).length > 0}>
-      <ul class="cmp-up" aria-label="Sending">
+      <ul class="cmp-up" aria-label={t("composer.box.sending")}>
         <For each={outgoingStrip(props.draft)} keyed={(i) => i.id}>
           {(item) => {
             const files = createMemo(() => filesOf(item()));
@@ -271,7 +274,7 @@ export function UploadStrip(props: { draft: string }): JSX.Element {
                     </Show>
                   </span>
                 </Show>
-                <Foot item={item()} tag={item().how === "queue" ? <span class="cmp-up-tag">Next turn</span> : undefined} />
+                <Foot item={item()} tag={item().how === "queue" ? <span class="cmp-up-tag">{t("composer.upload.nextTurn")}</span> : undefined} />
               </li>
             );
           }}

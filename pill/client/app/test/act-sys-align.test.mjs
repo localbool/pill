@@ -25,6 +25,7 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openAppWithRoom as openApp } from "./browser.mjs";
+import { inEnglish } from "./said.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const J = JSON.stringify;
@@ -176,7 +177,7 @@ async function crop(app, name) {
   writeFileSync(`${SHOTS}/${name}-rows.png`, Buffer.from(g.data, "base64"));
 }
 
-test("the laid-in rows are the components' own markup", () => {
+test("the laid-in rows are the components' own markup", async () => {
   const bg = readFileSync(resolve(HERE, "../src/thread/BackgroundLine.tsx"), "utf8");
   assert.match(bg, /<div class="act bgl"/);
   assert.match(bg, /<button type="button" class="act-b" aria-haspopup="dialog"/);
@@ -186,7 +187,7 @@ test("the laid-in rows are the components' own markup", () => {
   const turn = th.slice(th.indexOf('<article class="ag"'), th.indexOf("</article>", th.indexOf('<article class="ag"')));
   assert.match(turn, /<BackgroundLine block=/);
   assert.ok(turn.indexOf("<BackgroundLine") < turn.indexOf("<ReplyActions"), "the reply actions after the turn's blocks");
-  assert.match(readFileSync(resolve(HERE, "../src/thread/MessageActions.tsx"), "utf8"), /<div class="ag-tl" role="group" aria-label="Reply actions">/);
+  assert.match((await inEnglish("thread"))(readFileSync(resolve(HERE, "../src/thread/MessageActions.tsx"), "utf8")), /<div class="ag-tl" role="group" aria-label="Reply actions">/);
   const fn = (name) => {
     const at = th.indexOf(`function ${name}(`);
     return th.slice(at, th.indexOf("\n}\n", at));
@@ -206,7 +207,7 @@ test("the laid-in rows are the components' own markup", () => {
   }
   // The Open (another thread's line) and the Remove (a queued line): the same quiet button, before the chevron.
   assert.match(fn("AgentMessage"), /<button\s+type="button"\s+class="ib sys-go"\s+aria-label=\{go\(\)\}[\s\S]*?<Ic i="i-go" class="ic s" \/>\s*<\/button>\s*<\/Show>\s*<RemoveQueued/);
-  assert.match(fn("RemoveQueued"), /<button\s+type="button"\s+class="ib sys-go"\s+aria-label="Remove from queue"[\s\S]*?<Ic i="i-x" class="ic s" \/>/);
+  assert.match((await inEnglish("thread"))(fn("RemoveQueued")), /<button\s+type="button"\s+class="ib sys-go"\s+aria-label="Remove from queue"[\s\S]*?<Ic i="i-x" class="ic s" \/>/);
 });
 
 const FRAMES = [

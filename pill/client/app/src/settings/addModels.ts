@@ -8,11 +8,18 @@ import { harnessId, isAiLab, isApiProvider, pillRouterModels, tierKinds } from "
 import type { Auth } from "./harnessAuth";
 import { harnessModelOverride, namedHarnesses, nativeBound, nativeModels, pillRouterRunsIn, sourceKey, speaksWith, wayWords } from "../thread/modelHarnesses";
 import { familyOf, modelFamily, runsFamily } from "../thread/modelFamily";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 export type Origin = "API" | "Subscription";
 export type Cap = "Reasoning" | "Tools" | "Vision";
+const SAID = { API: "settings.addModels.api", Subscription: "settings.pillRouter.subscription", Reasoning: "fleet.authModel.reasoning", Tools: "fleet.authModel.tools", Vision: "fleet.authModel.vision" } as const;
+/** An origin or a capability as a chip says it; the word itself is what a filter and a search know it by. */
+export const kindWord = (k: Origin | Cap): string => t(SAID[k]);
 export const CAPS: readonly Cap[] = ["Reasoning", "Tools", "Vision"];
 
 /** One model on one source: what a row of the sheet is. */
@@ -158,11 +165,11 @@ export function filtersOf(entries: readonly AddEntry[], by: "source" | "ability"
       else from.set(e.source, { id: `source:${e.source}`, name: e.from, n: 1 });
     }
     if (keep?.source && !from.has(keep.source)) from.set(keep.source, { id: `source:${keep.source}`, name: keep.from, n: 0 });
-    return [{ id: "all", name: "All", n: entries.length }, ...(from.size > 1 || keep?.source ? from.values() : [])];
+    return [{ id: "all", name: t("settingsInline.advancedWords.all"), n: entries.length }, ...(from.size > 1 || keep?.source ? from.values() : [])];
   }
-  const caps = CAPS.map((c) => ({ id: `cap:${c}`, name: c, n: entries.filter((e) => e.caps.includes(c)).length }));
-  if (!routed) return [{ id: "all", name: "All", n: entries.length }, ...caps.filter((c) => c.n > 0)];
-  return [{ id: "all", name: "All API", n: entries.length }, { id: "available", name: "Available", n: entries.filter((e) => e.available).length }, ...caps.filter((c) => c.n > 0)];
+  const caps = CAPS.map((c) => ({ id: `cap:${c}`, name: kindWord(c), n: entries.filter((e) => e.caps.includes(c)).length }));
+  if (!routed) return [{ id: "all", name: t("settingsInline.advancedWords.all"), n: entries.length }, ...caps.filter((c) => c.n > 0)];
+  return [{ id: "all", name: t("settings.addModels.allApi"), n: entries.length }, { id: "available", name: t("settings.updates.available2"), n: entries.filter((e) => e.available).length }, ...caps.filter((c) => c.n > 0)];
 }
 
 const passes = (e: AddEntry, filter: string) => (filter === "all" ? true : filter === "available" ? e.available : filter.startsWith("cap:") ? e.caps.includes(filter.slice(4) as Cap) : filter === `source:${e.source}`);
@@ -186,7 +193,7 @@ function near(token: string, text: string): boolean {
 /** How well a row answers what was typed: 2 where every word is in it, 1 where some only nearly is, 0 for none. */
 export function matchOf(e: AddEntry, typed: string): 0 | 1 | 2 {
   const name = `${e.model} ${e.id ?? ""} ${e.label}`.toLowerCase();
-  const all = [name, e.from, ...e.origins, ...e.caps, e.context].join(" ").toLowerCase();
+  const all = [name, e.from, ...e.origins, ...e.caps, ...[...e.origins, ...e.caps].map(kindWord), e.context].join(" ").toLowerCase();
   let best: 1 | 2 = 2;
   for (const token of typed.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
     if (all.includes(token)) continue;

@@ -6,6 +6,9 @@
 // - The deck stands in the keyboard's own room, so letters and Controls swap with the terminal's height unchanged: as
 //   tall as the keyboard was last seen to be, this way up, on this device; its own height until one has been.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
+import type { Key as Said } from "../i18n/types";
 import type { NamedKey } from "./input";
 
 /** One key. What it sends: a named key, or text (a sign, or a control character). */
@@ -28,44 +31,82 @@ export interface Key {
   soft?: true;
 }
 
-const named = (k: string, name: NamedKey, more: Partial<Key> = {}): Key => ({ k, label: name, name, ...more });
-const sign = (text: string, said: string): Key => ({ k: `sign-${said.toLowerCase().replace(/ /g, "-")}`, label: text, text, said });
-const ctrl = (c: string, caption: string): Key => ({ k: `ctrl-${c.toLowerCase()}`, label: `^${c}`, caption, text: String.fromCharCode(c.charCodeAt(0) - 64), said: `Control ${c === "\\" ? "Backslash" : c}, ${caption}` });
+type KeySaid = Extract<Said, `terminal.deck.key.${string}`>;
+type SignSaid = Extract<Said, `terminal.deck.sign.${string}`>;
+type CtrlSaid = Exclude<Extract<Said, `terminal.deck.ctrl.${string}`>, "terminal.deck.ctrl.said">;
+
+// What is said of a key is read as it is drawn (a getter), so it follows the language.
+const named = (k: string, name: NamedKey, more: Partial<Key> = {}, said?: KeySaid): Key =>
+  said ? { k, label: name, name, ...more, get said() { return t(said); } } : { k, label: name, name, ...more };
+const sign = (text: string, k: string, said: SignSaid): Key => ({ k: `sign-${k}`, label: text, text, get said() { return t(said); } });
+const ctrl = (c: string, does: CtrlSaid): Key => ({
+  k: `ctrl-${c.toLowerCase()}`,
+  label: `^${c}`,
+  get caption() { return t(does); },
+  text: String.fromCharCode(c.charCodeAt(0) - 64),
+  get said() { return t("terminal.deck.ctrl.said", { key: c === "\\" ? t("terminal.deck.sign.backslash") : c, does: t(does) }); },
+});
 
 export const ESC = named("esc", "Esc");
 export const TAB = named("tab", "Tab");
 export const ARROWS: readonly Key[] = [
-  named("left", "Left", { icon: "i-arrow-l", repeat: true }),
-  named("up", "Up", { icon: "i-up", repeat: true }),
-  named("down", "Down", { icon: "i-arrow-d", repeat: true }),
-  named("right", "Right", { icon: "i-go", repeat: true }),
+  named("left", "Left", { icon: "i-arrow-l", repeat: true }, "terminal.deck.key.left"),
+  named("up", "Up", { icon: "i-up", repeat: true }, "terminal.deck.key.up"),
+  named("down", "Down", { icon: "i-arrow-d", repeat: true }, "terminal.deck.key.down"),
+  named("right", "Right", { icon: "i-go", repeat: true }, "terminal.deck.key.right"),
 ];
 /** The signs the widest bar holds beside its keys. */
-export const BAR_SIGNS: readonly Key[] = [sign("/", "Slash"), sign("-", "Dash"), sign("|", "Pipe"), sign("~", "Tilde")];
+export const BAR_SIGNS: readonly Key[] = [sign("/", "slash", "terminal.deck.sign.slash"), sign("-", "dash", "terminal.deck.sign.dash"), sign("|", "pipe", "terminal.deck.sign.pipe"), sign("~", "tilde", "terminal.deck.sign.tilde")];
 
 const SHIFT_TAB: Key = { k: "shift-tab", label: "Tab", over: "Shift", said: "Shift Tab", name: "Tab", shift: true };
 const HOME = named("home", "Home");
 const END = named("end", "End");
-const PGUP = named("pgup", "PgUp", { said: "Page Up", repeat: true });
-const PGDN = named("pgdn", "PgDn", { said: "Page Down", repeat: true });
-const INS = named("ins", "Ins", { said: "Insert" });
-const DEL = named("del", "Del", { said: "Delete", repeat: true });
-const BKSP = named("bksp", "Bksp", { said: "Backspace", repeat: true });
+const PGUP = named("pgup", "PgUp", { repeat: true }, "terminal.deck.key.pageUp");
+const PGDN = named("pgdn", "PgDn", { repeat: true }, "terminal.deck.key.pageDown");
+const INS = named("ins", "Ins", {}, "terminal.deck.key.insert");
+const DEL = named("del", "Del", { repeat: true }, "terminal.deck.key.delete");
+const BKSP = named("bksp", "Bksp", { repeat: true }, "terminal.deck.key.backspace");
 const ENTER = named("enter", "Enter");
 const F = Array.from({ length: 12 }, (_, i) => named(`f${i + 1}`, `F${i + 1}` as NamedKey, { soft: true }));
 
-const CTRL: readonly Key[] = [ctrl("C", "Interrupt"), ctrl("D", "EOF"), ctrl("Z", "Suspend"), ctrl("L", "Clear"), ctrl("R", "History"), ctrl("A", "Line start"), ctrl("E", "Line end"), ctrl("G", "Cancel"), ctrl("W", "Del word"), ctrl("U", "Del line"), ctrl("K", "Del to end"), ctrl("\\", "Quit")];
+const CTRL: readonly Key[] = [
+  ctrl("C", "terminal.deck.ctrl.interrupt"), ctrl("D", "terminal.deck.ctrl.eof"), ctrl("Z", "terminal.deck.ctrl.suspend"), ctrl("L", "terminal.deck.ctrl.clear"),
+  ctrl("R", "terminal.deck.ctrl.history"), ctrl("A", "terminal.deck.ctrl.lineStart"), ctrl("E", "terminal.deck.ctrl.lineEnd"), ctrl("G", "terminal.deck.ctrl.cancel"),
+  ctrl("W", "terminal.deck.ctrl.delWord"), ctrl("U", "terminal.deck.ctrl.delLine"), ctrl("K", "terminal.deck.ctrl.delToEnd"), ctrl("\\", "terminal.deck.ctrl.quit"),
+];
 
 const SIGNS: readonly Key[] = (
-  [["/", "Slash"], ["\\", "Backslash"], ["|", "Pipe"], ["~", "Tilde"], ["`", "Backtick"], ["-", "Dash"], ["_", "Underscore"], ["{", "Open brace"], ["}", "Close brace"], ["[", "Open bracket"], ["]", "Close bracket"], ["<", "Less than"], [">", "Greater than"], ["=", "Equals"], ["$", "Dollar"], ["&", "Ampersand"], ["*", "Asterisk"], ["^", "Caret"], [":", "Colon"], ["'", "Quote"], ['"', "Double quote"]] as const
-).map(([text, said]) => sign(text, said));
+  [
+    ["/", "slash", "terminal.deck.sign.slash"],
+    ["\\", "backslash", "terminal.deck.sign.backslash"],
+    ["|", "pipe", "terminal.deck.sign.pipe"],
+    ["~", "tilde", "terminal.deck.sign.tilde"],
+    ["`", "backtick", "terminal.deck.sign.backtick"],
+    ["-", "dash", "terminal.deck.sign.dash"],
+    ["_", "underscore", "terminal.deck.sign.underscore"],
+    ["{", "open-brace", "terminal.deck.sign.openBrace"],
+    ["}", "close-brace", "terminal.deck.sign.closeBrace"],
+    ["[", "open-bracket", "terminal.deck.sign.openBracket"],
+    ["]", "close-bracket", "terminal.deck.sign.closeBracket"],
+    ["<", "less-than", "terminal.deck.sign.lessThan"],
+    [">", "greater-than", "terminal.deck.sign.greaterThan"],
+    ["=", "equals", "terminal.deck.sign.equals"],
+    ["$", "dollar", "terminal.deck.sign.dollar"],
+    ["&", "ampersand", "terminal.deck.sign.ampersand"],
+    ["*", "asterisk", "terminal.deck.sign.asterisk"],
+    ["^", "caret", "terminal.deck.sign.caret"],
+    [":", "colon", "terminal.deck.sign.colon"],
+    ["'", "quote", "terminal.deck.sign.quote"],
+    ['"', "double-quote", "terminal.deck.sign.doubleQuote"],
+  ] as const
+).map(([text, k, said]) => sign(text, k, said));
 
 export type SetName = "keys" | "ctrl" | "symbols" | "tools";
 export const SETS: readonly { set: SetName; label: string }[] = [
-  { set: "keys", label: "Keys" },
+  { set: "keys", get label() { return t("terminal.deck.set.keys"); } },
   { set: "ctrl", label: "Ctrl" },
-  { set: "symbols", label: "Symbols" },
-  { set: "tools", label: "Tools" },
+  { set: "symbols", get label() { return t("terminal.deck.set.symbols"); } },
+  { set: "tools", get label() { return t("terminal.deck.set.tools"); } },
 ];
 
 /** How the deck is laid out: every set at once, one at a time, or one at a time in two rows (a phone on its side). */

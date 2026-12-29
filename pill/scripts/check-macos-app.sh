@@ -27,6 +27,11 @@
 # request with no purpose string outright, so both give every one: Automation,
 # the microphone, Calendars, Reminders, Contacts and the guarded folders.
 #
+# Pill.app's reasons are in Chinese too when PILL_I18N_CHINESE is 1, as the build
+# has it (pill/desktop/chinese/tauri.macos.json): all twelve in each of
+# Contents/Resources/{en,zh-Hans,zh-Hant}.lproj/InfoPlist.strings. English is one
+# of them, or macOS would ask an English Mac in Chinese. Otherwise none is there.
+#
 # PillNode.app (its Info.plist names dev.pill.node; pill/packaging/macos-node)
 # is also checked for what makes it the node's own app: its executable is
 # Contents/MacOS/pill-node itself (no launcher in between), its name in macOS's
@@ -114,6 +119,19 @@ if [ "$(value_of CFBundleIdentifier)" = dev.pill.node ] || [ "$(basename "$app")
   for helper in pill-zoho-cliq pill-dropbox-sign pill-quickbooks pill-printenv; do
     p="$app/Contents/MacOS/$helper"
     if [ -f "$p" ] && [ ! -L "$p" ] && [ -x "$p" ]; then pass "Contents/MacOS/$helper is an executable file"; else fail "Contents/MacOS/$helper is missing or not an executable file"; fi
+  done
+else
+  for lang in en zh-Hans zh-Hant; do
+    in="Contents/Resources/$lang.lproj"
+    if [ "${PILL_I18N_CHINESE:-}" = 1 ]; then
+      unsaid=""
+      for key in $PURPOSES; do grep -q "^$key = \"[^\"]" "$app/$in/InfoPlist.strings" 2>/dev/null || unsaid="$unsaid $key"; done
+      if [ -z "$unsaid" ]; then pass "$in/InfoPlist.strings says why it asks"; else fail "$in/InfoPlist.strings is missing, or does not say:$unsaid"; fi
+    elif [ -e "$app/$in" ] || [ -L "$app/$in" ]; then
+      fail "$in is there: only a build with PILL_I18N_CHINESE=1 has it"
+    else
+      pass "no $in"
+    fi
   done
 fi
 

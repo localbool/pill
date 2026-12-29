@@ -6,6 +6,8 @@
 
 import { CODE_FONTS, CUSTOM_THEMES_MAX, CUSTOM_THEME_NAME_MAX, READING_FONTS, UI_FONTS, applyMemberUiPrefsPatch, resolveMemberUiPrefs } from "@pill/sync/uiPrefs";
 import type { AppearancePatch, AppearancePrefs, CustomTheme } from "./types";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 export { CODE_FONTS, READING_FONTS, UI_FONTS };
 
@@ -19,7 +21,7 @@ export const THEMES_MOST = CUSTOM_THEMES_MAX;
 export const NAME_MOST = CUSTOM_THEME_NAME_MAX;
 
 /** A name to show: one line, no control characters, at most 48 characters. */
-export function themeName(v: unknown, fallback = "Imported theme"): string {
+export function themeName(v: unknown, fallback = t("fleet.prefs.importedTheme")): string {
   const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g, " ").replace(/\s+/g, " ").trim() : "";
   return [...s].slice(0, NAME_MOST).join("").trim() || fallback;
 }

@@ -17,6 +17,10 @@ import { AFTER_MS } from "../kit/say";
 import { useLeaving } from "../kit/leaving";
 import { focusNow, holdUndo } from "../shell/focusBack";
 import { since } from "./since";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+import { Within, asPart } from "./Within";
+import { colon, nameComma } from "./commas";
 
 // An id for a part's title, unique in the page (its own count: no import of Form.tsx, which kit/Sheet's import of
 // `refocus` here would make a cycle of).
@@ -171,7 +175,7 @@ export function Drawer(props: { open: boolean; title: string; onClose: () => voi
         >
           <div class="pdh">
             <h2 id={tid}>{props.title}</h2>
-            <button type="button" class="ib" aria-label="Close" onClick={() => closed()}>
+            <button type="button" class="ib" aria-label={t("fleet.overlay.close")} onClick={() => closed()}>
               <Ic i="i-x" />
             </button>
           </div>
@@ -217,8 +221,8 @@ export function stopLine(g: Stop): string {
   const names = (g.items ?? []).slice(0, 4);
   const n = g.n ?? g.items?.length ?? 0;
   const rest = n - names.length;
-  const line = rest > 0 && names.length ? `${names.join(", ")} and ${rest} more` : names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");
-  return g.note && line ? `${g.note}: ${line}` : g.note || line;
+  const line = rest > 0 && names.length ? t("fleet.overlay.more", { names: names.join(nameComma()), rest }) : names.length > 1 ? t("fleet.overlay.and", { names: names.slice(0, -1).join(nameComma()), names2: names.at(-1)! }) : (names[0] ?? "");
+  return g.note && line ? `${g.note}${colon()}${line}` : g.note || line;
 }
 
 /** A confirm's list of what stops: a row a kind with how many; wakes as one line; else "Nothing else stops.". */
@@ -230,7 +234,7 @@ function StopsList(props: { stops: Stops }): JSX.Element {
       when={!props.stops.busy}
       fallback={
         <div class="us-stops-wait" role="status">
-          <span class="u-sr">Checking what stops</span>
+          <span class="u-sr">{t("fleet.overlay.checkingWhatStops")}</span>
           <span class="u-sk" />
           <span class="u-sk" />
           <span class="u-sk" />
@@ -244,14 +248,14 @@ function StopsList(props: { stops: Stops }): JSX.Element {
             {props.stops.fail}{" "}
             <Show when={props.stops.retry}>
               <button type="button" class="lk" onClick={() => props.stops.retry!()}>
-                Try again
+                {t("fleet.overlay.tryAgain")}
               </button>
             </Show>
           </p>
         }
       >
-        <Show when={kinds().length || wakes()} fallback={<p class="us-none">Nothing else stops.</p>}>
-          <ul class="us-rows us-stops" aria-label="What stops">
+        <Show when={kinds().length || wakes()} fallback={<p class="us-none">{t("fleet.overlay.nothingElseStops")}</p>}>
+          <ul class="us-rows us-stops" aria-label={t("fleet.overlay.whatStops")}>
             <For each={kinds()}>
               {(g) => (
                 <li>
@@ -273,7 +277,7 @@ function StopsList(props: { stops: Stops }): JSX.Element {
               <li>
                 <div class="us-row">
                   <span class="us-row-t">
-                    <span class="us-row-n">{wakes() === 1 ? "1 wake won't fire" : `${wakes()} wakes won't fire`}</span>
+                    <span class="us-row-n">{wakes() === 1 ? t("fleet.overlay.n1WakeWontFire") : t("fleet.overlay.wakesWontFire", { wakes: wakes() })}</span>
                   </span>
                 </div>
               </li>
@@ -343,7 +347,7 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
           <Show when={props.type}>
             <label class="pct">
               <span>
-                Type <b>{props.type}</b> to confirm
+                <Within words={t("fleet.overlay.typeToConfirm", { words: asPart(props.type ?? "") })} draw={(v) => <b>{v}</b>} />
               </span>
               <input
                 type="text"
@@ -364,7 +368,7 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
           </Show>
           <div class="pcfb">
             <button type="button" class="btn ton" data-cancel ref={(el) => (cancel = el)} onClick={() => cancelled()}>
-              {props.back ?? "Cancel"}
+              {props.back ?? t("fleet.overlay.cancel")}
             </button>
             <button type="button" class={props.strong ? "btn pri dng" : "btn pri"} disabled={props.busy || !ready() || !!props.stops?.busy} onClick={() => props.onOk()}>
               {props.ok}
@@ -410,7 +414,7 @@ export function Cmd(props: { lines: string[]; label: string; mark?: string }): J
         <Ic i={copied() ? "i-check" : "i-copy"} />
       </button>
       <span class="sr" role="status">
-        {copied() ? "Copied" : ""}
+        {copied() ? t("fleet.overlay.copied") : ""}
       </span>
     </div>
   );
@@ -435,7 +439,6 @@ export function clock(s: number): string {
 
 export { since };
 
-export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 /** A long list's pages: `1–10 of 142`, Previous, the pages with gaps, Next. Pages count from 1. */
 export function Pager(props: { label: string; total: number; page: number; per: number; onPage: (p: number) => void }): JSX.Element {
@@ -445,11 +448,11 @@ export function Pager(props: { label: string; total: number; page: number; per: 
     <Show when={props.total > props.per}>
       <div class="ppg">
         <span class="q num">
-          {from()}–{to()} of {props.total}
+          {t("fleet.overlay.of", { from: String(from()), to: String(to()), n: String(props.total) })}
         </span>
         {/* A finger's (settings2.css): where it stands, read out too; the page numbers are the desktop's. */}
         <span class="ppc">
-          Page {props.page} of {Math.max(1, Math.ceil(props.total / props.per))}
+          {t("fleet.overlay.page", { page: String(props.page), n: String(Math.max(1, Math.ceil(props.total / props.per))) })}
         </span>
         <Pagination aria-label={props.label} page={props.page} total={props.total} pageSize={props.per} siblings={1} boundaries={1} onPageChange={(p: number) => props.onPage(p)}>
           <PaginationList class="ppl">
@@ -458,19 +461,19 @@ export function Pager(props: { label: string; total: number; page: number; per: 
                 <PaginationItem>
                   <PaginationPrevious class="btn ton ppn">
                     <Ic i="i-back" class="ic s" />
-                    <span class="ppw">Previous</span>
+                    <span class="ppw">{t("fleet.overlay.previous")}</span>
                   </PaginationPrevious>
                 </PaginationItem>
                 <For each={items}>
                   {(item) => (
                     <PaginationItem>
-                      {typeof item === "number" ? <PaginationLink class="ppi num" page={item} aria-label={`Page ${item}`} /> : <PaginationEllipsis class="ppe q" />}
+                      {typeof item === "number" ? <PaginationLink class="ppi num" page={item} aria-label={t("fleet.overlay.page2", { item })} /> : <PaginationEllipsis class="ppe q" />}
                     </PaginationItem>
                   )}
                 </For>
                 <PaginationItem>
                   <PaginationNext class="btn ton ppn">
-                    <span class="ppw">Next</span>
+                    <span class="ppw">{t("fleet.overlay.next")}</span>
                     <Ic i="i-chev" class="ic s" />
                   </PaginationNext>
                 </PaginationItem>

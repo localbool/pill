@@ -25,11 +25,15 @@ import { Ic, str } from "../ui";
 import { readAccounts } from "./Auth";
 import { Why, uid, useAct } from "./Form";
 import { EntryMeta } from "./EntryMeta";
-import { PROVIDER_MOST, applyCommands, asksFor, changedOf, filtersOf, hasModel, overMost, sheetRows, shownEntries, tickedOf, withTicks } from "./addModels";
+import { PROVIDER_MOST, applyCommands, asksFor, changedOf, filtersOf, hasModel, kindWord, overMost, sheetRows, shownEntries, tickedOf, withTicks } from "./addModels";
 import type { AddEntry, Draft, KnownModel, NamedOn } from "./addModels";
 import { harnessId } from "./harnessAuth";
 import { providerWords } from "../thread/modelHarnesses";
 import "../design/add-models.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma, sentences } from "./commas";
 
 /** Rows drawn at first, and more as the end nears: a router lists hundreds. */
 const PAGE = 120;
@@ -82,7 +86,7 @@ export function AddModelsModal(props: {
   /** The list waited for: the time of the one before it, null for a first. */
   const [since, setSince] = createSignal<{ at: number | null } | null>(null);
   const [late, setLate] = createSignal(false);
-  const { why, act, setWhy } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, act, setWhy } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
   const list = createListboxController<string, true>();
   const ids = { body: uid("am") };
   let field: HTMLInputElement | undefined;
@@ -249,21 +253,21 @@ export function AddModelsModal(props: {
   const here = createMemo(() => shownEntries(rows(), at(), "").length > 0);
   // Said where nothing answers, over whatever else is ticked.
   const none = () => {
-    if (asks() && !answer()) return "Searching models.dev";
-    if (looks() && !here()) return "Looking for models";
-    if (words()) return `No model called ${words()}`;
-    if (failed() && !here()) return "Couldn't list models";
-    if (here()) return "No model here";
-    return lists()?.listed?.found ? `No models ${lists()!.label} can run` : "No models listed yet";
+    if (asks() && !answer()) return t("settings.addModelsModal.searchingModelsDev");
+    if (looks() && !here()) return t("settings.addModelsModal.lookingModels");
+    if (words()) return t("settings.harnesses.noModelCalled", { q: words() });
+    if (failed() && !here()) return t("settings.addModelsModal.couldntListModels");
+    if (here()) return t("settings.addModelsModal.noModelHere");
+    return lists()?.listed?.found ? t("settings.addModelsModal.noModelsCanRun", { label: lists()!.label }) : t("settings.addModelsModal.noModelsListedYet");
   };
   // What is under the rows there are: models.dev away, and in the setup guide a list still coming or not come.
-  const note = () => (answer()?.models === null ? "models.dev unreachable" : words() || !drawn().length || !props.setup ? "" : looks() ? "Looking for models" : failed() ? "Couldn't list models" : "");
+  const note = () => (answer()?.models === null ? t("settings.addModelsModal.modelsDevUnreachable") : words() || !drawn().length || !props.setup ? "" : looks() ? t("settings.addModelsModal.lookingModels") : failed() ? t("settings.addModelsModal.couldntListModels") : "");
   return (
     <Sheet
       open={props.open}
       wide
       class="am-sh"
-      title="Add models"
+      title={t("settings.pillRouter.addModels")}
       onClose={close}
       onAway={props.onClose}
       canDrag={() => !sending}
@@ -274,11 +278,11 @@ export function AddModelsModal(props: {
         <>
           <Show when={!props.setup}>
             <Btn disabled={applying()} onClick={close}>
-              Cancel
+              {t("settingsInline.form.cancel")}
             </Btn>
           </Show>
           <Btn kind="pri" aria-disabled={can() ? undefined : "true"} aria-busy={applying() ? "true" : undefined} onClick={() => void apply()}>
-            {props.setup ? "Done" : applying() ? "Applying" : "Apply"}
+            {props.setup ? t("settingsInline.form.done") : applying() ? t("settings.addModelsModal.applying") : t("settings.addModelsModal.apply")}
           </Btn>
         </>
       }
@@ -287,13 +291,13 @@ export function AddModelsModal(props: {
         <div class="am-find">
           <label class="am-field">
             <Ic i="i-search" class="u-ic" />
-            <span class="sr">Search models</span>
-            <input ref={(el) => (field = el)} class="u-input am-q" type="search" placeholder="Search models" value={q()} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" onInput={(e) => narrow(() => setQ(e.currentTarget.value))} />
+            <span class="sr">{t("settings.harnesses.searchModels")}</span>
+            <input ref={(el) => (field = el)} class="u-input am-q" type="search" placeholder={t("settings.harnesses.searchModels")} value={q()} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" onInput={(e) => narrow(() => setQ(e.currentTarget.value))} />
           </label>
-          <IconBtn icon="i-loop" class={looks() ? "am-look on" : "am-look"} label={looks() ? "Refreshing models" : "Refresh models"} disabled={looks()} onClick={() => void refresh()} />
+          <IconBtn icon="i-loop" class={looks() ? "am-look on" : "am-look"} label={looks() ? t("settings.addModelsModal.refreshingModels") : t("settings.auth.refreshModels")} disabled={looks()} onClick={() => void refresh()} />
         </div>
         <Show when={filters().length > 1}>
-          <SegmentedControl class="am-filters" aria-label="Show" value={at()} onValueChange={(v: string | null) => v && narrow(() => setFilter(v))}>
+          <SegmentedControl class="am-filters" aria-label={t("settings.updates.show")} value={at()} onValueChange={(v: string | null) => v && narrow(() => setFilter(v))}>
             <For each={filters()} keyed={(f) => f.id}>
               {(f) => (
                 <SegmentedControlItem value={f().id}>
@@ -306,17 +310,17 @@ export function AddModelsModal(props: {
         </Show>
         <div class="am-tools">
           <span class="am-counts" role="status">
-            <span class={over() ? "ms-tok fault" : "ms-tok"}>{over() ? `${over()} of ${PROVIDER_MOST}` : `${ticked()} selected`}</span>
+            <span class={over() ? "ms-tok fault" : "ms-tok"}>{over() ? t("settingsInline.form.of", { n: over(), most: PROVIDER_MOST }) : t("settings.addModelsModal.selected", { ticked: ticked() })}</span>
             <Show when={!props.setup && changes()}>
-              <span class="ms-tok am-moved">{changes() === 1 ? "1 change" : `${changes()} changes`}</span>
+              <span class="ms-tok am-moved">{changes() === 1 ? t("settings.addModelsModal.n1Change") : t("settings.addModelsModal.changes", { changes: changes() })}</span>
             </Show>
           </span>
           <span class="am-acts">
             <Btn kind="quiet" disabled={!parts().matches.some((e) => !tickedOf(e, draft()))} onClick={() => tickShown(true)}>
-              Select visible
+              {t("settings.addModelsModal.selectVisible")}
             </Btn>
             <Btn kind="quiet" disabled={!shown().some((e) => tickedOf(e, draft()))} onClick={() => tickShown(false)}>
-              Clear
+              {t("settings.addModelsModal.clear")}
             </Btn>
           </span>
         </div>
@@ -334,7 +338,7 @@ export function AddModelsModal(props: {
             </p>
             <Show when={failed() && !here() && !words()}>
               <Btn icon="i-loop" onClick={() => void refresh()}>
-                Refresh models
+                {t("settings.auth.refreshModels")}
               </Btn>
             </Show>
           </Show>
@@ -343,7 +347,7 @@ export function AddModelsModal(props: {
             class="am-rows"
             multiple
             loop={false}
-            aria-label="Models"
+            aria-label={t("settings.harnesses.models2")}
             controller={list}
             value={drawn()
               .filter((e) => tickedOf(e, draft()))
@@ -361,13 +365,13 @@ export function AddModelsModal(props: {
                     <div class="am-sec" role="presentation">
                       <span class="am-sec-n">models.dev</span>
                       <Show when={naming()[0]?.lists}>
-                        <span class="ms-tok">{`Not listed by ${naming()[0]!.from}`}</span>
+                        <span class="ms-tok">{t("settings.addModelsModal.notListedBy", { from: naming()[0]!.from })}</span>
                       </Show>
                     </div>
                   </Show>
                   <Show when={e().key === parts().selected[0]?.key}>
                     <div class="am-sec" role="presentation">
-                      <span class="am-sec-n">Selected</span>
+                      <span class="am-sec-n">{t("settings.addModelsModal.selected2")}</span>
                     </div>
                   </Show>
                   <Line e={e()} first={i() === 0} from={several() || naming().length > 1} tier={tiers()} add={parts().typed.some((x) => x.key === e().key)} />
@@ -404,10 +408,10 @@ function Tick(): JSX.Element {
  * how much it holds, so either reads down the list as a column.
  */
 function Line(props: { e: AddEntry; first: boolean; from: boolean; /** How it is paid for, where the rows differ in it. */ tier: boolean; /** Typed, and in no list: the row adds it. */ add?: boolean }): JSX.Element {
-  const name = () => (props.add ? `Add "${props.e.model}"` : props.e.label);
+  const name = () => (props.add ? t("settings.addModelsModal.addModel", { model: props.e.model }) : props.e.label);
   // Named by its ID, that exact ID is what is sent: said wherever the row's name is not it.
   const id = () => (props.e.fresh && !props.add && props.e.label !== props.e.model ? props.e.model : "");
-  const said = () => [name(), id(), props.from ? props.e.from : "", ...(props.tier ? props.e.origins : []), ...props.e.caps, props.e.context, props.e.available ? "" : "Unavailable"].filter(Boolean).join(", ");
+  const said = () => [name(), id(), props.from ? props.e.from : "", ...[...(props.tier ? props.e.origins : []), ...props.e.caps].map(kindWord), props.e.context, props.e.available ? "" : t("settings.places.unavailable")].filter(Boolean).join(factComma());
   return (
     <ListboxItem class="am-row" value={props.e.key} label={name()} aria-label={said()} data-first={props.first ? "" : undefined}>
       <Tick />
@@ -443,30 +447,31 @@ function Line(props: { e: AddEntry; first: boolean; from: boolean; /** How it is
 function CustomId(props: { harness: string; providers: readonly Row[] }): JSX.Element {
   const [picked, setPicked] = createSignal("");
   const [id, setId] = createSignal("");
-  const { why, busy, act, setWhy } = useAct("Not added", (r) => plainWords(r, ""));
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.desktopIntegrationSection.notAdded"), (r) => plainWords(r, ""));
   const provider = () => props.providers.find((p) => str(p.name) === picked()) ?? props.providers[0]!;
   const add = async () => {
     const model = id().trim();
     if (!model || busy()) return;
-    if (/\s/.test(model)) return void setWhy("IDs have no spaces");
+    if (/\s/.test(model)) return void setWhy(t("settings.auth.idsHaveNoSpaces"));
     const account = str(provider().name);
     const had = hasModel(provider(), model);
     if (!had && !(await act("account.set_model", { account, model, enabled: false }))) return;
     if (!(await act("harness.set_models", { harness: harnessId(props.harness), source: `api:${account}`, models: { [model]: true } }))) {
       // It is on the provider all the same, off: said, so it is not named there a second time.
       const reason = why();
-      setWhy([had ? "Not turned on" : `Added to ${providerWords(provider())}, off`, reason === "Not added" ? "" : reason].filter(Boolean).join(". "));
+      const first = had ? t("settings.settings.notTurned") : t("settings.addModelsModal.addedOff", { providerWords: providerWords(provider()) });
+      setWhy(!reason || reason === t("settingsInline.desktopIntegrationSection.notAdded") ? first : sentences(first, reason));
       return void readAccounts();
     }
     setId("");
-    toast(`${model} added`);
+    toast(t("settings.addModelsModal.added", { model }));
     void readAccounts();
   };
   return (
     <details class="am-custom">
       <summary>
         <Ic i="i-chev" class="u-ic" />
-        Custom ID
+        {t("settings.addModelsModal.customId")}
       </summary>
       <form
         onSubmit={(e) => {
@@ -475,11 +480,11 @@ function CustomId(props: { harness: string; providers: readonly Row[] }): JSX.El
         }}
       >
         <Show when={props.providers.length > 1}>
-          <Select aria-label="Provider" value={str(provider().name)} options={props.providers.map((p) => ({ value: str(p.name), name: providerWords(p) }))} onChange={(v) => setPicked(v)} />
+          <Select aria-label={t("settingsInline.places.provider")} value={str(provider().name)} options={props.providers.map((p) => ({ value: str(p.name), name: providerWords(p) }))} onChange={(v) => setPicked(v)} />
         </Show>
-        <input class="u-input mono am-id" type="text" aria-label={`Model ID at ${providerWords(provider())}`} placeholder="Model ID" value={id()} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" onInput={(e) => (setId(e.currentTarget.value), setWhy(""))} />
+        <input class="u-input mono am-id" type="text" aria-label={t("settings.addModelsModal.modelId", { providerWords: providerWords(provider()) })} placeholder={t("settings.addModelsModal.modelId2")} value={id()} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" onInput={(e) => (setId(e.currentTarget.value), setWhy(""))} />
         <Btn type="submit" disabled={!id().trim() || busy()}>
-          Add
+          {t("settingsInline.form.add")}
         </Btn>
       </form>
       <Why why={why()} />

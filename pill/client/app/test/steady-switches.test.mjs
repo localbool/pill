@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const S = await load("settings/steady");
 const later = () => {
@@ -124,7 +125,7 @@ test("a list keeps the order it opened in, and what a refresh finds joins its en
 });
 
 test("all four lists have the one switch: never disabled, with no read of the accounts after it, and predicted nowhere", () => {
-  const read = (f) => readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8");
+  const read = (f) => asEnglish(readFileSync(new URL(`../src/${f}`, import.meta.url), "utf8"));
   for (const [f, command] of [["Auth", "account.set_model"], ["PillRouter", "pill_router.set_model"], ["MultiSource", "harness.set_model"], ["Harnesses", "harness.set_model"]]) {
     const src = read(`settings/${f}.tsx`);
     assert.equal(src.match(/createModelSwitches\(\{/g)?.length, 1, f);
@@ -137,7 +138,7 @@ test("all four lists have the one switch: never disabled, with no read of the ac
   for (const c of ["account.set_model", "harness.set_model", "pill_router.set_model"]) assert.doesNotMatch(read("../../sync/src/predict.ts"), new RegExp(`^\\s*"${c}":`, "m"), c);
   for (const f of ["Auth", "PillRouter"]) {
     assert.match(read(`settings/${f}.tsx`), /models(?:\(\))?\.length > 8/, `${f}: a search over a long list`);
-    assert.match(read(`settings/${f}.tsx`), /of \$\{[^}]*\.length\} on`/, `${f}: how many are on`);
+    assert.match(read(`settings/${f}.tsx`), /of \$?\{[^}]*\.length\} on[`<]/, `${f}: how many are on`);
   }
 });
 

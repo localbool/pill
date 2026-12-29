@@ -17,9 +17,12 @@ import type { Entity, EntityKind } from "./entityIds";
 import { chipLabel, chipState } from "./entityMeta";
 import type { ChipState } from "./entityMeta";
 import { viewRefOffered } from "./viewRef";
-import { KIND_WORDS } from "../thread/composerModel";
+import { kindWord as wordOf } from "./kindWords";
 import { fileIcon, fileKind } from "./fileIcon";
 import type { NativeFileDrag, DragOut } from "../files/desktopNative";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 /** A chip's first mark: the ring of something running now, else its state's icon, else its own (`id`, a View's) or its kind's. */
 export function ChipLead(props: { kind: string; id?: string; state: ChipState | null }): JSX.Element {
@@ -91,10 +94,10 @@ export function EntityChip(props: { kind: EntityKind | string; id: string; label
     if (r) return sawEntity(entityOfRow(props.kind as EntityKind, r));
     return chipEntity(props.id);
   });
-  const title = () => known()?.title || str(props.label) || titleNow(props.id) || KIND_WORDS[props.kind] || "Reference";
+  const title = () => known()?.title || str(props.label) || titleNow(props.id) || wordOf(props.kind) || t("threadBoot.entity.reference");
   const shown = () => offered() && (!!known() || (!!props.sure && known() !== null) || (!!props.sure && !!props.label));
   const state = createMemo(() => chipState(props.kind, row(), row() ? null : remoteOf(props.id), status()?.member ?? null));
-  const kindWord = () => (KIND_WORDS[props.kind] ?? "reference").toLowerCase();
+  const kindWord = () => (wordOf(props.kind) || t("threadBoot.entity.reference")).toLowerCase();
   return (
     <Show when={shown()} fallback={props.fallback ?? null}>
       <button
@@ -151,7 +154,7 @@ export function FileChip(props: { name: string; title?: string; image?: boolean;
         type="button"
         class="ech file"
         data-file={kind()}
-        title={staging() ? "Preparing file…" : (props.title ?? props.name)}
+        title={staging() ? t("thread.attach.preparing") : (props.title ?? props.name)}
         data-drag-out={props.dragOut?.drag.available ? "" : undefined}
         aria-busy={staging() ? "true" : undefined}
         onPointerDown={(e) => props.dragOut?.drag.down(e, props.dragOut.src())}

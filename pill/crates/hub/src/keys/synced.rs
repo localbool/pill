@@ -166,7 +166,7 @@ impl Keys {
         if prov.source_id.is_empty() {
             return Err("a synced item names its source".into());
         }
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let existed: bool = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
         let version = Self::next_version(&tx, name)?;
@@ -192,7 +192,7 @@ impl Keys {
     /// Sets a kept item's provenance (its value untouched). False when no
     /// secret is kept under `name`.
     pub(crate) fn set_provenance(&self, name: &str, prov: &Provenance) -> Result<bool, String> {
-        let conn = self.conn();
+        let conn = self.conn_to_write()?;
         let kept = conn.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
         if !kept {
             return Ok(false);
@@ -282,9 +282,9 @@ impl Keys {
         let done = match disposition {
             Some(disposition) => {
                 let noted = serde_json::to_string(disposition).map_err(|err| err.to_string())?;
-                self.conn().execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![name, noted])
+                self.conn_to_write()?.execute("INSERT INTO meta (name, value) VALUES (?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value", params![name, noted])
             }
-            None => self.conn().execute("DELETE FROM meta WHERE name = ?1", [name]),
+            None => self.conn_to_write()?.execute("DELETE FROM meta WHERE name = ?1", [name]),
         };
         done.map(|_| ()).map_err(|err| format!("keys.db: {err}"))
     }
@@ -317,7 +317,7 @@ impl Keys {
     /// Owes a two-way source the write-back of `name` (`upsert` or
     /// `delete`), replacing one owed already (its attempts start again).
     pub(crate) fn queue_writeback(&self, source_id: &str, name: &str, op: &str, payload_hash: Option<&str>, now: Millis) -> Result<(), String> {
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "INSERT INTO vault_sync_queue (source_id, name, op, payload_hash, queued_at, attempts, last_error) VALUES (?1, ?2, ?3, ?4, ?5, 0, NULL) \
                  ON CONFLICT(source_id, name) DO UPDATE SET op = excluded.op, payload_hash = excluded.payload_hash, queued_at = excluded.queued_at, attempts = 0, last_error = NULL",
@@ -349,14 +349,14 @@ impl Keys {
 
     /// A write-back done (or owed no longer).
     pub(crate) fn writeback_done(&self, source_id: &str, name: &str) -> Result<(), String> {
-        self.conn().execute("DELETE FROM vault_sync_queue WHERE source_id = ?1 AND name = ?2", params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
+        self.conn_to_write()?.execute("DELETE FROM vault_sync_queue WHERE source_id = ?1 AND name = ?2", params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
     }
 
     /// A write-back done only while the one owed is still the one queued at
     /// `queued_at`: a newer edit queued meanwhile stays owed. Whether it
     /// was let go.
     pub(crate) fn writeback_done_if(&self, source_id: &str, name: &str, queued_at: Millis) -> Result<bool, String> {
-        self.conn()
+        self.conn_to_write()?
             .execute("DELETE FROM vault_sync_queue WHERE source_id = ?1 AND name = ?2 AND queued_at = ?3", params![source_id, name, queued_at])
             .map(|gone| gone > 0)
             .map_err(|err| err.to_string())
@@ -369,13 +369,13 @@ impl Keys {
 
     /// A write-back's attempts started again (the owner's own sync).
     pub(crate) fn writeback_retry(&self, source_id: &str, name: &str) -> Result<(), String> {
-        self.conn().execute("UPDATE vault_sync_queue SET attempts = 0, last_error = NULL WHERE source_id = ?1 AND name = ?2", params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
+        self.conn_to_write()?.execute("UPDATE vault_sync_queue SET attempts = 0, last_error = NULL WHERE source_id = ?1 AND name = ?2", params![source_id, name]).map(|_| ()).map_err(|err| err.to_string())
     }
 
     /// A write-back that failed: its attempts so far, with the error's
     /// fixed code.
     pub(crate) fn writeback_failed(&self, source_id: &str, name: &str, code: &str) -> Result<u32, String> {
-        let conn = self.conn();
+        let conn = self.conn_to_write()?;
         conn.execute("UPDATE vault_sync_queue SET attempts = attempts + 1, last_error = ?3 WHERE source_id = ?1 AND name = ?2", params![source_id, name, code]).map_err(|err| err.to_string())?;
         conn.query_row("SELECT attempts FROM vault_sync_queue WHERE source_id = ?1 AND name = ?2", params![source_id, name], |row| row.get::<_, i64>(0))
             .optional()
@@ -387,12 +387,12 @@ impl Keys {
     /// cannot make, VS-1R3 X4): its tries used up at once, `code` noted,
     /// so it is tried again on the owner's own sync alone, never unasked.
     pub(crate) fn writeback_gave_up(&self, source_id: &str, name: &str, code: &str, tries: u32) -> Result<(), String> {
-        self.conn().execute("UPDATE vault_sync_queue SET attempts = MAX(attempts, ?4), last_error = ?3 WHERE source_id = ?1 AND name = ?2", params![source_id, name, code, i64::from(tries)]).map(|_| ()).map_err(|err| err.to_string())
+        self.conn_to_write()?.execute("UPDATE vault_sync_queue SET attempts = MAX(attempts, ?4), last_error = ?3 WHERE source_id = ?1 AND name = ?2", params![source_id, name, code, i64::from(tries)]).map(|_| ()).map_err(|err| err.to_string())
     }
 
     /// Every write-back owed to a source let go (a source disconnected).
     pub(crate) fn drop_writebacks(&self, source_id: &str) -> Result<usize, String> {
-        self.conn().execute("DELETE FROM vault_sync_queue WHERE source_id = ?1", [source_id]).map_err(|err| err.to_string())
+        self.conn_to_write()?.execute("DELETE FROM vault_sync_queue WHERE source_id = ?1", [source_id]).map_err(|err| err.to_string())
     }
 }
 
@@ -446,7 +446,7 @@ mod tests {
         assert!(keys.drop_secret("1p/github").unwrap());
         assert!(keys.provenance("1p/github").is_none() && keys.synced_name_of("vs_a", "ext-1").is_none());
         // No column of `secret_meta` holds the value.
-        let conn = keys.conn();
+        let conn = keys.file();
         let text: String = conn.query_row("SELECT group_concat(COALESCE(meta_json, '') || COALESCE(external_hash, '') || COALESCE(synced_hash, ''), '|') FROM secret_meta", [], |row| row.get::<_, Option<String>>(0)).unwrap().unwrap_or_default();
         assert!(!text.contains("s3cret-value"), "{text}");
     }
@@ -457,7 +457,7 @@ mod tests {
         let dir = scratch("migrate");
         drop(Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
-        let conn = keys.conn();
+        let conn = keys.file();
         for (column, _) in PROVENANCE_COLUMNS {
             let has: bool = conn.prepare("SELECT 1 FROM pragma_table_info('secret_meta') WHERE name = ?1").and_then(|mut stmt| stmt.exists([column])).unwrap();
             assert!(has, "{column}");

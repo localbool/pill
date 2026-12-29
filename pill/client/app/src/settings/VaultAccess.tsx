@@ -35,6 +35,11 @@ import { SetRow, TokenField } from "./vaultForm";
 import { vaultLockOn } from "./vaultLock";
 import { editPolicy, policyAhead, revOf } from "./vaultWrites";
 import type { PolicyEdit, PolicyStand, RowAt } from "./vaultWrites";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
+import { Within, asPart } from "./Within";
 
 /** The currencies a cap is set in. */
 const CURRENCIES = ["USD", "EUR", "GBP", "AED", "CHF", "CAD", "AUD", "SGD", "JPY"].map((c) => ({ value: c, name: c }));
@@ -86,13 +91,13 @@ export function allowedOf(e: VaultEntry, policies: unknown, sources: readonly Va
   const projects = Object.entries(policy.projects).filter(([id, g]) => free(g) && (!only || id === only)).map(([, g]) => g);
   const [assistant, home] = [!only && free(policy.assistant), !only && agentWritesOn() && free(policy.home)];
   const capped = [...(assistant ? [policy.assistant] : []), ...(home ? [policy.home!] : []), ...projects].find((g) => g.max_amount_minor && g.currency);
-  const named = [...(assistant ? ["Assistant"] : []), ...(home ? ["Home"] : [])];
-  const some = projects.length ? `${projects.length} ${projects.length === 1 ? "project" : "projects"}` : "";
+  const named = [...(assistant ? [t("settings.auth.assistant")] : []), ...(home ? [t("settingsInline.vaultAccess.home")] : [])];
+  const some = projects.length ? t(projects.length === 1 ? "settings.nodeSpotlightModel.projects.one" : "settingsInline.projectPage.projects", { n: projects.length }) : "";
   const more = named.length - 1 + projects.length;
   return {
     has: true,
     assistant: !only,
-    who: [...named, some].filter(Boolean).join(", "),
+    who: [...named, some].filter(Boolean).join(factComma()),
     brief: !named.length ? some : more ? `${named[0]} +${more}` : named[0]!,
     cap: capped ? capText(capped.max_amount_minor!, capped.currency!) : "",
     hidden: !only && !policy.allow_projects_list,
@@ -130,7 +135,7 @@ export function usePolicy(secret: () => string, sourceId?: () => string | null) 
     const w = await editPolicy(name, () => (m.workspace() ? standing(name, from) : null), edit);
     if (w !== true && left) {
       const e = (vaultEntries() ?? []).find((x) => x.name === name);
-      toast({ text: `Access to ${e ? entryTitle(e) : name} not changed`, tone: "fault" });
+      toast({ text: t("settings.vaultAccess.accessNotChanged", { entryTitle: e ? entryTitle(e) : name }), tone: "fault" });
     } else if (w !== true && !quiet) setWhy(String(w));
     return w;
   };
@@ -166,7 +171,7 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
   );
   const commit = (currency = picked()) => {
     const next = capGrant(props.grant, major(), currency);
-    if (next === "bad") return void setWhy("Not an amount");
+    if (next === "bad") return void setWhy(t("settings.vaultAccess.notAmount"));
     setWhy("");
     if (next) props.onChange({ max_amount_minor: next.max_amount_minor, currency: next.currency });
   };
@@ -175,7 +180,7 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
       <span class="vt-cap-in">
         {/* Its press keeps the focus where it is: the amount left for a moment would save itself half typed. */}
         <label class="vt-cap-n" for={`${props.id}-cap`} onMouseDown={(e) => e.preventDefault()}>
-          Limit <span>per use</span>
+          <Within words={t("settings.vaultAccess.limitPerUseLabel", { per: asPart(t("settings.vaultAccess.perUse")) })} draw={(v) => <span>{v}</span>} />
         </label>
         <input
           id={`${props.id}-cap`}
@@ -183,8 +188,8 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
           class="num vt-amt"
           style={{ "--n": String(major().length || 6) }}
           inputmode="decimal"
-          placeholder="No limit"
-          aria-label={`${props.name}, limit per use`}
+          placeholder={t("settingsInline.advancedWords.noLimit")}
+          aria-label={t("settings.vaultAccess.limitPerUse", { name: props.name })}
           value={major()}
           aria-invalid={why() ? "true" : undefined}
           aria-describedby={why() ? `${props.id}-cap-h` : undefined}
@@ -195,7 +200,7 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
         {/* A new currency keeps the amount as it reads (5,000 stays 5,000), scaled by the new one's exponent. */}
         <Select
           class="vt-cur"
-          aria-label={`${props.name}, currency`}
+          aria-label={t("settings.vaultAccess.currency", { name: props.name })}
           value={picked()}
           options={CURRENCIES}
           onChange={(c) => {
@@ -223,7 +228,7 @@ function Grant(props: { id: string; name: string; use: string; line?: JSX.Elemen
   return (
     <>
       <SetRow name={props.name} line={props.line} fault={props.fault} data={{ ...props.data, ...(paused() ? { "data-paused": "" } : {}) }}>
-        <Seg label={`${props.name}, ${props.use}${paused() ? ", paused" : ""}`} class="vt-seg" value={props.grant.mode} options={paused() ? ACCESS_WAITS : ACCESS} onChange={(mode) => props.onChange({ mode })} />
+        <Seg label={t(paused() ? "settings.vaultAccess.paused.yes" : "settings.vaultAccess.paused.no", { name: props.name, use: props.use })} class="vt-seg" value={props.grant.mode} options={paused() ? ACCESS_WAITS : ACCESS} onChange={(mode) => props.onChange({ mode })} />
       </SetRow>
       <Show when={props.card && free()}>
         <li data-limit={props.id}>
@@ -259,10 +264,10 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
   const [unsetting, setUnsetting] = createSignal(false);
   const overrides = () => !isCard() && !!props.source && own();
   const more = () => now().allow_domains.length > 0 || !now().allow_projects_list || projects().some((p) => free(str(p.id))) || (agentWritesOn() && home().mode === "blanket");
-  const use = () => (isCard() ? "card use" : isLogin() ? "login use" : "code use");
+  const use = () => (isCard() ? t("settings.vaultAccess.cardUse") : isLogin() ? t("settings.vaultAccess.loginUse") : t("settings.vaultAccess.codeUse"));
   /** The one project it is kept for: that project's grant is the only one there is to give. */
   const only = () => keptFor(props.entry);
-  const nameOf = (id: string) => str(m.projects().find((p) => str(p.id) === id)?.name) || "Removed project";
+  const nameOf = (id: string) => str(m.projects().find((p) => str(p.id) === id)?.name) || t("settingsInline.places.removedProject");
   /** Some grant here is Always allow: with a Vault password on, it waits. */
   const waits = () => (only() ? free(only()!) : now().assistant.mode === "blanket" || (agentWritesOn() && home().mode === "blanket") || projects().some((p) => free(str(p.id))));
   /**
@@ -272,17 +277,17 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
    */
   const untold = createMemo<boolean>((was) => was === true || (!!only() && !agentMade(props.entry) && !now().allow_projects_list));
   const Told = () => (
-    <SetRow name="Available to projects" id="vt-pl-n" line={now().allow_projects_list ? "Ask each time" : undefined}>
+    <SetRow name={t("settings.vaultAccess.availableProjects")} id="vt-pl-n" line={now().allow_projects_list ? t("settings.vaultAccess.askEachTime") : undefined}>
       <SwitchIn id="vt-pl-n" checked={now().allow_projects_list} onChange={(on) => void write((p) => ({ ...p, allow_projects_list: on }))} />
     </SetRow>
   );
   return (
     <LSection
-      name="Access"
+      find="Access" name={t("settingsInline.detailParts.access")}
       class="vt-sec"
       data={{ "data-vault": "access" }}
-      note={!isCard() && props.source ? (own() ? "This login only" : `Follows ${props.source.label}`) : ""}
-      action={overrides() ? { label: "Reset to source default", add: false, onPress: () => (more() ? setUnsetting(true) : void clear()) } : undefined}
+      note={!isCard() && props.source ? (own() ? t("settings.vaultAccess.loginOnly") : t("settings.vaultAccess.follows", { label: props.source.label })) : ""}
+      action={overrides() ? { label: t("settings.vaultAccess.resetSourceDefault"), add: false, onPress: () => (more() ? setUnsetting(true) : void clear()) } : undefined}
     >
       <ul class="us-rows vt-set vt-grants">
         <PausedRow when={waits()} />
@@ -293,12 +298,12 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
           <Told />
         </Show>
         <Show when={!only()}>
-          <Grant id="vt-as" name="Personal Assistant" use={use()} card={isCard()} grant={now().assistant} data={{ "data-grant": "assistant" }} onChange={setAssistant} />
+          <Grant id="vt-as" name={t("settings.vaultList.personalAssistant")} use={use()} card={isCard()} grant={now().assistant} data={{ "data-grant": "assistant" }} onChange={setAssistant} />
           <Show when={agentWritesOn()}>
-            <Grant id="vt-hm" name="Home threads" use={use()} card={isCard()} grant={home()} data={{ "data-grant": "home" }} onChange={setHome} />
+            <Grant id="vt-hm" name={t("settings.auth.homeThreads")} use={use()} card={isCard()} grant={home()} data={{ "data-grant": "home" }} onChange={setHome} />
           </Show>
           <Show when={isCard()}>
-            <SetRow name="Approve from chat channels" id="vt-ch-n">
+            <SetRow name={t("settings.vaultAccess.approveChatChannels")} id="vt-ch-n">
               <SwitchIn id="vt-ch-n" checked={now().channels_may_approve} onChange={(on) => void write((p) => ({ ...p, channels_may_approve: on }))} />
             </SetRow>
           </Show>
@@ -313,12 +318,12 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
           <Show when={now().allow_projects_list && others().length}>
             <li class="vt-add-li">
               <Menu
-                label="Always allow a project"
+                label={t("settings.vaultAccess.alwaysAllowProject")}
                 triggerClass="u-btn vt-allow"
                 trigger={
                   <>
                     <Ic i="i-plus" class="u-ic" />
-                    <span>Always allow a project</span>
+                    <span>{t("settings.vaultAccess.alwaysAllowProject")}</span>
                   </>
                 }
                 items={others().map((p) => ({ value: str(p.id), label: str(p.name) }))}
@@ -329,7 +334,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
         </Show>
         <Show when={isLogin()}>
           <li>
-            <TokenField id="vt-ad" name="Fill only on" domains placeholder={loginAnywhereOn() ? "Anywhere" : "Any of its websites"} help={loginAnywhereOn() ? "Leave empty for any website, app or job. Add websites to allow only those." : "Leave empty to fill on this login's saved websites. Add websites to limit it further."} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
+            <TokenField id="vt-ad" name={t("settings.vaultAccess.fillOnly")} domains placeholder={loginAnywhereOn() ? t("settings.vaultAccess.anywhere") : t("settings.vaultAccess.anyWebsites")} help={loginAnywhereOn() ? t("settings.vaultAccess.fillOnlyAnywhereHelp") : t("settings.vaultAccess.fillOnlySavedHelp")} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
           </li>
         </Show>
       </ul>
@@ -339,9 +344,9 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
       </p>
       <Confirm
         open={unsetting()}
-        title="Reset to source default?"
-        lead={agentWritesOn() ? "Also clears Home access, project access and website limits." : "Also clears project access and website limits."}
-        ok="Reset"
+        title={t("settings.vaultAccess.resetSourceDefault2")}
+        lead={agentWritesOn() ? t("settings.vaultAccess.alsoClearsHomeAccessProject") : t("settings.vaultAccess.loginsProjectAccessAllowedWebsites")}
+        ok={t("settingsInline.settings.reset")}
         onOk={() => (setUnsetting(false), void clear())}
         onCancel={() => setUnsetting(false)}
       />
@@ -376,7 +381,7 @@ export function ProjectCards(props: { project: Row }): JSX.Element {
   return (
     <Show when={cards().length}>
       <section class="pjs2 vt-pj" aria-labelledby="pj-vc" data-vault="project">
-        <h2 id="pj-vc">Cards</h2>
+        <h2 id="pj-vc">{t("settings.vaultList.cards")}</h2>
         <ul class="us-rows vt-set vt-grants">
           <PausedRow when={waits()} />
           <For each={cards()} keyed={(e) => e.name}>
@@ -386,7 +391,7 @@ export function ProjectCards(props: { project: Row }): JSX.Element {
                 const project = id();
                 void write((p) => withProject(p, project, (g) => ({ ...g, ...part })));
               };
-              return <Grant id={`vt-pj-${e().name}`} name={entryTitle(e())} use="card use" line={<ItemFacts e={e()} />} card grant={now().projects[id()] ?? ASKS} data={{ "data-secret": e().name }} fault={why()} onChange={set} />;
+              return <Grant id={`vt-pj-${e().name}`} name={entryTitle(e())} use={t("settings.vaultAccess.cardUse")} line={<ItemFacts e={e()} />} card grant={now().projects[id()] ?? ASKS} data={{ "data-secret": e().name }} fault={why()} onChange={set} />;
             }}
           </For>
         </ul>

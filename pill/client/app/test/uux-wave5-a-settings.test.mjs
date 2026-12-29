@@ -11,10 +11,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), {}, AS_MARKUP);
 const settings = read("settings/Settings.tsx");
 const form = read("settings/Form.tsx");
 const parts = read("settings/DetailParts.tsx");
@@ -119,7 +119,7 @@ test("Settings 2: the page, the section, the rows: a name over a hairline, flat 
   assert.match(ledger, /\.us-row-e \{[^}]*max-width: var\(--u-row-e-cap\);/, "a row's end by the kit's one 62% (unified.css)");
   assert.doesNotMatch(css, /--u-row-e-cap\s*:/, "the token never said again in settings2.css");
   // The token is said on unified.css's :root, which main.tsx loads before settings2.css.
-  const main = readFileSync(resolve(SRC, "main.tsx"), "utf8");
+  const main = asEnglish(readFileSync(resolve(SRC, "main.tsx"), "utf8"), {}, AS_MARKUP);
   const at = (f) => main.indexOf(`import "./design/${f}";`);
   assert.ok(at("unified.css") >= 0 && at("unified.css") < at("settings2.css"), "unified.css loads before settings2.css");
   assert.match(ledger, /\.us-rows > li \+ li \{\s*border-top: 1px solid var\(--u-rule\);/);
@@ -155,7 +155,7 @@ test("Settings 2: the controls: a text in a sheet, a choice on the native select
   assert.match(text, /if \(no\) setWrong\(no\);\s*else setOpen\(false\);/, "refused: the sheet stays open and says it");
   // A choice is the app's native select (ruling 41); a row's refused write goes back and says it in a toast.
   assert.match(fn(form, "LChoice"), /<Select class=\{busy\(\) \? "us-wait" : undefined\} aria-labelledby=\{id\} value=\{value\(\)\} options=\{props\.options\} placeholder=\{props\.none\} fault=\{props\.fault\}/);
-  assert.match(form, /function rowWrite\(fallback: string\) \{[\s\S]*?if \(no\) toast\(\{ text: no, tone: "fault" \}\);[\s\S]*?toast\(\{ text: "Couldn't reach your hub\. Try again\.", tone: "fault" \}\);/);
+  assert.match(form, /function rowWrite\(fallback: \(\) => string\) \{[\s\S]*?if \(no\) toast\(\{ text: no, tone: "fault" \}\);[\s\S]*?toast\(\{ text: "Couldn't reach your hub\. Try again\.", tone: "fault" \}\);/);
   const long = fn(form, "LLongChoice");
   assert.match(long, /<KitSearch label=\{props\.search\}/);
   assert.match(long, /No match/);
@@ -259,7 +259,7 @@ test("Settings 4: Auto-settle: Off, the presets, a saved amount in its place by 
   assert.equal(words(45 * 60_000), "45 minutes");
   assert.equal(words(2 * 3_600_000), "2 hours");
   assert.equal(words(10 * 86_400_000), "10 days");
-  assert.match(fn(settings, "settleWords"), /const word = u === "days" \? "day" : u === "hours" \? "hour" : "minute";/);
+  assert.match(fn(settings, "settleWords"), /return amountWords\(n, u\);/);
   const opts = fn(settings, "settleOptions");
   assert.match(opts, /presets\.findIndex\(\(o\) => o\.value !== "" && Number\(o\.value\) > saved\)/, "in its place by length");
   assert.match(opts, /\{ value: "custom", name: "Custom" \}/);
@@ -288,7 +288,7 @@ test("Settings 4: Snooze intervals are a list and a page each; Reset and Remove 
   assert.match(page, /lead="What is already snoozed keeps its time\."/);
   assert.match(page, /toast\(`\$\{label\} removed`\)/);
   // When an interval wakes, compiled from the source and run.
-  const wakes = new Function("pad2", `const WEEKDAY_NAMES = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]; return ${fn(settings, "wakesWords").replace(/^export /, "").replace(/\(p: SnoozePresetSpec\): string/, "(p)")}`)((n) => String(n).padStart(2, "0"));
+  const wakes = new Function("pad2", `const WEEKDAY_NAMES = () => ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"]; ${fn(settings, "amountWords").replace(/\(n: number, unit: string\): string/, "(n, unit)")} return ${fn(settings, "wakesWords").replace(/^export /, "").replace(/\(p: SnoozePresetSpec\): string/, "(p)")}`)((n) => String(n).padStart(2, "0"));
   assert.equal(wakes({ kind: "relative", amount: 1, unit: "hours" }), "In 1 hour");
   assert.equal(wakes({ kind: "relative", amount: 3, unit: "days" }), "In 3 days");
   assert.equal(wakes({ kind: "today", hour: 18, minute: 0 }), "Today at 18:00");
@@ -589,7 +589,7 @@ test("P2-4 to P2-8: wide pages, toasts over the window, the phone's whole-row ch
   assert.match(memory, /export const memorySays = \(\): string => \(notSent\(\) > 0 \? `\$\{notSent\(\)\} not sent` : indexWord\(recallNow\(\)\)\);/);
   assert.match(memory, /export const memoryWaits = \(\): number => \(notSent\(\) > 0 \? 1 : 0\);/);
   assert.match(memory, /^const \[told, setTold\] = createSignal<Told \| null>\(null, \{ ownedWrite: true \}\);/m, "module state, not the page's");
-  assert.match(memory, /value=\{notSent\(\) \? `\$\{notSent\(\)\} not sent` : count\(uploaded\(\), "session"\)\} fault=\{notSent\(\) > 0\}/);
+  assert.match(memory, /value=\{notSent\(\) \? `\$\{notSent\(\)\} not sent` : uploaded\(\) === 1 \? `\$\{uploaded\(\)\} session` : `\$\{uploaded\(\)\} sessions`\} fault=\{notSent\(\) > 0\}/);
   assert.match(settings, /says: memorySays, waits: memoryWaits/);
   const word = new Function("str", "lagWords", `${fn(memory, "indexWord").replace(/^export /, "").replace("(r: Row): string", "(r)")}; return indexWord;`)((v) => (v == null ? "" : String(v)), (s) => `${Math.round(s / 60)} min`);
   assert.equal(word({}), "Checking");
@@ -626,7 +626,7 @@ test("M4: a section's phone row leads with a plus only when its action says it a
   // So every section's own "Add …" and "New …" says it.
   const missed = [];
   for (const f of readdirSync(SRC, { recursive: true }).filter((n) => n.endsWith(".tsx"))) {
-    const text = readFileSync(join(SRC, f), "utf8");
+    const text = asEnglish(readFileSync(join(SRC, f), "utf8"), {}, AS_MARKUP);
     for (const m of text.matchAll(/<LSection\b[^\n]*?action=\{[^\n]*?label: "((?:Add|New)\b[^"]*)"([^\n]*)/g)) if (!/\badd: true/.test(m[2])) missed.push(`${f}: ${m[1]}`);
   }
   assert.deepEqual(missed, []);

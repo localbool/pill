@@ -3,6 +3,7 @@
 
 import { createSignal } from "solid-js";
 import { scrollWithin } from "../shell/scrollWithin";
+import { said } from "./findWords";
 
 /**
  * The line being looked for now, by its name; "" when none is. A page that holds it folded away opens what it is in,
@@ -16,7 +17,7 @@ const over = (words: string) => void setRevealing((now) => (now === words ? "" :
  * Brings a line of the open settings into view and marks it a moment, once it is drawn. It first waits a beat, so
  * the tab a search opened has replaced the one it was on, then looks for up to three seconds while the tab loads.
  * `words`: what the line is found by (`data-find`), its English name, whatever language it is drawn in; a line that has
- * none is found by the words it shows. `or`: the line it lands on while its own is not drawn. `focus`: the line's control
+ * none is found by the words it shows, in that language or in English. `or`: the line it lands on while its own is not drawn. `focus`: the line's control
  * takes the keyboard too.
  */
 export function reveal(words: string, root: string, opts: { or?: string; focus?: boolean } = {}): void {
@@ -31,9 +32,12 @@ function look(words: string, root: string, opts: { or?: string; focus?: boolean 
   const shownIn = (sel: string) => [...document.querySelectorAll<HTMLElement>(`${root} :is(${sel})`)].filter((e) => !e.closest(".pfn") && e.getClientRects().length > 0);
   const exact = (name: string) => shownIn("h1,h2,h3,b,label,legend,.ilb span,.rl-info b,button,dt,th,.tnm,.us-row-n,.u-row-n,.pjr-n>span").find((e) => (e.textContent ?? "").trim().toLowerCase() === name);
   const marked = (key: string) => shownIn("[data-find]").find((e) => e.dataset.find!.toLowerCase() === key);
-  const el = marked(q) ?? exact(q) ??
-    shownIn("h2,h3,b,.ilb span,.tnm,.us-row-n,.u-row-n").find((e) => (e.textContent ?? "").toLowerCase().includes(q)) ??
-    (opts.or ? (marked(opts.or.toLowerCase()) ?? exact(opts.or.toLowerCase())) : undefined);
+  const named = (name: string) => marked(name.toLowerCase()) ?? exact(said(name).toLowerCase()) ?? exact(name.toLowerCase());
+  const shown = said(words).toLowerCase();
+  const el =
+    named(words) ??
+    shownIn("h2,h3,b,.ilb span,.tnm,.us-row-n,.u-row-n").find((e) => [shown, q].some((name) => (e.textContent ?? "").toLowerCase().includes(name))) ??
+    (opts.or ? named(opts.or) : undefined);
   if (!el) {
     if (tries > 0) setTimeout(() => look(words, root, opts, tries - 1), 50);
     else over(words);

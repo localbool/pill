@@ -16,6 +16,9 @@ import { RETRY_MS } from "./stopping";
 import type { SendFn } from "./stopping";
 import { useClamp } from "./useClamp";
 import { useParked, whileShown } from "./parked";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 let made = 0;
 
@@ -70,12 +73,12 @@ function Warm(props: { base: number; now?: () => number }): JSX.Element {
       when={!left().expired}
       fallback={
         <p class="cns-warm q" data-warm="expired">
-          Session expired
+          {say("thread.consult.expired")}
         </p>
       }
     >
       <p class="cns-warm q" data-warm="">
-        <span>Warm session</span>
+        <span>{say("thread.consult.warm")}</span>
         <span class="sr">, </span>
         <span class="num">{left().left}</span>
       </p>
@@ -86,11 +89,11 @@ function Warm(props: { base: number; now?: () => number }): JSX.Element {
 /** How an earlier turn ended, as one token: `Done 2.4 s`, `Paused 4.1 s`, `Failed`, `Timed out`. */
 function turnEnd(t: ConsultTurn): string {
   const took = formatDuration(t.durationMs);
-  if (t.state === "done") return took ? `Done ${took}` : "Done";
-  if (t.state === "paused") return took ? `Paused ${took}` : "Paused";
-  if (t.state === "failed") return "Failed";
-  if (t.state === "timed_out") return "Timed out";
-  return "Running";
+  if (t.state === "done") return took ? say("thread.consult.doneIn", { time: took }) : say("threadBoot.note.state.done");
+  if (t.state === "paused") return took ? say("thread.consult.pausedAfter", { time: took }) : say("threadBoot.note.state.paused");
+  if (t.state === "failed") return say("threadBoot.note.state.failed");
+  if (t.state === "timed_out") return say("threadBoot.note.state.timedOut");
+  return say("threadBoot.note.state.running");
 }
 
 /** The answer's words as paragraphs, kept as written (no markup read into them). */
@@ -112,7 +115,7 @@ export function ConsultCard(props: {
 }): JSX.Element {
   const id = `cns${(++made).toString(36)}`;
   const b = () => props.block;
-  const model = () => props.modelName?.trim() || modelLabel(b().model) || "another model";
+  const model = () => props.modelName?.trim() || modelLabel(b().model) || say("thread.consult.anotherModel");
   const running = () => b().state === "running";
   const paused = () => b().state === "paused";
   const failed = () => b().state === "failed" || b().state === "timed_out";
@@ -128,40 +131,44 @@ export function ConsultCard(props: {
   const a = useClamp(aOpen, () => setAOpen(true));
   const why = () => {
     // Only a consult that was waited on was gone on without; one that was not, simply had no answer.
-    const on = b().blocking ? ". Went on without it" : "";
-    if (b().state === "timed_out") return `No answer in ${b().durationMs ? formatWait(b().durationMs) : "time"}${on}`;
+    const on = b().blocking;
+    if (b().state === "timed_out") {
+      if (!b().durationMs) return on ? say("thread.consult.noAnswerInTimeWentOn") : say("thread.consult.noAnswerInTime");
+      const time = formatWait(b().durationMs);
+      return on ? say("thread.consult.noAnswerInWentOn", { time }) : say("thread.consult.noAnswerIn", { time });
+    }
     const plain = plainError(b().error);
-    return plain ? `${model()} could not answer. ${plain}` : `${model()} could not answer this time`;
+    return plain ? say("thread.consult.couldNotWhy", { model: model(), why: plain }) : say("thread.consult.couldNot", { model: model() });
   };
   return (
-    <div class="cns" role="group" aria-label={`A second opinion from ${model()}`} data-state={b().state}>
+    <div class="cns" role="group" aria-label={say("thread.consult.from", { model: model() })} data-state={b().state}>
       <p class="cns-h">
         <Show when={b().harness} fallback={<Ic i="i-bubble" class="ic s" />}>
           <Pg harness={b().harness} />
         </Show>
         <span class="cns-w">
-          <span class="q">{running() ? "Consulting" : paused() ? "Paused" : "Consulted"}</span>
+          <span class="q">{running() ? say("thread.consult.consulting") : paused() ? say("threadBoot.note.state.paused") : say("thread.consult.consulted")}</span>
           <span class="sr"> </span>
           <b>{model()}</b>
           <Show when={b().effort}>
             <span class="sr">, </span>
-            <span class="cns-k">{b().effort}<span class="sr"> effort</span></span>
+            <span class="cns-k">{b().effort}<span class="sr"> {say("thread.consult.effort")}</span></span>
           </Show>
           <Show when={b().roleName}>
             <span class="sr">, </span>
-            <span class="cns-k"><span class="sr">as </span>{cap(b().roleName!)}</span>
+            <span class="cns-k"><span class="sr">{say("thread.consult.as")} </span>{cap(b().roleName!)}</span>
           </Show>
           <Show when={b().turn > 1}>
             <span class="sr">, </span>
-            <span class="cns-turn cns-k num">Turn {b().turn}</span>
+            <span class="cns-turn cns-k num">{say("thread.consult.turn", { n: String(b().turn) })}</span>
           </Show>
           <Show when={b().readOnly}>
             <span class="sr">, </span>
-            <span class="cns-ro cns-k">Read-only</span>
+            <span class="cns-ro cns-k">{say("thread.consult.readOnly")}</span>
           </Show>
           <Show when={running() && !b().blocking && !props.inMindCard}>
             <span class="sr">, </span>
-            <span class="cns-bg q">Background</span>
+            <span class="cns-bg q">{say("thread.consult.background")}</span>
           </Show>
         </span>
         {/* Never a live region: the column holds none (live-regions.test.mjs); the timer says nothing on its own. */}
@@ -175,34 +182,34 @@ export function ConsultCard(props: {
         </Show>
         <Show when={b().state === "done" && formatDuration(b().durationMs)}>
           <span class="cns-t q num">
-            <span class="sr">Took </span>
+            <span class="sr">{say("thread.consult.took")} </span>
             {formatDuration(b().durationMs)}
           </span>
         </Show>
         {/* Paused: the head's word says so; here only how long it ran. */}
         <Show when={paused() && formatDuration(b().durationMs)}>
           <span class="cns-t q num">
-            <span class="sr">Ran </span>
+            <span class="sr">{say("thread.consult.ran")} </span>
             {formatDuration(b().durationMs)}
           </span>
         </Show>
         <Show when={failed()}>
           <span class="cns-t bad">
             <Ic i="i-fault" class="ic fi" />
-            {b().state === "timed_out" ? "Timed out" : "Failed"}
+            {b().state === "timed_out" ? say("threadBoot.note.state.timedOut") : say("threadBoot.note.state.failed")}
           </span>
         </Show>
       </p>
       <Show when={history().length > 0}>
         <button type="button" class="lk cns-more cns-hm" aria-expanded={hOpen() ? "true" : "false"} aria-controls={`${id}-h`} onClick={() => setHOpen((v) => !v)}>
-          {hOpen() ? "Hide earlier turns" : history().length === 1 ? "1 earlier turn" : `${history().length} earlier turns`}
+          {hOpen() ? say("thread.consult.hideEarlier") : history().length === 1 ? say("thread.consult.earlier.one") : say("thread.consult.earlier.many", { n: String(history().length) })}
         </button>
         <ol class="cns-hist" id={`${id}-h`} hidden={!hOpen()}>
           <For each={history()} keyed={(t) => t.turn}>
             {(t) => (
               <li class="cns-ht">
                 <p class="cns-hh q">
-                  <span>Turn {t().turn}</span>
+                  <span>{say("thread.consult.turn", { n: String(t().turn) })}</span>
                   <span class="sr">, </span>
                   <span class="num">{turnEnd(t())}</span>
                 </p>
@@ -211,7 +218,7 @@ export function ConsultCard(props: {
                   {(said) => <div class="cns-ha">{props.renderAnswer ? props.renderAnswer(said()) : <Paragraphs text={said()} />}</div>}
                 </Show>
                 <Show when={t().state === "failed" || t().state === "timed_out"}>
-                  <p class="cns-he q">{t().state === "timed_out" ? "No answer in time" : (plainError(t().error) ?? "No answer")}</p>
+                  <p class="cns-he q">{t().state === "timed_out" ? say("thread.consult.noAnswerInTime") : (plainError(t().error) ?? say("thread.consult.noAnswer"))}</p>
                 </Show>
               </li>
             )}
@@ -223,7 +230,7 @@ export function ConsultCard(props: {
       </p>
       <Show when={q.long() || qOpen()}>
         <button type="button" class="lk cns-more" aria-expanded={qOpen() ? "true" : "false"} aria-controls={`${id}-q`} onClick={() => setQOpen((v) => !v)}>
-          {qOpen() ? "Show less" : "Show full question"}
+          {qOpen() ? say("thread.note.showLess") : say("thread.consult.fullQuestion")}
         </button>
       </Show>
       <Show when={answer()}>
@@ -232,7 +239,7 @@ export function ConsultCard(props: {
         </div>
         <Show when={a.long() || aOpen()}>
           <button type="button" class="lk cns-more" aria-expanded={aOpen() ? "true" : "false"} aria-controls={`${id}-a`} onClick={() => setAOpen((v) => !v)}>
-            {aOpen() ? "Show less" : "Show full answer"}
+            {aOpen() ? say("thread.note.showLess") : say("thread.consult.fullAnswer")}
           </button>
         </Show>
       </Show>
@@ -260,7 +267,7 @@ export function ConsultControls(props: {
   /** Said when the hub refuses (or the press could not go): the app's words, never the hub's. */
   onRefused: (words: string) => void;
 }): JSX.Element {
-  const model = () => props.modelName?.trim() || modelLabel(props.block.model) || "another model";
+  const model = () => props.modelName?.trim() || modelLabel(props.block.model) || say("thread.consult.anotherModel");
   const [pausing, setPausing] = createSignal(false, { ownedWrite: true });
   const [stopping, setStopping] = createSignal(false, { ownedWrite: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -314,22 +321,22 @@ export function ConsultControls(props: {
       <button
         type="button"
         class="btn mc-pause"
-        aria-label={`${pausing() ? "Pausing" : "Pause"} second opinion from ${model()}`}
+        aria-label={pausing() ? say("thread.consult.pausingOf", { model: model() }) : say("thread.consult.pauseOf", { model: model() })}
         disabled={busy()}
         aria-busy={pausing() ? "true" : undefined}
-        onClick={() => press("consult.pause", setPausing, "Could not pause the second opinion")}
+        onClick={() => press("consult.pause", setPausing, say("thread.consult.notPaused"))}
       >
-        {pausing() ? "Pausing" : "Pause"}
+        {pausing() ? say("thread.consult.pausing") : say("thread.consult.pause")}
       </button>
       <button
         type="button"
         class="btn mc-stop"
-        aria-label={`${stopping() ? "Stopping" : "Stop"} second opinion from ${model()}`}
+        aria-label={stopping() ? say("thread.consult.stoppingOf", { model: model() }) : say("thread.consult.stopOf", { model: model() })}
         disabled={busy()}
         aria-busy={stopping() ? "true" : undefined}
-        onClick={() => press("consult.cancel", setStopping, "Could not stop the second opinion")}
+        onClick={() => press("consult.cancel", setStopping, say("thread.consult.notStopped"))}
       >
-        {stopping() ? "Stopping" : "Stop"}
+        {stopping() ? say("threadBoot.note.state.stopping") : say("thread.note.stop")}
       </button>
     </>
   );

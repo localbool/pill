@@ -40,10 +40,10 @@ const COMMANDS = {
 };
 const commandsOf = (src) => [...new Set([...src.matchAll(/"((?:device|token|workspace|harness|account|api_provider|pill_router|dictation|reach|places|node|fleet)\.[a-z_]+)"/g)].map((m) => m[1]))].sort();
 
-test("each file still sends every command it sent before; Devices adds device.rename, Models the two that moved from the window (Install, Default model) harness.set_model and harness.set (Behavior)", () => {
+test("each file still sends every command it sent before; Devices adds device.rename and device.set_node, Models the two that moved from the window (Install, Default model) harness.set_model and harness.set (Behavior)", () => {
   // pill-router's page and its connect page put harnesses on it and take them off (`harness.set_auth`, #39412;
   // `harness.set_sources` for one on several sources).
-  const added = { Devices: ["device.rename"], Harnesses: ["harness.add", "harness.set", "harness.set_model", "workspace.set_default_model"], PillRouter: ["harness.set_auth", "harness.set_sources"] };
+  const added = { Devices: ["device.rename", "device.set_node"], Harnesses: ["harness.add", "harness.set", "harness.set_model", "workspace.set_default_model"], PillRouter: ["harness.set_auth", "harness.set_sources"] };
   for (const f of FILES) assert.deepEqual(commandsOf(tsx[f]), [...COMMANDS[f], ...(added[f] ?? [])].sort(), f);
 });
 
@@ -146,7 +146,7 @@ test("the words the owner named stay: Devices' ways, its buttons, the relay's ow
 test("Access, the first kind: each row holds at once, some asks which first, a loss asks first and then forces", () => {
   const R = tsx.Reach;
   assert.match(R, /export function ReachSection\(props: \{ target: ReachTarget; row: Row; name: string \}\)/);
-  for (const words of ['name="Projects"', 'name="Except"', 'name="Which projects"', 'name="Which compartments"', "name={PERSONAL}", 'name="Which threads"', 'name="Channels"', '"All projects"', '"Some projects"', '"Compartments"', '"All threads"', '"Some threads"', "Done", "No match"]) {
+  for (const words of ['name="Projects"', 'name="Except"', 'name="Which projects"', 'name="Which compartments"', "name={PERSONAL()}", 'name="Which threads"', 'name="Channels"', '"All projects"', '"Some projects"', '"Compartments"', '"All threads"', '"Some threads"', "Done", "No match"]) {
     assert.ok(R.includes(words), `Access: ${words}`);
   }
   // Each change is sent as it is made; refused for what stands on the thing, it asks, and its yes forces.
@@ -323,7 +323,7 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 });
 
 /** `since` and the `ago` it hands over to from a minute on, as the app has them. */
-const [{ since, saysDate, lastSince }, { ago }, { ruleUse }, { localeReadBy }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current"]);
+const [{ since, saysDate, lastSince, agoWithin }, { ago }, { ruleUse }, { localeNow, localeReadBy }, { dayWords: dayIn, timeWords }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current", "i18n/timeWords"]);
 
 /** What is read while the app speaks `locale`. */
 const speaking = (locale, read) => {
@@ -339,8 +339,8 @@ const speaking = (locale, read) => {
 const deviceSays = () => {
   const state = read("settings/deviceState.ts");
   const body = `${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
-  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("ago", "saysDate", js)(ago, saysDate);
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, mayBeMachine, linkableMachines, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("ago", "saysDate", "localeNow", "dayIn", "timeWords", js)(ago, saysDate, localeNow, dayIn, timeWords);
 };
 
 test("how long ago in Settings: the seconds of the first minute, then the words every other screen says", () => {
@@ -416,7 +416,7 @@ test("Settings' times in Chinese: the first minute's seconds, and a date beside 
 const moreLabel = () => {
   const { runsOf, deviceActivityOf } = deviceSays();
   const js = ts.transpileModule(tsx.Devices.match(/export function deviceMoreLabel[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("runsOf", "deviceActivityOf", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf, deviceActivityOf);
+  return new Function("runsOf", "deviceActivityOf", "agoWithin", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf, deviceActivityOf, agoWithin);
 };
 
 test("a device's More is called by its name and what it runs, so two of one name are told apart", () => {
@@ -473,8 +473,8 @@ test("a device's own page: how long ago over the moment in full, and from a week
   // In Chinese too: how long ago is never taken for the date.
   for (const [locale, min, days] of [["zh-CN", "14 分钟前", "6 天前"], ["zh-TW", "14 分鐘前", "6 天前"]])
     speaking(locale, () => {
-      for (const [ms, text, full] of [[14 * MIN, min, "27 Dec 2026, 11:20"], [7 * D - MIN, days, "20 Dec 2026, 11:35"]]) assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
-      assert.deepEqual(gone(14 * D), { active: false, text: "13 Dec 2026, 11:34" });
+      for (const [ms, text, full] of [[14 * MIN, min, "2026年12月27日 11:20"], [7 * D - MIN, days, "2026年12月20日 11:35"]]) assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
+      assert.deepEqual(gone(14 * D), { active: false, text: "2026年12月13日 11:34" });
     });
   assert.deepEqual(page({ id: "a", last_seen: now }, true, now, true), { active: true, text: "Active now" });
   assert.deepEqual(page({ id: "a", connected: true, last_seen: now - 14 * D }, false, now, true), { active: true, text: "Active now" });
@@ -590,6 +590,156 @@ test("a hub that does not say it keeps when devices were last active: what this 
   for (const f of ["Devices.tsx", "Notifications.tsx"]) assert.doesNotMatch(read(`settings/${f}`), /\.(last_seen|connected)\b/, `${f} reads neither by itself`);
 });
 
+test("a device's Machine: which may be chosen, by whom, and only on a hub that keeps it", () => {
+  const { linkableMachines, mayBeMachine } = deviceSays();
+  const nodes = [
+    { id: "mini", name: "Mac mini" },
+    { id: "air", name: "Air" },
+    { id: "gone", name: "Old Mac", revoked: true },
+    { id: "boat", name: "bt-1f2e", sandbox: "sbx_1" },
+    { id: "srv", name: "Server", agent_managed: { integration_id: "aws" } },
+  ];
+  assert.deepEqual(linkableMachines(nodes, "").map((n) => n.id), ["air", "mini"], "paired machines alone, by name");
+  assert.deepEqual(linkableMachines(nodes, "mini").map((n) => n.id), ["air", "mini"]);
+  assert.deepEqual(linkableMachines(nodes, "srv").map((n) => n.id), ["air", "mini", "srv"], "the one it is linked to stays listed");
+  const row = tsx.Devices.match(/function MachineRow[\s\S]*?\n\}/)[0];
+  // A phone or a tablet is no machine: its row is there only while it is linked, to be taken away.
+  assert.match(row, /<Show when=\{deviceNodeOffered\(\) && \(!!linked\(\) \|\| \(mayBeMachine\(props\.d\) && machines\(\)\.length > 0\)\)\}>/);
+  for (const os of ["iOS 26", "iPadOS 26.1", "Android 16", "iOS"]) assert.equal(mayBeMachine({ os }), false, os);
+  for (const os of ["macOS 26", "Ubuntu 24.04", "Windows 11", "", undefined, "iOSish"]) assert.equal(mayBeMachine({ os }), true, String(os));
+  assert.match(row, /const mayChoose = \(\) => props\.mine \|\| me\(\)\?\.role === "owner";/);
+  assert.match(row, /run\("device\.set_node", \{ device: str\(props\.d\.id\), node: node \|\| null \}\)/);
+  // The sheet closes on the press, the row says the pick at once, and a refusal is a toast: nothing waits in the sheet.
+  assert.match(row, /if \(busy\(\)\) return;\s*setOpen\(false\);\s*if \(node === linked\(\)\) return;\s*setChosen\(\{ node, rev: Infinity \}\);/);
+  assert.match(row, /setChosen\(a\.ok \? \{ node, rev: a\.rev \} : null\);\s*if \(!a\.ok\) toast\(\{ text: a\.why, tone: "fault" \}\);/);
+  assert.doesNotMatch(row, /<Why\b/);
+  // The machines are read with the devices, by the page: none is named "A machine" while they are on their way.
+  assert.match(row, /\(props\.loaded \? "A machine" : ""\)/);
+  assert.doesNotMatch(row, /useRows/);
+  assert.match(tsx.Devices.match(/function DevicePage[\s\S]*?\n\}/)[0], /const d = useDevicesData\(\);\s*const nodes = useRowsLoaded\("node", /);
+  assert.match(tsx.Devices, /<MachineRow d=\{x\(\)!\} mine=\{own\(\)\} nodes=\{nodes\.rows\(\)\} loaded=\{nodes\.loaded\(\)\} \/>\s*<Show when=\{activityKept\(\)\}>\s*<li>\s*<LRow name="Last active"/, "above Last active");
+  assert.doesNotMatch(row, /[>"`](Node|Nodes)\b/, "a machine, never a node");
+  // Offered only where the hub said both: it knows the command, and shows when devices were last active.
+  assert.match(read("features.ts"), /export const deviceNodeOffered = \(\): boolean => hasFeature\("device_last_active"\) && status\(\)\?\.features\?\.includes\(DEVICE_NODE_LINK_FEATURE\) === true;/);
+  const wire = readFileSync(resolve(SRC, "../../../crates/proto/src/client.rs"), "utf8");
+  const word = wire.match(/DEVICE_NODE_LINK_FEATURE: &str = "([^"]+)"/)[1];
+  assert.equal(read("features.ts").match(/DEVICE_NODE_LINK_FEATURE = "([^"]+)"/)[1], word, "the hub's own word");
+  // The hub answers with the frames' features both sides named: one this client never says is never said to it.
+  const frames = readFileSync(resolve(SRC, "../../sync/src/frames.ts"), "utf8");
+  assert.equal(frames.match(/DEVICE_NODE_LINK = "([^"]+)"/)[1], word);
+  assert.match(frames, /export const FEATURES: readonly string\[\] = \[[^\]]*\bDEVICE_NODE_LINK\b[^\]]*\];/, "said in the hello");
+});
+
+test("the desktop app's screen is linked to its machine once, and never again after it was", () => {
+  const src = read("shell/deviceNode.ts");
+  const linkStep = new Function(ts.transpileModule(`${STR}\n${src.match(/export function linkStep[\s\S]*?\n\}/)[0].replace("export ", "")}\nreturn linkStep;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)();
+  const [device, node] = [{ id: "dev" }, { id: "nod" }];
+  assert.equal(linkStep(device, node, false), "link");
+  assert.equal(linkStep(device, node, true), "", "tried before, or its member took it away");
+  assert.equal(linkStep({ ...device, node: "nod" }, node, false), "keep", "linked as it was paired: known, so taken away it stays away");
+  assert.equal(linkStep({ ...device, node: "other" }, node, false), "keep", "its member's own choice");
+  for (const [d, n] of [[undefined, node], [null, node], [{ ...device, revoked: true }, node], [device, undefined], [device, null], [device, { ...node, revoked: true }], [device, { ...node, sandbox: "sbx" }]]) assert.equal(linkStep(d, n, false), "");
+  assert.match(src, /desktopMode\(\) !== "local"/, "never connected to another device's Pill");
+  assert.match(read("App.tsx"), /"__pillHere" in globalThis && import\("\.\/shell\/deviceNode"\)/, "fetched by the desktop app alone");
+});
+
+/** `linkThisDevice` as the desktop app starts it, over a stand-in of the sync: what it sends, and what it keeps. */
+async function desktopApp({ caughtUp = false, device = { id: "dev" }, node = { id: "nod" }, answer = { ok: true }, kept = {} } = {}) {
+  const at = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
+  const solid = await import(at);
+  const held = new Map(Object.entries(kept));
+  const [status, setStatus] = solid.createSignal({ caughtUp, device: "dev" }, { ownedWrite: true });
+  const [rows, setRows] = solid.createSignal({ device, node }, { ownedWrite: true });
+  const sent = [];
+  globalThis.__deviceNode = { status, useRow: (kind, id) => () => (id() ? rows()[kind] : undefined), send: (name, args) => (sent.push([name, args]), { answer: Promise.resolve().then(() => (typeof answer === "function" ? answer() : answer)) }) };
+  globalThis.localStorage = { getItem: (k) => held.get(k) ?? null, setItem: (k, v) => void held.set(k, v) };
+  const [{ linkThisDevice }] = await loadMany(["shell/deviceNode"], {
+    "solid-js": `import { createEffect, createRoot, runWithOwner } from "${at}";`,
+    "../features": "const deviceNodeOffered = () => true;",
+    "../settings/integrations/api": "const hereMachine = () => 'nod';",
+    "../settings/deviceState": "const selfDevice = () => globalThis.__deviceNode.status().device;",
+    "../sync": "const { send, status, useRow } = globalThis.__deviceNode;",
+    "../ui": "const str = (v) => (typeof v === 'string' ? v : '');",
+    "./workspace": "const desktopMode = () => 'local';",
+  });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) solid.flush(), await new Promise((r) => setTimeout(r, 0));
+  };
+  linkThisDevice();
+  await settle();
+  return { sent, held, settle, setStatus, setRows };
+}
+const LINK = [["device.set_node", { device: "dev", node: "nod" }]];
+const TRIED = "pill.device-node.dev.nod";
+
+test("the desktop app links its screen only once caught up: a copy kept from before never undoes what its member chose since", async () => {
+  const storage = globalThis.localStorage;
+  try {
+    // The copy still says no machine: another screen linked it to one, or this machine lost its access, meanwhile.
+    for (const now of [{ device: { id: "dev", node: "other" }, node: { id: "nod" } }, { device: { id: "dev" }, node: { id: "nod", revoked: true } }]) {
+      const app = await desktopApp();
+      assert.deepEqual(app.sent, [], "nothing is sent by a copy that is behind");
+      app.setRows(now);
+      app.setStatus({ caughtUp: true, device: "dev" });
+      await app.settle();
+      assert.deepEqual(app.sent, [], "nor once it has the choice");
+      assert.equal(app.held.has(TRIED), !!now.device.node, "which stands, taken away again too");
+    }
+    const app = await desktopApp();
+    app.setStatus({ caughtUp: true, device: "dev" });
+    await app.settle();
+    assert.deepEqual(app.sent, LINK, "caught up and still on none, it is linked");
+    // The line drops and catches up again: once a start.
+    app.setStatus({ caughtUp: false, device: "dev" });
+    await app.settle();
+    app.setStatus({ caughtUp: true, device: "dev" });
+    await app.settle();
+    assert.deepEqual(app.sent, LINK);
+  } finally {
+    globalThis.localStorage = storage;
+    delete globalThis.__deviceNode;
+  }
+});
+
+test("a link the hub could not make just then is asked for again at the next start; one made, or refused for good, never", async () => {
+  const storage = globalThis.localStorage;
+  const refused = (why) => ({ ok: false, rejected: { why }, reason: why });
+  try {
+    for (const [what, answer, settled] of [
+      ["ok", { ok: true }, true],
+      ["not_allowed", refused("not_allowed"), true],
+      ["invalid", refused("invalid"), true],
+      ["not_found", refused("not_found"), true],
+      ["failed (its disk is full)", refused("failed"), false],
+      ["full", refused("full"), false],
+      ["conflict (frozen for its move)", refused("conflict"), false],
+      ["a refusal with no reason", { ok: false }, false],
+      ["an answer that was lost", () => Promise.reject(new Error("the line closed")), false],
+    ]) {
+      const first = await desktopApp({ caughtUp: true, answer });
+      assert.deepEqual([first.sent, first.held.has(TRIED)], [LINK, settled], what);
+      // The next start, with what the last one kept.
+      const next = await desktopApp({ caughtUp: true, kept: Object.fromEntries(first.held) });
+      assert.deepEqual(next.sent, settled ? [] : LINK, `${what}: the next start`);
+    }
+  } finally {
+    globalThis.localStorage = storage;
+    delete globalThis.__deviceNode;
+  }
+});
+
+test("Settings' search finds a device by its name and what it runs: \"mac\" is no iPhone, though it may be linked to a machine", async () => {
+  const [{ wordsFound }] = await loadMany(["settings/find"]);
+  const { runsOf } = deviceSays();
+  const js = ts.transpileModule(tsx.Devices.match(/export function devicesIndex[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const devices = [{ name: "iPhone", os: "iOS 26", client: "pill.dev app" }, { name: "Studio screen", os: "Ubuntu 24.04", client: "Firefox" }, { name: "MacBook Air", os: "macOS 26", client: "Safari" }];
+  const index = new Function("deviceNames", "activityKept", "deviceNodeOffered", `${js}\nreturn devicesIndex;`)(() => devices.map((d) => ({ id: d.name, name: d.name, runs: runsOf(d) })), () => true, () => true)();
+  const found = (typed) => index.filter((e) => wordsFound(`${e.name} ${e.words}`, typed)).map((e) => e.name);
+  assert.deepEqual(found("mac"), ["MacBook Air"]);
+  assert.deepEqual(found("ios"), ["iPhone"]);
+  assert.deepEqual(found("machine"), []);
+});
+
 test("the list of areas: what Models, Voice and Devices say of themselves, and what waits there", () => {
   for (const [f, names] of [["Harnesses", ["modelsSays", "modelsWaits"]], ["Dictation", ["voiceSays"]], ["Devices", ["devicesSays", "devicesWaits"]]]) {
     for (const n of names) assert.match(tsx[f], new RegExp(`export const ${n} = \\(\\): (string|number) =>`), `${f}: ${n}`);
@@ -621,7 +771,7 @@ test("the list of areas: what Models, Voice and Devices say of themselves, and w
 
 /** The named top-level functions and consts of Devices.tsx, compiled alone with `str` from ui.ts. */
 function devicesLogic() {
-  const src = `${readFileSync(resolve(SRC, "settings/deviceState.ts"), "utf8")}\n${tsx.Devices}`;
+  const src = `${asEnglish(readFileSync(resolve(SRC, "settings/deviceState.ts"), "utf8"))}\n${tsx.Devices}`;
   const cut = (head) => {
     const at = src.indexOf(head);
     assert.ok(at >= 0, head);

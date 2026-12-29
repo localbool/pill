@@ -9,14 +9,22 @@
 //! ([`Image::pinned`]). Each VM has `<node data>/vm/instances/<id>/` with its sparse
 //! copy-on-write `overlay.img` (blank, or formatted ahead in the warm pool,
 //! `pool.rs`), its saved `state/` and its console log.
+//!
+//! What a VM is (whose, which folder it is given, its network) is not in there:
+//! its confined VMM may write that folder. It is in `<node data>/vm/meta/<id>.json`,
+//! which no VMM is let at ([`write_meta`], [`read_meta`]), and is read from nowhere
+//! else.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use pill_platform::sealed_root::at;
+use pill_platform::sealed_root::at::{self, Kind, OpenFile};
+use pill_platform::storage::{OsStorage, PrivateStorage};
 use pill_release::version::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use super::sockets::only_a_name;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -159,6 +167,139 @@ pub fn images_dir(data: &Path) -> PathBuf {
 
 pub fn instances_dir(data: &Path) -> PathBuf {
     data.join("vm").join("instances")
+}
+
+/// The folder in `<data>/vm/` of what each VM is.
+const META: &str = "meta";
+
+/// Where what each VM is is kept: beside the VMs' own folders and in none of
+/// them, out of reach of every VMM.
+pub fn meta_dir(data: &Path) -> PathBuf {
+    data.join("vm").join(META)
+}
+
+/// Where what VM `id` is is kept ([`super::Meta`]).
+pub fn meta_path(data: &Path, id: &str) -> PathBuf {
+    meta_dir(data).join(meta_name(id))
+}
+
+fn meta_name(id: &str) -> String {
+    format!("{id}.json")
+}
+
+/// [`meta_dir`] held open, never through a link in its place: `None` where there
+/// is none, and [`InvalidData`](std::io::ErrorKind::InvalidData) where it is a link
+/// or no folder. (`<data>/vm` may be a link: a person may keep it on another disk.)
+fn open_meta_dir(data: &Path) -> std::io::Result<Option<at::Dir>> {
+    let vm = match at::open_path(&data.join("vm")) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        vm => vm?,
+    };
+    match at::open_dir(&vm, META.as_ref()) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) if is_other_than(&vm, META, Kind::Dir) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "where what the VMs are is kept is a link, or no folder")),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether `name` in `dir` is there and is no `kind`. One that cannot be looked at
+/// may well be.
+fn is_other_than(dir: &at::Dir, name: &str, kind: Kind) -> bool {
+    at::stat(dir, name.as_ref()).is_ok_and(|there| there.kind != kind)
+}
+
+fn no_plain_file(id: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, format!("what is kept of VM {id} is no plain file"))
+}
+
+/// What is kept of what VM `id` is. Never through a link, at the file or at its
+/// folder: [`InvalidData`](std::io::ErrorKind::InvalidData) says one is there, or
+/// something else that is no file, and `NotFound` that nothing is. Any other error
+/// says nothing of the VM: it could not be read now.
+pub fn read_meta(data: &Path, id: &str) -> std::io::Result<Vec<u8>> {
+    only_a_name(id)?;
+    let dir = open_meta_dir(data)?.ok_or(std::io::ErrorKind::NotFound)?;
+    let name = meta_name(id);
+    let mut file = match at::open_file(&dir, name.as_ref(), OpenFile::read().nonblocking()) {
+        Err(_) if is_other_than(&dir, &name, Kind::File) => return Err(no_plain_file(id)),
+        file => file?,
+    };
+    if at::fstat(&file)?.kind != Kind::File {
+        return Err(no_plain_file(id));
+    }
+    let mut kept = Vec::new();
+    file.read_to_end(&mut kept)?;
+    Ok(kept)
+}
+
+/// Keeps `bytes` as what VM `id` is, whole or not at all: this user's alone, and
+/// never through or over a link.
+pub fn write_meta(data: &Path, id: &str, bytes: &[u8]) -> std::io::Result<()> {
+    only_a_name(id)?;
+    let dir = meta_dir(data);
+    super::af_unix::private_dir(&dir)?;
+    let held = open_meta_dir(data)?.ok_or(std::io::ErrorKind::NotFound)?;
+    match at::stat(&held, meta_name(id).as_ref()) {
+        Ok(there) if there.kind != Kind::File => return Err(no_plain_file(id)),
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    drop(held);
+    let part = dir.join(format!(".{id}-{}{PART}", uuid::Uuid::new_v4().simple()));
+    let written = OsStorage.create_file_private(&part).and_then(|mut file| file.write_all(bytes)).and_then(|()| OsStorage.replace_atomic(&part, &dir.join(meta_name(id))));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+/// How a file [`write_meta`] has yet to put in place ends.
+const PART: &str = ".part";
+
+/// Forgets what VM `id` is: it is no VM's from then on. Whatever is in its place
+/// goes itself, a link too. Nothing there is fine.
+fn remove_meta(data: &Path, id: &str) -> std::io::Result<()> {
+    only_a_name(id)?;
+    match open_meta_dir(data)? {
+        Some(dir) => at::remove_tree_in(&dir, meta_name(id).as_ref()),
+        None => Ok(()),
+    }
+}
+
+/// Whether nothing is kept of VM `id`: never told by where a link leads. One that
+/// cannot be looked at may well be there.
+pub(super) fn is_forgotten(data: &Path, id: &str) -> bool {
+    match open_meta_dir(data) {
+        Ok(Some(dir)) => at::stat(&dir, meta_name(id).as_ref()).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// Forgets what was kept of VMs with no folder any more, and what a write cut
+/// short left. As a node starts, before it makes a VM, and only where the VMs'
+/// folders could be listed: on a disk that is not there now, none would seem to be.
+/// What is not named as either is left as it is.
+pub(super) fn sweep_meta(data: &Path) {
+    // Held throughout: what goes is in the folder looked through, and in no other.
+    let listed = open_meta_dir(data).and_then(|dir| dir.map(|dir| at::names(&dir).map(|names| (names, dir))).transpose());
+    let (names, dir) = match listed {
+        Ok(Some(listed)) => listed,
+        Ok(None) => return,
+        Err(err) => return tracing::warn!(error = %err, "what is kept of the VMs could not be looked through"),
+    };
+    for name in names.iter().filter_map(|name| name.to_str()) {
+        let goes = if let Some(id) = name.strip_suffix(".json").filter(|id| only_a_name(id).is_ok()) {
+            // One that cannot be looked at may well be there.
+            std::fs::symlink_metadata(instances_dir(data).join(id)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        } else {
+            name.strip_prefix('.').and_then(|name| name.strip_suffix(PART)).is_some_and(|name| only_a_name(name).is_ok())
+        };
+        if goes && let Err(err) = at::remove_tree_in(&dir, name.as_ref()) {
+            tracing::warn!(name, error = %err, "what was kept of a VM that is no more could not be removed");
+        }
+    }
 }
 
 /// This machine's architecture, as an image names it.
@@ -506,7 +647,7 @@ pub fn prepare_instance_from(data: &Path, id: &str, pool: Option<&super::pool::O
 /// only, never over or through what is there, and taking on disk only what is
 /// written of it (an error, and no file, where the disk cannot keep one so).
 pub(super) fn new_sparse_file(path: &Path) -> std::io::Result<std::fs::File> {
-    use pill_platform::storage::{OsStorage, PrivateStorage, keep_sparse};
+    use pill_platform::storage::keep_sparse;
     let file = OsStorage.create_file_private(path)?;
     if let Err(err) = keep_sparse(&file) {
         drop(file);
@@ -521,9 +662,12 @@ pub(super) fn new_sparse_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// still hold a file for a moment on Windows) is no VM's any more, whoever
 /// looks at it next.
 pub fn remove_instance(data: &Path, id: &str) -> std::io::Result<()> {
+    only_a_name(id)?;
+    let disowned = remove_meta(data, id);
     let dir = instances_dir(data).join(id);
+    // A node from before `meta` kept it in here, and believes one it finds.
     let _ = std::fs::remove_file(dir.join("vm.json"));
-    at::remove_tree(&dir)
+    disowned.and(at::remove_tree(&dir))
 }
 
 #[cfg(test)]
@@ -825,10 +969,7 @@ mod tests {
         let taken = pill_platform::storage::allocated_bytes(&overlay).unwrap();
         assert!(taken < 1 << 20, "the overlay takes almost nothing on disk: {taken} bytes");
         drop(overlay);
-        {
-            use pill_platform::storage::{OsStorage, PrivateStorage};
-            OsStorage.check_private(&dir.join("overlay.img")).unwrap();
-        }
+        OsStorage.check_private(&dir.join("overlay.img")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -839,9 +980,68 @@ mod tests {
             prepare_instance(&data, "vm-1").unwrap();
             assert_eq!(mode(), 0o700);
         }
+        write_meta(&data, "vm-1", b"{}").unwrap();
         remove_instance(&data, "vm-1").unwrap();
-        assert!(!dir.exists());
+        assert!(!dir.exists() && !meta_path(&data, "vm-1").exists());
         remove_instance(&data, "vm-1").unwrap();
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// What a VM is is kept whole, owner only, with nothing left beside it, and
+    /// under no name that leads out of its folder.
+    #[test]
+    fn what_a_vm_is_is_kept_whole_and_for_this_user_alone() {
+        let data = scratch("meta");
+        std::fs::create_dir_all(&data).unwrap();
+        assert_eq!(read_meta(&data, "vm-1").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        for bytes in [&b"first, and longer"[..], b"then"] {
+            write_meta(&data, "vm-1", bytes).unwrap();
+            assert_eq!(read_meta(&data, "vm-1").unwrap(), bytes);
+        }
+        OsStorage.check_private(&meta_dir(&data)).unwrap();
+        OsStorage.check_private(&meta_path(&data, "vm-1")).unwrap();
+        assert_eq!(std::fs::read_dir(meta_dir(&data)).unwrap().count(), 1);
+        std::fs::write(data.join("vm").join("out.json"), b"kept").unwrap();
+        for id in ["", ".", "..", "../out", "a/b", "a\\b", "vm.1"] {
+            for refused in [read_meta(&data, id).map(drop), write_meta(&data, id, b"x"), remove_instance(&data, id)] {
+                assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::InvalidInput, "{id:?}");
+            }
+        }
+        assert_eq!(std::fs::read(data.join("vm").join("out.json")).unwrap(), b"kept");
+        // A folder in its place is neither read nor written over, and goes with the VM.
+        std::fs::create_dir_all(meta_path(&data, "vm-2").join("in")).unwrap();
+        assert_eq!(read_meta(&data, "vm-2").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert!(write_meta(&data, "vm-2", b"x").is_err());
+        remove_instance(&data, "vm-2").unwrap();
+        assert!(!meta_path(&data, "vm-2").exists());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A link in the place of what is kept of a VM, or of the folder it is in, is
+    /// neither read, written nor removed through.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_vm_is_is_never_reached_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let data = scratch("meta-link");
+        let elsewhere = data.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let theirs = elsewhere.join("vm-1.json");
+        std::fs::write(&theirs, b"theirs").unwrap();
+        std::fs::create_dir_all(meta_dir(&data)).unwrap();
+        symlink(&theirs, meta_path(&data, "vm-1")).unwrap();
+        assert_eq!(read_meta(&data, "vm-1").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert!(!is_forgotten(&data, "vm-1") && write_meta(&data, "vm-1", b"x").is_err());
+        remove_instance(&data, "vm-1").unwrap();
+        assert!(std::fs::symlink_metadata(meta_path(&data, "vm-1")).is_err(), "the link itself goes");
+        std::fs::remove_dir(meta_dir(&data)).unwrap();
+        symlink(&elsewhere, meta_dir(&data)).unwrap();
+        assert_eq!(read_meta(&data, "vm-1").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        // Nor is it said that nothing is kept, of one the link leads to nothing of.
+        assert!(!is_forgotten(&data, "vm-1") && !is_forgotten(&data, "vm-2") && write_meta(&data, "vm-1", b"x").is_err() && remove_instance(&data, "vm-1").is_err());
+        sweep_meta(&data);
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&data);
     }
 }

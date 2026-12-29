@@ -15,7 +15,8 @@ import { Confirm, Spin, toast } from "../../kit";
 import { useRows } from "../../sync";
 import { LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import type { GoTo } from "../areaPage";
-import { asSentence, plainWords } from "../../shell/refusals";
+import { plainWords } from "../../shell/refusals";
+import { asSentence } from "./sentence";
 import { browserIdOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, noteTested, pairPoll, pairStep, profilesOf, testProfiles, useCatalog, useMachines } from "./api";
 import { OTHER_BROWSERS, STATUS_WORD, accessAcross, accessKeyAcross, accessLevelSays, backendName, checkedAt, checkedSays, combinedHealth, entryOf, health, healthAcross, machineIn, machineName, namedApart, osWord, policyFor, profileMachine, profilesNow, said, shownProfileName, shownProfiles, unifiedChildrenOf, statusShort, withReason } from "./catalog";
 import type { ConnectionRow, Entry, Health, ProfileRow } from "./types";
@@ -27,6 +28,10 @@ import { AccessSheet, placesUsing, usePlaces } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { Head, Offer, PAIR_LOOK_MS, RunsOn, StopsRows, WhatRuns, endsOf, healthDetailLine, healthFix, lastErrorOf, profileState, stopsWith, wakesOf, wokenNames } from "./Detail";
 import { ErrorDetailsRow, FactRows } from "./parts";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { nameComma } from "../commas";
+import { andNames } from "../listWords";
 
 /** One backend connected under the page: its entry, connection, profiles and state. */
 export interface Side {
@@ -60,7 +65,7 @@ export const browserNames = (sides: readonly Pick<Side, "e" | "k" | "ps">[]): st
 /** The browsers connected, as Disconnect's confirm names them, each once: "Chrome and Dia", "Chrome, Brave and Dia". */
 export function browsersSay(sides: readonly Pick<Side, "e" | "k" | "ps">[]): string {
   const names = browserNames(sides);
-  return names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return andNames(names);
 }
 
 /** A backend's state, worst first as `combinedHealth` reads it: a fault, not usable yet, Disconnected otherwise, Connected. */
@@ -104,14 +109,14 @@ export interface Gone {
  * (`named`), "its sign-in" says whose: "Dia's sign-in is still on Mac Studio, which is not connected."
  */
 export const leftAcross = (gone: readonly Gone[], named = gone.length > 1): string =>
-  [...new Set(gone.map((g) => (g.one && named ? g.left.replace(/\b[Ii]ts sign-in\b/, () => `${g.names}'s sign-in`) : g.left)))].join("");
+  [...new Set(gone.map((g) => (g.one && named ? g.left.replace(/\b[Ii]ts sign-in\b/, () => t("settingsInline.browserDetail.sSign", { names: g.names })) : g.left)))].join("");
 
 /**
  * Disconnect before it is pressed: what goes, where, and what stops with it. `names`: the browsers, else Your Browser
  * itself. `host`: "" where it is on no machine. `extension`: a browser is paired, so one has the extension.
  */
 export const disconnectSays = (names: string, host: string, extension: boolean): string =>
-  `This disconnects ${names}${host ? ` on ${host}` : ""}, and stops any work agents have open there.${extension ? " The extension stays in each browser until you remove it there." : ""}`;
+  t(extension ? "settingsInline.browserDetail.disconnectsStopsAnyWorkAgents.yes" : "settingsInline.browserDetail.disconnectsStopsAnyWorkAgents.no", { names, v: host ? t("settingsInline.browserDetail.on", { host }) : "" });
 
 /** Disconnect stopped part way: how things stand (`lead`), why (`why`), and the press that finishes it (`ok`). */
 export interface Stopped {
@@ -122,9 +127,11 @@ export interface Stopped {
 
 /** Who is gone, by name, and who is not (`names`): "Chrome is disconnected. Dia is still connected." */
 function standSays(gone: readonly Gone[], names: string): string {
-  const are = (n: string) => (n.includes(" and ") ? "are" : "is");
-  const done = gone.flatMap((g) => g.names || []).join(" and ");
-  return `${done ? `${done} ${are(done)} disconnected. ` : ""}${names} ${are(names)} still connected.`;
+  // Two or more take the plural, where the language has one.
+  const many = (n: string) => n.includes(" and ");
+  const done = andNames(gone.flatMap((g) => g.names || []));
+  const still = t(many(names) ? "settingsInline.browserDetail.stillConnected.many" : "settingsInline.browserDetail.stillConnected.one", { names });
+  return done ? t(many(done) ? "settingsInline.browserDetail.disconnectedThen.many" : "settingsInline.browserDetail.disconnectedThen.one", { names: done, still }) : still;
 }
 
 /**
@@ -134,8 +141,8 @@ function standSays(gone: readonly Gone[], names: string): string {
 export function stoppedSays(gone: readonly Gone[], names: string, reason: string): Stopped {
   return {
     lead: `${standSays(gone, names)}${leftAcross(gone, true)}`,
-    why: reason ? asSentence(reason) : `${names} did not disconnect.`,
-    ok: `Disconnect ${names}`,
+    why: reason ? asSentence(reason) : t("settingsInline.browserDetail.didNotDisconnect", { names }),
+    ok: t("settingsInline.browserDetail.disconnect", { names }),
   };
 }
 
@@ -144,7 +151,7 @@ export function stoppedSays(gone: readonly Gone[], names: string, reason: string
  * stand, then any sign-in left behind and why. `name`: Your Browser, where nothing had gone yet.
  */
 export function refusedSays(name: string, gone: readonly Gone[], names: string, reason: string): Refused {
-  return refusedToast(gone.length ? standSays(gone, names) : `${name} did not disconnect.`, leftAcross(gone, true), reason);
+  return refusedToast(gone.length ? standSays(gone, names) : t("settingsInline.browserDetail.didNotDisconnect2", { name }), leftAcross(gone, true), reason);
 }
 
 // ------------------------------------------------------------------ the page
@@ -223,9 +230,9 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
     setTesting(false);
     const names = new Map(props.sides.flatMap((s) => s.named.map((p) => [p.id, p.name] as const)));
     const name = (p: ProfileRow) => names.get(p.id) ?? shownProfileName(p.integration_id, p);
-    if (mute.length > 1 || (mute.length === 1 && tried.length > 1)) toast({ text: `${said(mute.map(name), "browsers")} did not answer`, tone: "fault" });
-    else if (mute.length) toast({ text: plainWords(why.trim(), "Not tested") || "Not tested", tone: "fault" });
-    else if (tried.length) toast(`${said(tried.map(name), "browsers")} answered`);
+    if (mute.length > 1 || (mute.length === 1 && tried.length > 1)) toast({ text: t("settingsInline.detail.didNotAnswer", { said: said(mute.map(name), "browsers") }), tone: "fault" });
+    else if (mute.length) toast({ text: plainWords(why.trim(), t("settingsInline.auth.notTested")) || t("settingsInline.auth.notTested"), tone: "fault" });
+    else if (tried.length) toast(t("settingsInline.detail.answered", { said: said(tried.map(name), "browsers") }));
   };
   /** No browser is known of before the profiles have come: until then none is said to be missing. */
   const reading = () => !all().length && !rows.profilesLoaded();
@@ -233,8 +240,8 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
   const action = () => {
     if (testing() || reading()) return undefined;
     const f = sidesFix(props.sides);
-    if (f) return { label: firstPair() ? "Pair browser" : f.label, onPress: () => openSetup({ integration: f.integration, ...(f.profile ? { again: f.profile } : {}) }) };
-    if (all().length) return { label: "Test connection", onPress: () => void test() };
+    if (f) return { label: firstPair() ? t("settingsInline.browserDetail.pairBrowser") : f.label, onPress: () => openSetup({ integration: f.integration, ...(f.profile ? { again: f.profile } : {}) }) };
+    if (all().length) return { label: t("settingsInline.auth.testConnection"), onPress: () => void test() };
     return undefined;
   };
   const checked = () => checkedSays(Math.max(0, ...props.sides.map((s) => lastTested(s.e.id, Math.max(s.k.last_tested_at ?? 0, ...s.ps.map(checkedAt))))));
@@ -290,7 +297,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         const reason = plainWords(a.reason, "");
         const part = gone.length ? stoppedSays(gone, names, reason) : null;
         setStopped(part);
-        setWhy(part?.why ?? whySays(a.reason, "Not disconnected"));
+        setWhy(part?.why ?? whySays(a.reason, t("settingsInline.agentManagedSandboxes.notDisconnected")));
         return late.refused(over.map((x) => x.k.id), refusedSays(e().name, gone, names, reason));
       }
       gone.push({ names, one, left: leftSays(a, at, one) });
@@ -299,23 +306,23 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
     const still = stayed();
     setBusy(false);
     setAsking(false);
-    toast(behind ? `${e().name} disconnected.${behind}` : `${e().name} disconnected`);
+    toast(behind ? t("settingsInline.browserDetail.disconnected", { name: e().name, behind }) : t("settingsInline.detail.disconnected.yes", { name: e().name }));
     if (still) props.go("integrations");
   };
 
   return (
     <LPage>
       <Head entry={e()} go={props.go} />
-      <LSection name="Health" id="int-health" action={action()}>
-        <LRows label="Health">
+      <LSection find="Health" name={t("settingsInline.detail.health")} id="int-health" action={action()}>
+        <LRows label={t("settingsInline.detail.health")}>
           <LRow
-            name="Status"
+            find="Status" name={t("settingsInline.updates.status")}
             line={testing() || reading() ? undefined : healthDetailLine(h(), all().length)}
-            value={testing() ? <Spin label="Testing" /> : reading() ? undefined : h().word}
+            value={testing() ? <Spin label={t("settingsInline.deviceConnections.testing")} /> : reading() ? undefined : h().word}
             fault={!testing() && !reading() && h().fault}
           />
           <FactRows facts={reading() ? [] : (h().facts ?? [])} />
-          <LRow name="Last checked" value={testing() || reading() ? undefined : checked()} />
+          <LRow find="Last checked" name={t("settingsInline.detail.lastChecked")} value={testing() || reading() ? undefined : checked()} />
           <Show when={!testing() && lastErrorOf(all())}>
             {(x) => (
               <>
@@ -325,12 +332,12 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
             )}
           </Show>
           <FactRows facts={ends()} />
-          <Show when={accessLevelSays(e(), all())}>{(l) => <LRow name="Access level" value={l()} />}</Show>
+          <Show when={accessLevelSays(e(), all())}>{(l) => <LRow find="Access level" name={t("settingsInline.detail.accessLevel")} value={l()} />}</Show>
         </LRows>
       </LSection>
-      <LSection name="Profiles" id="int-profiles" action={can() && !reading() && !firstPair() ? { label: "Add browser", add: true, onPress: () => openSetup({ integration: e().id }) } : undefined}>
-        <Show when={listed().length} fallback={reading() ? null : <LEmpty text="None paired yet" />}>
-          <LRows label="Profiles">
+      <LSection find="Profiles" name={t("settingsInline.detail.profiles")} id="int-profiles" action={can() && !reading() && !firstPair() ? { label: t("settingsInline.browserDetail.addBrowser"), add: true, onPress: () => openSetup({ integration: e().id }) } : undefined}>
+        <Show when={listed().length} fallback={reading() ? null : <LEmpty text={t("settingsInline.accessSheet.nonePairedYet")} />}>
+          <LRows label={t("settingsInline.detail.profiles")}>
             <For each={listed()} keyed={(r) => r.key}>
               {(r) => {
                 const side = () => props.sides.find((s) => s.e.id === r().integration);
@@ -355,7 +362,7 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
           </LRows>
         </Show>
       </LSection>
-      <LSection name="Access" id="int-access">
+      <LSection find="Access" name={t("settingsInline.detailParts.access")} id="int-access">
         <AccessRows
           of={e().name}
           places={places()}
@@ -369,17 +376,17 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
         />
       </LSection>
       <Show when={props.sides.length > 1} fallback={<RunsOn entry={first().e} k={first().k} profiles={first().ps} along={[]} />}>
-        <LSection name="Runs on" id="int-host">
-          <LRows label="Runs on">
+        <LSection find="Runs on" name={t("settingsInline.channels.runs")} id="int-host">
+          <LRows label={t("settingsInline.channels.runs")}>
             <For each={[...props.sides]} keyed={(s) => s.e.id}>
-              {(s) => <RunsOn entry={s().e} k={s().k} profiles={s().ps} along={[]} as={browsersSay([s()]) || OTHER_BROWSERS} />}
+              {(s) => <RunsOn entry={s().e} k={s().k} profiles={s().ps} along={[]} as={browsersSay([s()]) || OTHER_BROWSERS()} />}
             </For>
           </LRows>
         </LSection>
       </Show>
       <WhatRuns entry={first().e} go={props.go} also={props.sides.slice(1).map((s) => s.e)} />
       <LDanger
-        label={`Disconnect ${e().name}`}
+        label={t("settingsInline.area.disconnect", { name: e().name })}
         onPress={() => {
           // Cancelled and opened again while it runs: it is the same disconnect, and its end still says what was left. One
           // refused while this was closed says so now, unless a browser was connected since: that is another disconnect.
@@ -394,9 +401,9 @@ function Both(props: { entry: Entry; kids: readonly Entry[]; sides: readonly Sid
       />
       <Confirm
         open={asking()}
-        title={`Disconnect ${e().name}?`}
+        title={t("settingsInline.profile.disconnect", { name: e().name })}
         lead={stopped()?.lead ?? disconnectSays(browsersSay(props.sides) || e().name, host(), !!pair()?.ps.length)}
-        ok={stopped()?.ok ?? "Disconnect"}
+        ok={stopped()?.ok ?? t("settingsInline.agentManagedSandboxes.disconnect2")}
         danger
         busy={busy()}
         why={why()}

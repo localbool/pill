@@ -12,9 +12,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { captureBridge } from "./capture-bridge.mjs";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const C = await load("settings/oauthCapture");
 
 const G = (globalThis.__cap = { on: true, kind: "desktop", bridge: null, touch: false, hub: async () => ({ ok: true }), sent: [] });
@@ -315,7 +316,7 @@ test("a catcher says each word once; a return before the start's answer is kept;
 });
 
 test("a start a newer sign-in replaced on a phone reads as a closed page, and opens nothing in the browser", async () => {
-  for (const f of ["ios/PillCore/Sources/PillCore/OauthCapture.swift", "android/app/src/main/java/dev/pill/app/OauthCapture.kt"]) assert.ok(readFileSync(resolve(SRC, "../../../mobile", f), "utf8").includes(`"${C.REPLACED}"`), f);
+  for (const f of ["ios/PillCore/Sources/PillCore/OauthCapture.swift", "android/app/src/main/java/dev/pill/app/OauthCapture.kt"]) assert.ok(asEnglish(readFileSync(resolve(SRC, "../../../mobile", f), "utf8")).includes(`"${C.REPLACED}"`), f);
   const b = captureBridge({ opens: true });
   const s = signIn({ kind: "ios", bridge: b });
   await s.go();
@@ -974,7 +975,7 @@ test("a guide's words carry nothing back by hand on a hub that catches returns, 
   let told = 0;
   for (const folder of readdirSync(dir)) {
     const file = resolve(dir, folder, "pill-plugin.json");
-    if (existsSync(file)) told += holds(folder, JSON.parse(readFileSync(file, "utf8")));
+    if (existsSync(file)) told += holds(folder, JSON.parse(asEnglish(readFileSync(file, "utf8"))));
   }
   // Asana, Box and BambooHR say it no more: their address goes by how the screen is connected.
   assert.ok(told >= 12, `found where they say it: ${told}`);

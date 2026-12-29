@@ -2834,7 +2834,8 @@ fn ranked_ready(
 /// item nobody has looked at is never past one Hive already placed
 /// somewhere, however high that one's outcome ranks. `turns` is each
 /// bounded role's free room, 0 for a full one (what is ready leaves out
-/// what is held for a full role: `hub::ready_now`).
+/// what is held for a full role, but for the project's own Hive role, whose
+/// room never hides an item and which has no turn here: `hub::ready_now`).
 fn ordered_ready(ranked: Vec<RankedReady>, turns: &HashMap<RoleId, u32>) -> Vec<RankedReady> {
     let mut room = turns.clone();
     let (placeable, rest): (Vec<RankedReady>, Vec<RankedReady>) = ranked.into_iter().partition(|r| r.row.actionable());

@@ -3,6 +3,9 @@
 // (crates/proto/src/places.rs `ProviderJobLimits`, `SandboxJobLimits`).
 
 /** A limit as the hub says it: a number, or `"unlimited"`. */
+
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 export type Cap = number | "unlimited";
 export type CapKind = "sandboxes" | "jobs" | "threads";
 /** The limits a member set; one left out follows. */
@@ -28,15 +31,15 @@ export function effective(own: Caps, jobsDefault: Cap): Record<CapKind, Cap> {
   return { sandboxes, jobs: least(followed(own, "jobs", jobsDefault), sandboxes), threads: least(followed(own, "threads", jobsDefault), sandboxes) };
 }
 
-export const capWords = (c: Cap): string => (free(c) ? "Unlimited" : c.toLocaleString("en-US"));
+export const capWords = (c: Cap): string => (free(c) ? t("settings.sandboxes.unlimited") : c.toLocaleString("en-US"));
 
 /** Said under a limit that is Max sandboxes' own. */
-export const SAME = "Same as Max sandboxes";
+export const SAME = () => t("settings.sandboxCaps.sameMaxSandboxes");
 /**
  * Where jobs' or threads' limit comes from while sandboxes are unlimited, in a word or two; nothing for one of its own,
  * nor where sandboxes were said to be unlimited: Max sandboxes is not on the page then.
  */
-export const capLine = (own: Caps, kind: "jobs" | "threads"): string => (own[kind] !== undefined || own.sandboxes === "unlimited" ? "" : own.sandboxes === undefined ? "Default" : SAME);
+export const capLine = (own: Caps, kind: "jobs" | "threads"): string => (own[kind] !== undefined || own.sandboxes === "unlimited" ? "" : own.sandboxes === undefined ? t("settings.sandboxes.default3") : SAME());
 /** What a number set for jobs or threads under Max sandboxes sends: at that most, none of its own (0), so it follows it again. */
 export const underMax = (n: number, most: number): number => (n >= most ? 0 : n);
 
@@ -61,6 +64,6 @@ export const resetTo = (own: Caps): Caps => ({ jobs: 0, threads: 0, ...(own.sand
 
 /** A list of limits' note: how many are awake or running now, of how many, and how many wait. */
 export const capacityParts = (live: number, max: Cap, queued: number): string[] => [
-  free(max) ? `${live.toLocaleString("en-US")} live` : `${live.toLocaleString("en-US")} of ${capWords(max)} live`,
-  ...(queued > 0 ? [`${queued.toLocaleString("en-US")} queued`] : []),
+  free(max) ? t("settings.sandboxCaps.live", { live: live.toLocaleString("en-US") }) : t("settings.sandboxCaps.live2", { live: live.toLocaleString("en-US"), capWords: capWords(max) }),
+  ...(queued > 0 ? [t("settings.sandboxCaps.queued", { queued: queued.toLocaleString("en-US") })] : []),
 ];

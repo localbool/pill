@@ -62,9 +62,19 @@ import type { Entry, ProfileRow } from "./integrations/types";
 import { openIntegrations } from "./integrations/launch";
 import { gitLeft, gitState } from "./integrations/Area";
 import type { Badge, Kept, PlaceLine } from "./projectPlaces";
+import { findOf } from "./find";
+import "../i18n/catalogs/en/memory";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
+
+const BADGE = { Local: "settings.projectParts.badgeLocal", Machine: "settings.projectParts.badgeMachine", "Isolated VM": "settings.projectParts.badgeVm", "Cloud sandbox": "settings.projectParts.badgeSandbox" } as const;
+/** A place's badge as the page says it; the badge itself is what the page knows it by. */
+const badgeWord = (badge: Badge): string => t(BADGE[badge]);
 
 /** Memory interests' modes, made once: never a new list for the select while a choice is on its way. */
-const INTEREST_OPTIONS = INTEREST_MODES.map(([value, name]) => ({ value, name }));
+const INTEREST_OPTIONS = () => INTEREST_MODES().map(([value, name]) => ({ value, name }));
 
 /** What a refused choice goes back to: the select changed, and what stands now (read when the refusal comes). */
 type Back = { el: HTMLSelectElement; now: () => string };
@@ -103,10 +113,10 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
       const row = m.places().find((p) => str(p.id) === x.place);
       const badge: Badge = row && str(row.node) && str(row.node) === localNode() ? "Local" : "Machine";
       // The hub's own machine named by its container reads "Pill hub", as Places says it (#36979).
-      return { key: x.place, name: machineLabel(str(row?.name), badge === "Local") || "A place", badge, on: x.on, up: upOf(x.place), ordered: true };
+      return { key: x.place, name: machineLabel(str(row?.name), badge === "Local") || t("settings.projectParts.place"), badge, on: x.on, up: upOf(x.place), ordered: true };
     }),
   ]);
-  const act = useAct("Not saved");
+  const act = useAct(() => t("settingsInline.settings.notSaved"));
   const put = (next: Kept[]) => {
     void act.act("project.set_places", { project: id(), tasks: next, jobs: next });
   };
@@ -121,15 +131,15 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
   return (
     <section class="pjs2 ppl" aria-labelledby="pp-h">
       <h2 id="pp-h" class={props.title ? undefined : "sr"}>
-        {props.title ?? "Places"}
+        {props.title ?? t("settingsInline.places.places")}
       </h2>
       <Show
         when={lines().length > 0}
         fallback={
           <div class="pp-nil">
-            <p class="q nil">No places yet</p>
+            <p class="q nil">{t("settings.projectParts.noPlacesYet")}</p>
             <Show when={props.title}>
-              <Btn onClick={() => openSystem("Places", null, true)}>Open Places</Btn>
+              <Btn onClick={() => openSystem("Places", null, true)}>{t("settings.projectParts.openPlaces")}</Btn>
             </Show>
           </div>
         }
@@ -151,18 +161,18 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
                     )}
                   </Show>
                   <span class="ppst">
-                    <span class="ppb">{l().badge}</span>
-                    {", "}
-                    <span class={l().up ? undefined : "ppst bad"}>{l().up ? "Up" : l().ordered ? "Offline" : "Not ready"}</span>
+                    <span class="ppb">{badgeWord(l().badge)}</span>
+                    {factComma()}
+                    <span class={l().up ? undefined : "ppst bad"}>{l().up ? t("settings.projectParts.up") : l().ordered ? t("settings.deviceConnections.offline") : t("settings.projectParts.notReady")}</span>
                   </span>
                   <Show when={l().chain}>{(c) => <FailoverOrder class="ppst" failovers={c().failovers} />}</Show>
                 </span>
                 <span class="pmv">
                   <Show when={l().ordered && order().length > 1}>
-                    <button type="button" class="ib" data-tip="Try sooner" aria-label={`Try ${l().name} sooner`} disabled={at(l().key) === 0} onClick={() => put(moved(order(), at(l().key), -1))}>
+                    <button type="button" class="ib" data-tip={t("settings.projectParts.sooner")} aria-label={t("settings.projectParts.trySooner", { name: l().name })} disabled={at(l().key) === 0} onClick={() => put(moved(order(), at(l().key), -1))}>
                       <Ic i="i-up" class="ic s" />
                     </button>
-                    <button type="button" class="ib" data-tip="Try later" aria-label={`Try ${l().name} later`} disabled={at(l().key) === order().length - 1} onClick={() => put(moved(order(), at(l().key), 1))}>
+                    <button type="button" class="ib" data-tip={t("settings.projectParts.later")} aria-label={t("settings.projectParts.tryLater", { name: l().name })} disabled={at(l().key) === order().length - 1} onClick={() => put(moved(order(), at(l().key), 1))}>
                       <Ic i="i-up" class="ic s rv" />
                     </button>
                   </Show>
@@ -171,7 +181,7 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
                       {WORDS.onePlace}
                     </Help>
                   </Show>
-                  <Toggle class="u-switch" checked={l().on} disabled={kept(l())} aria-label={`${l().name} for ${str(props.project.name)}`} onCheckedChange={(on: boolean) => flip(l(), on)}>
+                  <Toggle class="u-switch" checked={l().on} disabled={kept(l())} aria-label={t("settings.projectParts.for", { name: l().name, name2: str(props.project.name) })} onCheckedChange={(on: boolean) => flip(l(), on)}>
                     <i />
                   </Toggle>
                 </span>
@@ -211,7 +221,7 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
   const [path, setPath] = createSignal("");
   const [node, setNode] = createSignal("");
   const [fault, setFault] = createSignal("");
-  const { busy, act, why, setWhy, rejected } = useAct("Not saved", (r) => folderRefusal(r) || plainWords(r, "Not saved"));
+  const { busy, act, why, setWhy, rejected } = useAct(() => t("settingsInline.settings.notSaved"), (r) => folderRefusal(r) || plainWords(r, t("settingsInline.settings.notSaved")));
   const at = () => snap()?.at ?? null;
   const held = () => {
     const s = snap();
@@ -237,7 +247,7 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
     setStale(null);
     if (next) return void setSnap(next);
     close();
-    toast({ text: "Folder removed elsewhere" });
+    toast({ text: t("settings.projectParts.folderRemovedElsewhere") });
   };
   createEffect(
     () => (stale() !== null && revOf(props.project) > stale()! ? revOf(props.project) : null),
@@ -269,12 +279,12 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
     if (await write(s, foldersAfter(s.folders, s.at, null))) close();
   };
   return (
-    <LSection name="Folders" id="pj-fo" class="pjfo" action={{ label: "Add folder", add: true, onPress: () => start(-1) }}>
+    <LSection find="Folders" name={t("settings.nodeSpotlight.folders")} id="pj-fo" class="pjfo" action={{ label: t("settings.nodeSpotlight.addFolder"), add: true, onPress: () => start(-1) }}>
       <Show when={hasFeature("folder_access_policy")}>
         <ProjectFolderAccess project={props.project} />
       </Show>
-      <LRows label="Folders">
-        <Show when={folders().length} fallback={<LRow name="None" />}>
+      <LRows label={t("settings.nodeSpotlight.folders")}>
+        <Show when={folders().length} fallback={<LRow find="None" name={t("settingsInline.projectPage.none")} />}>
           <For each={folders()} keyed={(f) => `${f.path}\u0000${f.node ?? ""}`}>
             {(f, i) => {
               const m = () => folderWord(f(), nodes());
@@ -285,20 +295,20 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
       </LRows>
       <Sheet
         open={editing() !== null}
-        title={at() === null ? "Add folder" : "Edit folder"}
+        title={at() === null ? t("settings.nodeSpotlight.addFolder") : t("settings.projectParts.editFolder")}
         initialFocus=".u-input"
         class="pjfo-sh"
         onClose={close}
         foot={
           <>
-            <Btn onClick={close}>Cancel</Btn>
+            <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
             <Show when={at() !== null}>
               <Btn kind="danger" disabled={busy()} onClick={() => void remove()}>
-                Remove
+                {t("settingsInline.settings.remove3")}
               </Btn>
             </Show>
             <Btn kind="pri" disabled={busy()} onClick={() => void submit()}>
-              {at() === null ? "Add" : "Save"}
+              {at() === null ? t("settingsInline.form.add") : t("settingsInline.settings.save")}
             </Btn>
           </>
         }
@@ -310,9 +320,9 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
             void submit();
           }}
         >
-          <Field label="Folder" mono value={path()} placeholder={FOLDER_WORDS.placeholder} error={fault() || why()} onInput={(x) => (setPath(x), setFault(""), setWhy(""))} />
+          <Field label={t("settings.attachPlugin.folder")} mono value={path()} placeholder={FOLDER_WORDS.placeholder} error={fault() || why()} onInput={(x) => (setPath(x), setFault(""), setWhy(""))} />
           <div class="u-field">
-            <label for="pj-fo-m">Machine</label>
+            <label for="pj-fo-m">{t("settingsInline.projectPage.machine")}</label>
             <Select id="pj-fo-m" value={node()} none={FOLDER_WORDS.anyMachine} options={choices()} missing={missing()} onChange={(v) => (setNode(v), setFault(""), setWhy(""))} />
           </div>
         </form>
@@ -352,7 +362,7 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
       // Your Browser's and Dia's: a Dia on one of two Macs is told by its machine.
       const on = unifiedIds(shownAs(e.id)).length > 1 ? (p: ProfileRow) => machineName(machines(), profileMachine(k, p)) : undefined;
       const says = accessSays(policy, profiles, on);
-      return says === "No access" ? [] : [{ e, says, profiles, policy, on }];
+      return says === t("settingsInline.catalog.noAccess") ? [] : [{ e, says, profiles, policy, on }];
     }),
   );
   // Dia is a browser of Your Browser: the two are one row here, what each may do said once.
@@ -372,7 +382,7 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
   });
   const none = () => !mineInt().length && !mineGit().length && !mineCon().length;
   return (
-    <LSection name="Integrations" id="ps-int" class="pji" action={{ label: "Add integration with agent", add: true, onPress: () => discussBrief(newIntegration({ id: id(), name: str(props.project.name) })) }}>
+    <LSection find="Integrations" name={t("settingsInline.projectParts.integrations")} id="ps-int" class="pji" action={{ label: t("settings.projectParts.addIntegrationAgent"), add: true, onPress: () => discussBrief(newIntegration({ id: id(), name: str(props.project.name) })) }}>
       <LRows>
         {/* Each integration's row: its access here. Which account a project uses belongs in its wiki and rules. */}
         <For each={shownInt()} keyed={(x) => x.e.id}>
@@ -392,8 +402,8 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
             return <LRow name={str(c().name)} line={connMeta(c())} value={l().word} fault={l().bad} onOpen={() => openSystem("Integrations", `con:${str(c().id)}`, true, str(c().name))} />;
           }}
         </For>
-        <Show when={none()} fallback={<LRow name="All integrations" onOpen={() => openIntegrations()} />}>
-          <LRow name="None" line="Give this project a profile from an integration's page." onOpen={() => openIntegrations()} />
+        <Show when={none()} fallback={<LRow find="All integrations" name={t("settings.projectParts.allIntegrations")} onOpen={() => openIntegrations()} />}>
+          <LRow find="None" name={t("settingsInline.projectPage.none")} line={t("settings.projectParts.giveProjectProfileIntegrationsPage")} onOpen={() => openIntegrations()} />
         </Show>
       </LRows>
     </LSection>
@@ -406,9 +416,9 @@ type Life = "pause" | "stop" | "archive";
 
 /** What each does, said in its confirmation before it is done. */
 export const LIFE: Record<Life, { title: (name: string) => string; lead: string; ok: string; strong: boolean; typed: boolean }> = {
-  pause: { title: (n) => `Pause ${n}?`, lead: "Running turns finish cleanly, nothing new starts, and you can resume anytime.", ok: "Pause project", strong: false, typed: false },
-  stop: { title: (n) => `Stop ${n}?`, lead: "Interrupts active threads immediately, parks running work, and releases active leases and claims.", ok: "Stop project", strong: true, typed: false },
-  archive: { title: (n) => `Archive ${n}?`, lead: "Archives this project, hides it from your active sidebar, and stops new work.", ok: "Archive project", strong: true, typed: false },
+  pause: { title: (n) => t("settingsInline.projectPage.pause", { n }), get lead() { return t("settingsInline.projectPage.runningTurnsFinishCleanlyNothing"); }, get ok() { return t("settings.projectParts.pauseProject"); }, strong: false, typed: false },
+  stop: { title: (n) => t("settingsInline.projectPage.stop", { n }), get lead() { return t("settingsInline.projectPage.interruptsActiveThreadsImmediatelyParks"); }, get ok() { return t("settings.projectParts.stopProject"); }, strong: true, typed: false },
+  archive: { title: (n) => t("settingsInline.projectPage.archive", { n }), get lead() { return t("settingsInline.projectPage.archivesProjectHidesActiveSidebar"); }, get ok() { return t("settings.projectParts.archiveProject"); }, strong: true, typed: false },
 };
 
 export function LifeActions(props: { project: Row; can: (setting: string) => boolean }): JSX.Element {
@@ -418,7 +428,7 @@ export function LifeActions(props: { project: Row; can: (setting: string) => boo
   const stopped = () => props.project.state === "stopped";
   const [asking, setAsking] = createSignal<Life | null>(null);
   const [reason, setReason] = createSignal("");
-  const { why, busy, act, setWhy } = useAct("Not done");
+  const { why, busy, act, setWhy } = useAct(() => t("settings.projectParts.notDone"));
   const life = createMemo(() => (asking() ? LIFE[asking()!] : null));
   const open = (l: Life) => {
     setWhy("");
@@ -439,12 +449,12 @@ export function LifeActions(props: { project: Row; can: (setting: string) => boo
             when={paused()}
             fallback={
               <button type="button" class="btn" disabled={stopped()} onClick={() => void act("project.pause", { project: id(), reason: "" })}>
-                Pause
+                {t("settingsInline.projectPage.pause2")}
               </button>
             }
           >
             <button type="button" class="btn" onClick={() => void act("project.resume", { project: id() })}>
-              Resume
+              {t("settings.updates.resume")}
             </button>
           </Show>
         </Show>
@@ -453,18 +463,18 @@ export function LifeActions(props: { project: Row; can: (setting: string) => boo
             when={stopped()}
             fallback={
               <button type="button" class="btn" onClick={() => open("stop")}>
-                Stop
+                {t("settingsInline.projectPage.stop2")}
               </button>
             }
           >
             <button type="button" class="btn" onClick={() => void act("project.start", { project: id() })}>
-              Start
+              {t("settings.projectParts.start")}
             </button>
           </Show>
         </Show>
         <Show when={props.can("Archive")}>
           <button type="button" class="btn" onClick={() => open("archive")}>
-            Archive
+            {t("settingsInline.projectPage.archive2")}
           </button>
         </Show>
       </div>
@@ -508,7 +518,7 @@ function save(command: string, args: Record<string, unknown>, back?: Back): Prom
 /** `save`, for a command sent already. */
 function saved(sent: ReturnType<typeof send>, back?: Back): Promise<boolean> {
   const refused = () => {
-    toast({ text: "Not saved", tone: "fault" });
+    toast({ text: t("settingsInline.settings.notSaved"), tone: "fault" });
     if (back) back.el.value = back.now();
     return false;
   };
@@ -520,9 +530,9 @@ function saved(sent: ReturnType<typeof send>, back?: Back): Promise<boolean> {
  * never cut; its one control at the row's end. `label` is the row's name for a screen reader where the same words
  * stand in another section ("Disable when inactive, Hive check-in"); its help mark and its control are named by it.
  */
-function Line(props: { name: string; id: string; label?: string; help?: string; second?: JSX.Element; children?: JSX.Element }): JSX.Element {
+function Line(props: { name: string; /** What Settings' search finds it by, where its name is translated. */ find?: string; id: string; label?: string; help?: string; second?: JSX.Element; children?: JSX.Element }): JSX.Element {
   return (
-    <div class="pjr" data-a21="">
+    <div class="pjr" data-a21="" data-find={findOf(props)}>
       <span class="pjr-t">
         <span class="pjr-n">
           <span id={props.id}>{props.name}</span>
@@ -574,11 +584,11 @@ function useField<V extends string | number | boolean>(kept: () => V, rev: () =>
 }
 
 /** A row whose control is a choice of numbers: its presets, and a saved number they lack in its place. */
-function PresetRow(props: { name: string; id: string; presets: Presets; value: number; onPick: (n: number) => void }): JSX.Element {
+function PresetRow(props: { name: string; find?: string; id: string; presets: Presets; value: number; onPick: (n: number) => void }): JSX.Element {
   const value = createMemo(() => props.value);
   const options = createMemo(() => presetOptions(props.presets, value()));
   return (
-    <Line name={props.name} id={props.id}>
+    <Line find={props.find} name={props.name} id={props.id}>
       <Select aria-label={props.name} value={String(value())} options={options()} onChange={(v) => props.onPick(Number(v))} />
     </Line>
   );
@@ -595,19 +605,19 @@ function CheckInAdvanced(props: { project: Row }): JSX.Element {
   const [backoff, setBackoff] = field(() => policy().backoff, "empty_micro_backoff_mins");
   const [stale, setStale] = field<string>(() => policy().stale, "stale_work_idle_wakes");
   return (
-    <AdvancedRow id={CHECK_IN_ADVANCED} of="Hive check-in">
-      <Line name="Check in on events" id="pj-hcm" help={WORDS.events}>
-        <Switched label="Check in on events" checked={micro()} onChange={setMicro} />
+    <AdvancedRow id={CHECK_IN_ADVANCED} of={t("settings.projectParts.hiveCheck")}>
+      <Line find="Check in on events" name={t("settings.projectParts.checkEvents")} id="pj-hcm" help={WORDS.events}>
+        <Switched label={t("settings.projectParts.checkEvents")} checked={micro()} onChange={setMicro} />
       </Line>
       <Show when={micro()}>
-        <PresetRow name="Batch events for" id="pj-hcc" presets={COALESCE} value={coalesce()} onPick={setCoalesce} />
-        <Line name="Reuse the task's Hive thread" id="pj-hcr">
-          <Switched label="Reuse the task's Hive thread" checked={route()} onChange={setRoute} />
+        <PresetRow find="Batch events for" name={t("settings.projectParts.batchEvents")} id="pj-hcc" presets={COALESCE} value={coalesce()} onPick={setCoalesce} />
+        <Line find="Reuse the task's Hive thread" name={t("settings.projectParts.reuseTasksHiveThread")} id="pj-hcr">
+          <Switched label={t("settings.projectParts.reuseTasksHiveThread")} checked={route()} onChange={setRoute} />
         </Line>
-        <PresetRow name="Pause after empty check-ins" id="pj-hcb" presets={EMPTY_BACKOFF} value={backoff()} onPick={setBackoff} />
+        <PresetRow find="Pause after empty check-ins" name={t("settings.projectParts.pauseAfterEmptyCheckIns")} id="pj-hcb" presets={EMPTY_BACKOFF} value={backoff()} onPick={setBackoff} />
       </Show>
-      <Line name="Wake idle threads for" id="pj-hcs">
-        <Select aria-label="Wake idle threads for" value={stale()} options={STALE_WAKES} onChange={setStale} />
+      <Line find="Wake idle threads for" name={t("settings.projectParts.wakeIdleThreads")} id="pj-hcs">
+        <Select aria-label={t("settings.projectParts.wakeIdleThreads")} value={stale()} options={STALE_WAKES} onChange={setStale} />
       </Line>
     </AdvancedRow>
   );
@@ -626,17 +636,17 @@ function ReviewAdvanced(props: { project: string; schedule: Row | null | undefin
   const [over, setOver] = field(() => tuning().warmOver, "warm_compact_over");
   const [rotate, setRotate] = field(() => tuning().rotate, "max_context_tokens");
   return (
-    <AdvancedRow id={REVIEW_ADVANCED} of="Wiki review">
+    <AdvancedRow id={REVIEW_ADVANCED} of={t("settings.projectParts.wikiReview")}>
       <Show when={props.cadence !== "off"}>
-        <PresetRow name="Refresh outdated pages" id="pj-wrd" presets={DEBOUNCE} value={debounce()} onPick={setDebounce} />
+        <PresetRow find="Refresh outdated pages" name={t("settings.projectParts.refreshOutdatedPages")} id="pj-wrd" presets={DEBOUNCE} value={debounce()} onPick={setDebounce} />
       </Show>
-      <Line name="Compact after review" id="pj-wrw">
-        <Switched label="Compact after review" checked={warm()} onChange={setWarm} />
+      <Line find="Compact after review" name={t("settings.projectParts.compactAfterReview")} id="pj-wrw">
+        <Switched label={t("settings.projectParts.compactAfterReview")} checked={warm()} onChange={setWarm} />
       </Line>
       <Show when={warm()}>
-        <PresetRow name="Compact when over" id="pj-wrt" presets={WARM_OVER} value={over()} onPick={setOver} />
+        <PresetRow find="Compact when over" name={t("settings.projectParts.compactWhenOver")} id="pj-wrt" presets={WARM_OVER} value={over()} onPick={setOver} />
       </Show>
-      <PresetRow name="Fresh discussion over" id="pj-wrr" presets={ROTATE_REVIEW} value={rotate()} onPick={setRotate} />
+      <PresetRow find="Fresh discussion over" name={t("settings.projectParts.freshDiscussionOver")} id="pj-wrr" presets={ROTATE_REVIEW} value={rotate()} onPick={setRotate} />
     </AdvancedRow>
   );
 }
@@ -674,7 +684,7 @@ function NameRow(props: { project: Row }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [v, setV] = createSignal("");
   const [fault, setFault] = createSignal("");
-  const { busy, act, why, setWhy } = useAct("Not saved");
+  const { busy, act, why, setWhy } = useAct(() => t("settingsInline.settings.notSaved"));
   const name = () => str(props.project.name);
   const start = () => (setV(name()), setFault(""), setWhy(""), setOpen(true));
   const submit = async () => {
@@ -685,17 +695,17 @@ function NameRow(props: { project: Row }): JSX.Element {
   };
   return (
     <>
-      <SheetRow name="Name" value={name() || "Not set"} onOpen={start} />
+      <SheetRow name={t("settingsInline.devices.name")} value={name() || t("settingsInline.form.notSet")} onOpen={start} />
       <Sheet
         open={open()}
-        title="Name"
+        title={t("settingsInline.devices.name")}
         initialFocus=".u-input"
         onClose={() => setOpen(false)}
         foot={
           <>
-            <Btn onClick={() => setOpen(false)}>Cancel</Btn>
+            <Btn onClick={() => setOpen(false)}>{t("settingsInline.form.cancel")}</Btn>
             <Btn kind="pri" disabled={busy()} onClick={() => void submit()}>
-              Save
+              {t("settingsInline.settings.save")}
             </Btn>
           </>
         }
@@ -706,7 +716,7 @@ function NameRow(props: { project: Row }): JSX.Element {
             void submit();
           }}
         >
-          <Field label="Name" value={v()} error={fault() || why()} onInput={(x) => (setV(x), setFault(""), setWhy(""))} />
+          <Field label={t("settingsInline.devices.name")} value={v()} error={fault() || why()} onInput={(x) => (setV(x), setFault(""), setWhy(""))} />
         </form>
       </Sheet>
     </>
@@ -724,7 +734,7 @@ function DescriptionRow(props: { project: Row }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [v, setV] = createSignal("");
   const [fault, setFault] = createSignal("");
-  const { busy, act, why, setWhy } = useAct("Not saved");
+  const { busy, act, why, setWhy } = useAct(() => t("settingsInline.settings.notSaved"));
   const said = () => str(props.project.description);
   /** What it said when the sheet opened. */
   const [opened, setOpened] = createSignal("");
@@ -739,30 +749,30 @@ function DescriptionRow(props: { project: Row }): JSX.Element {
   };
   return (
     <>
-      <button type="button" class={{ pjr: true, pjb: true, pjdesc: !!said() }} data-a21="" aria-haspopup="dialog" aria-label={`Description, ${said() || "Not set"}`} onClick={start}>
+      <button type="button" class={{ pjr: true, pjb: true, pjdesc: !!said() }} data-a21="" aria-haspopup="dialog" aria-label={t("settings.projectParts.description", { said: said() || t("settingsInline.form.notSet") })} onClick={start}>
         <span class="pjr-t">
-          <span class="pjr-n">Description</span>
+          <span class="pjr-n">{t("settings.skills.description")}</span>
           <Show when={said()}>
             <span class="pjr-s">{said()}</span>
           </Show>
         </span>
         <span class="pjr-e">
           <Show when={!said()}>
-            <span class="pjv">Not set</span>
+            <span class="pjv">{t("settingsInline.form.notSet")}</span>
           </Show>
           <Ic i="i-chev" class="u-ic" />
         </span>
       </button>
       <Sheet
         open={open()}
-        title="Description"
+        title={t("settings.skills.description")}
         initialFocus=".u-input"
         onClose={() => setOpen(false)}
         foot={
           <>
-            <Btn onClick={() => setOpen(false)}>Cancel</Btn>
+            <Btn onClick={() => setOpen(false)}>{t("settingsInline.form.cancel")}</Btn>
             <Btn kind="pri" disabled={busy()} onClick={() => void submit()}>
-              Save
+              {t("settingsInline.settings.save")}
             </Btn>
           </>
         }
@@ -781,7 +791,7 @@ function DescriptionRow(props: { project: Row }): JSX.Element {
           }}
         >
           <Field
-            label="Description"
+            label={t("settings.skills.description")}
             multiline
             value={v()}
             placeholder={DESCRIPTION.placeholder}
@@ -809,7 +819,7 @@ function Interests(props: { project: Row }): JSX.Element {
   const [open, setOpen] = createSignal(false);
   const [ticked, setTicked] = createSignal<string[]>([]);
   const [home, setHome] = createSignal(false);
-  const listName = () => (mode() === "only" ? "Interested in" : "Not interested in");
+  const listName = () => (mode() === "only" ? t("settings.projectParts.interested") : t("settings.projectParts.notInterested"));
   // "Only selected" names the project first; it is always looked in, so it is not counted as a choice.
   const said = () => pickedWords(projects().map((p) => str(others().find((o) => str(o.id) === p)?.name)), projectless());
   const set = (interests: Row, back?: Back) => save("project.set_memory_filters", { project: id(), interests }, back);
@@ -824,8 +834,8 @@ function Interests(props: { project: Row }): JSX.Element {
   const tick = (p: string, on: boolean) => setTicked((t) => (on ? [...t.filter((x) => x !== p), p] : t.filter((x) => x !== p)));
   return (
     <>
-      <Line name="Memory interests" id="pj-mi" help={WORDS.interests}>
-        <Choice label="Memory interests" value={mode()} options={INTEREST_OPTIONS} onPick={pickMode} />
+      <Line find="Memory interests" name={t("settings.projectParts.memoryInterests")} id="pj-mi" help={WORDS.interests}>
+        <Choice label={t("settings.projectParts.memoryInterests")} value={mode()} options={INTEREST_OPTIONS()} onPick={pickMode} />
       </Line>
       <Show when={mode() !== "all"}>
         <SheetRow name={listName()} value={said()} onOpen={start} />
@@ -836,9 +846,9 @@ function Interests(props: { project: Row }): JSX.Element {
         onClose={() => setOpen(false)}
         foot={
           <>
-            <Btn onClick={() => setOpen(false)}>Cancel</Btn>
+            <Btn onClick={() => setOpen(false)}>{t("settingsInline.form.cancel")}</Btn>
             <Btn kind="pri" onClick={() => void done()}>
-              Done
+              {t("settingsInline.form.done")}
             </Btn>
           </>
         }
@@ -865,7 +875,7 @@ function Interests(props: { project: Row }): JSX.Element {
           <li>
             <label>
               <input type="checkbox" checked={home()} onChange={(e) => setHome(e.currentTarget.checked)} />
-              <span>Personal & Home</span>
+              <span>{t("settingsInline.projectPage.personalHome")}</span>
             </label>
           </li>
         </ul>
@@ -886,7 +896,7 @@ function PageLife(props: { project: Row; can: (setting: string) => boolean; onAr
   const paused = () => props.project.state === "paused";
   const stopped = () => props.project.state === "stopped";
   const [asking, setAsking] = createSignal<Life | null>(null);
-  const { why, busy, act, setWhy } = useAct("Not done");
+  const { why, busy, act, setWhy } = useAct(() => t("settings.projectParts.notDone"));
   const life = () => (asking() ? LIFE_PAGE[asking()!] : null);
   const open = (l: Life) => (setWhy(""), setAsking(l));
   const run = async () => {
@@ -904,18 +914,18 @@ function PageLife(props: { project: Row; can: (setting: string) => boolean; onAr
     <>
       <div class="pjacts">
         <Show when={props.can("Pause") && !stopped()}>
-          <Show when={paused()} fallback={<Btn onClick={() => open("pause")}>Pause</Btn>}>
-            <Btn onClick={() => void act("project.resume", { project: id() })}>Resume</Btn>
+          <Show when={paused()} fallback={<Btn onClick={() => open("pause")}>{t("settingsInline.projectPage.pause2")}</Btn>}>
+            <Btn onClick={() => void act("project.resume", { project: id() })}>{t("settings.updates.resume")}</Btn>
           </Show>
         </Show>
         <Show when={props.can("Stop")}>
-          <Show when={stopped()} fallback={<Btn onClick={() => open("stop")}>Stop</Btn>}>
-            <Btn onClick={() => void act("project.start", { project: id() })}>Start</Btn>
+          <Show when={stopped()} fallback={<Btn onClick={() => open("stop")}>{t("settingsInline.projectPage.stop2")}</Btn>}>
+            <Btn onClick={() => void act("project.start", { project: id() })}>{t("settings.projectParts.start")}</Btn>
           </Show>
         </Show>
         <Show when={props.can("Archive")}>
           <Btn kind="danger" onClick={() => open("archive")}>
-            Archive
+            {t("settingsInline.projectPage.archive2")}
           </Btn>
         </Show>
       </div>
@@ -1027,7 +1037,7 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
   return (
     <Page title={pname()} layout="reading" trail={<ScreenTrail />} titleRef={(el) => (title = el)} class="pjp">
       <div class="pjc">
-        <Part id="pj-p" title="Project">
+        <Part id="pj-p" title={t("settings.sandboxes.project2")}>
           <Show when={has("Name")}>
             <NameRow project={props.project} />
           </Show>
@@ -1036,19 +1046,19 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
             <DescriptionRow project={props.project} />
           </Show>
           <Show when={has("Icon")}>
-            <Line name="Icon" id="pj-i">
+            <Line find="Icon" name={t("settings.projectParts.icon")} id="pj-i">
               <IconPicker project={props.project} />
             </Line>
           </Show>
-          <Line name="State" id="pj-st">
+          <Line find="State" name={t("settings.updates.state")} id="pj-st">
             <span class="pjv">{stateWord(props.project.state)}</span>
           </Line>
         </Part>
         <Show when={has("Stuck if silent for")}>
-          <Part id="pj-a" title="Agents">
-            <Line name="Stuck if silent for" id="pj-q" help={WORDS.stuck}>
+          <Part id="pj-a" title={t("settings.settings.agents")}>
+            <Line find="Stuck if silent for" name={t("settings.projectParts.stuckIfSilent")} id="pj-q" help={WORDS.stuck}>
               <Choice
-                label="Stuck if silent for"
+                label={t("settings.projectParts.stuckIfSilent")}
                 value={String(quiet())}
                 options={quietOptions()}
                 onPick={(v, back) => void save("project.set_stuck_if_silent", { project: id(), minutes: Number(v) }, back)}
@@ -1058,18 +1068,18 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
         </Show>
         {/* Mobile M5: whether the project may notify the member at all, and whether its agents may ping him; drawn at
             once (the copy predicts `project.set_notifications`), put back with "Not saved" when refused. */}
-        <Part id="pj-n" title="Notifications">
-          <Line name="Can notify you" id="pj-nc" second={WORDS.canNotify}>
-            <Switched label="Can notify you" checked={canNotify()} onChange={(on) => void save("project.set_notifications", { project: id(), can_notify: on })} />
+        <Part id="pj-n" title={t("settings.updates.notifications")}>
+          <Line find="Can notify you" name={t("settings.projectParts.canNotify")} id="pj-nc" second={WORDS.canNotify}>
+            <Switched label={t("settings.projectParts.canNotify")} checked={canNotify()} onChange={(on) => void save("project.set_notifications", { project: id(), can_notify: on })} />
           </Line>
           <Show when={canNotify()}>
-            <Line name="Allow agent pings" id="pj-np" second={WORDS.agentPings}>
-              <Switched label="Allow agent pings" checked={notify().agent_pings_enabled !== false} onChange={(on) => void save("project.set_notifications", { project: id(), agent_pings_enabled: on })} />
+            <Line find="Allow agent pings" name={t("settings.projectParts.allowAgentPings")} id="pj-np" second={WORDS.agentPings}>
+              <Switched label={t("settings.projectParts.allowAgentPings")} checked={notify().agent_pings_enabled !== false} onChange={(on) => void save("project.set_notifications", { project: id(), agent_pings_enabled: on })} />
             </Line>
           </Show>
           <button type="button" class="pjr pjgo" data-a21="" data-detail-key={`notify-project:${id()}`} onClick={() => go(settingsAt("notifications", "projects", id()))}>
             <span class="pjr-t">
-              <span class="pjr-n">Your notification overrides</span>
+              <span class="pjr-n">{t("settings.projectParts.notificationOverrides")}</span>
             </span>
             <span class="pjr-e">
               <Ic i="i-chev" class="u-ic" />
@@ -1080,7 +1090,7 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
             cards on (its welcome says so; the setting itself has no tab, so the client's settings list never names
             it). */}
         <Show when={cardsOnHub()}>
-          <Part id="pj-sh" title="Sharing">
+          <Part id="pj-sh" title={t("settings.projectParts.sharing")}>
             <Line name={PUBLIC_LINKS_NAME()} id="pj-shp" second={PUBLIC_LINKS_HINT()}>
               <Switched label={PUBLIC_LINKS_NAME()} checked={publicLinks()} onChange={setPublic} />
             </Line>
@@ -1088,10 +1098,10 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
           </Part>
         </Show>
         <Show when={has("Hive check-in")}>
-          <Part id="pj-hc" title="Hive check-in" note={WORDS.checkIn}>
-            <Line name="How often" id="pj-hco" label="How often, Hive check-in">
+          <Part id="pj-hc" title={t("settings.projectParts.hiveCheck")} note={WORDS.checkIn}>
+            <Line find="How often" name={t("settings.projectParts.howOften")} id="pj-hco" label={t("settings.projectParts.howOftenHiveCheck")}>
               <Choice
-                label="How often, Hive check-in"
+                label={t("settings.projectParts.howOftenHiveCheck")}
                 value={String(checkIn())}
                 options={checkInOptions()}
                 onPick={(v, back) => void save("project.set_hive_heartbeat", { project: id(), minutes: Number(v) }, back)}
@@ -1099,9 +1109,9 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
             </Line>
             {/* R16: on by default; left out while the schedule is Off, which keeps the choice. */}
             <Show when={checkInSkips() && checkIn() !== 0}>
-              <Line name="Disable when inactive" id="pj-hci" label="Disable when inactive, Hive check-in" help={WORDS.checkInSkip}>
+              <Line find="Disable when inactive" name={t("settings.projectParts.disableWhenInactive")} id="pj-hci" label={t("settings.projectParts.disableWhenInactiveHiveCheck")} help={WORDS.checkInSkip}>
                 <Switched
-                  label="Disable when inactive, Hive check-in"
+                  label={t("settings.projectParts.disableWhenInactiveHiveCheck")}
                   checked={onUnlessOff(s().hive_check_in_skip_when_inactive)}
                   onChange={(on) => void save("project.set_hive_heartbeat", { project: id(), skip_when_inactive: on })}
                 />
@@ -1113,19 +1123,19 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
           </Part>
         </Show>
         <Show when={has("Wiki")}>
-          <Part id="pj-wr" title="Wiki review" note={WORDS.review}>
-            <Line name="How often" id="pj-wro" label="How often, Wiki review">
+          <Part id="pj-wr" title={t("settings.projectParts.wikiReview")} note={WORDS.review}>
+            <Line find="How often" name={t("settings.projectParts.howOften")} id="pj-wro" label={t("settings.projectParts.howOftenWikiReview")}>
               <Choice
-                label="How often, Wiki review"
+                label={t("settings.projectParts.howOftenWikiReview")}
                 value={cadence()}
                 options={cadenceOptions()}
                 onPick={(v, back) => void save("wiki.review_schedule_set", { project: id(), cadence: v }, back)}
               />
             </Line>
             <Show when={reviewSkips() && cadence() !== "off"}>
-              <Line name="Disable when inactive" id="pj-wri" label="Disable when inactive, Wiki review" help={WORDS.reviewSkip}>
+              <Line find="Disable when inactive" name={t("settings.projectParts.disableWhenInactive")} id="pj-wri" label={t("settings.projectParts.disableWhenInactiveWikiReview")} help={WORDS.reviewSkip}>
                 <Switched
-                  label="Disable when inactive, Wiki review"
+                  label={t("settings.projectParts.disableWhenInactiveWikiReview")}
                   checked={onUnlessOff(schedule()?.skip_when_inactive)}
                   onChange={(on) => void save("wiki.review_schedule_set", { project: id(), skip_when_inactive: on })}
                 />
@@ -1137,14 +1147,14 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
           </Part>
         </Show>
         <Show when={has("Memory")}>
-          <Part id="pj-m" title="Memory">
-            <Line name="Memory" id="pj-mo" help={WORDS.memory}>
-              <Switched label="Memory" checked={memoryOn()} disabled={!!asked()} onChange={(on) => void save("project.set_memory", { project: id(), on })} />
+          <Part id="pj-m" title={t("memory.memory.memory")}>
+            <Line find="Memory" name={t("memory.memory.memory")} id="pj-mo" help={WORDS.memory}>
+              <Switched label={t("memory.memory.memory")} checked={memoryOn()} disabled={!!asked()} onChange={(on) => void save("project.set_memory", { project: id(), on })} />
             </Line>
             <Show when={has("Memory filters") && memoryOn()}>
-              <Line name="Filter out by default" id="pj-mx" help={WORDS.filterOut}>
+              <Line find="Filter out by default" name={t("settings.projectParts.filterOutDefault")} id="pj-mx" help={WORDS.filterOut}>
                 <Switched
-                  label="Filter out by default"
+                  label={t("settings.projectParts.filterOutDefault")}
                   checked={!!((s().memory as Row | undefined)?.default_excluded)}
                   onChange={(on) => void save("project.set_memory_filters", { project: id(), default_excluded: on })}
                 />
@@ -1168,13 +1178,13 @@ export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?:
         </Show>
         <ProjectIntegrations project={props.project} />
         <ProjectCards project={props.project} />
-        <PlacesPart project={props.project} title={`Places for ${pname()}`} />
+        <PlacesPart project={props.project} title={t("settings.projectParts.places2", { pname: pname() })} />
         {/* RF-2: the folders its work is sent, each bound to a machine or to any. A hub from before refuses a bound one. */}
         <Show when={hasFeature("sent_folder_machines")}>
           <ProjectFolders project={props.project} />
         </Show>
         <Show when={has("Pause") || has("Stop") || has("Archive")}>
-          <section class="pjs2 pjlife" aria-label="Pause, stop or archive">
+          <section class="pjs2 pjlife" aria-label={t("settings.projectParts.pauseStopArchive")}>
             <PageLife project={props.project} can={has} onArchived={props.onArchived} />
           </section>
         </Show>

@@ -39,7 +39,7 @@ test("the pane's empty state is not held to the composer, and the wait has words
   const fresh = src.match(/const fresh = \(\) =>([^\n]*)/)?.[1] ?? "";
   assert.match(fresh, /emptyThread\(/, "fresh() reads emptyThread");
   assert.doesNotMatch(fresh, /messageable\(\)/, "a thread that takes no messages is new all the same");
-  assert.match(src, /class="th-wait-line">\{str\(row\(\)\?\.last_line\) \|\| "Loading…"\}/, "a never-run thread's wait is not a blank line");
+  assert.match(src, /class="th-wait-line">\{str\(row\(\)\?\.last_line\) \|\| t\("thread\.pane\.loading"\)\}/, "a never-run thread's wait is not a blank line");
 });
 
 test("with no composer under it, the intro stands clear of the pane's bottom edge and the safe area", () => {

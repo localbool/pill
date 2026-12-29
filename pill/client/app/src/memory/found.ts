@@ -9,6 +9,9 @@ import { HARNESS_IDS } from "../onboarding/data";
 import { harnessId } from "../settings/harnessAuth";
 import { harnessName } from "../usage/price";
 import { sessionsWord } from "./count";
+import "../i18n/catalogs/en/memory";
+import { t } from "../i18n/t";
+import { nameComma } from "../settings/commas";
 
 type Rec = Readonly<Record<string, unknown>>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -176,12 +179,13 @@ export interface SourceAdd extends Record<string, unknown> {
   name: string;
   format: { kind: "harness"; harness: string };
 }
+const named = (row: FoundRow, f: FoundFolder): string => [titleOf(row), f.label].filter(Boolean).join(" ");
 /** A row's `source.add`s: one for each folder not in Memory yet. `many`: there are several machines, so its name says which. */
 export const addsOf = (row: FoundRow, missing: readonly FoundFolder[], many: boolean): SourceAdd[] =>
   missing.map((f) => ({
     node: row.node,
     path: f.path,
-    name: `${[titleOf(row), f.label].filter(Boolean).join(" ")}${many ? ` on ${row.machine}` : ""}`,
+    name: many ? t("memory.found.onMachine", { name: named(row, f), machine: row.machine }) : named(row, f),
     format: { kind: "harness", harness: row.harness },
   }));
 /** A row in one name: `Codex`, `Codex (Orca)`. */
@@ -194,7 +198,7 @@ export const severalMachines = (machines: readonly Rec[]): boolean => new Set(ma
  * are, and how many; `more` where part of them is in Memory already.
  */
 export function lineOf(row: FoundRow, { machine, more = 0 }: { machine: boolean; more?: number }): string[] {
-  return [machine ? row.machine : "", row.via, row.usageOnly ? "usage only" : more ? sessionsWord(more, true) : sessionsWord(row.count)].filter(Boolean);
+  return [machine ? row.machine : "", row.via, row.usageOnly ? t("memory.found.usageOnly") : more ? sessionsWord(more, true) : sessionsWord(row.count)].filter(Boolean);
 }
 
 /** The apps a person may know their sessions by, best known first; one not here comes after, as it was said. */
@@ -212,5 +216,5 @@ export function appsOf(machines: readonly Rec[], rows: readonly FoundRow[]): str
 export function appsLine(apps: readonly string[]): string {
   if (!apps.length) return "";
   const named = apps.length > 3 ? [...apps.slice(0, 3), "others"] : apps;
-  return `Includes ${named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`}.`;
+  return t("memory.found.includes", { named: named.length === 1 ? named[0]! : t("memory.found.and", { named: named.slice(0, -1).join(nameComma()), named2: named.at(-1)! }) });
 }

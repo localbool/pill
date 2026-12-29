@@ -457,7 +457,7 @@ test("what runs on by itself stops as its pane goes out of sight", () => {
   assert.match(source("thread/ConsultCard.tsx"), /whileShown\(useParked\(\), \(\) => \{[^}]*\}, WARM_TICK_MS\);\s*return stopTicking;\s*\}\);/, "the warm session's minutes");
   assert.match(source("chat/ThreadCard.tsx"), /onUnpark\(useParked\(\), \(\) => \{[^}]*afterPaint\(\(\) => \(stop = untrack\(again\)\)\);/, "a card revoked meanwhile says so");
   const composer = source("thread/Composer.tsx");
-  assert.match(composer, /if \(untrack\(parked\)\) return void toast\(\{ text: "Edits discarded"/, "a paste let go of by leaving has no Undo");
+  assert.match(composer, /if \(untrack\(parked\)\) return void toast\(\{ text: t\("composer\.paste\.discarded"\)/, "a paste let go of by leaving has no Undo");
   assert.match(composer, /onPark\(parked, \(\) => \{\s*if \(discarded !== undefined\) dismissToast\(discarded\);/);
 });
 

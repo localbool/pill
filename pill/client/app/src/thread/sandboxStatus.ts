@@ -1,12 +1,19 @@
 // What a turn waiting on its cloud sandbox says (`Thread.sandbox_status`, told by `hub.sandbox_status`): the thread's
 // live end, the Desk's line and the sidebar's mark all read it here. Pure.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
+import type { Key } from "../i18n/types";
+
 /** The words for each way a sandbox is made ready; one this app does not know says nothing. */
 export const SANDBOX_WORDS: Record<string, string> = { starting: "Starting cloud sandbox", waking: "Waking cloud sandbox", updating: "Updating cloud sandbox" };
 
+/** The same in the language the app speaks, by its key. */
+const SAYS = { starting: "composer.wait.starting", waking: "composer.wait.waking", updating: "composer.wait.updating" } as const satisfies Record<string, Key>;
+
 /** `raw` (the row's `sandbox_status`) in words; "" when no sandbox is waited on. */
 export function sandboxStatusTitle(raw: unknown): string {
-  return typeof raw === "string" && Object.hasOwn(SANDBOX_WORDS, raw) ? SANDBOX_WORDS[raw]! : "";
+  return typeof raw === "string" && Object.hasOwn(SAYS, raw) ? t(SAYS[raw as keyof typeof SAYS]) : "";
 }
 
 /**
@@ -14,8 +21,7 @@ export function sandboxStatusTitle(raw: unknown): string {
  * for minutes, so it says so. The Desk's one line keeps `sandboxStatusTitle`.
  */
 export function sandboxStatusLine(raw: unknown): string {
-  const title = sandboxStatusTitle(raw);
-  return raw === "updating" ? `${title}. This may take a few minutes.` : title;
+  return raw === "updating" ? t("composer.wait.updatingLong") : sandboxStatusTitle(raw);
 }
 
 /** The icon beside those words. */

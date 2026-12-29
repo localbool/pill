@@ -190,10 +190,12 @@ fn is_false(value: &bool) -> bool {
 /// Where a job runs when it runs in a sandbox, and what becomes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobSandbox {
-    /// Left out: the workspace's heavy-job provider.
+    /// Default: the heavy-job provider.
+    ///
+    /// The workspace's own, in its order of preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<SandboxProviderId>,
-    /// A running sandbox to run in, by id. Left out: a new one.
+    /// A running sandbox's id; left out: a new one.
     ///
     /// A sandbox named here is never destroyed by the job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,14 +220,15 @@ pub struct JobSandbox {
     /// stderr says which were left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
-    /// Upload the folder first (default). False: send nothing; leave out
-    /// `folder`.
+    /// False: upload nothing; leave out `folder`.
+    ///
+    /// Left out, the folder is sent before the command runs.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub upload: bool,
     /// Base image; defaults are minimal, may lack libpq: install packages in `command` (`sudo -n` if not root).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// Keep the sandbox after the job. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
+    /// Keep it after the job. Asked unless `ttl_s` bounds it and every provider it may run on destroys on TTL (custom plugins always ask).
     ///
     /// Its id is in the output.
     /// Run in again with `sandbox`; previewed with `sandbox_preview` and
@@ -237,6 +240,16 @@ pub struct JobSandbox {
     /// bills) until someone destroys it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep: bool,
+    /// False: no background snapshots; a stop may erase it.
+    ///
+    /// For a kept sandbox whose containers a snapshot must never pause.
+    /// Only as a sandbox is made: never with a running `sandbox`. Left out:
+    /// on for one the job keeps, off for one destroyed with it
+    /// ([`JobSandbox::without_snapshots`]). A provider that takes none in
+    /// the background has nothing to turn off: `false` never refuses it,
+    /// so a job still moves on to any other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshots: Option<bool>,
     /// Seconds it may run (default 3600, most 21600).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u32>,
@@ -257,7 +270,7 @@ pub struct JobSandbox {
     /// unasked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_s: Option<u32>,
-    /// Files to bring back once it exits 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`).
+    /// Files to bring back on exit 0 (runs before destroy; needs no `keep`; adds 900s to min `ttl_s`).
     ///
     /// The job fails if they cannot be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -269,16 +282,18 @@ pub struct JobSandbox {
     pub vcpu: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_gb: Option<u32>,
-    /// A GPU type, where GPUs are allowed.
+    /// GPU type, where allowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<String>,
     /// Default true: reuse this tree, command and base's newest run if it passed, under a day ago. False if more than the folder decides it.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub reuse_verified: bool,
-    /// True: run even if reusable; its run, red or green, is the newest.
+    /// True: run even if reusable; its result is the newest.
+    ///
+    /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
-    /// `macos` where a provider allows it; left out: Linux.
+    /// `macos` where allowed; unset: Linux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
 }
@@ -345,7 +360,7 @@ pub struct JobPlacement {
 /// As `{}` reads: a new sandbox, sent the folder, destroyed once it ends.
 impl Default for JobSandbox {
     fn default() -> Self {
-        JobSandbox { provider: None, sandbox: None, folder: None, upload: true, image: None, keep: false, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
+        JobSandbox { provider: None, sandbox: None, folder: None, upload: true, image: None, keep: false, snapshots: None, timeout_s: None, overflow: true, from: None, ttl_s: None, pull: None, size: None, vcpu: None, ram_gb: None, gpu: None, reuse_verified: true, force: false, os: None }
     }
 }
 
@@ -487,6 +502,13 @@ impl JobSandbox {
         self.sandbox.is_none() && !self.keep
     }
 
+    /// Whether the sandbox made for it goes without background snapshots:
+    /// as `snapshots` says, else only one the job does not keep (one kept
+    /// may be stopped and resumed, which needs them).
+    pub fn without_snapshots(&self) -> bool {
+        !self.snapshots.unwrap_or(self.keep)
+    }
+
     /// What a job's sandbox must be, before anything is made: a sandbox id
     /// a plugin cannot take for an option, a folder a task could name, a
     /// base's name on one line, and a time it may run within the most.
@@ -543,6 +565,9 @@ impl JobSandbox {
         }
         if self.sandbox.is_some() && self.keep {
             return Err("a sandbox already running is never destroyed by a job: leave out `keep`".into());
+        }
+        if self.sandbox.is_some() && self.snapshots.is_some() {
+            return Err("a sandbox already running keeps its snapshot setting: leave out `snapshots`".into());
         }
         if let Some(from) = &self.from {
             if self.sandbox.is_some() {
@@ -2393,6 +2418,48 @@ mod tests {
         assert!(!reuse.destroys());
         let kept = JobSandbox { keep: true, ..JobSandbox::default() };
         assert!(!kept.destroys());
+    }
+
+    /// Left out, background snapshots follow `keep`, as before the field
+    /// was there; said, `snapshots` alone decides.
+    #[test]
+    fn snapshots_follow_keep_unless_said() {
+        for (keep, snapshots, without) in [(false, None, true), (true, None, false), (true, Some(false), true), (false, Some(false), true), (true, Some(true), false), (false, Some(true), false)] {
+            let asked = JobSandbox { keep, snapshots, ..JobSandbox::default() };
+            assert_eq!(asked.without_snapshots(), without, "keep {keep}, snapshots {snapshots:?}");
+            assert_eq!(asked.check(), Ok(()), "keep {keep}, snapshots {snapshots:?}");
+            assert_eq!(asked.destroys(), !keep, "never what `snapshots` decides");
+            assert_eq!(asked.receipt_env(), JobSandbox::default().receipt_env(), "no part of a receipt's environment");
+        }
+    }
+
+    /// A job stored before the field reads as it did and is written the
+    /// same; one that says it keeps what it said.
+    #[test]
+    fn snapshots_are_written_only_when_said() {
+        let before = serde_json::json!({ "keep": true, "ttl_s": 7200 });
+        let kept: JobSandbox = serde_json::from_value(before.clone()).unwrap();
+        assert_eq!(kept.snapshots, None);
+        assert_eq!(serde_json::to_value(&kept).unwrap(), before);
+        for said in [false, true] {
+            let sent = serde_json::json!({ "keep": true, "snapshots": said });
+            let asked: JobSandbox = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(asked.snapshots, Some(said));
+            assert_eq!(serde_json::to_value(&asked).unwrap(), sent);
+        }
+        let null: JobSandbox = serde_json::from_value(serde_json::json!({ "snapshots": null })).unwrap();
+        assert_eq!(null, JobSandbox::default());
+    }
+
+    /// A sandbox already running was made with its snapshots on or off: a
+    /// job in it may say neither.
+    #[test]
+    fn a_running_sandbox_takes_no_snapshots_setting() {
+        for said in [false, true] {
+            let named = JobSandbox { sandbox: Some("sb-1".into()), snapshots: Some(said), ..JobSandbox::default() };
+            assert_eq!(named.check(), Err("a sandbox already running keeps its snapshot setting: leave out `snapshots`".into()), "{said}");
+        }
+        assert_eq!(JobSandbox { sandbox: Some("sb-1".into()), ..JobSandbox::default() }.check(), Ok(()));
     }
 
     #[test]

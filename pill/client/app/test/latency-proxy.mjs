@@ -86,14 +86,18 @@ function frameKind(f) {
 /**
  * A proxy in front of the demo's server (`upstreamPort`): its HTTP passed through as it is, and its feed (`/feed`) read
  * frame by frame both ways. `hold(name, { delayMs, refuse })` takes the next command of that name off the line for
- * `delayMs`; then it goes up to the hub as it was sent, or, with `refuse: { reason }`, never goes and the proxy answers
- * it with `{ t: "refused", id, reason, rejected }`. `commands` is every command it has seen, with when it was held,
- * forwarded or refused (`Date.now()`, the clock the page's samples use too). `holdRows()` keeps the hub's `rows` frames
- * from the page, in their order, until `releaseRows()` (every other frame, a command's answer included, goes on): what
- * a command changed reaches the page well after its answer, as on a slow line catching up.
+ * `delayMs`, or, with no `delayMs`, until `release(name)`: for a test that reads what is true while it is held, whose
+ * reads take as long as the machine makes them. Then it goes up to the hub as it was sent, or, with
+ * `refuse: { reason }`, never goes and the proxy answers it with `{ t: "refused", id, reason, rejected }`. `commands` is
+ * every command it has seen, with when it was held, forwarded or refused (`Date.now()`, the clock the page's samples use
+ * too). `holdRows()` keeps the hub's `rows` frames from the page, in their order, until `releaseRows()` (every other
+ * frame, a command's answer included, goes on): what a command changed reaches the page well after its answer, as on a
+ * slow line catching up.
  */
 export async function createLatencyProxy(upstreamPort) {
   const holds = new Map();
+  /** The commands held until `release`, by name: what sends each one on. */
+  const waiting = new Map();
   /** While set, the hub's `rows` frames wait here, in order, with the line each is for. */
   let downHeld = false;
   const downQueue = [];
@@ -132,7 +136,7 @@ export async function createLatencyProxy(upstreamPort) {
           holds.delete(m.name);
           seen.heldAt = Date.now();
           seen.delayMs = h.delayMs;
-          setTimeout(() => {
+          const goOn = () => {
             if (client.destroyed || up.destroyed) return;
             if (h.refuse) {
               seen.refusedAt = Date.now();
@@ -141,7 +145,9 @@ export async function createLatencyProxy(upstreamPort) {
               seen.forwardedAt = Date.now();
               up.write(f.raw);
             }
-          }, h.delayMs);
+          };
+          if (h.delayMs === undefined) waiting.set(m.name, [...(waiting.get(m.name) ?? []), goOn]);
+          else setTimeout(goOn, h.delayMs);
           return;
         }
         seen.forwardedAt = Date.now();
@@ -209,6 +215,14 @@ export async function createLatencyProxy(upstreamPort) {
     hold(name, h) {
       holds.set(name, h);
       marks.set(name, commands.length);
+    },
+    /** Sends on what `hold(name)` holds with no `delayMs`, and holds no later one; how many there were. */
+    release(name) {
+      holds.delete(name);
+      const held = waiting.get(name) ?? [];
+      waiting.delete(name);
+      for (const goOn of held) goOn();
+      return held.length;
     },
     /** The first command of that name sent since it was last held, once it is. */
     async seen(name, ms = 10_000) {

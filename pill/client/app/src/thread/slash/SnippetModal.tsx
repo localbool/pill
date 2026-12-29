@@ -19,6 +19,9 @@ import { useTouchOnlyPointer } from "../composerKeys";
 import { RESERVED_SLUGS } from "./registry";
 import { backInForm, deleteSnippet, linesWord, normalizeSlug, restoreSnippet, saveSnippet, searchSnippets, snippetLines, snippetNotSynced, snippetTaken, snippetTooLong, snippetWhyNot, snippetsOf, uniqueSlug, NOT_SYNCED, SLUG_MOST, TITLE_MOST, TOO_LONG } from "./snippets";
 import type { Snippet } from "./snippets";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/composer";
+import type { Key } from "../../i18n/types";
 
 /** A slug as it is typed: what a slug may hold, a dash at its end kept (`normalizeSlug` trims it once saved). */
 const typedSlug = (v: string): string =>
@@ -56,6 +59,18 @@ const titleOf = (body: string): string => body.split(/\r?\n/).find((l) => l.trim
 type Wrong = { at: "slug" | "prompt" | "save"; text: string };
 /** Where what `snippetTaken` answers is said, and as what: the Slug label stands beside it. */
 const wrongOf = (no: string): Wrong => (no === "Slug taken" ? { at: "slug", text: "Taken" } : { at: no === TOO_LONG ? "prompt" : "save", text: no });
+
+/** Why, as it is drawn: `snippets.ts` tells one from another by its English. */
+const SAYS = {
+  Taken: "composer.snippet.taken",
+  "Slug taken": "composer.snippet.slugTaken",
+  "Prompt required": "composer.snippet.noPrompt",
+  "Prompt over 16 KB": "composer.snippet.tooLong",
+  "Snippet limit reached": "composer.snippet.limit",
+  "Project archived": "composer.snippet.archived",
+  "Not synced": "composer.snippet.local",
+} as const satisfies Record<string, Key>;
+const whySaid = (no: string): string => (Object.hasOwn(SAYS, no) ? t(SAYS[no as keyof typeof SAYS]) : no);
 
 /** What the modal opens on: the list, or a new snippet with the composer's words (if any) as its own. */
 export type SnippetStart = "list" | "save-draft";
@@ -205,8 +220,8 @@ export function SnippetModal(props: {
       if (!no) return;
       if (!backInForm({ scope }, { open: props.open, writing: !!untrack(editing), scope: props.scope })) {
         // Why first: a long title is what is cut.
-        const subtitle = no === NOT_SYNCED ? saved.title : `${no} · ${saved.title}`;
-        return void toast({ id: told, text: "Snippet not synced", subtitle, tone: "fault", duration: TOAST_ACTION_MS });
+        const subtitle = no === NOT_SYNCED ? saved.title : `${whySaid(no)} · ${saved.title}`;
+        return void toast({ id: told, text: t("composer.snippet.notSynced"), subtitle, tone: "fault", duration: TOAST_ACTION_MS });
       }
       dismissToast(told);
       const wrong = wrongOf(no);
@@ -215,7 +230,7 @@ export function SnippetModal(props: {
       // To what is to be changed, or pressed again; under a finger to no field, so no keyboard rises.
       focusSoon(touch() ? ".u-cr-a" : { slug: ".snp-slugf input", prompt: ".snp-b", save: ".snp-save" }[wrong.at]);
     });
-    toast({ id: told, text: e.id ? "Snippet saved" : "Snippet added", subtitle: saved.slug ? `/${saved.slug}` : saved.title });
+    toast({ id: told, text: t(e.id ? "composer.snippet.saved" : "composer.snippet.added"), subtitle: saved.slug ? `/${saved.slug}` : saved.title });
     back(saved.id);
   };
   const remove = (s: Snippet) => {
@@ -226,37 +241,37 @@ export function SnippetModal(props: {
     if (!gone) return;
     // Its button goes with it: the focus to the snippet that takes its place, or the one before.
     showList((near[at + 1] ?? near[at - 1])?.id);
-    toast({ text: "Snippet deleted", subtitle: s.title, actions: [{ label: "Undo", run: () => restoreSnippet(scope, gone.snippet, gone.at) }], undoShortcut: true });
+    toast({ text: t("composer.snippet.deleted"), subtitle: s.title, actions: [{ label: t("composer.box.undo"), run: () => restoreSnippet(scope, gone.snippet, gone.at) }], undoShortcut: true });
   };
   const count = () => (all().length ? `${props.scopeLabel} · ${all().length}` : props.scopeLabel);
   // Kept until this closes: a snippet deleted never takes the field from under the words in it, nor moves the window.
   const filters = createMemo<boolean>((was) => props.open && (!!was || all().length >= FILTER_FROM));
   const newBtn = (kind: "" | "pri") => (
     <Btn kind={kind} class="snp-new" icon="i-plus" onClick={() => startNew()}>
-      New snippet
+      {t("composer.snippet.new")}
     </Btn>
   );
   const draftBtn = (kind: "" | "quiet") => (
     <Show when={props.draft.trim()}>
       <Btn kind={kind} class="snp-from" icon="i-save" onClick={() => startNew(props.draft.trim())}>
-        Save draft
+        {t("composer.snippet.draft")}
       </Btn>
     </Show>
   );
   return (
     <Sheet
       open={props.open}
-      lead={<Crumbs trail={editing() ? [{ key: "snippets", to: null, run: () => back(), label: "Snippets", icon: { kind: "sprite", i: "i-doc" }, pending: false }] : []} />}
+      lead={<Crumbs trail={editing() ? [{ key: "snippets", to: null, run: () => back(), label: t("composer.snippet.names"), icon: { kind: "sprite", i: "i-doc" }, pending: false }] : []} />}
       title={
         <Show
           when={editing()}
           fallback={
             <span class="snp-n">
-              <span class="snp-k">Snippets</span> <span class="snp-count num">{count()}</span>
+              <span class="snp-k">{t("composer.snippet.names")}</span> <span class="snp-count num">{count()}</span>
             </span>
           }
         >
-          {(e) => <>{e().id ? "Edit snippet" : "New snippet"}</>}
+          {(e) => <>{t(e().id ? "composer.snippet.edit" : "composer.snippet.new")}</>}
         </Show>
       }
       onClose={props.onClose}
@@ -272,7 +287,7 @@ export function SnippetModal(props: {
               fallback={
                 <div class="snp-none">
                   <Ic i="i-words" class="ic" />
-                  <p>No snippets</p>
+                  <p>{t("composer.snippet.none")}</p>
                   <div class="snp-none-a">
                     {draftBtn("")}
                     {newBtn("pri")}
@@ -281,13 +296,13 @@ export function SnippetModal(props: {
               }
             >
               <Show when={filters()}>
-                <Search class="snp-search" label="Filter snippets" value={query()} onInput={setQuery} controls="snp-list" />
+                <Search class="snp-search" label={t("composer.snippet.filter")} value={query()} onInput={setQuery} controls="snp-list" />
               </Show>
               <Show
                 when={shown().length}
                 fallback={
                   <div class="snp-none">
-                    <p role="status">No matches</p>
+                    <p role="status">{t("composer.snippet.noMatches")}</p>
                     <div class="snp-none-a">
                       <Btn
                         class="snp-clear"
@@ -296,19 +311,19 @@ export function SnippetModal(props: {
                           focusSoon(listFocus());
                         }}
                       >
-                        Clear filter
+                        {t("composer.snippet.clear")}
                       </Btn>
                     </div>
                   </div>
                 }
               >
-                <ul class="snp-list" id="snp-list" aria-label="Snippets" tabindex={-1}>
+                <ul class="snp-list" id="snp-list" aria-label={t("composer.snippet.names")} tabindex={-1}>
                   <For each={shown()} keyed={(s) => s.id}>
                     {(s) => {
                       const unsynced = createMemo(() => snippetNotSynced(s()));
                       return (
                         <li class="snp-row" data-snp={s().id}>
-                          <button type="button" class="snp-ins" aria-label={`Insert ${s().title}${unsynced() ? ", not synced" : ""}`} onClick={() => props.onInsert(s())}>
+                          <button type="button" class="snp-ins" aria-label={t(unsynced() ? "composer.snippet.insertLocal" : "composer.snippet.insert", { title: s().title })} onClick={() => props.onInsert(s())}>
                             <span class="snp-hd">
                               <span class="snp-t">{s().title}</span>
                               <Show when={s().slug || snippetLines(s().body) > 1 || unsynced()}>
@@ -320,7 +335,7 @@ export function SnippetModal(props: {
                                     <span class="snp-l num">{linesWord(s().body)}</span>
                                   </Show>
                                   <Show when={unsynced()}>
-                                    <span class="snp-ns">{NOT_SYNCED}</span>
+                                    <span class="snp-ns">{t("composer.snippet.local")}</span>
                                   </Show>
                                 </span>
                               </Show>
@@ -328,8 +343,8 @@ export function SnippetModal(props: {
                             <span class="snp-p">{previewOf(s())}</span>
                           </button>
                           <span class="snp-x u-on-float">
-                            <IconBtn class="snp-ed" icon="i-edit" label={`Edit ${s().title}`} tip="Edit" onClick={() => startEdit(s())} />
-                            <IconBtn class="snp-rm" icon="i-trash" label={`Delete ${s().title}`} tip="Delete" onClick={() => remove(s())} />
+                            <IconBtn class="snp-ed" icon="i-edit" label={t("composer.snippet.editOf", { title: s().title })} tip={t("composer.box.edit")} onClick={() => startEdit(s())} />
+                            <IconBtn class="snp-rm" icon="i-trash" label={t("composer.snippet.deleteOf", { title: s().title })} tip={t("composer.snippet.delete")} onClick={() => remove(s())} />
                           </span>
                         </li>
                       );
@@ -355,15 +370,15 @@ export function SnippetModal(props: {
             }}
           >
             <div class="snp-title">
-              <Field label="Title" value={e().title} placeholder={titleOf(e().body) || "Release checklist"} onInput={(v) => patch({ title: v.slice(0, TITLE_MOST) })} />
+              <Field label={t("composer.snippet.title")} value={e().title} placeholder={titleOf(e().body) || t("composer.snippet.titleHint")} onInput={(v) => patch({ title: v.slice(0, TITLE_MOST) })} />
             </div>
             <div class="snp-slugf">
-              <Field label="Slug" mono value={e().slug} placeholder="release" error={wrongAt("slug") ? why()!.text : undefined} onInput={(v) => patch({ slug: typedSlug(v) })} />
+              <Field label={t("composer.snippet.slug")} mono value={e().slug} placeholder="release" error={wrongAt("slug") ? whySaid(why()!.text) : undefined} onInput={(v) => patch({ slug: typedSlug(v) })} />
               <span class="snp-will" role="status">
                 <Show when={slugInstead()}>
                   {(will) => (
                     <>
-                      <span>Saves as</span>{" "}
+                      <span>{t("composer.snippet.savesAs")}</span>{" "}
                       <code>
                         <span class="snp-wb">/{will().replace(/-\d+$/, "")}</span>
                         <span>{will().match(/-\d+$/)?.[0]}</span>
@@ -374,7 +389,7 @@ export function SnippetModal(props: {
               </span>
             </div>
             <div class="u-field snp-pf">
-              <label for={bodyId}>Prompt</label>
+              <label for={bodyId}>{t("composer.snippet.prompt")}</label>
               <div class="snp-comp u-on-float" data-state={wrongAt("prompt") ? "error" : undefined}>
                 <textarea
                   ref={(el) => {
@@ -387,7 +402,7 @@ export function SnippetModal(props: {
                   class="snp-b"
                   aria-invalid={wrongAt("prompt") ? "true" : undefined}
                   aria-describedby={wrongAt("prompt") ? `${bodyId}-why` : undefined}
-                  placeholder="Check {{cursor}} before the release"
+                  placeholder={t("composer.snippet.promptHint", { mark: "{{cursor}}" })}
                   onInput={(ev) => patch({ body: (ev.currentTarget as HTMLTextAreaElement).value })}
                   onKeyDown={(ev) => {
                     if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
@@ -402,15 +417,15 @@ export function SnippetModal(props: {
                   </Show>
                   <Show when={why() && !wrongAt("slug")}>
                     <span class="snp-why" id={`${bodyId}-why`} role="alert">
-                      {why()?.text}
+                      {whySaid(why()?.text ?? "")}
                     </span>
                   </Show>
                   <span class="snp-sp" />
                   <Btn kind="quiet" class="snp-cancel" onClick={() => back()}>
-                    Cancel
+                    {t("composer.box.cancel")}
                   </Btn>
                   <Btn kind="pri" type="submit" class="snp-save">
-                    Save
+                    {t("composer.box.save")}
                   </Btn>
                 </div>
               </div>

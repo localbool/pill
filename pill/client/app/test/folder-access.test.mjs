@@ -6,10 +6,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const F = await load("settings/folderAccess");
 const N = await load("asks/native");
-const source = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+const source = (path) => asEnglish(readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8"));
 const A = "nod_01AAAAAAAAAAAAAAAAAAAAAAAA";
 const B = "nod_01BBBBBBBBBBBBBBBBBBBBBBBB";
 const C = "nod_01CCCCCCCCCCCCCCCCCCCCCCCC";

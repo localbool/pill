@@ -272,7 +272,9 @@ pub fn may_spend_by_itself(reset: &SavedReset, windows: &[Window], planned_now: 
 }
 
 /// Sends a claim until it is settled or its tries are spent: the same
-/// request id each time. Returns where it stands, and Antigravity's summary.
+/// request id each time. Never while a move copies the hub, nor once it has
+/// moved: left open as it is, it is sent again by the hub that is left
+/// standing, under that same id. Returns where it stands, and Antigravity's summary.
 pub async fn settle<R, F>(
     keys: &crate::keys::Keys,
     client: &crate::decisions::Https,
@@ -293,15 +295,19 @@ where
     let mut renewed = false;
     let mut tries = 0usize;
     loop {
+        // Each try, not the first alone: they go on for a quarter of an hour.
+        if keys.not_moving().is_err() {
+            return (claim.state, None);
+        }
         let t = Target { access: &access, ..*target };
         let (outcome, summary) = send(client, &t, &claim.reset_id, &claim.request_id).await;
         match outcome {
             Outcome::Done => {
-                let _ = keys.claim_set(&claim.request_id, ClaimState::Done, "", true, now());
+                let _ = keys.write(|keys| keys.claim_set(&claim.request_id, ClaimState::Done, "", true, now())).await;
                 return (ClaimState::Done, summary);
             }
             Outcome::Failed(why) => {
-                let _ = keys.claim_set(&claim.request_id, ClaimState::Failed, &why, true, now());
+                let _ = keys.write(|keys| keys.claim_set(&claim.request_id, ClaimState::Failed, &why, true, now())).await;
                 eprintln!("pill-hub: the saved reset `{}` of `{}` was not claimed: {why}", claim.reset_id, claim.account);
                 return (ClaimState::Failed, None);
             }
@@ -310,17 +316,17 @@ where
                 match renew().await {
                     Some(fresh) => access = fresh,
                     None => {
-                        let _ = keys.claim_set(&claim.request_id, ClaimState::Unconfirmed, "its sign-in was refused", true, now());
+                        let _ = keys.write(|keys| keys.claim_set(&claim.request_id, ClaimState::Unconfirmed, "its sign-in was refused", true, now())).await;
                         return (ClaimState::Unconfirmed, None);
                     }
                 }
             }
             Outcome::Refused => {
-                let _ = keys.claim_set(&claim.request_id, ClaimState::Unconfirmed, "its sign-in was refused", true, now());
+                let _ = keys.write(|keys| keys.claim_set(&claim.request_id, ClaimState::Unconfirmed, "its sign-in was refused", true, now())).await;
                 return (ClaimState::Unconfirmed, None);
             }
             Outcome::Unconfirmed(why) => {
-                let _ = keys.claim_set(&claim.request_id, ClaimState::Unconfirmed, &why, true, now());
+                let _ = keys.write(|keys| keys.claim_set(&claim.request_id, ClaimState::Unconfirmed, &why, true, now())).await;
                 let Some(wait) = waits.get(tries) else { return (ClaimState::Unconfirmed, None) };
                 tries += 1;
                 tokio::time::sleep(*wait).await;

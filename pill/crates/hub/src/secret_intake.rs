@@ -52,6 +52,10 @@ pub(crate) const IN_THE_APP_ALONE: &str = "the owner unlocks the vault in the ap
 /// What a card share's form is told once its ask waits no more: answered
 /// here or in the app, withdrawn, or its approval spent.
 pub const HANDLED: &str = "This approval request has already been handled or expired.";
+/// What a form is told when what it asks about could not be read just then:
+/// nothing was tried, and its link is as good as it was. The form stays open
+/// on these words (`vaultRefusal` in the client's `early.ts`).
+const UNREAD: &str = "the hub could not read this request: try again";
 /// What every try is told while too many failed.
 pub const TOO_MANY: &str = "too many tries with links that are no longer good: wait a minute and try again";
 
@@ -162,10 +166,12 @@ impl Intake {
             return self.card_share(frame, &ticket, &digest, expires_at).await;
         }
         match frame {
-            // Told to unlock in the app alone since it was sent, a link says
-            // nothing of the ask it was for.
-            SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock && self.way.channels_may_unlock().await.is_err() => SecretIntakeReply::refused(IN_THE_APP_ALONE),
             SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock => {
+                // Told to unlock in the app alone since it was sent, a link
+                // says nothing of the ask it was for.
+                if let Err(rejected) = self.way.channels_may_unlock().await {
+                    return SecretIntakeReply::refused(unlock_said(rejected));
+                }
                 let Some(minter) = self.way.keys.intake_minter(&digest, at) else { return SecretIntakeReply::refused(EXPIRED) };
                 match self.unlock_shown(&mut ticket, &minter).await {
                     Ok(()) => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at).await), kept: None, error: None },
@@ -266,7 +272,7 @@ impl Intake {
         }
         let unread = |why: String| {
             eprintln!("pill-hub: a card share's form for {ask} was not read: {why}");
-            SecretIntakeReply::refused("the hub could not read this request: try again")
+            SecretIntakeReply::refused(UNREAD)
         };
         let cards = match way.cards() {
             Ok(cards) => cards,
@@ -376,13 +382,7 @@ impl Intake {
     /// is ([`WayIn::unlock_ticket_shown`]). What could not be read is not
     /// taken for what the link was made with: it is asked for again.
     async fn unlock_shown(&self, ticket: &mut Ticket, minter: &str) -> Result<(), String> {
-        self.way.unlock_ticket_shown(ticket, minter).await.map_err(|rejected| match rejected {
-            Rejected::Failed { error } => {
-                eprintln!("pill-hub: an unlock link's item was not read: {error}");
-                "the hub could not read this request: try again".to_owned()
-            }
-            refused => said(&refused),
-        })
+        self.way.unlock_ticket_shown(ticket, minter).await.map_err(unlock_said)
     }
 
     /// The Vault password typed for one ask (VP-1): the ask answered yes and
@@ -404,7 +404,7 @@ impl Intake {
         let Some(minter) = way.keys.intake_minter(digest, way.clock.now()) else { return Err(NotUnlocked::Untold(EXPIRED.into())) };
         // Told to unlock in the app alone since it was sent, a link says
         // nothing of its ask here either, as `GetSpec` does not.
-        way.channels_may_unlock().await.map_err(|rejected| NotUnlocked::Untold(said(&rejected)))?;
+        way.channels_may_unlock().await.map_err(|rejected| NotUnlocked::Untold(unlock_said(rejected)))?;
         // One answer to an ask at a time, wherever it is typed: held from
         // reading what is asked to the answer given.
         let _turn = way.keys.unlocks.turn(ask).await;
@@ -417,7 +417,7 @@ impl Intake {
         // by a refusal's words or by a password asked for.
         self.unlock_shown(ticket, &minter).await.map_err(NotUnlocked::Untold)?;
         let ticket = &*ticket;
-        let target = target.map_err(|rejected| said(&rejected))?;
+        let target = target.map_err(unlock_said)?;
         if ticket.part_rev != Some(target.part_rev) {
             return Err("this ask was answered, withdrawn or changed since: ask for a new link".to_owned().into());
         }
@@ -617,6 +617,18 @@ pub(crate) fn said(rejected: &pill_proto::Rejected) -> String {
     match rejected {
         pill_proto::Rejected::SecretExists { reason, .. } => reason.clone(),
         other => serde_json::to_value(other).ok().and_then(|v| v["reason"].as_str().or_else(|| v["error"].as_str()).map(str::to_owned)).unwrap_or_else(|| "it was not kept".into()),
+    }
+}
+
+/// A refusal as an unlock link's form says it: what could not be read is
+/// logged, and asked for again.
+fn unlock_said(rejected: Rejected) -> String {
+    match rejected {
+        Rejected::Failed { error } => {
+            eprintln!("pill-hub: an unlock link's request was not read: {error}");
+            UNREAD.to_owned()
+        }
+        refused => said(&refused),
     }
 }
 

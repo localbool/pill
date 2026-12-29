@@ -3667,15 +3667,16 @@ impl Watchdog {
                             continue;
                         }
                         // A replacement started before the hub was through
-                        // (the old gateway exited while it was held, or none
-                        // ran): from this answer on, a rollback stops it, and
-                        // the hub a reload starts watches it. A hub that ends
-                        // before it is asked here leaves it unknown here: a
-                        // reload's hub knows that gateway by what the one
+                        // (the old gateway exited while it was held, none ran,
+                        // or it was stopped for listening elsewhere than it
+                        // now must): from this answer on, a rollback stops it,
+                        // and the hub a reload starts watches it. A hub that
+                        // ends before it is asked here leaves it unknown here:
+                        // a reload's hub knows that gateway by what the one
                         // before wrote down (`gateway.program`) and says
-                        // `starting` until it says hello, and after a
-                        // rollback the old hub finds it on another program
-                        // file, and replaces it itself.
+                        // `starting` until it says hello, and after a rollback
+                        // the old hub finds it on another program file, and
+                        // replaces it itself.
                         if said.as_ref().is_some_and(|h| matches!(GatewayUpgrade::of(h), GatewayUpgrade::Starting | GatewayUpgrade::Degraded)) {
                             self.gateway_replaced.store(true, Ordering::SeqCst);
                         }

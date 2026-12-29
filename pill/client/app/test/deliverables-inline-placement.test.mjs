@@ -11,11 +11,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inEnglish } from "./said.mjs";
 import { load } from "./ts.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const said = await inEnglish("thread");
+const read = (f) => said(readFileSync(resolve(SRC, f), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
 const P = await load("thread/deliverablePlacement");

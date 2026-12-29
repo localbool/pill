@@ -4,6 +4,8 @@
 // is offered in its place by size, never replaced. Pure, so the units read it without a page.
 
 import { mins } from "./projectPage";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** A choice's option, as the kit's select takes it. */
 export interface AdvancedOption {
@@ -15,12 +17,12 @@ export interface AdvancedOption {
 export function secsWord(n: number): string {
   const m = Math.floor(n / 60);
   const s = n % 60;
-  return [m ? mins(m) : "", s || !m ? `${s} s` : ""].filter(Boolean).join(" ");
+  return [m ? mins(m) : "", s || !m ? t("settingsInline.advancedWords.s", { s }) : ""].filter(Boolean).join(" ");
 }
 /** Tokens, short: "40k", "1M"; one that is no whole thousand in full, so a saved number is never rounded. */
 export const tokensWord = (n: number): string => (n && n % 1_000_000 === 0 ? `${n / 1_000_000}M` : n % 1000 === 0 ? `${n / 1000}k` : n.toLocaleString("en-US"));
 /** Tokens with their unit, as a choice says them: "40k tokens". */
-export const tokensSaid = (n: number): string => `${tokensWord(n)} tokens`;
+export const tokensSaid = (n: number): string => t("settingsInline.advancedWords.tokens", { tokensWord: tokensWord(n) });
 
 /** A choice of numbers: its presets, how one is said, what 0 is called where it has a meaning, and where 0 stands. */
 export interface Presets {
@@ -42,11 +44,11 @@ const num = (v: unknown, or: number): number => (typeof v === "number" && Number
 // ------------------------------------------------------------ Agents: Auto-compact idle threads
 
 export const IDLE_MODES: readonly AdvancedOption[] = [
-  { value: "off", name: "Off" },
-  { value: "waiting", name: "Waiting only" },
-  { value: "idle", name: "All" },
+  { value: "off", get name() { return t("settingsInline.advancedWords.off"); } },
+  { value: "waiting", get name() { return t("settingsInline.advancedWords.waitingOnly"); } },
+  { value: "idle", get name() { return t("settingsInline.advancedWords.all"); } },
 ];
-export const IDLE_LEAD: Presets = { list: [15_000, 30_000, 60_000, 120_000, 180_000], word: (ms) => (ms % 1000 ? `${ms / 1000} s` : secsWord(ms / 1000)) };
+export const IDLE_LEAD: Presets = { list: [15_000, 30_000, 60_000, 120_000, 180_000], word: (ms) => (ms % 1000 ? t("settingsInline.advancedWords.s2", { ms: ms / 1000 }) : secsWord(ms / 1000)) };
 export const IDLE_LEAST: Presets = { list: [10_000, 30_000, 50_000, 80_000, 120_000], word: tokensSaid };
 /** What each reads as while it is not set (`IdleCompact::DEFAULT_LEAD_MS`, `DEFAULT_MIN_TOKENS`). */
 export const IDLE_LEAD_DEFAULT = 30_000;
@@ -70,11 +72,11 @@ export function idleCompactOf(raw: unknown): IdleCompact {
 // ------------------------------------------------------------ a project: Hive check-in
 
 export const COALESCE: Presets = { list: [30, 60, 180, 300, 600], word: secsWord };
-export const EMPTY_BACKOFF: Presets = { list: [0, 5, 15, 30, 60], word: mins, zero: "Off" };
+export const EMPTY_BACKOFF: Presets = { list: [0, 5, 15, 30, 60], word: mins, get zero() { return t("settingsInline.advancedWords.off"); } };
 /** The hub's `StaleIdleWakeMode`, every one of it and nothing else: any other is refused. */
 export const STALE_WAKES: readonly AdvancedOption[] = [
-  { value: "overlap_only", name: "Their own work" },
-  { value: "all", name: "Same topic too" },
+  { value: "overlap_only", get name() { return t("settingsInline.advancedWords.theirOwnWork"); } },
+  { value: "all", get name() { return t("settingsInline.advancedWords.sameTopicToo"); } },
 ];
 
 /** `Project.check_in_policy`'s advanced fields; a window of 0 is the least the hub keeps, 30 seconds. */
@@ -91,10 +93,10 @@ export function checkInPolicyOf(raw: unknown) {
 
 // ------------------------------------------------------------ a project: Wiki review
 
-export const DEBOUNCE: Presets = { list: [15, 30, 60, 120, 0], word: (n) => `After ${mins(n)}`, zero: "At next review", zeroLast: true };
+export const DEBOUNCE: Presets = { list: [15, 30, 60, 120, 0], word: (n) => t("settingsInline.advancedWords.after", { mins: mins(n) }), get zero() { return t("settingsInline.advancedWords.nextReview"); }, zeroLast: true };
 export const WARM_OVER: Presets = { list: [20_000, 40_000, 60_000, 80_000, 120_000], word: tokensSaid };
 /** 0: by its context, no limit; it still starts afresh after a number of reviews. */
-export const ROTATE_REVIEW: Presets = { list: [80_000, 120_000, 160_000, 200_000, 0], word: tokensSaid, zero: "No limit", zeroLast: true };
+export const ROTATE_REVIEW: Presets = { list: [80_000, 120_000, 160_000, 200_000, 0], word: tokensSaid, get zero() { return t("settingsInline.advancedWords.noLimit"); }, zeroLast: true };
 
 /** The advanced fields of a project's `wiki_review_schedule` row (none yet: every default). */
 export function reviewTuningOf(raw: unknown) {
@@ -111,15 +113,15 @@ export function reviewTuningOf(raw: unknown) {
 
 /** Claude Code's prompt cache lifetimes; "" is Claude Code's own choice, or for a thread its role's. */
 export const CACHE_TTLS: readonly AdvancedOption[] = [
-  { value: "", name: "Automatic" },
-  { value: "1h", name: "1 hour" },
-  { value: "5m", name: "5 minutes" },
+  { value: "", get name() { return t("settingsInline.advancedWords.automatic"); } },
+  { value: "1h", get name() { return t("settingsInline.advancedWords.n1Hour"); } },
+  { value: "5m", get name() { return t("settingsInline.advancedWords.n5Minutes"); } },
 ];
 /** 0 stands for none set: the hub keeps no number then. */
-export const ROTATE_ROLE: Presets = { list: [0, 120_000, 150_000, 200_000, 300_000], word: tokensSaid, zero: "Never" };
+export const ROTATE_ROLE: Presets = { list: [0, 120_000, 150_000, 200_000, 300_000], word: tokensSaid, get zero() { return t("settingsInline.advancedWords.never"); } };
 
 /** What a role's Advanced says while it is shut: only what is not as every role has it ("Cache 1h · Fresh over 150k"). */
-export const roleAdvancedSays = (ttl: string, rotate: number): string => [ttl && `Cache ${ttl}`, rotate ? `Fresh over ${tokensWord(rotate)}` : ""].filter(Boolean).join(" · ");
+export const roleAdvancedSays = (ttl: string, rotate: number): string => [ttl && t("settingsInline.advancedWords.cache", { ttl }), rotate ? t("settingsInline.advancedWords.freshOver", { tokensWord: tokensWord(rotate) }) : ""].filter(Boolean).join(" · ");
 
 /** The change to a role's advanced fields: what is set, and what `clear` empties. Nothing for what stays. */
 export function roleAdvancedChange(was: { prompt_cache_ttl?: unknown; auto_rotate_over?: unknown }, ttl: string, rotate: number): { set: Record<string, unknown>; clear: string[] } {

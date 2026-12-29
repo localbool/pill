@@ -14,6 +14,9 @@ import { toast } from "../kit/Toast";
 import { PERSONAL, SEALED, askedLead, askedOk, useReachEdit, usedByWords } from "./Reach";
 import { PERSONAL_ONLY, inheritModeOf, inheritModes } from "./resourceReach";
 import type { InheritMode } from "./resourceReach";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** Options for a list, with every one already chosen that the list no longer offers (an archived project), by name. */
 export const withChosen = (options: Array<{ value: string; name: string }>, chosen: readonly string[], nameOf: (id: string) => string) => {
@@ -46,12 +49,12 @@ export function LReachSection(props: {
   inherit?: { inheriting: boolean; from: Reach; same: string; said?: string; label?: string };
   data?: Record<`data-${string}`, string>;
 }): JSX.Element {
-  const { name, channels, why, busy, inheriting, r, p, t, live, comps, threads, threadsPage, setThreadsOpen, sealed, except, only, inComps, someThreads, kinds, held, answering, unbind, asking, setAsking, reset, set, patch, pickProjects, pickHome, picking, dismiss, cancel, root } = useReachEdit(props);
+  const { name, channels, why, busy, inheriting, r, p, atHome, live, comps, threads, threadsPage, setThreadsOpen, sealed, except, only, inComps, someThreads, kinds, held, answering, unbind, asking, setAsking, reset, set, patch, pickProjects, pickHome, picking, dismiss, cancel, root } = useReachEdit(props);
   /** From a list's Done (`LSubset` says nothing itself): a refusal is said in a toast. */
-  const patchList = (change: Partial<Reach>) => void patch(change).then((w) => w === true || toast({ text: typeof w === "string" && w ? w : "Not changed", tone: "fault" }));
+  const patchList = (change: Partial<Reach>) => void patch(change).then((w) => w === true || toast({ text: typeof w === "string" && w ? w : t("settingsInline.form.notChanged"), tone: "fault" }));
   // Custom picked over Personal & Home only: its rows are what is edited now, so Mode says Custom though they match.
   const [customizing, setCustomizing] = createSignal(false);
-  const modeName = () => props.inherit?.label ?? "Mode";
+  const modeName = () => props.inherit?.label ?? t("settings.lReach.mode");
   const mode = (): InheritMode => inheritModeOf(inheriting(), r(), customizing());
   /**
    * A Mode picked: what it inherits (`inherit: true`), Personal & Home only, or Custom (from what it inherits: its own,
@@ -69,12 +72,12 @@ export function LReachSection(props: {
   };
   const own = () => !props.inherit || !inheriting();
   return (
-    <LSection name={props.section ?? "Access"} data={props.data}>
+    <LSection find={props.section ?? "Access"} name={props.section ?? t("settingsInline.detailParts.access")} data={props.data}>
       <LRows>
         <Show when={props.inherit}>
           {(inh) => (
             <Show when={String(reset())} keyed>
-              {(_drawn) => <LChoice name={modeName()} line={inheriting() ? inh().said : undefined} value={mode()} options={inheritModes(inh().same)} refused="Not changed" onChange={pickMode} />}
+              {(_drawn) => <LChoice name={modeName()} line={inheriting() ? inh().said : undefined} value={mode()} options={inheritModes(inh().same)} refused={t("settingsInline.form.notChanged")} onChange={pickMode} />}
             </Show>
           )}
         </Show>
@@ -82,27 +85,27 @@ export function LReachSection(props: {
           <Show when={String(reset())} keyed>
             {(_drawn) => (
               <LChoice
-                name="Projects"
-                line={sealed() && (p().kind === "all" || p().kind === "only") ? SEALED : undefined}
+                find="Projects" name={t("settingsInline.settings.projects")}
+                line={sealed() && (p().kind === "all" || p().kind === "only") ? SEALED() : undefined}
                 value={asking() === "which" ? "only" : asking() === "compartments" ? "compartments" : p().kind}
                 options={kinds()}
-                refused="Not changed"
+                refused={t("settingsInline.form.notChanged")}
                 onChange={pickProjects}
               />
             )}
           </Show>
           <Show when={p().kind === "all" && live().length > 1}>
-            <LSubset name="Except" options={withChosen(live(), except(), name.project)} value={except()} none="None" many="projects" search="Search projects" onChange={(v) => patchList({ except: v })} />
+            <LSubset name={t("settingsInline.reach.except")} options={withChosen(live(), except(), name.project)} value={except()} none={t("settingsInline.projectPage.none")} many="projects" search={t("settingsInline.skills.searchProjects")} onChange={(v) => patchList({ except: v })} />
           </Show>
           <Show when={p().kind === "only" || asking() === "which"}>
             <LSubset
-              name="Which projects"
+              name={t("settingsInline.reach.whichProjects")}
               options={withChosen(live(), only(), name.project)}
               value={only()}
-              none="None"
+              none={t("settingsInline.projectPage.none")}
               many="projects"
               least={1}
-              search="Search projects"
+              search={t("settingsInline.skills.searchProjects")}
               openFirst={asking() === "which"}
               onChange={(v) => (setAsking(""), patchList({ projects: { kind: "only", projects: v }, except: [] }))}
               onDismiss={dismiss}
@@ -110,10 +113,10 @@ export function LReachSection(props: {
           </Show>
           <Show when={p().kind === "compartments" || asking() === "compartments"}>
             <LSubset
-              name="Which compartments"
+              name={t("settingsInline.reach.whichCompartments")}
               options={withChosen(comps(), inComps(), name.compartment)}
               value={inComps()}
-              none="None"
+              none={t("settingsInline.projectPage.none")}
               many="compartments"
               least={1}
               openFirst={asking() === "compartments"}
@@ -124,24 +127,24 @@ export function LReachSection(props: {
           <Show when={String(reset())} keyed>
             {(_drawn) => (
               <LChoice
-                name={PERSONAL}
-                value={asking() === "threads" ? "only" : t().kind}
+                name={PERSONAL()}
+                value={asking() === "threads" ? "only" : atHome().kind}
                 options={[
-                  { value: "all_outside", name: "All threads" },
-                  { value: "only", name: "Some threads" },
-                  { value: "none", name: "None" },
+                  { value: "all_outside", name: t("settingsInline.reach.allThreads") },
+                  { value: "only", name: t("settingsInline.reach.someThreads") },
+                  { value: "none", name: t("settingsInline.projectPage.none") },
                 ]}
-                refused="Not changed"
+                refused={t("settingsInline.form.notChanged")}
                 onChange={pickHome}
               />
             )}
           </Show>
-          <Show when={t().kind === "only" || asking() === "threads"}>
+          <Show when={atHome().kind === "only" || asking() === "threads"}>
             <LSubset
-              name="Which threads"
+              name={t("settingsInline.reach.whichThreads")}
               options={threads()}
               value={someThreads()}
-              none="None"
+              none={t("settingsInline.projectPage.none")}
               many="threads"
               least={1}
               openFirst={asking() === "threads"}
@@ -152,13 +155,13 @@ export function LReachSection(props: {
             />
           </Show>
           <Show when={channels().length}>
-            <LSubset name="Channels" options={channels().map((c) => ({ value: str(c.name), name: str(c.name) }))} value={r().lines ?? []} none="None" many="channels" onChange={(v) => patchList({ lines: v })} />
+            <LSubset name={t("settingsInline.channels.channels")} options={channels().map((c) => ({ value: str(c.name), name: str(c.name) }))} value={r().lines ?? []} none={t("settingsInline.projectPage.none")} many="channels" onChange={(v) => patchList({ lines: v })} />
           </Show>
         </Show>
       </LRows>
       <AskFirst
         open={!!held()}
-        title={`${props.name} is in use`}
+        title={t("settingsInline.reach.use", { name: props.name })}
         lead={askedLead(held())}
         ok={askedOk(held())}
         danger

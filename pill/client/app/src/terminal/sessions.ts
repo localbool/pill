@@ -4,9 +4,12 @@
 
 import { createSignal } from "solid-js";
 import type { TerminalNodeNote, TerminalSessionInfo } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { the } from "../sync";
-import { labelOf, wordsOf } from "./labels";
+import { wordsOf } from "./labels";
 import { createOwed } from "./owed";
+import { both, sandboxNamed } from "./reasons";
 import { SessionList } from "./sessionList";
 
 export { labelOf, placeOf, programOf } from "./labels";
@@ -96,12 +99,12 @@ export const isNamed = (node: string): boolean => !!(names()[node] || sandboxNam
 
 /** A machine's or sandbox's name, by node id; what it is where it has none yet, never its id. */
 export function nodeName(node: string): string {
-  return names()[node] || sandboxNames()[node] || (isSandboxNode(node) ? "Cloud sandbox" : "Machine");
+  return names()[node] || sandboxNamed(sandboxNames()[node] ?? "") || t(isSandboxNode(node) ? "terminal.screen.cloudSandbox" : "terminal.screen.machine");
 }
 
 /** A terminal's tab words, its machine by name. */
 export function sessionLabel(t: TerminalSessionInfo): string {
-  return labelOf(t, nodeName(t.node));
+  return sessionWords(t).reduce(both);
 }
 
 /** The same as the words drawn, each its own. */

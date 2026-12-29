@@ -25,6 +25,7 @@ const STUBS = {
     export const read = () => Promise.reject(new Error("no hub"));
     export const asked = () => Promise.reject(new Error("no hub"));
     export const status = () => ({ member: "mem_lab", line: "open" });
+    export const hubSaidFeatures = () => true;
     export const link = () => null;
     export const useHealth = () => () => null;
     export const useRow = (kind, key) => () => { const k = typeof key === "function" ? key() : key; return k ? (w().rows[kind]?.[k] ?? null) : null; };

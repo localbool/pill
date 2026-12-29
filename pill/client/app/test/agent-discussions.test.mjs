@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inEnglish } from "./said.mjs";
 import { load } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
@@ -227,7 +228,7 @@ test("a row's title, or what it is when it has none: no dots and no ids", () => 
   assert.equal(agentTitle(T("thr_1", 1, FROM("thr_0"), { title: "thr_01M9GB4885YGKM1C5TZKWAWE8A" })), "Agent discussion");
 });
 
-test("lineage: a parent first, else the thread an agent opened it from; a loop is cut where it closes", () => {
+test("lineage: a parent first, else the thread an agent opened it from; a loop is cut where it closes", async () => {
   assert.equal(lineageUp({ parent: { thread: "thr_p", as: "helper" }, origin: FROM("thr_o") }), "thr_p", "the parent wins");
   assert.equal(lineageUp({ origin: FROM("thr_o") }), "thr_o", "an agent's discussion leads back to where it began");
   assert.equal(lineageUp({ origin: { kind: "member", member: "mem_1" } }), null);
@@ -274,10 +275,10 @@ test("lineage: a parent first, else the thread an agent opened it from; a loop i
   assert.match(source("sync.ts"), /from "\.\/thread\/lineage"/, "the data layer reads lineage from its own pure module");
   assert.doesNotMatch(source("sync.ts"), /thread\/hive-activity/);
   // Only a thread with no parent stops at its project's edge; a crumb reads as its thread's title, its role beside it.
-  const lineage = source("thread/Lineage.tsx");
+  const lineage = (await inEnglish("thread"))(source("thread/Lineage.tsx"));
   assert.match(lineage, /const chain = useLineage\(parent, i\.thread, \(\) => \(hasParent\(\) \? undefined : str\(i\.row\(\)\?\.project\)\)\);/);
   assert.match(lineage, /name: str\(a\.thread\.title\) \|\| cap\(str\(a\.role\?\.name\)\) \|\| "New thread",/);
-  assert.match(lineage, /who: a\.role \? `Thread for \$\{cap\(str\(a\.role\.name\)\)\}` : "Thread",/);
+  assert.match(lineage, /who: a\.role \? say\("threadBoot\.note\.roleThread", \{ role: cap\(str\(a\.role\.name\)\) \}\) : "Thread",/);
 });
 
 test("route: the page has an address of its own in a project", async () => {

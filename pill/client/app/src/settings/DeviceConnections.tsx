@@ -25,26 +25,29 @@ import { Ic } from "../ui";
 import { LMore } from "./DetailParts";
 import { Why, uid } from "./Form";
 import { typedRoute, typedWay } from "./manualRoute";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** How a way stands, in a word or two; the one in use says so. */
 export function stateWords(s: RouteStatus | undefined, inUse: boolean, on: boolean): string {
-  if (!on) return "Off";
-  if (inUse) return s?.rttMs !== undefined ? `In use, ${s.rttMs} ms` : "In use";
+  if (!on) return t("settingsInline.advancedWords.off");
+  if (inUse) return s?.rttMs !== undefined ? t("settings.deviceConnections.useMs", { rttMs: String(s.rttMs) }) : t("settingsInline.deviceConnections.use");
   switch (s?.state) {
     case "ok":
-      return s.rttMs !== undefined ? `Ready, ${s.rttMs} ms` : "Ready";
+      return s.rttMs !== undefined ? t("settings.deviceConnections.readyMs", { rttMs: String(s.rttMs) }) : t("settings.deviceConnections.ready");
     case "trying":
-      return "Connecting";
+      return t("settings.devices.connecting");
     case "failed":
-      return "Unreachable";
+      return t("settingsInline.deviceConnections.unreachable");
     case "blocked":
-      return "Blocked on https";
+      return t("settings.deviceConnections.blockedHttps");
     case "mismatch":
-      return "Another hub";
+      return t("settings.deviceConnections.anotherHub");
     case "unverified":
-      return "Waiting for hub key";
+      return t("settings.deviceConnections.waitingHubKey");
     default:
-      return "Not tried yet";
+      return t("settings.deviceConnections.notTriedYet");
   }
 }
 
@@ -66,11 +69,11 @@ export function whereOf(r: Pick<SavedRoute, "kind" | "url" | "relay">): string {
  */
 export function connectionWord(): { word: string; fault: boolean } {
   const s = status();
-  if (s?.hubKeyChanged) return { word: "Hub key changed", fault: true };
-  if (typeof s?.signedOut === "string") return { word: "Signed out", fault: true };
+  if (s?.hubKeyChanged) return { word: t("settings.deviceConnections.hubKeyChanged"), fault: true };
+  if (typeof s?.signedOut === "string") return { word: t("settingsInline.deviceConnections.signedOut"), fault: true };
   const via = viaWords(s, hubConfig());
   if (via) return { word: via, fault: false };
-  return { word: s?.line === "dialling" ? "Connecting" : "Offline", fault: false };
+  return { word: s?.line === "dialling" ? t("settings.devices.connecting") : t("settings.deviceConnections.offline"), fault: false };
 }
 
 /**
@@ -159,11 +162,11 @@ function WayRow(props: {
   const menu = () => props.count > 1;
   // Use now only for a way the engine knows by this id: one it was given (more than the paired way on, or a pin).
   const items = (): MenuLine[] => [
-    ...(r().on && !!props.st && !props.inUse && !props.held ? [{ value: "use", label: "Use now" }] : []),
-    ...(r().on ? [props.pinned ? { value: "unpin", label: "Unpin" } : { value: "pin", label: "Pin" }] : []),
-    { value: "up", label: "Move up", disabled: props.at === 0 },
-    { value: "down", label: "Move down", disabled: props.at === props.count - 1 },
-    ...(r().paired ? [] : (["-", { value: "remove", label: "Remove", danger: true }] as const)),
+    ...(r().on && !!props.st && !props.inUse && !props.held ? [{ value: "use", label: t("settings.deviceConnections.useNow") }] : []),
+    ...(r().on ? [props.pinned ? { value: "unpin", label: t("settings.deviceConnections.unpin") } : { value: "pin", label: t("settings.deviceConnections.pin") }] : []),
+    { value: "up", label: t("settings.deviceConnections.moveUp"), disabled: props.at === 0 },
+    { value: "down", label: t("settings.deviceConnections.moveDown"), disabled: props.at === props.count - 1 },
+    ...(r().paired ? [] : (["-", { value: "remove", label: t("settingsInline.settings.remove3"), danger: true }] as const)),
   ];
   let li: HTMLLIElement | undefined;
   const act = (what: string) => {
@@ -182,7 +185,7 @@ function WayRow(props: {
       const before = (li?.previousElementSibling as HTMLElement | null)?.dataset.route;
       const col = li?.closest(".u-set-col");
       if (!props.edit((c) => removeRoute(c, routeId))) return;
-      toast(`${n} removed`);
+      toast(t("settings.deviceConnections.removed", { n }));
       focusAfterMenu(() => more(next) ?? more(before) ?? col?.querySelector<HTMLElement>("form.dcx-add input"));
     }
   };
@@ -201,7 +204,7 @@ function WayRow(props: {
           <div class="u-toggle dcx-h">
             {words()}
             <Show when={props.st?.state !== "mismatch"}>
-              <span class="dcx-p">Paired</span>
+              <span class="dcx-p">{t("settingsInline.devices.paired")}</span>
             </Show>
           </div>
         }
@@ -220,7 +223,7 @@ function WayRow(props: {
         </label>
       </Show>
       <Show when={menu()}>
-        <LMore label={`More for ${props.label}`} items={items()} onSelect={act} />
+        <LMore label={t("settings.deviceConnections.more", { label: props.label })} items={items()} onSelect={act} />
       </Show>
     </li>
   );
@@ -230,14 +233,14 @@ function WayRow(props: {
 function KeyChanged(): JSX.Element {
   const id = uid("dck");
   return (
-    <Sec title="Hub key changed" id={id} class="u-set-sec dcx-key">
+    <Sec title={t("settings.deviceConnections.hubKeyChanged")} id={id} class="u-set-sec dcx-key">
       <div role="alert" class="dcx-kw">
-        <p class="u-set-lead">Your hub has a new key. That happens when it was moved or set up again. If you didn't do that, sign in again instead.</p>
+        <p class="u-set-lead">{t("settings.deviceConnections.hubHasNewKeyHappens")}</p>
         <div class="u-set-foot">
           <Btn kind="pri" onClick={() => trustHubKey()}>
-            Trust this hub
+            {t("settings.deviceConnections.trustHub")}
           </Btn>
-          <Btn onClick={() => void signInAgain(undefined, undefined, getPlatform())}>Sign in again</Btn>
+          <Btn onClick={() => void signInAgain(undefined, undefined, getPlatform())}>{t("settingsInline.deviceConnections.signAgain")}</Btn>
         </div>
       </div>
     </Sec>
@@ -272,7 +275,7 @@ export function DeviceConnections(): JSX.Element {
     return now && now.id !== pinnedRow()?.id ? now : null;
   });
   // How the line is held, in one word beside the section's name; the way it is held to says it too, on its row.
-  const heldBy = () => (usingRow() ? "Temporary" : pinnedRow() ? "Pinned" : "");
+  const heldBy = () => (usingRow() ? t("settingsInline.deviceConnections.temporary") : pinnedRow() ? t("settings.deviceConnections.pinned") : "");
   const chosenId = () => (usingRow() ?? pinnedRow())?.id ?? null;
   // A way's name for a screen reader: where it points too, when another way is of its kind ("This computer" twice).
   const labelOf = (r: SavedRoute) => (routes().filter((x) => x.kind === r.kind).length > 1 ? `${KIND_NAME[r.kind]} (${whereOf(r)})` : KIND_NAME[r.kind]);
@@ -303,7 +306,7 @@ export function DeviceConnections(): JSX.Element {
     setAnyway(null);
     const way = from === "manual" ? typedWay(r, listed()) : r;
     if (!editWith(from === "manual" ? setTypedWhy : setOfferWhy)((c) => addRoute(c, savedOf(way, from)))) return false;
-    toast(`${KIND_NAME[r.kind]} added`);
+    toast(t("settingsInline.deviceConnections.added", { name: KIND_NAME[r.kind] }));
     return true;
   };
   // Each check of what was typed, counted: an answer to text since changed (or checked again) is dropped.
@@ -348,9 +351,9 @@ export function DeviceConnections(): JSX.Element {
       <Show when={st()?.hubKeyChanged}>
         <KeyChanged />
       </Show>
-      <Sec title="Ways to reach your hub" id={ids.ways} class="u-set-sec dcx">
-        <span class="u-set-note">{heldBy() || "Automatic"}</span>
-        <ul class="u-list dcx-l" aria-label="Ways to reach your hub">
+      <Sec title={t("settings.devices.waysReachHub")} id={ids.ways} class="u-set-sec dcx">
+        <span class="u-set-note">{heldBy() || t("settingsInline.advancedWords.automatic")}</span>
+        <ul class="u-list dcx-l" aria-label={t("settings.devices.waysReachHub")}>
           <For each={routes()} keyed={(r) => r.id}>
             {(r, i) => (
               <WayRow
@@ -369,25 +372,25 @@ export function DeviceConnections(): JSX.Element {
         </ul>
         <div class="u-set-foot">
           <Btn icon="i-loop" class={probing() ? "dcx-spin" : undefined} aria-busy={probing() ? "true" : "false"} disabled={probing() || routes().filter((r) => r.on).length < 2} onClick={() => void probe()}>
-            {probing() ? "Testing" : "Test all"}
+            {probing() ? t("settingsInline.deviceConnections.testing") : t("settings.deviceConnections.testAll")}
           </Btn>
           <Show when={pinnedRow() || usingRow()}>
-            <Btn onClick={automatic}>Use automatic</Btn>
+            <Btn onClick={automatic}>{t("settings.deviceConnections.useAutomatic")}</Btn>
           </Show>
         </div>
         <Why why={why()} />
       </Sec>
       {/* One way more: those the hub offers, a press away each, then any other typed in. */}
-      <Sec title="Add another way" id={ids.add} class="u-set-sec dcx">
+      <Sec title={t("settings.deviceConnections.addAnotherWay")} id={ids.add} class="u-set-sec dcx">
         <Show when={offered().length}>
-          <ul class="u-list dcx-o" aria-label="Available from hub">
+          <ul class="u-list dcx-o" aria-label={t("settings.deviceConnections.availableHub")}>
             <For each={offered()} keyed={(r) => r.id}>
               {(r) => (
                 <li class="dcx-r">
                   <div class="u-toggle dcx-h">
                     <Words name={KIND_NAME[r().kind]} where={whereOf(r())} />
-                    <Btn aria-label={`Add ${KIND_NAME[r().kind]}`} onClick={() => void add(r(), "hub")}>
-                      Add
+                    <Btn aria-label={t("settingsInline.deviceConnections.add", { name: KIND_NAME[r().kind] })} onClick={() => void add(r(), "hub")}>
+                      {t("settingsInline.form.add")}
                     </Btn>
                   </div>
                 </li>
@@ -404,10 +407,10 @@ export function DeviceConnections(): JSX.Element {
           }}
         >
           <Field
-            label="Address or link"
+            label={t("settings.deviceConnections.addressLink")}
             labelHidden
             value={typed()}
-            placeholder="URL, pairing link, or pill.link"
+            placeholder={t("settings.deviceConnections.urlPairingLinkPillLink")}
             mono
             error={typedWhy() || undefined}
             onInput={(v) => {
@@ -419,12 +422,12 @@ export function DeviceConnections(): JSX.Element {
             }}
           />
           <Btn type="submit" aria-busy={checking() ? "true" : "false"} disabled={checking() || !typed().trim()}>
-            {checking() ? "Checking" : "Add"}
+            {checking() ? t("settingsInline.updates.checking") : t("settingsInline.form.add")}
           </Btn>
           <Show when={anyway()}>
             {(r) => (
               <Btn class="dcx-any" onClick={() => add(r(), "manual") && setTyped("")}>
-                Add anyway
+                {t("settings.deviceConnections.addAnyway")}
               </Btn>
             )}
           </Show>

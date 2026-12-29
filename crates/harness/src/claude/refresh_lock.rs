@@ -23,7 +23,10 @@
 //! `<realpath(config)>.lock` (older CLIs take only that one). [`settle`] waits
 //! out a live holder before a Claude child is signalled; [`RefreshLock`] takes
 //! both locks the way the CLI does, so a login swap never interleaves with a
-//! refresh.
+//! refresh. The legacy one is beside the dir: where its parent can't be
+//! written, the CLI renews with the current one alone, and so do we; in a dir
+//! that can't be written itself it takes no lock and renews nothing
+//! (live-probed on 2.1.358).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -48,7 +51,7 @@ pub const SETTLE_MAX: Duration = Duration::from_secs(40);
 /// both ([`config_dir_over`]).
 ///
 /// Of this process's environment alone: a launch goes by its home's settings
-/// too, and says itself which dir its CLI locks (`claude::lock_dir`,
+/// too, and says itself which dir its CLI locks ([`super::sign_in_dir`],
 /// [`super::LookSettings::lock_dir`]).
 pub fn config_dir() -> PathBuf {
     config_dir_over(&administrators_env(), |name| std::env::var_os(name))
@@ -56,7 +59,7 @@ pub fn config_dir() -> PathBuf {
 
 /// What an administrator's settings say on this machine. One that cannot be
 /// read is said in the log by the launch, not here.
-pub(crate) fn administrators_env() -> BTreeMap<String, String> {
+pub fn administrators_env() -> BTreeMap<String, String> {
     super::managed_settings_env_or(super::managed_folder(), |_, _| {})
 }
 
@@ -94,6 +97,65 @@ pub(crate) fn config_dir_over(
             )
         },
     )
+}
+
+/// Where Claude Code keeps its login on this machine: what a switch of
+/// accounts reads and replaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginStore {
+    /// Holds `.credentials.json`, and the lock of its renewals
+    /// ([`super::sign_in_dir`]).
+    pub dir: PathBuf,
+    /// `dir` by the very words that name it, whose digest ends the name of
+    /// its entry in the macOS Keychain; `None` where no one names one, whose
+    /// entry has no digest: the path of the default would lead to another.
+    pub named: Option<String>,
+    /// Says which account the login is of (`oauthAccount`, `userID`).
+    pub state_file: PathBuf,
+}
+
+/// The [`LoginStore`] of the chats this process starts.
+pub fn login_store() -> LoginStore {
+    // Said outright, though empty: the login shell, which is never asked for
+    // these, is not waited for.
+    let env = [super::SIGN_IN_FOLDER_ENV, "CLAUDE_CONFIG_DIR"]
+        .map(|name| (name.to_owned(), std::env::var(name).unwrap_or_default()));
+    login_store_over(&administrators_env(), &env.into())
+}
+
+/// [`login_store`] of chats with `env`, where an administrator's settings say
+/// `managed`: none of their files on this machine is read.
+///
+/// The sign-in goes by an administrator's settings, then the home's, then the
+/// process. The account does not: it is in the folder the process names, or
+/// beside the default one, whatever folder any settings name, and in the older
+/// `.config.json` where that is there. Seen of the login and the account a
+/// request is sent with, and of what a sign-out takes away (all live-probed on
+/// 2.1.358).
+pub fn login_store_over(
+    managed: &BTreeMap<String, String>,
+    env: &BTreeMap<String, String>,
+) -> LoginStore {
+    let default = default_dir(crate::executable::home_dir_in(env));
+    let home = super::home_settings_env(managed, env);
+    let named = Some(super::own_config(managed, &home, env).1).filter(|dir| !dir.is_empty());
+    let told = Some(super::process_env(env, "CLAUDE_CONFIG_DIR"))
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from);
+    let older = told.as_ref().unwrap_or(&default).join(".config.json");
+    let state_file = if older.exists() {
+        older
+    } else {
+        told.map_or_else(
+            || default.with_file_name(".claude.json"),
+            |dir| dir.join(".claude.json"),
+        )
+    };
+    LoginStore {
+        dir: named.as_ref().map_or(default, PathBuf::from),
+        named,
+        state_file,
+    }
 }
 
 /// The dir of a CLI whose config no one names: `.claude` in its `home`, else
@@ -154,9 +216,62 @@ fn config_dir_in(
 /// Both lock paths for `config_dir`: the current one, then the legacy one.
 pub fn lock_paths(config_dir: &Path) -> [PathBuf; 2] {
     let real = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+    [config_dir.join(LOCK_NAME), legacy_lock(real)]
+}
+
+/// The legacy lock of the dir whose real path is `real`: beside it.
+fn legacy_lock(real: PathBuf) -> PathBuf {
     let mut legacy = real.into_os_string();
     legacy.push(".lock");
-    [config_dir.join(LOCK_NAME), PathBuf::from(legacy)]
+    PathBuf::from(legacy)
+}
+
+/// Whether `err` says that a lock can't be made where it goes, whoever holds
+/// it: its folder is not this user's to write, or is on a read-only disk.
+pub fn is_unwritable(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    matches!(err.kind(), PermissionDenied | ReadOnlyFilesystem)
+}
+
+/// Whether two real paths lead to one dir: a bind mount gives it a second.
+fn same_dir(one: &Path, other: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |dir: &Path| {
+            let found = std::fs::metadata(dir).ok()?;
+            Some((found.dev(), found.ino()))
+        };
+        one == other || id(one).is_some_and(|one| id(other) == Some(one))
+    }
+    #[cfg(not(unix))]
+    {
+        one == other
+    }
+}
+
+/// Whether two locks are one: of one name, in one dir.
+fn same_lock(one: &Path, other: &Path) -> bool {
+    one.file_name() == other.file_name()
+        && match (one.parent(), other.parent()) {
+            (Some(one), Some(other)) => same_dir(one, other),
+            (one, other) => one == other,
+        }
+}
+
+/// The locks of the dirs whose real paths are `reals`, each once, and whether
+/// it is a legacy one. A dir with two real paths ([`same_dir`]) has one
+/// current lock, inside it, but a legacy one beside each.
+fn locks_of(reals: impl IntoIterator<Item = PathBuf>) -> Vec<(PathBuf, bool)> {
+    let mut locks: Vec<(PathBuf, bool)> = Vec::new();
+    for real in reals {
+        for lock in [(real.join(LOCK_NAME), false), (legacy_lock(real), true)] {
+            if !locks.iter().any(|(held, _)| same_lock(held, &lock.0)) {
+                locks.push(lock);
+            }
+        }
+    }
+    locks
 }
 
 /// Lock age, `None` when there is no lock at `path`.
@@ -203,20 +318,37 @@ pub async fn settle(config_dir: &Path, max: Duration) -> bool {
     true
 }
 
-/// Both of Claude Code's refresh locks, held. While held no CLI refreshes
-/// (each retries until it can take the lock, then re-reads the store), so
-/// the stored login can be read and replaced as one step. Released on drop.
+/// Both of Claude Code's refresh locks (of each dir asked for), held; the
+/// current one alone where the legacy one can't be made. While held no CLI
+/// refreshes (each retries until it can take the lock, then re-reads the
+/// store), so the stored login can be read and replaced as one step. Released
+/// on drop.
 pub struct RefreshLock {
     held: Vec<PathBuf>,
     touch: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl RefreshLock {
-    /// Take both locks, waiting (at most `timeout`) for a live holder to
+    /// Take both of `config_dir`'s locks, waiting (at most `timeout`) for a live holder to
     /// finish. A lock whose holder died is taken over, as the CLI does.
     pub async fn acquire(config_dir: &Path, timeout: Duration) -> std::io::Result<Self> {
-        std::fs::create_dir_all(config_dir)?;
-        let paths = lock_paths(config_dir);
+        Self::acquire_all(&[config_dir], timeout).await
+    }
+
+    /// [`Self::acquire`] for each of `config_dirs`, as one: all of their
+    /// locks or none, within one `timeout`. A dir named twice is locked once,
+    /// but for the legacy lock beside each of its real paths, where a bind
+    /// mount gives it more than one. One whose current lock can't be made
+    /// fails them all ([`is_unwritable`]); a legacy one that can't is left
+    /// out, as the CLI does.
+    pub async fn acquire_all(config_dirs: &[&Path], timeout: Duration) -> std::io::Result<Self> {
+        let mut reals: Vec<PathBuf> = Vec::new();
+        for dir in config_dirs {
+            std::fs::create_dir_all(dir)?;
+            // By the real path, which a link changed meanwhile leaves as it is.
+            reals.push(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+        }
+        let locks = locks_of(reals);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let mut lock = Self {
@@ -224,26 +356,30 @@ impl RefreshLock {
                 touch: None,
             };
             let mut busy = false;
-            for path in &paths {
-                match try_take(path)? {
-                    true => lock.held.push(path.clone()),
-                    false => {
+            for (path, legacy) in &locks {
+                match try_take(path) {
+                    Ok(true) => lock.held.push(path.clone()),
+                    Ok(false) => {
                         busy = true;
                         break;
                     }
+                    Err(err) if *legacy && is_unwritable(&err) => {}
+                    Err(err) => return Err(err),
                 }
             }
             if !busy {
                 let held = lock.held.clone();
-                lock.touch = Some(tokio::spawn(async move {
-                    loop {
-                        tokio::time::sleep(TOUCH_EVERY).await;
-                        let now = filetime::FileTime::now();
-                        for path in &held {
-                            let _ = filetime::set_file_mtime(path, now);
+                if !held.is_empty() {
+                    lock.touch = Some(tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(TOUCH_EVERY).await;
+                            let now = filetime::FileTime::now();
+                            for path in &held {
+                                let _ = filetime::set_file_mtime(path, now);
+                            }
                         }
-                    }
-                }));
+                    }));
+                }
                 return Ok(lock);
             }
             // Release a partial hold before waiting: never sit on one lock
@@ -261,7 +397,8 @@ impl RefreshLock {
 }
 
 /// `mkdir` the lock (proper-lockfile's primitive). `false` = a live holder
-/// has it; a dead holder's lock is removed and taken.
+/// has it; a dead holder's lock is removed and taken, and is an error where
+/// it can't be removed ([`is_unwritable`]), not a holder to wait for.
 fn try_take(path: &Path) -> std::io::Result<bool> {
     match std::fs::create_dir(path) {
         Ok(()) => Ok(true),
@@ -270,7 +407,11 @@ fn try_take(path: &Path) -> std::io::Result<bool> {
                 Some(age) if age < LIVE_WINDOW => Ok(false),
                 // Gone in between, or abandoned: take it.
                 _ => {
-                    let _ = std::fs::remove_dir_all(path);
+                    if let Err(err) = std::fs::remove_dir_all(path)
+                        && is_unwritable(&err)
+                    {
+                        return Err(err);
+                    }
                     match std::fs::create_dir(path) {
                         Ok(()) => Ok(true),
                         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -301,6 +442,133 @@ mod tests {
     fn age_lock(path: &Path, by: Duration) {
         let then = filetime::FileTime::from_system_time(SystemTime::now() - by);
         filetime::set_file_mtime(path, then).unwrap();
+    }
+
+    /// Several dirs are locked as one: none is held while another's holder
+    /// is waited for, and one named twice, by a link too, is no holder of
+    /// its own.
+    #[tokio::test]
+    async fn several_dirs_are_locked_all_or_none_and_each_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, other) = (tmp.path().join("one"), tmp.path().join("other"));
+        let held = |dir: &Path| lock_paths(dir).iter().filter(|lock| lock.exists()).count();
+        let lock = RefreshLock::acquire_all(&[&one, &other, &one], Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!((held(&one), held(&other)), (2, 2));
+        let busy = RefreshLock::acquire(&other, Duration::ZERO).await;
+        assert_eq!(
+            busy.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::WouldBlock)
+        );
+        drop(lock);
+        assert_eq!((held(&one), held(&other)), (0, 0));
+
+        let theirs = RefreshLock::acquire(&other, Duration::ZERO).await.unwrap();
+        let busy = RefreshLock::acquire_all(&[&one, &other], Duration::ZERO).await;
+        assert!(busy.is_err());
+        assert_eq!(
+            (held(&one), held(&other)),
+            (0, 2),
+            "a partial hold is let go"
+        );
+        drop(theirs);
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&one, &link).unwrap();
+            RefreshLock::acquire_all(&[&link, &one], Duration::ZERO)
+                .await
+                .unwrap();
+            // As a bind mount's, two paths of one dir are told by the dir.
+            assert!(same_dir(&link, &one) && !same_dir(&one, &other));
+        }
+        let none = RefreshLock::acquire_all(&[], Duration::ZERO).await.unwrap();
+        assert!(none.touch.is_none(), "nothing to keep fresh");
+    }
+
+    /// A dir with two real paths, as a bind mount gives it, has one current
+    /// lock and a legacy one beside each path: an older CLI told of either
+    /// path takes that one alone. Where what holds the dir is what is mounted
+    /// twice, the legacy ones are one too. Links stand in for the mounts here,
+    /// as a dir is told by its device and inode.
+    #[cfg(unix)]
+    #[test]
+    fn a_dir_with_two_real_paths_keeps_the_legacy_lock_of_each() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |path: &str| tmp.path().join(path);
+        std::fs::create_dir_all(at("home/claude")).unwrap();
+        std::fs::create_dir_all(at("other")).unwrap();
+        symlink(at("home/claude"), at("mounted")).unwrap();
+        symlink(at("home"), at("again")).unwrap();
+        let locks = |dirs: &[&str]| locks_of(dirs.iter().map(|dir| at(dir)));
+        let one = [
+            (at("home/claude").join(LOCK_NAME), false),
+            (at("home/claude.lock"), true),
+        ];
+        assert_eq!(locks(&["home/claude", "home/claude"]), one);
+        assert_eq!(locks(&["home/claude", "again/claude"]), one);
+        let beside = [one.to_vec(), vec![(at("mounted.lock"), true)]].concat();
+        assert_eq!(locks(&["home/claude", "mounted"]), beside);
+        assert_eq!(locks(&["home/claude", "other"]).len(), 4);
+    }
+
+    /// Where the legacy lock can't be made, the current one is held alone, as
+    /// the CLI does; a live legacy one is waited for all the same, and a dead
+    /// one no one can remove is not. A dir that can't be written is an error.
+    /// Root writes anywhere: it can't run this.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lock_that_cannot_be_made_is_left_out_only_if_legacy() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root writes anywhere");
+            return;
+        }
+        let writable = |dir: &Path, yes: bool| {
+            let mode = if yes { 0o755 } else { 0o555 };
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let kind = |taken: std::io::Result<RefreshLock>| taken.err().map(|err| err.kind());
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("parent");
+        let dir = parent.join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let [current, legacy] = lock_paths(&dir);
+
+        writable(&parent, false);
+        let denied = std::fs::create_dir(&legacy).unwrap_err();
+        assert!(is_unwritable(&denied), "{denied}");
+        let lock = RefreshLock::acquire(&dir, Duration::ZERO).await.unwrap();
+        assert!(current.is_dir() && !legacy.exists());
+        let second = RefreshLock::acquire(&dir, Duration::ZERO).await;
+        assert_eq!(kind(second), Some(std::io::ErrorKind::WouldBlock));
+        drop(lock);
+        assert!(!current.exists());
+
+        writable(&parent, true);
+        std::fs::create_dir(&legacy).unwrap();
+        writable(&parent, false);
+        let busy = RefreshLock::acquire(&dir, Duration::ZERO).await;
+        assert_eq!(kind(busy), Some(std::io::ErrorKind::WouldBlock));
+        assert!(!current.exists());
+        age_lock(&legacy, Duration::from_secs(120));
+        let lock = RefreshLock::acquire(&dir, Duration::ZERO).await.unwrap();
+        assert!(current.is_dir() && legacy.is_dir());
+        drop(lock);
+
+        writable(&parent, true);
+        std::fs::remove_dir(&legacy).unwrap();
+        writable(&dir, false);
+        let other = tmp.path().join("other");
+        let denied = RefreshLock::acquire_all(&[&other, &dir], Duration::ZERO).await;
+        assert_eq!(kind(denied), Some(std::io::ErrorKind::PermissionDenied));
+        for lock in lock_paths(&other).iter().chain([&current, &legacy]) {
+            assert!(!lock.exists(), "{}", lock.display());
+        }
+        writable(&dir, true);
     }
 
     #[test]
@@ -358,6 +626,110 @@ mod tests {
                 PathBuf::from(want),
                 "{managed:?}, {vars:?}"
             );
+        }
+    }
+
+    /// The sign-in is where [`super::super::sign_in_dir_over`] says, with the
+    /// words that name it, if any do; the account is where the process says,
+    /// whatever the settings do.
+    #[cfg(unix)]
+    #[test]
+    fn a_login_is_kept_by_the_settings_and_its_account_by_the_process() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        const CONFIG: &str = "CLAUDE_CONFIG_DIR";
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let own = tmp.path().join("own");
+        for dir in [&home.join(".claude"), &own] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let (at_home, at) = (home.to_str().unwrap(), own.to_str().unwrap());
+        let vars = |vars: &[(&str, &str)]| -> BTreeMap<String, String> {
+            vars.iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let store = |managed: &[(&str, &str)], settings: &[(&str, &str)], said: &[(&str, &str)]| {
+            let settings = serde_json::json!({ "env": vars(settings) }).to_string();
+            for dir in [&home.join(".claude"), &own] {
+                std::fs::write(dir.join("settings.json"), &settings).unwrap();
+            }
+            let none = [("HOME", at_home), (SIGN_IN, ""), (CONFIG, "")];
+            let env = vars(&[&none[..], said].concat());
+            let store = login_store_over(&vars(managed), &env);
+            assert_eq!(
+                store.dir,
+                super::super::sign_in_dir_over(&vars(managed), &env)
+            );
+            store
+        };
+        let default = home.join(".claude");
+        let (state, own_state) = (home.join(".claude.json"), own.join(".claude.json"));
+        for (managed, settings, said, named, state) in [
+            (&[][..], &[][..], &[][..], None, &state),
+            (&[], &[], &[(CONFIG, at)], Some(at), &own_state),
+            (&[], &[], &[(SIGN_IN, "/s")], Some("/s"), &state),
+            (
+                &[],
+                &[],
+                &[(SIGN_IN, "/s"), (CONFIG, at)],
+                Some("/s"),
+                &own_state,
+            ),
+            // By its very words, though they are the default's path.
+            (
+                &[],
+                &[],
+                &[(SIGN_IN, default.to_str().unwrap())],
+                default.to_str(),
+                &state,
+            ),
+            (&[], &[], &[(SIGN_IN, "/s/")], Some("/s/"), &state),
+            (
+                &[],
+                &[(SIGN_IN, "/homes")],
+                &[(SIGN_IN, "/s")],
+                Some("/homes"),
+                &state,
+            ),
+            (&[], &[(CONFIG, "/homes")], &[], Some("/homes"), &state),
+            (
+                &[],
+                &[(CONFIG, "/homes")],
+                &[(CONFIG, at)],
+                Some("/homes"),
+                &own_state,
+            ),
+            (&[(CONFIG, "/theirs")], &[], &[], Some("/theirs"), &state),
+            (
+                &[(CONFIG, "/theirs")],
+                &[],
+                &[(CONFIG, at)],
+                Some("/theirs"),
+                &own_state,
+            ),
+            (
+                &[(SIGN_IN, "/admins"), (CONFIG, "/theirs")],
+                &[(SIGN_IN, "/homes")],
+                &[(SIGN_IN, "/s"), (CONFIG, at)],
+                Some("/admins"),
+                &own_state,
+            ),
+            (&[(SIGN_IN, " "), (CONFIG, "")], &[], &[], None, &state),
+        ] {
+            let want = LoginStore {
+                dir: named.map_or(default.clone(), PathBuf::from),
+                named: named.map(str::to_owned),
+                state_file: state.clone(),
+            };
+            let got = store(managed, settings, said);
+            assert_eq!(got, want, "{managed:?}, {settings:?}, {said:?}");
+        }
+
+        for (dir, said) in [(&default, &[][..]), (&own, &[(CONFIG, at)])] {
+            let older = dir.join(".config.json");
+            std::fs::write(&older, "{}").unwrap();
+            assert_eq!(store(&[], &[], said).state_file, older);
         }
     }
 

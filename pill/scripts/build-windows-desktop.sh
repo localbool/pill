@@ -25,6 +25,10 @@
 # notices/WRITTEN_OFFER.txt, the offer of source for what is under the GPL and
 # the LGPL (pill/packaging/WRITTEN_OFFER.txt, with this release named).
 #
+# PILL_I18N_CHINESE=1 makes an installer that speaks Chinese too, both kinds, in
+# the system's language (pill/desktop/chinese/tauri.windows.json). Unset, or
+# anything else, it is in English alone.
+#
 # PILL_DESKTOP_RELEASES_BASE, for a test of the updater alone, builds an app
 # that looks for its updates there and not at https://releases.pill.dev: an
 # https address, or http on this machine (http://127.0.0.1:<port>). Its
@@ -119,7 +123,9 @@ bash "$work/list.sh" || fail "no list could be made of what the installer holds"
 # was built. On Windows only Tauri's own updater reads it, and Pill has its own.
 bundle="$desktop/target/$target/release/bundle/nsis"
 rm -rf "$bundle"
-(cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --no-binary-patching --config "$work/more.json" -- --locked)
+chinese=()
+[ "${PILL_I18N_CHINESE:-}" != 1 ] || chinese=(--config "$desktop/chinese/tauri.windows.json")
+(cd "$desktop" && PILL_DESKTOP_VERSION="$version" cargo tauri build --runner cargo-xwin --target "$target" --bundles nsis --no-binary-patching --config "$work/more.json" ${chinese[@]+"${chinese[@]}"} -- --locked)
 setup="$bundle/Pill_${version}_x64-setup.exe"
 [ -f "$setup" ] || fail "Tauri made no ${setup##*/} in $bundle: $(ls "$bundle" 2>/dev/null | tr '\n' ' ')"
 [ -f "$shell" ] || fail "Tauri made no Pill.exe"

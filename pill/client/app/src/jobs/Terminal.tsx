@@ -9,6 +9,8 @@ import { useRows } from "../sync";
 import { Ic, str } from "../ui";
 import { Output } from "./Output";
 import { runJob } from "./Play";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 
 const [openFor, setOpenFor] = createSignal<string | null>(null);
 export { openFor };
@@ -63,17 +65,17 @@ export function Terminal(props: { thread: string }): JSX.Element {
     field.value = next < 0 ? "" : h[h.length - 1 - next]!;
   };
   return (
-    <section class="term" aria-label="Terminal">
+    <section class="term" aria-label={t("jobs.job.terminal")}>
       <header class="trh">
         <Ic i="i-term" class="ic s" />
-        <span class="trt">Terminal</span>
+        <span class="trt">{t("jobs.job.terminal")}</span>
         <span class="tra">
           <Show when={shown().length > 0}>
             <button type="button" class="btn ghost" onClick={clear}>
-              Clear
+              {t("jobs.job.clear")}
             </button>
           </Show>
-          <button type="button" class="ib" aria-label="Close the terminal" onClick={() => setOpenFor(null)}>
+          <button type="button" class="ib" aria-label={t("jobs.job.closeTerminal")} onClick={() => setOpenFor(null)}>
             <Ic i="i-x" class="ic s" />
           </button>
         </span>
@@ -102,7 +104,7 @@ export function Terminal(props: { thread: string }): JSX.Element {
           $
         </span>
         <label class="sr" for={`term-${props.thread}`}>
-          Command
+          {t("jobs.job.command")}
         </label>
         <input
           id={`term-${props.thread}`}
@@ -116,7 +118,7 @@ export function Terminal(props: { thread: string }): JSX.Element {
             if (e.key === "ArrowDown") (e.preventDefault(), recall(-1));
           }}
         />
-        <button type="submit" class="ib" aria-label="Run">
+        <button type="submit" class="ib" aria-label={t("jobs.job.run")}>
           <Ic i="i-play" class="ic s" />
         </button>
       </form>

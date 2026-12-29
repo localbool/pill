@@ -15,7 +15,8 @@
 //! - `raw-color`: a hex color, `rgb()`/`hsl()` and kin, or a named CSS
 //!   color (a `var(--x, …)` fallback and an SVG paint attribute, quoted or
 //!   not, too), where the kit's tokens (`var(--u-…)`) or `currentColor`
-//!   belong.
+//!   belong. Also a `var(--u-…)` no kit has (it draws nothing), a `--u-…` of
+//!   the page's own, and one of kit 3's inks as a ground.
 //! - `shadow`: `box-shadow`, `text-shadow`, `drop-shadow()`, a canvas
 //!   shadow.
 //! - `gradient`: any CSS, SVG (`<linearGradient>`, `<radialGradient>`) or
@@ -39,7 +40,8 @@
 //! - `script-src`: a `<script src>`, or SVG's `<script href>`.
 //! - `stylesheet-link`: a `<link rel="stylesheet">`.
 //! - `embed`: an `<iframe>`, `<frame>`, `<object>`, `<embed>` or kin.
-//! - `icon`: a `<pill-icon>` whose name is not one of the page icons.
+//! - `icon`: a `<pill-icon>` whose name is not one of the kit's: the page
+//!   icons, and under kit 3 the 54 more it draws inside a page.
 //! - `clipboard-api`: `navigator.clipboard.writeText`, `.readText`,
 //!   `.write` or `.read` in a script: the frame's origin is opaque, so the
 //!   browser refuses them; `pill.clipboard.write(text)` copies.
@@ -68,6 +70,10 @@
 //!
 //! Comments are not looked at. The scanner reads HTML, CSS and script as
 //! text, never runs anything, and is linear in the page's size.
+//!
+//! A page is held to the kit its hub offers ([`check_with_slots`]'s `kit`):
+//! where that is 2, kit 3's icons, helpers and tokens are refused as any
+//! other name the kit lacks. Which kit a page needs is [`kit_needed`]'s.
 
 use pill_proto::is_emoji;
 
@@ -82,10 +88,12 @@ pub struct Issue {
     pub found: String,
 }
 
-/// How to fix what breaks each rule.
-pub fn fix_of(rule: &str) -> &'static str {
+/// How to fix what breaks each rule, on a hub that offers `kit`: kit 2's
+/// words name nothing kit 2 lacks.
+pub fn fix_of(rule: &str, kit: u32) -> &'static str {
     match rule {
-        "raw-color" => "use the kit's color tokens (`var(--u-…)`) or `currentColor`: a page is warm monochrome and follows Dark and Light by itself",
+        "raw-color" if kit >= 3 => "use the kit's color tokens or `currentColor`: a page is warm monochrome and follows Dark and Light by itself. Surfaces `var(--u-ground)`, `var(--u-panel)`, `var(--u-step)`; lines `var(--u-rule)`; words `var(--u-text)`, `var(--u-text-2)`, `var(--u-text-3)`; an ink says a state, `var(--u-ok)`, `var(--u-warn)`, `var(--u-fault)`, `var(--u-info)`, `var(--u-merged)`, `var(--u-added)`, `var(--u-deleted)`; an ink is for words and icons, a ground takes its tint, `var(--u-tint-ok)`, `var(--u-tint-warn)`, `var(--u-tint-fault)`, `var(--u-tint-info)`, `var(--u-tint-merged)`, `var(--u-tint-added)`, `var(--u-tint-deleted)`. No other `--u-…` name is there, and a page sets none of its own",
+        "raw-color" => "use the kit's color tokens or `currentColor`: a page is warm monochrome and follows Dark and Light by itself. Surfaces `var(--u-ground)`, `var(--u-panel)`, `var(--u-step)`; lines `var(--u-rule)`; words `var(--u-text)`, `var(--u-text-2)`; a state `var(--u-ok)`, `var(--u-fault)`. A `--u-…` name the kit lacks draws nothing, and a page sets none of its own",
         "shadow" => "no shadows: step surfaces with the kit's tone tokens (at most two steps)",
         "gradient" => "no gradients: surfaces are flat and tone-stepped",
         "radius" => "a radius is `var(--u-r)`, `var(--u-r-s)`, `var(--u-r-pill)`, or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%",
@@ -102,12 +110,14 @@ pub fn fix_of(rule: &str) -> &'static str {
         "script-src" => "no `<script src>` or SVG `<script href>`: inline every script in the page",
         "stylesheet-link" => "no `<link rel=\"stylesheet\">`: the kit is loaded for you; put the page's own styles in a `<style>`",
         "embed" => "no `<iframe>`, `<frame>`, `<object>` or `<embed>`: a page is one document",
+        "icon" if kit >= 3 => "a `<pill-icon>` names one of the kit's icons (`icons` and `kit_icons` in `sidebar_page_guide`)",
         "icon" => "a `<pill-icon>` names one of the page icons (`sidebar_page_guide`)",
         "clipboard-api" => "no `navigator.clipboard`: the View's frame has an opaque origin, so the browser refuses `writeText` and `readText`; copy with `pill.clipboard.write(text)`",
         "kit-api" => "call only what `window.pill` has (`sidebar_page_guide` declares it): there is no `pill.fetch`, `pill.http`, `pill.shell` or `pill.window`, and a Data Contract is `pill.contract.call(slot, op, input?)` or `pill.contract.subscribe(slot, cb)`; a variable of the page's own named `pill` reads as the SDK too: name it something else",
         "undeclared-port" => "name a slot the View declares in `contracts`, as written there: lowercase letters, digits and `_`, starting with a letter, at most 32 characters",
         "port-escape" => "read and write through the View's own ports (`pill.contract`, `pill.data`, `pill.store`, `pill.actions`): never `pill.call` of `view_contract.*`, `view_offer.*`, `integration(s).*`, `secrets.*` or `sidebar_page.contract_store_*` (nor their tool names, `view_contract_*` and the rest), and never `parent`/`top` or `postMessage` out of the frame",
         "unlabelled-control" => "name every control: an icon-only button or link takes `aria-label` (or `title`), and an input, select or textarea takes `aria-label`, a `placeholder`, or a `<label>` round it or `for` its `id`",
+        "status-dot" if kit >= 3 => "no status dots: say the state with a `<pill-icon data-tone>` and its label, or in words with `.u-chip`",
         "status-dot" => "no status dots: say the state in words with `.u-chip` (and `data-tone`), so it reads without colour",
         "drag-only" => "dragging needs a keyboard way too: give the draggable `aria-keyshortcuts` and handle `keydown`, or add a Move control (`data-move`, an `aria-label` that says move or reorder, or `pill.menu`); `pill.ui.kanban` does both",
         _ => "see `sidebar_page_guide`",
@@ -149,7 +159,8 @@ pub const RULES: &[&str] = &[
 /// `window.pill` as the frame makes it (`client/app/src/sidebar-pages/frame.ts`,
 /// the guide's `declare const pill`): each member, and a namespace's own
 /// members (none: a method or a value). The app's `KIT_API` is the same,
-/// in the same order (`test/sidebar-views-sdk-parity.test.mjs`).
+/// in the same order (`test/sidebar-views-sdk-parity.test.mjs`). The
+/// newest kit's: [`KIT3_HELPERS`] are not kit 2's.
 pub const KIT_API: &[(&str, &[&str])] = &[
     ("kit", &[]),
     ("ready", &[]),
@@ -173,8 +184,36 @@ pub const KIT_API: &[(&str, &[&str])] = &[
     ("badge", &["set", "clear"]),
     ("discuss", &[]),
     ("charts", &["bar", "stackedBar", "line", "sparkline", "render", "readout", "format", "MAX_SERIES"]),
-    ("ui", &["num", "windowOf", "shownColumns", "virtualTable", "kanban", "filterBar", "dataGrid", "splitPane", "diffViewer", "timeline"]),
+    ("ui", &["num", "windowOf", "shownColumns", "virtualTable", "kanban", "filterBar", "dataGrid", "splitPane", "diffViewer", "timeline", "groupedList", "tabs", "splitButton", "checksLedger", "agentActivity", "patchViewer", "ago"]),
     ("icons", &[]),
+];
+
+/// What kit 3 adds to `pill.ui`, last in [`KIT_API`]'s `ui`.
+pub const KIT3_HELPERS: &[&str] = &["groupedList", "tabs", "splitButton", "checksLedger", "agentActivity", "patchViewer", "ago"];
+
+/// Every token a page may use under kit 2 (the app's `TOKEN_NAMES`), without
+/// its `--u-`.
+pub const KIT_TOKENS: &[&str] = &[
+    "ground", "panel", "step", "rule", "text", "text-2", "fault", "ok", "focus", "select", "safe-b", "kb", "gutter", "row", "tap", "fs", "fs-input", "sans",
+    "mono", "r", "r-s", "r-pill",
+];
+
+/// The tokens kit 3 adds, without their `--u-`.
+pub const KIT3_TOKENS: &[&str] = &[
+    "warn", "info", "merged", "added", "deleted", "text-3", "tint-ok", "tint-warn", "tint-fault", "tint-info", "tint-merged", "tint-added", "tint-deleted",
+];
+
+/// Kit 3's inks that have a tint for a ground: never a ground themselves.
+/// `fault` and `ok` are not here: stock Views paint small marks with them.
+const KIT3_INKS: &[&str] = &["warn", "info", "merged", "added", "deleted"];
+
+/// The classes kit 3's stylesheet adds. None is in a View from before it.
+pub const KIT3_CLASSES: &[&str] = &[
+    "u-acts", "u-add", "u-agent", "u-agent-a", "u-agent-c", "u-agent-h", "u-agent-k", "u-agent-n", "u-agent-s", "u-ago", "u-avatar", "u-bar",
+    "u-bar-back", "u-bar-q", "u-bar-t", "u-del", "u-diffstat", "u-dim", "u-file", "u-file-b", "u-file-h", "u-file-p", "u-group-b", "u-group-h",
+    "u-group-n", "u-group-t", "u-hunk", "u-ib", "u-isec", "u-isec-h", "u-isec-t", "u-ledger", "u-ln", "u-lrow", "u-lrow-d", "u-lrow-s", "u-pair",
+    "u-pane", "u-pane-body", "u-patch", "u-prose", "u-sep", "u-split-btn", "u-tabs", "u-tally", "u-tone", "u-wb", "u-wrow", "u-wrow-e", "u-wrow-m",
+    "u-wrow-t",
 ];
 
 /// What `pill.call` must never be handed from a View: the host's own
@@ -214,19 +253,20 @@ pub fn lint(html: &str) -> Vec<Issue> {
     check(html).issues
 }
 
-/// The linter with no slots declared: a slot name is held to a slot's
-/// syntax alone.
+/// The linter with no slots declared, under the newest kit: a slot name is
+/// held to a slot's syntax alone.
 pub fn check(html: &str) -> Linted {
-    check_with_slots(html, None)
+    check_with_slots(html, None, pill_proto::SIDEBAR_PAGE_KIT_VERSION)
 }
 
 /// The linter, in one pass over the page: every region read once, each
 /// problem counted, at most [`PER_RULE_MOST`] of a rule kept, and lines
 /// worked out only for those, by a binary search of the page's line starts.
 /// `declared_slots`: the View's contract slots, when it declares any; a
-/// `pill.contract` call names one of them.
-pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>) -> Linted {
-    let mut found = Found::default();
+/// `pill.contract` call names one of them. `kit`: the newest kit the page
+/// may use, its hub's.
+pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>, kit: u32) -> Linted {
+    let mut found = Found { kit, ..Found::default() };
     let mut kit2 = Kit2::default();
     if html.trim().is_empty() {
         found.at("empty", 0, "");
@@ -265,8 +305,9 @@ pub fn check_with_slots(html: &str, declared_slots: Option<&[&str]>) -> Linted {
     Linted { issues, total: found.total }
 }
 
-/// The problems as the agent is told them, or none.
-pub fn report(linted: &Linted) -> Option<String> {
+/// The problems as the agent is told them on a hub that offers `kit`, or
+/// none.
+pub fn report(linted: &Linted, kit: u32) -> Option<String> {
     if linted.total == 0 {
         return None;
     }
@@ -279,7 +320,7 @@ pub fn report(linted: &Linted) -> Option<String> {
             let whole = matches!(issue.rule, "empty" | "size");
             let at = if issue.line > 0 && !whole { format!("line {}", issue.line) } else { "the page".to_owned() };
             let found = if issue.found.is_empty() { String::new() } else { format!(" `{}`", issue.found) };
-            format!("- {at} [{}]{found}: {}", issue.rule, fix_of(issue.rule))
+            format!("- {at} [{}]{found}: {}", issue.rule, fix_of(issue.rule, kit))
         })
         .collect();
     let more = linted.total.saturating_sub(told.len());
@@ -302,6 +343,8 @@ struct Found {
     kept: Vec<(&'static str, usize, String)>,
     per_rule: std::collections::HashMap<&'static str, usize>,
     total: usize,
+    /// The newest kit the page may use.
+    kit: u32,
 }
 
 impl Found {
@@ -595,8 +638,9 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
         found.at("external-url", base, "<meta http-equiv=\"refresh\">");
     }
     if name == "pill-icon" {
-        let icon = value_of("name").unwrap_or_default().trim();
-        if !pill_proto::SIDEBAR_PAGE_ICONS.contains(&icon) {
+        // As written: ` check ` draws nothing.
+        let icon = value_of("name").unwrap_or_default();
+        if !pill_proto::SIDEBAR_PAGE_ICONS.contains(&icon) && !(found.kit >= 3 && pill_proto::SIDEBAR_PAGE_KIT_ICONS.contains(&icon)) {
             found.at("icon", base, &format!("<pill-icon name=\"{icon}\">"));
         }
     }
@@ -617,6 +661,8 @@ fn tag(found: &mut Found, tag: &str, base: usize) {
         }
         if attr == "style" {
             css(found, value, at, true);
+        } else {
+            kit_tokens(found, value, |_| at);
         }
         if COLOR_ATTRS.contains(&attr.as_str()) && color_in(value).is_some() {
             found.at("raw-color", at, &format!("{attr}=\"{value}\""));
@@ -919,6 +965,7 @@ fn css(found: &mut Found, text: &str, base: usize, inline: bool) {
     for (at, written) in viewport_heights(&lower) {
         found.at("viewport-height", base + at, written);
     }
+    kit_tokens(found, &text, |at| base + at);
     // Each declaration: a run between `{`, `}` and `;` that a `;`, a `}`
     // or the end closes (a run a `{` closes is a selector or an at-rule).
     let bare = without_strings(&text);
@@ -951,6 +998,732 @@ fn css(found: &mut Found, text: &str, base: usize, inline: bool) {
         }
         start = i + 1;
     }
+}
+
+/// Every `var(--u-…)` in `text`: where it starts, and its name as written.
+/// `--U-` too, which is no token: a custom property's case counts. One whose
+/// name is not written whole (`var(--u-tint-${tone})`) is left out. The app's
+/// `kitVars` reads the same.
+fn kit_vars(text: &str) -> Vec<(usize, &str)> {
+    let bytes = text.as_bytes();
+    let blank = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c);
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = find_ci(text, "var(", from) {
+        from = at + 4;
+        let name_at = from + bytes[from..].iter().take_while(|b| blank(b)).count();
+        if !bytes[name_at..].get(..4).is_some_and(|said| said.eq_ignore_ascii_case(b"--u-")) {
+            continue;
+        }
+        let end = name_at + bytes[name_at..].iter().take_while(|b| ident_byte(**b)).count();
+        let after = end + bytes[end..].iter().take_while(|b| blank(b)).count();
+        if matches!(bytes.get(after), Some(b')' | b',')) {
+            out.push((at, &text[name_at..end]));
+        }
+    }
+    out
+}
+
+/// The kit's tokens used in `text`, held to `raw-color`: a name the kit lacks
+/// (a browser draws nothing for it, and nobody is told), and one of kit 3's
+/// inks as a ground (`background: var(--u-merged)`), where its tint belongs.
+/// `place`: where an offset of `text` is in the page.
+fn kit_tokens(found: &mut Found, text: &str, place: impl Fn(usize) -> usize) {
+    for (at, name) in kit_vars(text) {
+        let token = name.strip_prefix("--u-").unwrap_or_default();
+        if !KIT_TOKENS.contains(&token) && !(found.kit >= 3 && KIT3_TOKENS.contains(&token)) {
+            found.at("raw-color", place(at), &format!("var({name})"));
+        } else if KIT3_INKS.contains(&token) && as_ground(text, at) {
+            found.at("raw-color", place(at), &format!("background: var({name})"));
+        }
+    }
+}
+
+/// Whether what is at `at` is in the value of a `background` or a
+/// `background-color`: the declaration it is in, looked for a little way
+/// back.
+fn as_ground(text: &str, at: usize) -> bool {
+    let bytes = text.as_bytes();
+    let least = at.saturating_sub(240);
+    let mut start = at;
+    while start > least && !matches!(bytes[start - 1], b';' | b'{' | b'}' | b'"' | b'\'' | b'`' | b'<' | b'>') {
+        start -= 1;
+    }
+    let run = &bytes[start..at];
+    let word = run.iter().take_while(|b| b.is_ascii_whitespace()).count();
+    let len = run[word..].iter().take_while(|b| ident_byte(**b)).count();
+    let prop = &run[word..word + len];
+    let colon = run[word + len..].iter().find(|b| !b.is_ascii_whitespace());
+    colon == Some(&b':') && (prop.eq_ignore_ascii_case(b"background") || prop.eq_ignore_ascii_case(b"background-color"))
+}
+
+/// The kit a page needs on a hub that offers `offered`:
+/// [`pill_proto::SIDEBAR_PAGE_KIT_VERSION`] when it uses anything of kit
+/// 3's, else [`pill_proto::SIDEBAR_PAGE_KIT_LEAST`]. Where kit 3 is offered
+/// any sign of it counts ([`kit3_sign`]): a 3 too many keeps the page from an
+/// older app until it updates; a 2 too many draws it broken there. Where it
+/// is not, a sign that may be the page's own does not
+/// ([`kit3_sure_sign`]): the page is a kit 2 one, and the smoke check runs it
+/// with kit 2's names alone.
+pub fn kit_needed(html: &str, offered: u32) -> u32 {
+    let sign = if offered >= 3 { kit3_sign(html) } else { kit3_sure_sign(html) };
+    if sign.is_some() {
+        3
+    } else {
+        pill_proto::SIDEBAR_PAGE_KIT_LEAST
+    }
+}
+
+/// What a page says that is kit 3's and nothing else: a token by its whole
+/// name, a class, a `<pill-icon>`'s own `name`, or `pill.ui.` and a helper.
+/// A hub that offers kit 2 refuses a page for one of these, and no other.
+pub fn kit3_sure_sign(html: &str) -> Option<String> {
+    token_sign(html.as_bytes(), true).or_else(|| class_sign(html)).or_else(|| icon_tag_sign(html, true)).or_else(|| said_helper(html))
+}
+
+/// The first thing of kit 3's a page is found to use, as it is told to an
+/// agent: a sure sign, else one it leans on, which may be the page's own (a
+/// tone, an icon or a token put together by a script, a helper through
+/// another name). One look at the text, comments and scripts too, linear in
+/// it. The app's `kit3Sign` finds the same
+/// (`client/app/test/fixtures/sidebar-pages-lint.json`, `kits`). What only
+/// running the page tells (`ICON[state]`, `pill.ui[name]`) the smoke check
+/// refuses, which gives a kit 2 page kit 2's names alone.
+pub fn kit3_sign(html: &str) -> Option<String> {
+    kit3_sure_sign(html)
+        .or_else(|| token_sign(html.as_bytes(), false))
+        .or_else(|| icon_tag_sign(html, false))
+        .or_else(|| icon_sign(html))
+        .or_else(|| tone_sign(html))
+        .or_else(|| helper_sign(html))
+}
+
+/// The most of a tag, of a value or of a call that [`kit3_sign`] reads at
+/// one place, and how much of it is read again where that was not its end.
+const SIGN_LOOK_MOST: usize = 4096;
+const SIGN_LOOK_AGAIN: usize = 256;
+
+/// How many links of `a.b.c` are followed back to what it is given to.
+const SIGN_LINKS_MOST: usize = 8;
+
+/// The tones kit 3 adds to `data-tone`. `fault` is kit 2's too.
+const KIT3_TONES: &[&str] = &["ok", "warn", "info", "merged", "muted"];
+
+/// Past the whitespace from `i`, and back over the whitespace before `i`.
+fn past(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+fn back(bytes: &[u8], mut i: usize) -> usize {
+    while i > 0 && bytes[i - 1].is_ascii_whitespace() {
+        i -= 1;
+    }
+    i
+}
+
+fn is_quote(b: Option<&u8>) -> bool {
+    matches!(b, Some(b'"' | b'\'' | b'`'))
+}
+
+/// The run of a name's bytes from `at`.
+fn run_of(bytes: &[u8], at: usize, name: fn(u8) -> bool) -> &[u8] {
+    let rest = bytes.get(at..).unwrap_or_default();
+    &rest[..rest.iter().take_while(|b| name(**b)).count()]
+}
+
+/// Each place `word` stands whole in `html`, by what its names are made of.
+fn words<'a>(html: &'a str, word: &'a str, name: fn(u8) -> bool) -> impl Iterator<Item = usize> + 'a {
+    let bytes = html.as_bytes();
+    html.match_indices(word).map(|(at, _)| at).filter(move |at| (*at == 0 || !name(bytes[at - 1])) && !bytes.get(at + word.len()).is_some_and(|b| name(*b)))
+}
+
+/// Where the string a quote opens at `at` ends: past its closing quote, at
+/// the line's end where a `'` or `"` is left open, or at `stop`.
+fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
+    let mut i = at + 1;
+    while i < stop {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b if b == bytes[at] => return i + 1,
+            b'\n' if bytes[at] != b'`' => return i,
+            _ => {}
+        }
+        i += 1;
+    }
+    stop
+}
+
+/// Where the script expression from `from` ends, and whether that is its
+/// end: at the bracket that closes what it is in, or a `;`; and, unless it is
+/// a call's (`args`), at a `,` or at the end of a line that the next does not
+/// go on with.
+fn expr_end(bytes: &[u8], from: usize, args: bool) -> (usize, bool) {
+    let stop = bytes.len().min(from + SIGN_LOOK_MOST);
+    let (mut i, mut depth, mut last) = (from, 0usize, 0u8);
+    while i < stop {
+        let b = bytes[i];
+        match b {
+            b'"' | b'\'' | b'`' => {
+                i = string_end(bytes, i, stop);
+                last = b;
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if depth == 0 => return (i, true),
+            b')' | b']' | b'}' => depth -= 1,
+            b';' if depth == 0 => return (i, true),
+            b',' if depth == 0 && !args => return (i, true),
+            b'\n' if depth == 0 && !args && last != 0 => {
+                let next = past(bytes, i);
+                if !b"=?:&|+>.!".contains(&last) && !bytes.get(next).is_some_and(|b| b"?:&|+.".contains(b)) {
+                    return (i, true);
+                }
+                i = next;
+                continue;
+            }
+            _ => {}
+        }
+        if !b.is_ascii_whitespace() {
+            last = b;
+        }
+        i += 1;
+    }
+    (stop, stop == bytes.len())
+}
+
+/// One of `names` that a string from `from` to `to` says, or begins to where
+/// a script puts the rest after a `-` (`"chevron-" + way`).
+fn said(bytes: &[u8], from: usize, to: usize, names: &[&'static str]) -> Option<&'static str> {
+    (from..to.min(bytes.len())).filter(|at| is_quote(bytes.get(*at))).find_map(|at| {
+        let word = run_of(bytes, at + 1, ident_byte);
+        let end = at + 1 + word.len();
+        let closed = is_quote(bytes.get(end)) || bytes.get(end) == Some(&b'\\');
+        if closed {
+            if let Some(name) = names.iter().find(|name| name.as_bytes() == word) {
+                return Some(*name);
+            }
+        }
+        let goes_on = bytes[end..].starts_with(b"${") || (closed && bytes.get(past(bytes, end + 1)) == Some(&b'+'));
+        names.iter().find(|name| goes_on && word.ends_with(b"-") && name.as_bytes().starts_with(word)).copied()
+    })
+}
+
+/// The expressions one pass looks in for `names`, each part of the page
+/// looked in once: one inside another already read is passed over.
+struct Looks {
+    names: &'static [&'static str],
+    read: usize,
+}
+
+impl Looks {
+    fn over(names: &'static [&'static str]) -> Self {
+        Looks { names, read: 0 }
+    }
+
+    /// What the expression from `from` says of them, and where it ends when
+    /// it was read and its end was seen.
+    fn at(&mut self, bytes: &[u8], from: usize, args: bool) -> (Option<&'static str>, Option<usize>) {
+        if from < self.read {
+            return (None, None);
+        }
+        let (end, whole) = expr_end(bytes, from, args);
+        self.read = if whole { end } else { end - SIGN_LOOK_AGAIN };
+        (said(bytes, from, end, self.names), whole.then_some(end))
+    }
+
+    /// What the attribute's value from `at` says of them, looked in once too.
+    fn value(&mut self, bytes: &[u8], at: usize) -> Option<&'static str> {
+        if at < self.read {
+            return None;
+        }
+        let value = value_at(bytes, at);
+        let name = value_says(bytes, &value, self);
+        self.read = self.read.max(value.to.saturating_sub(if value.to < at + SIGN_LOOK_MOST { 0 } else { SIGN_LOOK_AGAIN }));
+        name
+    }
+}
+
+/// An attribute's value, in the markup or in what a script writes.
+struct Value {
+    from: usize,
+    to: usize,
+    /// Where to read on.
+    next: usize,
+    /// The string it is in ends where it starts (`'name="' + name`): the
+    /// rest of the expression, not a value.
+    joined: bool,
+}
+
+/// The value of an attribute from just past its `=`: its quotes escaped or
+/// not, a `${…}` in it kept whole.
+fn value_at(bytes: &[u8], at: usize) -> Value {
+    let mut i = past(bytes, at);
+    let escaped = bytes.get(i) == Some(&b'\\') && is_quote(bytes.get(i + 1));
+    if escaped {
+        i += 1;
+    }
+    let quote = bytes.get(i).copied().filter(|b| matches!(b, b'"' | b'\''));
+    if bytes.get(i) == Some(&b'`') {
+        return Value { from: i + 1, to: i + 1, next: i + 1, joined: true };
+    }
+    if let Some(quote) = quote {
+        i += 1;
+        // Another quote ends the string only where a `+` goes on from it.
+        if is_quote(bytes.get(i)) && (escaped || bytes[i] != quote) && bytes.get(past(bytes, i + 1)) == Some(&b'+') {
+            return Value { from: i + 1, to: i + 1, next: i + 1, joined: true };
+        }
+        let on = past(bytes, i);
+        if bytes.get(on) == Some(&b'+') {
+            return Value { from: on, to: on, next: on, joined: true };
+        }
+    }
+    let stop = bytes.len().min(at + SIGN_LOOK_MOST);
+    let mut j = i;
+    while j < stop {
+        let b = bytes[j];
+        if bytes[j..].starts_with(b"${") {
+            j = expr_end(bytes, j + 2, true).0 + 1;
+            continue;
+        }
+        match quote {
+            Some(quote) if b == quote && (!escaped || bytes[j - 1] == b'\\') => return Value { from: i, to: if escaped { j - 1 } else { j }, next: j + 1, joined: false },
+            None if b.is_ascii_whitespace() || matches!(b, b'>' | b']' | b'"' | b'\'' | b'`' | b'\\') => return Value { from: i, to: j, next: j, joined: false },
+            _ => {}
+        }
+        j += 1;
+    }
+    let end = j.min(bytes.len());
+    Value { from: i, to: end, next: end, joined: false }
+}
+
+/// Which of `names` a value is, the whole of it.
+fn value_is(bytes: &[u8], value: &Value, names: &[&'static str]) -> Option<&'static str> {
+    names.iter().find(|name| !value.joined && name.as_bytes() == &bytes[value.from..value.to]).copied()
+}
+
+/// Which of the names looked for a value says: the whole of it, or in what
+/// a script puts in it.
+fn value_says(bytes: &[u8], value: &Value, looks: &mut Looks) -> Option<&'static str> {
+    if value.joined {
+        return looks.at(bytes, value.from, false).0;
+    }
+    value_is(bytes, value, looks.names).or_else(|| said(bytes, value.from.saturating_sub(1), value.to, looks.names))
+}
+
+/// A token of kit 3's, by its whole name wherever it is said (`var(…)`,
+/// `getPropertyValue("--u-merged")`), or one a script puts together that may
+/// be (`--u-${tone}`, `"--u-tint-" + tone`), which is not `sure`.
+fn token_sign(bytes: &[u8], sure: bool) -> Option<String> {
+    let mut from = 0;
+    while let Some(at) = bytes[from..].windows(4).position(|said| said == b"--u-").map(|at| from + at) {
+        from = at + 4;
+        if at > 0 && ident_byte(bytes[at - 1]) {
+            continue;
+        }
+        let name = run_of(bytes, from, ident_byte);
+        let end = from + name.len();
+        if let Some(token) = KIT3_TOKENS.iter().find(|token| token.as_bytes() == name) {
+            return Some(format!("var(--u-{token})"));
+        }
+        if sure {
+            continue;
+        }
+        let goes_on = bytes[end..].starts_with(b"${") || (is_quote(bytes.get(end)) && bytes.get(past(bytes, end + 1)) == Some(&b'+'));
+        if name.starts_with(b"tint-") || (goes_on && KIT3_TOKENS.iter().any(|token| token.as_bytes().starts_with(name))) {
+            return Some(format!("--u-{}…", String::from_utf8_lossy(name)));
+        }
+    }
+    None
+}
+
+/// A class of kit 3's, as a whole word.
+fn class_sign(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    html.match_indices("u-").filter(|(at, _)| *at == 0 || !ident_byte(bytes[at - 1])).find_map(|(at, _)| {
+        let word = run_of(bytes, at, ident_byte);
+        KIT3_CLASSES.iter().find(|class| class.as_bytes() == word).map(|class| format!(".{class}"))
+    })
+}
+
+/// A `<pill-icon>` tag of kit 3's: one named for an icon it adds; or, not
+/// `sure`, one a script chooses the name of, or with a tone, kit 3's alone.
+fn icon_tag_sign(html: &str, sure: bool) -> Option<String> {
+    let mut looks = Looks::over(pill_proto::SIDEBAR_PAGE_KIT_ICONS);
+    let mut from = 0;
+    while let Some(at) = find_ci(html, "<pill-icon", from) {
+        let (sign, next) = icon_tag(html.as_bytes(), at + "<pill-icon".len(), &mut looks, sure);
+        if sign.is_some() {
+            return sign;
+        }
+        from = next;
+    }
+    None
+}
+
+/// An icon of kit 3's a script gives to something called an icon
+/// (`icon("check")`, `icon: "check"`, what `iconOf(state) {…}` answers,
+/// `h("pill-icon", { name: "check" })`), or sets as a `name`.
+fn icon_sign(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    let mut looks = Looks::over(pill_proto::SIDEBAR_PAGE_KIT_ICONS);
+    let mut from = 0;
+    while let Some(at) = find_ci(html, "icon", from) {
+        let end = at + 4 + run_of(bytes, at + 4, js_ident).len();
+        from = end;
+        let quoted = usize::from(is_quote(bytes.get(end)));
+        let mut on = past(bytes, end + quoted);
+        if quoted == 0 && bytes[on..].starts_with(b"?.") {
+            on = past(bytes, on + 2);
+        }
+        let start = bytes[..at].iter().rposition(|b| !js_ident(*b)).filter(|_| at > 0);
+        let before = start.map(|start| bytes[start]);
+        let element = quoted == 1 && end == at + 4 && bytes[..at].ends_with(b"pill-") && at > 5 && is_quote(bytes.get(at - 6));
+        let name = match bytes.get(on) {
+            Some(b'(') if quoted == 0 => match looks.at(bytes, on + 1, true) {
+                // A function of that name: what its body answers.
+                (None, Some(close)) if bytes.get(close) == Some(&b')') && bytes.get(past(bytes, close + 1)) == Some(&b'{') => looks.at(bytes, past(bytes, close + 1) + 1, true).0,
+                (name, _) => name,
+            },
+            Some(b',') if element => {
+                let (name, close) = looks.at(bytes, on + 1, true);
+                if name.is_none() && close.is_some_and(|close| find_in(&bytes[on..close], b"data-tone")) {
+                    return Some("<pill-icon data-tone>".to_owned());
+                }
+                name
+            }
+            // Not a selector's (`.row-icon:hover`).
+            Some(b':') if quoted == 1 || !matches!(before, Some(b'-' | b'.')) => looks.at(bytes, on + 1, false).0,
+            Some(b'=') if !matches!(bytes.get(on + 1), Some(b'=' | b'>')) => {
+                if is_quote(bytes.get(on + 1)) && bytes[on + 1] != b'`' {
+                    looks.value(bytes, on + 1)
+                } else {
+                    looks.at(bytes, on + 1, false).0
+                }
+            }
+            _ => None,
+        };
+        if let Some(name) = name {
+            return Some(format!("<pill-icon name=\"{name}\">"));
+        }
+    }
+    let mut looks = Looks::over(pill_proto::SIDEBAR_PAGE_KIT_ICONS);
+    words(html, "name", ident_byte).find_map(|at| {
+        let on = past(bytes, at + 5);
+        let sets = is_quote(bytes.get(at + 4)) && bytes.get(on) == Some(&b',') && set_on(html, at).is_some();
+        let name = sets.then(|| looks.at(bytes, on + 1, true).0).flatten()?;
+        Some(format!("<pill-icon name=\"{name}\">"))
+    })
+}
+
+fn find_in(bytes: &[u8], word: &[u8]) -> bool {
+    bytes.windows(word.len()).any(|said| said == word)
+}
+
+/// What `setAttribute("…"` is called on, where the quoted word at `at` is
+/// the attribute it names: its name, empty when it has none.
+fn set_on(html: &str, at: usize) -> Option<&str> {
+    let bytes = html.as_bytes();
+    if at == 0 || !is_quote(bytes.get(at - 1)) {
+        return None;
+    }
+    let open = back(bytes, at - 1);
+    if open == 0 || bytes[open - 1] != b'(' {
+        return None;
+    }
+    let end = back(bytes, open - 1);
+    let start = ["setAttribute", "toggleAttribute"].iter().find(|word| bytes[..end].ends_with(word.as_bytes())).map(|word| end - word.len())?;
+    Some(object_before(html, start).map_or("", |(name, _)| name))
+}
+
+/// What a `<pill-icon` tag has of kit 3's, from just past the word, and
+/// where to look for the next: its quotes read as HTML reads them, so a `>`
+/// or a `name=` in another attribute's value is that value's. `sure`: its
+/// name alone, written out.
+fn icon_tag(bytes: &[u8], from: usize, looks: &mut Looks, sure: bool) -> (Option<String>, usize) {
+    if bytes.get(from).is_some_and(|b| ident_byte(*b)) {
+        return (None, from);
+    }
+    let toned = || Some("<pill-icon data-tone>".to_owned());
+    let stop = bytes.len().min(from + SIGN_LOOK_MOST);
+    let parts = |b: u8| b.is_ascii_whitespace() || matches!(b, b'=' | b'/' | b'"' | b'\'' | b'`' | b'\\' | b'+' | b'(' | b')' | b'$');
+    let mut i = from;
+    while i < stop {
+        if bytes[i] == b'>' {
+            return (None, i + 1);
+        }
+        if bytes[i..].starts_with(b"${") {
+            let end = expr_end(bytes, i + 2, true).0;
+            if !sure && find_in(&bytes[i..end], b"data-tone") {
+                return (toned(), end);
+            }
+            i = end + 1;
+            continue;
+        }
+        if parts(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < stop && bytes[i] != b'>' && !parts(bytes[i]) {
+            i += 1;
+        }
+        let name = &bytes[start..i];
+        if !sure && name.eq_ignore_ascii_case(b"data-tone") {
+            return (toned(), i);
+        }
+        let eq = past(bytes, i);
+        if bytes.get(eq) == Some(&b'=') {
+            let value = value_at(bytes, eq + 1);
+            if name.eq_ignore_ascii_case(b"name") {
+                let icon = if sure { value_is(bytes, &value, looks.names) } else { value_says(bytes, &value, looks) };
+                if let Some(icon) = icon {
+                    return (Some(format!("<pill-icon name=\"{icon}\">")), value.next);
+                }
+            }
+            i = value.next;
+        }
+    }
+    (None, if stop == bytes.len() { stop } else { stop - SIGN_LOOK_AGAIN })
+}
+
+/// A state said as kit 3 says it: `data-tint` or `data-spin`; `data-tone`
+/// with a tone kit 3 adds; or any tone on an icon a script makes
+/// (`const i = document.createElement("pill-icon")`, then `i`'s, close by).
+fn tone_sign(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    if let Some(word) = ["data-tint", "data-spin"].into_iter().find(|word| words(html, word, ident_byte).next().is_some()) {
+        return Some(word.to_owned());
+    }
+    // The names scripts give the icons they make, and where, in order.
+    let made: Vec<(&[u8], usize)> = words(html, "pill-icon", ident_byte)
+        .filter(|at| *at > 0 && is_quote(bytes.get(at - 1)) && is_quote(bytes.get(at + "pill-icon".len())))
+        .filter_map(|at| {
+            let least = at.saturating_sub(64);
+            let mut start = at - 1;
+            while start > least && (js_ident(bytes[start - 1]) || bytes[start - 1].is_ascii_whitespace() || matches!(bytes[start - 1], b'.' | b'(')) {
+                start -= 1;
+            }
+            assigned_to(bytes, start).map(|name| (name, at))
+        })
+        .collect();
+    let an_icon = |name: &str, at: usize| {
+        let before = made.partition_point(|(_, made)| *made < at);
+        made[..before].iter().rev().take_while(|(_, made)| at - made < 512).any(|(icon, _)| *icon == name.as_bytes())
+    };
+    let toned = || Some("<pill-icon data-tone>".to_owned());
+    let mut looks = Looks::over(KIT3_TONES);
+    for at in words(html, "data-tone", ident_byte) {
+        if set_on(html, at).is_some_and(|name| an_icon(name, at)) {
+            return toned();
+        }
+        let end = at + "data-tone".len();
+        let quoted = usize::from(is_quote(bytes.get(end)));
+        let on = past(bytes, end + quoted);
+        let tone = match bytes.get(on) {
+            Some(b'=') if quoted == 0 && bytes.get(on + 1) != Some(&b'=') => looks.value(bytes, on + 1),
+            Some(b',') if quoted == 1 => looks.at(bytes, on + 1, true).0,
+            Some(b':') if quoted == 1 => looks.at(bytes, on + 1, false).0,
+            _ => None,
+        };
+        if let Some(tone) = tone {
+            return Some(format!("data-tone=\"{tone}\""));
+        }
+    }
+    let mut looks = Looks::over(KIT3_TONES);
+    for at in words(html, "dataset", js_ident) {
+        let Some((name, end)) = member_after(html, at + "dataset".len()) else { continue };
+        let on = past(bytes, end);
+        if matches!(name, "tint" | "spin") {
+            return Some(format!("data-{name}"));
+        }
+        if name != "tone" || bytes.get(on) != Some(&b'=') || bytes.get(on + 1) == Some(&b'=') {
+            continue;
+        }
+        if object_before(html, at).is_some_and(|(name, _)| an_icon(name, at)) {
+            return toned();
+        }
+        if let Some(tone) = looks.at(bytes, on + 1, false).0 {
+            return Some(format!("data-tone=\"{tone}\""));
+        }
+    }
+    None
+}
+
+/// The name what starts at `at` is assigned to (`const u = pill.ui`).
+fn assigned_to(bytes: &[u8], at: usize) -> Option<&[u8]> {
+    let eq = back(bytes, at);
+    if eq < 2 || bytes[eq - 1] != b'=' || matches!(bytes[eq - 2], b'=' | b'!' | b'<' | b'>') {
+        return None;
+    }
+    let end = back(bytes, eq - 1);
+    let start = bytes[..end].iter().rposition(|b| !js_ident(*b)).map_or(0, |at| at + 1);
+    Some(&bytes[start..end]).filter(|name| !name.is_empty())
+}
+
+/// How the word from `at` to `end` is reached: where the object it is a
+/// member of ends, and where what follows starts (`ui.tabs`, `ui?.tabs`,
+/// `ui["tabs"]`). None: it stands bare, or is spread.
+fn reached(bytes: &[u8], at: usize, end: usize) -> Option<(usize, usize)> {
+    let optional = |i: usize| if bytes[..i].ends_with(b"?.") { back(bytes, i - 2) } else { i };
+    if at > 0 && is_quote(bytes.get(at - 1)) && bytes.get(end) == bytes.get(at - 1) {
+        let (open, close) = (back(bytes, at - 1), past(bytes, end + 1));
+        if open == 0 || bytes[open - 1] != b'[' || bytes.get(close) != Some(&b']') {
+            return None;
+        }
+        let object = optional(back(bytes, open - 1));
+        let on_one = object > 0 && (js_ident(bytes[object - 1]) || matches!(bytes[object - 1], b')' | b']'));
+        return on_one.then_some((object, close + 1));
+    }
+    let dot = back(bytes, at);
+    if dot == 0 || bytes[dot - 1] != b'.' || (dot > 1 && bytes[dot - 2] == b'.') {
+        return None;
+    }
+    let object = if dot > 1 && bytes[dot - 2] == b'?' { dot - 2 } else { dot - 1 };
+    Some((back(bytes, object), end))
+}
+
+/// Where the name of the object that ends at `end` stands: `ui`, or
+/// `x["ui"]`'s.
+fn object_at(bytes: &[u8], end: usize) -> (usize, usize) {
+    let mut end = end;
+    if end > 0 && bytes[end - 1] == b']' {
+        end = back(bytes, end - 1);
+        if end == 0 || !is_quote(bytes.get(end - 1)) {
+            return (end, end);
+        }
+        end -= 1;
+    }
+    (bytes[..end].iter().rposition(|b| !js_ident(*b)).map_or(0, |at| at + 1), end)
+}
+
+fn object_name(bytes: &[u8], end: usize) -> &[u8] {
+    let (start, end) = object_at(bytes, end);
+    &bytes[start..end]
+}
+
+/// The helpers of kit 3's with names a page may well have of its own.
+const PLAIN_HELPERS: &[&str] = &["tabs", "ago"];
+
+/// What scripts take out of an object by its name: `ui`, or a helper with a
+/// name a page may well have of its own.
+#[derive(Clone, Copy, Default)]
+struct Taken {
+    ui: bool,
+    helper: Option<&'static str>,
+}
+
+/// What `html` takes apart, in `const { ui: { tabs } } = pill`, and in a
+/// function's one parameter (`({ tabs }) =>`). One pass, the braces of each
+/// matched as they close, so nothing is too long to be seen.
+fn taken_apart(html: &str) -> (Taken, Taken) {
+    let bytes = html.as_bytes();
+    let (mut assigned, mut given) = (Taken::default(), Taken::default());
+    let mut open: Vec<(usize, Taken)> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'{' {
+            open.push((i, Taken::default()));
+        } else if b == b'}' {
+            if let Some((start, taken)) = open.pop() {
+                let on = past(bytes, i + 1);
+                let into = match bytes.get(on) {
+                    Some(b'=') if !matches!(bytes.get(on + 1), Some(b'=' | b'>')) => Some(&mut assigned),
+                    Some(b')') => {
+                        let body = past(bytes, on + 1);
+                        let first = back(bytes, start);
+                        let alone = first > 0 && bytes[first - 1] == b'(' && (bytes.get(body) == Some(&b'{') || bytes[body..].starts_with(b"=>"));
+                        alone.then_some(&mut given)
+                    }
+                    _ => None,
+                };
+                for into in into.into_iter().chain(open.last_mut().map(|(_, outer)| outer)) {
+                    into.ui |= taken.ui;
+                    into.helper = into.helper.or(taken.helper);
+                }
+            }
+        } else if js_ident(b) {
+            let word = run_of(bytes, i, js_ident);
+            let end = i + word.len();
+            let helper = PLAIN_HELPERS.iter().find(|name| name.as_bytes() == word).copied();
+            if let Some((_, taken)) = open.last_mut().filter(|_| word == b"ui" || helper.is_some()) {
+                let quoted = usize::from(i > 0 && is_quote(bytes.get(i - 1)) && bytes.get(end) == bytes.get(i - 1));
+                let before = back(bytes, i - quoted);
+                let key = matches!(bytes.get(past(bytes, end + quoted)), Some(b',' | b'}' | b':' | b'=')) && !(before > 0 && matches!(bytes[before - 1], b':' | b'=' | b'.'));
+                taken.ui |= key && helper.is_none();
+                taken.helper = taken.helper.or(helper.filter(|_| key));
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    (assigned, given)
+}
+
+/// A helper of kit 3's said as `pill.ui.` and its name, in brackets or with
+/// `?.` too.
+fn said_helper(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    let of_pill = |name: &str, at: usize| {
+        let (ui, ui_end) = object_at(bytes, reached(bytes, at, at + name.len())?.0);
+        let pill = (&bytes[ui..ui_end] == b"ui").then(|| reached(bytes, ui, ui_end)).flatten()?.0;
+        (object_name(bytes, pill) == b"pill").then_some(())
+    };
+    KIT3_HELPERS.iter().find(|name| words(html, name, js_ident).any(|at| of_pill(name, at).is_some())).map(|name| format!("pill.ui.{name}"))
+}
+
+/// A helper of kit 3's a page may reach. Five have names no page has by
+/// chance: each counts wherever it is said. `tabs` and `ago` are names stock
+/// Views give functions of their own, so each counts as `ui`'s (or as what
+/// the page named `pill.ui`), taken out of an object, or, where the page
+/// hands `ui` on as a value, called on anything, since who took it is not
+/// followed.
+fn helper_sign(html: &str) -> Option<String> {
+    let bytes = html.as_bytes();
+    if let Some(name) = KIT3_HELPERS.iter().find(|name| !PLAIN_HELPERS.contains(name) && words(html, name, js_ident).next().is_some()) {
+        return Some(format!("pill.ui.{name}"));
+    }
+    let (assigned, given) = taken_apart(html);
+    let mut value = assigned.ui || given.ui;
+    let mut named = std::collections::HashSet::from([b"ui".as_slice()]);
+    for at in words(html, "ui", js_ident) {
+        let Some((object, after)) = reached(bytes, at, at + 2) else { continue };
+        if member_after(html, after).is_some() || bytes.get(past(bytes, after)) == Some(&b'[') {
+            continue;
+        }
+        value = true;
+        // `const u = window.pill.ui`: from where the whole of it starts, a
+        // few links back at most (each `ui` of `ui.1.ui.1.…` looks again).
+        let mut start = object - object_name(bytes, object).len();
+        for _ in 0..SIGN_LINKS_MOST {
+            let Some((_, before)) = object_before(html, start).filter(|(_, before)| *before < start) else { break };
+            start = before;
+        }
+        named.extend(assigned_to(bytes, start));
+    }
+    if let Some(name) = assigned.helper.or(given.helper.filter(|_| value)) {
+        return Some(format!("{{ {name} }}"));
+    }
+    for name in PLAIN_HELPERS {
+        for at in words(html, name, js_ident) {
+            let Some((object, after)) = reached(bytes, at, at + name.len()) else { continue };
+            if named.contains(object_name(bytes, object)) {
+                return Some(format!("pill.ui.{name}"));
+            }
+            let called = |at: usize| {
+                let on = past(bytes, at);
+                bytes.get(on) == Some(&b'(') || (bytes[on..].starts_with(b"?.") && bytes.get(past(bytes, on + 2)) == Some(&b'('))
+            };
+            if value && (called(after) || member_after(html, after).is_some_and(|(by, end)| matches!(by, "call" | "apply" | "bind") && called(end))) {
+                return Some(format!(".{name}("));
+            }
+        }
+    }
+    None
 }
 
 /// Every full viewport height in lowercase text: a number of 100 or more
@@ -1152,6 +1925,8 @@ fn script(found: &mut Found, text: &str, base: usize) {
     for (at, written) in clipboard_api(text) {
         found.at("clipboard-api", base + at, written);
     }
+    // The styles it writes use the kit's tokens too.
+    kit_tokens(found, &blank_js(text, true), |at| base + at);
     for (at, _) in lower.match_indices("createelement(") {
         let rest = lower[at + "createelement(".len()..].trim_start().trim_start_matches(['"', '\'', '`']);
         if rest.starts_with("h1") && !rest[2..].starts_with(|c: char| c.is_ascii_alphanumeric()) {
@@ -1696,7 +2471,7 @@ impl Kit2 {
                 continue;
             }
             let Some((method, end)) = member_after(&code, end) else { continue };
-            if !inner.contains(&method) {
+            if !inner.contains(&method) || (found.kit < 3 && member == "ui" && KIT3_HELPERS.contains(&method)) {
                 found.at("kit-api", base + at, &format!("pill.{member}.{method}"));
                 continue;
             }
@@ -1816,8 +2591,11 @@ mod tests {
 
     #[test]
     fn a_page_built_with_the_kit_passes() {
-        assert_eq!(lint(GOOD), vec![], "{:?}", report(&check(GOOD)));
-        assert_eq!(report(&Linted::default()), None);
+        assert_eq!(lint(GOOD), vec![], "{:?}", report(&check(GOOD), 3));
+        assert_eq!(report(&Linted::default(), 3), None);
+        // Under either kit, and needing no newer one.
+        assert_eq!(check_with_slots(GOOD, None, 2), Linted::default());
+        assert_eq!((kit_needed(GOOD, 3), kit3_sign(GOOD)), (2, None));
     }
 
     #[test]
@@ -1898,7 +2676,9 @@ mod tests {
         }
         assert_eq!(RULES.len(), 25);
         for rule in RULES {
-            assert_ne!(fix_of(rule), fix_of("no-such-rule"), "{rule} says its own fix");
+            for kit in [2, 3] {
+                assert_ne!(fix_of(rule, kit), fix_of("no-such-rule", kit), "{rule} says its own fix");
+            }
         }
         for (html, rule) in cases {
             let found = rules(html);
@@ -1913,8 +2693,8 @@ mod tests {
             "<style>#add { min-height: 0; } #face .x { gap: 8px; }</style><a href=\"#cafe\">x</a>",
             // Names that are colors, where they are names.
             "<style>.a { grid-template-areas: \"red blue\"; animation-name: orange; content: 'white'; }</style>",
-            // A token named for a color.
-            "<style>.a { color: var(--u-red-ink); }</style>",
+            // A token of the page's own, named for a color.
+            "<style>.a { color: var(--red-ink); }</style>",
             // A displayed URL, a method call named eval, a word with eval in it.
             "<script>const url = 'https://example.com'; obj.eval(1); retrieval(2); medieval(3);</script>",
             // Relative and data URLs.
@@ -1937,7 +2717,7 @@ mod tests {
         let html = "<!doctype html>\n<style>\n.a { color: #fff; }\n</style>\n<h1>Title</h1>\n";
         let issues = lint(html);
         assert_eq!(issues.iter().map(|i| (i.rule, i.line)).collect::<Vec<_>>(), vec![("raw-color", 3), ("h1", 5)]);
-        let told = report(&check(html)).unwrap();
+        let told = report(&check(html), 3).unwrap();
         assert!(told.starts_with("the page was not published: 2 lint problems"), "{told}");
         assert!(told.contains("line 3 [raw-color] `#fff`: use the kit's color tokens"), "{told}");
         assert!(told.contains("line 5 [h1]"), "{told}");
@@ -1945,12 +2725,12 @@ mod tests {
         let many: String = (0..12).map(|n| format!("<p style=\"color:#00000{}\">x</p>\n", n % 10)).collect();
         let linted = check(&many);
         assert_eq!((linted.issues.len(), linted.total), (5, 12), "five kept, every one counted");
-        let told = report(&linted).unwrap();
+        let told = report(&linted, 3).unwrap();
         assert_eq!(told.matches("[raw-color]").count(), 5, "{told}");
         assert!(told.contains("and 7 more"), "{told}");
         // A page empty or too large is told as a whole.
         for whole in [String::new(), format!("<main>{}</main>", "x".repeat(pill_proto::SIDEBAR_PAGE_BUNDLE_MOST))] {
-            let told = report(&check(&whole)).unwrap();
+            let told = report(&check(&whole), 3).unwrap();
             assert!(told.contains("- the page [") && !told.contains("line 1"), "{}", &told[..told.len().min(300)]);
         }
     }
@@ -2040,7 +2820,7 @@ mod tests {
         let lint_case = |case: &serde_json::Value| {
             let slots = slots_of(case);
             let slots: Option<Vec<&str>> = slots.as_ref().map(|slots| slots.iter().map(String::as_str).collect());
-            check_with_slots(case["html"].as_str().unwrap(), slots.as_deref())
+            check_with_slots(case["html"].as_str().unwrap(), slots.as_deref(), 3)
         };
         let cases = fixtures["kit2"].as_array().unwrap();
         for rule in kit2 {
@@ -2051,7 +2831,7 @@ mod tests {
             let linted = lint_case(case);
             let lines: Vec<usize> = linted.issues.iter().filter(|issue| issue.rule == rule).map(|issue| issue.line).collect();
             assert_eq!(lines, vec![case["line"].as_u64().unwrap() as usize], "{}: {:?}", case["name"], linted.issues);
-            assert!(report(&linted).unwrap().contains(fix_of(rule)), "{}", case["name"]);
+            assert!(report(&linted, 3).unwrap().contains(fix_of(rule, 3)), "{}", case["name"]);
         }
         for case in fixtures["kit2_ok"].as_array().unwrap() {
             let linted = lint_case(case);
@@ -2066,13 +2846,88 @@ mod tests {
         }
     }
 
+    /// Kit 3's cases of the same fixtures: found at the app's line, passed
+    /// clean, held to kit 2 where the hub offers no more, and each needing
+    /// the kit the app's `kitNeeded` says. Every case from before kit 3
+    /// needs none newer, and breaks its rule under either.
+    #[test]
+    fn sidebar_page_kit3_fixtures_are_found_alike_under_either_kit() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!("../../../client/app/test/fixtures/sidebar-pages-lint.json")).unwrap();
+        assert_eq!(fixtures["kit"], pill_proto::SIDEBAR_PAGE_KIT_VERSION);
+        let list = |name: &str| fixtures[name].as_array().unwrap().clone();
+        let html = |case: &serde_json::Value| case["html"].as_str().unwrap().to_owned();
+        let at = |html: &str, kit: u32| -> Vec<(String, u64)> { check_with_slots(html, None, kit).issues.iter().map(|issue| (issue.rule.to_owned(), issue.line as u64)).collect() };
+        for case in list("kit3") {
+            let (page, name) = (html(&case), &case["name"]);
+            let wanted = vec![(case["rule"].as_str().unwrap().to_owned(), case["line"].as_u64().unwrap())];
+            for kit in [2, 3] {
+                assert_eq!(at(&page, kit), wanted, "{name} under kit {kit}");
+            }
+            assert_eq!(u64::from(kit_needed(&page, 3)), case["needs"].as_u64().unwrap(), "{name}: {:?}", kit3_sign(&page));
+        }
+        for case in list("kit3_ok") {
+            let (page, name) = (html(&case), &case["name"]);
+            assert_eq!(at(&page, 3), vec![], "{name}");
+            let under2: Vec<(String, u64)> = case["kit2"].as_array().unwrap().iter().map(|found| (found[0].as_str().unwrap().to_owned(), found[1].as_u64().unwrap())).collect();
+            assert_eq!(at(&page, 2), under2, "{name} under kit 2");
+            assert_eq!(u64::from(kit_needed(&page, 3)), case["needs"].as_u64().unwrap(), "{name}: {:?}", kit3_sign(&page));
+        }
+        for case in ["ok", "bad", "kit2", "kit2_ok"].into_iter().flat_map(list) {
+            let page = html(&case);
+            assert_eq!(check_with_slots(&page, None, 2), check_with_slots(&page, None, 3), "{}", case["name"]);
+            assert_eq!(kit3_sign(&page), None, "{}", case["name"]);
+        }
+        for case in list("kits") {
+            let page = html(&case);
+            assert_eq!(u64::from(kit_needed(&page, 3)), case["kit"].as_u64().unwrap(), "{}: {:?}", case["name"], kit3_sign(&page));
+            // Refused where kit 2 is offered only for what is surely kit 3's.
+            let sure = case["kit"] == 3 && case["sure"].as_bool().unwrap();
+            assert_eq!((kit_needed(&page, 2), kit3_sure_sign(&page).is_some()), (if sure { 3 } else { 2 }, sure), "{}: {:?}", case["name"], kit3_sure_sign(&page));
+        }
+    }
+
+    /// Kit 3's names, each enough by itself; and the words of a rule name
+    /// none of them where the hub offers kit 2.
+    #[test]
+    fn sidebar_page_kit3_names_each_need_kit_3_and_kit_2s_words_name_none() {
+        assert_eq!((KIT3_HELPERS.len(), KIT3_TOKENS.len(), KIT3_CLASSES.len(), KIT_TOKENS.len()), (7, 13, 51, 22));
+        for name in KIT3_HELPERS {
+            assert_eq!(kit3_sure_sign(&format!("<script>pill.ui.{name}(el, {{}})</script>")), Some(format!("pill.ui.{name}")));
+        }
+        for name in KIT3_TOKENS {
+            assert_eq!(kit3_sure_sign(&format!("<style>.a{{color:var(--u-{name})}}</style>")), Some(format!("var(--u-{name})")));
+            assert!(fix_of("raw-color", 3).contains(&format!("`var(--u-{name})`")), "{name}");
+            assert!(!fix_of("raw-color", 2).contains(&format!("--u-{name}")), "{name}");
+        }
+        for name in KIT3_CLASSES {
+            assert_eq!(kit3_sure_sign(&format!("<p class=\"{name}\"></p>")), Some(format!(".{name}")));
+        }
+        for name in pill_proto::SIDEBAR_PAGE_KIT_ICONS {
+            assert_eq!(kit3_sure_sign(&format!("<pill-icon name=\"{name}\"></pill-icon>")), Some(format!("<pill-icon name=\"{name}\">")));
+        }
+        assert!(!fix_of("icon", 2).contains("kit_icons") && !fix_of("status-dot", 2).contains("pill-icon data-tone"));
+    }
+
+    /// Every stock View this release ships needs kit 2, so an app one
+    /// release behind opens each, and passes under either kit.
+    #[test]
+    fn sidebar_page_stock_views_need_kit_2_and_pass_under_either() {
+        assert_eq!(crate::stock_views::STOCK_VIEWS.len(), 56);
+        for spec in crate::stock_views::STOCK_VIEWS {
+            assert_eq!(kit3_sign(spec.html), None, "{}", spec.template_id);
+            for kit in [2, 3] {
+                assert_eq!(check_with_slots(spec.html, None, kit), Linted::default(), "{} under kit {kit}", spec.template_id);
+            }
+        }
+    }
+
     #[test]
     fn kit2_rules_keep_five_of_a_rule_and_tell_thirty_in_all() {
         let calls: String = (0..12).map(|n| format!("pill.nothing{n}();\n")).collect();
         let linted = check(&format!("<main class=\"u-page\"><h2>A</h2></main><script>\n{calls}pill.ready();\n</script>"));
         assert_eq!((linted.issues.len(), linted.total), (5, 12), "five kept, every one counted");
         assert!(linted.issues.iter().all(|issue| issue.rule == "kit-api"));
-        assert!(report(&linted).unwrap().contains("and 7 more"));
+        assert!(report(&linted, 3).unwrap().contains("and 7 more"));
         // Every Kit 2 rule at once, many times over: at most 5 of each kept,
         // at most 30 told.
         let row = "<button><svg></svg></button><input><span class=\"status-dot\"></span><li draggable=\"true\">x</li>\n";
@@ -2083,18 +2938,18 @@ mod tests {
             let kept = linted.issues.iter().filter(|issue| issue.rule == *rule).count();
             assert!(kept <= PER_RULE_MOST, "{rule}: {kept}");
         }
-        let told = report(&linted).unwrap();
+        let told = report(&linted, 3).unwrap();
         assert!(told.lines().filter(|line| line.starts_with("- line")).count() <= TOLD_MOST, "{told}");
         assert_eq!(linted.total, 20 * 7, "{told}");
         // Slots: a literal's syntax alone, or the declared slots too.
         let page = |call: &str| format!("<main class=\"u-page\"><h2>A</h2></main><script>pill.ready(); {call}</script>");
-        let ports = |html: &str, slots: Option<&[&str]>| check_with_slots(html, slots).issues.iter().filter(|issue| issue.rule == "undeclared-port").count();
+        let ports = |html: &str, slots: Option<&[&str]>| check_with_slots(html, slots, 3).issues.iter().filter(|issue| issue.rule == "undeclared-port").count();
         assert_eq!(ports(&page("pill.contract.call('', 'list');"), None), 1);
         assert_eq!(ports(&page(&format!("pill.contract.call('{}', 'list');", "a".repeat(33))), None), 1);
         assert_eq!(ports(&page("pill.contract.call('ledger', 'list');"), Some(&["limits"][..])), 1);
         assert_eq!(ports(&page("pill.contract.call('ledger', 'list');"), Some(&["ledger"][..])), 0);
         assert_eq!(ports(&page("pill.contract.call(`led${x}`, 'list');"), Some(&["ledger"][..])), 0, "a template with a hole is no literal");
-        assert_eq!(check(&page("pill.contract.call('ledger', 'list');")), check_with_slots(&page("pill.contract.call('ledger', 'list');"), None));
+        assert_eq!(check(&page("pill.contract.call('ledger', 'list');")), check_with_slots(&page("pill.contract.call('ledger', 'list');"), None, 3));
     }
 
     /// Review 1's worst cases (#9044 P1-3), each 2 MiB or near it: linear
@@ -2114,11 +2969,32 @@ mod tests {
             ("pill.pill.pill", format!("<script>{}</script>", "pill.".repeat((most - 32) / 5))),
             ("contract calls", format!("<script>{}</script>", "pill.contract.call('x',".repeat((most - 32) / 23))),
             ("drags and dots", "<div draggable=\"true\" class=\"d\"></div><span data-dot></span>\n".repeat(most / 61)),
+            // Kit 3's: tokens with no end, grounds with no start, icons with
+            // no name, the SDK taken apart, helpers called on nothing.
+            ("tokens", format!("<style>.a{{b:{}}}</style>", "var(--u-merged".repeat((most - 32) / 14))),
+            ("grounds", format!("<style>.a{{background:{}}}</style>", "var(--u-merged) ".repeat((most - 48) / 16))),
+            ("nameless icons", format!("<script>'{}'</script>", "<pill-icon name ".repeat((most - 32) / 16))),
+            ("classes", format!("<p class=\"{}\">x</p>", "u-bar-x u- ".repeat((most - 32) / 11))),
+            ("taken apart", format!("<script>pill.ui;{}</script>", "{{}={ui}=pill ".repeat((most - 48) / 14))),
+            ("helpers called on nothing", format!("<script>pill.ui;{}</script>", ". \n tabs ?. ".repeat((most - 48) / 13))),
+            // Calls, values and tags with no end, each inside the one before.
+            ("icons called for ever", format!("<script>{}</script>", "icon(".repeat((most - 32) / 5))),
+            ("icons in values with no end", format!("<script>{}</script>", "icon=\"${".repeat((most - 32) / 8))),
+            ("icons joined for ever", format!("<script>'{}</script>", "<pill-icon name=\"' + ".repeat((most - 32) / 21))),
+            ("tones of tones", format!("<script>{}</script>", "data-tone=".repeat((most - 32) / 10))),
+            ("icons made and toned", format!("<script>{}</script>", "i=\"pill-icon\";i.setAttribute(\"data-tone\",".repeat((most - 32) / 42))),
+            ("braces with no end", format!("<script>{}</script>", "{ui".repeat((most - 32) / 3))),
+            // `ui` for ever, each a link of the one before; and as many names
+            // for it, each new, with a helper called on none of them.
+            ("ui.1.ui.1", format!("<script>{}</script>", "ui.1.".repeat((most - 32) / 5))),
+            ("ui aliases", format!("<script>{}</script>", (0..most / 14).map(|n| format!("a{n}=b.ui;")).collect::<String>())),
+            ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
         ];
         for (what, html) in &cases {
             assert!(html.len() <= pill_proto::SIDEBAR_PAGE_BUNDLE_MOST, "{what}: {}", html.len());
             let started = std::time::Instant::now();
             let linted = check(html);
+            let _ = kit_needed(html, 3);
             let took = started.elapsed();
             eprintln!("{what}: {} bytes, {} problems, {took:?}", html.len(), linted.total);
             assert!(linted.issues.len() <= PER_RULE_MOST * RULES.len());

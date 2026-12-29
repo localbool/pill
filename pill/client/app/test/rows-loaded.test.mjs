@@ -211,15 +211,6 @@ test("copyWhole, of a status that says nothing of the core rows: caught up, the 
     assert.equal(sync.copyWhole(s), want, what);
 });
 
-test("featuresReady: the hub said what it can do, or no line is up; never while a first line is on its way", () => {
-  for (const [line, before] of [["offline", true], ["dialling", false], ["open", false], ["stopped", true]]) {
-    assert.equal(sync.featuresReady({ line }), before, `${line}, no welcome yet`);
-    // Kept through a drop and the dials after it; a hub that offers nothing has said so.
-    for (const features of [["feat:multi_source_harnesses"], []]) assert.equal(sync.featuresReady({ line, features }), true, `${line}, welcomed`);
-  }
-  assert.equal(sync.featuresReady(null), false, "no status yet");
-});
-
 const ALL = NAMES.join();
 /** A device that kept `have` and every account from before; `more`: what else it says of its copy. */
 const keptDisk = (have = { core: 5, open: 5, threads: 5 }, more = {}) =>

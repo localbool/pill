@@ -11,6 +11,8 @@ import { isForeground, onForegroundEvent } from "../platform/foreground";
 import { toast } from "../kit/Toast";
 import { STRIP_MOST, calmAfterPip, type Calm, capFrames, addGap, embedParams, freshRead, gapCovered, nextRefresh, refusedProvider, runCloudEmbedParams, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, lacksLiveView, liveRetryWait, staleEarly, EARLY_LIVE_MS, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, wakePlan, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, safeLiveUrl, shownFrame } from "./liveSession";
 import type { AwayState, EmbedOpts, FreshRead, Gap, GapPace, LiveProvider, PageSignal, PipFrame, RefreshTally, SessionRow, ShownFrame } from "./liveSession";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/threadBoot";
 
 /** A stand-in world for the tests and the screenshots: its rows and frames, and what was sent. */
 export interface SessionFixture {
@@ -123,7 +125,7 @@ export function usePending(rows: Accessor<readonly SessionRow[]>): Accessor<Read
   return createMemo(() => pendingIds(rows(), pressed()));
 }
 
-const couldNot = (kind: string) => toast(kind === "vault_unlock" ? "Couldn't lock the vault" : "Couldn't stop the session");
+const couldNot = (kind: string) => toast(kind === "vault_unlock" ? t("threadBoot.note.live.vaultNotLocked") : t("threadBoot.note.live.sessionNotStopped"));
 
 /**
  * Stops a metered session (or locks a vault) at once: shown on its way, said if the hub refused it or the line

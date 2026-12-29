@@ -15,6 +15,8 @@ import type { AreaDef, GoTo } from "./Settings";
 import { SettingsAt } from "./Settings";
 import { Crumbs } from "../kit/Crumbs";
 import { shared, titleOf } from "./shared";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 export type { AreaDef, GoTo };
 export { shared, titleOf };
@@ -45,7 +47,7 @@ export function HostedSettings(props: { start: string[]; home: string; areas: ()
   const [path, setPath] = createSignal<string[]>(untrack(() => props.start), { ownedWrite: true });
   const go: GoTo = (area, sub = []) => setPath(area ? [area, ...sub] : [props.home]);
   onCleanup(setLeave(() => props.close?.()));
-  const homeName = () => untrack(() => props.areas()[props.home]?.title([]) ?? "Back");
+  const homeName = () => untrack(() => props.areas()[props.home]?.title([]) ?? t("fleet.overlay.back"));
   // Another area's own page: nothing above it in that area, so the way back is to the tab's area.
   const away = () => path()[0] !== props.home && path().length === 1;
   return (

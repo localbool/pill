@@ -11,6 +11,8 @@ import { Facts, List, Row, Sheet } from "../kit";
 import { barWidth, bucketTotals, money, moneyAxis, peakIndex, scaleOf, stepPick, tickIndexes, tok } from "./price";
 import { sumCents } from "./cents";
 import type { Lane } from "./price";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
 
 export interface Bucket {
   /** The name under its bar: "8 Dec", "14:00". */
@@ -52,7 +54,7 @@ export function UsageChart(props: {
   const whole = createMemo(() => (props.measure === "usd" ? sumCents(props.lanes.map((l) => l.total)) : props.lanes.reduce((a, l) => a + l.total, 0)));
   const when = (i: number) => {
     const b = props.buckets[i];
-    return b ? `${b.long}${b.part ? " so far" : ""}` : "";
+    return b ? b.part ? t("usage.usageChart.soFar", { long: b.long }) : b.long : "";
   };
 
   const geo = createMemo(() => {
@@ -133,10 +135,10 @@ export function UsageChart(props: {
     <table class="uu-t" aria-label={props.label}>
       <thead>
         <tr>
-          <th scope="col">When</th>
+          <th scope="col">{t("usage.usageChart.when")}</th>
           <For each={props.lanes}>{(l) => <th scope="col" class="num">{l.name}</th>}</For>
           <th scope="col" class="num">
-            Total
+            {t("usage.usageLedger.total2")}
           </th>
         </tr>
       </thead>
@@ -153,7 +155,7 @@ export function UsageChart(props: {
       </tbody>
       <tfoot>
         <tr>
-          <th scope="row">Total</th>
+          <th scope="row">{t("usage.usageLedger.total2")}</th>
           <For each={props.lanes}>{(l) => <td class="num">{say(l.total)}</td>}</For>
           <td class="num">{say(whole())}</td>
         </tr>
@@ -164,13 +166,13 @@ export function UsageChart(props: {
   return (
     <div class="uu-over" data-table={props.table ? "" : undefined}>
       <Show when={!props.table}>
-        <Show when={whole() > 0} fallback={<p class="uu-none">Nothing was used in this range.</p>}>
+        <Show when={whole() > 0} fallback={<p class="uu-none">{t("usage.usageLedger.nothingWasUsedRange")}</p>}>
           <div class="uu-chart">
             <div
               class="uu-plot"
               tabindex="0"
               role="group"
-              aria-label={`${props.label}. The arrow keys read each ${props.step}.`}
+              aria-label={t("usage.usageChart.arrowKeysReadEach", { label: props.label, step: t(props.step === "hour" ? "usage.usageChart.stepHour" : props.step === "day" ? "usage.usageChart.stepDay" : "usage.usageChart.stepWeek") })}
               ref={measure}
               onKeyDown={keys}
               onBlur={() => setPick(null)}
@@ -244,7 +246,7 @@ export function UsageChart(props: {
                 </For>
               </ul>
               <p class="uu-key-t">
-                <span class="uu-key-n">Total</span>
+                <span class="uu-key-n">{t("usage.usageLedger.total2")}</span>
                 <span class="uu-key-v">{say(keyTotal())}</span>
               </p>
             </div>
@@ -271,7 +273,7 @@ export function UsageChart(props: {
           </List>
           <Sheet open={day() !== null} title={day() === null ? "" : when(day()!)} onClose={() => setDay(null)}>
             <Show when={day() !== null}>
-              <Facts facts={[...props.lanes.map((l) => ({ k: l.name, v: say(l.values[day()!] ?? 0) })).reverse(), { k: "Total", v: say(totals()[day()!] ?? 0) }]} />
+              <Facts facts={[...props.lanes.map((l) => ({ k: l.name, v: say(l.values[day()!] ?? 0) })).reverse(), { k: t("usage.usageLedger.total2"), v: say(totals()[day()!] ?? 0) }]} />
             </Show>
           </Sheet>
         </div>

@@ -29,11 +29,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use pill_proto::api::PILL_ROUTER_SECRET_NAME;
-use pill_proto::{DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
+use pill_proto::{DeviceId, MemberId, Millis, NodeId, PageAuthBundle, PageAuthKind, PageAuthScope, PageAuthStatus, ProjectId, Rejected, SidebarPageId, ThreadId, PAGE_AUTH_PER_MEMBER_MOST};
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
+use crate::record::UNSETTLED;
 use crate::vault_unlock::Place;
 
 pub use seal::Kek;
@@ -238,9 +239,74 @@ pub struct Keys {
     /// Never taken by what may run under it (a yes finished as an ask is
     /// answered): it would wait for itself behind a change of the key.
     pub(crate) vault_rekey: tokio::sync::RwLock<()>,
+    /// Set as a move is about to copy this file, and never let go once the
+    /// hub went with the copy: [`Keys::conn_to_write`] refuses every write,
+    /// whoever makes it.
+    copying: AtomicBool,
+    /// Whether the hub is being moved, as its record says it
+    /// ([`Keys::moves_with`]). None: a file no running hub holds.
+    moving: std::sync::OnceLock<crate::record::Moving>,
     /// What the Vault password has unlocked now (VP-1): one item for one
     /// use by one thread, and Settings while it is open. In memory alone.
     pub(crate) unlocks: crate::vault_unlock::Unlocks,
+}
+
+/// Why nothing is written here once the hub moved ([`Keys::conn_to_write`]).
+pub(crate) const MOVED: &str = "the hub moved to another machine: this copy's Vault is not changed";
+/// The same, while its move copies it.
+const COPYING: &str = "the hub is being copied for its move: try again in a moment";
+
+/// Reads one row of `keys.db`: what a helper that only reads takes, given
+/// the connection to read with ([`Reading`]) or a write's own.
+trait Reads {
+    fn query_row<T, P: rusqlite::Params, F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T>;
+}
+
+impl Reads for Connection {
+    fn query_row<T, P: rusqlite::Params, F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T> {
+        Connection::query_row(self, sql, params, read)
+    }
+}
+
+impl Reads for rusqlite::Transaction<'_> {
+    fn query_row<T, P: rusqlite::Params, F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T> {
+        Connection::query_row(self, sql, params, read)
+    }
+}
+
+/// The connection, to read with ([`Keys::conn`]): never lent on as the
+/// connection itself, so whoever writes has to take [`Keys::conn_to_write`].
+struct Reading<'a>(std::sync::MutexGuard<'a, Connection>);
+
+impl Reading<'_> {
+    fn prepare(&self, sql: &str) -> rusqlite::Result<rusqlite::Statement<'_>> {
+        let statement = self.0.prepare(sql)?;
+        Self::reads(&statement)?;
+        Ok(statement)
+    }
+
+    fn prepare_cached(&self, sql: &str) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
+        let statement = self.0.prepare_cached(sql)?;
+        Self::reads(&statement)?;
+        Ok(statement)
+    }
+
+    fn query_row<T, P: rusqlite::Params, F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T> {
+        self.prepare(sql)?.query_row(params, read)
+    }
+
+    fn reads(statement: &rusqlite::Statement<'_>) -> rusqlite::Result<()> {
+        if statement.readonly() {
+            return Ok(());
+        }
+        Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY), Some("written with the connection that only reads".to_owned())))
+    }
+}
+
+impl Reads for Reading<'_> {
+    fn query_row<T, P: rusqlite::Params, F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>>(&self, sql: &str, params: P, read: F) -> rusqlite::Result<T> {
+        Reading::query_row(self, sql, params, read)
+    }
 }
 
 /// What one approval was used for so far ([`Keys::approved_use`]).
@@ -611,7 +677,7 @@ impl Keys {
     /// The hub's relay seed kept in `meta`, opened; None when none is kept.
     /// Refused when it does not open under this master key, or is not 32
     /// bytes: a row put there by hand or moved from another file.
-    fn relay_seed_of(conn: &Connection, kek: &Kek) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
+    fn relay_seed_of(conn: &impl Reads, kek: &Kek) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
         let row = conn
             .query_row("SELECT value FROM meta WHERE name = 'relay_identity'", [], |row| Ok(sealed_of(row.get_ref(0)?, "the relay key")))
             .optional()
@@ -688,6 +754,8 @@ impl Keys {
             secret_watchers: Mutex::new(Vec::new()),
             page_auth_watchers: Mutex::new(Vec::new()),
             vault_rekey: tokio::sync::RwLock::default(),
+            copying: AtomicBool::new(false),
+            moving: std::sync::OnceLock::new(),
             unlocks: crate::vault_unlock::Unlocks::default(),
         })
     }
@@ -713,8 +781,98 @@ impl Keys {
         }
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    /// The connection itself, whatever is done with it: for the two ways to
+    /// it below, the one write made on a copy a move left
+    /// ([`Keys::clear_relay_identity`]), and tests.
+    fn file(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The connection, to read with.
+    fn conn(&self) -> Reading<'_> {
+        Reading(self.file())
+    }
+
+    /// The connection, to write with: every write of this file takes it
+    /// here ([`Keys::conn`] writes nothing), so none is made as a move copies
+    /// the file, where it would stay behind, nor once the hub went with the
+    /// copy. Looked at with the connection held, which
+    /// [`Keys::closed_for_copy`] waits for: a write that got this far is in
+    /// the copy whole. Never the record's freeze: what holds
+    /// [`Keys::writing`] puts back what it wrote as the record freezes, and
+    /// the copy waits for it.
+    ///
+    /// This alone keeps a write out of the copy, not a change of several
+    /// writes together: what may have to be put back holds
+    /// [`Keys::writing`] over all of it.
+    fn conn_to_write(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+        let conn = self.file();
+        if self.moving.get().is_some_and(crate::record::Moving::is_demoted) {
+            return Err(MOVED.to_owned());
+        }
+        if self.copying.load(Ordering::SeqCst) {
+            let copied = self.moving.get().is_none_or(crate::record::Moving::is_being_copied);
+            return Err(if copied { COPYING } else { UNSETTLED }.to_owned());
+        }
+        Ok(conn)
+    }
+
+    /// Follows `record` from now on: whether the hub is being moved, or was.
+    /// Said once, as the hub starts, before anything is written here.
+    pub fn moves_with(&self, record: &crate::record::Record) {
+        let _ = self.moving.set(record.moving());
+    }
+
+    /// Refused while the hub is copied for its move, and after, and for as
+    /// long as no write is let in here, whatever the record says: asked
+    /// before what cannot be taken back is begun for a write that would then
+    /// be refused (a refresh token used up, a saved reset spent). Counts on
+    /// nothing after it: the write itself is made under [`Keys::writing`].
+    /// The record is looked at first: a copy called off opens this file
+    /// before the record thaws, so one of the two is always seen.
+    pub(crate) fn not_moving(&self) -> Result<(), Rejected> {
+        self.moving.get().map_or(Ok(()), |moving| moving.refused(MOVED))?;
+        if self.copying.load(Ordering::SeqCst) {
+            return Err(Rejected::not_allowed(UNSETTLED));
+        }
+        Ok(())
+    }
+
+    /// [`crate::way_in::WayIn::vault_writing`], for what holds the keys
+    /// alone: held over a write and what may put it back, for a moment, never
+    /// over a call to anyone else and never twice over.
+    pub(crate) async fn writing(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Rejected> {
+        let writing = self.vault_rekey.read().await;
+        self.not_moving()?;
+        Ok(writing)
+    }
+
+    /// `work`, which writes here once, under [`Keys::writing`]; why not, in
+    /// words, where the hub is moving. For what has nothing to put back.
+    pub(crate) async fn write<T>(&self, work: impl FnOnce(&Keys) -> Result<T, String>) -> Result<T, String> {
+        let _writing = self.writing().await.map_err(|refused| crate::secret_intake::said(&refused))?;
+        work(self)
+    }
+
+    /// [`Keys::not_moving`], why not in words.
+    pub(crate) fn stays(&self) -> Result<(), String> {
+        self.not_moving().map_err(|refused| crate::secret_intake::said(&refused))
+    }
+
+    /// Lets no write in from here on, and returns once none is under way: the
+    /// file may be copied. Called with the record frozen. Whatever holds
+    /// [`Keys::writing`] is waited for first, with all it may put back.
+    pub(crate) async fn closed_for_copy(&self) {
+        let _none = self.vault_rekey.write().await;
+        self.copying.store(true, Ordering::SeqCst);
+        drop(self.conn());
+    }
+
+    /// Writes are let in again: the copy was called off, and this hub is the
+    /// hub still. Before the record thaws, so nothing it lets in is refused
+    /// here.
+    pub(crate) fn opened_after_copy(&self) {
+        self.copying.store(false, Ordering::SeqCst);
     }
 
     pub fn local_key(&self) -> &str {
@@ -885,7 +1043,7 @@ impl Keys {
     /// Keeps a thread's token sealed, bound to its thread, with its digest.
     pub(crate) fn put_token(&self, thread: &ThreadId, token: &str, now: Millis) -> Result<(), String> {
         let sealed = self.kek.seal(token.as_bytes(), &seal::token_aad(thread.as_str()))?;
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "INSERT INTO token (thread, digest, sealed, made_at) VALUES (?, ?, ?, ?) \
                  ON CONFLICT(thread) DO UPDATE SET digest = excluded.digest, sealed = excluded.sealed, made_at = excluded.made_at",
@@ -896,7 +1054,7 @@ impl Keys {
     }
 
     pub(crate) fn drop_token(&self, thread: &ThreadId) -> Result<(), String> {
-        self.conn()
+        self.conn_to_write()?
             .execute("DELETE FROM token WHERE thread = ?", params![thread.as_str()])
             .map(|_| ())
             .map_err(|err| err.to_string())
@@ -938,7 +1096,7 @@ impl Keys {
         if value.is_empty() {
             return Err("a secret needs a value".into());
         }
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let version = Self::next_version(&tx, name)?;
         let before = authored::Before::read(&tx, name, version)?;
@@ -1032,7 +1190,7 @@ impl Keys {
         if value.is_empty() {
             return Err("a secret needs a value".into());
         }
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let exists: bool = tx.query_row("SELECT 1 FROM secret WHERE name = ?1", [name], |_| Ok(())).optional().map_err(|err| err.to_string())?.is_some();
         if only_new && exists {
@@ -1118,7 +1276,7 @@ impl Keys {
     /// form's spec (never a value) and when it lapses. Lapsed ones are let
     /// go in the same write.
     pub(crate) fn put_intake_token(&self, digest: &str, spec: &str, minter: &str, now: Millis, expires_at: Millis) -> Result<(), String> {
-        let conn = self.conn();
+        let conn = self.conn_to_write()?;
         conn.execute("DELETE FROM secret_intake_token WHERE expires_at <= ?1", [now]).map_err(|err| err.to_string())?;
         conn.execute("INSERT INTO secret_intake_token (digest, spec, made_at, expires_at, minter) VALUES (?1, ?2, ?3, ?4, ?5)", params![digest, spec, now, expires_at, minter])
             .map(|_| ())
@@ -1128,9 +1286,10 @@ impl Keys {
     /// How many intake links `minter` (a thread, or the member) has open
     /// now; lapsed ones are let go first.
     pub(crate) fn open_intake_tokens(&self, minter: &str, now: Millis) -> usize {
-        let conn = self.conn();
-        let _ = conn.execute("DELETE FROM secret_intake_token WHERE expires_at <= ?1", [now]);
-        conn.query_row("SELECT COUNT(*) FROM secret_intake_token WHERE minter = ?1", [minter], |row| row.get::<_, i64>(0)).map(|n| n as usize).unwrap_or(0)
+        if let Ok(conn) = self.conn_to_write() {
+            let _ = conn.execute("DELETE FROM secret_intake_token WHERE expires_at <= ?1", [now]);
+        }
+        self.conn().query_row("SELECT COUNT(*) FROM secret_intake_token WHERE minter = ?1 AND expires_at > ?2", params![minter, now], |row| row.get::<_, i64>(0)).map(|n| n as usize).unwrap_or(0)
     }
 
     /// The spec kept with an intake token's digest, while it is good:
@@ -1157,7 +1316,7 @@ impl Keys {
     /// spent now, none when it was spent, lapsed or never made. Two submits
     /// at once spend it once.
     pub(crate) fn burn_intake_token(&self, digest: &str, now: Millis) -> Result<Option<String>, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let spec: Option<String> = tx
             .query_row("SELECT spec FROM secret_intake_token WHERE digest = ?1 AND expires_at > ?2", params![digest, now], |row| row.get(0))
@@ -1181,7 +1340,7 @@ impl Keys {
     /// read or written is an error, never taken for an approval unused.
     pub(crate) fn approved_use(&self, kind: &str, ask: &str, part: &str, now: Option<Millis>, change: impl FnOnce(Option<ApprovedUse>) -> Result<Option<ApprovedUse>, String>) -> Result<(), String> {
         let failed = |err: rusqlite::Error| format!("what this approval was used for could not be read or kept, so it is not used: keys.db: {err}");
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(failed)?;
         if let Some(now) = now {
             tx.execute("DELETE FROM vault_approved_use WHERE retain_until < ?1", [now]).map_err(failed)?;
@@ -1216,16 +1375,21 @@ impl Keys {
     /// first time it is asked, and that ever after.
     pub(crate) fn approved_uses_since(&self, now: Millis) -> Result<Millis, String> {
         let failed = |err: rusqlite::Error| format!("keys.db: {err}");
-        let conn = self.conn();
+        const SINCE: &str = "SELECT value FROM meta WHERE name = 'vault_approved_use_since'";
+        if let Some(since) = self.conn().query_row(SINCE, [], |row| row.get(0)).optional().map_err(failed)? {
+            return Ok(since);
+        }
+        // A copy a move left starts too, and approves nothing.
+        let Ok(conn) = self.conn_to_write() else { return Ok(now) };
         conn.execute("INSERT INTO meta (name, value) VALUES ('vault_approved_use_since', ?1) ON CONFLICT(name) DO NOTHING", [now]).map_err(failed)?;
-        conn.query_row("SELECT value FROM meta WHERE name = 'vault_approved_use_since'", [], |row| row.get(0)).map_err(failed)
+        Ok(conn.query_row(SINCE, [], |row| row.get(0)).optional().map_err(failed)?.unwrap_or(now))
     }
 
     /// Spends every open link that approves the card share `ask` asks about
     /// (`SecretIntakeMode::CardApprove`), whoever made it: the share was
     /// answered or withdrawn. How many there were.
     pub(crate) fn burn_card_approve_links(&self, ask: &pill_proto::AskId) -> Result<usize, String> {
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "DELETE FROM secret_intake_token WHERE CASE WHEN json_valid(spec) THEN json_extract(spec, '$.mode') = ?1 AND json_extract(spec, '$.ask') = ?2 ELSE 0 END",
                 params![pill_proto::vault::SecretIntakeMode::CARD_APPROVE, ask.as_str()],
@@ -1264,7 +1428,7 @@ impl Keys {
             Some(Some(held)) => held != 0,
             Some(None) => match self.try_secret_raw(name) {
                 Ok(Some((value, _))) => {
-                    let _ = Self::note_held(&self.conn(), name, &value);
+                    let _ = self.conn_to_write().and_then(|conn| Self::note_held(&conn, name, &value));
                     crate::signed_in::Held::is_held(&value)
                 }
                 Ok(None) => false,
@@ -1306,7 +1470,7 @@ impl Keys {
     /// were kept (B28), read from its answer once at the hub's start. One
     /// with an owner, or none kept, is left as it is. Whether it was given.
     pub(crate) fn own_if_unowned(&self, name: &str, owner: &SecretOwner) -> Result<bool, String> {
-        let conn = self.conn();
+        let conn = self.conn_to_write()?;
         let changed = conn
             .execute(
                 "INSERT INTO secret_meta (name, owner) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM secret WHERE name = ?1) \
@@ -1356,7 +1520,7 @@ impl Keys {
     /// record has. One bound already, to whatever address, is left as it is.
     /// Whether it was noted.
     pub(crate) fn bind_pill_router_key(&self, url: &str) -> Result<bool, String> {
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "INSERT INTO secret_meta (name, bound_to, bound_version) SELECT name, ?2, version FROM secret WHERE name = ?1 \
                  ON CONFLICT(name) DO UPDATE SET bound_to = excluded.bound_to, bound_version = excluded.bound_version \
@@ -1407,9 +1571,17 @@ impl Keys {
     }
 
     /// The version of the secret kept under `name`, which is not opened.
-    /// None when none is kept.
+    /// None when none is kept, or the key store does not read: where that
+    /// matters, [`Keys::try_secret_version`].
     pub(crate) fn secret_version(&self, name: &str) -> Option<u64> {
-        self.conn().query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().ok().flatten().map(|version| version as u64)
+        self.try_secret_version(name).ok().flatten()
+    }
+
+    /// [`Keys::secret_version`], or why the key store could not tell: never
+    /// taken as none kept.
+    pub(crate) fn try_secret_version(&self, name: &str) -> Result<Option<u64>, String> {
+        let version = self.conn().query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().map_err(|err| err.to_string())?;
+        Ok(version.map(|version| version as u64))
     }
 
     /// Keeps a hub secret under `name` only where none is kept there now, in
@@ -1420,7 +1592,7 @@ impl Keys {
         if name.trim().is_empty() || value.is_empty() {
             return Err("a secret needs a name and a value".into());
         }
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let version = Self::next_version(&tx, name)?;
         let sealed = self.kek.seal(value.as_bytes(), &seal::secret_aad(name, version))?;
@@ -1508,7 +1680,7 @@ impl Keys {
         if value.is_empty() {
             return Err("a secret needs a value".into());
         }
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         authored::archive(&tx, name)?;
         let next = Self::next_version(&tx, name)?;
@@ -1662,7 +1834,7 @@ impl Keys {
     /// Lets a secret go. Its last version is remembered, so one kept under
     /// the name later is newer than it.
     pub fn drop_secret(&self, name: &str) -> Result<bool, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let kept: Option<i64> = tx
             .query_row("SELECT version FROM secret WHERE name = ?", [name], |row| row.get(0))
@@ -1689,7 +1861,7 @@ impl Keys {
     /// was put in its place meanwhile is never let go in its stead. Whether
     /// it was let go.
     pub(crate) fn drop_secret_if(&self, name: &str, version: u64) -> Result<bool, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let gone = tx.execute("DELETE FROM secret WHERE name = ?1 AND version = ?2", params![name, version as i64]).map_err(|err| err.to_string())?;
         if gone == 0 {
@@ -1724,7 +1896,7 @@ impl Keys {
     /// answers the one kept either way.
     pub(crate) fn keep_relay_seed(&self, seed: &[u8; 32]) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
         let sealed = self.kek.seal(seed, seal::RELAY_IDENTITY_AAD)?;
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         tx.execute("INSERT INTO meta (name, value) VALUES ('relay_identity', ?1) ON CONFLICT(name) DO NOTHING", params![sealed])
             .map_err(|err| format!("keys.db: {err}"))?;
@@ -1737,7 +1909,9 @@ impl Keys {
     /// machine left behind cannot answer as the hub that moved. Whether
     /// one was kept.
     pub fn clear_relay_identity(&self) -> Result<bool, String> {
-        let gone = self.conn().execute("DELETE FROM meta WHERE name = 'relay_identity'", []).map_err(|err| format!("keys.db: {err}"))?;
+        // Never `conn_to_write`: this is the one write made on a copy a move
+        // left, which it is for.
+        let gone = self.file().execute("DELETE FROM meta WHERE name = 'relay_identity'", []).map_err(|err| format!("keys.db: {err}"))?;
         Ok(gone > 0)
     }
 }
@@ -1757,7 +1931,7 @@ impl Keys {
         let mut made = zeroize::Zeroizing::new([0u8; 32]);
         getrandom::fill(made.as_mut()).map_err(|err| format!("no randomness for the person key: {err}"))?;
         let sealed = self.kek.seal(made.as_ref(), seal::PERSON_KEY_AAD)?;
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         tx.execute("INSERT INTO meta (name, value) VALUES ('person_key', ?1) ON CONFLICT(name) DO NOTHING", params![sealed])
             .map_err(|err| format!("keys.db: {err}"))?;
@@ -1766,7 +1940,7 @@ impl Keys {
         Ok(kept)
     }
 
-    fn person_key_of(conn: &Connection, kek: &Kek) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
+    fn person_key_of(conn: &impl Reads, kek: &Kek) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, String> {
         let row = conn
             .query_row("SELECT value FROM meta WHERE name = 'person_key'", [], |row| Ok(sealed_of(row.get_ref(0)?, "the person key")))
             .optional()
@@ -1800,7 +1974,10 @@ impl Keys {
             Ok(plain) => Ok(Some(zeroize::Zeroizing::new(plain))),
             Err(why) => {
                 eprintln!("pill-hub: keys.db: the board's claims do not open ({why}): let go");
-                conn.execute("DELETE FROM meta WHERE name = 'board_claims'", []).map_err(|err| format!("keys.db: {err}"))?;
+                drop(conn);
+                if let Ok(conn) = self.conn_to_write() {
+                    conn.execute("DELETE FROM meta WHERE name = 'board_claims'", []).map_err(|err| format!("keys.db: {err}"))?;
+                }
                 Ok(None)
             }
         }
@@ -1809,7 +1986,7 @@ impl Keys {
     /// Keeps the board's held claims, sealed, in place of those kept.
     pub(crate) fn save_board_claims(&self, plain: &[u8]) -> Result<(), String> {
         let sealed = self.kek.seal(plain, seal::BOARD_CLAIMS_AAD)?;
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "INSERT INTO meta (name, value) VALUES ('board_claims', ?1) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 params![sealed],
@@ -1820,7 +1997,7 @@ impl Keys {
 
     /// Lets the board's held claims go. Whether any were kept.
     pub(crate) fn clear_board_claims(&self) -> Result<bool, String> {
-        let gone = self.conn().execute("DELETE FROM meta WHERE name = 'board_claims'", []).map_err(|err| format!("keys.db: {err}"))?;
+        let gone = self.conn_to_write()?.execute("DELETE FROM meta WHERE name = 'board_claims'", []).map_err(|err| format!("keys.db: {err}"))?;
         Ok(gone > 0)
     }
 
@@ -1845,7 +2022,7 @@ impl Keys {
         let key_id = crate::push_crypto::push_key_id(public_key);
         let sealed_token = self.kek.seal(token.as_bytes(), &seal::device_push_aad("token", device.as_str()))?;
         let sealed_pubkey = self.kek.seal(public_key, &seal::device_push_aad("pubkey", device.as_str()))?;
-        self.conn()
+        self.conn_to_write()?
             .execute(
                 "INSERT INTO device_push (device_id, member_id, provider, environment, topic, push_key_id, sealed_token, sealed_pubkey, updated_at) \
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -1904,7 +2081,7 @@ impl Keys {
     }
 
     fn remove_device_push_id(&self, device: &str) -> Result<bool, String> {
-        let gone = self.conn().execute("DELETE FROM device_push WHERE device_id = ?", [device]).map_err(|err| format!("keys.db: {err}"))?;
+        let gone = self.conn_to_write()?.execute("DELETE FROM device_push WHERE device_id = ?", [device]).map_err(|err| format!("keys.db: {err}"))?;
         Ok(gone > 0)
     }
 
@@ -1931,7 +2108,7 @@ impl Keys {
     /// newer registration. Whether one was let go.
     pub(crate) fn remove_device_push_if(&self, device: &DeviceId, updated_at: Millis) -> Result<bool, String> {
         let gone = self
-            .conn()
+            .conn_to_write()?
             .execute("DELETE FROM device_push WHERE device_id = ? AND updated_at = ?", params![device.as_str(), updated_at])
             .map_err(|err| format!("keys.db: {err}"))?;
         Ok(gone > 0)
@@ -2096,7 +2273,7 @@ impl Keys {
             return Err(format!("`{scope_key}` is no sign-in's scope"));
         }
         let plain = zeroize::Zeroizing::new(serde_json::to_vec(bundle).map_err(|err| err.to_string())?);
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let others: i64 = tx
             .query_row("SELECT COUNT(*) FROM page_auth WHERE member = ?1 AND NOT (scope = ?2 AND provider = ?3)", params![member.as_str(), scope_key, provider], |row| row.get(0))
@@ -2128,7 +2305,7 @@ impl Keys {
     pub(crate) fn page_auth_put_if(&self, member: &MemberId, scope_key: &str, provider: &str, bundle: &PageAuthBundle, expected: u64, now: Millis) -> Result<Option<PageAuthStatus>, String> {
         bundle.validate()?;
         let plain = zeroize::Zeroizing::new(serde_json::to_vec(bundle).map_err(|err| err.to_string())?);
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let next = Self::next_page_auth_version(&tx, member.as_str(), scope_key, provider)?;
         let sealed = self.kek.seal(&plain, &seal::page_auth_aad(member.as_str(), scope_key, provider, next))?;
@@ -2153,7 +2330,7 @@ impl Keys {
     /// Lets a member's sign-in go. Its last version is remembered, so one
     /// kept again later is newer than it. Whether one was kept.
     pub fn page_auth_delete(&self, member: &MemberId, scope_key: &str, provider: &str) -> Result<bool, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| err.to_string())?;
         let kept: Option<i64> = tx
             .query_row("SELECT version FROM page_auth WHERE member = ?1 AND scope = ?2 AND provider = ?3", params![member.as_str(), scope_key, provider], |row| row.get(0))
@@ -2188,7 +2365,7 @@ impl Keys {
                 gone += 1;
             }
         }
-        self.conn().execute("DELETE FROM page_auth_version WHERE scope = ?1", params![scope_key]).map_err(|err| format!("keys.db: {err}"))?;
+        self.conn_to_write()?.execute("DELETE FROM page_auth_version WHERE scope = ?1", params![scope_key]).map_err(|err| format!("keys.db: {err}"))?;
         Ok(gone)
     }
 
@@ -2359,7 +2536,7 @@ impl Keys {
     pub(crate) fn appdrop_save(&self, drop: &AppDropDrop, key: &AppDropManageKey) -> Result<(), String> {
         appdrop_row_check(drop)?;
         let sealed = self.kek.seal(key.expose().as_bytes(), &seal::appdrop_drop_aad(&drop.scope, &drop.drop_id, &drop.bundle_id, &drop.platform))?;
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|err| format!("keys.db: {err}"))?;
         let elsewhere: Option<(String, String)> = tx
             .query_row("SELECT bundle_id, platform FROM appdrop_drop WHERE scope = ?1 AND drop_id = ?2", params![drop.scope, drop.drop_id], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -2467,7 +2644,7 @@ impl Keys {
         kept.updated_at = update.updated_at;
         appdrop_row_check(&kept)?;
         let changed = self
-            .conn()
+            .conn_to_write()?
             .execute(
                 "UPDATE appdrop_drop SET share_url = ?3, app_name = ?4, latest_version = ?5, latest_build = ?6, revision = ?7, artifact_type = ?8, updated_at = ?9, has_icon = ?10, size_bytes = ?11 WHERE scope = ?1 AND drop_id = ?2",
                 params![scope, drop_id, kept.share_url, kept.app_name, kept.latest_version, kept.latest_build, kept.revision as i64, kept.artifact_type, kept.updated_at, i64::from(kept.has_icon), kept.size_bytes.min(i64::MAX as u64) as i64],
@@ -2477,9 +2654,131 @@ impl Keys {
     }
 }
 
+/// Every row of every table there is on `conn`, as text: what a test holds
+/// to be the same after what must write nothing.
+#[cfg(test)]
+pub(crate) fn all_rows(conn: &Connection) -> Vec<String> {
+    let mut tables = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+    let tables: Vec<String> = tables.query_map([], |row| row.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+    let mut out = Vec::new();
+    for table in tables {
+        let mut all = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns = all.column_count();
+        let rows = all.query_map([], |row| (0..columns).map(|n| row.get::<_, rusqlite::types::Value>(n)).collect::<Result<Vec<_>, _>>()).unwrap();
+        out.extend(rows.map(|row| format!("{table}: {:?}", row.unwrap())));
+    }
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every row of every table of `keys`' file.
+    fn every_row(keys: &Keys) -> Vec<String> {
+        all_rows(&keys.file())
+    }
+
+    /// The file of a hub is written through [`Keys::conn_to_write`] alone,
+    /// so nothing is while a move copies it: the connection every other reader
+    /// takes ([`Keys::conn`]) offers nothing that writes, and refuses a
+    /// statement that would. The connection itself is had by those two, by
+    /// what lets the relay's key go on the copy left behind, and by tests.
+    #[test]
+    fn only_the_connection_to_write_with_writes() {
+        let (mut had, mut locked) = (Vec::new(), 0);
+        for (file, text) in [
+            ("keys.rs", include_str!("keys.rs")),
+            ("authored.rs", include_str!("keys/authored.rs")),
+            ("claims.rs", include_str!("keys/claims.rs")),
+            ("synced.rs", include_str!("keys/synced.rs")),
+            ("vault_lock.rs", include_str!("keys/vault_lock.rs")),
+        ] {
+            let text = &text[..text.find("\nmod tests {").expect("its tests are last")];
+            locked += text.matches("conn.lock()").count();
+            for (at, _) in text.match_indices(".file()") {
+                let of = text[..at].rfind("    fn ").max(text[..at].rfind(" fn ")).expect("in a function");
+                let name = text[of..].trim_start().trim_start_matches("fn ").split(['(', '<']).next().unwrap();
+                let attributes = text[..of].rfind("\n\n").map_or("", |from| &text[from..of]);
+                if !attributes.contains("#[cfg(test)]") {
+                    had.push(format!("{file}: {name}"));
+                }
+            }
+        }
+        assert_eq!(had, ["keys.rs: conn", "keys.rs: conn_to_write", "keys.rs: clear_relay_identity"], "who has the connection itself");
+        assert_eq!(locked, 1, "it is locked in `Keys::file` alone");
+
+        let dir = std::env::temp_dir().join(format!("pill-keys-reads-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        keys.put_secret("kept", "one", 1).unwrap();
+        let was = every_row(&keys);
+        for sql in ["DELETE FROM secret", "UPDATE secret SET version = 9 RETURNING version", "INSERT INTO meta (name, value) VALUES ('a', 1) RETURNING value", "DROP TABLE secret"] {
+            let conn = keys.conn();
+            let refused = [conn.prepare(sql).map(drop), conn.prepare_cached(sql).map(drop), conn.query_row(sql, [], |_| Ok(()))];
+            assert!(refused.iter().all(|told| told.as_ref().is_err_and(|err| err.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly))), "{sql}: {refused:?}");
+        }
+        assert_eq!(every_row(&keys), was);
+        assert_eq!(keys.conn().query_row("SELECT COUNT(*) FROM secret", [], |row| row.get::<_, i64>(0)), Ok(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While a move copies the file nothing is written to it, whoever asks
+    /// and whatever for; what only reads goes on. The copy called off, it is
+    /// written again.
+    #[tokio::test]
+    async fn a_file_a_move_copies_is_not_written_until_it_is_called_off() {
+        let dir = std::env::temp_dir().join(format!("pill-keys-copied-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
+        let member: MemberId = "mem_01JD0000000000000000000001".parse().unwrap();
+        let bundle: PageAuthBundle = serde_json::from_value(serde_json::json!({ "kind": "bearer", "secret": "at-one" })).unwrap();
+        let version = keys.put_secret("kept", "one", 1).unwrap();
+        keys.put_intake_token("lapsed", "{}", "me", 1, 5).unwrap();
+        keys.put_intake_token("good", "{}", "me", 1, 1_000).unwrap();
+        type Write<'a> = (&'a str, Box<dyn Fn() -> Result<(), String> + 'a>);
+        let writes: Vec<Write<'_>> = vec![
+            ("a secret", Box::new(|| keys.put_secret("new", "two", 2).map(drop))),
+            ("a hub's secret", Box::new(|| keys.put_hub_secret("hubs", "two", 2).map(drop))),
+            ("a renewal", Box::new(|| keys.put_secret_if("kept", "two", version, 2).map(drop))),
+            ("a thread's token", Box::new(|| keys.put_token(&thread, "tok", 2))),
+            ("a token let go", Box::new(|| keys.drop_token(&thread))),
+            ("a link", Box::new(|| keys.put_intake_token("made", "{}", "me", 2, 1_000))),
+            ("a link's try", Box::new(|| keys.intake_try("good", 5, 2).map(drop))),
+            ("a password's try", Box::new(|| keys.vault_try(2).map(drop))),
+            ("a link spent", Box::new(|| keys.burn_intake_token("good", 2).map(drop))),
+            ("a claim", Box::new(|| keys.claim_for("acct", "rst", "event:1", || "req".into(), None, 2).map(drop))),
+            ("a claim's end", Box::new(|| keys.claim_set("req", claims::ClaimState::Done, "", true, 2))),
+            ("the board's claims", Box::new(|| keys.save_board_claims(b"[]"))),
+            ("the relay's key", Box::new(|| keys.relay_identity_seed().map(drop))),
+            ("the person key", Box::new(|| keys.person_key_secret().map(drop))),
+            ("a View's sign-in", Box::new(|| keys.page_auth_put(&member, "workspace", "github", &bundle, 2).map(drop))),
+            ("a secret let go", Box::new(|| keys.drop_secret("kept").map(drop))),
+        ];
+        keys.closed_for_copy().await;
+        let was = every_row(&keys);
+        for (what, write) in &writes {
+            assert_eq!(write().unwrap_err(), COPYING, "{what}");
+        }
+        // Read all the same, and nothing tidied on the way.
+        assert_eq!(keys.secret("kept"), Some(("one".into(), version)));
+        assert_eq!(keys.open_intake_tokens("me", 6), 1, "the lapsed one is not counted");
+        assert_eq!(keys.approved_uses_since(7), Ok(7));
+        assert_eq!(every_row(&keys), was);
+
+        keys.opened_after_copy();
+        for (what, write) in &writes {
+            write().unwrap_or_else(|why| panic!("{what}: {why}"));
+        }
+        assert_ne!(every_row(&keys), was);
+        drop(writes);
+        drop(keys);
+        let _ = std::fs::remove_dir_all(dir);
+    }
     use pill_proto::IdGen;
 
     fn scratch(name: &str) -> std::path::PathBuf {
@@ -2487,6 +2786,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A secret's version the key store cannot tell is an error, never none
+    /// kept: its table not there, or the version itself not reading.
+    #[test]
+    fn a_version_that_does_not_read_is_never_none_kept() {
+        let dir = scratch("version-read");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        assert_eq!(keys.try_secret_version("A"), Ok(None));
+        let version = keys.put_hub_secret("A", "one", 1).unwrap();
+        assert_eq!((keys.try_secret_version("A"), keys.secret_version("A")), (Ok(Some(version)), Some(version)));
+        for (spoil, mend) in [("ALTER TABLE secret RENAME TO secret_away", "ALTER TABLE secret_away RENAME TO secret".to_owned()), ("UPDATE secret SET version = 'x'", format!("UPDATE secret SET version = {version}"))] {
+            keys.conn_to_write().unwrap().execute_batch(spoil).unwrap();
+            assert!(keys.try_secret_version("A").is_err(), "{spoil}");
+            assert_eq!(keys.secret_version("A"), None, "{spoil}");
+            keys.conn_to_write().unwrap().execute_batch(&mend).unwrap();
+            assert_eq!(keys.try_secret_version("A"), Ok(Some(version)), "{spoil}, mended");
+        }
+        drop(keys);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The links to one card's share go together, whoever made them; no
@@ -2732,9 +3051,9 @@ mod tests {
         }
         assert!(!keys.holds_sign_in("PLAIN") && !keys.holds_sign_in("NOT_KEPT"));
         // One kept before notes were: opened once, then noted.
-        keys.conn().execute("DELETE FROM secret_meta WHERE name = 'PLAIN'", []).unwrap();
+        keys.file().execute("DELETE FROM secret_meta WHERE name = 'PLAIN'", []).unwrap();
         assert!(!keys.holds_sign_in("PLAIN"));
-        let noted: Option<i64> = keys.conn().query_row("SELECT held FROM secret_meta WHERE name = 'PLAIN'", [], |row| row.get(0)).unwrap();
+        let noted: Option<i64> = keys.file().query_row("SELECT held FROM secret_meta WHERE name = 'PLAIN'", [], |row| row.get(0)).unwrap();
         assert_eq!(noted, Some(0));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3268,7 +3587,7 @@ mod tests {
     }
 
     fn versions_kept(keys: &Keys, scope_key: &str) -> i64 {
-        keys.conn().query_row("SELECT COUNT(*) FROM page_auth_version WHERE scope = ?1", params![scope_key], |row| row.get(0)).unwrap()
+        keys.file().query_row("SELECT COUNT(*) FROM page_auth_version WHERE scope = ?1", params![scope_key], |row| row.get(0)).unwrap()
     }
 
     #[test]
@@ -3471,7 +3790,7 @@ mod tests {
         assert_eq!(keys.appdrop_get("home", "dev.demo", "ios").unwrap().unwrap().drop_id, "aaaaa11111");
         assert_eq!(keys.appdrop_get("home", "dev.demo", "android").unwrap().unwrap().drop_id, "ddddd44444");
         // Never two active for one app and platform: the store refuses it.
-        let conn = keys.conn();
+        let conn = keys.file();
         assert!(conn.execute("UPDATE appdrop_drop SET active = 1 WHERE drop_id = 'bbbbb22222'", []).is_err());
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
@@ -3487,19 +3806,19 @@ mod tests {
         keys.appdrop_save(&drop_of("home", "aaaaa11111", "dev.a", "ios"), &AppDropManageKey::new("mk_a").unwrap()).unwrap();
         keys.appdrop_save(&drop_of("home", "bbbbb22222", "dev.b", "android"), &AppDropManageKey::new("mk_b").unwrap()).unwrap();
         {
-            let conn = keys.conn();
+            let conn = keys.file();
             // b's row now holds a's sealed key.
             conn.execute("UPDATE appdrop_drop SET sealed_manage_key = (SELECT sealed_manage_key FROM appdrop_drop WHERE drop_id = 'aaaaa11111') WHERE drop_id = 'bbbbb22222'", []).unwrap();
         }
         assert!(keys.appdrop_manage_key("home", "bbbbb22222").unwrap_err().contains("does not open"));
         {
-            let conn = keys.conn();
+            let conn = keys.file();
             // a's row moved to another platform.
             conn.execute("UPDATE appdrop_drop SET platform = 'macos' WHERE drop_id = 'aaaaa11111'", []).unwrap();
         }
         assert!(keys.appdrop_manage_key("home", "aaaaa11111").is_err());
         {
-            let conn = keys.conn();
+            let conn = keys.file();
             conn.execute("UPDATE appdrop_drop SET platform = 'ios', sealed_manage_key = X'00' WHERE drop_id = 'aaaaa11111'", []).unwrap();
         }
         assert!(keys.appdrop_manage_key("home", "aaaaa11111").is_err());
@@ -3526,7 +3845,7 @@ mod tests {
         keys.put_secret("LATER", "home-value-0123456789", 1).unwrap();
         assert!(keys.own_if_unowned("LATER", &SecretOwner::Home).unwrap());
         for name in ["H", "LATER"] {
-            let kept: String = keys.conn().query_row("SELECT owner FROM secret_meta WHERE name = ?1", [name], |row| row.get(0)).unwrap();
+            let kept: String = keys.file().query_row("SELECT owner FROM secret_meta WHERE name = ?1", [name], |row| row.get(0)).unwrap();
             let Some(SecretOwner::Project(nobodys)) = before(&kept) else { panic!("{kept} is no owner to it") };
             assert_eq!(nobodys.as_str(), "prj_00000000000000000000000000");
             assert_eq!((keys.secret_owner(name), keys.secret_owners().get(name)), (Some(SecretOwner::Home), Some(&SecretOwner::Home)));

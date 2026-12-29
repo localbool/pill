@@ -126,6 +126,25 @@ test("a choice whose words do not come changes nothing and sends nothing; until 
   assert.equal(S.wordsMissing(), false, "the page is in the language chosen");
 });
 
+test("English chosen where a language's words did not come lets go of it: saved, kept for the next start, and no longer missing", async () => {
+  await offer("en");
+  __chunks.fail.add("zh-TW");
+  const warned = console.warn;
+  console.warn = () => {};
+  try {
+    setRow("zh-TW");
+    await settle();
+  } finally {
+    console.warn = warned;
+  }
+  assert.deepEqual([S.wordsMissing(), S.localePref(), S.activeLocale(), kept.get(S.SYNCED_KEY)], [true, "zh-TW", "en", "zh-TW"]);
+  const asked = __chunks.asked.length;
+  assert.equal(await S.setLocalePref("en"), true);
+  await settle();
+  assert.deepEqual([S.wordsMissing(), S.localePref(), S.activeLocale(), kept.get(S.SYNCED_KEY), row(), sent], [false, "en", "en", "en", "en", ["en"]]);
+  assert.equal(__chunks.asked.length, asked, "nothing more of it is fetched");
+});
+
 test("a page in English fetches no Chinese until a pointer comes near, and then each once", async () => {
   await offer("en");
   assert.deepEqual(__chunks.asked, []);

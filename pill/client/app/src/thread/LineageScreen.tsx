@@ -9,6 +9,9 @@ import { ScreenTrail } from "../shell/ScreenTrail";
 import { LineageBody } from "./Lineage";
 import type { ThreadLineage } from "./Lineage";
 import type { LineageTarget } from "./lineage";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 import "./thread-lineage.css";
 
 export function LineageScreen(props: { lineage: ThreadLineage; current?: string | null; onShow: (t: LineageTarget, from: HTMLElement) => void }): JSX.Element {
@@ -17,7 +20,7 @@ export function LineageScreen(props: { lineage: ThreadLineage; current?: string 
       <header class="lns-bar">
         <ScreenTrail />
         <h1 class="lns-t" id="lns-t">
-          Lineage
+          {t("threadBoot.lineage.title")}
         </h1>
       </header>
       <div class="lns-bd">

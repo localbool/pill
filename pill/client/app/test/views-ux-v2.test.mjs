@@ -163,6 +163,9 @@ test("an earlier version looked at is never acked, reported or leased", () => {
   const look = between("const startPreview = async", "void start({");
   assert.ok(look.indexOf("mount?.dirty") > 0 && look.indexOf("mount?.dirty") < look.indexOf("drop();"));
   assert.match(src, /host: untrack\(preview\) === null \? host : readOnlyHost\(host\)/);
+  // Drawn with the kit of the version shown, not the live one's: as it is mounted, and as a new one takes its frame.
+  assert.match(src, /mounted = ready \? ready\.version : view\.version;[\s\S]*kit: kitAt\(at, mounted\),/);
+  assert.match(src, /mount\.reload\(\{ html: next\.html, kit: kitAt\(untrack\(v\), next\.version\), force: true \}\);/);
 });
 
 test("the sandbox host page's policy is the one it had: a preview asks for nothing more", () => {

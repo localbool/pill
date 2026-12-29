@@ -10,6 +10,8 @@ import { Btn, Chip } from "../kit/Button";
 import { Field } from "../kit/Field";
 import { chipOf } from "./oauthCapture";
 import type { CaptureView } from "./oauthCapture";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** How an account's stands, where nothing beside it says so: it turns while it waits, and is read out as it changes. */
 export function CaptureStatus(props: { view: CaptureView }): JSX.Element {
@@ -22,7 +24,7 @@ export function CaptureStatus(props: { view: CaptureView }): JSX.Element {
         </span>
       </Show>
       <Show when={props.view.phase === "starting"}>
-        <span class="u-sr">Getting ready</span>
+        <span class="u-sr">{t("settingsInline.captureStatus.gettingReady")}</span>
       </Show>
       <Show when={works()}>
         <span class="oac-say">{props.view.word}</span>
@@ -40,14 +42,14 @@ export function NotWorking(props: { shown: boolean; dialog?: boolean; onClick: (
   return (
     <span class="oac-late" data-on={props.shown ? "" : undefined}>
       <Btn aria-haspopup={props.dialog ? "dialog" : undefined} onClick={() => props.onClick()}>
-        Not working?
+        {t("settingsInline.captureStatus.notWorking")}
       </Btn>
     </span>
   );
 }
 
 /** What it opens, by whether the return can be pasted at all. */
-export const helpTitle = (bounce: boolean): string => (bounce ? "Open the page again" : "Paste the link instead");
+export const helpTitle = (bounce: boolean): string => (bounce ? t("settingsInline.captureStatus.openPageAgain") : t("settingsInline.captureStatus.pasteLinkInstead"));
 
 /**
  * What stands under that title. `bounce`: the return came to a page of the app's own, which keeps no link to paste, and
@@ -66,19 +68,19 @@ export function PasteHelp(props: {
   field?: (el: HTMLElement) => void;
 }): JSX.Element {
   return (
-    <Show when={!props.bounce} fallback={<p class="oac-only">Approve in the browser you started in. Pill can't hear back from another one.</p>}>
+    <Show when={!props.bounce} fallback={<p class="oac-only">{t("settingsInline.captureStatus.approveBrowserStartedPillCant")}</p>}>
       <ol class="um-int-steps">
         <li>
           <div>
-            <span>Approve the sign-in in your browser.</span>
+            <span>{t("settingsInline.captureStatus.approveSignBrowser")}</span>
             <Btn icon="i-open" onClick={() => props.onOpen()}>
-              Open the page again
+              {t("settingsInline.captureStatus.openPageAgain")}
             </Btn>
           </div>
         </li>
         <li>
           <div>
-            <span>Copy the link from the address bar of the page you land on. A blank or error page is fine.</span>
+            <span>{t("settingsInline.captureStatus.copyLinkAddressBarPage")}</span>
           </div>
         </li>
         <li>
@@ -90,8 +92,8 @@ export function PasteHelp(props: {
               props.onFinish();
             }}
           >
-            <span>Paste it here.</span>
-            <Field label="Link you landed on" labelHidden type="url" mono value={props.value} onInput={(v) => props.onInput(v)} placeholder={props.site ? `Starts with ${props.site}` : undefined} error={props.error || undefined} disabled={props.busy} />
+            <span>{t("settingsInline.captureStatus.pasteHere")}</span>
+            <Field label={t("settingsInline.captureStatus.linkLanded")} labelHidden type="url" mono value={props.value} onInput={(v) => props.onInput(v)} placeholder={props.site ? t("settingsInline.captureStatus.starts", { site: props.site }) : undefined} error={props.error || undefined} disabled={props.busy} />
           </div>
         </li>
       </ol>

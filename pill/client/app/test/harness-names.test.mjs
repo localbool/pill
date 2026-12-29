@@ -28,10 +28,12 @@ test("the @ list is searched by a harness's id too: @codex and @claude-code stil
   const src = code("thread/Composer.tsx");
   const body = src.match(/const keywordsOf = \(c: Candidate\): string\[\] => (.*);\n/)?.[1];
   assert.ok(body, "keywordsOf");
-  const keywordsOf = new Function("c", "str", `return ${body}`);
+  const keywordsOf = new Function("c", "str", "hintOf", `return ${body}`);
   const str = (v) => (typeof v === "string" ? v : "");
-  assert.deepEqual(keywordsOf({ hint: "ChatGPT", mention: { kind: "model", model: "gpt-6-sol", harness: "codex" } }, str), ["ChatGPT", "gpt-6-sol", "codex"]);
-  assert.deepEqual(keywordsOf({ hint: "Sonnet 5.5", mention: { kind: "role", role: "rol_1", name: "Review" } }, str), ["Sonnet 5.5"]);
+  assert.deepEqual(keywordsOf({ hint: "ChatGPT", mention: { kind: "model", model: "gpt-6-sol", harness: "codex" } }, str, (c) => c.hint), ["ChatGPT", "gpt-6-sol", "codex"]);
+  assert.deepEqual(keywordsOf({ hint: "Sonnet 5.5", mention: { kind: "role", role: "rol_1", name: "Review" } }, str, (c) => c.hint), ["Sonnet 5.5"]);
+  // A hint the app says in its own language is found by those words and by the hub's.
+  assert.deepEqual(keywordsOf({ hint: "Paused", mention: { kind: "project" } }, str, () => "已暂停"), ["已暂停", "Paused"]);
 });
 
 test("a task's Holder list and the board's agent card say a harness by its name", () => {

@@ -12,9 +12,13 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { hashOf, phone } from "../route";
-import { Ic, ago, dur, now, ran } from "../ui";
+import { Ic, dur, now, ran } from "../ui";
+import { agoSaid } from "./agoSaid";
 import { LINEAGE_DEPTH, LINEAGE_ICON, isLive, moreInside, rowName, rowStateShown, shownRows, underCount } from "./lineage";
 import type { LineageNode, LineageTarget } from "./lineage";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 
 /** The address a row's link opens, when it opens a thread (or a run inside one). */
 export function hrefOf(t: LineageTarget): string | null {
@@ -28,7 +32,7 @@ export function rowTime(n: Pick<LineageNode, "state" | "at" | "end">, at: number
   if (!n.at) return "";
   if (isLive(n.state)) return ran(at - n.at);
   if (n.end && n.end > n.at) return dur(n.end - n.at);
-  return ago(n.at, at);
+  return agoSaid(n.at, at);
 }
 
 export interface RowContext {
@@ -56,6 +60,7 @@ export function LineageRow(props: { node: LineageNode; depth: number; ctx: RowCo
   const open = () => hasKids() && props.ctx.isOpen(n().key);
   const listId = () => `lnr-${n().key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
   const time = () => rowTime(n(), now());
+  const named = () => (time() ? say("threadBoot.note.pair", { a: rowName(n()), b: time() }) : rowName(n()));
   const body = () => (
     <>
       <Ic i={LINEAGE_ICON[n().kind]} class="ic s lnr-i" />
@@ -63,7 +68,7 @@ export function LineageRow(props: { node: LineageNode; depth: number; ctx: RowCo
         <span class={n().code ? "lnr-1 one code" : n().question ? "lnr-1 one lnr-q" : "lnr-1 one"}>{n().name}</span>
         <span class="lnr-2 one">
           {n().who}
-          <Show when={phone() && time()}>{(t) => <span class="num">{`, ${t()}`}</span>}</Show>
+          <Show when={phone() && time()}>{(t) => <span class="num">{say("thread.lineage.andTime", { time: t() })}</span>}</Show>
         </span>
       </span>
       <span class="lnr-e">
@@ -86,7 +91,7 @@ export function LineageRow(props: { node: LineageNode; depth: number; ctx: RowCo
             <Show
               when={shows()}
               fallback={
-                <span class="lnr-b" aria-current={current() ? "location" : undefined} aria-label={`${rowName(n())}${time() ? `, ${time()}` : ""}`}>
+                <span class="lnr-b" aria-current={current() ? "location" : undefined} aria-label={named()}>
                   {body()}
                 </span>
               }
@@ -95,7 +100,7 @@ export function LineageRow(props: { node: LineageNode; depth: number; ctx: RowCo
                 type="button"
                 class="lnr-b"
                 aria-haspopup={n().target.kind === "job" ? "dialog" : undefined}
-                aria-label={`${rowName(n())}${time() ? `, ${time()}` : ""}`}
+                aria-label={named()}
                 onClick={(e) => props.ctx.onShow(n().target, e.currentTarget)}
               >
                 {body()}
@@ -104,7 +109,7 @@ export function LineageRow(props: { node: LineageNode; depth: number; ctx: RowCo
           }
         >
           {(h) => (
-            <a class="lnr-b" href={h()} aria-label={`${rowName(n())}${time() ? `, ${time()}` : ""}`} onClick={() => props.ctx.onFollow?.()}>
+            <a class="lnr-b" href={h()} aria-label={named()} onClick={() => props.ctx.onFollow?.()}>
               {body()}
             </a>
           )}
@@ -115,8 +120,8 @@ export function LineageRow(props: { node: LineageNode; depth: number; ctx: RowCo
             class="ib lnr-x"
             aria-expanded={open() ? "true" : "false"}
             aria-controls={open() ? listId() : undefined}
-            aria-label={open() ? "Hide what it started" : "Show what it started"}
-            title={open() ? "Hide what it started" : "Show what it started"}
+            aria-label={open() ? say("thread.lineage.hideStarted") : say("thread.lineage.showStarted")}
+            title={open() ? say("thread.lineage.hideStarted") : say("thread.lineage.showStarted")}
             onClick={() => props.ctx.toggle(n().key)}
           >
             <Ic i="i-chev" class="ic s chv" />
@@ -152,7 +157,7 @@ export function LineageLevel(props: { nodes: readonly LineageNode[]; depth: numb
       </ul>
       <Show when={shown().hidden > 0}>
         <button type="button" class="lk lnl-all" onClick={() => props.ctx.showAll(props.parent)}>
-          {`Show ${shown().hidden} more`}
+          {say("thread.note.showMore", { n: String(shown().hidden) })}
         </button>
       </Show>
     </>

@@ -7,9 +7,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (f) => readFileSync(resolve(SRC, f), "utf8");
+const source = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const { asideBy, inOrder, keyStep, moveId, slotOver } = await load("settings/sandboxOrder");
 const caps = await load("settings/sandboxCaps");
 const { entryIn, groupRunning, jobEntries, jobRoom, placeInQueue, queueOrder, sandboxRoom, slotWords, waitsFor, waitsKey } = await load("queue/waits");

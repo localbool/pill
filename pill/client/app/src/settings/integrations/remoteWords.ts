@@ -8,6 +8,8 @@ import { plainWords } from "../../shell/refusals";
 import { failureCopy } from "./failureCopy";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import type { RawWay } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** Who the sign-in is with, and whether its way has a client ID field to type an OAuth app of the member's own into. */
 export interface StartFor {
@@ -19,7 +21,7 @@ export interface StartFor {
 }
 
 /** Where the member may bring an OAuth app of their own, the next step; else nothing to add. */
-const ownApp = (f: StartFor) => (f.ownClient ? ` Make an OAuth app in ${f.who}'s developer settings and enter its client ID here.` : "");
+const ownApp = (f: StartFor) => (f.ownClient ? t("settingsInline.remoteWords.makeOauthAppSDeveloper", { who: f.who }) : "");
 
 type Said<F> = ReadonlyArray<readonly [RegExp, (f: F, m: RegExpExecArray) => string]>;
 type Who = Pick<StartFor, "who">;
@@ -46,9 +48,9 @@ function causeOf<F>(causes: Said<F>, raw: string, f: F): string {
 const SERVER_CAUSES: Said<Who> = [
   // The vendor's servers are down or overloaded (Run Cloud's "temporarily offline", 503 with Retry-After): for now. A
   // program's sign-in server says what it was asked too ("answered the code with 503", `oauth_pkce.rs` `read_granted`).
-  [/answered (?:the .+ with )?5\d\d\b|temporarily offline|service unavailable/i, (f) => `${f.who}'s server is not answering right now. Try again later.`],
+  [/answered (?:the .+ with )?5\d\d\b|temporarily offline|service unavailable/i, (f) => t("settingsInline.remoteWords.sServerNotAnsweringRight", { who: f.who })],
   // The vendor's server is named at an address inside a private network: Pill only calls a public one.
-  [/resolves to a private/i, (f) => `${f.who}'s server address leads into a private network. Pill only signs in to public servers.`],
+  [/resolves to a private/i, (f) => t("settingsInline.remoteWords.sServerAddressLeadsInto", { who: f.who })],
 ];
 
 /** Pill's hub could not reach the vendor at all: no name found, no connection, no secure one, no answer in time. */
@@ -61,26 +63,26 @@ const START_CAUSES: Said<StartFor> = [
   // end as this one does, and must never have a host of their choosing named here.
   [
     /^the server names its [\w -]+ at `\S+`, on another host than its own: refused\. If the server does sign in there, add `([a-z0-9.-]+)` to permissions\.network in the plugin's manifest$/,
-    (f, m) => `${f.who}'s server asked to sign in at ${m[1]}, which this integration doesn't allow, so Pill stopped. If that is really ${f.who}'s, the integration's author can allow it.`,
+    (f, m) => t("settingsInline.remoteWords.sServerAskedSignWhich", { who: f.who, m: m[1]! }),
   ],
   // A company's own address (`{subdomain}.bamboohr.com`) that names another host for its sign-in: never followed.
-  [/on another host than its own/i, (f) => `${f.who} pointed the sign-in at a different address, so Pill stopped.${f.subdomain ? ` Check the ${f.subdomain}, then try again.` : ""}`],
+  [/on another host than its own/i, (f) => t("settingsInline.remoteWords.pointedSignDifferentAddressSo", { who: f.who, v: f.subdomain ? t("settingsInline.remoteWords.checkThenTryAgain", { subdomain: f.subdomain }) : "" })],
   ...SERVER_CAUSES,
-  [UNREACHED, (f) => `Your hub could not reach ${f.who}'s server. Check the hub's internet connection and the server address, then try again.`],
+  [UNREACHED, (f) => t("settingsInline.remoteWords.hubCouldNotReachS", { who: f.who })],
   // The vendor refused to register Pill's app for its return address: both the hub's own and the pasted-back one, or
   // the pasted-back one alone. The hub says "refused the registration" of a 4xx alone (a 5xx is "answered 5xx", above),
   // whatever the endpoint's path. For good, not for now.
-  [/refused the registration/i, (f) => `${f.who} refused to register Pill for sign-in.${ownApp(f)}`],
+  [/refused the registration/i, (f) => t("settingsInline.remoteWords.refusedRegisterPillSign", { who: f.who, ownApp: ownApp(f) })],
   [
     /offers neither client id metadata documents nor dynamic client registration|offers no dynamic client registration/i,
-    (f) => (f.ownClient ? `${f.who} needs an OAuth app of your own.${ownApp(f)}` : `${f.who} doesn't let Pill register for sign-in.`),
+    (f) => (f.ownClient ? t("settingsInline.remoteWords.needsOauthAppOwn", { who: f.who, ownApp: ownApp(f) }) : t("settingsInline.remoteWords.doesntLetPillRegisterSign", { who: f.who })),
   ],
-  [/no protected resource metadata was found|names no authorization server|no authorization server metadata was found/i, (f) => `${f.who}'s server did not say how to sign in. Check the server address, then try again.`],
+  [/no protected resource metadata was found|names no authorization server|no authorization server metadata was found/i, (f) => t("settingsInline.remoteWords.sServerDidNotSay", { who: f.who })],
   // A name no company has: the vendor sends it on to its own site. The server's own address alone, asked first, says so
   // (a redirect further on is in "no protected resource metadata was found", above); any other server's is left as it was.
-  [/answered with a redirect/i, (f) => (f.subdomain ? `${f.who} has no company at that address. Check the ${f.subdomain}.` : "")],
-  [/does not offer PKCE|does not offer the authorization code flow/i, (f) => `${f.who}'s sign-in does not support the secure flow Pill uses.`],
-  [/sign-ins are waiting already/i, () => "Too many sign-ins are waiting. Finish or stop one, then try again."],
+  [/answered with a redirect/i, (f) => (f.subdomain ? t("settingsInline.remoteWords.hasNoCompanyAddressCheck", { who: f.who, subdomain: f.subdomain }) : "")],
+  [/does not offer PKCE|does not offer the authorization code flow/i, (f) => t("settingsInline.remoteWords.sSignDoesNotSupport", { who: f.who })],
+  [/sign-ins are waiting already/i, () => t("settingsInline.remoteWords.tooManySignInsWaiting")],
 ];
 
 /**
@@ -95,30 +97,30 @@ export function remoteStartWords(reason: unknown, f: StartFor, fallback: string)
 }
 
 /** The member said no on the vendor's page: the vendor sent them back with that, and no code. */
-export const NOT_APPROVED = "The sign-in was not approved.";
+export const NOT_APPROVED = () => t("settingsInline.setupKinds.signWasNotApproved");
 const TURNED_DOWN = /server refused the sign-in: (?:access_denied|user_denied|\w*cancel)|you did not approve the sign-in/i;
 
 /** A sign-in that failed after the vendor's page, where nothing plainer is known. */
-export const couldNotFinish = (who: string): string => `${who}'s sign-in could not finish. Try again.`;
+export const couldNotFinish = (who: string): string => t("settingsInline.remoteWords.sSignCouldNotFinish", { who });
 
 /** What stopped a sign-in once the vendor sent the member back, in the order they are checked. */
 const FINISH_CAUSES: Said<FinishFor> = [
   // A token meant for another server (`remote_mcp.rs` `verify_token_audience`). First: the hub quotes the `aud` the token
   // names, so one that reads "access_denied" or "answered 503" would else be taken for that cause.
   [/\bfor another audience than\b/i, (f) => couldNotFinish(f.who)],
-  [TURNED_DOWN, () => NOT_APPROVED],
+  [TURNED_DOWN, () => NOT_APPROVED()],
   // The server's answer to its check (its list of tools) is past what the hub reads (`remote_mcp.rs`
   // `failure::TOO_LONG`; "or it was longer than" from an older hub). A token endpoint's is no sign-in yet.
-  [/did not take the new sign-in: .*(?:answered with more than|or it was longer than)/i, (f) => `Signed in, but ${f.who} sent more than Pill can read.`],
+  [/did not take the new sign-in: .*(?:answered with more than|or it was longer than)/i, (f) => t("settingsInline.remoteWords.signedButSentMoreThan", { who: f.who })],
   // Pill's own broker, never the vendor's server (`oauth_broker.rs` `granted`).
-  [/the sign-in broker could not be reached/i, () => "Your hub could not reach Pill's sign-in service. Try again later."],
+  [/the sign-in broker could not be reached/i, () => t("settingsInline.remoteWords.hubCouldNotReachPills")],
   ...SERVER_CAUSES,
   // The address was good enough to approve at, so it is not the member's to check now.
-  [UNREACHED, (f) => `Your hub could not reach ${f.who}'s server. Check the hub's internet connection, then try again.`],
+  [UNREACHED, (f) => t("settingsInline.remoteWords.hubCouldNotReachS2", { who: f.who })],
   // The new sign-in was had, and the vendor's server then refused it or did not list its tools.
   [/did not take the new sign-in/i, (f) => checkFailedAfterSignIn(f.who)],
   // Zoho's account is kept in another region than the way's Data center (`oauth_pkce.rs` `wrong_region`).
-  [/data center \(([a-z0-9.-]+)\), not the one this profile names/i, (_, m) => `Your account is in another data center. Set Data center to ${m[1]}, then try again.`],
+  [/data center \(([a-z0-9.-]+)\), not the one this profile names/i, (_, m) => t("settingsInline.remoteWords.accountAnotherDataCenterSet", { m: m[1]! })],
   // A hosted server's Read-only held by scopes: more was granted, or nothing said of it (`remote_mcp_oauth.rs`
   // `held_to_level`). What mends it turns on whose app it is. The member's own gives what it holds, or was ever granted
   // (Zoom's scopes, Slack's, Xero's): the same app may be refused every time, so another one is used. Pill's adds what it
@@ -128,11 +130,11 @@ const FINISH_CAUSES: Said<FinishFor> = [
   [
     /the server granted more than reading, or did not say what it granted/i,
     (f) =>
-      `${f.who} did not confirm Read-only access, so Pill did not keep the sign-in. ` +
-      (f.membersApp ? "Use an app that has never had write access, then try again." : `Remove Pill's access in ${f.who}, then try again. If asked, choose read-only.`),
+      t("settingsInline.remoteWords.didNotConfirmReadOnly", { who: f.who }) +
+      (f.membersApp ? t("settingsInline.remoteWords.useAppHasNeverHad") : t("settingsInline.remoteWords.removePillsAccessThenTry", { who: f.who })),
   ],
   // A program's, at any level: its server named no access (`oauth_pkce.rs` `Breach::Unclear`).
-  [/the sign-in server did not say what it granted/i, (f) => `${f.who} did not say what access it gave, so Pill did not keep the sign-in. Try again.`],
+  [/the sign-in server did not say what it granted/i, (f) => t("settingsInline.remoteWords.didNotSayWhatAccess", { who: f.who })],
   // Any other word on the servers' talk, or on the address the vendor sent back: the hub's own stay under Details. Not
   // where it says what the member must do first (approve offline access, remove the app at the provider: `keep` in
   // `oauth_pkce.rs`), which trying again alone would not mend: that is said as it is.

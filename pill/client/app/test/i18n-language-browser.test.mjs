@@ -136,8 +136,17 @@ test("a hub that offers it: chosen, drawn in place, kept, and spoken from the ne
       await app.run("(window.__old = true, location.reload(), true)").catch(() => {});
       await app.until(`!window.__old && typeof __pill !== 'undefined' && !!${ROW}`, 30_000);
       cmd(app.hub, "member.set_ui_prefs", { locale: "zh-CN" });
-      await app.until(`localStorage.getItem('pill.locale.synced') === 'zh-CN' && ${SELECT}.value === 'en'`, 10_000);
+      // The page is in English and the row says so, with none of the list chosen: English is then a change like any other.
+      const missing = `localStorage.getItem('pill.locale.synced') === 'zh-CN' && ${SELECT}.value === '' && ${ROW}.querySelector('.sel-v').textContent.trim() === 'English'`;
+      await app.until(missing, 10_000);
       assert.deepEqual(await app.run(`[${lang}, ${ROW}.querySelector('.us-row-n').textContent.trim()]`), ["en", "Language"]);
+      // English chosen there lets go of the Chinese that did not come, here and in the hub.
+      await choose(app, "en");
+      await app.until(`localStorage.getItem('pill.locale.synced') === 'en' && ${SELECT}.value === 'en'`, 10_000);
+      await hubHas(app, "en");
+      assert.equal(await app.run(lang), "en");
+      cmd(app.hub, "member.set_ui_prefs", { locale: "zh-CN" });
+      await app.until(missing, 10_000);
       await app.send("Network.setBlockedURLs", { urls: [] });
       await choose(app, "zh-CN");
       await app.until(`${lang} === 'zh-Hans' && ${SELECT}.value === 'zh-CN'`, 10_000);

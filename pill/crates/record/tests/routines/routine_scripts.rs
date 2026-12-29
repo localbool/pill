@@ -259,16 +259,16 @@ fn what_is_ill_formed_is_refused_before_anything_is_asked() {
     assert!(w.store.all::<Ask>().unwrap().is_empty(), "nothing was asked");
 }
 
-/// A member's drafts set no routine off, nor does a device coming and
-/// going: one that would run on them is refused up front, made, proposed or
+/// A member's drafts set no routine off, nor does a device or a
+/// machine coming and going: one that would run on them is refused up front, made, proposed or
 /// changed, never kept and not run.
 #[test]
-fn no_routine_runs_on_a_members_drafts_or_on_a_device_seen() {
+fn no_routine_runs_on_a_members_drafts_or_on_a_device_or_a_machine_seen() {
     let mut w = World::new();
     let ops = w.project("Ops");
     let hive = w.hive(&ops);
     let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(in_project(&ops), "Fine", on_event("item.closed", 1_000, true), turn("Look."), None))));
-    for event in [EventKind::ComposerDraftKept, EventKind::ComposerDraftCleared, EventKind::DeviceSeen] {
+    for event in [EventKind::ComposerDraftKept, EventKind::ComposerDraftCleared, EventKind::DeviceSeen, EventKind::NodeSeen] {
         for name in [event.as_str().to_owned(), format!(" {} ", event.as_str())] {
             let when = on_event(&name, 1_000, true);
             for (who, command) in [
@@ -2074,4 +2074,30 @@ fn the_notice_says_the_hubs_real_wait_and_gate_words_as_a_machine_and_a_check() 
     let text = told_after_a_day(true, &format!("{first}. It said more, well past where the notice cuts it"));
     assert!(text.contains(&format!(" Last error: its check failed: {first}... It stays on")), "{text}");
     assert!(!text.contains("...."), "{text}");
+}
+
+/// A live run still going as its routine is put in test never counts once it
+/// ends: the test began its count over, so turned off from there it reads as
+/// one that made no live run since (`Routine::since_on`), which is what may
+/// not delegate its run's work (`hub::may_delegate_routine_placement`). Its
+/// runs in all still count it.
+#[test]
+fn a_live_run_that_ends_in_test_never_counts_as_one_since() {
+    let mut w = World::new();
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(Scope::Workspace, "Backups", hourly(), script("restic backup /srv", None), None))));
+    w.pass(HOUR);
+    w.tick();
+    script_says(&mut w, &id, Some(0), Some("done"), None);
+    assert_eq!((routine(&w, &id).runs, routine(&w, &id).since_on), (1, 1), "the premise: a live run counts");
+
+    w.pass(HOUR);
+    w.tick();
+    assert!(routine(&w, &id).running.is_some_and(|open| !open.test), "the premise: a live run is going");
+    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: id.clone() }));
+    assert_eq!(routine(&w, &id).since_on, 0, "put in test, it begins over");
+    script_says(&mut w, &id, Some(0), Some("done"), None);
+    assert_eq!((routine(&w, &id).runs, routine(&w, &id).since_on), (2, 0), "ended in test, it counts in all alone");
+    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: id.clone() }));
+    let row = routine(&w, &id);
+    assert_eq!((row.state, row.since_on), (RoutineState::Off, 0));
 }

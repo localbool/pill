@@ -16,9 +16,10 @@ import "./uux-wave5-c/skills-mcp.mjs";
 import "./uux-wave5-c/sandboxes.mjs";
 import "./uux-wave5-c/updates.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -62,7 +63,9 @@ const refusals = await load("shell/refusals");
 const access = await load("cua/access");
 // The real folder access words (a pure module): the File access list says them before a machine's drives.
 const folderAccess = await load("settings/folderAccess");
-const PLACES_REAL = { "../ui": { str }, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access, "./folderAccess": folderAccess };
+// Why a machine is away, in words (a pure module).
+const placesWords = await load("settings/placesWords");
+const PLACES_REAL = { "../ui": { str }, "./placesWords": placesWords, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access, "./folderAccess": folderAccess };
 const places = await loadTsx("settings/Places", PLACES_REAL);
 // The real catalog (a pure module): what counts as connected is its `readyHealth`.
 const intCatalog = await load("settings/integrations/catalog");
@@ -1268,7 +1271,7 @@ function atOnceSrc(s) {
   return s.slice(s.indexOf("function AtOnceRow("), s.indexOf("export function idleCheck("));
 }
 
-const reachTsx = await loadTsx("settings/Reach", { "../ui": { str } });
+const reachTsx = await loadTsx("settings/Reach", { "../ui": { str }, "./listWords": await load("settings/listWords") });
 const resourceReach = await load("settings/resourceReach", { "@pill/sync": 'import { isEverywhere, tidy } from "../../../sync/src/reach";' });
 
 test("a stranded change names its threads by title (untitled: a thread), whatever a title holds, and its question starts with a capital", () => {
@@ -1349,7 +1352,7 @@ test("a stranded change names its threads by title (untitled: a thread), whateve
   // Found by its row's name (Mode, Projects, Personal & Home), not its place among the section's selects (MOBILITY-S3 m1).
   assert.match(edit, /choiceIn\(root\?\.closest\("section"\) \?\? null, at\)\?\.focus\(\)/);
   assert.match(edit, /picked = "Projects";/);
-  assert.match(edit, /picked = PERSONAL;/);
+  assert.match(edit, /picked = PERSONAL\(\);/);
 });
 
 test("N1-b: a reach that leaves out threads set to run there is said whole, names kept, and asked as forcing does it", () => {
@@ -1437,6 +1440,7 @@ async function reachEdit(answers, thing = {}) {
   };
   const reach = await loadTsx("settings/Reach", {
     "../ui": { str },
+    "./listWords": await load("settings/listWords"),
     "solid-js": flatSolid,
     "./writeLane": lane,
     "./Form": { useAct, uid: () => "ra" },

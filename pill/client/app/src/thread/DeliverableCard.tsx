@@ -21,7 +21,7 @@ import { useNearViewport } from "../deliverables/viewport";
 import type { DeliverableDetail, DeliverableRecord, DeliverableRevisionRecord, ThreadDeliverableRevisionLatest } from "../deliverables/types";
 import { besideOf, openBeside, sameTarget } from "./besideStore";
 import { Ic } from "../ui";
-import { WEB_DEPLOY_CARD_WORD, isReleaseDeliverable, isWebDeploySource } from "../deliverables/release/releaseTypes";
+import { isReleaseDeliverable, isWebDeploySource } from "../deliverables/release/releaseTypes";
 import { isPullRequestDeliverable, prCardWord } from "../deliverables/pullRequest/prTypes";
 import { prCardHidden } from "../deliverables/pullRequest/prFeature";
 import { providerNameOf } from "../deliverables/providerUrl";
@@ -33,6 +33,9 @@ import { canOpenNewWindow, capturePopoutClicks, deliverablePopoutTarget, openInN
 import type { PlacedDeliverable } from "./deliverablePlacement";
 import { captureOrigin } from "../shell/spatialTransition";
 import { SignatureToken, useSignature } from "../deliverables/DeliverableSignatureBadge";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
+import "../i18n/catalogs/en/thread";
 
 /**
  * The card's revision words (16.1): `Rev 12`, `Proposed rev 13` (as the bar says it; the crop shows that proposal too), and once a proposal is answered `Rev 13, accepted`,
@@ -40,24 +43,25 @@ import { SignatureToken, useSignature } from "../deliverables/DeliverableSignatu
  */
 export function cardStatus(r: Pick<DeliverableRevisionRecord, "seq" | "state" | "resolved_at" | "superseded_by"> | null, opts: { mine?: boolean; byRev?: (id: string) => DeliverableRevisionRecord | undefined } = {}): string {
   if (!r) return "";
+  const n = String(r.seq);
   switch (r.state) {
     case "proposed":
-      return `Proposed rev ${r.seq}`;
+      return t("thread.deliverable.revProposed", { n });
     case "rejected":
-      return `Rev ${r.seq}, rejected`;
+      return t("thread.deliverable.revRejected", { n });
     case "superseded": {
-      if (opts.mine) return `Rev ${r.seq}, gave way to yours`;
+      if (opts.mine) return t("thread.deliverable.revGaveWayToYours", { n });
       const by = r.superseded_by ? opts.byRev?.(r.superseded_by) : undefined;
-      return by ? `Rev ${r.seq}, gave way to rev ${by.seq}` : `Rev ${r.seq}, gave way`;
+      return by ? t("thread.deliverable.revGaveWayTo", { n, by: String(by.seq) }) : t("thread.deliverable.revGaveWay", { n });
     }
     case "committed":
-      return r.resolved_at ? `Rev ${r.seq}, accepted` : `Rev ${r.seq}`;
+      return r.resolved_at ? t("thread.deliverable.revAccepted", { n }) : t("thread.deliverable.rev", { n });
   }
 }
 
 /** "1 note", "3 notes", "" for none. */
 export function noteCount(n: number): string {
-  return n > 0 ? `${n} ${n === 1 ? "note" : "notes"}` : "";
+  return n > 0 ? (n === 1 ? t("thread.deliverable.notes.one") : t("thread.deliverable.notes.many", { n: String(n) })) : "";
 }
 
 /**
@@ -68,6 +72,8 @@ export function cardAction(i: { proposed: boolean; stale: boolean; beside: boole
   if (i.proposed) return i.stale ? "Review" : "Compare";
   return i.beside ? "Beside" : "Open";
 }
+/** The button's word as it is drawn: the card tells its actions apart by the English one. */
+const ACTION_SAYS = { Review: "thread.deliverable.review", Compare: "thread.deliverable.compare", Beside: "thread.deliverable.beside", Open: "thread.deliverable.open" } as const satisfies Record<ReturnType<typeof cardAction>, Key>;
 
 /**
  * A file's newest state as words, from a list's record: its row revision, its head and how many revisions it has. A
@@ -249,7 +255,7 @@ export function TurnDeliverables(props: { thread: string; placed: readonly Place
   return (
     <Show when={props.placed?.length}>
       {/* A group, not a landmark: a long thread would otherwise repeat the same "Deliverables" region turn after turn. */}
-      <div class="dlc-list" role="group" aria-label="Deliverables">
+      <div class="dlc-list" role="group" aria-label={t("thread.deliverable.deliverables")}>
         <For each={props.placed ?? []} keyed={(p) => p.key}>
           {(p) => (
             <Show when={p().mode === "folded"} fallback={<DeliverableCard thread={props.thread} deliverable={p().deliverable} host={props.host} />}>
@@ -266,7 +272,7 @@ export function TurnDeliverables(props: { thread: string; placed: readonly Place
 export function LooseDeliverables(props: { thread: string; list: readonly DeliverableRecord[]; host?: () => number }): JSX.Element {
   return (
     <Show when={props.list.length > 0}>
-      <section class="dlc-list dlc-loose" aria-label="Deliverables">
+      <section class="dlc-list dlc-loose" aria-label={t("thread.deliverable.deliverables")}>
         <For each={props.list} keyed={(d) => d.id}>
           {(d) => <DeliverableCard thread={props.thread} deliverable={d()} host={props.host} />}
         </For>
@@ -290,7 +296,7 @@ export function FoldedDeliverable(props: { thread: string; deliverable: Delivera
       <button
         type="button"
         class="act-b"
-        aria-label={`${props.deliverable.name}, earlier revision. Open the file`}
+        aria-label={t("thread.deliverable.earlierOpen", { name: props.deliverable.name })}
         onClick={(e) => {
           // It grows out of the row it was opened from (Wave N9b).
           captureOrigin(e.currentTarget.closest(".dlc-folded"));
@@ -300,7 +306,7 @@ export function FoldedDeliverable(props: { thread: string; deliverable: Delivera
         <Ic i="i-doc" class="ic s act-i" />
         <span class="act-t one">
           <span class="dlc-folded-n">{props.deliverable.name}</span>
-          <span class="dlc-folded-r">Earlier revision</span>
+          <span class="dlc-folded-r">{t("thread.deliverable.earlier")}</span>
         </span>
         <Ic i="i-chev" class="ic s act-c" />
       </button>
@@ -364,6 +370,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   };
   const isBeside = () => sameTarget(besideOf(props.thread)?.target, { kind: "deliverable", id: props.deliverable.id });
   const action = () => cardAction({ proposed: !!proposal(), stale: stale(), beside: isBeside() });
+  const actionSaid = () => t(ACTION_SAYS[action()]);
   const summary = () => cardSummary(shownRev());
   const notes = () => {
     const n = detail()?.notes;
@@ -455,7 +462,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           <span
             class="dlc-drag-handle"
             aria-hidden="true"
-            title={staging() ? "Preparing file…" : "Drag file out"}
+            title={staging() ? t("thread.deliverable.preparing") : t("thread.deliverable.dragOut")}
             data-staging={staging() ? "true" : undefined}
             onPointerDown={(ev) => drag.down(ev, dragOut())}
           >
@@ -485,7 +492,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           <span class="dlc-notes">{notes()}</span>
         </Show>
         <Show when={!release() && canOpenNewWindow()}>
-          <button type="button" class="ib dlc-pop" aria-label={`Open in new window: ${props.deliverable.name}`} title="Open in new window" onClick={(e: MouseEvent) => {
+          <button type="button" class="ib dlc-pop" aria-label={t("thread.deliverable.newWindowNamed", { name: props.deliverable.name })} title={t("thread.deliverable.newWindow")} onClick={(e: MouseEvent) => {
               // A compact card opens on a press anywhere in it: this one opens the file's own window alone.
               e.stopPropagation();
               void openInNewWindow(popout());
@@ -497,8 +504,8 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           type="button"
           class={["btn", "dlc-act", { pri: action() === "Review" }]}
           aria-pressed={action() === "Beside" ? "true" : undefined}
-          aria-label={pr() ? action() : undefined}
-          title={pr() ? action() : undefined}
+          aria-label={pr() ? actionSaid() : undefined}
+          title={pr() ? actionSaid() : undefined}
           onClick={(e: MouseEvent) => {
             // The compact card opens on a press anywhere in it: Open is that press, never a second one.
             e.stopPropagation();
@@ -506,7 +513,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
           }}
         >
           {/* A pull request's is one more quiet icon at the end of the card's first line, beside Refresh and Open on its forge. */}
-          <Show when={pr()} fallback={action()}>
+          <Show when={pr()} fallback={actionSaid()}>
             <Ic i={action() === "Beside" ? "i-beside" : "i-full"} class="u-ic" />
           </Show>
         </button>
@@ -534,7 +541,7 @@ export function DeliverableCard(props: { thread: string; deliverable: Deliverabl
   );
 }
 
-/** What a release's card head says in place of the name its card already shows: what the card is. */
+/** What a release's card head says in place of the name its card already shows: what the card is. In English; `releaseCardWord` is what is drawn. */
 export const RELEASE_CARD_WORD = "App build";
 
 /**
@@ -542,7 +549,7 @@ export const RELEASE_CARD_WORD = "App build";
  * source the host's own), else `App build` (AppDrop's).
  */
 export function releaseCardWord(d: { source?: { kind?: string; provider?: string } | null }): string {
-  return isWebDeploySource(d.source) ? WEB_DEPLOY_CARD_WORD : RELEASE_CARD_WORD;
+  return isWebDeploySource(d.source) ? t("thread.deliverable.webDeploy") : t("thread.deliverable.appBuild");
 }
 
 /**
@@ -552,7 +559,7 @@ export function releaseCardWord(d: { source?: { kind?: string; provider?: string
  */
 export function CropWait(props: { far?: boolean }): JSX.Element {
   return (
-    <div class="dlv-state" data-far={props.far ? "" : undefined} role="status" aria-label="Opening">
+    <div class="dlv-state" data-far={props.far ? "" : undefined} role="status" aria-label={t("thread.deliverable.opening")}>
       <span class="dlv-skel" />
       <span class="dlv-skel" />
       <span class="dlv-skel" />

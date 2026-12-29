@@ -25,12 +25,16 @@ import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { onCuaPip } from "../sync";
 import { Ic } from "../ui";
-import { FOLD_SLOT_PAD, STOP_CUA, fitBand, fits, foldSecond, formFor, headOf, liveBarH, nextFrame, screenName, stopWaitLine, tileEnd, usableGutter, viewportEndRoom } from "./cua";
+import { FOLD_SLOT_PAD, fitBand, fits, foldSecond, formFor, headOf, liveBarH, nextFrame, screenName, stopCuaWord, stopWaitLine, tileEnd, usableGutter, viewportEndRoom } from "./cua";
 import type { Band, Frame } from "./cua";
 import { DRAG_EDGE, clampDrag, docked, dragStarted } from "./liveSession";
 import type { Offset } from "./liveSession";
 import { detachMiniPill } from "../shell/splitPane";
 import { sizesDrawn } from "../appearance/active";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import { saidStep } from "./actionLanguage";
+import { actionsTranslated } from "./actionWords";
 import "./cua-preview.css";
 
 export interface CuaPreviewProps {
@@ -66,6 +70,9 @@ export interface CuaPreviewProps {
   /** A metered session's bar stands under this preview in the slot row (`LiveSessionPreview`, `underCua`). */
   liveBar?: boolean;
 }
+
+/** A step's line under a picture as it is drawn: the machine keeps it in English, where it is shown as it came. */
+export const stepSaid = (summary: string): string => (summary && actionsTranslated() ? saidStep(summary, "running", { category: "browser" }) : summary);
 
 /** The newest frame of a thread, while it holds the screen: a newer `seq` replaces it, an older one is dropped. */
 export function useFrames(thread: () => string, active: () => boolean): () => Frame | null {
@@ -266,8 +273,8 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   const head = () => headOf(frame()?.app ?? "", props.machine, props.elsewhere === true && form() !== "fold");
   const name = () => screenName(props.machine, props.here);
   const second = () => foldSecond(head(), props.machine, props.here);
-  const line = () => frame()?.label || props.step || "";
-  const pill = () => (props.reconnecting ? "Reconnecting" : props.offline ? "Offline" : "");
+  const line = () => stepSaid(frame()?.label || props.step || "");
+  const pill = () => (props.reconnecting ? t("thread.cua.reconnecting") : props.offline ? t("thread.cua.offline") : "");
   let opener: HTMLElement | undefined;
   let bigEl: HTMLDivElement | undefined;
   const openBig = (from: HTMLElement) => {
@@ -306,7 +313,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
       aria-busy={props.stopping ? "true" : undefined}
       onClick={() => !props.stopping && props.onStop()}
     >
-      {props.stopping ? "Stopping" : STOP_CUA}
+      {props.stopping ? t("thread.cua.stopping") : stopCuaWord()}
     </button>
   );
   const waits = () => (
@@ -318,7 +325,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   );
   // The live screen taken out to the floating mini pill (Wave N12): it keeps showing there on every screen.
   const detach = () => (
-    <button type="button" class="ib cua-det" aria-label="Detach to mini pill" title="Detach to mini pill" onClick={() => detachMiniPill(props.thread)}>
+    <button type="button" class="ib cua-det" aria-label={t("thread.cua.detach")} title={t("thread.cua.detach")} onClick={() => detachMiniPill(props.thread)}>
       <Ic i="i-open" class="ic s" />
     </button>
   );
@@ -331,7 +338,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
   );
   const picture = (cls: string) => (
     <div class={cls} data-dim={pill() ? "" : undefined}>
-      <Show when={frame()} fallback={<span class="cua-none q">No picture yet</span>}>
+      <Show when={frame()} fallback={<span class="cua-none q">{t("thread.cua.noPicture")}</span>}>
         {(f) => <img src={f().src} width={f().width} height={f().height} alt={name()} draggable="false" />}
       </Show>
     </div>
@@ -345,7 +352,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
           // line where the screen is another machine's, and ends in "Stop computer use".
           <div class="cua cua-fold" ref={(el) => (rootEl = el)} data-open={foldOpen() && room() ? "" : undefined}>
             <div class="cua-fh">
-              <button type="button" class="cua-fb" aria-expanded={foldOpen() && room() ? "true" : "false"} aria-label={`${head()}${second() ? `, ${second()}` : ""}. ${foldOpen() ? "Hide preview" : "Show preview"}`} onClick={() => room() && setFoldOpen(!foldOpen())}>
+              <button type="button" class="cua-fb" aria-expanded={foldOpen() && room() ? "true" : "false"} aria-label={t(foldOpen() ? "thread.cua.foldHide" : "thread.cua.foldShow", { name: second() ? t("thread.cua.headOn", { app: head(), machine: second() }) : head() })} onClick={() => room() && setFoldOpen(!foldOpen())}>
                 <Ic i="i-laptop" class="ic s" />
                 <span class="cua-ft">
                   <span class="one">{head()}</span>
@@ -376,7 +383,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
               <span class="cua-h one">{head()}</span>
               {pillEl()}
               <Show when={minimized() && room()}>
-                <button type="button" class="ib cua-max" aria-label="Show preview" title="Show preview" onClick={() => setMinimized(false)}>
+                <button type="button" class="ib cua-max" aria-label={t("thread.cua.showPreview")} title={t("thread.cua.showPreview")} onClick={() => setMinimized(false)}>
                   <Ic i="i-full" class="ic s" />
                 </button>
               </Show>
@@ -398,17 +405,17 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
               {pillEl()}
               <span class="cua-tools">
                 <Show when={drag.moved()}>
-                  <button type="button" class="ib cua-dock" aria-label="Dock preview" title="Dock preview" onClick={() => drag.dock()}>
+                  <button type="button" class="ib cua-dock" aria-label={t("thread.cua.dock")} title={t("thread.cua.dock")} onClick={() => drag.dock()}>
                     <Ic i="i-beside" class="ic s" />
                   </button>
                 </Show>
                 {detach()}
-                <button type="button" class="ib cua-min" aria-label="Minimize preview" title="Minimize preview" onClick={() => setMinimized(true)}>
+                <button type="button" class="ib cua-min" aria-label={t("thread.cua.minimize")} title={t("thread.cua.minimize")} onClick={() => setMinimized(true)}>
                   <Ic i="i-small" class="ic s" />
                 </button>
               </span>
             </div>
-            <button type="button" class="cua-open" aria-label={`Expand ${name()}`} aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
+            <button type="button" class="cua-open" aria-label={t("thread.cua.expandNamed", { name: name() })} aria-haspopup="dialog" aria-expanded={big() ? "true" : "false"} onClick={(e) => openBig(e.currentTarget)}>
               {picture("cua-pic")}
             </button>
             <div class="cua-ft2">
@@ -439,7 +446,7 @@ export function CuaPreview(props: CuaPreviewProps): JSX.Element {
             {pillEl()}
             <span class="cua-tools">
               {stop()}
-              <button type="button" class="ib cua-big-x" aria-label="Close expanded view" title="Close expanded view" onClick={() => closeBig()}>
+              <button type="button" class="ib cua-big-x" aria-label={t("thread.cua.closeBig")} title={t("thread.cua.closeBig")} onClick={() => closeBig()}>
                 <Ic i="i-x" class="ic s" />
               </button>
             </span>

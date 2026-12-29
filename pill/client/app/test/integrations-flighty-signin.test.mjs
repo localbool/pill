@@ -15,9 +15,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** Code alone: no comment says what the screen says. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -165,7 +166,7 @@ test("a one-click run: the profile, the app read on its machine, its take-back, 
   const call = at(/await profileSecretImport\(\{ integration: e\.id, profile: id, node: host\(\), \.\.\.\(provider\(\) \? \{ provider: provider\(\) \} : \{\}\) \}\)/);
   const refused = at(/if \(!s\.ok\) return fell\(\(\) => fail\(importRefusal\(s\.reason\)\.words \|\| words\(/);
   const handed = at(/ours\.handed\(id\);\s*imported = accountWords\(s\.output\.account_label\);/);
-  const tested = at(/f\.phase\?\.\("test"\);\s*const t = await profileTest\(e\.id, id, host\(\)\);/);
+  const tested = at(/f\.phase\?\.\("test"\);\s*const one = await profileTest\(e\.id, id, host\(\)\);/);
   assert.ok(made < read && read < call && call < refused && refused < handed && handed < tested, "in that order");
   assert.match(run, /f\.phase\?\.\("import"\);\s*const s = await profileSecretImport/);
   assert.match(run, /const fell = \(then: \(\) => void\): void => \{\s*if \(!again\) ours\.fall\(\);/, "a first sign-in's failure takes back what it made");
@@ -184,7 +185,7 @@ test("the sheet starts on the way for the machine chosen and follows it until th
   assert.match(sheet, /if \(!id \|\| id === provider\(\) \|\| stage\(\) === "working" \|\| stage\(\) === "done"\) return;\s*choose\(id\);/, "never mid-sign-in");
   assert.match(sheet, /const pickWay = \(id: string\) => \{\s*setChosen\(true\);\s*choose\(id\);/, "the member's pick holds");
   assert.match(sheet, /onPick=\{pickWay\}\s*\/>/, "a pick from the ways' choice");
-  assert.match(sheet, /<WaysList ways=\{ways \?\? \[\]\} label=\{wayLabel\} onPick=\{pickWay\} \/>/, "and from their list");
+  assert.match(sheet, /<WaysList ways=\{ways \?\? \[\]\} label=\{wayLabel\(\)\} onPick=\{pickWay\} \/>/, "and from their list");
   assert.match(sheet, /pick: pickWay,/, "and a kind's own (Use Account token)");
   assert.match(sheet, /const \[chosen, setChosen\] = createSignal\(!!req\.provider/, "a link that names the way is a pick");
   assert.match(sheet, /const openWays = \(\): readonly RawWay\[\] => \(!ways \? \[\] : again \? againWays\(ways, ownWay\) : ways\);/);
@@ -202,7 +203,7 @@ test("the consent: facts, not a paragraph; one press to connect or refresh; a ma
   assert.match(kind, /v: `Sealed on \$\{where\(\)\}`/);
   assert.match(kind, /k: "Access", v: "Read-only"/);
   assert.match(kind, /label: x\.again \? `Refresh from \$\{app\} app` : `Connect from \$\{app\} app`, on: connect, disabled: !fits\(\)/);
-  assert.match(kind, /<Chip class="um-int-needs">\{`Needs a \$\{needs\(\)\}`\}<\/Chip>/);
+  assert.match(kind, /<Chip class="um-int-needs">Needs a \{needs\(\)\}<\/Chip>/);
   assert.match(kind, /label: `Use \$\{o\.name \?\? "another way"\}`, on: \(\) => x\.pick\(o\.id \?\? ""\)/, "the pasted way one press away");
   assert.match(kind, /void x\.run\(\{ imports: true, phase: setPhase/);
   assert.match(kind, /<SettingUp x=\{x\}>\s*<Wait label=\{phase\(\) === "test" \? "Testing" : "Reading"\}>/, "setting up, reading, then testing, is said while it waits");

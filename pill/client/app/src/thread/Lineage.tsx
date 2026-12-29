@@ -23,8 +23,12 @@ import { READ_EVERY_MS, chainShown, childrenByParent, countUnder, indexThread, l
 import type { IndexThread, LineageNode, LineageTarget } from "./lineage";
 import { focusPlan, restoreLineageFocus, spotAfterRedraw, spotOnFocusIn, spotOnFocusOut, spotOnGroups } from "./lineageFocus";
 import type { HeldSpot } from "./lineageFocus";
+import { jobSaid } from "./blocks";
 import type { BgJob, Turn } from "./blocks";
 import { namedJobTitle } from "./actionLanguage";
+import { t as say } from "../i18n/t";
+import "../i18n/catalogs/en/thread";
+import "../i18n/catalogs/en/threadBoot";
 import "./thread-lineage.css";
 
 const CONSULT_STATE: Readonly<Record<string, string>> = { running: "running", done: "done", failed: "failed", timed_out: "timed_out", paused: "paused" };
@@ -130,8 +134,8 @@ export function useThreadLineage(i: LineageInput): ThreadLineage {
     [...chain()].reverse().map((a) => ({
       key: `up:${a.id}`,
       kind: "up",
-      name: str(a.thread.title) || cap(str(a.role?.name)) || "New thread",
-      who: a.role ? `Thread for ${cap(str(a.role.name))}` : "Thread",
+      name: str(a.thread.title) || cap(str(a.role?.name)) || say("threadBoot.note.newThread"),
+      who: a.role ? say("threadBoot.note.roleThread", { role: cap(str(a.role.name)) }) : say("thread.lineage.thread"),
       state: threadState(a.thread),
       at: above().get(a.id) ?? 0,
       target: { kind: "thread", thread: a.id, project: str(a.thread.project) || null },
@@ -143,7 +147,7 @@ export function useThreadLineage(i: LineageInput): ThreadLineage {
   const own = createMemo<LineageNode | null>(() => {
     const r = i.row();
     if (!r) return null;
-    return { key: `self:${i.thread()}`, kind: "self", name: str(r.title) || "New thread", who: "This thread", state: threadState(r), at: 0, target: { kind: "none" }, children: [], under: 0 };
+    return { key: `self:${i.thread()}`, kind: "self", name: str(r.title) || say("threadBoot.note.newThread"), who: say("thread.lineage.thisThread"), state: threadState(r), at: 0, target: { kind: "none" }, children: [], under: 0 };
   });
 
   // ── "Started from here" ──
@@ -168,13 +172,13 @@ export function useThreadLineage(i: LineageInput): ThreadLineage {
       for (const b of t.blocks) {
         if (b.kind === "agent") out.push(runNode(b.run, `run:${b.key}`, thread, project, b.at, b.run.state ? runState(b.run) : b.item.state === "running" ? "running" : b.item.state === "failed" ? "failed" : "done", 1));
         else if (b.kind === "consult")
-          out.push({ key: `cns:${b.key}`, kind: "consult", name: b.question, question: true, who: b.roleName ? `Second opinion, ${cap(b.roleName)}` : b.model ? `Second opinion, ${b.model}` : "Second opinion", state: CONSULT_STATE[b.state] ?? "done", at: b.at, end: b.durationMs ? b.at + b.durationMs : null, target: { kind: "block", block: b.key }, children: [], under: 0 });
+          out.push({ key: `cns:${b.key}`, kind: "consult", name: b.question, question: true, who: b.roleName ? say("thread.lineage.opinionBy", { who: cap(b.roleName) }) : b.model ? say("thread.lineage.opinionBy", { who: b.model }) : say("thread.note.secondOpinion"), state: CONSULT_STATE[b.state] ?? "done", at: b.at, end: b.durationMs ? b.at + b.durationMs : null, target: { kind: "block", block: b.key }, children: [], under: 0 });
         else if (b.kind === "peer_ask" && b.direction === "outgoing") out.push(peerNode(b, b.peerThread ? peers().get(b.peerThread) : undefined));
       }
     }
     for (const j of i.jobs()) {
       if (!j.at) continue;
-      out.push({ key: `job:${j.id}`, kind: "job", name: j.label || j.command, code: !namedJobTitle(j.command), who: "Tool call", state: JOB_STATE[j.state] ?? "done", at: j.at, end: j.ended, target: { kind: "job", job: j.id }, children: [], under: 0 });
+      out.push({ key: `job:${j.id}`, kind: "job", name: jobSaid(j.label) || j.command, code: !namedJobTitle(j.command), who: say("thread.note.toolCall"), state: JOB_STATE[j.state] ?? "done", at: j.at, end: j.ended, target: { kind: "job", job: j.id }, children: [], under: 0 });
     }
     const seen = new Set<string>([thread]);
     for (const r of i.children()) {
@@ -191,8 +195,8 @@ export function useThreadLineage(i: LineageInput): ThreadLineage {
       out.push({
         key: `thr:${id}`,
         kind: discussion ? "discussion" : helper ? "helper" : "made",
-        name: str(r.title) || rn || "New thread",
-        who: discussion ? `Discussion with ${rn || "Hive"}` : threadWho(str((r.parent as Row | null | undefined)?.as) || null, rn),
+        name: str(r.title) || rn || say("threadBoot.note.newThread"),
+        who: discussion ? say("thread.lineage.discussionWith", { who: rn || "Hive" }) : threadWho(str((r.parent as Row | null | undefined)?.as) || null, rn),
         state: threadState(r),
         // When it was started, by the lineage read (`registered_at`, P2-3): never by when it last worked, so the rows
         // keep the order the thread started them in. Until the read is in, none (the copy's own order holds).
@@ -306,7 +310,7 @@ export function LineageBody(props: {
       <Show when={hasUp()}>
         <section class="lnb-sec" aria-labelledby={`${props.scope}-by`}>
           <h3 class="lnb-h" id={`${props.scope}-by`}>
-            Started by
+            {say("thread.lineage.startedBy")}
           </h3>
           <Show when={!props.lineage.byPill()} fallback={<p class="lnb-pill q">Pill</p>}>
             <ul class="lnl">
@@ -316,7 +320,7 @@ export function LineageBody(props: {
             </ul>
             <Show when={chain().hidden > 0}>
               <button type="button" class="lk lnl-all" onClick={() => setChainAll(true)}>
-                {`Show ${chain().hidden} more`}
+                {say("thread.note.showMore", { n: String(chain().hidden) })}
               </button>
             </Show>
             <Show when={chain().last.length > 0}>
@@ -338,8 +342,8 @@ export function LineageBody(props: {
       </Show>
       {/* No visible heading: the groups' heads lead. Named for assistive tech, and focusable so focus has a last place to
           land when the row it was on leaves (`lineageFocus.ts`). */}
-      <section class="lnb-sec" data-sec="from" tabindex="-1" aria-label="Started from here" aria-busy={props.lineage.loading() ? "true" : undefined}>
-        <Show when={props.lineage.nodes().length > 0} fallback={<Show when={props.lineage.loading()} fallback={<p class="lnb-nil q">Nothing started from here yet.</p>}>
+      <section class="lnb-sec" data-sec="from" tabindex="-1" aria-label={say("thread.lineage.fromHere")} aria-busy={props.lineage.loading() ? "true" : undefined}>
+        <Show when={props.lineage.nodes().length > 0} fallback={<Show when={props.lineage.loading()} fallback={<p class="lnb-nil q">{say("thread.lineage.none")}</p>}>
           <ul class="lnl" aria-hidden="true">
             <li class="lnr lnr-sk" />
             <li class="lnr lnr-sk" />
@@ -373,10 +377,10 @@ export function LineagePanel(props: { lineage: ThreadLineage; current?: string |
     <aside class="lnp-in" aria-labelledby={`${props.id}-h`}>
       <header class="lnp-hd">
         <h2 class="lnp-t" id={`${props.id}-h`} tabindex="-1">
-          Lineage
+          {say("threadBoot.lineage.title")}
         </h2>
         <button type="button" class="btn lnp-x" onClick={(e) => props.onHide(e)}>
-          Hide lineage
+          {say("thread.lineage.hide")}
         </button>
       </header>
       <div class="lnp-bd">

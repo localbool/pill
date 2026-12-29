@@ -34,6 +34,9 @@ import type { MoveRow, Turn } from "./blocks";
 import { RESUME_PROMPT, buildResendCommand, interruptedMoveContext, sendResume } from "./moveResume";
 import type { LastMessage, MoveResume, ResendCommand } from "./moveResume";
 import { droppedHere } from "./pending";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/composer";
+import "../i18n/catalogs/en/thread";
 import "./move-resume.css";
 
 let made = 0;
@@ -71,15 +74,15 @@ function showingThread(project: string | null, thread: string): boolean {
  */
 function moveBack(thread: string, to: MoveRow, title: string | undefined, first: Promise<{ ok: boolean }>, went: string | null): void {
   const lead = moveRefusedLead(!to.id);
-  const fallback = lead.replace(/\.$/, "");
+  const fallback = lead.replace(/[.。]$/, "");
   const following = showingThread(went, thread);
   const backMoved = moveThread(thread, to.id, fallback);
   if (following) go(threadIn(to.id, thread), { replace: true });
   void Promise.all([backMoved, first]).then(([{ ok, reason }, moved]) => {
     if (!moved.ok) return;
     if (ok) {
-      const action: ToastAction | undefined = showingThread(to.id, thread) ? undefined : { label: "Open", run: () => openThread(thread, to.id, { under: null }) };
-      return void toast({ text: `Moved back to ${to.name}`, subtitle: title, ...(action ? { action } : {}) });
+      const action: ToastAction | undefined = showingThread(to.id, thread) ? undefined : { label: t("thread.place.open"), run: () => openThread(thread, to.id, { under: null }) };
+      return void toast({ text: t("thread.place.movedBack", { name: to.name }), subtitle: title, ...(action ? { action } : {}) });
     }
     const said = reason && reason !== fallback ? reason : "";
     toast({ text: moveRefused(lead, said), tone: "fault" });
@@ -88,7 +91,7 @@ function moveBack(thread: string, to: MoveRow, title: string | undefined, first:
 }
 
 /** A move's refusal: its lead, then why in the hub's words, ended once (two sentences come with their last stop). */
-export const moveRefused = (lead: string, said: string): string => (said ? `${lead} ${/[.!?]$/.test(said) ? said : `${said}.`}` : lead);
+export const moveRefused = (lead: string, said: string): string => (said ? t("thread.place.refused", { lead, why: /[.!?。！？]$/.test(said) ? said : `${said}.` }) : lead);
 
 /** What a move said once the hub answered: whether it moved and, if not, why in plain words. */
 export interface MoveAnswer {
@@ -117,7 +120,7 @@ export function moveThreadSaid(o: {
   onUndo?: () => void;
 }): { moved: Promise<MoveAnswer>; undone: () => boolean } {
   const lead = moveRefusedLead(!o.to.id);
-  const fallback = lead.replace(/\.$/, "");
+  const fallback = lead.replace(/[.。]$/, "");
   const { thread, to, from } = o;
   const title = o.title && !RAW_ID.test(o.title) ? o.title : undefined;
   let undone = false;
@@ -125,8 +128,8 @@ export function moveThreadSaid(o: {
   o.sent?.();
   if (o.follow) go(threadIn(to.id, thread), { replace: true });
   const actions: ToastAction[] = [];
-  if (from) actions.push({ label: "Undo", undo: true, run: () => ((undone = true), o.onUndo?.(), moveBack(thread, from, title, moved, to.id)) });
-  const tid = toast({ text: `Moved to ${to.name}`, subtitle: title, actions });
+  if (from) actions.push({ label: t("composer.box.undo"), undo: true, run: () => ((undone = true), o.onUndo?.(), moveBack(thread, from, title, moved, to.id)) });
+  const tid = toast({ text: t("thread.place.moved", { name: to.name }), subtitle: title, actions });
   void moved.then(({ ok, reason }) => {
     if (ok || undone) return;
     // A reason that is only the fallback (no readable one came back) is said once, by the lead.
@@ -193,7 +196,7 @@ export function MoveTo(props: {
     void sendResume(cmd, { send, droppedHere }).then(({ ok, reason }) => {
       if (asking() !== a) return;
       setSending(null);
-      if (!ok) return void setWhy(plainWords(reason, "Not sent"));
+      if (!ok) return void setWhy(plainWords(reason, t("composer.box.notSent")));
       props.onResent?.();
       putAway();
     });
@@ -247,13 +250,13 @@ export function MoveTo(props: {
     all[next]!.focus();
   };
   // Never an id in a title: a thread not named yet is "this thread".
-  const named = () => (props.title && !RAW_ID.test(props.title) ? props.title : "this thread");
+  const named = () => (props.title && !RAW_ID.test(props.title) ? props.title : "");
   return (
     <>
       <Sheet
         open={props.open}
-        title="Move to"
-        label={`Move ${named()} to`}
+        title={t("thread.place.moveTo")}
+        label={named() ? t("thread.place.moveOf", { name: named() }) : t("thread.place.moveThis")}
         onClose={() => props.onClose()}
         class="mvt-sheet"
         initialFocus={finds() && !phone() ? ".mvt-find input" : undefined}
@@ -262,7 +265,7 @@ export function MoveTo(props: {
           <Show when={finds()}>
             <Search
               class="mvt-find"
-              label="Find a project"
+              label={t("thread.place.find")}
               value={query()}
               onInput={setQuery}
               controls={`${id}-l`}
@@ -282,11 +285,11 @@ export function MoveTo(props: {
                   queueMicrotask(() => el.closest('[role="dialog"]')?.setAttribute("aria-describedby", `${id}-here`))
                 }
               >
-                {`Here now: ${h().name}`}
+                {t("thread.place.hereOf", { name: h().name })}
               </p>
             )}
           </Show>
-          <ul class="mvt-l" id={`${id}-l`} ref={(el) => (list = el)} onKeyDown={onKey} aria-label="Places">
+          <ul class="mvt-l" id={`${id}-l`} ref={(el) => (list = el)} onKeyDown={onKey} aria-label={t("thread.place.places")}>
             <For each={shown()} keyed={keyOf}>
               {(r) => (
                 <li>
@@ -303,7 +306,7 @@ export function MoveTo(props: {
                     </Show>
                     <span class="mvt-n one">{r().name}</span>
                     <Show when={r().here}>
-                      <span class="mvt-h q">Here now</span>
+                      <span class="mvt-h q">{t("thread.place.here")}</span>
                     </Show>
                   </button>
                 </li>
@@ -312,14 +315,14 @@ export function MoveTo(props: {
           </ul>
           <Show when={finds() && shown().length === 0}>
             <p class="mvt-none q" role="status">
-              No match
+              {t("thread.box.noMatch")}
             </p>
           </Show>
         </div>
       </Sheet>
       <Sheet
         open={!!asking()}
-        title={`Continue in ${asking()?.name ?? ""}?`}
+        title={t("thread.place.goOn", { name: asking()?.name ?? "" })}
         // Close, Escape, the scrim and the grab wait for a send on its way, so its refusal is never dropped unsaid.
         onClose={() => !sending() && putAway()}
         class="mvr-sheet"
@@ -329,14 +332,14 @@ export function MoveTo(props: {
         foot={
           <>
             <Btn class="mvr-safe" aria-disabled={sending() ? "true" : undefined} onClick={() => !sending() && putAway()}>
-              Not now
+              {t("thread.place.notNow")}
             </Btn>
             <Btn kind={asking()?.lastMessage ? "" : "pri"} aria-disabled={sending() ? "true" : undefined} aria-busy={sending() === "resume" ? "true" : undefined} onClick={() => goOn("resume")}>
-              Resume where left off
+              {t("thread.place.resume")}
             </Btn>
             <Show when={asking()?.lastMessage}>
               <Btn kind="pri" aria-disabled={sending() ? "true" : undefined} aria-busy={sending() === "resend" ? "true" : undefined} onClick={() => goOn("resend")}>
-                Resend last message
+                {t("thread.place.resend")}
               </Btn>
             </Show>
           </>
@@ -351,7 +354,7 @@ export function MoveTo(props: {
               queueMicrotask(() => el.closest('[role="dialog"]')?.setAttribute("aria-describedby", `${id}-mvr-lead`))
             }
           >
-            This thread was stopped before it finished.
+            {t("thread.place.wasStopped")}
           </p>
           <Show when={asking()?.lastMessage}>
             {(m) => (
@@ -362,7 +365,7 @@ export function MoveTo(props: {
                 <Show when={m().fileCount > 0}>
                   <span class="mvr-files num">
                     <Ic i="i-clip" class="ic s" />
-                    {m().fileCount === 1 ? "1 attachment" : `${m().fileCount} attachments`}
+                    {m().fileCount === 1 ? t("thread.place.file") : t("thread.place.files", { n: String(m().fileCount) })}
                   </span>
                 </Show>
               </div>

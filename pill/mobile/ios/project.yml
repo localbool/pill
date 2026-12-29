@@ -23,7 +23,7 @@ name: App
 options:
   bundleIdPrefix: dev.pill
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.4"
   developmentLanguage: en
   createIntermediateGroups: true
 
@@ -49,7 +49,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
-    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.4"
     TARGETED_DEVICE_FAMILY: "1,2"
     # Swift 5 language mode; any Swift 5.9 or newer toolchain builds it.
     SWIFT_VERSION: "5.0"
@@ -170,12 +170,11 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
 
-  # The Home Screen and Lock Screen widgets (wiki ux/widgets). iOS 17 for this extension only: AppIntentConfiguration,
-  # containerBackground and interactive buttons are iOS 17's; the app itself still runs on iOS 16.
+  # The Home Screen and Lock Screen widgets (wiki ux/widgets). AppIntentConfiguration, containerBackground and
+  # interactive buttons are iOS 17's, which the project's own iOS 17.4 covers.
   PillWidgets:
     type: app-extension
     platform: iOS
-    deploymentTarget: "17.0"
     sources:
       - path: ../Localization
       - path: ../PillWidgets
@@ -192,5 +191,4 @@ targets:
         INFOPLIST_FILE: ../PillWidgets/Info.plist
         CODE_SIGN_ENTITLEMENTS: ../PillWidgets/PillWidgets.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
-        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"

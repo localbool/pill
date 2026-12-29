@@ -18,9 +18,12 @@ import { Sheet } from "../../kit/Sheet";
 import { mode } from "../../theme";
 import { addTheme, themesFull } from "./acts";
 import { Preview } from "./Preview";
+import "../../i18n/catalogs/en/appearance";
+import "../../i18n/catalogs/en/fleet";
+import { t } from "../../i18n/t";
 
-const NAMES: Readonly<Record<Shade, string>> = { dark: "Dark", light: "Light" };
-const TOO_LARGE = "Too large, 1 MB at most";
+const NAMES: Readonly<Record<Shade, string>> = { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } };
+const TOO_LARGE = () => t("appearance.importExport.tooLarge1MbMost");
 const other = (s: Shade): Shade => (s === "dark" ? "light" : "dark");
 
 /** The one mode a VS Code file has; null for a Pill file, which has both. */
@@ -58,7 +61,7 @@ export function ImportSheet(props: { open: boolean; onClose: () => void; onAdded
     if (!r.ok) return void setWhy(r.why);
     const first = got();
     if (first && more()) {
-      if (onlyMode(r) !== first.filled) return void setWhy(`Not a ${NAMES[first.filled!]} theme`);
+      if (onlyMode(r) !== first.filled) return void setWhy(t("appearance.themeFiles.notTheme", { names: NAMES[first.filled!] }));
       setHalf(r);
       setMore(false);
       setShade(first.filled!);
@@ -77,11 +80,11 @@ export function ImportSheet(props: { open: boolean; onClose: () => void; onAdded
   };
   const take = async (f: File | null | undefined) => {
     if (!f) return;
-    if (f.size > IMPORT_MOST) return void setWhy(TOO_LARGE);
+    if (f.size > IMPORT_MOST) return void setWhy(TOO_LARGE());
     try {
       read(await f.text());
     } catch {
-      setWhy("Not a theme file");
+      setWhy(t("appearance.importExport.notThemeFile"));
     }
   };
   const draft = createMemo((): ThemeDraft | null => {
@@ -95,12 +98,12 @@ export function ImportSheet(props: { open: boolean; onClose: () => void; onAdded
   const adjusted = () => (got()?.adjusted ?? 0) + (half()?.adjusted ?? 0);
   const facts = () => {
     const n = (got()?.colors ?? 0) + (half()?.colors ?? 0);
-    return [`${n} ${n === 1 ? "color" : "colors"}`, ...(adjusted() ? [asIs() ? "0 adjusted" : `${adjusted()} adjusted`] : [])].join(" · ");
+    return [t(n === 1 ? "appearance.themeFiles.colors.one" : "appearance.themeFiles.colors.many", { n }), ...(adjusted() ? [asIs() ? t("appearance.themeFiles.n0Adjusted") : t("appearance.themeFiles.adjusted", { adjusted: adjusted() })] : [])].join(" · ");
   };
   const add = () => {
-    const t = draft();
-    if (!t) return;
-    if (!addTheme(t, true)) return void setWhy(`${THEMES_MOST} of ${THEMES_MOST} themes`);
+    const one = draft();
+    if (!one) return;
+    if (!addTheme(one, true)) return void setWhy(t("appearance.themeFiles.themes", { themesMost: THEMES_MOST }));
     props.onAdded();
     props.onClose();
   };
@@ -108,16 +111,16 @@ export function ImportSheet(props: { open: boolean; onClose: () => void; onAdded
   return (
     <Sheet
       open={props.open}
-      title={more() && got() ? `Add ${NAMES[got()!.filled!]}` : "Import theme"}
+      title={more() && got() ? t("appearance.themeFiles.add", { names: NAMES[got()!.filled!] }) : t("appearance.themeFiles.importTheme")}
       class="ap-sheet ap-import"
       wide={!phone()}
       initialFocus="textarea"
       onClose={props.onClose}
       foot={
-        <Show when={!asking()} fallback={more() ? <Btn onClick={() => (setMore(false), setWhy(""), setText(""))}>Back</Btn> : undefined}>
-          <Show when={missing()}>{(m) => <Btn onClick={() => (setMore(true), setWhy(""))}>{`Add ${NAMES[m()]}`}</Btn>}</Show>
+        <Show when={!asking()} fallback={more() ? <Btn onClick={() => (setMore(false), setWhy(""), setText(""))}>{t("appearance.themeFiles.back")}</Btn> : undefined}>
+          <Show when={missing()}>{(m) => <Btn onClick={() => (setMore(true), setWhy(""))}>{t("appearance.themeFiles.add", { names: NAMES[m()] })}</Btn>}</Show>
           <Btn kind="pri" disabled={themesFull()} onClick={add}>
-            Add theme
+            {t("appearance.themeFiles.addTheme")}
           </Btn>
         </Show>
       }
@@ -128,16 +131,16 @@ export function ImportSheet(props: { open: boolean; onClose: () => void; onAdded
           <div class="ap-got">
             <div class="ap-got-h">
               <span class="ap-got-n">{draft()!.name}</span>
-              <Seg label="Mode" value={shade()} options={[{ value: "dark", name: "Dark" }, { value: "light", name: "Light" }]} onChange={setShade} />
+              <Seg label={t("appearance.appearance.mode")} value={shade()} options={[{ value: "dark", name: t("fleet.palettes.dark") }, { value: "light", name: t("fleet.palettes.light") }]} onChange={setShade} />
             </div>
             <Preview palette={palette()!} shade={shade()} wrap={prefsInForce().code_wrap === true} />
             <div class="ap-got-f">
               <span>{facts()}</span>
               <Show when={missing() === shade()}>
-                <span class="u-chip">From Pill Default</span>
+                <span class="u-chip">{t("appearance.themeFiles.pillDefault")}</span>
               </Show>
               <Show when={adjusted()}>
-                <Seg label="Colors" value={asIs() ? "original" : "adjusted"} options={[{ value: "adjusted", name: "Adjusted" }, { value: "original", name: "Original" }]} onChange={(v) => setAsIs(v === "original")} />
+                <Seg label={t("appearance.themeFiles.colors2")} value={asIs() ? "original" : "adjusted"} options={[{ value: "adjusted", name: t("appearance.themeFiles.adjusted2") }, { value: "original", name: t("appearance.themeFiles.original") }]} onChange={(v) => setAsIs(v === "original")} />
               </Show>
             </div>
           </div>
@@ -154,11 +157,11 @@ export function ImportSheet(props: { open: boolean; onClose: () => void; onAdded
             void take(e.dataTransfer?.files?.[0]);
           }}
         >
-          <textarea class="u-input mono ap-paste" aria-label="Theme JSON" placeholder="Paste Pill or VS Code theme JSON" value={text()} rows={8} autocorrect="off" spellcheck="false" autocomplete="off" autocapitalize="off" onInput={(e) => typed(e.currentTarget.value)} />
+          <textarea class="u-input mono ap-paste" aria-label={t("appearance.themeFiles.themeJson")} placeholder={t("appearance.themeFiles.pastePillVsCodeTheme")} value={text()} rows={8} autocorrect="off" spellcheck="false" autocomplete="off" autocapitalize="off" onInput={(e) => typed(e.currentTarget.value)} />
           <div class="ap-drop-f">
-            <Btn onClick={() => file?.click()}>Choose file</Btn>
+            <Btn onClick={() => file?.click()}>{t("appearance.themeFiles.chooseFile")}</Btn>
             <Show when={!phone()}>
-              <span class="ap-drop-w">or drop it here</span>
+              <span class="ap-drop-w">{t("appearance.themeFiles.dropHere")}</span>
             </Show>
           </div>
           <input ref={(el) => (file = el)} type="file" accept=".json,.jsonc,application/json" hidden aria-hidden="true" tabindex={-1} onChange={(e) => (void take(e.currentTarget.files?.[0]), (e.currentTarget.value = ""))} />
@@ -179,21 +182,21 @@ export function ExportSheet(props: { theme: ThemeDraft | null; onClose: () => vo
   return (
     <Sheet
       open={!!props.theme}
-      title="Export theme"
+      title={t("appearance.themeFiles.exportTheme")}
       class="ap-sheet"
       onClose={props.onClose}
       foot={
         <Btn kind="pri" icon="i-dl" onClick={() => props.theme && void saveFileData({ data: words(), name: exportName(props.theme.name), mime: "application/json" })}>
-          Download
+          {t("appearance.themeFiles.download")}
         </Btn>
       }
     >
       <div class="ap-out">
         <div class="ap-out-h">
           <span>{props.theme ? exportName(props.theme.name) : ""}</span>
-          <CopyButton text={words} label="Copy" />
+          <CopyButton text={words} label={t("appearance.themeFiles.copy")} />
         </div>
-        <pre tabindex="0" role="group" aria-label="Theme JSON">
+        <pre tabindex="0" role="group" aria-label={t("appearance.themeFiles.themeJson")}>
           {words()}
         </pre>
       </div>

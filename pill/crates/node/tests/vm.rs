@@ -268,11 +268,10 @@ async fn a_vm_asleep_with_other_harnesses_than_there_are_boots_cold_once() {
     let id = w.vm.assign(&isolation(key), &w.folder(key)).unwrap();
     run_in(&w.vm, &id, "true").await;
     w.vm.sleep_all().await;
-    let at = image::instances_dir(&w.scratch.0).join(&id).join("vm.json");
-    let mut meta: serde_json::Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    let mut meta: serde_json::Value = serde_json::from_slice(&image::read_meta(&w.scratch.0, &id).unwrap()).unwrap();
     assert_eq!(meta.get("booted_harnesses"), None, "none beside this image");
     meta["booted_harnesses"] = true.into();
-    std::fs::write(&at, meta.to_string()).unwrap();
+    image::write_meta(&w.scratch.0, &id, meta.to_string().as_bytes()).unwrap();
     // The node starts again.
     let driver = MockDriver::new();
     let again = VmManager::new(&w.scratch.0, Arc::new(driver.clone()), w.clock.clone(), PathBuf::from("pill-node"));

@@ -8,10 +8,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const raw = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
+const raw = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"), {}, p.startsWith("usage/") ? AS_MARKUP : {});
 const flat = (p) => raw(p).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\s+/g, " ");
 /** Every rule (selector, body) of a sheet whose selector matches `sel`. */
 const rules = (p, sel) => [...flat(p).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, s, b]) => [s.trim(), b.trim()]).filter(([s]) => sel.test(s));
@@ -44,7 +44,7 @@ test("Queue names no physical side, and its switch is the kit's", () => {
 test("Queue's counts and times, a price, and a notice row's token are each a <bdi>", () => {
   const queue = raw("queue/Queue.tsx").replace(/\s+/g, " ");
   for (const w of ["} slots`}</bdi>", "<bdi>{`${g().length} queued`}</bdi>", "<bdi>{ran(queued())}</bdi>", "<bdi>{ran(now() - Number(x().running_since))}</bdi>", "{iso(w()[1])}"]) assert.ok(queue.includes(w), w);
-  assert.match(raw("usage/UsageSettings.tsx").replace(/\s+/g, " "), /<bdi> \{rowSummary\(r\(\)\)\} <Show when=\{r\(\)\.own\}>\{` from \$\{r\(\)\.own!\.from\}`\}<\/Show> <\/bdi>/);
+  assert.match(raw("usage/UsageSettings.tsx").replace(/\s+/g, " "), /<bdi> \{rowSummary\(r\(\)\)\} <Show when=\{r\(\)\.own\}>\{" "\}from \{r\(\)\.own!\.from\}<\/Show> <\/bdi>/);
   assert.match(raw("asks/MobileInbox.tsx").replace(/\s+/g, " "), /class="mbi-att-s"> <bdi>\{a\(\)\.meta\}<\/bdi>/);
   assert.match(raw("asks/NeedsYou.tsx").replace(/\s+/g, " "), /class="akno-att-s"> <bdi>\{a\(\)\.meta\}<\/bdi>/);
   assert.match(raw("usage/UsageSettings.tsx").replace(/\s+/g, " "), /<bdi> \{rateWords\(p\(\)\.usdIn\)\} in, \{rateWords\(p\(\)\.usdOut\)\} out <\/bdi>/, "a dated price");

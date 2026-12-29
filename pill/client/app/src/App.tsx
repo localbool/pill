@@ -701,6 +701,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   onSettled(() => startPressTint());
   // The iOS / Android app: these screens started, so an update just swapped in is kept.
   onSettled(() => confirmMobileOtaBoot());
+  // The desktop app alone says which machine it is on (`hereMachine`): its own screen is linked to it, once.
+  onSettled(() => void ("__pillHere" in globalThis && import("./shell/deviceNode").then((m) => m.linkThisDevice()).catch(() => undefined)));
   // Where the desktop shell tells this window to go (a pop-out asked again on another route, "Open in main").
   onSettled(() => usePopoutNavigation((hash) => go(parseHash(hash), { under: null })));
   // ⌘N (Ctrl+N off Apple devices): a new thread, a new discussion in a project (shell/newShortcut.ts).

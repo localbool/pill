@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = (rel) => readFileSync(resolve(here, "../src/settings/integrations", rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(here, "../src/settings/integrations", rel), "utf8"));
 const manifest = (id) => JSON.parse(readFileSync(resolve(here, `../../../plugins/integrations/${id}/pill-plugin.json`), "utf8"));
 const [A, C, R, W] = await loadMany(["settings/integrations/api", "settings/integrations/catalog", "settings/integrations/roster.gen", "settings/integrations/profileWrites"], {
   "../../sync": `const status = () => null; const hubTakesSignInCodes = () => true; const link = () => 0; const send = () => ({ answer: Promise.resolve({ ok: true, output: {} }) }); const read = async () => ({});

@@ -81,8 +81,8 @@
     <!-- The page a browser is left on after a sign-in (OauthCapture), and its language. -->
     <string name="html_lang">zh-Hans</string>
     <string name="sign_in_received">已收到登录信息</string>
-    <string name="sign_in_cancelled">登录已取消</string>
+    <string name="sign_in_cancelled">已取消登录</string>
     <string name="sign_in_failed">登录失败</string>
-    <string name="sign_in_return">你可以关闭此标签页，返回 Pill。</string>
-    <string name="sign_in_failed_line">你可以关闭此标签页，在 Pill 中重试。</string>
+    <string name="sign_in_return">可以关闭此标签页，返回 Pill。</string>
+    <string name="sign_in_failed_line">可以关闭此标签页，在 Pill 中重试。</string>
 </resources>

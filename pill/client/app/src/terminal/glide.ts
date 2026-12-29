@@ -2,6 +2,9 @@
 // the rows), and how it goes on once the finger lifts, slowing by 0.998 a millisecond. Pure: pixels and times are passed
 // in, lines come out.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
+
 /** What is left of the speed after each millisecond. */
 export const DECAY = 0.998;
 /** The finger's speed is read over its last moves, this far back. */
@@ -71,7 +74,7 @@ export function spanOf(word: { from: number; to: number }, cell: number): { from
 /** What is selected, in few words: its lines, or a single line's characters. */
 export function selectedWords(text: string): string {
   const lines = text.replace(/\r?\n$/, "").split(/\r?\n/).length;
-  if (lines > 1) return `${lines.toLocaleString("en-US")} lines`;
+  if (lines > 1) return t("terminal.foot.lines", { n: lines });
   const n = [...text.replace(/\r?\n$/, "")].length;
-  return `${n.toLocaleString("en-US")} ${n === 1 ? "char" : "chars"}`;
+  return n === 1 ? t("terminal.foot.charOne") : t("terminal.foot.charMany", { n });
 }

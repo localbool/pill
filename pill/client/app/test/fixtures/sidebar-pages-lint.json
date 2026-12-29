@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "kit": 2,
+  "kit": 3,
   "ok": [
     {
       "name": "kit page with table, chart host and icon",
@@ -546,6 +546,791 @@
     {
       "name": "tool names a View may call, and the SDK through the global object",
       "html": "<main class=\"u-page\">\n  <h2>Rows</h2>\n</main>\n<script>\n  pill.ready();\n  await pill.call('item_list', {});\n  await pill.call('wiki_index', {});\n  window.pill.toast('Saved');\n  globalThis.pill.store.get('k');\n  self.pill.route.set({ tab: 'a' });\n  board.window.pill.nothing();\n</script>"
+    }
+  ],
+  "kit3": [
+    {
+      "name": "a token no kit has",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .late { color: var(--u-amber); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token no kit has, in a style attribute",
+      "rule": "raw-color",
+      "line": 3,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p style=\"color: var( --u-red )\">Late</p>\n</main>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token no kit has, painting an SVG",
+      "rule": "raw-color",
+      "line": 3,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <svg viewBox=\"0 0 10 10\"><path d=\"M0 0L10 10\" stroke=\"var(--u-accent)\"/></svg>\n</main>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token no kit has, in what a script writes",
+      "rule": "raw-color",
+      "line": 6,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<script>\n  pill.ready();\n  row.innerHTML = `<b style=\"color:var(--u-danger)\">Late</b>`;\n</script>"
+    },
+    {
+      "name": "a token no kit has, with a fallback that is one",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .late { color: var(--u-amber, var(--u-text)); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token of the kit's set by the page",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  :root { --u-panel: transparent; }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token of the page's own under the kit's prefix",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .late { --u-late: var(--u-fault); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a radius of the kit's set by the page",
+      "rule": "radius",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  :root { --u-r: 8px; }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a font of the kit's set by the page",
+      "rule": "font",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  :root { --u-sans: var(--u-mono); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a new ink as a ground",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 3,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .landed { background: var(--u-merged); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a new ink as a ground, mixed",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 3,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .late { background-color: color-mix(in srgb, var(--u-warn) 20%, var(--u-panel)); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a new ink as a ground, in a style attribute",
+      "rule": "raw-color",
+      "line": 3,
+      "needs": 3,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p style=\"padding: 4px; background:var(--u-info)\">Waiting</p>\n</main>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "an icon no kit has",
+      "rule": "icon",
+      "line": 3,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p><pill-icon name=\"circle-dot\"></pill-icon> Open</p>\n</main>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a helper no kit has",
+      "rule": "kit-api",
+      "line": 6,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<script>\n  pill.ready();\n  pill.ui.commitGraph(list, { label: 'Commits' });\n</script>"
+    },
+    {
+      "name": "an icon's name with spaces round it",
+      "rule": "icon",
+      "line": 3,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p><pill-icon name=\" check \"></pill-icon> Passed</p>\n</main>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token in capitals: a custom property's case counts",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .a { color: var(--U-text); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a new token in capitals",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .a { color: var(--U-merged); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a token of the page's own under the kit's prefix, with an underscore",
+      "rule": "raw-color",
+      "line": 5,
+      "needs": 2,
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .a { --u-foo_bar: 1px; }\n</style>\n<script>\n  pill.ready();\n</script>"
+    }
+  ],
+  "kit3_ok": [
+    {
+      "name": "inks on words and icons, tints on grounds",
+      "needs": 3,
+      "kit2": [
+        [
+          "raw-color",
+          5
+        ],
+        [
+          "raw-color",
+          6
+        ],
+        [
+          "raw-color",
+          7
+        ]
+      ],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .landed { color: var(--u-merged); }\n  .count { background: var(--u-tint-warn); }\n  .n { color: var(--u-text-3); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "fault and ok as small marks, as stock Views paint them",
+      "needs": 2,
+      "kit2": [],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  .bar { background: var(--u-fault); }\n  .done { background: var(--u-ok); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "workbench icons",
+      "needs": 3,
+      "kit2": [
+        [
+          "icon",
+          3
+        ],
+        [
+          "icon",
+          4
+        ]
+      ],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p><pill-icon name=\"git-merge\"></pill-icon> Merged</p>\n  <button class=\"u-btn\" aria-label=\"More\"><pill-icon name=\"more\"></pill-icon></button>\n</main>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "the workbench helpers",
+      "needs": 3,
+      "kit2": [
+        [
+          "kit-api",
+          6
+        ],
+        [
+          "kit-api",
+          7
+        ]
+      ],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<script>\n  pill.ready();\n  pill.ui.groupedList(list, { label: 'Work', groups: [] });\n  window.pill.ui.ago(0);\n</script>"
+    },
+    {
+      "name": "a helper reached through a name of the page's own",
+      "needs": 3,
+      "kit2": [],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<script>\n  pill.ready();\n  const u = pill.ui;\n  u.checksLedger(list, { label: 'Checks', checks: [] });\n</script>"
+    },
+    {
+      "name": "the workbench's classes alone",
+      "needs": 3,
+      "kit2": [],
+      "html": "<main class=\"u-page u-wb\">\n  <h2>Work</h2>\n</main>\n<script>pill.ready();</script>"
+    },
+    {
+      "name": "a token's name put together by the script",
+      "needs": 3,
+      "kit2": [],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<script>\n  pill.ready();\n  el.style.color = `var(--u-${tone})`;\n  el.style.fill = 'var(--u-' + tone + ')';\n</script>"
+    },
+    {
+      "name": "a token named in a comment alone, and one of the page's own",
+      "needs": 2,
+      "kit2": [],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n</main>\n<style>\n  /* never var(--u-amber) */\n  .late { --late: var(--u-fault); color: var(--late); }\n</style>\n<script>\n  pill.ready();\n</script>"
+    },
+    {
+      "name": "a new icon after a > and a name= in its other values",
+      "needs": 3,
+      "kit2": [
+        [
+          "icon",
+          3
+        ]
+      ],
+      "html": "<main class=\"u-page\">\n  <h2>Pull requests</h2>\n  <p><pill-icon label=\"a > b\" title=\"set name=foo\" name=\"check\"></pill-icon> Passed</p>\n</main>\n<script>\n  pill.ready();\n</script>"
+    }
+  ],
+  "kits": [
+    {
+      "name": "nothing newer",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>pill.ui.num(1); pill.ready();</script>"
+    },
+    {
+      "name": "a new token",
+      "kit": 3,
+      "sure": true,
+      "html": "<style>.a{color:var(--u-warn)}</style>"
+    },
+    {
+      "name": "a new token, spaced, with a fallback",
+      "kit": 3,
+      "sure": true,
+      "html": "<style>.a{color:var( --u-text-3 , var(--u-text-2))}</style>"
+    },
+    {
+      "name": "a new tint in a script",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>el.style.background='var(--u-tint-ok)';</script>"
+    },
+    {
+      "name": "a token that only begins like a new one",
+      "kit": 2,
+      "html": "<style>.a{color:var(--u-text-30);fill:var(--u-warning)}</style>"
+    },
+    {
+      "name": "a kit 2 token that a new one begins with",
+      "kit": 2,
+      "html": "<style>.a{color:var(--u-text)}</style>"
+    },
+    {
+      "name": "a new class",
+      "kit": 3,
+      "sure": true,
+      "html": "<div class=\"u-row u-bar\"></div>"
+    },
+    {
+      "name": "a new class put on by a script",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>el.classList.add('u-diffstat');</script>"
+    },
+    {
+      "name": "a new class in the page's own style",
+      "kit": 3,
+      "sure": true,
+      "html": "<style>.u-pane-body{padding:0}</style>"
+    },
+    {
+      "name": "names that only hold a new class's",
+      "kit": 2,
+      "html": "<div class=\"menu-bar my-u-bar u-barely u-bar_x\"></div><style>.a{--u-bar:1px}</style>"
+    },
+    {
+      "name": "a new icon",
+      "kit": 3,
+      "sure": true,
+      "html": "<pill-icon name=\"check\"></pill-icon>"
+    },
+    {
+      "name": "a new icon, unquoted, after its label",
+      "kit": 3,
+      "sure": true,
+      "html": "<PILL-ICON label=\"Done\" name = check></PILL-ICON>"
+    },
+    {
+      "name": "a new icon in a script's string",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = \"<pill-icon name=\\\"loader\\\"></pill-icon>\";</script>"
+    },
+    {
+      "name": "a kit 2 icon, and a new one's name elsewhere",
+      "kit": 2,
+      "html": "<pill-icon name=\"clock\" data-name=\"check\"></pill-icon><button name=\"check\">check</button>"
+    },
+    {
+      "name": "a new helper",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>pill.ui.tabs(el, {});</script>"
+    },
+    {
+      "name": "a new helper, with ?. and spaces",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>pill . ui ?. splitButton ?. (el, {});</script>"
+    },
+    {
+      "name": "a new helper through a name",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const ui = pill.ui; ui.patchViewer(el, {});</script>"
+    },
+    {
+      "name": "a new helper taken out of pill.ui",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { num, groupedList: grouped } = pill.ui; grouped(el, {});</script>"
+    },
+    {
+      "name": "ui taken out of pill",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { ui, store } = pill; ui.agentActivity(el, {});</script>"
+    },
+    {
+      "name": "a helper taken out of pill, two deep",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { ui: { ago } } = window.pill; ago(1);</script>"
+    },
+    {
+      "name": "a method named as a helper, where pill.ui is never said",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>const when = moment(at).ago(); book.tabs(1); pill.ready();</script>"
+    },
+    {
+      "name": "a method named as a helper, where pill.ui is only called through",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>pill.ui.num(1); moment(at).ago(); board.tabs();</script>"
+    },
+    {
+      "name": "pill.ui handed on, and a helper called on what took it",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>draw(pill.ui); function draw(kit) { kit.checksLedger(el, {}); }</script>"
+    },
+    {
+      "name": "a new helper named, not called",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>const list = pill.ui.groupedList;</script>"
+    },
+    {
+      "name": "the page's own function of a helper's name",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>pill.ui.num(1); function tabs(n) { return n; } tabs(1); list.push(...tabs(2)); a.tabsOf(3); a.tabs;</script>"
+    },
+    {
+      "name": "tabs of a ui that is not said to be pill's",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { ui } = pillbox; my.tabs(1); pills.ui.tabs(2);</script>"
+    },
+    {
+      "name": "a helper through a name for pill",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const p = window.pill; p.ui.groupedList(el, {});</script>"
+    },
+    {
+      "name": "tabs through a name for pill",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const p = window.pill; p.ui.tabs(el, {});</script>"
+    },
+    {
+      "name": "ago through a name for pill, where pill.ui is called through too",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.ui.num(1); const sdk = pill; sdk.ui.ago(at);</script>"
+    },
+    {
+      "name": "tabs of a ui a function is given",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>function draw({ ui }) { ui.tabs(el, {}); } draw(pill);</script>"
+    },
+    {
+      "name": "a helper taken apart in two steps",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { ui } = pill; const { groupedList } = ui; groupedList(el, {});</script>"
+    },
+    {
+      "name": "tabs taken apart in two steps",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { ui } = pill; const { tabs } = ui; tabs(el, {});</script>"
+    },
+    {
+      "name": "tabs taken out of a name for pill.ui, under another name",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const u = pill.ui; const { num, tabs: draw } = u; draw(el, {});</script>"
+    },
+    {
+      "name": "a helper in brackets",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>pill.ui['groupedList'](el, {});</script>"
+    },
+    {
+      "name": "tabs in brackets",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>pill.ui['tabs'](el, {});</script>"
+    },
+    {
+      "name": "ago in brackets, with ?.",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>pill.ui?.[\"ago\"](at);</script>"
+    },
+    {
+      "name": "tabs of ui in brackets",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>window.pill[\"ui\"].tabs(el, {});</script>"
+    },
+    {
+      "name": "tabs through call",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const ui = pill.ui; ui.tabs.call(null, el, {});</script>"
+    },
+    {
+      "name": "tabs of a name for pill.ui, not called there",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const u = window.pill.ui; const make = u.tabs; make(el, {});</script>"
+    },
+    {
+      "name": "a helper taken apart a line each, past 256 characters",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const {\n  num: aNumberDrawnAsTheKitDrawsIt0,\n  num: aNumberDrawnAsTheKitDrawsIt1,\n  num: aNumberDrawnAsTheKitDrawsIt2,\n  num: aNumberDrawnAsTheKitDrawsIt3,\n  num: aNumberDrawnAsTheKitDrawsIt4,\n  num: aNumberDrawnAsTheKitDrawsIt5,\n  num: aNumberDrawnAsTheKitDrawsIt6,\n  num: aNumberDrawnAsTheKitDrawsIt7,\n  num: aNumberDrawnAsTheKitDrawsIt8,\n  num: aNumberDrawnAsTheKitDrawsIt9,\n  num: aNumberDrawnAsTheKitDrawsIt10,\n  num: aNumberDrawnAsTheKitDrawsIt11,\n  tabs,\n} = pill.ui;\ntabs(el, {});</script>"
+    },
+    {
+      "name": "tabs taken apart in a function's parameter, where pill.ui is handed on",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const draw = ({ tabs }) => tabs(el, {}); draw(pill.ui);</script>"
+    },
+    {
+      "name": "a function's own parameter named tabs",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>const draw = ({ tabs }) => tabs.length; draw({ tabs: [1] }); pill.ui.num(1);</script>"
+    },
+    {
+      "name": "the page's own tabs, handed over by name",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>var o = { tabs: function () { return []; } }; var tabs = o.tabs(); var S = { tab: o.tabs()[0] }; bar.update({ tabs: tabs, active: S.tab }); pill.ui.filterBar(el, { tabs: o.tabs() });</script>"
+    },
+    {
+      "name": "a word that only holds a helper's",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>pill.ui.num(1); my.groupedLists(1); const groupedList2 = 1; ui.tabsOf(2); ui.agoNow(3);</script>"
+    },
+    {
+      "name": "a new token read by a script",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>getComputedStyle(el).getPropertyValue('--u-merged');</script>"
+    },
+    {
+      "name": "a new token on the way into a value",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>const ink = { late: '--u-warn' }; el.style.color = `var(${ink[state]})`;</script>"
+    },
+    {
+      "name": "a tint's name put together",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.style.background = `var(--u-tint-${tone})`;</script>"
+    },
+    {
+      "name": "a tint's name joined",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.style.background = 'var(--u-tint-' + tone + ')';</script>"
+    },
+    {
+      "name": "a token's name put together",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.style.color = `var(--u-${tone})`;</script>"
+    },
+    {
+      "name": "a token's name joined",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.style.color = 'var(--u-' + tone + ')';</script>"
+    },
+    {
+      "name": "a token's name put together that is none of kit 3's",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.style.color = `var(--u-r-${size})`;</script>"
+    },
+    {
+      "name": "a token in capitals, which is none",
+      "kit": 2,
+      "html": "<style>.a{color:var(--U-merged)}</style>"
+    },
+    {
+      "name": "a new icon after a > in a value",
+      "kit": 3,
+      "sure": true,
+      "html": "<pill-icon label=\"a > b\" name=\"check\"></pill-icon>"
+    },
+    {
+      "name": "a new icon after a > in a value, in a script",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = '<pill-icon label=\"a > b\" name=\"check\"></pill-icon>';</script>"
+    },
+    {
+      "name": "a new icon after a name= in a value",
+      "kit": 3,
+      "sure": true,
+      "html": "<pill-icon title=\"set name=foo\" name=\"check\"></pill-icon>"
+    },
+    {
+      "name": "a new icon's name= in a value alone",
+      "kit": 2,
+      "html": "<pill-icon title=\"set name=check\" name=\"clock\"></pill-icon>"
+    },
+    {
+      "name": "a new icon's name with spaces round it, which is none",
+      "kit": 2,
+      "html": "<pill-icon name=\" check \"></pill-icon>"
+    },
+    {
+      "name": "an icon a script chooses in the markup",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<pill-icon name=\"${ok ? 'check' : 'clock'}\"></pill-icon>`;</script>"
+    },
+    {
+      "name": "an icon a script chooses in the markup, in the value's own quotes",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<pill-icon label=\"${say(\"a\")}\" name=\"${ok ? \"check\" : \"clock\"}\"></pill-icon>`;</script>"
+    },
+    {
+      "name": "an icon a script joins into the markup",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = '<pill-icon name=\"' + (ok ? 'check' : 'clock') + '\"></pill-icon>';</script>"
+    },
+    {
+      "name": "an icon a script joins into the markup, its quotes escaped",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = \"<pill-icon name=\\\"\" + (ok ? \"check\" : \"clock\") + \"\\\"></pill-icon>\";</script>"
+    },
+    {
+      "name": "an icon whose way a script says",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<pill-icon name=\"chevron-${open ? 'down' : 'right'}\"></pill-icon>`;</script>"
+    },
+    {
+      "name": "a kit 2 icon a script chooses, and other words",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<pill-icon name=\"${ok ? 'clock' : 'table'}\"></pill-icon><button data-go=\"check\">x</button>`; go('check');</script>"
+    },
+    {
+      "name": "an icon by a function of the page's",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>var icon = function (name) { var i = document.createElement('pill-icon'); i.setAttribute('name', name); return i; }; li.append(icon('check-circle'));</script>"
+    },
+    {
+      "name": "an icon by a function of the page's, chosen",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>li.append(makeIcon(ok ? \"check\" : \"clock\", 16));</script>"
+    },
+    {
+      "name": "an icon by a function, its way joined",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>li.append(icon(\"chevron-\" + way));</script>"
+    },
+    {
+      "name": "an icon as a property",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items: [{ id: 'a', label: 'Copy', icon: 'copy' }] });</script>"
+    },
+    {
+      "name": "icons by state",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const ICONS = {\n  open: 'git-pull-request',\n  merged: 'git-merge',\n}; draw(ICONS[state]);</script>"
+    },
+    {
+      "name": "an icon a function answers",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>function iconOf(s) {\n  if (s === 'ok') return 'check';\n  return 'clock';\n}</script>"
+    },
+    {
+      "name": "an icon set as a name",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const i = document.createElement('pill-icon'); i.setAttribute('name', ok ? 'check' : 'clock');</script>"
+    },
+    {
+      "name": "an icon made with its attributes",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>li.append(h('pill-icon', { name: 'check' }));</script>"
+    },
+    {
+      "name": "kit 2 icons every way, and a new one's name for something else",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>const icon = (n) => { const i = document.createElement('pill-icon'); i.setAttribute('name', n); return i; }\nconst kind = 'check'\nli.append(icon('clock'), 'check'); const b = { icon: 'users', go: 'link' }; li.setAttribute('data-name', 'check'); li.dataset.name = 'check';</script>"
+    },
+    {
+      "name": "a class named for an icon, beside a new one's name",
+      "kit": 2,
+      "html": "<style>.row-icon:hover{color:var(--u-text)} [data-k=\"check\"]{color:var(--u-text)}</style>"
+    },
+    {
+      "name": "an icon with a tone",
+      "kit": 3,
+      "sure": false,
+      "html": "<pill-icon name=\"clock\" data-tone=\"fault\"></pill-icon>"
+    },
+    {
+      "name": "an icon with a tone, in what a script writes",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<pill-icon name=\"clock\" ${tone ? `data-tone=\"${tone}\"` : ''}></pill-icon>`;</script>"
+    },
+    {
+      "name": "an icon a script makes, with a tone",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const icon = (name, tone) => { const i = document.createElement('pill-icon'); i.setAttribute('name', name); if (tone) i.setAttribute('data-tone', tone); return i; };</script>"
+    },
+    {
+      "name": "an icon a script makes, with a tone in its dataset",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const i = el('pill-icon'); i.dataset.tone = tone;</script>"
+    },
+    {
+      "name": "an icon that turns",
+      "kit": 3,
+      "sure": false,
+      "html": "<pill-icon name=\"clock\" data-spin></pill-icon>"
+    },
+    {
+      "name": "a chip on its tint",
+      "kit": 3,
+      "sure": false,
+      "html": "<span class=\"u-chip\" data-tone=\"fault\" data-tint>Late</span>"
+    },
+    {
+      "name": "a chip in a new tone",
+      "kit": 3,
+      "sure": false,
+      "html": "<span class=\"u-chip\" data-tone=\"merged\">Merged</span>"
+    },
+    {
+      "name": "a chip in the quiet ink",
+      "kit": 3,
+      "sure": false,
+      "html": "<span class=\"u-chip\" data-tone=muted>Draft</span>"
+    },
+    {
+      "name": "a chip a script gives a new tone",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>chip.setAttribute(\"data-tone\", late ? \"warn\" : \"quiet\");</script>"
+    },
+    {
+      "name": "a chip a script gives a new tone in its dataset",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>chip.dataset.tone = late ? 'warn' : 'quiet';</script>"
+    },
+    {
+      "name": "a chip a script writes in a new tone",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<span class=\"u-chip\" data-tone=\"${late ? 'warn' : 'quiet'}\">Late</span>`;</script>"
+    },
+    {
+      "name": "a tint put on by a script",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>chip.toggleAttribute('data-tint', true);</script>"
+    },
+    {
+      "name": "kit 2's tones, and the page's own",
+      "kit": 2,
+      "html": "<style>.t[data-tone=\"fault\"]{color:var(--u-fault)} .t[data-tone=\"ink\"]{color:var(--u-text)}</style><span class=\"u-chip\" data-tone=\"fault\">Late</span><span class=\"u-chip\" data-tone=\"outline\">ok</span><script>var i = document.createElement('pill-icon'); var c = el('i'); if (tone) c.setAttribute('data-tone', tone); c.setAttribute('data-tone', 'zero'); c.dataset.tone = 'quiet'; say('ok');</script>"
+    },
+    {
+      "name": "a chip of the page's own, toned by its own CSS",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"><span class=\"pr-pill-chip\" data-tone=\"ok\">Ready</span></main><style>.pr-pill-chip[data-tone=\"ok\"]{color:var(--u-ok)} .pr-pill-chip[data-tone=\"fault\"]{color:var(--u-fault)}</style>"
+    },
+    {
+      "name": "a word of the page's own that is a new icon's, on the way to an icon",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>li.append(icon(r.kind === \"user\" ? \"users\" : \"folder\"));</script>"
+    },
+    {
+      "name": "a name of a form's own that is a new icon's",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>input.setAttribute(\"name\", \"filter\");</script>"
+    },
+    {
+      "name": "tabs taken out of the page's own state",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const { tabs } = state; draw(tabs);</script>"
+    },
+    {
+      "name": "ago of the page's own, where pill.ui has another name",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const ui = pill.ui; ui.num(1); const fmt = { ago: (at) => at }; fmt.ago(r.at);</script>"
+    },
+    {
+      "name": "a helper of a ui that is the page's own",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const ui = { tabs: (n) => n }; ui.tabs(1);</script>"
+    },
+    {
+      "name": "an icon with a tone, and a new one's name",
+      "kit": 3,
+      "sure": true,
+      "html": "<pill-icon data-tone=\"ok\" name=\"check\"></pill-icon>"
+    },
+    {
+      "name": "a new icon after another quote and a > in a value",
+      "kit": 3,
+      "sure": true,
+      "html": "<pill-icon label=\"' > '\" name=\"check\"></pill-icon>"
+    },
+    {
+      "name": "a new icon after another quote in a value, in a script",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>el.innerHTML = `<pill-icon label=\"'a' > b\" name=\"check\"></pill-icon>`;</script>"
+    },
+    {
+      "name": "a new helper of window.pill in brackets all the way",
+      "kit": 3,
+      "sure": true,
+      "html": "<main class=\"u-page\"></main><script>window[\"pill\"][\"ui\"][\"tabs\"](el, {});</script>"
+    },
+    {
+      "name": "tabs of a name for pill.ui a few links down",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const u = a.b.c.pill.ui; const make = u.tabs; make(el, {});</script>"
     }
   ]
 }

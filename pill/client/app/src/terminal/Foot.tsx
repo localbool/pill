@@ -13,6 +13,8 @@
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { lessMotion } from "../appearance/motion";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { hapticDetent, hapticTick } from "../platform/haptics";
 import { holdSystemBack } from "../shell/swipeBack";
 import { onKeys, restHeight } from "../shell/viewport";
@@ -22,6 +24,7 @@ import type { Footprint, Key, SetName } from "./deck";
 import { selectedWords } from "./glide";
 import { MOD_LABEL, REPEAT_SLIP_PX, Repeat, modSaid } from "./mods";
 import type { ModKeys, ModName, ModStates } from "./mods";
+import { both } from "./reasons";
 import type { ViewApi } from "./TerminalView";
 
 /** What stands under the bar: nothing, the deck, or the deck still as the keyboard comes up over it. */
@@ -373,7 +376,7 @@ export function TerminalFoot(props: {
       <span>{o.label}</span>
     </button>
   );
-  const pasteB = () => actB({ k: "paste", label: "Paste", get dim() { return props.dim; }, run: () => void props.api()?.paste() });
+  const pasteB = () => actB({ k: "paste", get label() { return t("terminal.screen.paste"); }, get dim() { return props.dim; }, run: () => void props.api()?.paste() });
 
   /** What is held and has no key on the bar to say so. */
   const unseen = createMemo(() => (["ctrl", "alt", "meta", "shift"] as const).filter((n) => props.mods[n] !== "off" && n !== "ctrl" && !(n === "alt" && (tier() === "wide" || tier() === "full"))));
@@ -386,7 +389,7 @@ export function TerminalFoot(props: {
       class="tm-key tm-trig"
       data-k="controls"
       data-mod={!open() && unseen().length ? (unseen().every((n) => props.mods[n] === "locked") ? "locked" : "next") : undefined}
-      aria-label={open() ? (props.dim ? "Close controls" : "Letters") : ["Controls", ...unseen().map((n) => modSaid(n, props.mods[n]))].join(", ")}
+      aria-label={open() ? t(props.dim ? "terminal.foot.closeControls" : "terminal.foot.letters") : [t("terminal.foot.controls"), ...unseen().map((n) => modSaid(n, props.mods[n]))].reduce(both)}
       aria-expanded={open() ? "true" : "false"}
       aria-controls={open() ? "tm-deck" : undefined}
       {...keep}
@@ -408,7 +411,7 @@ export function TerminalFoot(props: {
     </button>
   );
   const bar = () => (
-    <div class="tm-keys" role="toolbar" aria-label="Terminal keys" data-tier={tier()}>
+    <div class="tm-keys" role="toolbar" aria-label={t("terminal.foot.keys")} data-tier={tier()}>
       {keyB(ESC)}
       {keyB(TAB)}
       {modB("ctrl")}
@@ -434,7 +437,7 @@ export function TerminalFoot(props: {
   // ------------------------------------------------------------------ what is selected
   let copiedEnd: ReturnType<typeof setTimeout> | undefined;
   const pickBar = () => (
-    <div class="tm-pick" role="toolbar" aria-label="Selection">
+    <div class="tm-pick" role="toolbar" aria-label={t("terminal.foot.selection")}>
       <span class="tm-pick-n num" role="status">
         {selectedWords(props.selection)}
       </span>
@@ -455,12 +458,12 @@ export function TerminalFoot(props: {
           });
         }}
       >
-        <Show when={copied()} fallback="Copy">
+        <Show when={copied()} fallback={t("terminal.screen.copy")}>
           <Ic i="i-check" class="u-ic" />
-          Copied
+          {t("terminal.foot.copied")}
         </Show>
       </button>
-      <button type="button" class="tm-key tm-pick-x" aria-label="Clear selection" {...keep} onClick={() => props.api()?.clearSelection()}>
+      <button type="button" class="tm-key tm-pick-x" aria-label={t("terminal.foot.clearSelection")} {...keep} onClick={() => props.api()?.clearSelection()}>
         <Ic i="i-x" class="u-ic" />
       </button>
     </div>
@@ -475,7 +478,7 @@ export function TerminalFoot(props: {
     keepSet(s);
   };
   const switchB = () => (
-    <span class="tm-key-g tm-sets" role="tablist" aria-label="Controls">
+    <span class="tm-key-g tm-sets" role="tablist" aria-label={t("terminal.foot.controls")}>
       <For each={SETS}>
         {(s) => (
           <button type="button" role="tab" class="tm-key tm-set-b" data-k={`set-${s.set}`} aria-selected={set() === s.set ? "true" : "false"} aria-controls={`tm-set-${s.set}`} {...keep} onClick={() => choose(s.set)}>
@@ -486,21 +489,21 @@ export function TerminalFoot(props: {
     </span>
   );
   const downB = () => (
-    <button type="button" class="tm-key tm-down" data-k="lower" aria-label="Close controls" {...keep} onClick={lower}>
+    <button type="button" class="tm-key tm-down" data-k="lower" aria-label={t("terminal.foot.closeControls")} {...keep} onClick={lower}>
       <Ic i="i-down" class="u-ic" />
     </button>
   );
   const toolsOf = () => (
     <div class="tm-tools-g">
-      {actB({ k: "select-all", label: "Select all", run: () => props.api()?.selectAll() })}
-      {actB({ k: "copy-screen", label: "Copy screen", run: props.onCopyScreen })}
-      {actB({ k: "find", label: "Find", run: props.onFind })}
-      {actB({ k: "clear", label: "Clear", run: props.onClear })}
+      {actB({ k: "select-all", get label() { return t("terminal.foot.selectAll"); }, run: () => props.api()?.selectAll() })}
+      {actB({ k: "copy-screen", get label() { return t("terminal.foot.copyScreen"); }, run: props.onCopyScreen })}
+      {actB({ k: "find", get label() { return t("terminal.screen.find"); }, run: props.onFind })}
+      {actB({ k: "clear", get label() { return t("terminal.screen.clear"); }, run: props.onClear })}
       <span class="tm-size" {...keep}>
         {props.size()}
       </span>
-      <Show when={props.away} fallback={actB({ k: "restart", label: "Restart", run: props.onRestart })}>
-        {actB({ k: "restart", label: "Reconnect", run: () => props.api()?.reconnect() })}
+      <Show when={props.away} fallback={actB({ k: "restart", get label() { return t("terminal.screen.restart"); }, run: props.onRestart })}>
+        {actB({ k: "restart", get label() { return t("terminal.foot.reconnect"); }, run: () => props.api()?.reconnect() })}
       </Show>
     </div>
   );
@@ -526,7 +529,7 @@ export function TerminalFoot(props: {
       el.addEventListener(type, (e) => void (untrack(() => props.panel) !== "deck" && (e.preventDefault(), e.stopImmediatePropagation())), true);
   };
   const deck = () => (
-    <div class="tm-deck" id="tm-deck" role="group" aria-label="Controls" data-lay={lay()} ref={deaf} inert={props.panel === "letters"}>
+    <div class="tm-deck" id="tm-deck" role="group" aria-label={t("terminal.foot.controls")} data-lay={lay()} ref={deaf} inert={props.panel === "letters"}>
       <div class="tm-dk-top">
         {/* On the sets' own columns: without Get clipboard, Paste takes its room and the modifiers stay under the thumb. */}
         <div class="tm-dk-lead" data-two={props.clipboard.offered ? undefined : ""}>
@@ -536,7 +539,7 @@ export function TerminalFoot(props: {
             {modB("meta")}
           </span>
           {pasteB()}
-          <Show when={props.clipboard.offered}>{actB({ k: "get-clipboard", label: "Get clipboard", get busy() { return props.clipboard.asking; }, run: () => props.clipboard.get() })}</Show>
+          <Show when={props.clipboard.offered}>{actB({ k: "get-clipboard", get label() { return t("terminal.screen.getClipboard"); }, get busy() { return props.clipboard.asking; }, run: () => props.clipboard.get() })}</Show>
         </div>
         <Show when={lay() === "short"}>{switchB()}</Show>
         <Show when={lay() !== "pages"}>{downB()}</Show>

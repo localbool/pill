@@ -10,17 +10,18 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const src = (p) => readFileSync(resolve(SRC, p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const NEW = ["settings/VaultSources.tsx", "settings/VaultSourceWizard.tsx", "settings/VaultConflictSheet.tsx", "settings/VaultList.tsx", "settings/VaultEntry.tsx", "settings/vaultItem.tsx", "settings/vaultFind.ts", "settings/VaultAccess.tsx", "settings/VaultAuthor.tsx", "settings/VaultAdd.tsx", "settings/vaultForm.tsx", "settings/vaultMarks.tsx", "settings/vaultPlace.ts", "settings/vaultWrites.ts"];
 const ALL = [...NEW, "settings/VaultSection.tsx", "settings/vaultParts.tsx"];
 
 test("a source's command never reaches the device's outbox (VS-3 security mandate)", () => {
-  const disk = readFileSync(resolve(HERE, "../../sync/src/disk.ts"), "utf8");
+  const disk = asEnglish(readFileSync(resolve(HERE, "../../sync/src/disk.ts"), "utf8"));
   const line = disk.match(/const ALWAYS_SECRET: readonly string\[\] = \[([^\]]*)\]/);
   assert.ok(line, "ALWAYS_SECRET is one list");
   for (const name of ["secret.save", "vault.source_add", "vault.source_update"]) assert.ok(line[1].includes(`"${name}"`), `${name} is always kept off the device`);
@@ -410,9 +411,9 @@ test("a sheet closes at any time, and nothing typed into one is held to be sent 
     const close = text.slice(text.indexOf(from), text.indexOf(to, text.indexOf(from)));
     assert.match(close, /session\+\+;/, `${f}: a late answer belongs to the sheet that closed`);
     assert.ok(!/busy\(\)/.test(close), `${f}: never kept open by an answer that has not come`);
-    assert.match(text, /if \(!lineUp\(\)\) return void setWhy\(NO_LINE\);/, `${f}: refused up front with the line down`);
+    assert.match(text, /if \(!lineUp\(\)\) return void setWhy\(noLine\(\)\);/, `${f}: refused up front with the line down`);
   }
-  assert.match(code("settings/vaultWrites.ts"), /if \(!lineUp\(\)\) return Promise\.resolve\(NO_LINE\);/);
+  assert.match(code("settings/vaultWrites.ts"), /if \(!lineUp\(\)\) return Promise\.resolve\(noLine\(\)\);/);
 });
 
 test("every page's first name says its kind, a plain secret's row does not (owner, round 4)", () => {

@@ -12,9 +12,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "../ts.mjs";
+import { AS_MARKUP, asEnglish } from "../i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 const stub = new Proxy(function () {}, {
   get: (_, k) => (k === Symbol.iterator ? function* () { yield stub; yield stub; } : k === Symbol.toPrimitive ? () => "" : stub),
@@ -43,7 +44,7 @@ async function loadTsx(rel, real = {}, ext = "tsx") {
 
 const str = (v) => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const say = await load("kit/say");
-const skills = await loadTsx("settings/Skills", { "../ui": { str }, "../kit/say": say });
+const skills = await loadTsx("settings/Skills", { "../ui": { str }, "../kit/say": say, "./listWords": await load("settings/listWords") });
 const names = { project: (id) => ({ p1: "Atlas", p2: "Northwind", p3: "Orbit" })[id] ?? "A project", node: (id) => ({ n1: "Studio", n2: "Box" })[id] ?? "A machine" };
 
 // ------------------------------------------------------------------ Skills
@@ -336,7 +337,7 @@ test("Micro-round: a skill added after the first title read is found, though tha
 test("Re-check P1-2: stableBy's objects keep their own memos live when the memo that builds them runs again (browser build)", async () => {
   // Under Node, bare `solid-js` is the server build: the browser build is the one whose owners can be lost.
   const sol = await import(import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js"));
-  const live = await loadTsx("settings/Skills", { "solid-js": sol, "../ui": { str }, "../kit/say": say });
+  const live = await loadTsx("settings/Skills", { "solid-js": sol, "../ui": { str }, "../kit/say": say, "./listWords": await load("settings/listWords") });
   const [status, setStatus] = sol.createSignal({ s1: "Running", s2: "Running" });
   const [ids, setIds] = sol.createSignal(["s1", "s2"]);
   let table;
@@ -369,7 +370,7 @@ test("Re-check P1-2: stableBy's objects keep their own memos live when the memo 
 
 test("P1-3: an option or a table row is the same object across heartbeats, and says the latest", async () => {
   const solid = await import("solid-js");
-  const live = await loadTsx("settings/Skills", { "solid-js": solid, "../ui": { str }, "../kit/say": say });
+  const live = await loadTsx("settings/Skills", { "solid-js": solid, "../ui": { str }, "../kit/say": say, "./listWords": await load("settings/listWords") });
   await new Promise((done) =>
     solid.createRoot((dispose) => {
       let online = { n1: true, n2: true };

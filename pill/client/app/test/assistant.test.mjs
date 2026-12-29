@@ -1195,7 +1195,8 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
 
     step("a pre-approval by a blank name is no one's, not even who gives none");
     await fresh(app, { opts: { claim: "blank" }, tab: "requests", sel: asId("arq", 4) });
-    await app.until(`!!document.querySelector('.asx .adp .adh h2')`);
+    // This sender's own: with no name, their number stands for it, on the page and in the list. The one before, Sara, has no banner either.
+    await app.until(`['.adp .adh h2', '.alp [data-id="${asId("arq", 4)}"] .anm'].every((at) => document.querySelector('.asx ' + at)?.textContent.trim() === '+1 555 010 0188')`);
     assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
 
     step("Not them stands though the request still names the match, unless said of an SMS, and they wrote from the handle itself since");

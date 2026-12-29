@@ -8,6 +8,10 @@ import type { Row } from "@pill/sync";
 import { str } from "../ui";
 import { opaqueAddress } from "../chat/names";
 import type { Catalog } from "./Channels";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 /** One field a channel plugin declares: a sign-in (pasted here, kept by the hub) or a setting, by its label. */
 export interface Declared {
@@ -28,42 +32,39 @@ export interface Declared {
 export const BUILT_IN: Record<string, { auth: Declared[]; settings: Declared[]; setup_url?: string; setup_note?: string; description?: string }> = {
   "dev.pill.sendblue": {
     setup_url: "https://sendblue.com/dashboard",
-    setup_note:
-      "Get your API Key ID and Secret Key from the Sendblue dashboard. Free plan: a shared number, contacts must text it first, and no group chats. Paid plans add a dedicated number and group replies (the AI Agent plan only answers contacts who texted first); Blue Ocean or Enterprise can also start group chats.",
-    description: "iMessage through your Sendblue line.",
+    get setup_note() { return t("settings.channelPlugins.sendblueSetup"); },
+    get description() { return t("settings.channelPlugins.imessageThroughSendblueLine"); },
     auth: [
-      { name: "api_key_id", kind: "secret", label: "API key id" },
-      { name: "api_secret", kind: "secret", label: "API secret key" },
+      { name: "api_key_id", kind: "secret", get label() { return t("settings.channelPlugins.apiKeyId"); } },
+      { name: "api_secret", kind: "secret", get label() { return t("settings.channelPlugins.apiSecretKey"); } },
     ],
     settings: [
-      { name: "from_number", label: "The line it sends from", kind: "phone" },
-      { name: "base_url", label: "Sendblue's address", kind: "url", default: "https://api.sendblue.com" },
+      { name: "from_number", get label() { return t("settings.channelPlugins.lineSends"); }, kind: "phone" },
+      { name: "base_url", get label() { return t("settings.channelPlugins.sendbluesAddress"); }, kind: "url", default: "https://api.sendblue.com" },
     ],
   },
   "dev.pill.linq": {
     setup_url: "https://dashboard.linqapp.com/api-tooling",
-    setup_note:
-      "Create an API token in the Linq dashboard and paste it as the Bearer token. The line it sends from (from_number) is optional: without it, the account's first line is used. A Free Sandbox line (7-day trial) reaches only contacts who text it first or are allowlisted; Hobby is a shared line for up to 20 contacts; group chats need Business. Keep Zero-Day Retention off on the line so new messages can be read.",
-    description: "iMessage through your Linq line.",
-    auth: [{ name: "api_token", kind: "secret", label: "API Bearer token" }],
+    get setup_note() { return t("settings.channelPlugins.linqSetup"); },
+    get description() { return t("settings.channelPlugins.imessageThroughLinqLine"); },
+    auth: [{ name: "api_token", kind: "secret", get label() { return t("settings.channelPlugins.apiBearerToken"); } }],
     settings: [
-      { name: "from_number", label: "The line it sends from", kind: "phone" },
-      { name: "plan", label: "Linq plan", kind: "text", default: "auto" },
-      { name: "base_url", label: "Linq's address", kind: "url", default: "https://api.linqapp.com/api/partner/v3" },
+      { name: "from_number", get label() { return t("settings.channelPlugins.lineSends"); }, kind: "phone" },
+      { name: "plan", get label() { return t("settings.channelPlugins.linqPlan"); }, kind: "text", default: "auto" },
+      { name: "base_url", get label() { return t("settings.channelPlugins.linqsAddress"); }, kind: "url", default: "https://api.linqapp.com/api/partner/v3" },
     ],
   },
   "dev.pill.photon": {
     setup_url: "https://app.photon.codes/dashboard",
-    setup_note:
-      "Photon Beta (2.0, app.beta.photon.codes): paste a project API key (pho_sk_...) and the project ID (pho_prj_...). Photon Stable (1.0, Spectrum): paste the project secret and the project ID. Free and Pro plans use a shared line (the person texts first, 1:1 only); Business gives you a dedicated number with groups, so set the line it sends from when you have more than one. Photon filters verification codes (OTPs) on its iMessage lines.",
-    description: "iMessage through your Photon project.",
-    auth: [{ name: "api_key", kind: "secret", label: "API key or project secret" }],
+    get setup_note() { return t("settings.channelPlugins.photonSetup"); },
+    get description() { return t("settings.channelPlugins.imessageThroughPhotonProject"); },
+    auth: [{ name: "api_key", kind: "secret", get label() { return t("settings.channelPlugins.apiKeyProjectSecret"); } }],
     settings: [
-      { name: "project_id", label: "Project ID", kind: "text", required: true },
-      { name: "api_mode", label: "Photon API", kind: "text", default: "auto" },
-      { name: "from_number", label: "The line it sends from", kind: "phone" },
-      { name: "plan", label: "Photon plan", kind: "text", default: "auto" },
-      { name: "base_url", label: "Photon's API address", kind: "url" },
+      { name: "project_id", get label() { return t("settings.channelPlugins.projectId"); }, kind: "text", required: true },
+      { name: "api_mode", get label() { return t("settings.channelPlugins.photonApi"); }, kind: "text", default: "auto" },
+      { name: "from_number", get label() { return t("settings.channelPlugins.lineSends"); }, kind: "phone" },
+      { name: "plan", get label() { return t("settings.channelPlugins.photonPlan"); }, kind: "text", default: "auto" },
+      { name: "base_url", get label() { return t("settings.channelPlugins.photonsApiAddress"); }, kind: "url" },
     ],
   },
 };
@@ -102,7 +103,7 @@ export const shownAddress = (a: { kind?: unknown; address?: unknown } | null | u
 export const fieldsOf = (raw: unknown): Declared[] =>
   ((raw as Row[] | undefined) ?? [])
     .filter((f) => str(f.name))
-    .map((f) => ({ name: str(f.name), label: str(f.label) || "A setting", kind: str(f.kind), ...(f.default !== undefined ? { default: str(f.default) } : {}), ...(f.required === false ? { optional: true } : {}), ...(f.required === true ? { required: true } : {}) }));
+    .map((f) => ({ name: str(f.name), label: str(f.label) || t("settings.channelPlugins.setting"), kind: str(f.kind), ...(f.default !== undefined ? { default: str(f.default) } : {}), ...(f.required === false ? { optional: true } : {}), ...(f.required === true ? { required: true } : {}) }));
 
 /** A plugin's declared sign-ins and settings: from its row, else as its built-in manifest says, else none. */
 export function declared(plugin: Row | undefined): { auth: Declared[]; settings: Declared[] } {
@@ -123,11 +124,11 @@ export const attachedByHand = (entry: { builtIn?: boolean } | undefined, plugin:
 /** A sign-in's name as words, for one its plugin gives no label: `api_key` reads "Api key". */
 export const wordsOf = (name: string) => {
   const w = name.replace(/[_-]+/g, " ").trim();
-  return w ? w[0]!.toUpperCase() + w.slice(1) : "A sign-in";
+  return w ? w[0]!.toUpperCase() + w.slice(1) : t("settings.channelPlugins.sign");
 };
 
 /** A plugin's name as a channel is first called: "iMessage (Sendblue)" is offered as "iMessage". */
-export const channelNameOf = (plugin: Row) => str(plugin.name).replace(/\s*\(.*\)\s*$/, "") || "A channel";
+export const channelNameOf = (plugin: Row) => str(plugin.name).replace(/\s*\(.*\)\s*$/, "") || t("settings.channelPlugins.channel");
 
 /** The provider a plugin goes through: "iMessage (Sendblue)" is by "Sendblue"; "" for one that names none. */
 export const viaOf = (plugin: Row) => str(plugin.via) || (/\(([^()]*)\)\s*$/.exec(str(plugin.name))?.[1]?.trim() ?? "");
@@ -179,25 +180,25 @@ export const requiredFilled = (settings: Declared[], valueOf: (f: Declared) => s
 
 /** A plan's features in words: the ones plugins report by key, else the key as words. */
 export const FEATURE: Record<string, string> = {
-  direct_dm: "Direct messages",
+  get direct_dm() { return t("settings.channelPlugins.directMessages"); },
   // Only a third-party plugin that takes webhooks reports this one; the built-in plugins take none.
-  webhooks: "Webhooks",
-  proactive_outbound: "Proactive outbound",
-  group_reply: "Group replies",
-  group_create: "Create outbound group chats",
-  dedicated_line: "Dedicated phone number",
-  verified_contacts: "Verified contacts",
-  media: "Media & attachments",
-  typing: "Typing indicators",
-  voice_note: "Voice notes",
-  reaction: "Tapback reactions",
-  reply_to: "Inline replies",
-  read_receipt: "Read receipts",
-  edit: "Edit messages",
-  delete: "Unsend messages",
-  sms_rcs_fallback: "SMS & RCS fallback",
-  per_phone_routing: "Per-line routing",
-  dedicated: "Dedicated line",
+  get webhooks() { return t("settings.channelPlugins.webhooks"); },
+  get proactive_outbound() { return t("settings.channelPlugins.proactiveOutbound"); },
+  get group_reply() { return t("settings.channelPlugins.groupReplies"); },
+  get group_create() { return t("settings.channelPlugins.createOutboundGroupChats"); },
+  get dedicated_line() { return t("settings.channelPlugins.dedicatedPhoneNumber"); },
+  get verified_contacts() { return t("settings.channelPlugins.verifiedContacts"); },
+  get media() { return t("settings.channelPlugins.mediaAttachments"); },
+  get typing() { return t("settings.channelPlugins.typingIndicators"); },
+  get voice_note() { return t("settings.channelPlugins.voiceNotes"); },
+  get reaction() { return t("settings.channelPlugins.tapbackReactions"); },
+  get reply_to() { return t("settings.channelPlugins.inlineReplies"); },
+  get read_receipt() { return t("settings.channelPlugins.readReceipts"); },
+  get edit() { return t("settings.channelPlugins.editMessages"); },
+  get delete() { return t("settings.channelPlugins.unsendMessages"); },
+  get sms_rcs_fallback() { return t("settings.channelPlugins.smsRcsFallback"); },
+  get per_phone_routing() { return t("settings.channelPlugins.perLineRouting"); },
+  get dedicated() { return t("settings.channelPlugins.dedicatedLine"); },
 };
 export const featureOf = (f: string) => FEATURE[f] ?? wordsOf(f);
 
@@ -211,7 +212,8 @@ export const featureOf = (f: string) => FEATURE[f] ?? wordsOf(f);
  * alone is in the fault colour, on the word, with no icon before it (rulings 37, 46). One set to a place needs attention
  * whatever its last check said (`placedAway`).
  */
-export type ChannelWord = "Connected" | "Finish setting up" | "Needs attention" | "Off";
+/** In the language the app speaks: "Connected", "Finish setting up", "Needs attention", "Off". */
+export type ChannelWord = string;
 export interface ChannelState {
   word: ChannelWord;
   /** In the name's weight: it waits on the member. */
@@ -230,10 +232,10 @@ export const placedAway = (channel: Row): boolean => !!str(channel.place) && cha
 export const channelReplies = (channel: Row): boolean => channel.setting_up !== true && ((channel.line ?? {}) as Row).paused !== true && !placedAway(channel);
 
 export function channelState(channel: Row, check?: { state?: unknown } | null): ChannelState {
-  if (channel.setting_up === true) return { word: "Finish setting up", stands: true, fault: false };
-  if (((channel.line ?? {}) as Row).paused === true) return { word: "Off", stands: false, fault: false };
-  if (placedAway(channel) || (check && !FINE.has(str(check.state)))) return { word: "Needs attention", stands: true, fault: true };
-  return { word: "Connected", stands: false, fault: false };
+  if (channel.setting_up === true) return { word: t("settings.channelPlugins.finishSettingUp"), stands: true, fault: false };
+  if (((channel.line ?? {}) as Row).paused === true) return { word: t("settingsInline.advancedWords.off"), stands: false, fault: false };
+  if (placedAway(channel) || (check && !FINE.has(str(check.state)))) return { word: t("settings.vaultList.needsAttention"), stands: true, fault: true };
+  return { word: t("settingsInline.devices.connected"), stands: false, fault: false };
 }
 
 /**
@@ -242,18 +244,18 @@ export function channelState(channel: Row, check?: { state?: unknown } | null): 
  * shown (never a provider's opaque id); else nothing. Never the provider's name again once it is set up.
  */
 export function channelSecond(channel: Row, provider: string, accountLabel = ""): string {
-  if (channel.setting_up === true) return provider ? `With ${provider}` : "";
+  if (channel.setting_up === true) return provider ? t("settings.channelPlugins.with", { provider }) : "";
   return accountLabel.trim() || shownAddress(channel.own_address as Row | undefined);
 }
 
 /** A channel row's one name for a screen reader: "Telegram, @sams_helper_bot, Connected". */
-export const channelRowName = (name: string, second: string, word: string) => [name, second, word].filter(Boolean).join(", ");
+export const channelRowName = (name: string, second: string, word: string) => [name, second, word].filter(Boolean).join(factComma());
 
 /**
  * The line under a plugin's name in Settings, Channels: its version, its provider and how it waits, as the plugin
  * says it ("Waits 2s…"): never with a "waits " of the client's in front, which would read "waits Waits" (Delta 4).
  */
-export const pluginAbout = (version: string, via: string, waits: string) => [version && `Version ${version}`, via && `through ${via}`, waits].filter(Boolean).join(", ");
+export const pluginAbout = (version: string, via: string, waits: string) => [version && t("settings.channelPlugins.version", { version }), via && t("settings.channelPlugins.through", { via }), waits].filter(Boolean).join(factComma());
 
 /**
  * Whether a plugin's group offers "Remove" (Delta 4): only one attached by hand, and only while no channel runs
@@ -316,20 +318,20 @@ export const LINES_SEL = {
 export const channelRowSel = (channel: Row) => (channel.setting_up === true ? LINES_SEL.resume(str(channel.name)) : LINES_SEL.channel(str(channel.name)));
 
 /** A plugin row's end (7.8, Plugins): how many channels run on it, or "Not used". */
-export const pluginUses = (n: number) => (n <= 0 ? "Not used" : n === 1 ? "1 channel" : `${n} channels`);
+export const pluginUses = (n: number) => (n <= 0 ? t("settings.channelPlugins.notUsed") : n === 1 ? t("settings.channelPlugins.n1Channel") : t("settings.channelPlugins.channels", { n }));
 
 /**
  * Why a plugin's page offers no "Remove plugin" (Delta 4; 7.8, Plugins): one Pill ships stays, and so does one that a
  * channel runs on. Empty when it can go.
  */
 export function pluginStays(bundled: boolean, uses: number): string {
-  if (bundled) return "Pill ships this plugin, so it stays. A channel that uses it can be removed instead.";
-  if (uses > 0) return uses === 1 ? "A channel runs on it, so it stays. Remove that channel first." : "Channels run on it, so it stays. Remove those channels first.";
+  if (bundled) return t("settings.channelPlugins.pillShipsPluginSoStays");
+  if (uses > 0) return uses === 1 ? t("settings.channelPlugins.channelRunsSoStaysRemove") : t("settings.channelPlugins.channelsRunSoStaysRemove");
   return "";
 }
 
 /** A provider's dashboard link, as Delta 4 names it: "Linq dashboard", "Photon dashboard". */
-export const dashboardName = (site: string) => (site.trim() ? `${site.trim()} dashboard` : "Dashboard");
+export const dashboardName = (site: string) => (site.trim() ? t("settings.channelPlugins.dashboard", { site: site.trim() }) : t("settings.channelPlugins.dashboard2"));
 
 // ------------------------------------------------------------ a channel at fault (7.8, A channel at fault)
 
@@ -361,24 +363,24 @@ export function faultAction(
 ): FaultAction {
   const key = (n: string) => fields.auth.find((f) => f.name === n);
   const setting = (n: string) => fields.settings.find((f) => f.name === n);
-  const retry: FaultAction = { label: "Try again", field: null, which: null };
+  const retry: FaultAction = { label: t("settingsInline.settings.tryAgain"), field: null, which: null };
   // A web address reads "web address", as the wizard names it (`fieldWords`): lowered, "Sendblue's address" loses its capital.
-  const words = (f: { label: string; kind?: string }) => (f.kind === "url" ? "web address" : lower(f.label));
+  const words = (f: { label: string; kind?: string }) => (f.kind === "url" ? t("settings.channelPlugins.webAddress") : lower(f.label));
   const named = (verb: string, f: { name: string; label: string; kind?: string } | undefined, which: "key" | "setting"): FaultAction => (f ? { label: `${verb} ${words(f)}`, field: f.name, which } : retry);
   switch (kind) {
     case "missing_fields": {
       const n = (check?.missing ?? []).find((m) => key(m) || setting(m));
-      if (n) return key(n) ? named("Add", key(n), "key") : named("Add", setting(n), "setting");
+      if (n) return key(n) ? named(t("settingsInline.form.add"), key(n), "key") : named(t("settingsInline.form.add"), setting(n), "setting");
       return retry;
     }
     case "auth_failed":
-      return named("Change", (check?.invalid ?? []).map(key).find(Boolean) ?? fields.auth[0], "key");
+      return named(t("settings.settings.change"), (check?.invalid ?? []).map(key).find(Boolean) ?? fields.auth[0], "key");
     case "conflict_in_use":
-      return check?.conflict?.kind === "channel" ? named("Change", fields.auth[0], "key") : retry;
+      return check?.conflict?.kind === "channel" ? named(t("settings.settings.change"), fields.auth[0], "key") : retry;
     case "invalid_settings": {
       const n = (check?.invalid ?? []).find((m) => setting(m) || key(m));
       if (!n) return retry;
-      return setting(n) ? named("Change", setting(n), "setting") : named("Change", key(n), "key");
+      return setting(n) ? named(t("settings.settings.change"), setting(n), "setting") : named(t("settings.settings.change"), key(n), "key");
     }
     default:
       return retry;
@@ -386,16 +388,16 @@ export function faultAction(
 }
 
 /** The state row's word on a channel's page: as its row reads, or "Checking" while `channel.check` is out (ruling 48). */
-export const pageStateWord = (channel: Row, check: { state?: unknown } | null | undefined, checking: boolean): string => (checking ? "Checking" : channelState(channel, check).word);
+export const pageStateWord = (channel: Row, check: { state?: unknown } | null | undefined, checking: boolean): string => (checking ? t("settingsInline.updates.checking") : channelState(channel, check).word);
 
 /** What holds a finished channel, so "Remove channel" shows them in place of a question whose answer is no. */
 export function channelHolders(channel: string, routines: readonly Row[], contacts: readonly Row[]): { routines: string[]; people: string[] } {
   const on = (a: unknown) => str((a as Row | null)?.channel) === channel;
   return {
-    routines: routines.filter((r) => str(((r.assistant ?? {}) as Row).line) === channel).map((r) => str(r.name) || "A routine"),
+    routines: routines.filter((r) => str(((r.assistant ?? {}) as Row).line) === channel).map((r) => str(r.name) || t("settingsInline.detail.routine")),
     people: contacts
       .filter((c) => str(((c.access ?? {}) as Row).tier) !== "owner" && ((c.addresses as unknown[] | undefined) ?? []).some(on))
-      .map((c) => str(c.name) || "Someone")
+      .map((c) => str(c.name) || t("settings.channelPlugins.someone"))
       .sort((a, b) => a.localeCompare(b)),
   };
 }

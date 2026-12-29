@@ -25,6 +25,8 @@ import { PressPill } from "../settings/Form";
 import { ASKED_LINE, CUA_ACT, DRIVER_FALLBACK, RESTART_LINE, TRY_AGAIN_TEXT, accessLead, accessPhase, accessRows, driverError, keepsChecking, macOf, phaseHead, phaseLine } from "./access";
 import type { CuaPhase } from "./access";
 import { answerOf, useFresh } from "./fresh";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/jobs";
 import "./cua-access.css";
 
 export interface CuaAccessPanelProps {
@@ -66,11 +68,11 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
   const row = () => (props.node ? n() : null) as Row | null | undefined;
   const phase = createMemo((): CuaPhase => accessPhase(row(), online(), extra()));
   const name = () => str(n()?.name);
-  const machine = (): Machine => ({ name: name() || "this machine", os: str(n()?.os), here: !!props.here, ...macOf(row()) });
+  const machine = (): Machine => ({ name: name() || t("jobs.cua.thisMachine"), os: str(n()?.os), here: !!props.here, ...macOf(row()) });
   const head = createMemo(() => phaseHead(phase(), name(), !!props.here));
   const line = () => {
     const p = phase();
-    if (p === "driver_error") return plainWords(driverError(row()), DRIVER_FALLBACK);
+    if (p === "driver_error") return plainWords(driverError(row()), DRIVER_FALLBACK());
     return phaseLine(p, name());
   };
   const live = () => !props.readOnly;
@@ -96,14 +98,14 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
         name: r.name,
         says: r.says,
         how: true,
-        detail: [r.asked ? ASKED_LINE : "", r.detail].filter(Boolean).join(". ") || undefined,
+        detail: (r.asked && r.detail ? t("jobs.cua.askedWith", { detail: r.detail }) : r.asked ? ASKED_LINE() : r.detail) || undefined,
         why: said && said.state === stateOf(r.id) ? said.why : undefined,
         onPress:
           r.press && live() && online()
             ? () => {
                 const kind = r.press!;
                 const was = stateOf(r.id);
-                const fallback = kind === "node.cua_permission_open" ? "Couldn't open System Settings" : "Couldn't ask for access";
+                const fallback = kind === "node.cua_permission_open" ? t("jobs.cua.notOpened") : t("jobs.cua.notAsked");
                 const say = (why: string) =>
                   setRowWhy((had) => {
                     const next = new Map(had);
@@ -130,7 +132,7 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
   };
   const lead = () => (live() ? accessLead(shown().filter((r) => rows().some((x) => x.id === r.id && x.onPress)), machine(), str((n()?.computer_use as Row | undefined)?.host_app_name)) : "");
   // Said once to a screen reader as it changes (CU 9.2): the title, and each row's name and word.
-  const said = () => [head().title, ...shownRows().map((r) => `${r.name}: ${r.says.word}`)].join(". ");
+  const said = () => [head().title, ...shownRows().map((r) => t("jobs.cua.rowSaid", { name: r.name, word: r.says.word }))].reduce((before, after) => t("jobs.cua.saidNext", { before, after }));
 
   // ── The one action, by phase ──
   const [why, setWhy] = createSignal("", { ownedWrite: true });
@@ -146,7 +148,7 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
       () => (setWhy(fallback), false),
     );
   };
-  const turnOn = () => act("node.cua_configure", { node: str(props.node), enabled: true }, "Not turned on");
+  const turnOn = () => act("node.cua_configure", { node: str(props.node), enabled: true }, t("jobs.cua.notTurnedOn"));
   // Restart reads "Restarting" until the machine says it started again (its generation) or the phase moves on (CU
   // 8.3, 10.5), or for at most the pill's own 15 seconds.
   let restarted: (() => void) | null = null;
@@ -161,19 +163,20 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
   );
   onCleanup(() => restarted?.());
   const restart = () =>
-    act("node.cua_restart", { node: str(props.node) }, "Not restarted").then((ok) =>
+    act("node.cua_restart", { node: str(props.node) }, t("jobs.cua.notRestarted")).then((ok) =>
       ok ? new Promise<void>((done) => (restarted = done)) : undefined,
     );
+  const notSent = () => t("jobs.cua.notSent");
   const tryAgain = () => {
     const t = str(props.thread);
     if (!t) return;
     setWhy("");
     return answerOf("thread.send", { thread: t, text: TRY_AGAIN_TEXT }).then(
       (a) => {
-        if (!a.ok) return void setWhy(plainWords(reasonOf(a), "Not sent"));
+        if (!a.ok) return void setWhy(plainWords(reasonOf(a), notSent()));
         props.onTriedAgain?.();
       },
-      () => setWhy("Not sent"),
+      () => setWhy(notSent()),
     );
   };
   const settingsLink = () => !!str(props.node) && phase() !== "unknown";
@@ -234,10 +237,10 @@ export function CuaAccessPanel(props: CuaAccessPanelProps): JSX.Element {
           <p class={phase() === "driver_error" ? "cua-ap-l why" : "cua-ap-l"}>{line()}</p>
         </Show>
         <Show when={shownRows().length > 0}>
-          <PermissionList class="cua-ap-perms" label={`Computer use permissions on ${machine().name}`} lead={lead()} items={shownRows()} />
+          <PermissionList class="cua-ap-perms" label={t("jobs.cua.permissionsOn", { machine: machine().name })} lead={lead()} items={shownRows()} />
         </Show>
         <Show when={phase() === "restart"}>
-          <p class="cua-ap-l">{RESTART_LINE}</p>
+          <p class="cua-ap-l">{RESTART_LINE()}</p>
         </Show>
         <Show when={live() && (phase() === "off" || phase() === "restart" || phase() === "driver_error" || (phase() === "ready" && props.mode === "recovery" && !!str(props.thread)))}>
           <div class="cua-ap-acts">

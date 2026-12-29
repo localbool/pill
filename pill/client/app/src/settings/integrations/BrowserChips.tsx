@@ -9,6 +9,8 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import { browserChoices, shownBrowsers } from "./browserPick";
 import type { BrowserOption } from "./browserPick";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 let seq = 0;
 
@@ -52,7 +54,7 @@ export function BrowserChips(props: { x: BrowserPicking }): JSX.Element {
   return (
     <div class="um-int-f" data-k="browser">
       <span class="um-int-k" id={kid}>
-        Browser
+        {t("settingsInline.profile.browser")}
       </span>
       <div class="um-int-chips" role="radiogroup" aria-labelledby={kid} data-wait={props.x.detected ? undefined : ""} ref={(el) => (group = el)} onKeyDown={keys}>
         <For each={shown()} keyed={(o) => o.id}>
@@ -68,16 +70,16 @@ export function BrowserChips(props: { x: BrowserPicking }): JSX.Element {
             >
               {o().name}
               <Show when={props.x.connected.includes(o().id)}>
-                <span class="um-int-chip-s">Added</span>
+                <span class="um-int-chip-s">{t("settingsInline.nodeSpotlightModel.added")}</span>
               </Show>
             </button>
           )}
         </For>
       </div>
-      <Show when={missing()}>{(name) => <p class="u-field-h">{`${name()} was not found on ${props.x.machine}.`}</p>}</Show>
+      <Show when={missing()}>{(name) => <p class="u-field-h">{t("settingsInline.browserChips.wasNotFound", { name: name(), machine: props.x.machine })}</p>}</Show>
       <Show when={rest()}>
         <button type="button" class="um-int-chips-more" aria-expanded={more() ? "true" : "false"} onClick={() => setMore((m) => !m)}>
-          {more() ? "Fewer browsers" : "Other browsers"}
+          {more() ? t("settingsInline.browserChips.fewerBrowsers") : t("settingsInline.catalog.otherBrowsers")}
           <Ic i="i-chev" class="u-ic" />
         </button>
       </Show>

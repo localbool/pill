@@ -297,7 +297,8 @@ pub fn find<'a>(specs: &'a [StockViewSpec], template_id: &str) -> Option<&'a Sto
 /// Each spec's id, version, label, icon and slots as the record holds a
 /// View's; its bundle at most 2 MiB and passed by the publish linter
 /// ([`SidebarPages::check_bundle_with_slots`], its `pill.contract` calls
-/// held to its own slots); its sample JSON; and each template once.
+/// held to its own slots, under the kit every hub offers); its sample JSON;
+/// and each template once.
 pub fn validate_stock_views(specs: &[StockViewSpec]) -> Result<(), String> {
     let mut problems = Vec::new();
     let mut seen = HashMap::new();
@@ -325,7 +326,7 @@ pub fn validate_stock_views(specs: &[StockViewSpec]) -> Result<(), String> {
         }
         // Its `pill.contract` calls name only the slots it declares.
         let names: Vec<&str> = spec.contracts.iter().map(|slot| slot.slot).collect();
-        match SidebarPages::check_bundle_with_slots(spec.html, (!names.is_empty()).then_some(names.as_slice())) {
+        match SidebarPages::check_bundle_with_slots(spec.html, (!names.is_empty()).then_some(names.as_slice()), pill_proto::SIDEBAR_PAGE_KIT_LEAST) {
             Ok(blob) if blob != bundle_sha256(spec) => say("its bundle hashes otherwise than the hub keeps it".into()),
             Ok(_) => {}
             Err(lint) => say(format!("its bundle fails the publish linter:\n{lint}")),

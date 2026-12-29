@@ -190,6 +190,12 @@ pub struct Refusal {
 #[path = "remote_cua.rs"]
 mod remote_cua;
 
+/// When each machine was last seen ([`node_seen`]): a child of this module,
+/// so it reads the nodes as they stand.
+#[path = "node_seen.rs"]
+mod node_seen;
+pub use node_seen::WeakNodes;
+
 struct Inner {
     keys: Arc<Keys>,
     transcripts: Transcripts,
@@ -226,6 +232,8 @@ struct Inner {
     /// read, without the lock on `now`, so a node streaming frames is
     /// heard even when it sends no heartbeat between them.
     heard: Mutex<HashMap<NodeId, Arc<AtomicI64>>>,
+    /// When each machine was last seen, as the record is told it.
+    seen: node_seen::Seen,
     /// The features each sandbox link connected now said (in common with
     /// the hub's), by its connection: a link is never in `now`, so what it
     /// does is read here ([`Nodes::says`]).
@@ -1844,6 +1852,7 @@ impl Nodes {
                 refused: Mutex::new(VecDeque::new()),
                 refusals: AtomicU64::new(0),
                 heard: Mutex::new(HashMap::new()),
+                seen: node_seen::Seen::default(),
                 link_features: Mutex::new(HashMap::new()),
                 unread: AtomicU64::new(0),
                 foreign_link_frames: AtomicU64::new(0),
@@ -3496,6 +3505,13 @@ impl Inner {
             }
             _ => None,
         };
+        // Whether it is a machine a device may run on ([`Inner::seen`]), as
+        // its row says and never by its own word alone: a sandbox that left
+        // that out of its hello is none. `None` where the row was not read.
+        let machine = match &row {
+            Some(Ok(row)) => Some(row.as_ref().is_some_and(pill_proto::Node::is_machine) && hello.sandbox.is_none()),
+            _ => hello.sandbox.is_some().then_some(false),
+        };
         // Bounded: a node that stops reading is cut off, not let grow the
         // hub without end.
         let (line, rx) = self.outbox.line();
@@ -3609,6 +3625,7 @@ impl Inner {
         // place of the newer one's: its version among the grants and what
         // it carries among the settings neither. Its own end is heard
         // below. What it said it can do, where it was shown.
+        let mut came = None;
         let shown: Option<Vec<String>> = {
             let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let present = self.outbox.connection(&node) == Some(conn);
@@ -3660,6 +3677,17 @@ impl Inner {
                     now.welcome_bytes = bytes;
                     now.welcome_us = welcome_us;
                 });
+                // Known as a machine from here on. One that is none (a
+                // sandbox, a server an agent made) is let go of, should it
+                // have been taken for one before it said so; one whose row
+                // was not read stays what it was known to be.
+                if noted {
+                    match machine {
+                        Some(true) => came = self.seen.came(&node, at),
+                        Some(false) => self.seen.forget(&node),
+                        None => came = self.seen.saw(&node, at, true),
+                    }
+                }
                 // Its terminals' viewers hear it is back, outside the nodes'
                 // lock.
                 if let Some(features) = &terminal_features {
@@ -3668,6 +3696,7 @@ impl Inner {
                 terminal_features.unwrap_or_default()
             })
         };
+        self.write_seen(came);
         #[cfg(test)]
         {
             let pause = self.after_shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
@@ -4695,7 +4724,7 @@ impl Inner {
     /// `NodeDown` as the same going away, its time away counted from the
     /// last.
     fn went_away(&self, node: &NodeId) {
-        let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.outbox.holds_line(node) {
             return;
         }
@@ -4731,6 +4760,9 @@ impl Inner {
             }
         }
         let _ = self.runner.send(Msg::NodeDown { node: node.clone(), at });
+        let left = was_shown.then(|| self.seen.saw(node, at, true)).flatten();
+        drop(noting);
+        self.write_seen(left);
     }
 
     /// `node` listens for no sign-in's return any more
@@ -5592,6 +5624,7 @@ impl Inner {
                     now.heartbeat_read = Some(at);
                     now.heartbeat = Some(beat);
                 });
+                self.write_seen(self.seen.saw(node, at, false));
             }
             // Only a node that said it runs one speaks of its Isolated VM.
             NodeFrame::UpdateState(report) => {

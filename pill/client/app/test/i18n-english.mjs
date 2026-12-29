@@ -1,11 +1,21 @@
-// A source as it reads in English: every `t("shell.side.move", { name: name() })` in it as the words that key says,
-// written as they were before they had one (`` `Move ${name()}` ``; `title="Move"`; `<span>Move</span>`). A test that
-// holds a screen's source to its words reads it through here, so it holds the key and the English catalog both: another
-// key, or another word under it, and the words it looks for are not there.
+// A source as it reads in English, for the tests that read what a screen is written to say. A screen says its words by key
+// (`t("settings.reach.projects")`); `asEnglish(text)` puts each one's English where the key stands, as the file would be
+// written with no catalog:
+//
+//   name={t("settings.reach.projects")}                     name="Projects"
+//   t("shell.side.move", { name: name() })                  `Move ${name()}`
+//   t(on ? "a.b" : "a.c")                                   on ? "B" : "C"
+//   get label() { return t("settings.places.kind"); }       get label() { return "Kind"; }
+//   localeNow() === "en" ? `a ${what}` : what               `a ${what}`
+//   find="Projects" name={t("settings.reach.projects")}     name="Projects"
+//
+// So a test holds the key and the English catalog both: another key, or another word under it, and the words it looks for
+// are not there; a key renamed or moved to another catalog breaks none.
 
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const EN = resolve(dirname(fileURLToPath(import.meta.url)), "../src/i18n/catalogs/en");
 
@@ -22,90 +32,146 @@ export function englishWords() {
   return held;
 }
 
-/** Where the string or template opening at `at` ends, a template's own `${…}` passed over with what is in them. */
-function ends(text, at) {
-  const c = text[at];
-  let i = at + 1;
-  for (; i < text.length && text[i] !== c; i++) {
-    if (text[i] === "\\") i++;
-    else if (c === "`" && text[i] === "$" && text[i + 1] === "{") {
-      i = closes(text, i + 1);
-      if (i < 0) return -1;
-    }
-  }
-  return i;
-}
-
-/** Where the bracket at `open` closes, strings and templates passed over; -1 where it does not. */
-function closes(text, open) {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    const c = text[i];
-    if ("\"'`".includes(c)) {
-      i = ends(text, i);
-      if (i < 0) return -1;
-    } else if ("([{".includes(c)) depth++;
-    else if (")]}".includes(c) && --depth === 0) return i;
-  }
-  return -1;
-}
-
-/** `{ name: name(), n: String(n) }` as `{ name: "name()", n: "n" }`: each value's code, a number said as a string as the number. */
-function params(code) {
-  const out = {};
-  const inner = code.trim().replace(/^\{|\}$/g, "");
-  let from = 0;
-  const take = (part) => {
-    const m = /^\s*(\w+)\s*(?::([\s\S]*))?$/.exec(part);
-    if (!m) return;
-    const value = (m[2] ?? m[1]).trim();
-    out[m[1]] = value.startsWith("String(") && closes(value, 6) === value.length - 1 ? value.slice(7, -1) : value;
-  };
-  for (let i = 0; i < inner.length; i++) {
-    if ("([{\"'`".includes(inner[i])) i = "([{".includes(inner[i]) ? closes(inner, i) : ends(inner, i);
-    else if (inner[i] === ",") (take(inner.slice(from, i)), (from = i + 1));
-    if (i < 0) break;
-  }
-  take(inner.slice(from));
-  return out;
-}
-
 /** The secret form's own ways of saying a word (`secret-form/say.ts`, `early.ts`): `say("band.to")`, its key with no namespace. */
 export const SECRET_FORM = { say: "secretForm", sayVault: "vault" };
 
-/** Marks round a word put in here, so only those are written as they stood in the markup, never a string that was there. */
-const IN = "\u0001";
+const PLAIN = { nameComma: '", "', factComma: '", "', notFound: '"Not found"', colon: '": "', semicolon: '"; "' };
+/** The helpers of Settings that say a word, each from its own file (a screen may have a `said` of its own). */
+const HELPERS = { said: "findWords", asPart: "Within", nameComma: "commas", factComma: "commas", colon: "commas", semicolon: "commas", notFound: "shared", sentences: "commas" };
+const isCall = (n, name) => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name;
+/** A number given as text (`String(n)`), which a sentence holds as it would the number. */
+const asText = (n) => (isCall(n, "String") && n.arguments.length === 1 ? n.arguments[0] : n);
 
+/** For `asEnglish`: words with values as markup holds them (`Open {name()}`, not `` {`Open ${name()}`} ``), and a getter that only says a word as the property it stands for (`label: "Kind"`). */
+export const AS_MARKUP = { markup: true };
+
+const done = new Map();
 /**
- * `text` with its keys said in English, one chosen where it is said too (`t(on ? "a.b" : "a.c")` as `on ? "B" : "C"`).
+ * `text` (a .ts or .tsx file, or a piece of one) with the English for each key it says; one that says none is as it was.
  * `lookups`: a source's own functions that say the words of one namespace by their bare keys, each with that namespace;
  * with "" for one that is `t` by another name, taking whole keys.
  */
-export function asEnglish(text, lookups = {}) {
-  const words = englishWords();
-  const whole = (name, key) => (name === "t" || lookups[name] === "" ? key : `${lookups[name]}.${key}`);
-  const said = (source) => {
-    let out = "";
-    let from = 0;
-    for (const m of source.matchAll(new RegExp(`(?<![\\w.$])(${["t", ...Object.keys(lookups)].join("|")})\\(`, "g"))) {
-      if (m.index < from) continue;
-      const end = closes(source, m.index + m[1].length);
-      if (end < 0) continue;
-      const inner = source.slice(m.index + m[0].length, end);
-      const arg = /^\s*(?:([^,]*?)\s*\?\s*"([a-z][\w.]*)"\s*:\s*)?"([a-z][\w.]*)"\s*(?:,([\s\S]*))?$/.exec(inner);
-      const keys = arg && (arg[2] ? [arg[2], arg[3]] : [arg[3]]).map((k) => whole(m[1], k));
-      if (!keys?.every((k) => words.has(k))) continue;
-      const rest = (arg[4] ?? "").trim().replace(/,$/, "");
-      const given = rest ? params(said(rest).replaceAll(IN, "")) : null;
-      const each = keys.map((k) => (given ? `\`${words.get(k).replace(/\{(\w+)\}/g, (all, p) => (p in given ? `\${${given[p]}}` : all))}\`` : `${IN}${JSON.stringify(words.get(k))}${IN}`));
-      out += source.slice(from, m.index) + (arg[2] ? `${arg[1]} ? ${each[0]} : ${each[1]}` : each[0]);
-      from = end + 1;
-    }
-    return out + source.slice(from);
+export function asEnglish(text, lookups = {}, { markup = false } = {}) {
+  const says = { t: "", ...lookups };
+  if (!new RegExp(`(?<![\\w.$])(?:${Object.keys(says).join("|")})\\(`).test(text) && !/from "[^"]*\/(?:i18n\/(?:t|current)|findWords|Within|commas|shared)";/.test(text)) return text;
+  const key = `${markup}${JSON.stringify(lookups)}${text}`;
+  if (!done.has(key)) done.set(key, worded(text, says, markup));
+  return done.get(key);
+}
+
+/** `text` parsed as markup or, where that misreads it (a plain `.ts` file's `<T>(x) => x` is no tag), as what it is: the reading with fewer faults. */
+function parsed(text) {
+  const as = (name, kind) => ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true, kind);
+  const markup = as("a.tsx", ts.ScriptKind.TSX);
+  if (!markup.parseDiagnostics.length) return markup;
+  const plain = as("a.ts", ts.ScriptKind.TS);
+  return plain.parseDiagnostics.length < markup.parseDiagnostics.length ? plain : markup;
+}
+
+function worded(text, says, markup) {
+  const WORDS = englishWords();
+  const whole = (call, key) => (says[call.expression.text] ? `${says[call.expression.text]}.${key}` : key);
+  /** A call that says a word by its key: `t`, or one of `lookups`. */
+  const isSaid = (n) => ts.isCallExpression(n) && ts.isIdentifier(n.expression) && Object.hasOwn(says, n.expression.text);
+  const tree = parsed(text);
+  const edits = [];
+  const here = new Set();
+  for (const n of tree.statements)
+    if (ts.isImportDeclaration(n) && n.importClause?.namedBindings && ts.isNamedImports(n.importClause.namedBindings))
+      for (const { name } of n.importClause.namedBindings.elements) if (HELPERS[name.text] && n.moduleSpecifier.text.endsWith(`/${HELPERS[name.text]}`)) here.add(name.text);
+  /** The code of `n` with the edits inside it made. */
+  const code = (n) => {
+    const from = edits.length;
+    visit(n);
+    const mine = edits.splice(from);
+    return apply(text, mine, n.getStart(), n.getEnd());
   };
-  return said(text)
-    .replace(/^import "(?:\.\.?\/)+i18n\/catalogs\/en\/\w+";\n|^import \{ t(?: as \w+)? \} from "(?:\.\.?\/)+i18n\/t";\n/gm, "")
-    .replace(/=\{\u0001("[^"\\{}<>]*")\u0001\}/g, "=$1")
-    .replace(/(?<=[>}]\s*)\{\u0001"([^"\\{}<>]*)"\u0001\}(?=\s*[<{])/g, "$1")
-    .replaceAll(IN, "");
+  const literal = (words, params) => {
+    if (words === undefined) return null;
+    if (!params) return JSON.stringify(words);
+    const given = new Map(params.properties.filter((p) => p.name).map((p) => [p.name.text, ts.isShorthandPropertyAssignment(p) ? p.name.text : ((said) => (markup ? said.replace(/!$/, "") : said))(code(asText(p.initializer)))]));
+    const whole = /^\{(\w+)\}$/.exec(words);
+    if (whole && given.has(whole[1])) return given.get(whole[1]);
+    return `\`${words.replace(/[`\\]/g, "\\$&").replace(/\{(\w+)\}/g, (all, name) => {
+      const said = given.get(name);
+      if (said === undefined) return all;
+      const plain = /^"((?:[^"\\]|\\.)*)"$/.exec(said);
+      return plain ? plain[1] : `\${${said}}`;
+    })}\``;
+  };
+  /** The English of a call of `t`, as code; null where its key is not written there. */
+  const say = (call) => {
+    const [key, params] = call.arguments;
+    if (!key || (params && !ts.isObjectLiteralExpression(params))) return null;
+    const of = (k) => {
+      if (ts.isParenthesizedExpression(k)) return of(k.expression);
+      if (ts.isStringLiteralLike(k)) return literal(WORDS.get(whole(call, k.text)), params);
+      if (!ts.isConditionalExpression(k)) return null;
+      const [yes, no] = [of(k.whenTrue), of(k.whenFalse)];
+      return yes === null || no === null ? null : `${code(k.condition)} ? ${yes} : ${no}`;
+    };
+    return of(key);
+  };
+  const put = (n, words) => void edits.push([n.getStart(), n.getEnd(), words]);
+  function visit(n) {
+    // The screen's own way to a language is no part of what it says.
+    if (ts.isImportDeclaration(n) && /\/i18n\/(?:catalogs\/en\/\w+|t)$/.test(n.moduleSpecifier.text)) return void edits.push([n.getStart(), n.getEnd() + 1, ""]);
+    if (markup && ts.isGetAccessorDeclaration(n) && n.body?.statements.length === 1 && ts.isReturnStatement(n.body.statements[0]) && n.body.statements[0].expression && ts.isObjectLiteralExpression(n.parent)) {
+      const words = n.body.statements[0].expression;
+      if (isSaid(words) && code(words) !== words.getText()) return put(n, `${n.name.getText()}: ${code(words)}`);
+    }
+    if (ts.isJsxAttribute(n) && n.name.text === "find") {
+      // The English a row is found by, given beside its name: said once.
+      const name = n.parent.properties.find((p) => ts.isJsxAttribute(p) && p.name.text === "name");
+      if (name && n.initializer && code(n.initializer) === code(name.initializer)) return void edits.push([n.getStart(), name.getStart() > n.getEnd() ? n.getEnd() + /^\s*/.exec(text.slice(n.getEnd()))[0].length : n.getEnd(), ""]);
+    }
+    if (ts.isJsxExpression(n) && n.expression) {
+      const said = code(n.expression);
+      const plain = /^"((?:[^"\\]|\\.)*)"$/.exec(said);
+      if (plain && !ts.isStringLiteralLike(n.expression)) {
+        const words = JSON.parse(said);
+        if (ts.isJsxAttribute(n.parent)) return put(n, words.includes('"') ? `{${said}}` : `"${words}"`);
+        return put(n, /[{}<>]/.test(words) ? `{${said}}` : words);
+      }
+      if (markup && !ts.isJsxAttribute(n.parent) && isSaid(n.expression) && /^`[^`]*`$/.test(said)) return put(n, said.slice(1, -1).replace(/\$\{/g, "{"));
+      return put(n, text.slice(n.getStart(), n.expression.getStart()) + said + text.slice(n.expression.getEnd(), n.getEnd()));
+    }
+    // What is said one way in English and another in a language that writes it so.
+    if (ts.isConditionalExpression(n) && n.condition.getText() === 'localeNow() === "en"') return put(n, code(n.whenTrue));
+    // Words looked up by their own English, which is what is said there.
+    if (ts.isConditionalExpression(n) && /^Object\.hasOwn\(/.test(n.condition.getText()) && isSaid(n.whenTrue)) return put(n, code(n.whenFalse));
+    if (isSaid(n)) {
+      const said = say(n);
+      // One key or another is a choice of words: in brackets where it is part of something longer.
+      const bare = ts.isConditionalExpression(n.arguments[0] ?? n) && (ts.isArrowFunction(n.parent) || ts.isBinaryExpression(n.parent) || ts.isPropertyAccessExpression(n.parent));
+      if (said !== null) return put(n, bare ? `(${said})` : said);
+    }
+    if (here.has("said") && isCall(n, "said") && n.arguments.length === 1) return put(n, code(n.arguments[0]));
+    if (here.has("asPart") && isCall(n, "asPart")) return put(n, code(n.arguments[0]));
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && !n.arguments.length && here.has(n.expression.text) && PLAIN[n.expression.text]) return put(n, PLAIN[n.expression.text]);
+    if (ts.isTemplateSpan(n) && ts.isCallExpression(n.expression) && ts.isIdentifier(n.expression.expression) && here.has(n.expression.expression.text) && PLAIN[n.expression.expression.text])
+      return void edits.push([n.expression.getStart() - 2, n.expression.getEnd() + 1, JSON.parse(PLAIN[n.expression.expression.text])]);
+    if (here.has("sentences") && isCall(n, "sentences")) {
+      const [first, then] = n.arguments.map(code);
+      return put(n, `\`\${${/^[\w.()]+$/.test(first) ? first : `(${first})`}.replace(/\\.$/, "")}. \${${then}}\``);
+    }
+    // A refusal's words, asked for as they are said.
+    if ((isCall(n, "useAct") || isCall(n, "rowWrite")) && n.arguments[0] && ts.isArrowFunction(n.arguments[0]) && isSaid(n.arguments[0].body)) {
+      put(n.arguments[0], code(n.arguments[0].body));
+      return void n.arguments.slice(1).forEach(visit);
+    }
+    ts.forEachChild(n, visit);
+  }
+  visit(tree);
+  return apply(text, edits, 0, text.length);
+}
+
+function apply(text, edits, from, to) {
+  let out = "";
+  let at = from;
+  for (const [start, end, words] of [...edits].sort((a, b) => a[0] - b[0])) {
+    out += text.slice(at, start) + words;
+    at = end;
+  }
+  return out + text.slice(at, to);
 }

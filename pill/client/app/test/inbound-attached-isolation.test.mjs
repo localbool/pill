@@ -144,7 +144,7 @@ test("Composer: every queued row's words, title, labels, menu, dictated mark and
   assert.equal(c.match(/dictatedText\(str\(m\(\)\.text\), mayCarryBrief\(m\(\)\), mayCarryAttached\(m\(\)\), mayCarryDictated\(m\(\)\)\)/g)?.length, 1);
   assert.equal(c.match(/dictatedText\(str\(m\(\)\.text\)/g)?.length, 1);
   assert.match(c, /const editable = \(m: Row\) => m\.local !== true && m\.carries !== true && !\(mayCarryAttached\(m\) && readAttached\(str\(m\.text\)\)\);/);
-  assert.equal(c.match(/<Show when=\{editable\(m\(\)\)\}>\s*<(?:MenuItem class="mi" value="edit"|button type="button" class="qb" aria-label="Edit in the composer")/g)?.length, 2, "both Edits: the desktop's button, the phone's menu");
+  assert.equal(c.match(/<Show when=\{editable\(m\(\)\)\}>\s*<(?:MenuItem class="mi" value="edit"|button type="button" class="qb" aria-label=\{t\("composer\.box\.editHere"\)\})/g)?.length, 2, "both Edits: the desktop's button, the phone's menu");
   assert.doesNotMatch(c, /<Show when=\{!readAttached\(str\(m\(\)\.text\)\)\}>/);
 });
 

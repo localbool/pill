@@ -4,6 +4,8 @@ import { createSignal, onCleanup } from "solid-js";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 let tips = 0;
 /** An id for a tip or a label, unique in the page. */
@@ -38,7 +40,7 @@ export function Help(props: { id: string; label: string; children: JSX.Element; 
   onCleanup(stay);
   return (
     <Popover open={open()} onOpenChange={(o: boolean) => (setHovered(false), stay(), setOpen(o))}>
-      <PopoverTrigger class={props.class ? `inf ${props.class[0]}` : "inf"} aria-label={`${props.label} help`} aria-describedby={open() ? props.id : undefined} data-open={open() ? "" : undefined} onPointerEnter={enter} onPointerLeave={leave}>
+      <PopoverTrigger class={props.class ? `inf ${props.class[0]}` : "inf"} aria-label={t("fleet.tip.help", { label: props.label })} aria-describedby={open() ? props.id : undefined} data-open={open() ? "" : undefined} onPointerEnter={enter} onPointerLeave={leave}>
         <Ic i="i-tip" />
       </PopoverTrigger>
       <PopoverContent class={props.class ? `tipp upop ${props.class[1]}` : "tipp upop"} id={props.id} initialFocus={hovered() ? "none" : "auto"} side={props.side ?? "bottom"} align="start" sideOffset={6} collisionPadding={8} aria-label={props.label} onPointerEnter={(e: PointerEvent) => e.pointerType === "mouse" && stay()} onPointerLeave={leave}>

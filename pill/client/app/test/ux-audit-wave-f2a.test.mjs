@@ -103,7 +103,7 @@ test("UX-30: the live strip's Stop beside a running command is only where the th
   assert.ok(gate > 0 && button > gate, "its button sits under <Show when={props.stop}>");
   assert.equal((arun.match(/<button/g) ?? []).length, 1, "one button in the row");
   // Stopped from the composer: words, quiet, a status and no second button.
-  assert.match(arun, /fallback=\{\s*<Show when=\{props\.stopping\}>\s*<span class="q" role="status">\s*Stopping\s*<\/span>/);
+  assert.match(arun, /fallback=\{\s*<Show when=\{props\.stopping\}>\s*<span class="q" role="status">\s*\{t\("thread\.pane\.stopping"\)\}\s*<\/span>/);
   // The Live strip is given `stop` as "no composer".
   assert.match(src, /<Live [^>]*stop=\{!messageable\(\)\}/);
 });

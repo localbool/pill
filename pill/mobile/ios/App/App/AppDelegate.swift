@@ -200,21 +200,13 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         latest = end
         DispatchQueue.main.asyncAfter(deadline: .now() + BackgroundSync.pushFor, execute: end)
         if catchesUp { NotificationCenter.default.post(name: BackgroundSync.wake, object: nil) }
-        if let badge = dismiss?.badge { setBadge(badge) }
+        if let badge = dismiss?.badge { UNUserNotificationCenter.current().setBadgeCount(badge) }
         guard let collapseId = dismiss?.collapseId else {
             if !catchesUp { finish() }
             return
         }
         DeliveredNotifications.remove(collapseId: collapseId) {
             if !catchesUp { DispatchQueue.main.async(execute: finish) }
-        }
-    }
-
-    private func setBadge(_ badge: Int) {
-        if #available(iOS 17.0, *) {
-            UNUserNotificationCenter.current().setBadgeCount(badge)
-        } else {
-            DispatchQueue.main.async { UIApplication.shared.applicationIconBadgeNumber = badge }
         }
     }
 }

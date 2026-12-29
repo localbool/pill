@@ -5,9 +5,11 @@
 
 import { copyText, copyWhenReady } from "../clipboard";
 import { sizeWords } from "../files/progress";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/terminal";
 import { TOAST_ACTION_MS } from "../kit/say";
 import type { ToastAction, ToastOptions } from "../kit/toastModel";
-import { CLIPBOARD_EMPTY, CLIPBOARD_TOO_LARGE, CLIPBOARD_UNAVAILABLE, reasonOf, wordOf } from "./reasons";
+import { CLIPBOARD_EMPTY, CLIPBOARD_TOO_LARGE, CLIPBOARD_UNAVAILABLE, both, reasonOf, wordOf } from "./reasons";
 
 /** The one toast of it. */
 export const CLIPBOARD_TOAST = "terminal-clipboard";
@@ -17,7 +19,8 @@ export const ASKING_MS = 150;
 /** How much was copied, never what: `14 lines · 1.2 KB`. */
 export function amountWords(text: string): string {
   const lines = text.replace(/\r?\n$/, "").split(/\r?\n/).length;
-  return `${lines.toLocaleString("en-US")} ${lines === 1 ? "line" : "lines"} \u00b7 ${sizeWords(new TextEncoder().encode(text).length)}`;
+  const size = sizeWords(new TextEncoder().encode(text).length);
+  return lines === 1 ? t("terminal.screen.amountOne", { size }) : t("terminal.screen.amountMany", { n: lines, size });
 }
 
 /** The terminal it was asked from. */
@@ -48,7 +51,7 @@ export function createGetClipboard(on: GetClipboardOptions) {
   const whenReady = on.copyWhenReady ?? copyWhenReady;
   let busy = false;
   const said = (text: string, subtitle: string, more: Partial<ToastOptions>, pastesInto = "") =>
-    on.toast({ id: CLIPBOARD_TOAST, text, subtitle, heard: `${text}, ${subtitle.replace(" \u00b7", ",")}`, ...more }, pastesInto);
+    on.toast({ id: CLIPBOARD_TOAST, text, subtitle, heard: [text, ...subtitle.split(" \u00b7 ")].reduce(both), ...more }, pastesInto);
 
   return {
     /** Asks `node`, in the press this runs in, for the terminal `from`: the one Paste pastes into, and no other. */
@@ -63,17 +66,17 @@ export function createGetClipboard(on: GetClipboardOptions) {
         const text = await reading;
         const amount = amountWords(text);
         // Looked at as it is offered and again as it is pressed: a line of it pasted elsewhere would run there.
-        const pasteIt = { label: "Paste", run: () => void (from.here() && from.paste(text)) };
+        const pasteIt = { label: t("terminal.screen.paste"), run: () => void (from.here() && from.paste(text)) };
         const offer = (title: string, more: Partial<ToastOptions>, first: ToastAction[] = []) => {
           const pastes = from.here();
           const actions = [...first, ...(pastes ? [pasteIt] : [])];
           said(title, amount, { ...more, ...(actions.length ? { actions } : {}) }, pastes ? from.key : "");
         };
-        const done = () => offer(`Copied from ${on.name(node)}`, { icon: "i-copy" });
+        const done = () => offer(t("terminal.screen.copiedFrom", { name: on.name(node) }), { icon: "i-copy" });
         if (copied) return done();
         // As sensitive as the first write was: it is the same words.
-        const again = () => void copy(text, false, true).then((ok) => (ok ? done() : offer("Clipboard blocked", { tone: "fault" })));
-        offer(`From ${on.name(node)}`, { icon: "i-copy" }, [{ label: "Copy", primary: true, keepOpen: true, run: again }]);
+        const again = () => void copy(text, false, true).then((ok) => (ok ? done() : offer(t("terminal.reason.clipboardBlocked"), { tone: "fault" })));
+        offer(t("terminal.screen.from", { name: on.name(node) }), { icon: "i-copy" }, [{ label: t("terminal.screen.copy"), primary: true, keepOpen: true, run: again }]);
       } catch (err) {
         const reason = reasonOf(err);
         if (reason.includes(CLIPBOARD_UNAVAILABLE)) on.unavailable(node);

@@ -29,9 +29,11 @@
 //! The original four providers each store exactly one live login:
 //!
 //! - **Claude Code** — credentials in `~/.claude/.credentials.json`
-//!   (`$CLAUDE_CONFIG_DIR` relocates the dir) or, on macOS, the Keychain item
-//!   `Claude Code-credentials`; the account identity (`oauthAccount`, `userID`)
-//!   lives in `~/.claude.json`.
+//!   or, on macOS, the Keychain item `Claude Code-credentials`; the account
+//!   identity (`oauthAccount`, `userID`) lives in `~/.claude.json`.
+//!   `$CLAUDE_CONFIG_DIR` relocates both, and Claude Code's settings the
+//!   credentials alone
+//!   ([`zeron_harness::claude::refresh_lock::login_store_over`]).
 //! - **Codex** — `$CODEX_HOME/auth.json` (default `~/.codex`): a ChatGPT OAuth
 //!   token set (identity inside the `id_token` JWT) or a raw API key.
 //! - **Cursor** — `~/.cursor/sdk/auth.json`: the Cursor SDK's credential store
@@ -93,6 +95,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use zeron_harness::claude::refresh_lock::LoginStore;
 use zeron_proto::{
     AgentAccount, AgentAccountWarning, AgentAccountsSnapshot, AgentAuthKind, AgentLoginMode,
     AgentLoginPoll, AgentLoginStart, AgentLoginStatus, AgentUsageWindow, CodexResetCredit,
@@ -196,9 +199,18 @@ enum IdentityLookup {
 pub struct AgentAccountsConfig {
     /// Engine data dir; slots live under `{data_dir}/agent-accounts/`.
     pub data_dir: PathBuf,
-    /// Claude config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`) — holds `.credentials.json`.
+    /// Claude config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`). The login is
+    /// in [`Self::claude_sign_in_dir`], which settings may put elsewhere.
     pub claude_config_dir: PathBuf,
-    /// Claude identity file (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`).
+    /// Where Claude Code keeps its login (`.credentials.json`) and holds its
+    /// refresh lock. `None` (production): this, the identity file and the
+    /// Keychain service are looked up at each use, by an administrator's
+    /// settings, its home's and this process's environment
+    /// ([`zeron_harness::claude::refresh_lock::login_store`]). Tests name one,
+    /// and are then told nothing of this machine's.
+    pub claude_sign_in_dir: Option<PathBuf>,
+    /// Claude identity file (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`),
+    /// where [`Self::claude_sign_in_dir`] is named.
     pub claude_config_file: PathBuf,
     /// Codex home (`$CODEX_HOME` or `~/.codex`) — holds `auth.json`.
     pub codex_home: PathBuf,
@@ -208,7 +220,8 @@ pub struct AgentAccountsConfig {
     pub cursor_sdk_auth_file: PathBuf,
     /// macOS Keychain service holding Claude Code's credentials, or `None`
     /// to use `.credentials.json` only (tests — a temp config must never
-    /// read or write the real login). See [`claude_keychain_service`].
+    /// read or write the real login). Its name is this one only where
+    /// [`Self::claude_sign_in_dir`] is named. See [`claude_keychain_service`].
     pub claude_keychain_service: Option<String>,
     /// Antigravity's `GEMINI_HOME` (`None`: unresolvable — no Antigravity row).
     pub antigravity_home: Option<PathBuf>,
@@ -234,8 +247,8 @@ pub struct AgentAccountsConfig {
 }
 
 impl AgentAccountsConfig {
-    /// Production resolution: `CLAUDE_CONFIG_DIR` relocates both the Claude config
-    /// json and the credentials file; `CODEX_HOME` relocates the Codex auth file.
+    /// Production resolution: `CODEX_HOME` relocates the Codex auth file; where
+    /// Claude's login is, is looked up at each use ([`Self::claude_store`]).
     pub fn detect(data_dir: &Path) -> Self {
         let env_dir = |name: &str| {
             std::env::var_os(name)
@@ -253,8 +266,9 @@ impl AgentAccountsConfig {
         Self {
             data_dir: data_dir.to_path_buf(),
             claude_keychain_service: keychain
-                .then(|| claude_keychain_service(claude_dir.as_deref())),
+                .then(|| claude_keychain_service(claude_dir.as_deref().and_then(Path::to_str))),
             claude_config_dir: claude_dir.unwrap_or_else(|| home_dir().join(".claude")),
+            claude_sign_in_dir: None,
             claude_config_file,
             codex_home: env_dir("CODEX_HOME").unwrap_or_else(|| home_dir().join(".codex")),
             cursor_sdk_auth_file: home_dir().join(".cursor").join("sdk").join("auth.json"),
@@ -281,6 +295,7 @@ impl AgentAccountsConfig {
         Self {
             data_dir: root.join("data"),
             claude_config_dir: root.join("claude"),
+            claude_sign_in_dir: Some(root.join("claude")),
             claude_config_file: root.join("claude.json"),
             codex_home: root.join("codex"),
             cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
@@ -296,8 +311,34 @@ impl AgentAccountsConfig {
         }
     }
 
+    /// Where Claude Code keeps its login now.
+    fn claude_store(&self) -> ClaudeStore {
+        self.claude_store_by(zeron_harness::claude::refresh_lock::login_store)
+    }
+
+    /// [`Self::claude_store`], as `found` says where no folder is named here.
+    fn claude_store_by(&self, found: impl FnOnce() -> LoginStore) -> ClaudeStore {
+        if let Some(dir) = &self.claude_sign_in_dir {
+            return ClaudeStore {
+                sign_in_dir: dir.clone(),
+                config_file: self.claude_config_file.clone(),
+                keychain_service: self.claude_keychain_service.clone(),
+            };
+        }
+        let found = found();
+        ClaudeStore {
+            keychain_service: self
+                .claude_keychain_service
+                .is_some()
+                .then(|| claude_keychain_service(found.named.as_deref())),
+            sign_in_dir: found.dir,
+            config_file: found.state_file,
+        }
+    }
+
+    #[cfg(test)]
     fn claude_creds_file(&self) -> PathBuf {
-        self.claude_config_dir.join(".credentials.json")
+        self.claude_store().creds_file()
     }
 
     fn codex_auth_file(&self) -> PathBuf {
@@ -319,6 +360,126 @@ impl AgentAccountsConfig {
     fn usage_cache_file(&self) -> PathBuf {
         self.root_dir().join("usage-cache.json")
     }
+}
+
+/// Where Claude Code keeps its login. Looked up once for what reads or
+/// replaces one, so that the account, its tokens and the lock are of one login
+/// though the settings change meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ClaudeStore {
+    /// Holds [`Self::creds_file`] and the refresh lock.
+    sign_in_dir: PathBuf,
+    /// Says which account the login is of.
+    config_file: PathBuf,
+    /// The macOS Keychain service that goes before the file, if any may.
+    keychain_service: Option<String>,
+}
+
+impl ClaudeStore {
+    fn creds_file(&self) -> PathBuf {
+        self.sign_in_dir.join(".credentials.json")
+    }
+
+    /// The account key of the login, by its identity alone.
+    fn account_key(&self) -> Option<String> {
+        claude_account_key(&read_json(&self.config_file)?)
+    }
+}
+
+/// The account key `cfg`, what is in Claude's identity file, names.
+fn claude_account_key(cfg: &serde_json::Value) -> Option<String> {
+    let oauth = cfg.get("oauthAccount")?;
+    str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
+}
+
+/// What is in Claude's identity file, to be merged into: nothing where there is
+/// none.
+///
+/// A parse failure on an EXISTING file means "don't touch it", not "start
+/// fresh" — writing only our identity fields would destroy the user's entire
+/// Claude config. Only a missing file may start from {}.
+fn read_claude_identity(
+    file: &Path,
+) -> Result<serde_json::Map<String, serde_json::Value>, EngineError> {
+    match read_json(file) {
+        Some(serde_json::Value::Object(map)) => Ok(map),
+        Some(_) => Err(EngineError::Other(format!(
+            "{} is not a JSON object — not switching.",
+            file.display()
+        ))),
+        None if file.exists() => Err(EngineError::Other(format!(
+            "{} exists but could not be parsed — not switching to avoid wiping it. Fix or \
+             remove the file and try again.",
+            file.display()
+        ))),
+        None => Ok(Default::default()),
+    }
+}
+
+/// Claude's identity file as it is, and beside it the same with `change` made,
+/// ready to `persist` over it: `None` where that changes nothing. Its folder is
+/// made where there is none.
+fn stage_claude_identity(
+    file: &Path,
+    change: impl Fn(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<
+    (
+        serde_json::Map<String, serde_json::Value>,
+        Option<tempfile::NamedTempFile>,
+    ),
+    EngineError,
+> {
+    let was = read_claude_identity(file)?;
+    let mut map = was.clone();
+    change(&mut map);
+    if map == was {
+        return Ok((was, None));
+    }
+    if let Some(dir) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|err| claude_identity_unwritable(file, &err))?;
+    }
+    let merged = serde_json::Value::Object(map).to_string();
+    // Atomic: Claude Code rewrites this file frequently — a torn write from
+    // our side must never be readable as "empty config".
+    let staged = stage_file_atomic(file, merged.as_bytes(), false)
+        .map_err(|err| claude_identity_unwritable(file, &err))?;
+    Ok((was, Some(staged)))
+}
+
+/// Put `staged` in place of Claude's identity file, `before` as it was then:
+/// made anew if Claude Code has written it since.
+fn commit_claude_identity(
+    file: &Path,
+    before: &serde_json::Map<String, serde_json::Value>,
+    staged: Option<tempfile::NamedTempFile>,
+    change: impl Fn(&mut serde_json::Map<String, serde_json::Value>),
+) -> Result<(), EngineError> {
+    let staged = if read_claude_identity(file)? == *before {
+        staged
+    } else {
+        stage_claude_identity(file, change)?.1
+    };
+    if let Some(staged) = staged {
+        staged
+            .persist(file)
+            .map_err(|err| claude_identity_unwritable(file, &err.error))?;
+    }
+    Ok(())
+}
+
+fn claude_identity_unwritable(file: &Path, err: &dyn std::fmt::Display) -> EngineError {
+    EngineError::Other(format!(
+        "Claude Code names its account in {}, which Pill couldn't write, so its account can't \
+         be changed here. Make that file and its folder writable, then try again. ({err})",
+        file.display()
+    ))
+}
+
+/// The store of the live Claude login, with Claude Code's own refresh lock on
+/// it: only through this is a login replaced ([`AgentAccounts::lock_claude`]).
+struct LockedClaude {
+    store: ClaudeStore,
+    _lock: zeron_harness::claude::refresh_lock::RefreshLock,
 }
 
 /// `dir` created (parents as needed) and itself made owner-only — 0700 on
@@ -346,13 +507,13 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 /// Claude Code's Keychain service name (2.1.x `CL()`): `Claude Code-credentials`,
-/// suffixed with the first 8 hex of sha256(config dir) when `CLAUDE_CONFIG_DIR`
-/// relocates the config — each config dir is its own login.
-fn claude_keychain_service(config_dir: Option<&Path>) -> String {
-    match config_dir {
+/// suffixed with the first 8 hex of sha256(the dir its login is in, by the very
+/// words that name it) where one is named — each such dir is its own login.
+fn claude_keychain_service(named: Option<&str>) -> String {
+    match named.filter(|dir| !dir.is_empty()) {
         None => "Claude Code-credentials".to_string(),
         Some(dir) => {
-            let digest = Sha256::digest(dir.to_string_lossy().as_bytes());
+            let digest = Sha256::digest(dir.as_bytes());
             format!(
                 "Claude Code-credentials-{}",
                 &crate::repos::hex(&digest)[..8]
@@ -784,6 +945,7 @@ impl Default for ProbeEndpoints {
 /// The live Claude credential read, cached briefly per identity (see
 /// [`AgentAccounts::read_claude_credentials_cached`]).
 struct CachedClaudeCredentials {
+    store: ClaudeStore,
     account_key: String,
     read: (Option<serde_json::Value>, Option<String>),
     at: Instant,
@@ -999,6 +1161,16 @@ impl AgentAccounts {
 
     /// Caller holds [`Inner::ops`].
     async fn list_locked(&self, force_usage: bool) -> Result<AgentAccountsSnapshot, EngineError> {
+        self.list_locked_of(force_usage, None).await
+    }
+
+    /// [`Self::list_locked`] by a caller that has locked `claude`, if any:
+    /// Claude's login is read there, wherever the settings now say it is.
+    async fn list_locked_of(
+        &self,
+        force_usage: bool,
+        claude: Option<&ClaudeStore>,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
         let mut warnings: Vec<AgentAccountWarning> = Vec::new();
         // Per agent, the live logins' account keys — one for single-login
         // agents, one per model provider for OpenCode / Pi.
@@ -1014,7 +1186,7 @@ impl AgentAccounts {
                 .insert(detected.account_key.clone());
         };
 
-        let (claude, claude_warning) = self.detect_claude().await;
+        let (claude, claude_warning) = self.detect_claude(claude).await;
         if let Some(message) = claude_warning {
             warnings.push(AgentAccountWarning {
                 harness: HarnessId::ClaudeCode,
@@ -1277,14 +1449,27 @@ impl AgentAccounts {
         // Claude: no CLI may be mid-refresh from here until the swap is
         // written — its rotated pair would be dropped, leaving the old
         // account's slot (snapshotted next) with a spent refresh token.
-        let _claude_lock = match harness {
-            HarnessId::ClaudeCode => Some(self.claude_refresh_lock().await?),
+        let claude = match harness {
+            HarnessId::ClaudeCode => Some(self.lock_claude().await?),
             _ => None,
         };
+        self.activate_locked(harness, account_id, claude.as_ref())
+            .await
+    }
+
+    /// Caller holds [`Inner::ops`], and `claude` for Claude Code. The login
+    /// saved first, compared and replaced is that store's throughout.
+    async fn activate_locked(
+        &self,
+        harness: HarnessId,
+        account_id: &str,
+        claude: Option<&LockedClaude>,
+    ) -> Result<AgentAccountsSnapshot, EngineError> {
+        let store = claude.map(|claude| &claude.store);
         // The pre-swap snapshot must hold the CURRENT tokens (the CLI may have
         // rotated its refresh token seconds ago) — never a cached read.
         *lock(&self.inner.claude_credentials) = None;
-        self.list_locked(false).await?;
+        self.list_locked_of(false, store).await?;
         let slot = self
             .read_slots(harness)
             .into_iter()
@@ -1296,8 +1481,9 @@ impl AgentAccounts {
             })?;
         match harness {
             HarnessId::ClaudeCode => {
-                let slot = self.revive_claude_slot(slot).await?;
-                self.activate_claude(&slot).await?
+                let claude = claude.expect("locked by the caller for Claude Code");
+                let slot = self.revive_claude_slot(slot, &claude.store).await?;
+                self.activate_claude(&slot, claude).await?
             }
             HarnessId::Codex => self.activate_codex(&slot)?,
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
@@ -1320,7 +1506,7 @@ impl AgentAccounts {
             }
         }
         *lock(&self.inner.claude_credentials) = None;
-        self.list_locked(false).await
+        self.list_locked_of(false, store).await
     }
 
     /// Point OpenCode's / Pi's entry for `key` at `slot`'s login, under the
@@ -1358,23 +1544,33 @@ impl AgentAccounts {
         })
     }
 
-    /// Claude Code's own refresh lock (see
-    /// [`zeron_harness::claude::refresh_lock`]), held while the live Claude
-    /// login is read and replaced.
-    async fn claude_refresh_lock(
-        &self,
-    ) -> Result<zeron_harness::claude::refresh_lock::RefreshLock, EngineError> {
-        zeron_harness::claude::refresh_lock::RefreshLock::acquire(
-            &self.inner.config.claude_config_dir,
-            CLAUDE_REFRESH_LOCK_WAIT,
-        )
-        .await
-        .map_err(|err| match err.kind() {
-            std::io::ErrorKind::WouldBlock => EngineError::Other(
-                "Claude Code is still saving a refreshed login — try again in a moment.".into(),
-            ),
-            _ => EngineError::Other(format!("Couldn't lock Claude Code's login: {err}")),
-        })
+    /// The live Claude login's store, with Claude Code's own refresh lock on it
+    /// (see [`zeron_harness::claude::refresh_lock`]), held while the login is
+    /// read and replaced.
+    ///
+    /// Only that store's: a CLI told of another folder has another login there.
+    /// Where the folder can't be written there is no lock, and nothing is
+    /// replaced: neither would its credentials file be, and a Keychain entry,
+    /// which could, would be replaced under a CLI that may be renewing it.
+    async fn lock_claude(&self) -> Result<LockedClaude, EngineError> {
+        use zeron_harness::claude::refresh_lock::{RefreshLock, is_unwritable};
+        let store = self.inner.config.claude_store();
+        match RefreshLock::acquire(&store.sign_in_dir, CLAUDE_REFRESH_LOCK_WAIT).await {
+            Ok(lock) => Ok(LockedClaude { store, _lock: lock }),
+            Err(err) => Err(EngineError::Other(match err.kind() {
+                std::io::ErrorKind::WouldBlock => {
+                    "Claude Code is still saving a refreshed login — try again in a moment.".into()
+                }
+                _ if is_unwritable(&err) => format!(
+                    "Claude Code keeps its login in {}, where Pill isn't allowed to write, so \
+                     its account can't be changed here. Make that folder writable, or have \
+                     whoever manages this machine's Claude Code settings do it, then try again. \
+                     ({err})",
+                    store.sign_in_dir.display()
+                ),
+                _ => format!("Couldn't lock Claude Code's login: {err}"),
+            })),
+        }
     }
 
     /// A saved Claude login about to become live, checked first. Its access
@@ -1383,8 +1579,12 @@ impl AgentAccounts {
     /// refused with a way out instead of installed, where the CLI's
     /// `invalid_grant` would wipe it: the user signed out of everything.
     /// A refresh that merely failed (offline, 5xx) still switches: the CLI
-    /// refreshes on its own once it can.
-    async fn revive_claude_slot(&self, slot: Slot) -> Result<Slot, EngineError> {
+    /// refreshes on its own once it can. `live` is the store it goes to.
+    async fn revive_claude_slot(
+        &self,
+        slot: Slot,
+        live: &ClaudeStore,
+    ) -> Result<Slot, EngineError> {
         let fresh_for = slot
             .credentials
             .get("claudeAiOauth")
@@ -1393,11 +1593,7 @@ impl AgentAccounts {
             .filter(|ms| *ms > 0)
             .map(|ms| ms - now_ms());
         if fresh_for.is_some_and(|ms| ms > 5 * 60_000)
-            || self
-                .live_account_key(HarnessId::ClaudeCode, None)
-                .await
-                .as_deref()
-                == Some(slot.account_key.as_str())
+            || live.account_key().as_deref() == Some(slot.account_key.as_str())
         {
             return Ok(slot);
         }
@@ -1414,59 +1610,94 @@ impl AgentAccounts {
         }
     }
 
-    async fn activate_claude(&self, slot: &Slot) -> Result<(), EngineError> {
+    async fn activate_claude(&self, slot: &Slot, claude: &LockedClaude) -> Result<(), EngineError> {
         // Slot owns the account login; live owns MCP/plugin OAuth that lives in
         // the same blob. A wholesale replace would restore stale (or empty)
         // mcpOAuth from the target snapshot and force every MCP to re-auth.
-        let (live, _) = self.read_claude_credentials().await;
-        let credentials = compose_claude_credentials(&slot.credentials, live.as_ref());
-        self.write_claude_credentials(&credentials).await?;
-        // Merge the identity back into ~/.claude.json — everything else (caches,
-        // project history, onboarding flags, mcpServers) is left untouched, which
-        // is all Claude Code needs to treat this as a fresh login.
-        //
-        // GUARD the merge: a parse failure on an EXISTING file means "don't touch
-        // it", not "start fresh" — writing only our identity fields would destroy
-        // the user's entire Claude config. Only a missing file may start from {}.
-        let file = &self.inner.config.claude_config_file;
-        let cfg = read_json(file);
-        if cfg.is_none() && file.exists() {
-            return Err(EngineError::Other(
-                "~/.claude.json exists but could not be parsed — not switching to avoid wiping \
-                 it. Fix or remove the file and try again."
-                    .into(),
-            ));
-        }
-        let mut merged = cfg.unwrap_or_else(|| serde_json::json!({}));
-        let map = merged.as_object_mut().ok_or_else(|| {
-            EngineError::Other("~/.claude.json is not a JSON object — not switching.".into())
-        })?;
+        let was = self.read_claude_credentials(&claude.store).await;
+        let credentials = compose_claude_credentials(&slot.credentials, was.0.as_ref());
         let (oauth_account, user_id) = match &slot.claude_config {
             Some(cc) => (cc.get("oauthAccount").cloned(), cc.get("userID").cloned()),
             None => (None, None),
         };
-        map.insert(
-            "oauthAccount".into(),
-            oauth_account.unwrap_or_else(|| {
-                serde_json::json!({
-                    "accountUuid": slot.account_key,
-                    "emailAddress": slot.profile.email,
-                    "organizationName": slot.profile.organization,
-                    "displayName": slot.profile.display_name,
-                })
-            }),
-        );
-        match user_id.filter(|v| v.is_string()) {
-            Some(user_id) => {
-                map.insert("userID".into(), user_id);
+        let oauth_account = oauth_account.unwrap_or_else(|| {
+            serde_json::json!({
+                "accountUuid": slot.account_key,
+                "emailAddress": slot.profile.email,
+                "organizationName": slot.profile.organization,
+                "displayName": slot.profile.display_name,
+            })
+        });
+        let user_id = user_id.filter(|v| v.is_string());
+        // Merge the identity back into ~/.claude.json — everything else (caches,
+        // project history, onboarding flags, mcpServers) is left untouched, which
+        // is all Claude Code needs to treat this as a fresh login.
+        self.replace_claude_login(claude, &was, Some(&credentials), |map| {
+            map.insert("oauthAccount".into(), oauth_account.clone());
+            match &user_id {
+                Some(user_id) => {
+                    map.insert("userID".into(), user_id.clone());
+                }
+                None => {
+                    map.remove("userID");
+                }
             }
-            None => {
-                map.remove("userID");
+        })
+        .await
+    }
+
+    /// Replace the login in `claude`'s store, `was` as it was read there, by
+    /// `credentials` (`None`: there are none to replace), and make `change` to
+    /// the identity file, which says whose it is. Both or neither: one
+    /// account's tokens under another's name are saved by the next list as
+    /// that other's, whose own are then lost.
+    ///
+    /// So the file is made ready first, which refuses where it can't be
+    /// written, and `was` is put back if it can't be replaced after all (it is
+    /// a mount of its own, or no longer parses).
+    async fn replace_claude_login(
+        &self,
+        claude: &LockedClaude,
+        was: &(Option<serde_json::Value>, Option<String>),
+        credentials: Option<&serde_json::Value>,
+        change: impl Fn(&mut serde_json::Map<String, serde_json::Value>) + Send + Sync,
+    ) -> Result<(), EngineError> {
+        let file = &claude.store.config_file;
+        let (before, staged) = stage_claude_identity(file, &change)?;
+        if let Some(credentials) = credentials {
+            self.write_claude_credentials(claude, credentials).await?;
+        }
+        let committed = commit_claude_identity(file, &before, staged, &change);
+        if committed.is_err()
+            && let Some(written) = credentials
+            && let Err(err) = self.restore_claude_credentials(claude, was, written).await
+        {
+            tracing::warn!(error = %err, "Claude login not put back after its identity file could not be written");
+        }
+        *lock(&self.inner.claude_credentials) = None;
+        committed
+    }
+
+    /// Undo [`Self::write_claude_credentials`] of `written` over `was`.
+    async fn restore_claude_credentials(
+        &self,
+        claude: &LockedClaude,
+        was: &(Option<serde_json::Value>, Option<String>),
+        written: &serde_json::Value,
+    ) -> Result<(), EngineError> {
+        match was {
+            (Some(was), None) => self.write_claude_credentials(claude, was).await,
+            (None, None) => self.remove_claude_credentials(claude).await,
+            // The Keychain never said what it held, so that can't be put back:
+            // signed out, rather than on another account than the one named.
+            (_, Some(_)) => {
+                let mut out = written.clone();
+                if let Some(map) = out.as_object_mut() {
+                    map.remove("claudeAiOauth");
+                }
+                self.write_claude_credentials(claude, &out).await
             }
         }
-        // Atomic: Claude Code rewrites this file frequently — a torn write from
-        // our side must never be readable as "empty config".
-        write_file_atomic(file, merged.to_string().as_bytes(), false)
     }
 
     fn activate_codex(&self, slot: &Slot) -> Result<(), EngineError> {
@@ -1486,11 +1717,7 @@ impl AgentAccounts {
         store_key: Option<&str>,
     ) -> Option<String> {
         match harness {
-            HarnessId::ClaudeCode => {
-                let cfg = read_json(&self.inner.config.claude_config_file)?;
-                let oauth = cfg.get("oauthAccount")?;
-                str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
-            }
+            HarnessId::ClaudeCode => self.inner.config.claude_store().account_key(),
             HarnessId::Codex => self.detect_codex().map(|d| d.account_key),
             HarnessId::Cursor => self.detect_cursor().map(|d| d.account_key),
             HarnessId::Grok => self.detect_grok().map(|d| d.account_key),
@@ -1522,21 +1749,37 @@ impl AgentAccounts {
     /// is no live login at all (nothing to strand; "add" must mean "works").
     /// Any other live login stays untouched — switching remains explicit.
     async fn adopt_if_live(&self, slot: &Slot) -> Result<(), EngineError> {
-        let _claude_lock = match slot.harness {
-            HarnessId::ClaudeCode => Some(self.claude_refresh_lock().await?),
-            _ => None,
-        };
-        let store_key = slot.store_key.as_deref();
-        let live = self.live_account_key(slot.harness, store_key).await;
-        let usable = match slot.harness {
-            HarnessId::Cursor => self.cursor_live_usable(),
-            _ => live.is_some() || self.has_live_entry(slot.harness, store_key),
-        };
-        if usable && live.as_deref() != Some(slot.account_key.as_str()) {
+        // Before any lock too: a store that can't be locked is no reason to
+        // fail a sign-in that leaves its login alone.
+        if self.another_login_is_live(slot).await {
             return Ok(());
         }
+        let claude = match slot.harness {
+            HarnessId::ClaudeCode => Some(self.lock_claude().await?),
+            _ => None,
+        };
+        self.adopt_locked(slot, claude.as_ref()).await
+    }
+
+    /// The rest of [`Self::adopt_if_live`], under `claude` for Claude Code:
+    /// whose login is live is asked again, of the store that was locked.
+    async fn adopt_locked(
+        &self,
+        slot: &Slot,
+        claude: Option<&LockedClaude>,
+    ) -> Result<(), EngineError> {
+        if claude
+            .and_then(|claude| claude.store.account_key())
+            .is_some_and(|live| live != slot.account_key)
+        {
+            return Ok(());
+        }
+        let store_key = slot.store_key.as_deref();
         match slot.harness {
-            HarnessId::ClaudeCode => self.activate_claude(slot).await?,
+            HarnessId::ClaudeCode => {
+                let claude = claude.expect("locked by the caller for Claude Code");
+                self.activate_claude(slot, claude).await?
+            }
             HarnessId::Codex => self.activate_codex(slot)?,
             HarnessId::Cursor => self.write_cursor_auth(&slot.credentials)?,
             HarnessId::Grok => self.write_grok_entry(store_key, &slot.credentials)?,
@@ -1550,6 +1793,17 @@ impl AgentAccounts {
         }
         *lock(&self.inner.claude_credentials) = None;
         Ok(())
+    }
+
+    /// Whether a live login of another account than `slot`'s is in its place.
+    async fn another_login_is_live(&self, slot: &Slot) -> bool {
+        let store_key = slot.store_key.as_deref();
+        let live = self.live_account_key(slot.harness, store_key).await;
+        let usable = match slot.harness {
+            HarnessId::Cursor => self.cursor_live_usable(),
+            _ => live.is_some() || self.has_live_entry(slot.harness, store_key),
+        };
+        usable && live.as_deref() != Some(slot.account_key.as_str())
     }
 
     /// Sign the CLI's live login out, so removing its slot sticks.
@@ -1567,36 +1821,31 @@ impl AgentAccounts {
         }
         match harness {
             HarnessId::ClaudeCode => {
-                let _claude_lock = self.claude_refresh_lock().await?;
-                let (live, warning) = self.read_claude_credentials().await;
-                if self.live_account_key(harness, None).await.as_deref()
-                    != Some(expected_account_key)
-                {
+                let claude = self.lock_claude().await?;
+                let was = self.read_claude_credentials(&claude.store).await;
+                if claude.store.account_key().as_deref() != Some(expected_account_key) {
                     return Err(EngineError::Other(
                         "The live login changed while it was being removed — refresh and try again."
                             .into(),
                     ));
                 }
-                if let Some(mut credentials) = live {
-                    // Only the account login goes — machine-shared MCP/plugin
-                    // OAuth in the same blob stays.
-                    if let Some(map) = credentials.as_object_mut() {
-                        map.remove("claudeAiOauth");
-                    }
-                    self.write_claude_credentials(&credentials).await?;
-                } else if let Some(warning) = warning {
+                if let (None, Some(warning)) = &was {
                     return Err(EngineError::Other(format!(
                         "Couldn't sign Claude out: {warning}"
                     )));
                 }
-                let file = &self.inner.config.claude_config_file;
-                if let Some(mut cfg) = read_json(file)
-                    && let Some(map) = cfg.as_object_mut()
-                    && map.remove("oauthAccount").is_some()
-                {
-                    write_file_atomic(file, cfg.to_string().as_bytes(), false)?;
-                }
-                *lock(&self.inner.claude_credentials) = None;
+                // Only the account login goes — machine-shared MCP/plugin
+                // OAuth in the same blob stays.
+                let credentials = was.0.clone().map(|mut credentials| {
+                    if let Some(map) = credentials.as_object_mut() {
+                        map.remove("claudeAiOauth");
+                    }
+                    credentials
+                });
+                self.replace_claude_login(&claude, &was, credentials.as_ref(), |map| {
+                    map.remove("oauthAccount");
+                })
+                .await?;
             }
             HarnessId::Codex => remove_if_exists(&self.inner.config.codex_auth_file())?,
             HarnessId::Cursor => remove_if_exists(&self.inner.config.cursor_sdk_auth_file)?,
@@ -2925,8 +3174,16 @@ impl AgentAccounts {
 
     // ── detection ───────────────────────────────────────────────────────────
 
-    async fn detect_claude(&self) -> (Option<Detected>, Option<String>) {
-        let cfg = read_json(&self.inner.config.claude_config_file);
+    /// The live Claude login: `store`'s, or where none is given, the one Claude
+    /// Code uses now.
+    async fn detect_claude(
+        &self,
+        store: Option<&ClaudeStore>,
+    ) -> (Option<Detected>, Option<String>) {
+        let store = store
+            .cloned()
+            .unwrap_or_else(|| self.inner.config.claude_store());
+        let cfg = read_json(&store.config_file);
         let Some(oauth) = cfg.as_ref().and_then(|c| c.get("oauthAccount")).cloned() else {
             return (None, None);
         };
@@ -2934,7 +3191,9 @@ impl AgentAccounts {
             return (None, None);
         };
         let account_key = str_field(&oauth, "accountUuid").unwrap_or_else(|| email.clone());
-        let (credentials, warning) = self.read_claude_credentials_cached(&account_key).await;
+        let (credentials, warning) = self
+            .read_claude_credentials_cached(&store, &account_key)
+            .await;
         // A read that came with a warning (the Keychain refused or didn't
         // answer) fell back to the credentials file, which may be days stale:
         // never snapshot it as this account's login — switching back to it
@@ -3074,23 +3333,26 @@ impl AgentAccounts {
     // ── Claude credential store (Keychain on macOS, file elsewhere) ─────────
 
     /// [`Self::read_claude_credentials`], reused for [`CLAUDE_CREDENTIALS_TTL`]
-    /// while the live identity (`account_key`, from `~/.claude.json`) is
-    /// unchanged. The page lists twice per open (paint, then refresh), and
-    /// each Keychain read spawns `security` twice. Keying on the identity
-    /// means a re-login is never paired with the previous login's secret;
-    /// activate drops the cache so a swap always snapshots fresh tokens.
+    /// while the live identity (`account_key`, from `~/.claude.json`) and where
+    /// the login is kept are unchanged. The page lists twice per open (paint,
+    /// then refresh), and each Keychain read spawns `security` twice. Keying on
+    /// the identity means a re-login is never paired with the previous login's
+    /// secret; activate drops the cache so a swap always snapshots fresh tokens.
     async fn read_claude_credentials_cached(
         &self,
+        store: &ClaudeStore,
         account_key: &str,
     ) -> (Option<serde_json::Value>, Option<String>) {
         if let Some(cached) = lock(&self.inner.claude_credentials).as_ref()
+            && cached.store == *store
             && cached.account_key == account_key
             && cached.at.elapsed() < CLAUDE_CREDENTIALS_TTL
         {
             return cached.read.clone();
         }
-        let read = self.read_claude_credentials().await;
+        let read = self.read_claude_credentials(store).await;
         *lock(&self.inner.claude_credentials) = Some(CachedClaudeCredentials {
+            store: store.clone(),
             account_key: account_key.to_string(),
             read: read.clone(),
             at: Instant::now(),
@@ -3109,33 +3371,37 @@ impl AgentAccounts {
     /// next to the live Keychain login — reading it first captured tokens
     /// that expired days ago, and every usage probe for the active account
     /// came back 401 ("Usage unavailable").
-    async fn read_claude_credentials(&self) -> (Option<serde_json::Value>, Option<String>) {
+    async fn read_claude_credentials(
+        &self,
+        store: &ClaudeStore,
+    ) -> (Option<serde_json::Value>, Option<String>) {
         #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.claude_keychain_service {
+        if let Some(service) = &store.keychain_service {
             let (creds, warning) = keychain::read_credentials(service).await;
             if creds.is_some() {
                 return (creds, None);
             }
             // Denied/unparseable Keychain: Claude Code falls back to the
             // file too, but keep the warning — the file may be stale.
-            return (read_json(&self.inner.config.claude_creds_file()), warning);
+            return (read_json(&store.creds_file()), warning);
         }
-        (read_json(&self.inner.config.claude_creds_file()), None)
+        (read_json(&store.creds_file()), None)
     }
 
     async fn write_claude_credentials(
         &self,
+        LockedClaude { store, .. }: &LockedClaude,
         credentials: &serde_json::Value,
     ) -> Result<(), EngineError> {
         let json = credentials.to_string();
         #[cfg(target_os = "macos")]
-        if let Some(service) = &self.inner.config.claude_keychain_service {
+        if let Some(service) = &store.keychain_service {
             // claude-swap's primitive: update the Keychain item in place —
             // wherever Claude Code will READ it (see `read_claude_credentials`):
             // the Keychain whenever it holds an item or no file exists; the
             // file only for a file-only (Keychain-less) login.
             let has_item = keychain::has_item(service).await;
-            if has_item || !self.inner.config.claude_creds_file().exists() {
+            if has_item || !store.creds_file().exists() {
                 match keychain::write_credentials(service, &json).await {
                     Ok(()) => return Ok(()),
                     // Claude Code's own fallback when the Keychain can't be
@@ -3158,13 +3424,22 @@ impl AgentAccounts {
                 }
             }
         }
-        std::fs::create_dir_all(&self.inner.config.claude_config_dir)?;
+        std::fs::create_dir_all(&store.sign_in_dir)?;
         // Atomic + owner-only from birth — live tokens.
-        write_file_atomic(
-            &self.inner.config.claude_creds_file(),
-            json.as_bytes(),
-            true,
-        )
+        write_file_atomic(&store.creds_file(), json.as_bytes(), true)
+    }
+
+    /// Undo [`Self::write_claude_credentials`] where it found no login: what it
+    /// made, in the Keychain or the file, goes.
+    async fn remove_claude_credentials(
+        &self,
+        LockedClaude { store, .. }: &LockedClaude,
+    ) -> Result<(), EngineError> {
+        #[cfg(target_os = "macos")]
+        if let Some(service) = &store.keychain_service {
+            keychain::delete_credentials(service).await?;
+        }
+        remove_if_exists(&store.creds_file())
     }
 
     // ── slot files ──────────────────────────────────────────────────────────
@@ -3637,20 +3912,17 @@ impl AgentAccounts {
     /// false whenever the live identity couldn't be read (`~/.claude.json`
     /// mid-rewrite), and rotating the CLI's own refresh token logs it out.
     async fn claude_slot_is_not_live(&self, slot: &Slot) -> bool {
-        let file = &self.inner.config.claude_config_file;
-        let cfg = read_json(file);
-        if cfg.is_none() && file.exists() {
+        let store = self.inner.config.claude_store();
+        let cfg = read_json(&store.config_file);
+        if cfg.is_none() && store.config_file.exists() {
             return false;
         }
-        let live_key = cfg.as_ref().and_then(|cfg| {
-            let oauth = cfg.get("oauthAccount")?;
-            str_field(oauth, "accountUuid").or_else(|| str_field(oauth, "emailAddress"))
-        });
+        let live_key = cfg.as_ref().and_then(claude_account_key);
         if live_key.as_deref() == Some(slot.account_key.as_str()) {
             return false;
         }
         let (live, warning) = self
-            .read_claude_credentials_cached(live_key.as_deref().unwrap_or_default())
+            .read_claude_credentials_cached(&store, live_key.as_deref().unwrap_or_default())
             .await;
         if live.is_none() && warning.is_some() {
             return false;
@@ -3762,7 +4034,7 @@ impl AgentAccounts {
 // ── macOS Keychain (documented here; compiled only on macOS) ────────────────
 //
 // Claude Code stores its credentials in the login Keychain under the service
-// `Claude Code-credentials` (suffixed per `CLAUDE_CONFIG_DIR`, see
+// `Claude Code-credentials` (suffixed per named sign-in folder, see
 // `claude_keychain_service`), account = the current username. Reads use
 // `security find-generic-password` — two-step (existence probe needs no
 // authorization, then `-w` for the secret) so a user denial is distinguishable
@@ -3779,6 +4051,11 @@ mod keychain {
     #[cfg(test)]
     pub(super) static SECURITY_OVERRIDE: std::sync::Mutex<Option<std::path::PathBuf>> =
         std::sync::Mutex::new(None);
+
+    /// Held by a test while it sets [`SECURITY_OVERRIDE`], which is every
+    /// test's.
+    #[cfg(test)]
+    pub(super) static SECURITY_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     fn security_bin() -> std::path::PathBuf {
         #[cfg(test)]
@@ -3925,6 +4202,19 @@ mod keychain {
                     stderr.trim()
                 }
             )))
+        }
+    }
+
+    /// Delete the item [`write_credentials`] makes; none there is as good.
+    pub(super) async fn delete_credentials(service: &str) -> Result<(), EngineError> {
+        let account = account();
+        let args = ["delete-generic-password", "-a", &account, "-s", service];
+        match exec_code(&args).await {
+            (Some(0 | ITEM_NOT_FOUND), ..) => Ok(()),
+            (_, _, stderr) => Err(EngineError::Other(format!(
+                "Keychain delete failed: {}",
+                stderr.trim()
+            ))),
         }
     }
 }
@@ -5343,6 +5633,7 @@ mod tests {
     #[tokio::test]
     async fn claude_login_falls_back_to_the_file_when_the_keychain_refuses() {
         use std::os::unix::fs::PermissionsExt;
+        let _alone = keychain::SECURITY_TEST.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let security = dir.path().join("security");
         let item = dir.path().join("item-exists");
@@ -5365,11 +5656,12 @@ mod tests {
         let mut config = AgentAccountsConfig::isolated(&dir.path().join("root"));
         config.claude_keychain_service = Some("Claude Code-credentials-test".into());
         let accounts = AgentAccounts::new(config.clone());
+        let claude = accounts.lock_claude().await.unwrap();
         let creds =
             serde_json::json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": "r" } });
 
         accounts
-            .write_claude_credentials(&creds)
+            .write_claude_credentials(&claude, &creds)
             .await
             .expect("falls back to the file");
         let written: serde_json::Value =
@@ -5385,19 +5677,88 @@ mod tests {
         );
         // Read back the same way Claude Code would: Keychain empty → the file.
         assert_eq!(
-            accounts.read_claude_credentials().await.0,
+            accounts.read_claude_credentials(&claude.store).await.0,
             Some(creds.clone())
         );
 
         std::fs::remove_file(config.claude_creds_file()).unwrap();
         std::fs::write(&item, "").unwrap();
-        let err = accounts.write_claude_credentials(&creds).await.unwrap_err();
+        let err = accounts
+            .write_claude_credentials(&claude, &creds)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("/login"), "{err}");
         assert!(
             !config.claude_creds_file().exists(),
             "no file the Keychain item would shadow"
         );
 
+        *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+    }
+
+    /// A login replaced in the Keychain is put back there when the identity
+    /// file can't be replaced: the item as it was, none where there was none,
+    /// and one it wouldn't show signed out, never left with the new tokens.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_keychain_login_is_put_back_when_the_identity_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let _alone = keychain::SECURITY_TEST.lock().await;
+        let old = serde_json::json!({ "claudeAiOauth": { "refreshToken": "old" }, "mcpOAuth": 1 });
+        let new = serde_json::json!({ "claudeAiOauth": { "refreshToken": "new" }, "mcpOAuth": 1 });
+        let out = serde_json::json!({ "mcpOAuth": 1 });
+        for (held, shown, left) in [
+            (Some(&old), true, Some(&old)),
+            (None, true, None),
+            (Some(&old), false, Some(&out)),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let [security, item, denied] =
+                ["security", "item", "denied"].map(|name| dir.path().join(name));
+            // Told `<verb> ... -w <secret>` to add, `... -w` last to read.
+            std::fs::write(
+                &security,
+                format!(
+                    "#!/bin/sh\nverb=$1; for last; do :; done\n\
+                     case \"$verb\" in\n\
+                     add-generic-password) printf %s \"$last\" > '{item}'; exit ;;\n\
+                     delete-generic-password) rm '{item}' || exit 44; exit ;;\n\
+                     find-generic-password) [ -f '{item}' ] || exit 44\n\
+                       [ \"$last\" = -w ] || exit 0\n\
+                       [ ! -f '{denied}' ] && cat '{item}'; exit ;;\n\
+                     esac\nexit 1\n",
+                    item = item.display(),
+                    denied = denied.display(),
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if let Some(held) = held {
+                std::fs::write(&item, held.to_string()).unwrap();
+            }
+            if !shown {
+                std::fs::write(&denied, "").unwrap();
+            }
+            *keychain::SECURITY_OVERRIDE.lock().unwrap() = Some(security);
+            let mut config = AgentAccountsConfig::isolated(&dir.path().join("root"));
+            config.claude_keychain_service = Some("Claude Code-credentials-test".into());
+            let file = config.claude_config_file.clone();
+            let accounts = AgentAccounts::new(config.clone());
+            let claude = accounts.lock_claude().await.unwrap();
+            let was = accounts.read_claude_credentials(&claude.store).await;
+            assert_eq!(was.0.as_ref(), held.filter(|_| shown));
+            assert_eq!(was.1.is_some(), !shown);
+
+            let refused = accounts
+                .replace_claude_login(&claude, &was, Some(&new), |map| {
+                    map.insert("oauthAccount".into(), "new".into());
+                    let _ = std::fs::create_dir_all(&file);
+                })
+                .await;
+            assert!(refused.is_err());
+            assert_eq!(read_json(&item).as_ref(), left);
+            assert!(!config.claude_creds_file().exists());
+        }
         *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
     }
 
@@ -6489,6 +6850,525 @@ mod login_tests {
         assert_eq!(live["mcpOAuth"]["server"], "keep");
     }
 
+    /// [`write_live_claude`] where the sign-in is in a folder of its own, and
+    /// what a CLI told of no such folder once left in the config folder.
+    fn write_live_claude_elsewhere(root: &Path, sign_in: &Path) -> AgentAccountsConfig {
+        write_live_claude(root, "acct-a", "a@example.com", "live");
+        let config = AgentAccountsConfig {
+            claude_sign_in_dir: Some(sign_in.to_path_buf()),
+            ..config(root)
+        };
+        std::fs::create_dir_all(sign_in).unwrap();
+        std::fs::copy(left_behind(&config), config.claude_creds_file()).unwrap();
+        write(
+            &left_behind(&config),
+            r#"{"claudeAiOauth":{"accessToken":"left","refreshToken":"left","expiresAt":1}}"#,
+        );
+        config
+    }
+
+    fn left_behind(config: &AgentAccountsConfig) -> PathBuf {
+        config.claude_config_dir.join(".credentials.json")
+    }
+
+    /// A login is read, switched and signed out where Claude Code keeps it,
+    /// once a refresh saved there is over; the config folder's, which is
+    /// another login, is neither read, written nor waited for.
+    #[tokio::test]
+    async fn a_claude_login_is_changed_in_its_sign_in_folder_alone() {
+        use zeron_harness::claude::refresh_lock::lock_paths;
+        let tmp = tempfile::tempdir().unwrap();
+        let sign_in = tmp.path().join("sign-in");
+        let config = write_live_claude_elsewhere(tmp.path(), &sign_in);
+        let left = std::fs::read(left_behind(&config)).unwrap();
+        let accounts = AgentAccounts::new(config.clone());
+        let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+        accounts.write_slot(&other).unwrap();
+        let [held, _] = lock_paths(&sign_in);
+        std::fs::create_dir_all(&held).unwrap();
+        let [theirs, _] = lock_paths(&config.claude_config_dir);
+        std::fs::create_dir_all(&theirs).unwrap();
+
+        let switch = tokio::spawn({
+            let (accounts, id) = (accounts.clone(), other.id.clone());
+            async move { accounts.activate(HarnessId::ClaudeCode, &id).await }
+        });
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let live = read_json(&config.claude_creds_file()).unwrap();
+        assert_eq!(
+            live["claudeAiOauth"]["accessToken"], "live",
+            "swapped mid-refresh"
+        );
+        std::fs::remove_dir(&held).unwrap();
+        let snapshot = switch.await.unwrap().unwrap();
+
+        let active = snapshot.accounts.iter().find(|a| a.active).unwrap();
+        assert_eq!(active.email.as_deref(), Some("b@example.com"));
+        let live = read_json(&config.claude_creds_file()).unwrap();
+        assert_eq!(live["claudeAiOauth"]["refreshToken"], "rt-b");
+        assert_eq!(live["mcpOAuth"]["server"], "keep");
+        let cfg = read_json(&config.claude_config_file).unwrap();
+        assert_eq!(cfg["oauthAccount"]["accountUuid"], "acct-b");
+        let saved = accounts
+            .read_slot(
+                HarnessId::ClaudeCode,
+                &slot_id_for(HarnessId::ClaudeCode, "acct-a"),
+            )
+            .unwrap();
+        assert_eq!(saved.credentials["claudeAiOauth"]["accessToken"], "live");
+        for lock in lock_paths(&sign_in) {
+            assert!(!lock.exists(), "{}", lock.display());
+        }
+
+        accounts
+            .forget(HarnessId::ClaudeCode, &other.id)
+            .await
+            .unwrap();
+        let live = read_json(&config.claude_creds_file()).unwrap();
+        assert!(live.get("claudeAiOauth").is_none(), "{live}");
+        assert_eq!(live["mcpOAuth"]["server"], "keep");
+        let cfg = read_json(&config.claude_config_file).unwrap();
+        assert!(cfg.get("oauthAccount").is_none(), "{cfg}");
+        assert_eq!(std::fs::read(left_behind(&config)).unwrap(), left);
+    }
+
+    /// Where the sign-in folder can't be written, or made, its login can't be
+    /// locked: a switch, a sign-out and a sign-in that would replace it are
+    /// refused, naming the folder, and nothing is changed there or anywhere
+    /// else. A sign-in to another account, which leaves it alone, is not.
+    /// Root writes anywhere: it can't run this.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_login_that_cannot_be_locked_is_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root writes anywhere");
+            return;
+        }
+        let writable = |dir: &Path, yes: bool| {
+            let mode = if yes { 0o755 } else { 0o555 };
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for made in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let shut = tmp.path().join("shut");
+            let sign_in = shut.join("sign-in");
+            let config = write_live_claude_elsewhere(tmp.path(), &sign_in);
+            if !made {
+                std::fs::remove_dir_all(&sign_in).unwrap();
+            }
+            let accounts = AgentAccounts::new(config.clone());
+            let same = claude_slot("acct-a", "a@example.com", "rt-a", now_ms() + 3_600_000);
+            let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+            accounts.write_slot(&same).unwrap();
+            accounts.write_slot(&other).unwrap();
+            let files = [
+                config.claude_creds_file(),
+                config.claude_config_file.clone(),
+                left_behind(&config),
+            ];
+            let kept = || files.each_ref().map(|file| std::fs::read(file).ok());
+            let before = kept();
+            let closed = if made { &sign_in } else { &shut };
+            writable(closed, false);
+
+            let refused = [
+                accounts
+                    .activate(HarnessId::ClaudeCode, &other.id)
+                    .await
+                    .err(),
+                accounts.adopt_if_live(&same).await.err(),
+                accounts
+                    .sign_out(HarnessId::ClaudeCode, None, "acct-a")
+                    .await
+                    .err(),
+            ];
+            let spared = accounts.adopt_if_live(&other).await;
+            writable(closed, true);
+            for err in refused {
+                let err = err.expect("refused").to_string();
+                assert!(err.contains(sign_in.to_str().unwrap()), "{err}");
+                assert!(err.contains("isn't allowed to write"), "{err}");
+            }
+            spared.unwrap();
+            assert_eq!(kept(), before, "made: {made}");
+        }
+    }
+
+    /// A refresh that never ends in the sign-in folder fails the switch.
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_in_flight_in_the_sign_in_folder_is_never_passed_over() {
+        use zeron_harness::claude::refresh_lock::lock_paths;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig {
+            claude_sign_in_dir: Some(tmp.path().join("sign-in")),
+            ..config(tmp.path())
+        };
+        let accounts = AgentAccounts::new(config.clone());
+        let [held, _] = lock_paths(&tmp.path().join("sign-in"));
+        std::fs::create_dir_all(&held).unwrap();
+        let busy = accounts.lock_claude().await.err().unwrap();
+        assert!(busy.to_string().contains("still saving"), "{busy}");
+        for lock in lock_paths(&config.claude_config_dir) {
+            assert!(!lock.exists(), "{}", lock.display());
+        }
+    }
+
+    /// A switch refused for an identity file that can't be read has replaced
+    /// no credentials: the next list would save them as the old account's.
+    #[tokio::test]
+    async fn a_switch_refused_for_its_identity_file_replaces_no_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let accounts = AgentAccounts::new(config(tmp.path()));
+        write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+        let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+        accounts.write_slot(&other).unwrap();
+        for broken in ["{\"oauthAcc", "[]"] {
+            write(&config(tmp.path()).claude_config_file, broken);
+            let refused = accounts.activate(HarnessId::ClaudeCode, &other.id).await;
+            assert!(refused.is_err(), "{broken}");
+            let live = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
+            assert_eq!(live["claudeAiOauth"]["accessToken"], "live", "{broken}");
+        }
+    }
+
+    /// The files of a Claude login: its identity's and its credentials'.
+    fn claude_files(config: &AgentAccountsConfig) -> [Option<serde_json::Value>; 2] {
+        [&config.claude_config_file, &config.claude_creds_file()].map(|file| read_json(file))
+    }
+
+    /// Whether a file staged to replace the identity file is still beside it.
+    fn left_staged(config: &AgentAccountsConfig) -> bool {
+        let dir = config.claude_config_file.parent().unwrap();
+        std::fs::read_dir(dir).unwrap().any(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.ends_with(".tmp")
+        })
+    }
+
+    /// The config folder is made for the identity file where only the sign-in
+    /// folder is there yet.
+    #[tokio::test]
+    async fn a_claude_switch_makes_the_folder_of_its_identity_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let named = tmp.path().join("not").join("made");
+        let config = AgentAccountsConfig {
+            claude_config_file: named.join(".claude.json"),
+            claude_sign_in_dir: Some(tmp.path().join("sign-in")),
+            ..config(tmp.path())
+        };
+        let accounts = AgentAccounts::new(config.clone());
+        let slot = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+        accounts.write_slot(&slot).unwrap();
+
+        let snapshot = accounts
+            .activate(HarnessId::ClaudeCode, &slot.id)
+            .await
+            .unwrap();
+        let active = snapshot.accounts.iter().find(|a| a.active).unwrap();
+        assert_eq!(active.id, slot.id);
+        let [identity, credentials] = claude_files(&config).map(Option::unwrap);
+        assert_eq!(identity["oauthAccount"]["accountUuid"], "acct-b");
+        assert_eq!(credentials["claudeAiOauth"]["refreshToken"], "rt-b");
+        assert!(!left_staged(&config));
+    }
+
+    /// Where the identity file can't be written though the credentials can, a
+    /// switch and a sign-out are refused and change neither: the next list
+    /// still saves the live account's own tokens as its own. Root writes
+    /// anywhere: it can't run this.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_login_whose_identity_cannot_be_written_is_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root writes anywhere");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let sign_in = tmp.path().join("sign-in");
+        let mut config = write_live_claude_elsewhere(tmp.path(), &sign_in);
+        let shut = tmp.path().join("shut");
+        let identity = shut.join(".claude.json");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::rename(&config.claude_config_file, &identity).unwrap();
+        config.claude_config_file = identity.clone();
+        let mode = |dir: &Path, mode| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&sign_in, 0o700);
+        let accounts = AgentAccounts::new(config.clone());
+        let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+        accounts.write_slot(&other).unwrap();
+        accounts.list(false).await.unwrap();
+        let saved = || {
+            let id = slot_id_for(HarnessId::ClaudeCode, "acct-a");
+            let slot = accounts.read_slot(HarnessId::ClaudeCode, &id).unwrap();
+            (slot.credentials, slot.claude_config)
+        };
+        let (before, slot) = (claude_files(&config), saved());
+        assert_eq!(slot.0["claudeAiOauth"]["accessToken"], "live");
+        mode(&shut, 0o555);
+
+        let switched = accounts.activate(HarnessId::ClaudeCode, &other.id).await;
+        let after_switch = claude_files(&config);
+        let signed_out = accounts
+            .sign_out(HarnessId::ClaudeCode, None, "acct-a")
+            .await;
+        let after_sign_out = claude_files(&config);
+        let listed = accounts.list(false).await;
+        mode(&shut, 0o755);
+        for err in [switched.err(), signed_out.err()] {
+            let err = err.expect("refused").to_string();
+            assert!(err.contains(identity.to_str().unwrap()), "{err}");
+        }
+        assert_eq!(after_switch, before);
+        assert_eq!(after_sign_out, before);
+        let listed = listed.unwrap();
+        let active = listed.accounts.iter().find(|a| a.active).unwrap();
+        assert_eq!(active.email.as_deref(), Some("a@example.com"));
+        assert_eq!(saved(), slot);
+        assert!(!left_staged(&config));
+    }
+
+    /// An identity file that can't be replaced once the credentials are puts
+    /// back what credentials there were, and none where there were none.
+    #[tokio::test]
+    async fn claude_credentials_are_put_back_when_the_identity_is_not_replaced() {
+        for (signed_in, breaks_at) in [(true, 1), (true, 2), (false, 1), (false, 2)] {
+            let tmp = tempfile::tempdir().unwrap();
+            let sign_in = tmp.path().join("sign-in");
+            let config = write_live_claude_elsewhere(tmp.path(), &sign_in);
+            if !signed_in {
+                std::fs::remove_file(config.claude_creds_file()).unwrap();
+            }
+            let before = read_json(&config.claude_creds_file());
+            let accounts = AgentAccounts::new(config.clone());
+            let claude = accounts.lock_claude().await.unwrap();
+            let was = accounts.read_claude_credentials(&claude.store).await;
+            let new = serde_json::json!({ "claudeAiOauth": { "refreshToken": "rt-b" } });
+            // The change is made once ahead of the credentials, and again
+            // after them if the file is no longer as it was. A folder in its
+            // place stops it being read (1) or replaced (2).
+            let made = std::sync::atomic::AtomicUsize::new(0);
+            let file = &config.claude_config_file;
+            let refused = accounts
+                .replace_claude_login(&claude, &was, Some(&new), |map| {
+                    map.insert("oauthAccount".into(), "new".into());
+                    let nth = made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if nth == breaks_at {
+                        std::fs::remove_file(file).unwrap();
+                        std::fs::create_dir(file).unwrap();
+                    } else {
+                        write(file, r#"{"numStartups":2}"#);
+                    }
+                })
+                .await;
+            let case = format!("signed in: {signed_in}, breaks at: {breaks_at}");
+            let err = refused.expect_err(&case).to_string();
+            assert!(err.contains(file.to_str().unwrap()), "{case}: {err}");
+            assert_eq!(made.into_inner(), breaks_at, "{case}");
+            assert_eq!(read_json(&config.claude_creds_file()), before, "{case}");
+            assert_eq!(config.claude_creds_file().exists(), signed_in, "{case}");
+            assert!(!left_staged(&config), "{case}");
+        }
+    }
+
+    /// What Claude Code writes in its identity file while the credentials are
+    /// replaced is kept.
+    #[tokio::test]
+    async fn an_identity_file_written_meanwhile_is_merged_into_anew() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = write_live_claude_elsewhere(tmp.path(), &tmp.path().join("sign-in"));
+        let accounts = AgentAccounts::new(config.clone());
+        let claude = accounts.lock_claude().await.unwrap();
+        let was = accounts.read_claude_credentials(&claude.store).await;
+        let new = serde_json::json!({ "claudeAiOauth": { "refreshToken": "rt-b" } });
+        accounts
+            .replace_claude_login(&claude, &was, Some(&new), |map| {
+                map.insert("oauthAccount".into(), "new".into());
+                write(&config.claude_config_file, r#"{"numStartups":2}"#);
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            claude_files(&config),
+            [
+                Some(serde_json::json!({ "numStartups": 2, "oauthAccount": "new" })),
+                Some(new)
+            ]
+        );
+    }
+
+    /// Settings that name another folder once the login is locked move
+    /// nothing: what is saved, compared, replaced and listed is the locked
+    /// store's.
+    #[tokio::test]
+    async fn a_locked_claude_login_is_the_one_changed_though_the_settings_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let [first, then] = ["first", "then"].map(|name| tmp.path().join(name));
+        write_live_claude(&first, "acct-a", "a@example.com", "live-a");
+        write_live_claude(&then, "acct-c", "c@example.com", "live-c");
+        let [first, then] = [config(&first), config(&then)];
+        let untouched = claude_files(&then);
+        let (token_url, refreshes) = fixed_server("400 Bad Request", "{}").await;
+        let endpoints = ProbeEndpoints {
+            claude_token: token_url,
+            ..Default::default()
+        };
+        // The settings of now, and the lock of before they changed.
+        let accounts = AgentAccounts::with_endpoints(then.clone(), endpoints, Default::default());
+        let claude = AgentAccounts::new(first.clone())
+            .lock_claude()
+            .await
+            .unwrap();
+        let slot_of = |key: &str| {
+            accounts.read_slot(
+                HarnessId::ClaudeCode,
+                &slot_id_for(HarnessId::ClaudeCode, key),
+            )
+        };
+
+        // Of the live account, so not renewed, spent as it is.
+        let spent = claude_slot("acct-a", "a@example.com", "spent", 1);
+        accounts
+            .revive_claude_slot(spent, &claude.store)
+            .await
+            .unwrap();
+        assert_eq!(refreshes.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let [again, theirs] =
+            ["acct-a", "acct-c"].map(|key| claude_slot(key, "x@example.com", "adopted", 2));
+        accounts.adopt_locked(&theirs, Some(&claude)).await.unwrap();
+        let live = || read_json(&first.claude_creds_file()).unwrap();
+        assert_eq!(live()["claudeAiOauth"]["accessToken"], "live-a");
+        accounts.adopt_locked(&again, Some(&claude)).await.unwrap();
+        assert_eq!(live()["claudeAiOauth"]["refreshToken"], "adopted");
+
+        let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+        accounts.write_slot(&other).unwrap();
+        let snapshot = accounts
+            .activate_locked(HarnessId::ClaudeCode, &other.id, Some(&claude))
+            .await
+            .unwrap();
+        let active: Vec<_> = snapshot.accounts.iter().filter(|a| a.active).collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, other.id);
+        assert_eq!(live()["claudeAiOauth"]["refreshToken"], "rt-b");
+        let saved = slot_of("acct-a").expect("saved before it was replaced");
+        assert_eq!(
+            saved.credentials["claudeAiOauth"]["refreshToken"],
+            "adopted"
+        );
+        assert!(slot_of("acct-c").is_none());
+        assert_eq!(claude_files(&then), untouched);
+    }
+
+    /// Credentials read a moment ago are no other store's.
+    #[tokio::test]
+    async fn cached_claude_credentials_are_of_the_store_asked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = write_live_claude_elsewhere(tmp.path(), &tmp.path().join("sign-in"));
+        let accounts = AgentAccounts::new(config.clone());
+        let store = config.claude_store();
+        let other = ClaudeStore {
+            sign_in_dir: config.claude_config_dir.clone(),
+            ..store.clone()
+        };
+        for (store, token) in [(&store, "live"), (&other, "left"), (&store, "live")] {
+            let (read, _) = accounts
+                .read_claude_credentials_cached(store, "acct-a")
+                .await;
+            assert_eq!(read.unwrap()["claudeAiOauth"]["accessToken"], token);
+        }
+    }
+
+    /// Where Claude Code keeps its login is looked up at each use, by an
+    /// administrator's word, then its home's settings', then the process's;
+    /// and never on this machine for a config of a test's. The Keychain entry
+    /// is named by the words that name the folder, and by none where none do.
+    #[cfg(unix)]
+    #[test]
+    fn a_claude_login_is_looked_up_where_claude_code_keeps_it() {
+        use zeron_harness::claude::refresh_lock::login_store_over;
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        const CONFIG: &str = "CLAUDE_CONFIG_DIR";
+        let tmp = tempfile::tempdir().unwrap();
+        let isolated = AgentAccountsConfig::isolated(tmp.path());
+        assert_eq!(
+            isolated.claude_store_by(|| unreachable!("one is named")),
+            ClaudeStore {
+                sign_in_dir: tmp.path().join("claude"),
+                config_file: tmp.path().join("claude.json"),
+                keychain_service: None,
+            }
+        );
+
+        let detected = AgentAccountsConfig::detect(tmp.path());
+        assert_eq!(detected.claude_sign_in_dir, None);
+        let [files, keychain] =
+            [None, Some("another".to_owned())].map(|service| AgentAccountsConfig {
+                claude_keychain_service: service,
+                ..detected.clone()
+            });
+        let named = |vars: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            vars.iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let home = tmp.path().join("home");
+        let settings = home.join(".claude").join("settings.json");
+        let found = |managed: &[(&str, &str)], said: &[(&str, &str)]| {
+            // Nothing of this process's own is a word of the test's.
+            let none = [
+                ("HOME", home.to_str().unwrap()),
+                (SIGN_IN, ""),
+                (CONFIG, ""),
+            ];
+            let env = named(&[&none[..], said].concat());
+            let found = || login_store_over(&named(managed), &env);
+            let store = keychain.claude_store_by(found);
+            assert_eq!(store.config_file, home.join(".claude.json"));
+            let by_file = files.claude_store_by(found);
+            assert_eq!(by_file.keychain_service, None);
+            assert_eq!(by_file.sign_in_dir, store.sign_in_dir);
+            (store.sign_in_dir, store.keychain_service.unwrap())
+        };
+        let at = |dir: &str, digest: &str| {
+            (
+                PathBuf::from(dir),
+                format!("Claude Code-credentials-{digest}"),
+            )
+        };
+        write(&settings, "{}");
+        assert_eq!(
+            found(&[], &[]),
+            (home.join(".claude"), "Claude Code-credentials".to_owned())
+        );
+        let default = home.join(".claude");
+        let (dir, service) = found(&[], &[(SIGN_IN, default.to_str().unwrap())]);
+        assert_eq!(dir, default);
+        assert!(service.starts_with("Claude Code-credentials-"), "{service}");
+        assert_eq!(found(&[], &[(SIGN_IN, "/own")]), at("/own", "4840ee37"));
+        assert_eq!(found(&[], &[(SIGN_IN, "/own/")]), at("/own/", "01026b41"));
+        let theirs = [(CONFIG, "/theirs")];
+        assert_eq!(found(&theirs, &[]), at("/theirs", "2f711b7c"));
+        assert_eq!(found(&theirs, &[(SIGN_IN, "/own")]), at("/own", "4840ee37"));
+        write(
+            &settings,
+            &serde_json::json!({ "env": { SIGN_IN: "/homes" } }).to_string(),
+        );
+        assert_eq!(found(&[], &[(SIGN_IN, "/own")]), at("/homes", "191d78f3"));
+        let admins = [(SIGN_IN, "/admins"), (CONFIG, "/theirs")];
+        assert_eq!(
+            found(&admins, &[(SIGN_IN, "/own")]),
+            at("/admins", "40bbcd59")
+        );
+        assert_eq!(found(&[(SIGN_IN, " ")], &[]), at("/homes", "191d78f3"));
+    }
+
     #[tokio::test]
     async fn the_live_claude_grant_is_never_refreshed_when_its_identity_is_unreadable() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6540,7 +7420,10 @@ mod login_tests {
         slot.credentials["claudeAiOauth"]["refreshTokenExpiresAt"] = 1.into();
         accounts.write_slot(&slot).unwrap();
 
-        let fresh = accounts.revive_claude_slot(slot).await.unwrap();
+        let fresh = accounts
+            .revive_claude_slot(slot, &config(tmp.path()).claude_store())
+            .await
+            .unwrap();
         let oauth = &fresh.credentials["claudeAiOauth"];
         assert_eq!(oauth["accessToken"], "fresh");
         assert_eq!(oauth["refreshToken"], "rt2");

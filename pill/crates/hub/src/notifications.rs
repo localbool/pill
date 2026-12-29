@@ -944,6 +944,9 @@ impl Notifications {
             return Err("not the member's own device".into());
         }
         let now = self.now();
+        // Until the record holds it, or it is let go again: a move copies
+        // neither one without the other.
+        let writing = self.keys.writing().await.map_err(|refused| crate::secret_intake::said(&refused))?;
         let key_id = self.keys.put_device_push(device, member, register.provider, environment, topic, token, &public_key, now)?;
         #[cfg(test)]
         {
@@ -970,6 +973,7 @@ impl Notifications {
         }
         // Let go before another device's registration is: that takes the
         // lock itself.
+        drop(writing);
         drop(held);
         // One phone re-paired as another device keeps one push key: the
         // older device's registration goes, so it is never sent twice.
@@ -981,9 +985,11 @@ impl Notifications {
         Ok(())
     }
 
-    /// Lets a device's registration go: kept keys and the record's row.
+    /// Lets a device's registration go: kept keys and the record's row, both
+    /// or, while a move copies the hub, neither.
     async fn unregister(&self, device: &DeviceId) {
         let _held = self.reg_lock.lock().await;
+        let Ok(_writing) = self.keys.writing().await else { return };
         let _ = self.keys.remove_device_push(device);
         self.clear_record(device).await;
     }
@@ -1713,8 +1719,11 @@ impl Notifications {
                 // Only the registration this push was for: one made
                 // since is kept.
                 let _held = self.reg_lock.lock().await;
-                if self.keys.remove_device_push_if(&sending.device, kept_at).unwrap_or(false) {
-                    self.clear_record(&sending.device).await;
+                // Its row goes with it: while a move copies the hub, neither.
+                if let Ok(_writing) = self.keys.writing().await {
+                    if self.keys.remove_device_push_if(&sending.device, kept_at).unwrap_or(false) {
+                        self.clear_record(&sending.device).await;
+                    }
                 }
                 Posted::Refused
             }
