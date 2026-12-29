@@ -38,7 +38,7 @@ test("the channel page: a passed check never reads Connected over it, and its on
   assert.match(page, /const away = \(\) => placedAway\(props\.c\);/);
   assert.match(page, /const atFault = \(\) => away\(\) \|\| /);
   assert.match(page, /const stateWord = \(\) => \(checked\(\)\?\.ok && !away\(\) && /);
-  assert.match(page, /if \(!plugin \|\| checking\(\) \|\| away\(\)\) return;/, "no check is sent for one the hub does not run");
+  assert.match(page, /can: \(\) => !!pluginId\(\) && !away\(\),/, "no check is sent for one the hub does not run");
   assert.match(page, /away\(\) \? \{ label: "Run on the hub", field: null, which: null \} : faultAction\(/);
   assert.match(page, /if \(away\(\)\) return void toHub\(\);/);
   assert.match(page, /away\(\) \? stoppedWords\(places\(\), ctx\.d\.nodes\(\), str\(ctx\.d\.workspace\(\)\?\.local_node\), str\(props\.c\.place\)\) : /);

@@ -185,8 +185,8 @@ test("Assistant 1: the page's parts in order, each saving by itself, with no sav
   }
   assert.doesNotMatch(page, /SaveBar|stfa/, "each row saves by itself");
   assert.doesNotMatch(page, />\s*Fix\s*</, "no control reads Fix (ruling 2)");
-  assert.match(page, /const \{ args \} = resumeCheck\(\{ name: name\(\), plugin \}, settings\(\)\);\s*const out = await act\("channel\.check", args\);/, "Try again, and a page at fault, send channel.check with no secrets");
-  assert.match(page, /if \(channelState\(props\.c, health\(\)\)\.fault\) void check\(true\);/, "a page that opens at fault reads missing and invalid from the check");
+  assert.match(page, /const out = await act\("channel\.check", resumeCheck\(\{ name: name\(\), plugin: pluginId\(\) \}, settings\(\)\)\.args\);/, "Try again, and a page at fault, send channel.check with no secrets");
+  assert.match(page, /fault: createMemo\(\(\) => faultOf\(props\.c, health\(\)\)\),/, "a page at fault, from its opening or since, reads missing and invalid from the check");
   assert.match(page, /if \(atFault\(\)\) void check\(false\);/, "a save on a channel at fault checks it again by itself");
   assert.match(page, /say\("The check did not pass\."\)/);
   assert.match(page, /const mendOff = \(\) => checking\(\) \|\| /);

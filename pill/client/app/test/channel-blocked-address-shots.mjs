@@ -116,8 +116,9 @@ try {
 
   // Saved with that address: the channel's own page.
   const NAME = "iMessage (front office)";
-  const add = (name) => cmd(app.hub, "channel.add", { name, plugin: "dev.pill.sendblue", settings: { base_url: BLOCKED }, secrets: [{ name: "api_key_id", value: "demo-key-id-2" }, { name: "api_secret", value: "demo-secret-key-2" }], assistant: false });
-  if (!LIVE) add(NAME);
+  // Keys of its own for each: two channels on the same ones is another fault.
+  const add = (name, n) => cmd(app.hub, "channel.add", { name, plugin: "dev.pill.sendblue", settings: { base_url: BLOCKED }, secrets: [{ name: "api_key_id", value: `demo-key-id-${n}` }, { name: "api_secret", value: `demo-secret-key-${n}` }], assistant: false });
+  if (!LIVE) add(NAME, 2);
   const SAVED = { state: "Needs attention", why: "Pill blocks 127.0.0.1 for this plugin.", button: "Change web address", clear: true, wide: false };
   const PAGE = `(() => {
     const t = (q) => document.querySelector(q)?.textContent.trim() ?? null;
@@ -175,7 +176,7 @@ try {
         await app.run(`(__pill.go({ project: null, screen: { kind: 'assistant', tab: 'lines', sel: ${J(`line:${OPEN}`)} } }), true)`);
         await wait(500);
         await app.run(WATCH);
-        add(OPEN);
+        add(OPEN, 3);
         await app.until(`document.querySelector('.asx .lnfault button')?.textContent.trim() === ${J(SAVED.button)} && document.querySelector('.asx .lnhs')?.textContent.trim() === ${J(SAVED.state)}`, 40_000).catch(() => {});
         await app.run(`document.fonts.ready.then(() => new Promise((r) => requestAnimationFrame(() => r(true))))`);
         await wait(700);
