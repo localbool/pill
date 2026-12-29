@@ -20,5 +20,6 @@
    along with it by a hair would cut the word's last letter. */
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]{flex:0 1 auto}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]>.sy-st{flex:0 1 auto}
-/* The narrowest phones have some 25px for it there: put away, the hairline under the bar still says it. */
-@media (max-width:359px){.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]>.sy-st{display:none}}
+/* The narrowest phones have some 25px for it there: out of sight, still read out, the hairline under the bar showing it. Never
+   `display:none`: the sync gives up a place that draws nothing (InitialSync's `pickSlot`), and a phone turned would stay without. */
+@media (max-width:359px){.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]>.sy-st{position:absolute;width:1px;height:1px;margin:0;clip-path:inset(50%)}}

@@ -136,6 +136,9 @@ test("Queue's phone bar: the sync word and All projects share one end, side by s
   assert.match(bar, /\.pgh-end\[data-all\]\{flex:0 1 auto\}/, "beside All projects it gives way");
   assert.match(bar, /\.pgh-end\[data-all\]>\.sy-st\{flex:0 1 auto\}/, "by the sync word alone");
   assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end>:is\(\.sy-st,\.mhs\)\{flex:none;max-width:none;margin:0;margin-inline-start:8px\}/, "neither keeps the margins, nor the sync word the 45%, it takes as the bar's own child");
+  const narrowest = bar.match(/@media \(max-width:359px\)\{[^{]*\.pgh-end\[data-all\]>\.sy-st\{([^}]*)\}\}/)?.[1] ?? "";
+  assert.match(narrowest, /position:absolute;.*clip-path:inset\(50%\)/, "out of sight on the narrowest phones");
+  assert.doesNotMatch(narrowest, /display:none|visibility:hidden/, "still drawn: the sync gives up a place that draws nothing (pickSlot)");
   // Those direct-child rules are what the box stands in for: still there for a bar with one thing at its end.
   assert.match(source("design/screens.css"), /:where\(\.s10h\) \.pgh>\.mhs,[^{]*\{margin-right:12px\}/);
   assert.match(source("shell/sync.css"), /\.phn :is\(\.thh,\.pgh\)>\.sy-st:last-child\{margin-inline-end:10px\}/);

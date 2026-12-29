@@ -58,8 +58,8 @@ const HEAD = `(() => {
       clear: !n || n.right <= r.left + 0.5,
       inside: held.every((b) => b.left >= -0.5 && b.right <= innerWidth + 0.5),
       end: Math.round(innerWidth - r.right),
-      // At the bar's end: the sync word, and All projects, which Home's Queue alone has.
-      sync: endOf([...bar.querySelectorAll(".sy-st")].find((e) => e.checkVisibility())),
+      // At the bar's end: the sync word (null out of sight: a 1px box), and All projects, which Home's Queue alone has.
+      sync: endOf([...bar.querySelectorAll(".sy-st")].find((e) => e.checkVisibility() && e.getBoundingClientRect().width > 1)),
       // Its words are what could be cut: the switch keeps an unseen input past its own end.
       all: endOf(bar.querySelector(".pgh-end > .mhs"), bar.querySelector("#q-all-l")),
       level: l ? Math.round(Math.abs(middle(h) - middle(l)) * 10) / 10 : 0,
@@ -211,10 +211,10 @@ test("a phone: a Queue names whose it is once, on its crumb's line, a project's 
   }));
 
 const SYNCS = [["syncing", "Syncing 34%", { phase: "history", initial: false, rows: 3460, totalRows: 10175 }], ["reconnecting", "Reconnecting", { phase: "reconnecting" }]];
-/** The sync's state put up by hand, once the bar has the word: on screen, or put away by the bar's own sheet. */
+/** The sync's state put up by hand, once the bar has the word: on screen, or out of sight and still read out. */
 const syncs = async (app, says, state) => {
   await app.run(`__pill.showSync(${J(state)}).then(() => true)`);
-  await app.until(`[...document.querySelectorAll(".main > .pgh .sy-st:not([hidden])")].some((e) => e.textContent.trim() === ${J(says)})`, 15_000);
+  await app.until(`[...document.querySelectorAll(".main > .pgh .sy-st:not([hidden])")].some((e) => e.textContent.trim() === ${J(says)})`, 15_000).catch(async () => assert.fail(`${says}, not in the bar at ${await app.run("innerWidth")}px: ${await app.run(`[...document.querySelectorAll(".main > .pgh .sy-st")].map((e) => e.outerHTML).join(" ") || "no sync word"`)}`));
 };
 const wide = (app, width, height) => app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
 const near = (a, b) => Math.abs(a - b) <= 0.5;
@@ -231,7 +231,7 @@ test("a phone: Home's Queue while it syncs: its title whole, the sync word clear
           const said = `${what}${way}: ${J({ sync, all, over, inside })}`;
           assert.deepEqual([over, inside, all.cut], [0, true, false], said);
           assert.ok(all.gap >= 7.9 && near(all.edge, 16), `All projects clear of the title and on the gutter, ${said}`);
-          // The narrowest has room for a letter or two of it: put away.
+          // The narrowest has room for a letter or two of it: out of sight.
           if (width === 320) return assert.equal(sync, null, said);
           assert.equal(sync?.says, says, said);
           assert.ok(sync.gap >= 7.9 && all.gap - sync.gap - sync.wide >= 7.9, `the word clear of the title and of All projects, ${said}`);
@@ -243,6 +243,12 @@ test("a phone: Home's Queue while it syncs: its title whole, the sync word clear
         await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
       }
     }
+    // The narrowest turned on its side, on the same screen: there is room again, and the word is back.
+    await wide(app, 568, 320);
+    const [, says] = SYNCS.at(-1);
+    await app.until(`((h) => h?.drawn.sync?.says === ${J(says)})(${HEAD})`, 15_000).catch(async () => assert.fail(`turned on its side, no sync word: ${J(await app.run(HEAD))}`));
+    const { sync, all } = (await app.run(HEAD)).drawn;
+    assert.ok(!sync.cut && sync.gap >= 7.9 && all.gap - sync.gap - sync.wide >= 7.9 && near(all.edge, 16), `turned on its side: ${J({ sync, all })}`);
   }));
 
 test("a phone: a project's Queue and Roles while they sync: the word whole on the Queue's gutter, over no title", LIVE, (t) =>
