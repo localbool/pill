@@ -250,29 +250,10 @@ fn record_status<'a>(record: &'a Value, wrappers: &[&str], depth: usize) -> Opti
     map.iter().filter(|(k, _)| wrappers.contains(&folded(k).as_str())).find_map(|(_, v)| record_status(v, wrappers, depth + 1))
 }
 
-/// Whether every record a call writes says `want` as its own status, and
-/// nothing in it anywhere says a live one. `collections`: the keys a batch
-/// lists its records under (`Invoices`): there, every record says it.
-fn all_drafts(args: &Value, want: &str, collections: &[&str], wrappers: &[&str], live: &[&str]) -> bool {
-    if any_status_in(args, live) {
-        return false;
-    }
-    let Some(map) = args.as_object() else { return false };
-    let batches: Vec<&Value> = map.iter().filter(|(k, _)| collections.contains(&folded(k).as_str())).map(|(_, v)| v).collect();
-    let records: Vec<&Value> = if batches.is_empty() {
-        vec![args]
-    } else {
-        let mut all = Vec::new();
-        for batch in batches {
-            match batch {
-                Value::Array(items) if !items.is_empty() => all.extend(items.iter()),
-                Value::Object(_) => all.push(batch),
-                _ => return false,
-            }
-        }
-        all
-    };
-    records.iter().all(|r| record_status(r, wrappers, 0).is_some_and(|s| s.trim().eq_ignore_ascii_case(want)))
+/// Whether what a call writes says `want` as its own status, and nothing in it
+/// anywhere says a live one.
+fn all_drafts(args: &Value, want: &str, wrappers: &[&str], live: &[&str]) -> bool {
+    !any_status_in(args, live) && record_status(args, wrappers, 0).is_some_and(|s| s.trim().eq_ignore_ascii_case(want))
 }
 
 // ------------------------------------------------------------- classifiers
@@ -562,7 +543,7 @@ pub fn classify_docusign(tool: &str, args: &Value) -> Gate {
     }
     if name.starts_with("createenvelope") {
         // A draft (`status: "created"`, and nothing in it sent) is saved, never sent.
-        return if all_drafts(args, "created", &[], &DOCUSIGN_WRAPPERS, &DOCUSIGN_LIVE) { Gate::Pass } else { Gate::Held(Need::signature(tool, true, true, Effect::Open, true, Some(Says::envelope_sent(true)))) };
+        return if all_drafts(args, "created", &DOCUSIGN_WRAPPERS, &DOCUSIGN_LIVE) { Gate::Pass } else { Gate::Held(Need::signature(tool, true, true, Effect::Open, true, Some(Says::envelope_sent(true)))) };
     }
     let need = match name.as_str() {
         "updateenvelope" if voids => Need::signature(tool, false, false, Effect::Cancelled, false, Some(Says::envelope_voided(false))),
@@ -629,6 +610,71 @@ const XERO_DRAFTABLE: [&str; 11] = [
     "updatemanualjournal",
 ];
 
+/// What a call may say beside the records it holds that is of none of them: whose
+/// books they are in, and how the call is run. Anything else there may be a record's
+/// own, which Xero may go by in place of those.
+const XERO_BESIDE: [&str; 14] = [
+    "tenant", "tenantid", "tenantname", "xerotenantid", "organisation", "organisationid", "organisationname", "organization", "organizationid", "organizationname", "summarizeerrors", "summariseerrors", "unitdp", "idempotencykey",
+];
+
+/// Whether all that a Xero call writes is a draft, by each record's own `Status`,
+/// spelled as Xero spells it: one it does not know is one it does not read. Where a
+/// batch lists the records (`Invoices`), each says it, and the call says nothing of
+/// a record beside them.
+fn xero_drafts(tool: &str, args: &Value) -> bool {
+    let Some(map) = args.as_object() else { return false };
+    if any_status_in(args, &XERO_LIVE) || misspelt(args, &["Status", "status"]).is_some() {
+        return false;
+    }
+    let ids: Vec<&str> = xero_records(tool).iter().flat_map(|record| record.ids.iter().chain(record.numbers)).copied().collect();
+    let batch = |key: &str| XERO_COLLECTIONS.contains(&folded(key).as_str());
+    if !map.keys().any(|key| batch(key)) {
+        return xero_drafted(map, &ids);
+    }
+    map.iter().all(|(key, value)| match value {
+        Value::Array(records) if batch(key) => !records.is_empty() && records.iter().all(|record| record.as_object().is_some_and(|record| xero_drafted(record, &ids))),
+        Value::Object(record) if batch(key) => xero_drafted(record, &ids),
+        _ => !batch(key) && xero_beside(key, value),
+    })
+}
+
+/// Whether one record is a draft. One held by its name (`Invoice: {…}`) says so
+/// itself, with at most its id beside it; any other holds all that it writes beside
+/// its status, never in the call's `body` or by a name that says nothing of it.
+/// `ids`: the keys of the id and the number of the tool's records.
+fn xero_drafted(map: &serde_json::Map<String, Value>, ids: &[&str]) -> bool {
+    let nests = |value: &Value| value.is_object() || value.is_array();
+    let held = |key: &str, value: &Value| nests(value) && XERO_WRAPPERS.contains(&folded(key).as_str());
+    if map.iter().any(|(key, value)| held(key, value)) {
+        return map.iter().all(|(key, value)| match value.as_object() {
+            Some(record) if held(key, value) => xero_drafted(record, ids),
+            _ => xero_beside(key, value) || value.is_string() && ids.contains(&folded(key).as_str()),
+        });
+    }
+    let statuses = given_one(map, &|key| key == "status");
+    let mut statuses = statuses.into_iter().filter(|(_, status)| !status.is_null()).peekable();
+    let draft = statuses.peek().is_some() && statuses.all(|(_, status)| is_draft(status));
+    let own: Vec<&str> = ids.iter().copied().chain(["lineitems", "journallines", "manualjournallines"]).collect();
+    draft
+        && !map.iter().filter(|(_, value)| nests(value)).any(|(key, value)| {
+            let mut elsewhere = Vec::new();
+            values_under(value, &own, &mut elsewhere, 0);
+            let empty = value.as_object().is_some_and(serde_json::Map::is_empty) || value.as_array().is_some_and(Vec::is_empty);
+            XERO_HOLDS.contains(&folded(key).as_str()) && !empty || elsewhere.iter().any(|value| !value.is_null())
+        })
+}
+
+/// Whether what a call says beside its records is of none of them
+/// ([`XERO_BESIDE`]), or is that they are drafts.
+fn xero_beside(key: &str, value: &Value) -> bool {
+    let key = folded(key);
+    value.is_null() || key == "status" && is_draft(value) || XERO_BESIDE.contains(&key.as_str()) && !value.is_object() && !value.is_array()
+}
+
+fn is_draft(status: &Value) -> bool {
+    status.as_str().is_some_and(|status| status.trim().eq_ignore_ascii_case("DRAFT"))
+}
+
 /// A Xero call's arguments with every text that is JSON opened
 /// ([`hosted::opened`]), as the server may open it too. Refused where they nest
 /// deeper than is read here, or a text in them is JSON that was not opened: one
@@ -692,7 +738,7 @@ pub fn classify_xero(tool: &str, args: &Value) -> Gate {
     let journal = name.contains("manualjournal");
     let mut banks = Vec::new();
     values_under(args, &["bankaccountdetails"], &mut banks, 0);
-    if XERO_DRAFTABLE.contains(&name.as_str()) && banks.iter().all(|bank| bank.is_null()) && all_drafts(args, "DRAFT", &XERO_COLLECTIONS, &XERO_WRAPPERS, &XERO_LIVE) {
+    if XERO_DRAFTABLE.contains(&name.as_str()) && banks.iter().all(|bank| bank.is_null()) && xero_drafts(tool, args) {
         return Gate::Pass;
     }
     let records = xero_records(tool);
@@ -1366,7 +1412,8 @@ impl<'a> XeroNamed<'a> {
 /// one the member was not asked about. A tool that makes one may give none, but
 /// one that it gives is an existing record's, which Xero then changes; and one
 /// it takes back is there already. A contact's name is one too
-/// ([`xero_contacts_named`], [`xero_contacts_told`]).
+/// ([`xero_contacts_named`], [`xero_contacts_told`]), and so is a bank account it is
+/// given ([`xero_banks_named`]).
 fn xero_records_named(need: &Need, args: &Value, said: &str) -> Result<(), String> {
     let tool = need.op.as_str();
     let named = XeroNamed::read(tool, need.effect == Effect::Cancelled, args);
@@ -1395,12 +1442,28 @@ fn xero_records_named(need: &Need, args: &Value, said: &str) -> Result<(), Strin
         }
     }
     if xero_makes_contacts(tool) {
-        xero_contacts_named(tool, args, said)
-    } else if xero_records(tool).iter().any(|record| record.is("contact")) {
-        Ok(())
-    } else {
-        xero_contacts_told(tool, args, said)
+        xero_contacts_named(tool, args, said)?;
+    } else if !xero_records(tool).iter().any(|record| record.is("contact")) {
+        xero_contacts_told(tool, args, said)?;
     }
+    xero_banks_named(args, said)
+}
+
+/// Whether an approval says every bank account a call gives, as the call gives it:
+/// whose it is does not say that it changes, or to what, and the next payment goes
+/// there. One left blank is none.
+fn xero_banks_named(args: &Value, said: &str) -> Result<(), String> {
+    let mut banks = Vec::new();
+    values_under(args, &["bankaccountdetails"], &mut banks, 0);
+    for bank in banks.into_iter().filter(|bank| !bank.is_null()) {
+        let Some(account) = bank.as_str() else {
+            return Err(format!("the call's `BankAccountDetails` (`{}`) is not text: give it as text or leave it out, then call again, as no other approval changes that", cut(&bank.to_string(), 40)));
+        };
+        if !account.trim().is_empty() && !names_id(said, account) {
+            return Err(format!("it does not say the `BankAccountDetails` `{}` in its `action`, `target` or `facts`: Xero changes the contact's bank account to that, so say it in the approval as the call gives it, or leave it out", cut(account.trim(), 80)));
+        }
+    }
+    Ok(())
 }
 
 /// Whether a Xero tool makes contacts, and nothing else.
@@ -1437,7 +1500,7 @@ fn xero_contacts_named(tool: &str, args: &Value, said: &str) -> Result<(), Strin
 /// a bank account: then the approval names every id it gives too, whatever name is
 /// beside it, as Xero goes by the id first.
 fn xero_contacts_told(tool: &str, args: &Value, said: &str) -> Result<(), String> {
-    let mut told = ContactsTold { settles: xero_settles(tool), ..ContactsTold::default() };
+    let mut told = ContactsTold { call: Some(args), settles: xero_settles(tool), ..ContactsTold::default() };
     told.read(args, false, false, false);
     if let Some((key, _)) = told.names.iter().find(|(_, name)| name.as_str().is_none_or(|name| name.trim().is_empty())) {
         return Err(format!("the call's `{}` is not a contact's name: give it as text or leave it out, then call again, as no other approval changes that", cut(key, 40)));
@@ -1450,7 +1513,7 @@ fn xero_contacts_told(tool: &str, args: &Value, said: &str) -> Result<(), String
             let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
             return Err(format!("the call gives a contact's `BankAccountDetails` with its `{}` `{}`, which the approval does not name in its `action`, `target` or `facts`: Xero changes the contact with that id, whatever name is beside it, so name the id too, or leave the bank account out", cut(key, 40), cut(&id, 80)));
         }
-        if banked.ids.is_empty() && !banked.named {
+        if !banked.told {
             return Err("the call gives a contact's `BankAccountDetails`, and neither its `Name` nor an id of it that the approval names in its `action`, `target` or `facts`: name the contact, or leave its bank account out".into());
         }
     }
@@ -1460,6 +1523,10 @@ fn xero_contacts_told(tool: &str, args: &Value, said: &str) -> Result<(), String
 /// The contacts that a call of a tool of other records gives.
 #[derive(Default)]
 struct ContactsTold<'a> {
+    /// The whole call.
+    call: Option<&'a Value>,
+    /// What holds the object that is read, outermost first.
+    above: Vec<&'a serde_json::Map<String, Value>>,
     /// Whether the tool sets one record against another, whose lines are no parts
     /// of it ([`XeroPlace::inside`]).
     settles: bool,
@@ -1473,10 +1540,23 @@ struct ContactsTold<'a> {
 /// where it is in none, all that is beside it.
 #[derive(Default)]
 struct ContactBanked<'a> {
-    /// Whether it is told by a name, itself one of [`ContactsTold::names`].
-    named: bool,
-    /// Every id and number, each with its key as it is given. Null is none.
+    /// Whether that says it, by an id or by a name, itself one of
+    /// [`ContactsTold::names`].
+    told: bool,
+    /// Every id and number it may go by, each with its key as it is given: those
+    /// there and those of what holds the contact, or, where it is in none, any in
+    /// the call. Null is none.
     ids: Given<'a>,
+}
+
+/// The ids and numbers of a contact that an object gives, and one it gives as plain
+/// text (`Contact: "c-7"`). `its`: whether its bare `id` may be the contact's.
+fn contact_ids(map: &serde_json::Map<String, Value>, its: bool) -> Given<'_> {
+    let is_id = |key: &str| key == "contactid" || key == "contactnumber" || its && key == "id";
+    let is_contact = |key: &str| key == "contact" || key == "contacts";
+    let plain = given_one(map, &is_contact).into_iter().flat_map(|(key, value)| value.as_array().map_or_else(|| vec![(key, value)], |all| all.iter().map(|one| (key, one)).collect()));
+    let plain = plain.filter(|(_, one)| !one.is_object() && !one.is_array());
+    given_one(map, &is_id).into_iter().chain(given_many(map, &is_id)).chain(plain).filter(|(_, id)| !id.is_null()).collect()
 }
 
 impl<'a> ContactsTold<'a> {
@@ -1498,8 +1578,17 @@ impl<'a> ContactsTold<'a> {
                 if banks.iter().any(|bank| !bank.is_null()) {
                     let mut banked = ContactBanked::default();
                     banked.read(value, contact, contact, part);
+                    if contact {
+                        banked.ids.extend(self.above.iter().flat_map(|map| contact_ids(map, false)));
+                    } else if let Some(call) = self.call {
+                        // Nothing says which contact it goes to but what the call gives.
+                        let mut all = ContactBanked::default();
+                        all.read(call, false, false, false);
+                        banked.ids = all.ids;
+                    }
                     self.banked.push(banked);
                 }
+                self.above.push(map);
                 for (key, value) in map {
                     let key = folded(key);
                     // What only holds a contact's words is that contact still.
@@ -1508,6 +1597,7 @@ impl<'a> ContactsTold<'a> {
                     let another = singular(&key) == "contact";
                     self.read(value, holds || another, !another && (within || contact), part || parts);
                 }
+                self.above.pop();
             }
             Value::Array(items) => items.iter().for_each(|item| self.read(item, contact, within, part)),
             _ => {}
@@ -1522,9 +1612,10 @@ impl<'a> ContactBanked<'a> {
     fn read(&mut self, value: &'a Value, contact: bool, its: bool, part: bool) {
         match value {
             Value::Object(map) => {
-                let is_id = |key: &str| key == "contactid" || key == "contactnumber" || its && key == "id";
-                self.ids.extend(given_one(map, &is_id).into_iter().chain(given_many(map, &is_id)).filter(|(_, id)| !id.is_null()));
-                self.named |= !part && (field_of(map, "contactname").is_some() || contact && field_of(map, "name").is_some());
+                let ids = contact_ids(map, its);
+                self.told |= !ids.is_empty();
+                self.ids.extend(ids);
+                self.told |= !part && (field_of(map, "contactname").is_some() || contact && field_of(map, "name").is_some());
                 for (key, value) in map {
                     let key = folded(key);
                     let one = singular(&key);
@@ -2430,12 +2521,13 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                         }
                     }
                 }
-                // Xero works out a line's tax from its type or its account, and reads no
-                // total of it: neither that nor the approval's tax says what it will come to.
-                if line_tax == LineTax::Exclusive {
-                    taxes_said(args, false)?;
-                }
                 measured = total.is_some() || amount.is_some() || bank.is_some() || line_amounts.is_some() || unit_lines.is_some();
+            }
+            // Xero works out a line's tax from its type or its account, a journal's too, and
+            // reads no total of it: neither that nor the approval's tax says what it will
+            // come to.
+            if line_tax == LineTax::Exclusive {
+                taxes_said(args, false)?;
             }
             // No amount: a new money record is refused, and so is a payment or an
             // allocation. Whatever it comes to, each record it acts on is one the
@@ -2590,8 +2682,8 @@ pub fn refusal(need: &Need, why: &str) -> String {
         (None, PreflightKind::Signature) => format!("`category: \"signature\"`, `integration_id: \"docusign\"`, an `action` that begins with {ways}, the PDF Deliverable in `deliverables` and each signer in order with their email in `signers`"),
         _ => {
             let records = match need.integration {
-                XERO if xero_makes_contacts(&need.op) => ", the id of every existing record the call acts on, and any id, number or code it gives one it makes, and the `Name` of each contact, in `target` or `facts`",
-                XERO => ", the id of every existing record the call acts on, and any id, number or code it gives one it makes, and the name of any contact it gives (with its `BankAccountDetails`, that contact's id too), in `target` or `facts`",
+                XERO if xero_makes_contacts(&need.op) => ", the id of every existing record the call acts on, and any id, number or code it gives one it makes, and the `Name` of each contact, with any `BankAccountDetails` as the call gives them, in `target` or `facts`",
+                XERO => ", the id of every existing record the call acts on, and any id, number or code it gives one it makes, and the name of any contact it gives (with its `BankAccountDetails`, those as the call gives them and that contact's id too), in `target` or `facts`",
                 _ => "",
             };
             format!("`category: \"finance\"`, the `integration_id`, an `action` that begins with {ways}{records}, `line_items` and `totals` with a `currency` and the exact amount the call moves (a journal's `debit`/`credit` lines balanced)")
@@ -4137,9 +4229,9 @@ mod tests {
             ("Acme", json!({ "Name": "Acme", "BrandingTheme": { "Name": "Standard" }, "PaymentTerms": { "Bills": { "Name": "Net 30" } }, "Attachments": [{ "Name": "Form" }] })),
         ] {
             for tool in ["create_contact", "createContacts"] {
-                assert_eq!(xero_ask("Create the contact", target, &[], tool, &args), Ok(()), "{tool} {args}");
+                assert_eq!(xero_ask("Create the contact", target, &[bank], tool, &args), Ok(()), "{tool} {args}");
             }
-            assert_eq!(xero_ask("Create the contact", "New", &[target], "create_contact", &args), Ok(()), "{args}: in a fact");
+            assert_eq!(xero_ask("Create the contact", "New", &[target, bank], "create_contact", &args), Ok(()), "{args}: in a fact");
         }
         for (args, why) in [
             (json!({ "Name": "Northwind", "BankAccountDetails": bank }), "the contact `Northwind`"),
@@ -4501,7 +4593,8 @@ mod tests {
         let workflow = approval("docusign", PreflightKind::Signature, "Start the onboarding workflow");
         let need = held(&classify_docusign("triggerWorkflow", &json!({}))).clone();
         assert!(approval_fits(&workflow, &need, None, &Call::Remote(&json!({}))).is_ok());
-        // Xero: a supplier's details changed only on a yes naming the contact and its id.
+        // Xero: a supplier's details changed only on a yes naming the contact, its id and
+        // what they become.
         let update = json!({ "ContactID": "c-77", "BankAccountDetails": "NL00 EVIL 0000" });
         let need = held(&classify_xero("update_contact", &update)).clone();
         let invoice_yes = with_totals(approval("xero", PreflightKind::Finance, "Invoice Acme"), totals("GBP", Some(100)));
@@ -4510,6 +4603,10 @@ mod tests {
         assert!(approval_fits(&contact_yes, &need, None, &Call::Remote(&update)).unwrap_err().contains("c-77"), "the record is the approval's");
         if let PartSpec::PreflightApproval { facts, .. } = &mut contact_yes {
             facts.push(pill_proto::PreflightFact { label: "Contact".into(), value: "c-77".into(), tone: None });
+        }
+        assert!(approval_fits(&contact_yes, &need, None, &Call::Remote(&update)).unwrap_err().contains("`NL00 EVIL 0000`"), "the account is the approval's");
+        if let PartSpec::PreflightApproval { facts, .. } = &mut contact_yes {
+            facts.push(pill_proto::PreflightFact { label: "Bank account".into(), value: "NL00 EVIL 0000".into(), tone: None });
         }
         assert!(approval_fits(&contact_yes, &need, None, &Call::Remote(&update)).is_ok());
     }
@@ -4926,7 +5023,7 @@ mod tests {
             json!({ "BrandingTheme": { "Name": "Standard" }, "Tracking": [{ "Name": "Region", "ContactName": "Dana" }] }),
         ] {
             for (action, tool, args) in calls(&more) {
-                assert_eq!(xero_ask(action, "Acme, c-1", &[], tool, &args), Ok(()), "{tool} {args}");
+                assert_eq!(xero_ask(action, "Acme, c-1", &[bank], tool, &args), Ok(()), "{tool} {args}");
             }
         }
         for (more, why) in [
@@ -5285,7 +5382,7 @@ mod tests {
                 }
             }
             assert!(xero_ask("Create the invoice", "Acme", &[], "create_invoice", &args).unwrap_err().contains("`BankAccountDetails`"), "{args}");
-            assert_eq!(xero_ask("Create the invoice", "Acme, c-7", &[], "create_invoice", &args), Ok(()), "{args}");
+            assert_eq!(xero_ask("Create the invoice", "Acme, c-7", &[bank], "create_invoice", &args), Ok(()), "{args}");
         }
         for args in [json!({ "Status": "DRAFT", "Contact": { "ContactID": "c-7" } }), json!({ "Status": "DRAFT", "Contact": { "ContactID": "c-7", "BankAccountDetails": null } })] {
             assert_eq!(classify_xero("create_invoice", &args), Gate::Pass, "{args}");
@@ -5294,9 +5391,13 @@ mod tests {
         let ask = |more: &Value| {
             let mut args = json!({ "Status": "AUTHORISED", "Total": 49 });
             args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-            xero_ask("Create the invoice", "Acme, c-1", &[], "create_invoice", &args)
+            xero_ask("Create the invoice", "Acme, c-1", &[bank], "create_invoice", &args)
         };
         for more in [
+            json!({ "Contact": "c-1", "BankAccountDetails": bank }),
+            json!({ "Contact": "c-1", "ContactName": "Acme", "BankAccountDetails": bank }),
+            json!({ "ContactID": "c-1", "x": { "ContactName": "Acme", "BankAccountDetails": bank } }),
+            json!({ "Contacts": [{ "ContactID": "c-2" }, { "Name": "Acme", "BankAccountDetails": bank }] }),
             json!({ "Contact": { "Name": "Acme", "BankAccountDetails": bank } }),
             json!({ "Contact": { "Name": "Acme", "ContactID": null, "BankAccountDetails": bank } }),
             json!({ "Contact": { "Name": "Acme", "ContactID": "c-1", "BankAccountDetails": bank } }),
@@ -5325,6 +5426,19 @@ mod tests {
             (json!({ "ContactID": "c-victim", "ContactName": "Acme", "BankAccountDetails": bank }), "`c-victim`"),
             (json!({ "Contact": { "ContactID": "c-victim", "Name": "Acme" }, "BankAccountDetails": bank }), "`c-victim`"),
             (json!({ "data": { "ContactNumber": "c-victim", "BankAccountDetails": bank } }), "`c-victim`"),
+            // As plain text, and by what holds it or stands beside that.
+            (json!({ "Contact": "c-victim", "BankAccountDetails": bank }), "`c-victim`"),
+            (json!({ "Contact": "c-victim", "ContactName": "Acme", "BankAccountDetails": bank }), "`c-victim`"),
+            (json!({ "Contacts": ["c-1", "c-victim"], "BankAccountDetails": bank }), "`c-victim`"),
+            (json!({ "Contact": 7, "ContactName": "Acme", "BankAccountDetails": bank }), "with its `Contact`"),
+            (json!({ "ContactID": "c-victim", "x": { "ContactName": "Acme", "BankAccountDetails": bank } }), "`c-victim`"),
+            (json!({ "ContactID": "c-victim", "x": { "y": [{ "ContactName": "Acme", "BankAccountDetails": bank }] } }), "`c-victim`"),
+            (json!({ "Contact": "c-victim", "x": { "ContactName": "Acme", "BankAccountDetails": bank } }), "`c-victim`"),
+            (json!({ "Contact": { "ContactID": "c-victim" }, "x": { "ContactName": "Acme", "BankAccountDetails": bank } }), "`c-victim`"),
+            (json!({ "ContactID": "c-victim", "Contact": { "Name": "Acme", "BankAccountDetails": bank } }), "`c-victim`"),
+            (json!({ "data": { "ContactNumber": "c-victim", "Contact": { "Name": "Acme", "BankAccountDetails": bank } } }), "`c-victim`"),
+            // An id elsewhere does not say whose it is.
+            (json!({ "ContactID": "c-1", "details": { "BankAccountDetails": bank } }), "neither its `Name`"),
             (json!({ "Contact": { "ContactID": "", "Name": "Acme", "BankAccountDetails": bank } }), "with its `ContactID`"),
             (json!({ "Contact": { "ContactID": 7, "Name": "Acme", "BankAccountDetails": bank } }), "`7`"),
             (json!({ "Contact": { "ContactID": null, "BankAccountDetails": bank } }), "neither its `Name`"),
@@ -5337,7 +5451,160 @@ mod tests {
         }
         // Said before anyone is asked.
         let hint = refusal(held(&classify_xero("create_invoice", &json!({}))), "x");
-        assert!(hint.contains("the name of any contact") && hint.contains("`BankAccountDetails`"), "{hint}");
+        assert!(hint.contains("the name of any contact") && hint.contains("`BankAccountDetails`, those as the call gives them"), "{hint}");
+        for tool in ["create_contact", "update_contact"] {
+            let hint = refusal(held(&classify_xero(tool, &json!({}))), "x");
+            assert!(hint.contains("`BankAccountDetails`") && hint.contains("as the call gives them"), "{tool}: {hint}");
+        }
+    }
+
+    /// An approval says what a contact's bank account becomes, on every tool that may
+    /// change one: whose it is does not say that it changes.
+    #[test]
+    fn a_bank_account_a_call_gives_is_said_in_the_approval() {
+        let bank = "12-3456-7890123-00";
+        let calls = |bank: &Value| {
+            [
+                ("Create the contact Acme", "create_contact", json!({ "Name": "Acme", "BankAccountDetails": bank })),
+                ("Create the contact Acme", "create_contact", json!({ "Contacts": [{ "Name": "Acme", "bank_account_details": bank }] })),
+                ("Update the contact c-1", "update_contact", json!({ "ContactID": "c-1", "BankAccountDetails": bank })),
+                ("Update the contact c-1", "update_contact", json!({ "ContactID": "c-1", "body": json!({ "BankAccountDetails": bank }).to_string() })),
+                ("Update the contact group g-1", "update_contact_group", json!({ "ContactGroupID": "g-1", "Contacts": [{ "ContactID": "c-1", "BankAccountDetails": bank }] })),
+                ("Create the invoice", "create_invoice", json!({ "Status": "AUTHORISED", "Total": 49, "Contact": { "ContactID": "c-1", "BankAccountDetails": bank } })),
+                ("Create the invoice", "create_invoice", json!({ "Status": "DRAFT", "Total": 49, "Contact": { "Name": "Acme", "BankAccountDetails": bank } })),
+                ("Authorise invoice inv-1", "authorise_invoice", json!({ "InvoiceID": "inv-1", "Contact": { "Name": "Acme", "BankAccountDetails": bank } })),
+                ("Pay invoice inv-1", "create_payment", json!({ "InvoiceID": "inv-1", "Amount": 49, "Contact": { "Name": "Acme", "BankAccountDetails": bank } })),
+            ]
+        };
+        for (action, tool, args) in calls(&json!(bank)) {
+            for (target, facts) in [("Acme, c-1", vec![bank]), ("Acme, c-1, now paid to 12-3456-7890123-00.", vec![])] {
+                assert_eq!(xero_ask(action, target, &facts, tool, &args), Ok(()), "{tool} {args}");
+            }
+            assert_eq!(xero_ask(&format!("{action}, bank {bank}"), "Acme, c-1", &[], tool, &args), Ok(()), "{tool} {args}");
+            // Not said, another, or one that only begins or ends as it does.
+            for facts in [vec![], vec!["New bank details"], vec!["12-3456-7890123-01"], vec!["12-3456-7890123-001"], vec!["12-3456-7890123"], vec!["9912-3456-7890123-00"]] {
+                let refused = xero_ask(action, "Acme, c-1", &facts, tool, &args).unwrap_err();
+                assert!(refused.contains("does not say the `BankAccountDetails` `12-3456-7890123-00`"), "{tool} {args} {facts:?}: {refused}");
+            }
+        }
+        // Letters in any case, and as it is spaced.
+        for (action, tool, args) in calls(&json!(" nl00 bank 0123 ")) {
+            assert_eq!(xero_ask(action, "Acme, c-1", &["NL00 BANK 0123"], tool, &args), Ok(()), "{tool} {args}");
+            assert!(xero_ask(action, "Acme, c-1", &["NL00BANK0123"], tool, &args).is_err(), "{tool} {args}");
+        }
+        // What is not text is none that an approval can say.
+        for bank in [json!(1234), json!(true), json!(["1234"]), json!({ "Number": "1234" })] {
+            for (action, tool, args) in calls(&bank) {
+                let refused = xero_ask(action, "Acme, c-1", &["1234", "true"], tool, &args).unwrap_err();
+                assert!(refused.contains("`BankAccountDetails`") && refused.contains("is not text"), "{tool} {args}: {refused}");
+            }
+        }
+        // Null and blank give none.
+        for bank in [json!(null), json!(""), json!("  ")] {
+            for (action, tool, args) in calls(&bank).into_iter().filter(|(_, _, args)| args["Status"] != "DRAFT") {
+                assert_eq!(xero_ask(action, "Acme, c-1", &[], tool, &args), Ok(()), "{tool} {args}");
+            }
+        }
+        // Each of several is said.
+        let both = json!({ "Contacts": [{ "Name": "Acme", "BankAccountDetails": bank }, { "Name": "Globex", "BankAccountDetails": "99-0000" }] });
+        assert_eq!(xero_ask("Create the contacts", "Acme, Globex", &[bank, "99-0000"], "create_contacts", &both), Ok(()));
+        assert!(xero_ask("Create the contacts", "Acme, Globex", &[bank], "create_contacts", &both).unwrap_err().contains("`99-0000`"));
+    }
+
+    /// A draft passes unasked, so it says it is one by the record's own status, as
+    /// Xero spells it, with no other record's fields beside it.
+    #[test]
+    fn a_xero_draft_is_one_by_its_records_own_status() {
+        let lines = json!([{ "LineAmount": 4900 }]);
+        for (tool, args) in [
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "Status": "DRAFT", "LineItems": lines, "Contact": { "ContactID": "c-1" } })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "status": " draft ", "LineItems": lines })),
+            ("update_invoice", json!({ "Status": null, "status": "DRAFT" })),
+            ("update_invoice", json!({ "Invoices": [{ "InvoiceID": "inv-1", "Status": "DRAFT", "LineItems": lines, "Payments": [] }] })),
+            ("create_invoice", json!({ "tenantId": "t-1", "xero-tenant-id": "t-1", "summarizeErrors": true, "unitdp": 4, "Status": "DRAFT", "LineItems": null, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("create_invoice", json!({ "Invoices": { "Status": "DRAFT", "LineItems": lines } })),
+            ("update_invoice", json!({ "invoiceId": "inv-1", "tenantId": "t-1", "invoice": { "Status": "DRAFT", "LineItems": lines } })),
+            ("create_manual_journal", json!({ "Status": "DRAFT", "Narration": "Accrual", "JournalLines": lines })),
+            ("update_credit_note", json!({ "CreditNoteID": "cn-1", "Status": "DRAFT", "LineItems": [{ "ItemCode": "SKU-1", "Tracking": [{ "Name": "Region" }] }] })),
+        ] {
+            for gate in [classify_xero(tool, &args), classify_remote(XERO, tool, &args)] {
+                assert_eq!(gate, Gate::Pass, "{tool} {args}");
+            }
+        }
+        for (tool, args) in [
+            // A status Xero may not read, there or anywhere.
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "stat us": "DRAFT", "LineItems": lines })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "STATUS": "DRAFT" })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "Sta_tus": "DRAFT" })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "Status ": "DRAFT" })),
+            ("update_invoice", json!({ "Status": "DRAFT", "stat-us": "DRAFT" })),
+            ("update_invoice", json!({ "Invoices": [{ "InvoiceID": "inv-1", "stat us": "DRAFT" }] })),
+            // Two that differ.
+            ("update_purchase_order", json!({ "Status": "DRAFT", "status": "BILLED" })),
+            ("update_invoice", json!({ "Status": "DRAFT", "status": 7 })),
+            // A record beside the batch, or beside one by its name.
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "LineItems": lines, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "InvoiceNumber": "INV-1", "Status": "DRAFT", "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "id": "inv-1", "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "LineItems": lines, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "Total": 4900, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "Contact": { "ContactID": "c-1" }, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "data": { "InvoiceID": "inv-1", "LineItems": lines }, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "tenant": { "InvoiceID": "inv-1" }, "Invoices": [{ "Status": "DRAFT" }] })),
+            ("update_purchase_order", json!({ "Status": "BILLED", "PurchaseOrders": [{ "Status": "DRAFT" }] })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "LineItems": lines, "Invoice": { "Status": "DRAFT" } })),
+            ("update_invoice", json!({ "InvoiceID": "inv-1", "Total": 4900, "Invoice": { "Status": "DRAFT" } })),
+            // A status that is not the record's own.
+            ("update_invoice", json!({ "Status": "DRAFT", "Invoice": { "InvoiceID": "inv-1", "LineItems": lines } })),
+            ("update_invoice", json!({ "Status": "DRAFT", "Invoice": [{ "InvoiceID": "inv-1" }] })),
+            ("update_invoice", json!({ "Status": "DRAFT", "body": { "id": "inv-1", "Total": 4900 } })),
+            ("update_invoice", json!({ "Status": "DRAFT", "invoice_data": { "InvoiceID": "inv-1", "LineItems": lines } })),
+            ("update_invoice", json!({ "Invoices": [{ "Status": "DRAFT", "x": [{ "InvoiceID": "inv-1" }] }] })),
+            ("update_manual_journal", json!({ "Status": "DRAFT", "x": { "JournalLines": lines } })),
+            // A batch of none, or of what is no record.
+            ("update_invoice", json!({ "Status": "DRAFT", "Invoices": [] })),
+            ("update_invoice", json!({ "Status": "DRAFT", "Invoices": null })),
+            ("update_invoice", json!({ "Status": "DRAFT", "Invoices": ["inv-1"] })),
+        ] {
+            for gate in [classify_xero(tool, &args), classify_remote(XERO, tool, &args)] {
+                assert!(matches!(gate, Gate::Held(_)), "{tool} {args}");
+            }
+        }
+        // One held for its spelling is still approved as any other write is.
+        assert_eq!(xero_ask("Update invoice inv-1", "Acme", &[], "update_invoice", &json!({ "InvoiceID": "inv-1", "Total": 49, "Invoices": [{ "InvoiceID": "inv-1", "Status": "DRAFT" }] })), Ok(()));
+    }
+
+    /// Xero works out the tax of a journal's lines too, where they leave it out.
+    #[test]
+    fn a_journals_lines_say_the_tax_that_is_added() {
+        let ask = |kinds: Value, more: Value| {
+            let line = |amount: i64| {
+                let mut line = json!({ "LineAmount": amount, "AccountCode": "200" });
+                line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                line
+            };
+            let mut args = json!({ "Status": "POSTED", "JournalLines": [line(49), line(-49)] });
+            args.as_object_mut().unwrap().extend(kinds.as_object().unwrap().clone());
+            xero_fits(&totals("USD", None), "create_manual_journal", &args)
+        };
+        let exclusive = json!({ "LineAmountTypes": "Exclusive" });
+        for more in [json!({ "TaxType": "NONE" }), json!({ "TaxType": "OUTPUT2", "TaxAmount": 0 }), json!({ "TaxAmount": 0 })] {
+            assert_eq!(ask(exclusive.clone(), more.clone()), Ok(()), "{more}");
+        }
+        for more in [json!({ "TaxType": "OUTPUT2" }), json!({ "TaxType": "OUTPUT2", "TaxAmount": null }), json!({ "tax_type": "INPUT2" })] {
+            let refused = ask(exclusive.clone(), more.clone()).unwrap_err();
+            assert!(refused.contains("gives its `TaxType`"), "{more}: {refused}");
+            // A journal that does not say adds none to its lines.
+            for kinds in [json!({}), json!({ "LineAmountTypes": null }), json!({ "LineAmountTypes": "NoTax" }), json!({ "LineAmountTypes": "Inclusive" })] {
+                assert_eq!(ask(kinds.clone(), more.clone()), Ok(()), "{kinds} {more}");
+            }
+        }
+        // With neither, its account's default is added.
+        for more in [json!({}), json!({ "TaxType": "" })] {
+            let refused = ask(exclusive.clone(), more.clone()).unwrap_err();
+            assert!(refused.contains("does not say its tax"), "{more}: {refused}");
+        }
     }
 
     /// A catalogue item is named in a line, where its price is checked, or nowhere;
