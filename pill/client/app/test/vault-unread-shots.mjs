@@ -83,14 +83,14 @@ for (const finger of [false, true]) {
 
       await openVault(app);
       await app.until("document.querySelectorAll('.vt-r').length >= 10", 20_000);
-      for (const name of [known, lost]) await is(`${name}'s row says its status`, `document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st.fault')?.textContent === "Status unknown"`);
+      for (const name of [known, lost]) await is(`${name}'s row says its status`, `document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st.fault')?.textContent === "Can't be read"`);
       await app.run(`(document.querySelector('.vt-r[data-secret=${J(lost)}]').scrollIntoView({ block: "center" }), true)`);
       await snap("table");
       for (const [as, name] of [["source-known", known], ["source-unknown", lost]]) {
         await openVault(app, name);
         await app.until(`document.querySelector('.vt-area .vt-nm')?.textContent === ${J(name)}`, 20_000);
         await app.run(`(() => { for (let s = document.querySelector(".vt-area"); s; s = s.parentElement) s.scrollTop = 0; return true; })()`);
-        await is(`${as}: its sync is not known`, `document.querySelector('[data-vault=provenance] .fault')?.textContent === "Status unknown"`);
+        await is(`${as}: its sync is not known`, `document.querySelector('[data-vault=provenance] .fault')?.textContent === "Can't be read"`);
         await is(`${as}: never Synced`, `!document.querySelector('.vt-detail').innerText.includes("Synced")`);
         await is(`${as}: no Edit`, "!document.querySelector('.vt-edit-b')");
         await is(`${as}: its name whole in the table`, `(() => { const n = document.querySelector('.vt-r[data-secret=${J(name)}] .vt-name-n'); return !n?.clientWidth || n.scrollWidth <= n.clientWidth + 1; })()`);
@@ -120,7 +120,7 @@ for (const finger of [false, true]) {
       await app.until("document.querySelectorAll('.vt-r[data-on]').length === 2", 5_000);
       await app.run(`([...document.querySelectorAll('.vt-bulk button')].find((x) => x.textContent.trim() === "Delete").click(), true)`);
       await app.until("!!document.querySelector('.u-confirm')", 5_000);
-      await is("bulk delete: says which may come back", `document.querySelector('.u-confirm').textContent.includes("may add back those marked Status unknown")`);
+      await is("bulk delete: says which may come back", `document.querySelector('.u-confirm').textContent.includes("may add back those that can't be read")`);
       await snap("bulk-delete");
     }
     // The way out it offers is one the hub takes.

@@ -1107,8 +1107,8 @@ export const SYNC_STATE_WORDS: Readonly<Record<SyncState, string>> = {
   tombstoned: "No longer in source",
   failed: "Failed",
 };
-/** In its place, for one whose state the hub could not read (`provenance_unread`). */
-export const SYNC_UNREAD_WORDS = "Status unknown";
+/** In its place, for one whose state the hub could not read (`provenance_unread`): a fault, not a doubt, as it is used by no one till then. */
+export const SYNC_UNREAD_WORDS = "Can't be read";
 /** Whether an entry came from a password manager, its source known or not. */
 export const fromManager = (e: Pick<VaultEntry, "source_id" | "provenance_unread">): boolean => !!e.source_id || e.provenance_unread === true;
 

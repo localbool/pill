@@ -44,7 +44,7 @@ import { AuthorChip, HubAway, noLine, agentMade, agentWritesOn, lineUp, makerOf,
 import { vaultLockOn, vaultSend, vaultShut } from "./vaultLock";
 import { CredentialSheet, MoveSheet, useOwnerMachines, whereWords } from "./VaultSources";
 import { AddSheet } from "./VaultAdd";
-import { EntryDetail } from "./VaultEntry";
+import { EntryDetail, leavesUnread } from "./VaultEntry";
 import { allowedOf, policyStanding } from "./VaultAccess";
 import type { Allowed } from "./VaultAccess";
 import { VaultSourceWizard } from "./VaultSourceWizard";
@@ -997,10 +997,10 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
   const many = () => going().length;
   /** One whose sync could not be read may still be in its manager, and come back: said of those alone. */
   const lead = () => {
-    const back = going().filter((e) => e.provenance_unread).length;
-    if (!back) return t("settings.vaultList.theyLeaveVaultTheirPermissions");
-    if (back < many()) return t("settings.vaultList.theyLeaveVaultSomeMayReturn");
-    return t(back === 1 ? "settings.vaultEntry.leavesVaultMayReturn" : "settings.vaultList.theyLeaveVaultMayReturn");
+    const back = going().filter((e) => e.provenance_unread);
+    if (!back.length) return t("settings.vaultList.theyLeaveVaultTheirPermissions");
+    if (back.length < many()) return t("settings.vaultList.theyLeaveVaultSomeMayReturn");
+    return back.length === 1 ? leavesUnread(back[0]!) : t("settings.vaultList.theyLeaveVaultMayReturn");
   };
   return (
     <>

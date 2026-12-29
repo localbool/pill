@@ -555,10 +555,10 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
     await open({ kept: "1", path: name }, width);
     assert.ok(await until(`document.querySelector(".vt-edit-b")`), `${at}: the premise, read it has Edit`);
     await unread(name, known);
-    assert.ok(await until(`document.querySelector(${J(`${FACTS} .fault`)})?.textContent === "Status unknown"`), at);
+    assert.ok(await until(`document.querySelector(${J(`${FACTS} .fault`)})?.textContent === "Can't be read"`), at);
     assert.ok(!(await has(".vt-edit-b")), `${at}: no Edit`);
     const [source, sync] = await facts();
-    assert.equal(sync, "Status unknown", `${at}: no time and no direction, which would be guesses`);
+    assert.equal(sync, "Can't be read|Agents can't use it", `${at}: what it comes to, and no time or direction, which would be guesses`);
     assert.equal(source, name === "GITHUB_LOGIN" ? "1Password" : known ? "Archive.kdbx" : "KeePassXC", `${at}: its source by its own name, or its manager's`);
     assert.ok(await has(`${FACTS} dd .vt-gl > svg`), `${at}: under its manager's mark`);
     assert.equal((await menu()).includes("Delete login"), !known, `${at}: Delete`);
@@ -567,21 +567,21 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
   await run(`document.querySelector(".vt-more-b").click()`);
   await until(`document.querySelector(".u-menu-i")`);
   await run(`[...document.querySelectorAll(".u-menu-i")].find((x) => x.textContent.trim() === "Delete login").click()`);
-  assert.ok(await until(`document.querySelector(".u-confirm")?.textContent.includes("The next sync may add it back.")`), "its delete says it may come back");
+  assert.ok(await until(`document.querySelector(".u-confirm")?.textContent.includes("Nothing changes in 1Password, and the next sync may add it back.")`), "its delete says its manager keeps it, and that it may come back");
   assert.ok(!(await run(`document.querySelector(".u-confirm").textContent.includes("Nothing can bring it back")`)), "and never that nothing can bring it back");
   // In the table: the same words beside its name, and its manager's in place of Manual. Among
   // the owner's own alone: a long list is drawn only as far as it is looked at, and this row would not be there yet.
   await open(OWN);
   await unread("GITHUB_LOGIN", false);
   const row = `.vt-r[data-secret="GITHUB_LOGIN"]`;
-  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st.fault`)})?.textContent === "Status unknown"`), `in the table: ${await run(`document.querySelector(${J(row)})?.textContent ?? "no such row"`)}`);
+  assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st.fault`)})?.textContent === "Can't be read"`), `in the table: ${await run(`document.querySelector(${J(row)})?.textContent ?? "no such row"`)}`);
   assert.equal(await words(`${row} .vt-src-t`), "1Password", "its manager's name in the table");
   // Beside the open item: with room the words stand beside the name; in a narrow table, as the app's own at 1440 with its
   // sidebars, under it. Neither is ever cut.
   for (const [width, under] of [[1440, false], [1080, true]]) {
     await open({ kept: "1", path: "GITHUB_LOGIN" }, width);
     await unread("GITHUB_LOGIN", false);
-    assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st`)})?.textContent === "Status unknown"`), `${width}: in the table beside the open item`);
+    assert.ok(await until(`document.querySelector(${J(`${row} .vt-r-st`)})?.textContent === "Can't be read"`), `${width}: in the table beside the open item`);
     const seen = await run(`(() => { const r = document.querySelector(${J(row)}), n = r.querySelector(".vt-name-n"), s = r.querySelector(".vt-r-st"); const cut = (e) => e.scrollWidth > e.clientWidth + 1; return { narrow: document.querySelector(".vt-root").clientWidth < 640, cut: [cut(n), cut(s)], under: s.getBoundingClientRect().top >= n.getBoundingClientRect().bottom - 1, inside: s.getBoundingClientRect().bottom <= r.getBoundingClientRect().bottom, height: r.offsetHeight }; })()`);
     assert.deepEqual(seen, { narrow: under, cut: [false, false], under, inside: true, height: 44 }, `${width}`);
   }
@@ -595,9 +595,9 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
 test("several deleted at once: those whose sync could not be read may come back, and the question says which", async () => {
   /** `names` as the hub lists them with their provenance unread, their source and their manager not told. */
   const unread = (...names) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"], names = ${J(names)}; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => (names.includes(e.name) ? { ...e, provenance_unread: true, read_only: true } : e)) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
-  const NEVER = "Nothing can bring them back.", ALL = "The next sync may add them back.", ONE = "The next sync may add it back.";
-  const SOME = "The next sync may add back those marked Status unknown. Nothing can bring back the others.";
-  const marked = (name) => until(`document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st')?.textContent === "Status unknown"`);
+  const NEVER = "Nothing can bring them back.", ALL = "Nothing changes in their password manager, and the next sync may add them back.", ONE = "Nothing changes in its source, and the next sync may add it back.";
+  const SOME = "The next sync may add back those that can't be read. Nothing can bring back the others.";
+  const marked = (name) => until(`document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st')?.textContent === "Can't be read"`);
   for (const [picked, lost, says] of [
     [["GITHUB_LOGIN", "STRIPE_SECRET_KEY"], [], NEVER],
     [["GITHUB_LOGIN", "STRIPE_SECRET_KEY"], ["GITHUB_LOGIN"], SOME],

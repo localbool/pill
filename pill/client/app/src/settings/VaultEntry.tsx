@@ -12,7 +12,9 @@
 // has no Edit and no Delete either: the hub would delete it in its manager.
 //
 // One the hub could not read the sync of (`provenance_unread`) says so where its state would stand, and nothing it would have
-// to guess: no time, no direction. It is never changed here; it is deleted here only where no source the hub has would hold it.
+// to guess: no time, no direction. In their place it says that agents can't use it: the hub gives it to none till it is read,
+// whatever Access under it is set to. It is never changed here; it is deleted here only where no source the hub has would
+// hold it, and then its manager keeps it.
 //
 // On a hub whose agents keep secrets (`agentWritesOn`, AVW-2), one an agent made says so, and who wrote it last; a login
 // and an agent's one-time code say who may use them whether or not sync is on; a key says who reaches it; and one with
@@ -295,6 +297,9 @@ function Address(props: { text: string }): JSX.Element {
   );
 }
 
+/** What deleting one whose sync could not be read does: gone here alone, as no source is known to take it from its manager. */
+export const leavesUnread = (e: Pick<VaultEntry, "provider">): string => t("settings.vaultEntry.leavesVaultMayReturn", { name: e.provider ? PROVIDER_INFO[e.provider].name : t("settings.vaultEntry.source") });
+
 /** An entry in full. `tools`: what ends its head where it stands beside the table (the one before, the one after, Close). */
 export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.Element }): JSX.Element {
   const m = useModel();
@@ -326,6 +331,12 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   const scope = () => (agentWritesOn() && !fromManager(entry()) && ["api_key", "generic", "custom"].includes(entry().kind) ? entry().owner : undefined);
   const [delBusy, setDelBusy] = createSignal(false);
   const [delWhy, setDelWhy] = createSignal("");
+  // What a delete does, and to whom: with its source, in its manager too; one of no source known, here alone.
+  const lead = () => {
+    const s = source();
+    if (s) return t("settings.vaultEntry.leavesVault", { name: PROVIDER_INFO[s.provider].name });
+    return unread() && !synced() ? leavesUnread(entry()) : t("settings.vaultEntry.leavesVaultPermissionsNothingCan");
+  };
   // Which opening of Delete an answer belongs to: one that comes after Cancel, or once the page is left, is said where the
   // person is now and takes them nowhere.
   let session = 0;
@@ -516,7 +527,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
           </Fact>
           <Fact name={t("settings.vaultSources.sync")}>
             <span class={syncStateBad(entry()) ? "fault" : undefined}>{syncStateWords(entry()) || t("settings.pillRouter.synced2")}</span>
-            <Show when={!unread()}>
+            <Show when={!unread()} fallback={<span>{t("settings.vaultEntry.agentsCantUse")}</span>}>
               <span class="num">{syncSaid(lastSyncWords(entry().synced_at, clock()))}</span>
               <span>{syncSaid(loginDirection(source(), entry()))}</span>
             </Show>
@@ -537,7 +548,7 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       <Confirm
         open={sheet() === "delete"}
         title={t("settings.vaultEntry.delete2", { entryTitle: entryTitle(entry()) })}
-        lead={synced() && source() ? t("settings.vaultEntry.leavesVault", { name: PROVIDER_INFO[source()!.provider].name }) : t(unread() && !synced() ? "settings.vaultEntry.leavesVaultMayReturn" : "settings.vaultEntry.leavesVaultPermissionsNothingCan")}
+        lead={lead()}
         ok={t("settings.vaultEntry.delete", { noun: noun() })}
         danger
         busy={delBusy()}
