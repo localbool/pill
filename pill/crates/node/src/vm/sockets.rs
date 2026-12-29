@@ -914,11 +914,11 @@ mod manager_tests {
         let vm = manager(&deep.data, Arc::default());
         let there = |id: &str| sockets.net(id).parent().unwrap().exists();
         assert!(there("vm-lives") && !there("vm-gone"));
-        assert!(vm.unremoved.lock().unwrap().is_empty());
+        assert!(vm.unremoved.ids().is_empty());
         sockets.make_for("vm-gone", true).unwrap();
-        vm.unremoved.lock().unwrap().insert("vm-gone".into());
+        vm.unremoved.leave(["vm-gone".into()]);
         vm.remove_leftovers();
-        assert!(there("vm-lives") && !there("vm-gone") && vm.unremoved.lock().unwrap().is_empty());
+        assert!(there("vm-lives") && !there("vm-gone") && vm.unremoved.ids().is_empty());
     }
 
     /// A VM is the one what is kept of it is named by, whatever that says: the
