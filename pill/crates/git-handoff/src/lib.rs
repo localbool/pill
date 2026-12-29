@@ -433,14 +433,29 @@ fn is_about(line: &str, remote_ref: &str) -> bool {
 
 /// Origin's own error line about `remote_ref`, of all it said of a push of
 /// many refs, short: never another ref's, nor a line that names none. After
-/// one of GitHub's rules (`GH013: ...`), its address and reasons too.
+/// one of GitHub's (`GH013: ...`), what it says of it too: its address, then
+/// its reasons, listed (`- ...`) or on error lines of their own that name no
+/// ref. The reasons are cut apart from the rest, which names the branch
+/// twice: a long name never takes their place.
 fn ref_reason(stderr: &str, remote_ref: &str) -> Option<String> {
+    const GITHUBS: &str = "remote: error: GH";
     let mut lines = stderr.lines().map(str::trim_end).skip_while(|line| !(line.starts_with("remote: error:") && is_about(line, remote_ref)));
-    let mut words = vec![lines.next()?];
-    if words[0].starts_with("remote: error: GH") {
-        words.extend(lines.filter(|line| *line != "remote:").take_while(|line| line.starts_with("remote: - ") || line.starts_with("remote: Review ") && line.contains("://")));
+    let mut head = vec![lines.next()?];
+    let mut reasons = Vec::new();
+    if head[0].starts_with(GITHUBS) {
+        for line in lines.filter(|line| *line != "remote:") {
+            if line.starts_with("remote: Review ") && line.contains("://") {
+                head.push(line);
+            } else if line.starts_with("remote: - ") || line.starts_with("remote: error:") && !line.starts_with(GITHUBS) && !line.contains("refs/") {
+                reasons.push(line);
+            } else {
+                break;
+            }
+        }
     }
-    Some(words.join(" / ").chars().take(400).collect())
+    let short = |words: Vec<&str>| words.join(" / ").chars().take(400).collect::<String>();
+    let head = short(head);
+    Some(if reasons.is_empty() { head } else { format!("{head} / {}", short(reasons)) })
 }
 
 /// What a command's standard input is.
@@ -6163,6 +6178,46 @@ mod tests {
         assert!(b.ends_with("- Changes must be made through a pull request.") && !b.contains("wip/a") && !b.contains("Cannot delete"), "{b}");
         // Bounded, however long.
         assert_eq!(reason(&lock("wip/a", &"é".repeat(1_000)), "wip/a").unwrap().chars().count(), 400);
+    }
+
+    #[test]
+    fn a_refs_reason_keeps_githubs_error_lines_that_name_no_ref() {
+        let reason = |stderr: &str, name: &str| ref_reason(stderr, &format!("refs/heads/{name}"));
+        let head = |name: &str| format!("remote: error: GH006: Protected branch update failed for refs/heads/{name}.");
+        let (kept, check, review) = ("remote: error: Cannot delete this protected branch", "remote: error: Required status check \"ci\" is expected.", "remote: error: At least 1 approving review is required.");
+        let lock = "remote: error: cannot lock ref 'refs/heads/wip/d': reference already exists";
+        // Each ref's block, one after another, then a ref's error that is
+        // not GitHub's, with a line after it that names none.
+        let said = [&head("wip/a"), kept, &head("wip/b"), "remote:", check, review, &head("wip/c"), lock, kept, "error: failed to push some refs to 'x'"];
+        let stderr: String = said.iter().map(|line| format!("{line}        \n")).collect();
+        assert_eq!(reason(&stderr, "wip/a").unwrap(), format!("{} / {kept}", head("wip/a")));
+        assert_eq!(reason(&stderr, "wip/b").unwrap(), format!("{} / {check} / {review}", head("wip/b")));
+        // None of its own: never what comes after another ref's line, nor
+        // after a line that is not GitHub's.
+        assert_eq!(reason(&stderr, "wip/c").unwrap(), head("wip/c"));
+        assert_eq!(reason(&stderr, "wip/d").unwrap(), lock);
+        // Another of GitHub's own errors ends it, even one that names no ref.
+        let stderr = format!("{}\n{kept}\nremote: error: GH001: Large files detected.\n{check}\n", head("wip/a"));
+        assert_eq!(reason(&stderr, "wip/a").unwrap(), format!("{} / {kept}", head("wip/a")));
+    }
+
+    #[test]
+    fn a_long_branch_name_never_cuts_githubs_reason() {
+        let why = "Cannot delete this branch, as its rules say.";
+        // As long as the ones cut before, the longest a ref may be, and one
+        // of more bytes than characters.
+        for name in [format!("wip/{}", "a".repeat(104)), format!("wip/{}", "a".repeat(240)), format!("wip/{}", "é".repeat(120))] {
+            let head = format!("remote: error: GH013: Repository rule violations found for refs/heads/{name}.");
+            let address = format!("remote: Review all repository rules at https://github.com/pill-tech/pill/rules?ref=refs%2Fheads%2F{}", name.replace('/', "%2F"));
+            let stderr = format!("{head}        \n{address}        \nremote: \nremote: - {why}        \nremote: \nerror: failed to push some refs to 'x'\n");
+            let said = ref_reason(&stderr, &format!("refs/heads/{name}")).unwrap();
+            assert!(said.starts_with(&head) && said.ends_with(&format!(" / remote: - {why}")), "{said}");
+            // The address whole too, where both fit.
+            assert_eq!(said.contains(&format!(" / {address} / ")), head.chars().count() + 3 + address.chars().count() <= 400, "{said}");
+            // Both parts are bounded, however much there is.
+            let much = stderr.replace(why, &"é".repeat(1_000));
+            assert!(ref_reason(&much, &format!("refs/heads/{name}")).unwrap().chars().count() <= 400 + 3 + 400);
+        }
     }
 
     #[test]
