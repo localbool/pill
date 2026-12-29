@@ -468,7 +468,7 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
   // The second design gives a mini-app its own height in the chat, to 560: its controls are the point of it.
   const h = () => (props.inline ? (cards2() ? Math.max(120, Math.min(height() ?? 220, 560)) : inlineHeight(height())) : height() !== null ? Math.max(180, Math.min(height()!, 2000)) : 560);
   return (
-    <div class={{ "iac-frame": true, inline: props.inline }} style={{ height: `${h()}px` }}>
+    <div class={{ "iac-frame": true, inline: props.inline, "is-kit": !!props.kit }} style={{ height: `${h()}px` }}>
       <Show when={made()} keyed>
         {(m) => <iframe ref={(el) => mount(el, m)} name={name()} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>

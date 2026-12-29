@@ -78,6 +78,15 @@ html[data-mode="paper"] {
 .iac-card.v2 .iac-card-s {
   font: 500 13px/18px var(--u-sans);
 }
+/* Expanded, a page dressed by the card kit has 18px of room round it (`cards2/kit/kit.css`), not a plain one's 14: that
+   much falls outside the sheet's text, so its words stand under the sheet's title. */
+.iac-card-bd.full .iac-frame.is-kit {
+  margin-inline: -18px;
+}
+/* The phone's sheet has 16px at its sides: no further, or it goes sideways. */
+html[data-u-at="phone"] .iac-card-bd.full .iac-frame.is-kit {
+  margin-inline: -16px;
+}
 /* What can be done with it, in one quiet button on the title's line: never a row of words under every card. */
 .c2-top {
   position: absolute;

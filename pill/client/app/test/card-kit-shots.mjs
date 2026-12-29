@@ -58,6 +58,8 @@ for (const d of [{ name: "desktop", width: 1440, height: 900 }, { name: "tablet"
       await app.until(`!!document.querySelector('.iac-card-sheet .iac-frame iframe')`, 5_000);
       await wait(1500);
       await take(`${tag}-loan-expanded`);
+      const off = await app.run(`(() => { const f = document.querySelector('.iac-card-sheet .iac-frame'), b = f.closest('.u-sheet-b'); return b.scrollWidth > b.clientWidth ? b.scrollWidth + ' of ' + b.clientWidth : ''; })()`);
+      if (off) notes.push(`${tag}-loan-expanded: the sheet goes sideways, ${off}`);
       if (d.name !== "tablet" && mode === "ink") {
         await app.send("Page.navigate", { url: `http://localhost:${app.port}/?mode=${mode}&rtl` });
         await app.until(`typeof __pill !== 'undefined' && !!__pill.inApp && document.documentElement.dataset.mode === ${J(mode)}`, 30_000);
