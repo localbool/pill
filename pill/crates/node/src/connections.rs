@@ -64,7 +64,7 @@ pub(crate) const TOOL_PAGES: usize = 20;
 /// process it left behind may hold its pipes).
 const DRAIN_GRACE: Duration = Duration::from_millis(300);
 /// The longest reason said back.
-const REASON_MOST: usize = 300;
+pub(crate) const REASON_MOST: usize = 300;
 /// The protocol version asked for in `initialize`.
 const MCP_VERSION: &str = "2025-06-18";
 const SESSION_HEADER: &str = "mcp-session-id";
@@ -294,12 +294,9 @@ fn shown(text: &str) -> String {
 /// (a path, an address, a UUID or a lower-case name is kept), a string in a
 /// list (`["…"]`) included.
 pub fn clean(reason: &str) -> String {
-    // Bidi controls are dropped, not made spaces: one inside a word must not
-    // split a secret's key or value from the rest of it.
-    let flat: String = reason.chars().filter(|&c| !bidi_control(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let mut words: Vec<String> = Vec::new();
     let mut hide: Option<Hide> = None;
-    for word in flat.split_whitespace() {
+    for word in one_spaced(reason).split(' ').filter(|word| !word.is_empty()) {
         let (said, next) = clean_word(word, hide.take());
         words.push(said);
         hide = next;
@@ -310,6 +307,38 @@ pub fn clean(reason: &str) -> String {
     } else {
         joined
     }
+}
+
+/// `text` on one line, one space between its words. Its bidi controls are
+/// dropped, not made spaces: one inside a word must not split a secret's key
+/// or value from the rest of it.
+fn one_spaced(text: &str) -> String {
+    let flat: String = text.chars().filter(|&c| !bidi_control(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// [`clean`] with nothing `scrub` knows left in it: scrubbed as it is and as
+/// a screen shows it ([`shown_scrubbed`]), then on one line, all before
+/// [`clean`] cuts it, so no piece of a secret is left at the cut; and once
+/// more as it is said.
+pub(crate) fn clean_scrubbed(reason: &str, scrub: &dyn Fn(&str) -> String) -> String {
+    clean_shown(&shown_scrubbed(reason, scrub), scrub)
+}
+
+/// The end of [`clean_scrubbed`], for what is scrubbed as it shows already.
+fn clean_shown(shown: &str, scrub: &dyn Fn(&str) -> String) -> String {
+    scrub(&clean(&scrub(&one_spaced(shown))))
+}
+
+/// `text` as a screen shows it ([`shown_lines`]), with nothing `scrub` knows
+/// in it: scrubbed as it is, then with its terminal escapes out, where a
+/// secret one of them split (`hun<ESC>[1mter2`) is whole again, then with one
+/// space between a line's words, where a secret with a space in it is.
+/// `scrub` may drop what a cut left of a secret at the end of what it is
+/// given: each time, that is the end of `text`.
+pub(crate) fn shown_scrubbed(text: &str, scrub: &dyn Fn(&str) -> String) -> String {
+    let shown = scrub(&shown_lines(&scrub(text)).join("\n"));
+    scrub(&shown.lines().map(one_spaced).collect::<Vec<_>>().join("\n"))
 }
 
 /// A Unicode bidirectional formatting character (`Cf`): the Arabic letter
@@ -787,13 +816,12 @@ pub(crate) fn said_first(err: &str, out: &str) -> String {
 
 /// Why a probe failed, in its own words ([`said_first`]), fit to be shown
 /// ([`clean`]) and with nothing `scrub` knows in it: scrubbed as a screen
-/// shows it, its terminal escapes out and a report's JSON read, where a
-/// secret one of them split (`hun<ESC>[1mter2`) is whole again; before any of
-/// it is cut short, so no piece of one is left at a cut; and once more as it
-/// is said.
+/// shows it ([`shown_scrubbed`]), and a report's JSON once it is read, before
+/// any of it is cut short here; and again as it is said. Where the reading of
+/// `err` or `out` was itself cut short, the caller first drops the piece of a
+/// secret that may have left at its end.
 pub(crate) fn said_scrubbed(err: &str, out: &str, scrub: &dyn Fn(&str) -> String) -> String {
-    let shown = |text: &str| scrub(&shown_lines(text).join("\n"));
-    scrub(&clean(&said_first_of(&shown(err), &shown(out), scrub)))
+    clean_shown(&said_first_of(&shown_scrubbed(err, scrub), &shown_scrubbed(out, scrub), scrub), scrub)
 }
 
 /// [`said_first`], what a report's checks say scrubbed by `scrub`.
@@ -841,7 +869,7 @@ fn failing_checks(out: &str, scrub: &dyn Fn(&str) -> String) -> Option<String> {
             let rest: Vec<String> = ["detail", "hint"].iter().filter_map(|key| text(check, key)).collect();
             // Read again after the JSON is parsed: what an escape hid from
             // the scrub before is hidden here.
-            Some(clean(&scrub(&if rest.is_empty() { name } else { format!("{name}: {}", rest.join("; ")) })))
+            Some(clean_scrubbed(&if rest.is_empty() { name } else { format!("{name}: {}", rest.join("; ")) }, scrub))
         })
         .collect();
     (!failing.is_empty()).then(|| failing.join("\n"))
@@ -960,19 +988,22 @@ fn says_more(line: &str) -> bool {
 }
 
 /// Whether a lower-case line has `phrase` as whole words (`collect`, not
-/// `collector`), and not within a path (`/opt in …`). The line is walked
-/// once, however often it has `phrase`: a probe may print 128 KiB of it.
+/// `collector`), and not within a path (`/opt in …`): one that the word it is
+/// in opens before it, never what `phrase` itself opens with. The line is
+/// walked once, however often it has `phrase`: a probe may print 128 KiB of it.
 fn says_words(line: &str, phrase: &str) -> bool {
     let in_word = |c: char| c.is_alphanumeric() || c == '_';
-    let opens_path = |word: &str| word.trim_start_matches(['"', '\'', '`', '(']).starts_with(['/', '~', '.']);
-    // Whether the word `phrase` was last found in is a path, and up to where
-    // the line was looked through for the start of a later one.
-    let (mut path, mut seen) = (opens_path(line), 0);
+    // Where the word at `word` opens, past its quotes.
+    let opens = |word: usize| line.len() - line[word..].trim_start_matches(['"', '\'', '`', '(']).len();
+    // Where the word `phrase` was last found in opens, and up to where the
+    // line was looked through for the start of a later one.
+    let (mut open, mut seen) = (opens(0), 0);
     line.match_indices(phrase).any(|(at, _)| {
-        if let Some(gap) = line[seen..at].rfind(char::is_whitespace) {
-            path = opens_path(line[seen + gap..].trim_start());
+        if let Some((gap, space)) = line[seen..at].char_indices().rfind(|(_, c)| c.is_whitespace()) {
+            open = opens(seen + gap + space.len_utf8());
         }
         seen = at;
+        let path = open < at && line[open..].starts_with(['/', '~', '.']);
         !path && !line[..at].ends_with(in_word) && !line[at + phrase.len()..].starts_with(in_word)
     })
 }
@@ -2245,6 +2276,17 @@ done"#;
         ] {
             assert_eq!(says_words(line, "opt in"), has, "{line}");
         }
+        // What the word opens with counts, never what the phrase does.
+        for (line, phrase, has) in [
+            ("/opt in here", "/opt in", true),
+            ("see /opt in", "/opt in", true),
+            ("see (./opt in)", "(./opt in)", true),
+            ("see ~/opt in", "/opt in", false),
+            ("see \"/var/opt in\"", "/opt in", false),
+            ("see: /opt in", " /opt in", true),
+        ] {
+            assert_eq!(says_words(line, phrase), has, "{line}: {phrase}");
+        }
         // As much as a probe may print, one word that is a path.
         let long = format!("/{}", "opt-in:".repeat(OUTPUT_MOST.max(128 << 10) / 7));
         let started = std::time::Instant::now();
@@ -2271,8 +2313,9 @@ done"#;
         // no piece of it is left.
         for most in [REASON_MOST, SIGN_IN_BYTES] {
             for back in 1..16 {
-                let words = "ab ".repeat(most / 3 + 1);
-                let start = &words[..most - back];
+                // To the second cut by a value that is hidden, so that what
+                // is there is still said.
+                let start = if most == REASON_MOST { "ab ".repeat(most / 3 + 1)[..most - back].to_owned() } else { format!("token={} ", "x".repeat(most - back - 7)) };
                 let line = format!("{start}hunter2\u{1b}[0mhunter2 end");
                 let report = format!(r#"[{{"name":"{start}hunter2\u001b[0mhunter2","ok":false}}]"#);
                 for said in [said(&line, ""), said("", &report)] {
@@ -2280,6 +2323,31 @@ done"#;
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_secret_with_a_space_is_scrubbed_however_its_words_are_parted() {
+        let scrub = |text: &str| text.replace("horse battery", "[REDACTED]");
+        for split in ["horse battery", "horse   battery", "horse\u{1b}[2Jbattery", "horse \u{1b}cbattery", "horse\t\u{200e}battery", "hor\u{1b}[1mse\nbattery"] {
+            let line = format!("bad {split} given");
+            assert_eq!(clean_scrubbed(&line, &scrub), "bad [REDACTED] given", "{split:?}");
+            assert_eq!(said_scrubbed(&line, "", &scrub), "bad [REDACTED] given", "{split:?}");
+            for back in 1..16 {
+                let line = format!("{}{split} given", &"ab ".repeat(REASON_MOST)[..REASON_MOST - back]);
+                for said in [clean_scrubbed(&line, &scrub), said_scrubbed(&line, "", &scrub)] {
+                    assert!(!said.contains(['h', 't']), "{split:?} {back}: {said}");
+                }
+            }
+        }
+        // Across what is read of a line, too.
+        for back in 1..16 {
+            let line = format!("token={} horse\u{1b}[2J battery end", "x".repeat(SIGN_IN_BYTES - back - 7));
+            let said = said_scrubbed(&line, "", &scrub);
+            assert!(!said.contains("ho") && !said.contains("ba"), "{back}: {said}");
+        }
+        // One that holds more than a space is still known as it is.
+        let scrub = |text: &str| text.replace("horse  \tbattery", "[REDACTED]");
+        assert_eq!(clean_scrubbed("bad horse  \tbattery given", &scrub), "bad [REDACTED] given");
     }
 
     #[test]

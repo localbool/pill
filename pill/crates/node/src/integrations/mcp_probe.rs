@@ -24,8 +24,8 @@ use pill_proto::integrations_exec::{expect_json_matches, local_app_closed, McpPr
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, BufReader};
 
-use super::{confined_command, Prepared};
-use crate::connections::{answer_line, drain, first_line, initialize, initialized, result_of, send_line, tools_list, Ends, MCP_MOST, TOOL_PAGES};
+use super::{confined_command, cut_utf8_tail, Prepared};
+use crate::connections::{answer_line, drain, first_line, initialize, initialized, result_of, send_line, shown_scrubbed, tools_list, Ends, MCP_MOST, TOOL_PAGES};
 
 /// How much of what the server writes to stderr is kept for its reason.
 const STDERR_MOST: usize = 8 * 1024;
@@ -83,6 +83,13 @@ pub(super) async fn check(prepared: &Prepared, probe: &McpProbe, expect_json: &B
         return Err(local_app_closed(&at));
     }
     let stderr = match tokio::time::timeout(STDERR_GRACE, &mut errors).await {
+        // Cut short, it may end in the start of a secret, which no scrubbing
+        // after this would know.
+        Ok(Ok(bytes)) if bytes.len() >= STDERR_MOST => {
+            let scrubber = prepared.scrubber();
+            let said = String::from_utf8_lossy(&bytes[..bytes.len() - cut_utf8_tail(&bytes)]);
+            shown_scrubbed(&said, &|text| scrubber.scrub_ended(text))
+        }
         Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
         _ => {
             errors.abort();

@@ -296,7 +296,7 @@ impl Redactor {
 
 /// Bytes as text, a character cut in two at a cut left out rather than
 /// read as a stand-in: so what remains of a secret is matched as itself.
-fn decode_cut(bytes: &[u8], front: bool, back: bool) -> String {
+pub(crate) fn decode_cut(bytes: &[u8], front: bool, back: bool) -> String {
     let mut bytes = bytes;
     if front {
         let skip = bytes.iter().take(3).take_while(|b| (**b & 0b1100_0000) == 0b1000_0000).count();
