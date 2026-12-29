@@ -2123,7 +2123,8 @@ export class Engine {
         break;
       case "board_gap":
         if (frame.project !== this.board) break;
-        // `from` past `to`: only edits to older messages overflowed. Either way the hub has sent up to `to` at `rev`.
+        // `from` past `to`: no range to page, the board is read afresh (only older messages changed, or what is held is
+        // of a record since rolled back). Either way the hub has sent up to `to` at `rev`.
         this.boardAfter = Math.max(this.boardAfter ?? 0, frame.to);
         this.boardRev = Math.max(this.boardRev, frame.rev);
         this.post({ op: "board_gap", project: frame.project, rev: frame.rev, from: frame.from, to: frame.to });

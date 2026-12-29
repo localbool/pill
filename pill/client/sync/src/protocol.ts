@@ -541,7 +541,10 @@ export type ToPage =
   | { op: "notify_dismiss"; frame: Omit<NotifyDismissFrame, "t"> }
   /** Messages that changed on the board on screen, in its scope. */
   | { op: "board_frame"; project: string; rev: number; from: number; to: number; msgs: Row[] }
-  /** More changed than frames carry: read `from`..`to` (`to` the head at `rev`); `from` past `to` when only older messages changed. */
+  /**
+   * More changed than frames carry: read `from`..`to` (`to` the head at `rev`); `from` past `to`: read the board afresh,
+   * as only older messages changed, or what is held is of a record since rolled back.
+   */
   | { op: "board_gap"; project: string; rev: number; from: number; to: number }
   /** A sign-in address from the hub (`sign_in_link`): passed on as it came, kept nowhere. */
   | { op: "sign_in_link"; account: string; link: string; code?: string }

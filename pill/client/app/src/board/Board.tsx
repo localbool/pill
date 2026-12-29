@@ -493,8 +493,9 @@ export function Board(props: { project: string }): JSX.Element {
     parkedOver = false;
   };
 
-  // A gap: the newest page read again when only older messages changed (`from` past `to`), when it
-  // is more than a few pages, or when the reader is at the end; else paged forward from `from`.
+  // A gap: the newest page read again when it says to read the board afresh (`from` past `to`: only
+  // older messages changed, or what is held may be rolled back and gone), when it is more than a few
+  // pages, or when the reader is at the end; else paged forward from `from`.
   const reloadTail = async (my: number): Promise<void> => {
     const s = untrack(scope);
     const g = await the().boardReadAt(readAsk(s, fNow, { limit: PAGE }));

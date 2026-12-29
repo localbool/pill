@@ -889,7 +889,9 @@ export interface BoardGot { t: "board_got"; req: number; rev: Rev; name: string;
 export interface BoardFrame { t: "board_frame"; project: string; rev: Rev; from: number; to: number; msgs: Row[] }
 /**
  * More changed than frames carry, or a slow line's queued frames collapsed: the client reads `from`..`to` itself.
- * `from` is one past the newest seq sent, `to` the head at `rev`; `from` past `to` when only older messages changed.
+ * `from` is one past the newest seq sent, `to` the head at `rev`; `from` past `to`: no range to page, the client reads
+ * the board afresh, its newest page in place of all it holds. Either only older messages changed, or what it holds is
+ * of a record since rolled back, and may be gone.
  */
 export interface BoardGap { t: "board_gap"; project: string; rev: Rev; from: number; to: number }
 /**

@@ -241,7 +241,8 @@ export type BoardEvent =
   | { kind: "frame"; project: string; rev: number; from: number; to: number; msgs: Row[] }
   /**
    * More changed than frames carry: read `from`..`to` (`to` the head at `rev`). `from` is one past the
-   * newest seq sent; past `to` when only older messages changed, which only the newest page answers.
+   * newest seq sent; past `to` to read the board afresh, the newest page in place of all that is held: only older
+   * messages changed, or what is held is of a record since rolled back, and may be gone.
    */
   | { kind: "gap"; project: string; rev: number; from: number; to: number };
 
