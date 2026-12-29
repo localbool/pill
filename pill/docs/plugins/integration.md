@@ -3985,12 +3985,12 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     no longer mean what it did: how it runs (`runtime.mode`); and for the
     profiles it has, the way in each uses (its flow, OAuth client,
     addresses and scopes), a secret's name, variable or kind, a field's
-    type, variable or the value it is left to, a hosted server's address
-    (the same one too, where a profile's choice now leads to another host),
+    type, variable or the value it is left to, a hosted server's address,
     and how profiles are kept apart (`isolation`, their folders' variables
-    and paths). The refusal names each. Remove the plugin, then add it
-    again. One in test, or that no longer passes its checks, is not
-    updated either.
+    and paths). A server's or a sign-in's address written as it was counts
+    as changed too, where a profile's choice now leads to another host. The
+    refusal names each. Remove the plugin, then add it again. One in test,
+    or that no longer passes its checks, is not updated either.
   - **Levels are never raised.** One no longer offered holds every
     profile, access and grant above it down to the most offered below it,
     as a built-in's new release does, and offering it again gives it back

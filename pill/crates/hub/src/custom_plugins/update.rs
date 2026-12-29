@@ -77,7 +77,7 @@ fn profile_changes(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) ->
     changed.extend(kept.iter().filter(|(name, held)| asked.get(*name) != Some(held)).map(|(name, _)| format!("the secret `{name}`")));
     // One with no way in chosen yet is signed in by none.
     let (Ok(before), Ok(after)) = (before, after) else { return changed };
-    if !same_sign_in(&before, &after) {
+    if !same_sign_in(&before, &after) || oauth_moved(old, new, profile) {
         changed.push(named(provider));
     }
     let mut fields = BTreeSet::new();
@@ -117,6 +117,19 @@ fn moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
     at(old).zip(at(new)).is_some_and(|(was, now)| was != now)
 }
 
+/// Whether what `profile` is kept with fills one of `auth.oauth`'s addresses
+/// in differently under `new`: the same address can lead to another host,
+/// where an option it names says another part of it. Read as [`moved`] reads
+/// a server's, by the way in the profile uses. One that led nowhere has none
+/// to lose; one that leads nowhere now has lost its own.
+fn oauth_moved(old: &Entry, new: &Entry, profile: &IntegrationProfileRow) -> bool {
+    let at = |entry: &Entry| {
+        let provider = entry.provider_of(Some(profile));
+        entry.manifest.oauth_urls(provider, &entry.manifest.declared_profile_fields(provider, &profile.fields)).ok()
+    };
+    at(old).is_some_and(|was| at(new) != Some(was))
+}
+
 /// The hosted servers a sign-in is sent to, each by its id where there are
 /// several.
 fn servers(manifest: &IntegrationManifest) -> Vec<(&str, &str)> {
@@ -153,8 +166,9 @@ fn secrets_of(manifest: &IntegrationManifest, provider: Option<&str>) -> BTreeMa
 }
 
 /// Whether a sign-in kept under one way in is still one of the other's: its
-/// flow, client, addresses and scopes, and where a key goes. The arguments
-/// that check it, or sign in again, may change.
+/// flow, client, addresses and scopes, and where a key goes. Its addresses
+/// as they are written: where they lead a profile is [`oauth_moved`]'s. The
+/// arguments that check it, or sign in again, may change.
 fn same_sign_in(was: &AuthWay<'_>, now: &AuthWay<'_>) -> bool {
     let key = |way: &AuthWay<'_>| way.remote_mcp_api_key.map(|key| (key.secret.clone(), key.header(), key.allow_custom_host));
     was.flow == now.flow
@@ -578,6 +592,73 @@ mod tests {
         // The default's own host counts for one that chose nothing.
         let moved = entry(&with(&regional("eu"), |m| m["auth"]["fields"][0]["options"][0]["vars"]["tld"] = json!("example.net")));
         assert!(refused(&moved, json!({})).is_some_and(|why| why.contains("its server's address")));
+    }
+
+    /// A program's plugin the hub signs in to, whose region picks the host of
+    /// `address` alone, `tld` Europe's.
+    fn regional_oauth(address: &str, tld: &str) -> Value {
+        with(&manifest(ID), |m| {
+            m["auth"] = json!({
+                "flow": "oauth_pkce",
+                "fields": [
+                    { "name": "region", "label": "Region", "type": "select", "default": "us", "options": [
+                        { "value": "us", "label": "United States", "vars": { "tld": "com" } },
+                        { "value": "eu", "label": "Europe", "vars": { "tld": tld } }
+                    ] },
+                    { "name": "client_id", "label": "Client ID" }
+                ],
+                "oauth": {
+                    "authorize_url": "https://login.example.com/authorize", "token_url": "https://login.example.com/token", "revoke_url": "https://login.example.com/revoke",
+                    "client_id": "{client_id}", "scopes": ["read"], "token_env": "EXAMPLE_TOKEN"
+                },
+                "test_args": ["auth", "status", "--json"]
+            });
+            m["auth"]["oauth"][address] = json!("https://login.example.{region.tld}/oauth");
+        })
+    }
+
+    /// `85249`: so may a sign-in's own address, whichever of them it is: the
+    /// manifest writes it as it did, and a kept choice leads it elsewhere.
+    #[test]
+    fn a_kept_choice_that_would_sign_in_at_another_host_is_refused() {
+        for address in ["authorize_url", "token_url", "revoke_url"] {
+            let (was, now) = (entry(&regional_oauth(address, "eu")), entry(&regional_oauth(address, "example.net")));
+            assert_eq!(was.manifest.auth.oauth, now.manifest.auth.oauth, "{address} is written as it was");
+            let refused = |new: &Entry, fields: Value| kept_refusal(&was, new, None, &[profile(None, fields)]);
+            let why = refused(&now, json!({ "region": "eu", "client_id": "app" })).expect(address);
+            assert!(why.contains("changes how it signs in (`auth`), which") && why.contains("remove the plugin, then add it again"), "{address}: {why}");
+            // A value kept that the plugin no longer asks for hides nothing.
+            assert!(refused(&now, json!({ "region": "eu", "client_id": "app", "old": "x" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+            assert_eq!(refused(&now, json!({ "region": "us", "client_id": "app" })), None, "{address}: its own choice leads where it did");
+            assert_eq!(refused(&now, json!({ "client_id": "app" })), None, "{address}: so does the default it is left to");
+            assert_eq!(refused(&was, json!({ "region": "eu", "client_id": "app" })), None, "{address}");
+            assert_eq!(kept_refusal(&was, &now, None, &[]), None, "{address}: nobody signs in there");
+            // The default's own host counts for one that chose nothing.
+            let moved = entry(&with(&regional_oauth(address, "eu"), |m| m["auth"]["fields"][0]["options"][0]["vars"]["tld"] = json!("example.net")));
+            assert!(refused(&moved, json!({ "client_id": "app" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+            // Its choice gone, it leads nowhere: refused too, old values or not.
+            let gone = entry(&with(&regional_oauth(address, "eu"), |m| {
+                m["auth"]["fields"][0]["options"].as_array_mut().unwrap().pop();
+            }));
+            assert!(refused(&gone, json!({ "region": "eu", "client_id": "app", "old": "x" })).is_some_and(|why| why.contains("how it signs in")), "{address}");
+        }
+    }
+
+    /// Of several ways in, only the one a profile uses is asked where it
+    /// leads, and it is the one named.
+    #[test]
+    fn only_the_way_in_a_profile_uses_is_asked_where_it_signs_in() {
+        let ways = |tld: &str| {
+            let mut cloud = regional_oauth("token_url", tld)["auth"].clone();
+            cloud["id"] = json!("cloud");
+            cloud["name"] = json!("Cloud");
+            entry(&with(&manifest(ID), |m| m["auth"] = json!({ "providers": [cloud, { "id": "local", "name": "Local", "flow": "none" }] })))
+        };
+        let (was, now) = (ways("eu"), ways("example.net"));
+        let refused = |provider: &str, fields: Value| kept_refusal(&was, &now, None, &[profile(Some(provider), fields)]);
+        assert!(refused("cloud", json!({ "region": "eu", "client_id": "app" })).is_some_and(|why| why.contains("changes the way in `cloud`, which")));
+        assert_eq!(refused("cloud", json!({ "region": "us", "client_id": "app" })), None);
+        assert_eq!(refused("local", json!({})), None);
     }
 
     #[test]
