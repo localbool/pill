@@ -1780,14 +1780,18 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
   const ensureActive = async (pid: string, value: Value): Promise<string | null> => {
     const a = ask();
     const id = props.id;
+    const atOnce = () => ask()?.state !== "open" || parts().every((p) => !!p.answer || isOwnPart(p));
+    if (!a || atOnce()) return null;
     let rows = all();
-    if (!a || a.state !== "open" || parts().every((p) => !!p.answer || isOwnPart(p))) return null;
     const closes = (list: Row[]) => closesWith(list, new Map([[pid, value]]));
     const page = (): PlanPage<Row, OwnQ> => ({ asked: shown(), staged, qOf, sendable: (q) => sendable(a, q), touched: (q) => touched(id, q), own: isOwnPart });
-    // As on the ask's page: said to stay open with something typed beside it, the hub's record is what says so.
-    if (!closes(rows) && leavesBehind(rows, pid, page())) {
-      rows = (await partsHeard(id, rows)) ?? rows;
+    // As on the ask's page: said to stay open with something typed beside it, the hub's record is what says so, or not
+    // read, the copy as it is by then. The part goes alone from a card whose ask stays open, whatever it waits on.
+    if (!closes(rows) && leavesBehind(rows, pid, page(), value, true)) {
+      const heard = await partsHeard(id, all);
       if (props.id !== id) return ANSWER_EARLIER();
+      rows = heard ?? all();
+      if (atOnce() || !rows.some((p) => str(p.id) === pid)) return null;
     }
     if (!closes(rows)) return null;
     const refuse = (why: string) => {

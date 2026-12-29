@@ -50,7 +50,7 @@ import { askedPage, tookAskPage } from "./askPage";
 import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
 import { categoryOf, pluginPart } from "./native";
-import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
+import { ANSWER_EARLIER, REWRITTEN, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { answering, partsHeard, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
 import { byItself, goingUp, sendable as canSend, touched } from "./ownPage";
@@ -1502,26 +1502,37 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const id = props.id;
     // An earlier answer still on its way (the bar's, a moment ago) is what it may be waiting on.
     if (!untrack(idle) && !(await until(idle, 15_000))) return t("asks.view.earlier");
-    // Asked already, it goes at once: unless it closes the ask, and with it the questions still open beside it.
-    if (hubAsked().has(pid) && (!open() || openParts().every(isOwnPart))) return null;
-    const closes = (list: Row[]) => activePartIds(list).has(pid) && closesWith(list, new Map([[pid, value]]));
-    let rows = parts();
-    // Said to stay open, with something typed that would be left behind: this copy can be a moment behind an answer
-    // given elsewhere, and the ask close with the words still here. So the hub's record says it. Not read, the copy does.
-    if (!closes(rows) && leavesBehind(rows, pid, pageNow())) {
-      setBusy(true);
-      try {
-        rows = (await partsHeard(id, rows)) ?? rows;
-      } finally {
-        setBusy(false);
-      }
-      if (props.id !== id) return t("asks.view.earlier");
-    }
-    if (activePartIds(rows).has(pid) && !closes(rows)) return null;
     const refuse = (why: string) => {
       hapticNotify("warning");
       return why;
     };
+    // Asked already, it goes at once: unless it closes the ask, and with it the questions still open beside it.
+    const atOnce = () => hubAsked().has(pid) && (!open() || openParts().every(isOwnPart));
+    if (atOnce()) return null;
+    const closes = (list: Row[]) => activePartIds(list).has(pid) && closesWith(list, new Map([[pid, value]]));
+    let rows = parts();
+    // Said to stay open, with something typed that would be left behind: this copy can be a moment behind an answer
+    // given elsewhere, and the ask close with the words still here. So the hub's record says it. Not read, the copy
+    // does, as it is by then: it can have heard that answer meanwhile.
+    if (!closes(rows) && leavesBehind(rows, pid, pageNow(), value)) {
+      let heard: Row[] | null;
+      setBusy(true);
+      try {
+        heard = await partsHeard(id, parts);
+      } finally {
+        setBusy(false);
+      }
+      if (props.id !== id) return t("asks.view.earlier");
+      // Its asker's update came in meanwhile: shown, and nothing sent, as for a press made after it (`ownSend`).
+      if (waiting()) {
+        showChanges();
+        return refuse(REWRITTEN());
+      }
+      rows = heard ?? parts();
+      // Closed meanwhile, or the part taken out of it: nothing goes before it, and the hub says what becomes of it.
+      if (atOnce() || !rows.some((p) => str(p.id) === pid)) return null;
+    }
+    if (activePartIds(rows).has(pid) && !closes(rows)) return null;
     if (dictating()) return refuse(t("asks.finishDictating"));
     const plan = planBefore(rows, pid, pageNow(), value);
     if ("stuck" in plan) return refuse(sayStuck(plan.stuck));

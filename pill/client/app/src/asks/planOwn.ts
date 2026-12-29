@@ -39,13 +39,16 @@ export function waitsOn<P extends Part, Q extends { part: P; value: Value | null
 }
 
 /**
- * Whether the member put something in a question that `pid`, answered now, would leave behind on the page: only what
- * `pid` waits on goes before it while the ask stays open. Then a copy a moment behind the hub is not enough to say that
- * it does stay open (`partsHeard`).
+ * Whether the member put something in a question that `pid`, answered now with `value`, would leave behind on an ask
+ * said to stay open: all but what goes before it, which is what it still waits on (`planBefore`), and nothing once the
+ * hub asks it, or where it goes `alone` (the card's, on an ask that stays open). Then a copy a moment behind the hub is
+ * not enough to say that the ask does stay open (`partsHeard`). Never where the plan holds `pid` back: nothing goes.
  */
-export function leavesBehind<P extends Part, Q extends { part: P; value: Value | null }>(parts: P[], pid: string, page: PlanPage<P, Q>): boolean {
-  const waits = new Set([pid, ...prerequisitePartIds(parts, pid)]);
-  return parts.some((p) => page.asked.has(idOf(p)) && !p.answer && !page.own(p) && !waits.has(idOf(p)) && page.touched(page.qOf(p)));
+export function leavesBehind<P extends Part, Q extends { part: P; value: Value | null }>(parts: P[], pid: string, page: PlanPage<P, Q>, value: Value = GIVEN, alone = false): boolean {
+  const plan: OwnPlan<Q> = alone || activePartIds(parts).has(pid) ? { go: [] } : planBefore(parts, pid, page, value);
+  if ("stuck" in plan) return false;
+  const goes = new Set(plan.go.map((q) => idOf(q.part)));
+  return parts.some((p) => page.asked.has(idOf(p)) && !p.answer && !page.own(p) && !goes.has(idOf(p)) && page.touched(page.qOf(p)));
 }
 
 type Sent = { id: string; value: Value };

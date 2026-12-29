@@ -151,24 +151,23 @@ export function fetchAsk(id: string, how: Reading = "kept"): Promise<Row | null>
 const HEARD_MS = 3_000;
 
 /**
- * An open ask's `parts` as this device has them, with the answers the hub's record has: one given a moment ago
- * elsewhere (another device, another member) may not have reached the copy, and it can be the one that decides whether
- * the next answer closes the ask. A part the record alone has comes last. None when the ask is no longer open there, or
- * the record could not be read in time.
+ * An open ask's parts as the hub's record has them: which there are, which are required, when each is asked, and their
+ * answers. One answered, taken out or made optional a moment ago elsewhere may not have reached the copy, and it can be
+ * what decides whether the next answer closes the ask. A part this device has too (`parts`, read once the record is in)
+ * keeps the words it is drawn with here, which are what the member answers, and an answer still on its way to the hub.
+ * None when the ask is no longer open there, or the record could not be read in time.
  */
-export async function partsHeard(id: string, parts: readonly Row[]): Promise<Row[] | null> {
+export async function partsHeard(id: string, parts: () => readonly Row[]): Promise<Row[] | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((r) => (timer = setTimeout(() => r(null), HEARD_MS)));
   const row = await Promise.race([fetchAsk(id, "fresh").catch(() => null), late]);
   clearTimeout(timer);
   if (!row || str(row.state) !== "open") return null;
-  const theirs = new Map(((row.parts as Row[] | undefined) ?? []).map((p) => [str(p.id), p] as const));
-  const mine = parts.map((p) => {
-    const r = theirs.get(str(p.id));
-    theirs.delete(str(p.id));
-    return r ? { ...p, answer: r.answer ?? null } : p;
+  const mine = new Map(parts().map((p) => [str(p.id), p] as const));
+  return ((row.parts as Row[] | undefined) ?? []).map((r) => {
+    const p = mine.get(str(r.id));
+    return p ? { ...p, required: r.required ?? true, when: r.when ?? null, answer: r.answer ?? p.answer ?? null } : r;
   });
-  return [...mine, ...theirs.values()];
 }
 
 export interface AskRow {
