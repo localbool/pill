@@ -225,6 +225,9 @@ html .u-sheet.mbi-sheet .nc-line.nc-box.vcb-rec{background:var(--u-control)}
 html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-f:has(>.nc-line){flex-flow:row wrap}
 html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-f>.nc-line.nc-box{order:0;flex:1 1 100%;margin:0}
 html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-f:has(>.nc-line)>.u-btn{flex:1 1 0;width:auto}
+/* With the link it is for (`noticePrimaryLink`) an even third is less than a mark and its words take: each has its own
+   words' width there, and what a narrow phone's row cannot hold goes under it. */
+html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-f:has(>.nc-line):where(:has(>a.u-btn))>.u-btn{flex-basis:auto}
 html .u-sheet.mbi-sheet .nc-line>.nc-l{background:var(--u-control)}
 /* A phone on its side with its keys up: the sheet's foot is one row there (unified.css), the line in it. */
 @media (max-height:500px) and (orientation:landscape){

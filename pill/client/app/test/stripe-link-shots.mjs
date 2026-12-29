@@ -439,6 +439,14 @@ async function walk(app, tag, w) {
     // A hub that offers the reply line (`asks_notices_ux_v2`): while one is written, Send is the one filled button.
     const line = `document.querySelector('.akn-bar .nc-line textarea, .mbi-sheet .nc-line textarea')`;
     if (await app.run(`!!${line}`)) {
+      // A narrower phone's too: its actions share a row there, or go to two.
+      if (tag.startsWith("phone")) {
+        for (const width of [360, 320, 390]) {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 0, mobile: true });
+          await app.until(`innerWidth === ${width}`, 5_000);
+          if (width !== 390) await shot(app, `6-notice-open-${width}`, null, tag);
+        }
+      }
       await app.run(`(${line}.focus(), true)`);
       await app.send("Input.insertText", { text: "Ask the caterer for a refund." });
       await shot(app, "6-notice-reply", `!!document.querySelector('.nc-line .nc-go') && !document.querySelector('.akn-actions .pri, .mbi-sheet .u-sheet-f > .pri')`, tag);

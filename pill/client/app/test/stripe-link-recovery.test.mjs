@@ -254,6 +254,23 @@ for (const d of [
       const words = (link) => [...(d.phone ? ["Open thread"] : []), "Dismiss", link];
       assert.deepEqual(await buttons(), { words: words("Open in Link*"), whole: true, plain: "none" });
       assert.equal(await app.run(`document.querySelectorAll('.akn-focus .rbk-link, .mbi-sheet .rbk-link').length`), 0, "its link is said once");
+      // Down to the narrowest phone each button holds its mark and words clear of its round ends, the row going to two if it must.
+      if (d.phone) {
+        for (const width of [360, 320, d.width]) {
+          await app.send("Emulation.setDeviceMetricsOverride", { width, height: d.height, deviceScaleFactor: 0, mobile: true });
+          await app.until(`innerWidth === ${width} && ${foot}.getBoundingClientRect().width === ${width}`, 5_000);
+          const tight = await app.run(`(() => {
+            const box = ${foot}.getBoundingClientRect();
+            return [...${foot}.querySelectorAll('.u-btn')].map((b) => {
+              const r = b.getBoundingClientRect(), words = document.createRange();
+              words.selectNodeContents(b);
+              const w = words.getBoundingClientRect();
+              return { says: b.textContent.trim(), start: Math.round(w.left - r.left), end: Math.round(r.right - w.right), inside: r.left >= box.left + 16 && r.right <= box.right - 15.5 };
+            }).filter((b) => b.start < 11 || b.end < 11 || !b.inside);
+          })()`);
+          assert.deepEqual(tight, [], `at ${width}px`);
+        }
+      }
 
       // A reply written: Send is the one filled, and both step back; emptied, Link leads again.
       await app.run(`(${line}.focus(), true)`);
