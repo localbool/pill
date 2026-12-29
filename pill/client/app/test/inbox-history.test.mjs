@@ -769,13 +769,13 @@ const VERDICTS = [
 ];
 /** What an action on a pull request says (`forge_note`, `settlement`). */
 const FORGE = [
-  ["Approved as a review on GitHub; not merged", "已在 GitHub 批准审阅，未合并", "已在 GitHub 核准審閱，未合併"],
-  ["Approved as a review on GitLab; not merged. Review comment: Ship it; {forge} is fine", "已在 GitLab 批准审阅，未合并。审阅评论：Ship it; {forge} is fine", "已在 GitLab 核准審閱，未合併。審閱留言：Ship it; {forge} is fine"],
+  ["Approved as a review on GitHub; not merged", "已在 GitHub 审查并批准，未合并", "已在 GitHub 審查並核准，未合併"],
+  ["Approved as a review on GitLab; not merged. Review comment: Ship it; {forge} is fine", "已在 GitLab 审查并批准，未合并。审查评论：Ship it; {forge} is fine", "已在 GitLab 審查並核准，未合併。審查留言：Ship it; {forge} is fine"],
   ["Merged on GitHub (1a2cfbb) via squash", "已在 GitHub 合并（1a2cfbb，压缩并合并）", "已在 GitHub 合併（1a2cfbb，壓縮並合併）"],
   ["Merged on GitLab (1a2cfbb) via merge", "已在 GitLab 合并（1a2cfbb，合并提交）", "已在 GitLab 合併（1a2cfbb，合併提交）"],
   ["Merged on Forgejo via rebase", "已在 Forgejo 合并（变基并合并）", "已在 Forgejo 合併（重定基底並合併）"],
-  ["Changes requested: Name the flag; then `rebase`…", "已要求修改：Name the flag; then `rebase`…", "已要求修改：Name the flag; then `rebase`…"],
-  ["Changes requested:", "已要求修改", "已要求修改"],
+  ["Changes requested: Name the flag; then `rebase`…", "已要求更改：Name the flag; then `rebase`…", "已要求變更：Name the flag; then `rebase`…"],
+  ["Changes requested:", "已要求更改", "已要求變更"],
 ];
 
 test("an answered ask's second line in Chinese: a pull request approved reads as its card does, and so does every answer the hub words", () => {
@@ -790,8 +790,8 @@ test("several parts' answers: each the hub's is said, a person's stays, and noth
     ["Approved; Declined; 2 files", "已批准；已拒绝；2 个文件", "已核准；已拒絕；2 個檔案", 3],
     ["Harbor Hall; Yes", "Harbor Hall；是", "Harbor Hall；是", 2],
     // A review's own `; not merged` is no end of it, first, last or between.
-    ["Approved as a review on GitHub; not merged; Yes", "已在 GitHub 批准审阅，未合并；是", "已在 GitHub 核准審閱，未合併；是", 2],
-    ["No; Approved as a review on GitHub; not merged", "否；已在 GitHub 批准审阅，未合并", "否；已在 GitHub 核准審閱，未合併", 2],
+    ["Approved as a review on GitHub; not merged; Yes", "已在 GitHub 审查并批准，未合并；是", "已在 GitHub 審查並核准，未合併；是", 2],
+    ["No; Approved as a review on GitHub; not merged", "否；已在 GitHub 审查并批准，未合并", "否；已在 GitHub 審查並核准，未合併", 2],
     // A forge's name never reaches over the next answer.
     ["Merged on GitHub via squash; Merged on GitLab via merge", "已在 GitHub 合并（压缩并合并）；已在 GitLab 合并（合并提交）", "已在 GitHub 合併（壓縮並合併）；已在 GitLab 合併（合併提交）", 2],
     ["Merged on GitHub via merge; Merged on GitLab (1a2cfbb) via squash", "已在 GitHub 合并（合并提交）；已在 GitLab 合并（1a2cfbb，压缩并合并）", "已在 GitHub 合併（合併提交）；已在 GitLab 合併（1a2cfbb，壓縮並合併）", 2],
