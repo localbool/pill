@@ -345,7 +345,9 @@ async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]
     for (const [what, ink, depths] of [["accent", ACCENT, [off + 0.5, off + 1.5]], ["white", WHITE, [off + 2.5]]])
       for (const d of depths) {
         const gone = [];
-        for (let v = from; v < to; v += 1 / img.k) {
+        // Counted, never added up: thirds of a px (a phone's) fall short of `to`, and one more is read, on the handle.
+        for (let i = 0, n = Math.ceil((to - from) * img.k - 1e-6); i < n; i++) {
+          const v = from + i / img.k;
           const c = down ? at1(edge[side] + sign * d, v) : at1(v, edge[side] + sign * d);
           if (apart(c, ink) > 16) gone.push(`${Math.round(v)}:${hex(c)}`);
         }
