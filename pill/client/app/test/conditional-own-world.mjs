@@ -91,7 +91,20 @@ export async function writeComment(app, id, text) {
   await typeIn(app, comment(id), text);
 }
 export const field = (root, key) => `${root}?.querySelector(${J(`.vf-f[data-key="${key}"] :is(input, textarea)`)})`;
+/** Whether a secret of the kind these asks want is saved on the hub: from then on another offers From vault or New value. */
+const oneSaved = (hub) => rows(hub, "ask").some((a) => a.parts.some((p) => p.spec.kind === "secret" && p.spec.secret_kind === "custom" && p.answer?.value?.kind === "given"));
+/**
+ * With one saved, a secret opens on From vault, its fields hidden, and what is typed in them is never sent. So New value is
+ * picked first, as a person would; from then on the part never switches by itself.
+ */
+async function newValue(app, root) {
+  const seg = `[...(${root}?.querySelectorAll('.um-secret-seg [data-slot=segmented-control-item]') ?? [])].find((b) => b.textContent.trim() === 'New value')`;
+  await app.until(`!!${seg}`, 20_000);
+  await press(app, seg);
+  await app.until(`${root}?.querySelector('.um-secret')?.dataset.mode === 'paste' && !!${field(root, "api_id")}?.getClientRects().length`, 10_000);
+}
 export async function fillSecret(app, root) {
+  if (oneSaved(app.hub)) await newValue(app, root);
   await typeIn(app, field(root, "api_id"), API_ID);
   await typeIn(app, field(root, "api_hash"), API_HASH);
 }

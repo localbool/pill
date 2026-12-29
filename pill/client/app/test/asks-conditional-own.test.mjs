@@ -108,6 +108,15 @@ async function sentAre(app, id, want, before) {
   const said = J(got) === J(want) ? "" : `\nbefore the press: ${J(before)}\nsent: ${J(await app.run("window.__sent"))}\nthe hub's parts: ${J(askRow(app.hub, id)?.parts.map((p) => ({ id: p.id, required: p.required, answer: p.answer ?? null })) ?? null)}`;
   assert.equal(J(got), J(want), `the answers sent${said}`);
 }
+/** `waitFor` the secret saved; never saved, it says what the press came to: what was sent, the fields' lengths, what was said. */
+async function waitSaved(app, id, name, root) {
+  try {
+    await waitFor("saved", () => savedAs(app.hub, id, name));
+  } catch (e) {
+    const page = await app.run(`(() => { const c = ${root}; const b = ${save(root)}; return { sent: window.__sent, fields: [...(c?.querySelectorAll('.vf-f :is(input, textarea)') ?? [])].map((f) => f.value.length), save: b?.outerHTML.slice(0, 300) ?? null, said: c?.querySelector('.um-secret')?.innerText.slice(0, 600) ?? null }; })()`);
+    throw new Error(`${e.message}\nthe page: ${J(page)}\nthe hub's parts: ${J(askRow(app.hub, id)?.parts.map((p) => ({ id: p.id, answer: p.answer ?? null })) ?? null)}`);
+  }
+}
 /** Marks the secret's field, and whether it ever left the page since: a value typed lives in that very element. */
 const watchField = (app, root) => app.run(`(() => { const f = ${field(root, "api_hash")}; window.__fieldGone = false; window.__watch?.disconnect(); window.__watch = new MutationObserver(() => { if (!f.isConnected) window.__fieldGone = true; }); window.__watch.observe(document.body, { childList: true, subtree: true }); return true; })()`);
 const errors = (app) => app.said.filter((s) => s.level === "error" && !/favicon|ERR_|net::/i.test(s.text));
@@ -806,7 +815,7 @@ test("the choice answered elsewhere, this page not told yet: the words typed bes
     step("the secret closes the ask on the hub, which the page does not know: the words first");
     const { id, before } = await behind("Telegram sign-in (page behind)", [needed("tg-behind"), EXTRA]);
     await press(app, save(part(id, "p2")));
-    await waitFor("saved", () => savedAs(app.hub, id, "tg-behind"));
+    await waitSaved(app, id, "tg-behind", part(id, "p2"));
     await sentAre(app, id, [["ask.answer", "extra"], ["ask.answer", "p2"]], before);
     assert.equal(partOf(app.hub, id, "extra").answer.value.text, "Use the team's phone number");
     assert.equal(askRow(app.hub, id).state, "answered");
@@ -815,7 +824,7 @@ test("the choice answered elsewhere, this page not told yet: the words typed bes
     const { id: blind, before: then } = await behind("Telegram sign-in (page behind, no record)", [needed("tg-blind"), EXTRA, { id: "p5", kind: "text", question: "Who looks after it?" }]);
     await app.run(`(() => { const t = __pill.the(); const r = t.read; window.__read = r; t.read = (n, a) => (n === 'record.rows' ? Promise.reject(new Error('offline')) : r(n, a)); return true; })()`);
     await press(app, save(part(blind, "p2")));
-    await waitFor("saved", () => savedAs(app.hub, blind, "tg-blind"));
+    await waitSaved(app, blind, "tg-blind", part(blind, "p2"));
     await app.run(`__pill.the().read = window.__read; true`);
     await sentAre(app, blind, [["ask.answer", "p2"]], then);
     assert.equal(await app.run(`${extraField(blind)}?.value`), "Use the team's phone number", "the ask is open still, and so are the words");
@@ -871,7 +880,7 @@ for (const at of [{ name: "desktop", width: 1440, height: 900, hover: true }, { 
       await app.run(`window.__sent = []; true`);
       const then = await pageSays(app, late, extraIn);
       await press(app, save(card(t0)));
-      await waitFor("saved", () => savedAs(app.hub, late, "tg-c-late"));
+      await waitSaved(app, late, "tg-c-late", card(t0));
       await app.run(`window.__behind = false; true`);
       await sentAre(app, late, [["ask.answer", "extra"], ["ask.answer", "p2"]], then);
       assert.equal(partOf(app.hub, late, "extra").answer.value.text, "Use the team's phone number");
