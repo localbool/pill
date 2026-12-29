@@ -83,7 +83,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use common::mcp::{code, reply, request_in, running};
 use common::*;
-use pill_hub::mcp_proxy::{integration_server_id, NOT_GIVEN, SIGNED_OUT};
+use pill_hub::mcp_proxy::{integration_server_id, SIGNED_OUT};
 use pill_hub::remote_mcp::{token_key, DynTransport, HttpRequest, HttpResponse, RemoteMcpTokenStore, RemoteMcpTokens, Transport};
 use pill_hub::{Config, Hub, ManualClock};
 use pill_proto::integrations_exec::{IntegrationAnswer, IntegrationOp, IntegrationOrder, IntegrationResult, INTEGRATION_EXEC_FEATURE, INTEGRATION_HOME_SECRET_FILES_FEATURE, INTEGRATION_MCP_PROBE_FEATURE, INTEGRATION_PROFILES_V2_FEATURE};
@@ -1722,7 +1722,7 @@ async fn a_stdio_servers_google_sign_in_is_handed_over_as_credentials_and_gates_
     assert!(kept().is_none());
     studio.send(&request_in("late", &thread, server.as_str(), "s-3", json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), true)).await;
     let denied = reply(&mut studio, "late").await;
-    assert_eq!((code(&denied), denied.error.as_deref()), (MCP_ACCESS_DENIED, Some(NOT_GIVEN)), "a session from before too: an expired profile is no thread's");
+    assert_eq!((code(&denied), denied.error.as_deref()), (MCP_ACCESS_DENIED, Some(SIGNED_OUT)), "a session from before is told why too, its host asked nothing");
     let (_, turn) = running(&mut member, &mut studio, STUDIO, &project).await;
     assert!(turn.mcp_servers.iter().all(|s| s.id != server), "{:?}", turn.mcp_servers);
     *google.refuse.lock().unwrap() = None;

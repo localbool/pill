@@ -569,9 +569,6 @@ mod tests {
         assert_eq!(run_names(&run), names(&["pill", "pill_cua", "perplexity"]));
     }
 
-    /// #37502: a run that sent the message to agy before failing on an MCP
-    /// server is noted for that message alone, kept across its runs again
-    /// (`Keep` then `Skip`), and gone with a new message.
     /// `run-cloud` signed out, as Antigravity said it live (2026-12-27):
     /// left out on the first try, never kept for one more that only fails
     /// the same way, and cooling at once.
@@ -595,6 +592,9 @@ mod tests {
         assert_eq!(cooldowns.failed("run-cloud", 1, Instant::now()), DEFAULT_COOLDOWN.base);
     }
 
+    /// #37502: a run that sent the message to agy before failing on an MCP
+    /// server is noted for that message alone, kept across its runs again
+    /// (`Keep` then `Skip`), and gone with a new message.
     #[test]
     fn a_sent_prompt_is_the_messages_own_and_kept_across_its_runs_again() {
         let mut skips = McpSkips::default();

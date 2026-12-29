@@ -797,6 +797,11 @@ pub async fn remote_check(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
         auth,
         tool_most: usize::MAX,
     };
+    // The member looks whether it is back: its token endpoint is asked, though
+    // it is left alone for a while by everyone else.
+    if !background {
+        mcp.ask_sign_in_anew(&plan.token_key);
+    }
     match mcp.probe_remote(&plan, REMOTE_WITHIN).await {
         crate::mcp_proxy::RemoteHealth::Ok(_) => Found::Ok,
         crate::mcp_proxy::RemoteHealth::SignedOut(reason) => {
@@ -804,6 +809,8 @@ pub async fn remote_check(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
             Found::Broken { state: ProfileAuthState::Expired, transient: false, reason }
         }
         crate::mcp_proxy::RemoteHealth::Away(reason) => Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason },
+        // Nothing was asked of it: what it said before is no second failure.
+        crate::mcp_proxy::RemoteHealth::Waiting(reason) => Found::Unknown(reason),
     }
 }
 
@@ -2987,6 +2994,79 @@ mod tests {
             let found = remote_check(&hub.way, &signs_in, &now, background).await;
             assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Expired, transient: false, .. }), "background: {background}: {found:?}");
         }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hosted server that answers as one, and its token endpoint, which
+    /// answers `429` while `busy`: how many times it was asked is counted.
+    #[derive(Default)]
+    struct BusyTokens {
+        busy: AtomicBool,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    const BUSY_TOKENS_AT: &str = "https://auth.example.com/token";
+
+    impl crate::remote_mcp::Transport for BusyTokens {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let answer = |status: u16, body: Value| crate::remote_mcp::HttpResponse { status, headers: vec![("content-type".into(), "application/json".into())], body: body.to_string().into_bytes() };
+            if request.url == BUSY_TOKENS_AT {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+                return Ok(match self.busy.load(Ordering::SeqCst) {
+                    true => answer(429, json!({})),
+                    false => answer(200, json!({ "access_token": "at-new", "token_type": "Bearer", "expires_in": 3600 })),
+                });
+            }
+            let message: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let result = match message["method"].as_str() {
+                Some("initialize") => json!({ "protocolVersion": "2025-06-18", "capabilities": {} }),
+                Some("tools/list") => json!({ "tools": [{ "name": "search" }] }),
+                _ => return Ok(answer(202, Value::Null)),
+            };
+            Ok(answer(200, json!({ "jsonrpc": "2.0", "id": message["id"], "result": result })))
+        }
+    }
+
+    /// A token endpoint left alone for a while: a background check meanwhile
+    /// asks nothing and says nothing, so one failure is never counted twice
+    /// (`unreachable` on the second). The member's own test asks it at once,
+    /// and finds it back as soon as it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_token_endpoint_left_alone_is_no_second_failure_and_the_members_test_asks_it() {
+        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub("health-token-wait", None).await;
+        let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "notion", "name": "Work", "slug": "work", "capability_tier": "standard" } });
+        for (id, command) in [("connect", json!({ "name": "integration.connect", "args": { "integration_id": "notion" } })), ("add", add)] {
+            hub.record.apply(Envelope::new(id, actor.clone(), serde_json::from_value::<Command>(command).unwrap())).await.unwrap_or_else(|why| panic!("{id}: {why:?}"));
+        }
+        let row = || async { hub.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == "notion").unwrap() };
+        let server = Arc::new(BusyTokens::default());
+        server.busy.store(true, Ordering::SeqCst);
+        hub.way.mcp().expect("the hub's MCP servers").set_remote_transport(server.clone());
+        let id = row().await.id;
+        let kept: crate::remote_mcp::RemoteMcpTokens = serde_json::from_value(json!({ "access_token": "at-old", "refresh_token": "rt-1", "expires_at_ms": 1, "resource": "https://mcp.notion.com/mcp", "issuer": "https://auth.example.com", "token_endpoint": BUSY_TOKENS_AT, "client_id": "pill" })).unwrap();
+        crate::remote_mcp::RemoteMcpTokenStore::new(hub.keys.clone()).save(&crate::remote_mcp::token_key("notion", Some(id.as_str())), &kept, crate::now_ms()).unwrap();
+        let asked = || server.asked.load(Ordering::SeqCst);
+
+        let found = remote_check(&hub.way, &entry("notion"), &row().await, true).await;
+        assert!(matches!(&found, Found::Broken { state: ProfileAuthState::Unreachable, transient: true, reason } if reason.contains("429")), "{found:?}");
+        hub.record.hub("found-1".to_owned(), Command::HubIntegrationProfileChecked(found.command(&id).unwrap())).await.unwrap();
+        for _ in 0..3 {
+            let found = remote_check(&hub.way, &entry("notion"), &row().await, true).await;
+            assert!(matches!(&found, Found::Unknown(why) if why.contains("429")), "{found:?}");
+            assert!(found.command(&id).is_none(), "nothing to keep");
+        }
+        let after = row().await;
+        assert_eq!((asked(), after.auth_state, after.health_consecutive_failures), (1, ProfileAuthState::Ok, 1));
+
+        // The member's own: asked each time, and good once it is back.
+        let args = json!({ "integration_id": "notion", "profile_id": "work" });
+        let test = || async { manual_remote_test(&hub.way, &args, None).await.unwrap().expect("a hosted server's") };
+        assert!(matches!(test().await, pill_proto::Output::IntegrationTested { ok: false, error: Some(why), .. } if why.contains("429")));
+        assert_eq!(asked(), 2);
+        server.busy.store(false, Ordering::SeqCst);
+        assert!(matches!(test().await, pill_proto::Output::IntegrationTested { ok: true, .. }));
+        assert_eq!((asked(), row().await.auth_state), (3, ProfileAuthState::Ok));
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

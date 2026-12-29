@@ -1113,6 +1113,9 @@ async fn google_away_as_a_sign_in_renews_is_never_said_to_be_not_connected() {
 
     for (status, body, code, connection) in [(503, "", "provider_unavailable", "unavailable"), (403, "blocked", "provider_unavailable", "unavailable"), (400, r#"{"error":"invalid_grant"}"#, "not_connected", "not_connected")] {
         *google.0.lock().unwrap() = (status, body.to_owned());
+        // Kept anew: its endpoint, left alone for a while once it did not
+        // answer as one, is asked again.
+        store.save(&key, &kept, T0).unwrap();
         let refused = w.app("deliverables.provider_sync", pull.clone()).unwrap_err();
         assert_eq!(refused["code"], code, "{status}: {refused}");
         let said = w.app("deliverables.provider_status", json!({ "deliverable": doc })).unwrap();
@@ -1122,6 +1125,7 @@ async fn google_away_as_a_sign_in_renews_is_never_said_to_be_not_connected() {
 
     *google.0.lock().unwrap() = (200, json!({ "access_token": WORK_TOKEN, "token_type": "Bearer", "expires_in": 3600 }).to_string());
     w.google.takes(WORK_TOKEN);
+    store.save(&key, &kept, T0).unwrap();
     let pulled = w.app("deliverables.provider_sync", pull).unwrap();
     assert!(pulled["outcome"].is_string(), "{pulled}");
     assert_eq!(w.google.last_token(), WORK_TOKEN);
