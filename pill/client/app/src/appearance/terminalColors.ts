@@ -3,7 +3,7 @@
 // orange, magenta a mix of rose and blue. The rest have six hues of their own. Pure: `terminal/theme.ts` gives them to
 // xterm.js, `sheet.ts` to a job's output.
 
-import { mix } from "./color";
+import { mix, toneOf } from "./color";
 import type { Hex, Palette, Shade } from "./types";
 
 export interface Ansi {
@@ -27,7 +27,8 @@ export interface Ansi {
 
 export function ansiFor(palette: Palette, shade: Shade): Ansi {
   const p = palette[shade];
-  const dark = shade === "dark";
+  // The Terminal's ground is the panel, whose tone in a member's own theme may not be its mode's.
+  const dark = toneOf(p.panel, shade) === "dark";
   const fg = p.text;
   // A bright color leans to the text's tone: lighter on Dark, deeper on Light.
   const bright = (c: Hex): Hex => mix(c, fg, dark ? 0.3 : 0.25);
