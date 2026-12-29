@@ -152,7 +152,7 @@ for (const d of [{ name: "wide", width: 1100, height: 800 }, { name: "narrow", w
 for (const width of [360, 480])
   test(`Home's Overview in a ${width}px pop-out opened on a long-named project: whole, on the page's gutter`, LIVE, (t) =>
     opened(t, { width, height: 800 }, async ({ long, load, go, reads }) => {
-      await load(at(long), { popout: true });
+      await load(at(long, false), { popout: true });
       await reads(ALONE(LONG), "opened on the project");
       await go(null, "overview");
       const full = await reads(UNDER(LONG), "gone on to Home's overview", `popout-${width}-dark-home-overview-long-name`);
@@ -178,10 +178,11 @@ test("a phone: a project's Queue names it once, on its crumb's line; Home's says
         const bar = await reads(UNDER(p.name, "Queue"), `${says}, ${p.name}`, `phone-${says}-queue${end}`);
         assert.equal(bar.crumbCut, p === long);
         assert.ok(bar.level <= 1.5, `the title is level with its crumb: ${J(bar)}`);
+        assert.ok(bar.end >= 16, `the title ends on the page's gutter: ${J(bar)}`);
       }
     }
     await load("#/queue");
-    await reads(ALONE("Queue", "Home"), "Home's", "phone-dark-queue-home");
+    await reads({ ...UNDER("Home", "Queue"), under: "Home" }, "Home's", "phone-dark-queue-home");
     await load(`#/p/${long.id}/queue`);
     await narrowest(app);
     await reads(UNDER(LONG, "Queue"), "a long name on the narrowest phone");

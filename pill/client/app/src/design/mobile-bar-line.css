@@ -4,6 +4,8 @@
 /* A phone: a section pushed from a list (Queue, Roles) has the bar Routines, Views, Agent Activity and Settings have: its
    trail, then its name in the bar's voice, from the start. The bar's own 6px is at its end (app.css `.pgh`). */
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh){align-items:center;gap:0}
+/* Never wider than the page, whose one column is as wide as its widest part (screens.css): a long name in the trail is cut. */
+.bd .app.r27.phn>.main.s10h>.pgh{min-width:0}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.who{flex:1 1 0;min-width:0;margin-block:0}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh) :is(h1,h1.who){font:var(--u-t-bar);letter-spacing:0}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh) .sub{margin:0;font:var(--u-t-small)}
