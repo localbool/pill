@@ -1165,7 +1165,7 @@ pub async fn read(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Val
         }
         _ => return Err("pictures are drawn for the member and threads".into()),
     }
-    let args: RenderImageArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `render_image`: {err}"))?;
+    let args: RenderImageArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `render_image`: {err}"))?;
     let stores = way.stores.get().or(with.stores).ok_or("this hub keeps no files")?.clone();
     // Kept as it sends, in no project for a straddler.
     let sender = way.sender_of(actor).await;
@@ -1217,7 +1217,7 @@ pub async fn read(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Val
 /// thread itself, use behind no sealed wall it does not see ([`shown_in`]).
 pub async fn picture(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     const NOT_KEPT: &str = "no picture is kept under that id";
-    let asked: pill_proto::visual::AttachmentPictureArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `attachment.picture`: {err}"))?;
+    let asked: pill_proto::visual::AttachmentPictureArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `attachment.picture`: {err}"))?;
     let shown_to = shown_to(actor, asked.thread.as_ref(), NOT_KEPT)?;
     let stores = with.stores.or_else(|| with.way.and_then(|way| way.stores.get())).ok_or(NOT_KEPT)?;
     let uploads = stores.uploads.clone();
@@ -1407,7 +1407,7 @@ pub(crate) async fn shown_in(with: &crate::registry::ReadWith<'_>, uploads: &std
 /// refused.
 pub async fn file(with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     const NOT_KEPT: &str = "no file is kept under that id";
-    let asked: pill_proto::visual::AttachmentFileArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `attachment.file`: {err}"))?;
+    let asked: pill_proto::visual::AttachmentFileArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `attachment.file`: {err}"))?;
     let shown_to = shown_to(actor, asked.thread.as_ref(), NOT_KEPT)?;
     let stores = with.stores.or_else(|| with.way.and_then(|way| way.stores.get())).ok_or(NOT_KEPT)?;
     let uploads = stores.uploads.clone();

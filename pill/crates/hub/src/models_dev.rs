@@ -447,7 +447,7 @@ pub async fn search(way: &crate::way_in::WayIn, args: Value) -> Result<Value, St
     if !way.offers_feature(FEATURE) {
         return Err("searching models.dev is not on this hub yet".into());
     }
-    let args: ModelsSearchArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `models.search`: {err}"))?;
+    let args: ModelsSearchArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `models.search`: {err}"))?;
     if args.q.trim().chars().count() < 2 {
         return Err("give `q`, at least 2 characters of a model's id or name".into());
     }

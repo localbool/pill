@@ -535,7 +535,7 @@ pub fn place_classified(p: &Placing, lives_on: Option<&NodeId>, seen: &Seen) -> 
 /// `places.targets`: every target, grouped, seen from a thread (the caller
 /// itself, or `thread` given) or a project's work, or the whole workspace.
 pub async fn read(record: &Record, places: Option<&crate::places::Places>, actor: &Actor, args: Value) -> Result<Value, String> {
-    let asked: pill_proto::reads::PlacesTargetsArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `places.targets`: {err}"))?;
+    let asked: pill_proto::reads::PlacesTargetsArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `places.targets`: {err}"))?;
     // A thread sees what reaches itself, and nothing wider.
     let caller = match actor {
         Actor::Thread { thread } => Some(thread.clone()),

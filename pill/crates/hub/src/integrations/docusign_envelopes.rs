@@ -714,7 +714,7 @@ impl DocusignEnvelopes {
             #[serde(default)]
             refresh: bool,
         }
-        let args: Args = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `{SIGNATURE_STATUS_READ}`: {err}"))?;
+        let args: Args = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `{SIGNATURE_STATUS_READ}`: {err}"))?;
         if args.deliverable.is_some() && !args.deliverables.is_empty() {
             return Err("name one `deliverable` or a batch of `deliverables`, not both".into());
         }

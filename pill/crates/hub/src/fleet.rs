@@ -4375,7 +4375,7 @@ async fn updates_reader(record: &Record, actor: &Actor) -> Result<bool, String> 
 /// member or a thread of theirs, as `fleet.status` is read.
 pub async fn check(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     updates_reader(record, actor).await?;
-    let _: pill_proto::fleet::FleetCheckArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `fleet.check`: {err}"))?;
+    let _: pill_proto::fleet::FleetCheckArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `fleet.check`: {err}"))?;
     let fleet = with.places.and_then(|p| p.fleet.get()).ok_or("this hub does not look for releases")?;
     Ok(fleet.check_now().await)
 }
@@ -4411,7 +4411,7 @@ fn bound_notes(said: &mut Value) {
 /// [`status`], its notes whole whoever reads.
 async fn status_whole(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     updates_reader(record, actor).await?;
-    let args: pill_proto::fleet::FleetStatusArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `fleet.status`: {err}"))?;
+    let args: pill_proto::fleet::FleetStatusArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `fleet.status`: {err}"))?;
     if let Some(fleet) = with.places.and_then(|p| p.fleet.get()) {
         let told = crate::targets::machines_told(record, actor).await?;
         return Ok(fleet.status(&args, told.as_ref()).await);

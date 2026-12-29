@@ -2377,7 +2377,7 @@ async fn answer_places_list(record: &Record, with: &crate::registry::ReadWith<'_
 
 /// `agent_node.list`, for [`read_here`].
 async fn answer_agent_node_list(record: &Record, with: &crate::registry::ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
-    let _: pill_proto::reads::ReadAll = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `agent_node.list`: {err}"))?;
+    let _: pill_proto::reads::ReadAll = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `agent_node.list`: {err}"))?;
     // On the heap: a read's future stays small (`way_in::future_sizes`).
     built_on_heap(|| crate::agent_managed_nodes::read(record, with.places, actor)).await
 }
@@ -2631,7 +2631,7 @@ async fn answer_wiki_asset_read(record: &Record, with: &crate::registry::ReadWit
 
 /// `outward.list`, for [`read_here`].
 async fn answer_outward_list(record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
-    let asked: pill_proto::OutwardListArgs = serde_json::from_value(if args.is_null() { serde_json::json!({}) } else { args }).map_err(|err| format!("the arguments of `outward.list`: {err}"))?;
+    let asked: pill_proto::OutwardListArgs = crate::tool_args::from_args(if args.is_null() { serde_json::json!({}) } else { args }).map_err(|err| format!("the arguments of `outward.list`: {err}"))?;
     let who = actor.clone();
     let (rev, answer) = record.read(move |store| Ok((store.revision(), store.outward_list(&who, &asked)))).await.map_err(|err| err.to_string())?;
     let mut answer = answer.map_err(|err| err.to_string())?;

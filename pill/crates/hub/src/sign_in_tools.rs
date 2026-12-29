@@ -216,7 +216,7 @@ pub async fn call(way: &WayIn, thread: &ThreadId, call: &str, tool: &str, args: 
 
 async fn harness_sign_in(way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
     reads::held_from_vm(&way.record, &Actor::Thread { thread: thread.clone() }, HARNESS_SIGN_IN).await?;
-    let asked: SignInArgs = serde_json::from_value(args).map_err(shaped(HARNESS_SIGN_IN))?;
+    let asked: SignInArgs = crate::tool_args::from_args(args).map_err(shaped(HARNESS_SIGN_IN))?;
     let step = match asked.action {
         SignInAsked::Status => None,
         SignInAsked::Start => Some(HarnessSignInStep::Start),
@@ -248,7 +248,7 @@ async fn harness_sign_in(way: &WayIn, thread: &ThreadId, call: &str, args: Value
 
 async fn harness_updates(way: &WayIn, thread: &ThreadId, call: &str, args: Value) -> Result<Value, String> {
     reads::held_from_vm(&way.record, &Actor::Thread { thread: thread.clone() }, HARNESS_UPDATES).await?;
-    let asked: UpdatesArgs = serde_json::from_value(args).map_err(shaped(HARNESS_UPDATES))?;
+    let asked: UpdatesArgs = crate::tool_args::from_args(args).map_err(shaped(HARNESS_UPDATES))?;
     let step = match asked.action {
         UpdatesAsked::Status | UpdatesAsked::Check => None,
         UpdatesAsked::Apply => Some(HarnessUpdateStep::Apply),
@@ -283,7 +283,7 @@ async fn sidebar_page_auth(way: &WayIn, thread: &ThreadId, call: &str, args: Val
     if args.get("bundle").is_some() || args.get("action").and_then(Value::as_str).is_some_and(|action| action.trim() == "connect") {
         return Err(CONNECT_REFUSED.into());
     }
-    let asked: AuthArgs = serde_json::from_value(args).map_err(shaped(SIDEBAR_PAGE_AUTH))?;
+    let asked: AuthArgs = crate::tool_args::from_args(args).map_err(shaped(SIDEBAR_PAGE_AUTH))?;
     let changes = asked.action == AuthAsked::Disconnect;
     let member = caller(&way.record, thread, changes).await?;
     // A View the thread does not see is refused as not there.

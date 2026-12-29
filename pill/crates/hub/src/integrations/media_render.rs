@@ -1428,7 +1428,7 @@ pub async fn command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Op
     }
     let done = match name {
         MEDIA_RENDER_APPROVE_COMMAND => approve(way, args).await,
-        MEDIA_RENDER_CANCEL_COMMAND => match serde_json::from_value::<MediaRenderOn>(args.clone()) {
+        MEDIA_RENDER_CANCEL_COMMAND => match crate::tool_args::from_args::<MediaRenderOn>(args.clone()) {
             Ok(on) => match cancel(way, on.render.trim()) {
                 Ok(job) => {
                     wake(way, &job, ended_text(&job)).await;
@@ -1445,7 +1445,7 @@ pub async fn command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> Op
 }
 
 async fn approve(way: &WayIn, args: &Value) -> Result<MediaRenderJob, Rejected> {
-    let on: MediaRenderOn = serde_json::from_value(args.clone()).map_err(|err| Rejected::invalid(format!("`{MEDIA_RENDER_APPROVE_COMMAND}`: {err}")))?;
+    let on: MediaRenderOn = crate::tool_args::from_args(args.clone()).map_err(|err| Rejected::invalid(format!("`{MEDIA_RENDER_APPROVE_COMMAND}`: {err}")))?;
     let id = on.render.trim().to_owned();
     let (_, run) = way.media_renders.get(&id).map_err(Rejected::invalid)?.ok_or_else(|| Rejected::invalid(format!("no render {id}")))?;
     let now = way.clock.now();
@@ -1478,7 +1478,7 @@ async fn approve(way: &WayIn, args: &Value) -> Result<MediaRenderJob, Rejected> 
 
 fn upsert(way: &WayIn, args: &Value) -> Result<MediaRenderJob, Rejected> {
     let job = args.get("job").cloned().ok_or_else(|| Rejected::invalid("`media_render.upsert` takes the render whole as `job`"))?;
-    let mut job: MediaRenderJob = serde_json::from_value(job).map_err(|err| Rejected::invalid(format!("`job`: {err}")))?;
+    let mut job: MediaRenderJob = crate::tool_args::from_args(job).map_err(|err| Rejected::invalid(format!("`job`: {err}")))?;
     if !mr::is_render_id(&job.id) {
         return Err(Rejected::invalid("`job.id` is a render's id (`rnd_…`)"));
     }

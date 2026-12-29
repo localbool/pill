@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::ask::Ask;
 use crate::board::*;
+use crate::echo::clipped_echo;
 use crate::wiki::*;
 use crate::ids::*;
 use crate::rank::Rank;
@@ -2698,13 +2699,13 @@ impl std::str::FromStr for Holder {
     fn from_str(text: &str) -> Result<Self, String> {
         let text = text.trim();
         let named = |rest: &str| match rest.trim() {
-            "" => Err(format!("`{text}` names nobody: a holder is {HOLDER_WORDS}")),
+            "" => Err(format!("`{}` names nobody: a holder is {HOLDER_WORDS}", clipped_echo(text))),
             name => Ok(name.to_owned()),
         };
         match text.split_once(':') {
             Some(("outside", who)) => return Ok(Holder::Outside { who: named(who)? }),
             Some(("system", name)) => return Ok(Holder::System { name: named(name)? }),
-            Some(("time", until)) => return until.trim().parse::<Millis>().map(|until| Holder::Time { until }).map_err(|_| format!("`{text}` is no time: say `time:<ms>`, in ms since 1970")),
+            Some(("time", until)) => return until.trim().parse::<Millis>().map(|until| Holder::Time { until }).map_err(|_| format!("`{}` is no time: say `time:<ms>`, in ms since 1970", clipped_echo(text))),
             _ => {}
         }
         match text {
@@ -2712,7 +2713,7 @@ impl std::str::FromStr for Holder {
             "none" => Ok(Holder::None),
             _ if text.starts_with(RoleId::PREFIX) => RoleId::parse(text).map(|role| Holder::Agent { role: Some(role) }).map_err(|e| e.to_string()),
             _ if text.starts_with(MemberId::PREFIX) => MemberId::parse(text).map(|member| Holder::Member { member }).map_err(|e| e.to_string()),
-            _ => Err(format!("`{text}` is no holder: say {HOLDER_WORDS}")),
+            _ => Err(format!("`{}` is no holder: say {HOLDER_WORDS}", clipped_echo(text))),
         }
     }
 }
@@ -2770,7 +2771,7 @@ impl std::str::FromStr for ClosesOn {
             "manual" => Ok(ClosesOn::Manual),
             "answer" => Ok(ClosesOn::Answer { ask: None }),
             _ if text.starts_with(AskId::PREFIX) => AskId::parse(text).map(|ask| ClosesOn::Answer { ask: Some(ask) }).map_err(|e| e.to_string()),
-            _ => Err(format!("`{text}` proves nothing done: say {CLOSES_ON_WORDS}")),
+            _ => Err(format!("`{}` proves nothing done: say {CLOSES_ON_WORDS}", clipped_echo(text))),
         }
     }
 }
@@ -2937,13 +2938,13 @@ impl std::str::FromStr for WaitOn {
         let text = text.trim();
         match text.split_once(':') {
             Some(("event", pattern)) if !pattern.trim().is_empty() => return Ok(WaitOn::Event { pattern: pattern.trim().to_owned() }),
-            Some(("time", at)) => return at.trim().parse::<Millis>().map(|at| WaitOn::Time { at }).map_err(|_| format!("`{text}` is no time: say `time:<ms>`, in ms since 1970")),
+            Some(("time", at)) => return at.trim().parse::<Millis>().map(|at| WaitOn::Time { at }).map_err(|_| format!("`{}` is no time: say `time:<ms>`, in ms since 1970", clipped_echo(text))),
             _ => {}
         }
         match text {
             _ if text.starts_with(ItemId::PREFIX) => ItemId::parse(text).map(|item| WaitOn::Item { item }).map_err(|e| e.to_string()),
             _ if text.starts_with(HoldId::PREFIX) => HoldId::parse(text).map(|hold| WaitOn::Hold { hold }).map_err(|e| e.to_string()),
-            _ => Err(format!("`{text}` is nothing to wait on: say {WAIT_ON_WORDS}, or `{{\"on\": ...}}` as `item_wait` takes it")),
+            _ => Err(format!("`{}` is nothing to wait on: say {WAIT_ON_WORDS}, or `{{\"on\": ...}}` as `item_wait` takes it", clipped_echo(text))),
         }
     }
 }
@@ -11148,6 +11149,42 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A holder, a proof or a wait refused in words says the caller's back
+    /// cut and made plain, and what to say instead whole, all within the 256
+    /// characters the hub cuts a type's own error to
+    /// (`tool_args::plain_serde_error`).
+    #[test]
+    fn words_refused_are_said_back_cut_and_the_remedy_whole() {
+        const HUB_CUTS_AT: usize = 256;
+        const TIME: &str = "say `time:<ms>`, in ms since 1970";
+        fn refused<T: std::str::FromStr<Err = String> + std::fmt::Debug>(text: &str) -> String {
+            text.parse::<T>().expect_err(text)
+        }
+        let long = "x".repeat(100_000);
+        let cut = |begins: &str| format!("`{begins}{}…`", "x".repeat(64 - begins.len()));
+        let wait = format!("nothing to wait on: say {WAIT_ON_WORDS}, or `{{\"on\": ...}}` as `item_wait` takes it");
+        for (said, begins, remedy) in [
+            (refused::<Holder>(&long), cut(""), format!(" is no holder: say {HOLDER_WORDS}")),
+            (refused::<Holder>(&format!("time:{long}")), cut("time:"), format!(" is no time: {TIME}")),
+            (refused::<Holder>("outside: "), "`outside:`".to_owned(), format!(" names nobody: a holder is {HOLDER_WORDS}")),
+            (refused::<Holder>("a`b\n\u{1b}c"), r"`a?b\n\u{1b}c`".to_owned(), format!(" is no holder: say {HOLDER_WORDS}")),
+            (refused::<Holder>("hive"), "`hive`".to_owned(), format!(" is no holder: say {HOLDER_WORDS}")),
+            (refused::<Holder>(&format!("rol_{long}")), cut("rol_"), " does not end in a ULID".to_owned()),
+            (refused::<Holder>(&format!("mem_{long}")), cut("mem_"), " does not end in a ULID".to_owned()),
+            (refused::<ClosesOn>(&long), cut(""), format!(" proves nothing done: say {CLOSES_ON_WORDS}")),
+            (refused::<ClosesOn>("a`b\r"), "`a?b`".to_owned(), format!(" proves nothing done: say {CLOSES_ON_WORDS}")),
+            (refused::<ClosesOn>(&format!("ask_{long}")), cut("ask_"), " does not end in a ULID".to_owned()),
+            (refused::<WaitOn>(&long), cut(""), format!(" is {wait}")),
+            (refused::<WaitOn>("a`\u{2028}b"), r"`a?\u{2028}b`".to_owned(), format!(" is {wait}")),
+            (refused::<WaitOn>(&format!("time:{long}")), cut("time:"), format!(" is no time: {TIME}")),
+            (refused::<WaitOn>(&format!("itm_{long}")), cut("itm_"), " does not end in a ULID".to_owned()),
+            (refused::<WaitOn>(&format!("hld_{long}")), cut("hld_"), " does not end in a ULID".to_owned()),
+        ] {
+            assert_eq!(said, format!("{begins}{remedy}"));
+            assert!(said.chars().count() <= HUB_CUTS_AT, "{} characters: {said}", said.chars().count());
+        }
+    }
 
     /// Which folders a thread reaches on a machine, over every way the
     /// workspace, the machine, the project and the project on that machine

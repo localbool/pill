@@ -10,14 +10,17 @@ use std::time::{Duration, SystemTime};
 
 use ulid::Ulid;
 
+use crate::echo::clipped_echo;
+
 /// Times are UTC milliseconds.
 pub type Millis = i64;
 
+/// Why a text is no id: said with the text cut and made plain, kept whole.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IdError {
-    #[error("expected an id starting with `{expected}`, got `{got}`")]
+    #[error("expected an id starting with `{expected}`, got `{}`", clipped_echo(.got))]
     Prefix { expected: &'static str, got: String },
-    #[error("`{0}` does not end in a ULID")]
+    #[error("`{}` does not end in a ULID", clipped_echo(.0))]
     Ulid(String),
 }
 

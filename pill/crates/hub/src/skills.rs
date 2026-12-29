@@ -313,7 +313,7 @@ fn new_skill_refused(store: &pill_record::SqliteStore, slug: &str, id: Option<&p
 /// `skill.get_file`: one file of a skill, whole, for the member or a
 /// thread the skill's audience reaches.
 pub async fn get_file(way: Option<&WayIn>, record: &Record, actor: &Actor, args: Value) -> Result<Value, String> {
-    let asked: SkillGetFileArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `skill.get_file`: {err}"))?;
+    let asked: SkillGetFileArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `skill.get_file`: {err}"))?;
     skill_path_check(&asked.path)?;
     let (who, id) = (actor.clone(), asked.id.clone());
     let row = record
@@ -367,7 +367,7 @@ pub const DETECTED_MOST: usize = 1000;
 /// [`DETECT_WAIT`]; each is said with whether the hub keeps a live skill of
 /// its slug already (`already_on_hub`).
 pub(crate) async fn detect_local_skills(way: Option<&crate::way_in::WayIn>, record: &Record, actor: &Actor, machines: &crate::registry::Machines, args: Value) -> Result<Value, String> {
-    let asked: pill_proto::DetectLocalSkillsArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `node.detect_local_skills`: {err}"))?;
+    let asked: pill_proto::DetectLocalSkillsArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `node.detect_local_skills`: {err}"))?;
     // A thread (a lazy tool since TP-2) is held before it gets here: never
     // a contact's conversation, nor one with a side of its work in a sealed
     // compartment (`reads::held_from_thread`). It only reads.

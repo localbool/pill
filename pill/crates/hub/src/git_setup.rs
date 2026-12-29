@@ -46,12 +46,12 @@ pub(crate) async fn read(way: &WayIn, actor: &pill_proto::Actor, machines: &Mach
     let seen = crate::files::nodes_seen(&way.record, actor).await?;
     match name {
         "git.detect" => {
-            let asked: DetectArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `git.detect`: {err}"))?;
+            let asked: DetectArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `git.detect`: {err}"))?;
             machines.allow_some()?;
             detect(way, &setup, asked.fresh, seen.as_ref(), machines).await
         }
         "git.verify" => {
-            let asked: GitAccountAdd = serde_json::from_value(args).map_err(|err| format!("the arguments of `git.verify`: {err}"))?;
+            let asked: GitAccountAdd = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `git.verify`: {err}"))?;
             if let GitSignIn::Cli { node, .. } = &asked.sign_in {
                 machines.allow(node)?;
             }

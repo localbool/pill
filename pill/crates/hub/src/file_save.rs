@@ -162,15 +162,15 @@ struct WikiAssetSaveArgs {
 pub async fn call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> (String, Option<String>, bool) {
     let args = if args.is_null() { json!({}) } else { args.clone() };
     let done = match tool {
-        ATTACHMENT_SAVE => match serde_json::from_value::<AttachmentSaveArgs>(args) {
+        ATTACHMENT_SAVE => match crate::tool_args::from_args::<AttachmentSaveArgs>(args) {
             Ok(asked) => Box::pin(attachment_save(way, thread, asked)).await,
             Err(err) => return (String::new(), Some(format!("the arguments of `{tool}`: {err}")), true),
         },
-        FILES_SAVE_FROM_NODE => match serde_json::from_value::<NodeSaveArgs>(args) {
+        FILES_SAVE_FROM_NODE => match crate::tool_args::from_args::<NodeSaveArgs>(args) {
             Ok(asked) => Box::pin(files_save_from_node(way, thread, asked)).await,
             Err(err) => return (String::new(), Some(format!("the arguments of `{tool}`: {err}")), true),
         },
-        WIKI_ASSET_SAVE => match serde_json::from_value::<WikiAssetSaveArgs>(args) {
+        WIKI_ASSET_SAVE => match crate::tool_args::from_args::<WikiAssetSaveArgs>(args) {
             Ok(asked) => Box::pin(wiki_asset_save(way, thread, asked)).await,
             Err(err) => return (String::new(), Some(format!("the arguments of `{tool}`: {err}")), true),
         },

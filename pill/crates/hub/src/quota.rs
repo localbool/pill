@@ -917,7 +917,7 @@ async fn read_oauth(client: &crate::decisions::Https, account: &AccountView, des
 /// see (a thread only those whose reach covers it), from the record as it
 /// stands and the use the hub has seen.
 pub async fn reset_plan(record: &Record, actor: &pill_proto::Actor, args: Value, now: Millis) -> Result<Value, String> {
-    let asked: pill_proto::reads::ResetPlanArgs = serde_json::from_value(args).map_err(|err| format!("the arguments do not fit: {err}"))?;
+    let asked: pill_proto::reads::ResetPlanArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments do not fit: {err}"))?;
     let caller = match actor {
         pill_proto::Actor::Thread { thread } => Some(thread.clone()),
         _ => None,

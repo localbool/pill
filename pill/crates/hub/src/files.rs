@@ -2578,7 +2578,7 @@ impl Files {
             return Box::pin(self.grep(record, actor, machines, args)).await;
         }
         if name == "files.reveal" {
-            let asked: NodeRevealArgs = serde_json::from_value(args).map_err(shape)?;
+            let asked: NodeRevealArgs = crate::tool_args::from_args(args).map_err(shape)?;
             return self.reveal(record, actor, machines, asked).await;
         }
         let (node, place, path, order) = match name {

@@ -87,6 +87,7 @@ pub mod cua;
 pub mod currency;
 pub mod deliverable;
 pub mod dictation;
+mod echo;
 pub mod event;
 pub mod features;
 pub mod fleet;

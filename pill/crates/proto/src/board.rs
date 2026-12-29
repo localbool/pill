@@ -21,6 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::echo::clipped_echo;
 use crate::ids::*;
 use crate::rows::{Actor, Revision, RowRef};
 
@@ -337,22 +338,6 @@ pub fn is_reserved_label(key: &str) -> bool {
     RESERVED_LABEL_KEYS.iter().any(|pat| if pat.ends_with(".*") { key.starts_with(&pat[..pat.len() - 1]) } else { key == *pat })
 }
 
-/// The most characters of a refused label key said back: as many as a key
-/// may have.
-const LABEL_KEY_SAID: usize = 64;
-
-/// `key` as a refusal says it back between backticks: the caller's own text,
-/// so escaped, no more than [`LABEL_KEY_SAID`] characters of that (a `…`
-/// where there was more), with a backtick made a `?`.
-fn clipped_label_key(key: &str) -> String {
-    let mut chars = key.chars().map(|c| if c == '`' { '?' } else { c }).flat_map(char::escape_debug);
-    let mut said: String = chars.by_ref().take(LABEL_KEY_SAID).collect();
-    if chars.next().is_some() {
-        said.push('…');
-    }
-    said
-}
-
 /// A label key: `[a-z][a-z0-9_.-]{0,63}`.
 pub fn check_label_key(key: &str) -> Result<(), String> {
     let ok = !key.is_empty()
@@ -362,7 +347,7 @@ pub fn check_label_key(key: &str) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!("a label key is lowercase, starts with a letter and is at most 64 characters: `{}`", clipped_label_key(key)))
+        Err(format!("a label key is lowercase, starts with a letter and is at most 64 characters: `{}`", clipped_echo(key)))
     }
 }
 
@@ -2092,6 +2077,7 @@ pub struct BoardGrantsExplain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::echo::ECHO_CHARS;
     use serde_json::json;
 
     /// B125: `board_search` reads `channel` as `in` and `text` as `query`,
@@ -2340,18 +2326,18 @@ mod tests {
         assert!(check_label_value("a\u{7}b").is_err());
     }
 
-    /// A label key refused is said back cut to [`LABEL_KEY_SAID`], escaped
+    /// A label key refused is said back cut to [`ECHO_CHARS`], escaped
     /// and with nothing in it that ends the backticks it is between; a short
     /// plain one as it is.
     #[test]
     fn a_label_key_refused_is_said_back_cut_and_made_plain() {
         let says = |key: &str| format!("a label key is lowercase, starts with a letter and is at most 64 characters: `{key}`");
-        let cut = |c: &str| format!("{}…", c.repeat(LABEL_KEY_SAID));
+        let cut = |c: &str| format!("{}…", c.repeat(ECHO_CHARS));
         for (key, said) in [
             (String::new(), String::new()),
             ("Kind".to_owned(), "Kind".to_owned()),
-            ("K".repeat(LABEL_KEY_SAID), "K".repeat(LABEL_KEY_SAID)),
-            ("k".repeat(LABEL_KEY_SAID + 1), cut("k")),
+            ("K".repeat(ECHO_CHARS), "K".repeat(ECHO_CHARS)),
+            ("k".repeat(ECHO_CHARS + 1), cut("k")),
             ("K".repeat(100_000), cut("K")),
             ("é".repeat(5_000), cut("é")),
             ("a\nb\rc\u{1b}d\u{7f}e\u{2028}f".to_owned(), r"a\nb\rc\u{1b}d\u{7f}e\u{2028}f".to_owned()),
@@ -2363,7 +2349,7 @@ mod tests {
             assert_eq!(LabelMatch::parse(&key), Err(says(&said)), "{key:?}");
             assert_eq!(LabelMatch::parse(&format!("{key}=v|w")), Err(says(&said)), "{key:?}");
         }
-        assert!(check_label_key(&"k".repeat(LABEL_KEY_SAID)).is_ok());
+        assert!(check_label_key(&"k".repeat(ECHO_CHARS)).is_ok());
     }
 
     #[test]

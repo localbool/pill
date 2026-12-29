@@ -217,7 +217,7 @@ pub(crate) struct Given {
 
 fn args_of<T: serde::de::DeserializeOwned>(name: &str, args: Value) -> Result<T, String> {
     let args = if args.is_null() { json!({}) } else { args };
-    serde_json::from_value(args).map_err(|err| format!("the arguments of `{name}`: {err}"))
+    crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `{name}`: {err}"))
 }
 
 fn found(cards: &Cards, id: &CardId) -> Result<Card, String> {

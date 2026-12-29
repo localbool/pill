@@ -441,7 +441,7 @@ impl FileStream {
         let machines = with.machines(record, actor).await?;
         // Taken before the file is looked for: a clear meanwhile is seen.
         let generation = self.generation();
-        let asked: TicketArgs = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `{TICKET_READ}`: {err}"))?;
+        let asked: TicketArgs = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `{TICKET_READ}`: {err}"))?;
         // A kept attachment is tagged, not immutable: its ticket is revoked
         // with a device's access, so its bytes are never left in a cache. A
         // derived asset and a pinned revision are kept by their content for
@@ -508,7 +508,7 @@ impl FileStream {
             return Err("a file is sent up from the member's app".into());
         }
         let generation = self.generation();
-        let asked: UploadTicketArgs = serde_json::from_value(args).map_err(|err| format!("the arguments of `{UPLOAD_TICKET_READ}`: {err}"))?;
+        let asked: UploadTicketArgs = crate::tool_args::from_args(args).map_err(|err| format!("the arguments of `{UPLOAD_TICKET_READ}`: {err}"))?;
         crate::attachments::upload_id_ok(&asked.upload_id)?;
         let stores = with.stores.or_else(|| with.way.and_then(|way| way.stores.get())).ok_or("this hub keeps no files")?.clone();
         let ticket = new_ticket()?;

@@ -963,7 +963,7 @@ pub(crate) fn node_capacity(node: &pill_proto::Node) -> Value {
 /// (TP-2): the workspace's release notes, never a contact's conversation's.
 pub(crate) async fn release_whats_new(record: &Record, with: &ReadWith<'_>, actor: &Actor, args: Value) -> Result<Value, String> {
     held_from_thread(record, actor, "release.whats_new", Held::Contacts).await?;
-    let _: ReadAll = serde_json::from_value(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `release.whats_new`: {err}"))?;
+    let _: ReadAll = crate::tool_args::from_args(if args.is_null() { json!({}) } else { args }).map_err(|err| format!("the arguments of `release.whats_new`: {err}"))?;
     let fleet = with.places.and_then(|p| p.fleet.get()).ok_or("What's New is read on the hub")?;
     let app = crate::front::app_dir();
     serde_json::to_value(fleet.whats_new(app.as_deref()).await).map_err(|err| err.to_string())
@@ -10191,6 +10191,34 @@ mod release_whats_new_callers {
             let stopped = release_whats_new(&record, &with(), &actor, json!({})).await.expect_err("no fleet here");
             assert_eq!(stopped, "What's New is read on the hub", "{actor:?}");
         }
+    }
+
+    /// A read refused for its arguments says where in them, and what it
+    /// quotes of them cut ([`crate::tool_args::from_args`]).
+    #[tokio::test]
+    async fn a_read_refused_says_where_in_its_arguments_and_cuts_what_it_quotes() {
+        let record = Record::stopped();
+        let long = "z".repeat(5_000);
+        let cut = format!("{}…", "z".repeat(64));
+        let id = |prefix: &str| format!("expected an id starting with `{prefix}`, got `{cut}`");
+        for (name, args, says) in [
+            ("skill.get_file", json!({ "id": "x", "path": 7 }), "id: expected an id starting with ".to_owned()),
+            ("places.targets", json!({ "project": [null] }), "`project`: pass a single value (or object) or omit it, not `[null]`".to_owned()),
+            ("places.targets", json!({ "thread": long }), format!("thread: {}", id("thr_"))),
+            ("fleet.status", json!({ "state": long }), format!("state: unknown variant `{cut}`, expected one of `")),
+            ("fleet.status", json!({ "limit": long }), format!("limit: invalid type: string \"{cut}\", expected u32")),
+            ("fleet.check", json!(long), format!("invalid type: string \"{cut}\", expected ")),
+            ("release.whats_new", json!(long), format!("invalid type: string \"{cut}\", expected ")),
+            ("agent_node.list", json!(long), format!("invalid type: string \"{cut}\", expected ")),
+            ("outward.list", json!({ "project": long }), format!("project: {}", id("prj_"))),
+            ("attachment.picture", json!({ "attachment": 7 }), "attachment: invalid type: integer `7`, expected ".to_owned()),
+            ("attachment.file", json!({ "attachment": [null] }), "`attachment`: pass a single value (or object) or omit it, not `[null]`".to_owned()),
+        ] {
+            let why = crate::board::read(&record, &with(), &Actor::Hub, name, args).await.expect_err(name);
+            assert!(why.starts_with(&format!("the arguments of `{name}`: {says}")), "{name}: {why}");
+        }
+        let why = crate::quota::reset_plan(&record, &Actor::Hub, json!({ "provider": 7 }), 0).await.expect_err("a number");
+        assert_eq!(why, "the arguments do not fit: provider: invalid type: integer `7`, expected a string");
     }
 }
 

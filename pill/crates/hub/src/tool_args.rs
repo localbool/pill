@@ -653,11 +653,28 @@ fn debug_unit(text: &str) -> Option<usize> {
 /// Serde's words after ``unknown field ` `` or ``unknown variant ` ``, split
 /// into the name the caller sent and what serde says from its closing
 /// backtick on. The split is at the last place it can be: a name may hold
-/// those words too, and nothing serde says after it does.
+/// those words too, and nothing serde says after it does. None where what
+/// follows is not as serde says it, so it may be the caller's.
 fn split_unknown(text: &str) -> Option<(&str, &str)> {
+    const EXPECTED: &str = "`, expected ";
     let none = ["`, there are no fields", "`, there are no variants"].into_iter().find_map(|none| text.strip_suffix(none));
-    let end = none.map(str::len).or_else(|| text.rfind("`, expected ")).or_else(|| text.strip_suffix('`').map(str::len))?;
+    let end = none.map(str::len).or_else(|| text.rfind(EXPECTED).filter(|end| names_expected(&text[end + EXPECTED.len()..])))?;
     Some(text.split_at(end))
+}
+
+/// Whether `text` is what serde says it expected: names between backticks
+/// (`` `a` ``, `` `a` or `b` ``, `` one of `a`, `b`, `c` ``), none past
+/// [`ECHO_CHARS`].
+fn names_expected(text: &str) -> bool {
+    let parts: Vec<&str> = text.strip_prefix("one of ").unwrap_or(text).split('`').collect();
+    let last = parts.len() - 1;
+    last >= 2
+        && last % 2 == 0
+        && parts.iter().enumerate().all(|(at, part)| match at {
+            _ if at % 2 == 1 => !part.is_empty() && part.chars().count() <= ECHO_CHARS,
+            _ if at == 0 || at == last => part.is_empty(),
+            _ => matches!(*part, ", " | " or "),
+        })
 }
 
 /// `text` with each character that breaks a line, or is no text, escaped.
@@ -772,6 +789,11 @@ fn gate_list_as_gates(args: &mut Value) {
     fields.insert("gates".to_owned(), Value::Array(gates));
 }
 
+/// No command `name`, said with nothing of what is expected.
+fn unknown_command(name: &str) -> String {
+    format!("unknown variant `{}`", clipped_escaped(name))
+}
+
 /// The command `name` with `args`, as the record reads it; refused, why,
 /// with where in `args` it went wrong when that is known.
 pub(crate) fn command(name: &str, args: Value) -> Result<pill_proto::Command, String> {
@@ -784,7 +806,7 @@ pub(crate) fn command(name: &str, args: Value) -> Result<pill_proto::Command, St
         // No such command: serde's own word for it.
         None => Err(match pill_proto::Command::deserialize(serde_json::json!({ "name": name, "args": {} })) {
             Err(err) => plain_serde_error(&err.to_string()),
-            Ok(_) => plain_serde_error(&format!("unknown variant `{name}`")),
+            Ok(_) => unknown_command(name),
         }),
     }
 }
@@ -2781,7 +2803,77 @@ mod tests {
             // With nothing said of what is expected.
             assert_eq!(plain_serde_error(&format!("unknown variant `{sent}`, there are no variants")), format!("unknown variant `{says}`, there are no variants"));
         }
-        assert_eq!(plain_serde_error("unknown variant `a`b\n`"), r"unknown variant `a?b\n`");
+    }
+
+    /// A command there is none of, said with nothing expected, is cut like
+    /// any name, whatever of serde's own words is in it; and words that only
+    /// begin as serde's are never taken for its list of what it expected.
+    #[test]
+    fn a_name_that_holds_serdes_words_is_still_cut() {
+        for (sent, says) in [
+            ("no.such".to_owned(), "no.such".to_owned()),
+            ("a`b\n".to_owned(), r"a?b\n".to_owned()),
+            ("d".repeat(5_000), format!("{}…", "d".repeat(ECHO_CHARS))),
+            (format!("a`, expected `{}", "z".repeat(5_000)), format!("a?, expected ?{}…", "z".repeat(ECHO_CHARS - 14))),
+            (format!("a`, expected one of `{}`", "z`, `".repeat(5_000)), format!("a?, expected one of ?{}…", "z?, ?".repeat(9).chars().take(ECHO_CHARS - 21).collect::<String>())),
+        ] {
+            assert_eq!(unknown_command(&sent), format!("unknown variant `{says}`"), "{sent:?}");
+            // Serde's own words after it are still found, and said whole.
+            for expected in ["`one`", "`one` or `two`", "one of `one`, `two`, `three`"] {
+                assert_eq!(plain_serde_error(&format!("unknown field `{sent}`, expected {expected}")), format!("unknown field `{says}`, expected {expected}"), "{sent:?}");
+            }
+        }
+        for not_serdes in [format!("`{}`", "z".repeat(ECHO_CHARS + 1)), "z".repeat(5_000), format!("`a`{}`b`", " ".repeat(5_000)), format!("`a` or `{}", "z".repeat(5_000))] {
+            assert!(!names_expected(&not_serdes), "{not_serdes}");
+            assert!(plain_serde_error(&format!("unknown variant `a`, expected {not_serdes}")).chars().count() <= SERDE_ERROR_CHARS + 1);
+        }
+        for command in pill_proto::command::registry() {
+            assert!(names_expected(&format!("`{}`", command.name)), "`{}` is not said whole", command.name);
+        }
+    }
+
+    /// `item_file`'s holder, proof and waits refused in words say what to say
+    /// instead whole, however long or strange what was sent.
+    #[test]
+    fn an_items_words_refused_keep_their_remedy() {
+        use pill_proto::rows::{CLOSES_ON_WORDS, HOLDER_WORDS, WAIT_ON_WORDS};
+        for sent in ["x".repeat(100_000), "`\n\u{1b}\u{2028}".repeat(1_000), format!("a`, expected `{}", "z".repeat(5_000))] {
+            for (field, value, remedy) in [
+                ("holder", json!(sent), HOLDER_WORDS),
+                ("holder", json!(format!("time:{sent}")), "say `time:<ms>`, in ms since 1970"),
+                ("closes_on", json!(sent), CLOSES_ON_WORDS),
+                ("waits_on", json!([sent]), WAIT_ON_WORDS),
+                ("waits_on", json!([format!("itm_{sent}")]), "does not end in a ULID"),
+            ] {
+                let why = super::command("item.file", json!({ "title": "t", (field): value })).unwrap_err();
+                assert!(why.starts_with(field) && why.contains(remedy) && !why.contains(breaks_a_line), "{field}: {why}");
+                assert!(why.chars().count() <= SERDE_ERROR_CHARS + 32, "{field}: {why}");
+            }
+        }
+    }
+
+    /// Every read says what is wrong in its arguments through
+    /// [`from_args`], never with serde's raw error, which quotes the caller
+    /// whole.
+    #[test]
+    fn no_read_says_serdes_raw_error_of_its_arguments() {
+        let raw = concat!("serde_json::from_", "value");
+        let (mut folders, mut files) = (vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")], 0);
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    files += 1;
+                    for (n, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                        let said = line.contains(raw) && ["the arguments ", "map_err(shape"].iter().any(|says| line.contains(says));
+                        assert!(!said, "{}:{}: read them with `crate::tool_args::from_args`", path.display(), n + 1);
+                    }
+                }
+            }
+        }
+        assert!(files > 100, "the hub's source was not found: {files} files");
     }
 
     /// A type's own words for an error are cut to [`SERDE_ERROR_CHARS`] and
@@ -2790,12 +2882,11 @@ mod tests {
     fn a_types_own_error_is_cut_and_holds_no_control_character() {
         let holder = |text: &str| from_args::<HashMap<String, pill_proto::ItemId>>(json!({ "item": text })).unwrap_err().to_string();
         let long = holder(&format!("itm_\n{}", "x".repeat(100_000)));
-        let own = long.strip_prefix("item: ").expect("where");
-        assert!(own.starts_with(r"`itm_\nxxx") && own.ends_with("x…") && own.chars().count() == SERDE_ERROR_CHARS + 1, "{long}");
+        assert_eq!(long, format!(r"item: `itm_\n{}…` does not end in a ULID", "x".repeat(ECHO_CHARS - 6)));
         let dirty = holder("itm_\n\r\u{1b}\u{7f}\u{2028}\u{2029}");
         assert_eq!(dirty, r"item: `itm_\n\r\u{1b}\u{7f}\u{2028}\u{2029}` does not end in a ULID");
         let top = from_args::<pill_proto::ItemId>(json!("y".repeat(5_000))).unwrap_err().to_string();
-        assert!(top.starts_with("expected an id starting with `itm_`, got `yyy") && top.chars().count() == SERDE_ERROR_CHARS + 1, "{top}");
+        assert_eq!(top, format!("expected an id starting with `itm_`, got `{}…`", "y".repeat(ECHO_CHARS)));
 
         for (text, says) in [
             ("e".repeat(SERDE_ERROR_CHARS), "e".repeat(SERDE_ERROR_CHARS)),
