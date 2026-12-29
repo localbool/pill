@@ -1058,7 +1058,7 @@ async fn execution_text_inputs_stay_in_the_run_folder_levels_clamp_and_mcp_waits
     let lease = bound(&mut w, &assets, "GitHub", "read_write").await;
     assert_eq!(list(&mut w.ana, &lease)["ok"], true);
     let rename = |client: &mut Client, title: &str, key: &str| read(client, "view_contract.prepare", json!({ "lease": lease, "slot": "tasks", "op": "rename", "input": { "id": "I_kwDOa1", "title": title }, "key": key, "expected_rev": "2026-12-01T10:00:00Z" }));
-    for (n, bad) in ["../../etc/passwd", "/etc/passwd", "${HOME:-/etc}/passwd", "fileb:///etc/hosts"].iter().enumerate() {
+    for (n, bad) in ["../../etc/passwd", "/etc/passwd", "${HOME:-/etc}/passwd", "fileb:///etc/hosts", "file:///dev/stdin"].iter().enumerate() {
         let got = rename(&mut w.ana, bad, &format!("k-path-{n}"));
         assert_eq!(code(&got), "invalid", "{bad}: {got}");
     }
@@ -1070,6 +1070,7 @@ async fn execution_text_inputs_stay_in_the_run_folder_levels_clamp_and_mcp_waits
     assert!(done.get("rev").is_none_or(Value::is_null), "no revision said: never an empty one: {done}");
     let AdapterCall::Cli { run, .. } = w.offline.calls().into_iter().rev().find(|c| c.writes()).unwrap() else { panic!() };
     assert!(run.proxied && run.argv.contains(&"Logo v2".to_owned()), "{:?}", run.argv);
+    assert!(run.disallow_stdin, "given no standard input at any level, it may not name one");
 
     // F3 follow-up: an MCP-backed adapter not connected yet is offered to
     // connect (the hub runs MCP tools for Views now); never as a source.
@@ -2114,6 +2115,43 @@ async fn a_refresh_trigger_runs_while_a_lease_reads_it_and_tells_its_leases_to_l
     read(&mut w.ana, "view_contract.close", json!({ "lease": again }));
     read(&mut w.ana, "view_contract.close", json!({ "lease": second }));
     studio.until("the refresh watch stopped", |f| if let HubFrame::RoutineWatchSync(sync) = f { refresh_watch(sync, "issues.created").is_none().then_some(()) } else { None }).await;
+}
+
+/// A refresh trigger is given no standard input, so one whose words name it
+/// is never planned, at a level whose calls may be piped some too: the
+/// adapter's other trigger runs in its place, and what its machine is told
+/// says nothing of standard input, so its fingerprint stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refresh_trigger_naming_its_standard_input_is_never_planned() {
+    use pill_proto::integrations_exec::{INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_SANDBOX_FEATURE};
+    use pill_proto::wire::{HubFrame, CAP_ROUTINE_SCRIPTS, WIRE_FEATURES};
+    // With the stream's words fine it is the one planned, before the poll.
+    for (name, source, planned) in [("vc-conf-refresh-fine", "all", "issues.streamed"), ("vc-conf-refresh-stdin", "file:///dev/stdin", "issues.created")] {
+        let mut w = world(name).await;
+        let mut raw = tracker_cli();
+        let mut stream = raw["triggers"][0].clone();
+        for gone in ["poll_interval_secs", "cursor_field"] {
+            stream.as_object_mut().unwrap().remove(gone);
+        }
+        stream["kind"] = json!("stream");
+        stream["id"] = json!("issues.streamed");
+        stream["command_args"] = json!(["issue", "watch", "--source", source, "--json"]);
+        raw["triggers"].as_array_mut().unwrap().push(stream);
+        raw["adapters"]["work.items@1"]["refresh"] = json!({ "stream": "issues.streamed", "poll": "issues.created" });
+        w.hub.way.view_contracts().register_adapter_catalog(Catalog::of([entry(TRACKER, raw)]));
+        let launch = w.launch.clone();
+        connect(&mut w, TRACKER, "standard", json!({ "kind": "project", "project": launch }), "standard").await;
+        let features: Vec<&str> = WIRE_FEATURES.iter().copied().chain([CAP_ROUTINE_SCRIPTS, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE]).collect();
+        let mut studio = match StandIn::hello_full(&format!("ws://{}", w.hub.node_address()), w.studio.as_str(), "the-key-of-the-studio", None, false, &features).await {
+            Greeted::Welcomed(node, _) => node,
+            Greeted::Refused(why) => panic!("not welcomed: {why}"),
+        };
+        let page = publish(&mut w, Some(&launch), "work", "read_only");
+        bound(&mut w, &page, "Issue Tracker", "read_only").await;
+        let run = studio.until("a refresh watch", |f| if let HubFrame::RoutineWatchSync(sync) = f { sync.watches.iter().find_map(|watch| watch.integration.clone()) } else { None }).await;
+        assert_eq!(run.trigger_id, planned, "{source}");
+        assert!(run.run.proxied && !run.run.disallow_stdin, "{source}: {:?}", run.run);
+    }
 }
 
 /// A View and a thread's live subscription on one trigger: one watcher,

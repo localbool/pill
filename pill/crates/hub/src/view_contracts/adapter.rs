@@ -718,8 +718,10 @@ pub fn plan_call(option: &IntegrationOption, op: &ContractOp, inputs: &Map<Strin
             let mut run = crate::integrations::plan_profile(entry, option.profile.as_ref(), crate::integrations::plan_run_for_tier(entry, &slug, tier, &words).map_err(unavailable)?).map_err(unavailable)?;
             crate::integrations::bound_args(&run, &words).map_err(unavailable)?;
             // A call from elsewhere: confined on its machine, its words held
-            // to its own folder here and again there.
+            // to its own folder here and again there. It is given no standard
+            // input ([`LiveExecutor`]), so none of its words may name it.
             run.proxied = true;
+            run.disallow_stdin = true;
             crate::integrations::proxied_path_check_for_os(&run, option.host_os.as_deref()).map_err(|_| ViewContractErrorCode::Invalid)?;
             run.env_defaults.insert("DO_NOT_TRACK".into(), "1".into());
             Ok(AdapterCall::Cli { integration: entry.id.clone(), profile: option.profile.as_ref().map(|row| row.id.clone()), connection_id: option.connection_id.clone(), host, run: Box::new(run), writes, conflict })

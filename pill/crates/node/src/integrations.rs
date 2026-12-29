@@ -11372,8 +11372,8 @@ esac
     /// Real enforcement: a program held in the OS's own sandbox opens
     /// `/dev/stdin` by its name, once, as AWS CLI does for `--parameters
     /// file:///dev/stdin`, and reads what the call piped, byte for byte, or
-    /// nothing where it piped none; a file outside its folders, its standard
-    /// output's and any other descriptor's name are no way out, and on Linux
+    /// nothing where it piped none; a file outside its folders and a
+    /// descriptor it was not given (`/dev/fd/9`) do not open, and on Linux
     /// `/dev` is not listed.
     /// Its `/bin/sh` reads with builtins alone, so it is the program itself
     /// that opens the file.

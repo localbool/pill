@@ -2597,8 +2597,11 @@ impl Worker {
                 if run.mcp.is_none() {
                     run.run.proxied = true;
                     // On its machine's own system: a drive-relative `C:x` or
-                    // a bare `%NAME%` where it is Windows.
-                    if crate::integrations::proxied_path_check_for_os(&run.run, machine.map(|(hosting, _)| hosting.os.as_str())).is_err() {
+                    // a bare `%NAME%` where it is Windows. Nor its standard
+                    // input: it is given none. Said of the check's copy
+                    // alone, as the run itself is in the watch's fingerprint.
+                    let held = pill_proto::integrations_exec::IntegrationRunSpec { disallow_stdin: true, ..run.run.clone() };
+                    if crate::integrations::proxied_path_check_for_os(&held, machine.map(|(hosting, _)| hosting.os.as_str())).is_err() {
                         continue;
                     }
                 }

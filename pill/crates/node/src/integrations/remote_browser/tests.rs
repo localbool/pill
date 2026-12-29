@@ -187,6 +187,9 @@ fn a_batchs_commands_are_held_to_what_a_calls_own_are() {
         assert!(refused_batch(&run(&[]), &["batch".into(), "--session".into(), "two".into(), "--".into(), words.join(" ")], None).is_some(), "{words:?}");
     }
     assert!(piped(&["batch"], "open file:///etc/passwd").unwrap_err().contains("a list of lists of words"));
+    // Read on this machine's own system, as a call's own words are: a
+    // drive-relative path is a file on Windows alone.
+    assert_eq!(piped(&["batch"], r#"[["open","C:x"]]"#).is_err(), cfg!(windows));
     let fine = r##"[["open","https://example.com/a/b"],["wait","#a","--state","visible"],["get","text","body"],["close"]]"##;
     assert_eq!(piped(&["batch"], fine), Ok(()));
     for argv in [&["batch", "--session", "two"][..], &["batch", "get url"], &["batch", "--headed", "false", "open https://example.com"]] {
