@@ -44,7 +44,7 @@ export function CardApproveForm(props: {
   // The terms as the hub last said them: a refusal brings them again.
   const [card, setCard] = createSignal(props.card);
   const [busy, setBusy] = createSignal<CardShareChoice | "">("");
-  const [typed, setTyped] = createSignal(false);
+  const [typed, setTyped] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
   /** What went wrong with an answer, not with its password: under the buttons. */
   const [failed, setFailed] = createSignal("");

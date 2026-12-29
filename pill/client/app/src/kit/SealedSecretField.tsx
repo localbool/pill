@@ -78,12 +78,12 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
   let ta: HTMLTextAreaElement | undefined;
   let gone = false;
   // What is drawn about the value, never the value: whether it holds one, its shape, its count.
-  const [has, setHas] = createSignal(false);
-  const [many, setMany] = createSignal(false);
-  const [shown, setShownSig] = createSignal(false);
-  const [count, setCount] = createSignal("");
-  const [tell, setTell] = createSignal("");
-  const [live, setLive] = createSignal("");
+  const [has, setHas] = createSignal(false, { ownedWrite: true });
+  const [many, setMany] = createSignal(false, { ownedWrite: true });
+  const [shown, setShownSig] = createSignal(false, { ownedWrite: true });
+  const [count, setCount] = createSignal("", { ownedWrite: true });
+  const [tell, setTell] = createSignal("", { ownedWrite: true });
+  const [live, setLive] = createSignal("", { ownedWrite: true });
   // Kept beside the signal: a signal's new value is read only once the update has run.
   let shownNow = false;
 

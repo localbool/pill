@@ -60,7 +60,7 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
   let user: HTMLInputElement | undefined;
   let urls: HTMLTextAreaElement | undefined;
   const [busy, setBusy] = createSignal(false);
-  const [problems, setProblems] = createSignal<Record<string, string>>({});
+  const [problems, setProblems] = createSignal<Record<string, string>>({}, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
   const meta = () => ((props.entry?.meta ?? {}) as Record<string, unknown>);
   const hasCode = () => meta().has_totp === true;

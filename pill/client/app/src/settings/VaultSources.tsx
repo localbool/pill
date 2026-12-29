@@ -146,9 +146,9 @@ export function CredentialSheet(props: { source: VaultSource | null; onClose: ()
   const sealed = new Map<string, SealedSecretFieldHandle>();
   let plain: HTMLInputElement | undefined;
   const [busy, setBusy] = createSignal(false);
-  const [why, setWhy] = createSignal("");
-  const [problems, setProblems] = createSignal<Record<string, string>>({});
-  const [filled, setFilled] = createSignal<Record<string, boolean>>({});
+  const [why, setWhy] = createSignal("", { ownedWrite: true });
+  const [problems, setProblems] = createSignal<Record<string, string>>({}, { ownedWrite: true });
+  const [filled, setFilled] = createSignal<Record<string, boolean>>({}, { ownedWrite: true });
   const way = () => (props.source ? wayOfSource(props.source) : "op_service");
   const fields = () => ((w) => (w ? CREDENTIAL_FIELDS[w] : []))(way());
   const wipe = () => {

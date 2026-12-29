@@ -140,7 +140,7 @@ function inField(range: Range): boolean {
  */
 export function SelectionMenu(props: { onCite?: (excerpt: string, comment: string) => void; within: () => HTMLElement | undefined; except?: string }): JSX.Element {
   const [picked, setPicked] = createSignal<Picked | null>(null);
-  const [citing, setCiting] = createSignal<Picked | null>(null);
+  const [citing, setCiting] = createSignal<Picked | null>(null, { ownedWrite: true });
   const [said, setSaid] = createSignal("");
   const [left, setLeft] = createSignal<number | null>(null);
   /** Goes up whenever the selection becomes another (or none): a re-read of the same one leaves it. */

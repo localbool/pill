@@ -49,7 +49,7 @@ export function VaultUnlockForm(props: {
     proof?.wipe();
   });
   const [busy, setBusy] = createSignal<"" | "unlock" | "deny">("");
-  const [filled, setFilled] = createSignal(false);
+  const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
   const [left, setLeft] = createSignal<number | null>(null);
   const tries = () => left() ?? props.spec.attempts_remaining ?? null;

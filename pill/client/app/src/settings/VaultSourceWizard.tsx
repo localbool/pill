@@ -91,7 +91,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   const [schedule, setSchedule] = createSignal<SyncEvery>("daily");
   const [mode, setMode] = createSignal<SyncModeKind>("mirror");
   const [access, setAccess] = createSignal<PolicyMode>("ask_each_time");
-  const [problems, setProblems] = createSignal<Record<string, string>>({});
+  const [problems, setProblems] = createSignal<Record<string, string>>({}, { ownedWrite: true });
   const [busy, setBusy] = createSignal(false);
   const [why, setWhy] = createSignal("");
   // The sealed fields by key, and the Client ID's own field: read once, at Connect; emptied as the sheet closes.
@@ -99,7 +99,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
   let clientId: HTMLInputElement | undefined;
   // Whether each sealed field holds something, as it says of itself (`onMetaChange`): never what. Step 2's check reads
   // this; a field's value is read only at Connect.
-  const [filled, setFilled] = createSignal<Record<string, boolean>>({});
+  const [filled, setFilled] = createSignal<Record<string, boolean>>({}, { ownedWrite: true });
   // Which opening of the sheet an answer belongs to: one that comes after the sheet closed, or the page moved on, wipes
   // nothing, says nothing in the next opening's place and never takes the address over.
   let session = 0;

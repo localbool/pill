@@ -57,7 +57,7 @@ function Keycaps(props: { caps: string[]; fault?: boolean }): JSX.Element {
 function CompanionRows(props: { api: CompanionApi }): JSX.Element {
   const [st, setSt] = createSignal<CompanionState | null>(null);
   /** Listening for keys: the modifiers held so far. */
-  const [rec, setRec] = createSignal<Mods | null>(null);
+  const [rec, setRec] = createSignal<Mods | null>(null, { ownedWrite: true });
   /** Keys tried and refused (a conflict, no modifier): shown in the fault colour, never saved. */
   const [tried, setTried] = createSignal<{ accelerator: string; problem: Problem } | null>(null);
   const keyId = uid("dcs-k");

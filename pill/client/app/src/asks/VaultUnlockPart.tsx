@@ -57,7 +57,7 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
     proof?.wipe();
   });
   const [busy, setBusy] = createSignal<"" | "yes" | "no">("");
-  const [filled, setFilled] = createSignal(false);
+  const [filled, setFilled] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("");
   // What was refused: the password (said under its field), or the answer (under the answers).
   const [at, setAt] = createSignal<"proof" | "acts">("acts");

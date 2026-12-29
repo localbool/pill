@@ -2822,14 +2822,14 @@ export function Column(props: { visible?: () => boolean }): JSX.Element {
   const waiting = useWaiting();
   // The two halves (S8): the member's order and folds, the same in every project; while a head is lifted, a preview.
   const layout = useSidebarPrefs();
-  const [outcomesHere, setOutcomesHere] = createSignal(false);
-  const [lifted, setLifted] = createSignal<Half | null>(null);
-  const [preview, setPreview] = createSignal<Half[] | null>(null);
+  const [outcomesHere, setOutcomesHere] = createSignal(false, { ownedWrite: true });
+  const [lifted, setLifted] = createSignal<Half | null>(null, { ownedWrite: true });
+  const [preview, setPreview] = createSignal<Half[] | null>(null, { ownedWrite: true });
   // A drag of a head: how far it is drawn from its place, where it lands if let go, and the moment its new order is put.
-  const [dragDy, setDragDy] = createSignal(0);
-  const [sibDy, setSibDy] = createSignal(0);
-  const [landing, setLanding] = createSignal<{ other: Half; side: "before" | "after" } | null>(null);
-  const [putting, setPutting] = createSignal(false);
+  const [dragDy, setDragDy] = createSignal(0, { ownedWrite: true });
+  const [sibDy, setSibDy] = createSignal(0, { ownedWrite: true });
+  const [landing, setLanding] = createSignal<{ other: Half; side: "before" | "after" } | null>(null, { ownedWrite: true });
+  const [putting, setPutting] = createSignal(false, { ownedWrite: true });
   // The drag under way, if any: ended (put back) when the column goes mid-drag, so no listener or capture outlives it.
   let activeEnd: ((put: boolean) => void) | null = null;
   onCleanup(() => activeEnd?.(false));
