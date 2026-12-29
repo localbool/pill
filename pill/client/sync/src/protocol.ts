@@ -546,6 +546,8 @@ export type ToPage =
   | { op: "verification_required"; frame: Omit<VerificationRequiredFrame, "t"> }
   /** An open thread's verification is over (`verification_cleared`). */
   | { op: "verification_cleared"; thread: string }
+  /** A thread is closed on the hub, which says nothing more of it: what it said of it once alone may be untrue from here. */
+  | { op: "thread_closed"; thread: string }
   /** How a sign-in's catchers stand (`oauth_capture`): passed on as it came, kept nowhere. */
   | { op: "oauth_capture"; said: OauthCaptureSaid }
   /** One key of a View's store changed (`sidebar_page_store_changed`): passed on as it came, kept nowhere. */

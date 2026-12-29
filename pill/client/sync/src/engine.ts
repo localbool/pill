@@ -3677,12 +3677,21 @@ export class Engine {
   /** A thread no view shows is off the screen, here and on the hub. */
   private closeNow(thread: string) {
     this.threads.show(thread, false);
-    if (isThreadId(thread)) this.line.send({ t: "close", thread });
+    if (isThreadId(thread)) this.closeOnHub(thread);
+  }
+
+  /** The hub is told that a thread is closed, and the page that nothing more is said of it. */
+  private closeOnHub(thread: string) {
+    this.line.send({ t: "close", thread });
+    this.post({ op: "thread_closed", thread });
   }
 
   /** The line threads were still open on (`closing`) is gone or about to be: they are off the screen, the hub told nothing. */
   private forgetClosing() {
-    for (const thread of this.closing.clear()) this.threads.show(thread, false);
+    for (const thread of this.closing.clear()) {
+      this.threads.show(thread, false);
+      this.post({ op: "thread_closed", thread });
+    }
   }
 
   /**
@@ -3702,7 +3711,7 @@ export class Engine {
       this.parked.add(thread);
       const run = this.threads.run(thread);
       if (run) run.live = false;
-      this.line.send({ t: "close", thread });
+      this.closeOnHub(thread);
       this.forgetScreens(thread);
     }
     return true;

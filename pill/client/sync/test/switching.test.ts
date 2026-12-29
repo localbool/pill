@@ -240,9 +240,28 @@ test("page: a verification said of a thread read ahead waits for the first scree
   p.pill.onVerificationRequired((v) => late.push(v.thread))();
   assert.equal(late.length, 0);
   stop();
+  // Its thread closed on the hub, which no longer says whether it is over: gone, and said again if it is opened.
+  p.deliver(said(A));
+  p.deliver({ op: "thread_closed", thread: A });
+  // Run out by the clock, its timer late as a page put away has it.
+  const { now } = Date;
+  p.deliver(said(B, { expires_at: now() + 60_000 }));
+  try {
+    Date.now = () => now() + 61_000;
+    p.pill.onVerificationRequired((v) => late.push(v.thread))();
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(late.length, 0);
+  // Of the last threads alone, however many are read ahead.
+  for (let n = 1; n <= 80; n++) p.deliver(said(thr(n)));
+  const most: string[] = [];
+  p.pill.onVerificationRequired((v) => most.push(v.thread))();
+  assert.deepEqual([most.length, most[0], most.at(-1)], [64, thr(17), thr(80)]);
   // Signed out, or stopped: gone.
   p.deliver(said(A));
   p.status({ signedOut: "revoked" });
+  p.deliver(said(B));
   const other = page();
   other.deliver(said(A));
   void other.pill.stop();
@@ -477,6 +496,7 @@ test("worker: past the most, the thread left longest ago is closed; past its tim
   try {
     for (let n = 0; n <= WORKER_CLOSE_GRACE_MAX; n++) r.unsub(r.watch(thr(n)));
     assert.deepEqual(r.said("close"), [thr(0)]);
+    assert.equal(r.ops.filter((op) => op === "thread_closed").length, 1, "the page is told that nothing more is said of it");
     assert.equal(r.engine.threads.onScreen.size, WORKER_CLOSE_GRACE_MAX);
   } finally {
     r.engine.stop();

@@ -189,6 +189,8 @@ export interface ThreadWatch {
 
 /** The longest a verification nothing listens for yet is held, whatever a hub's clock says: as long as the hub holds one. */
 const VERIFICATION_HELD_MS = 15 * 60_000;
+/** Of how many threads at most, the last said kept: as many as the page keeps of threads and reads ahead, and more. */
+const VERIFICATIONS_HELD_MOST = 64;
 
 /** What the hub says of an account an open thread's person must verify. Its address is a one-time sign-in: kept in memory alone. */
 export type VerificationRequiredGiven = Omit<VerificationRequiredFrame, "t">;
@@ -443,7 +445,7 @@ export class Pill {
   private verificationListeners = new Set<(required: VerificationRequiredGiven) => void>();
   private verificationClearedListeners = new Set<(thread: string) => void>();
   /** Those said before anything listened, each thread's last, until it runs out (`holdUnheard`). */
-  private unheard = new Map<string, { frame: VerificationRequiredGiven; timer: ReturnType<typeof setTimeout> }>();
+  private unheard = new Map<string, { frame: VerificationRequiredGiven; until: number; timer: ReturnType<typeof setTimeout> }>();
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
@@ -891,12 +893,16 @@ export class Pill {
         for (const fn of this.signInListeners) fn({ account: message.account, link: message.link, ...(message.code ? { code: message.code } : {}) });
         break;
       case "verification_required":
-        if (!this.verificationListeners.size) this.holdUnheard(message.frame);
+        if (!this.verificationListeners.size && this.status.signedOut === undefined) this.holdUnheard(message.frame);
         for (const fn of this.verificationListeners) fn({ ...message.frame });
         break;
       case "verification_cleared":
         this.dropUnheard(message.thread);
         for (const fn of this.verificationClearedListeners) fn(message.thread);
+        break;
+      case "thread_closed":
+        // The hub says no more of the thread's verification, that it is over either, and says it again if it is opened.
+        this.dropUnheard(message.thread);
         break;
       case "oauth_capture":
         for (const fn of this.captureListeners) fn({ ...message.said });
@@ -1740,9 +1746,10 @@ export class Pill {
    */
   onVerificationRequired(fn: (required: VerificationRequiredGiven) => void): () => void {
     this.verificationListeners.add(fn);
-    for (const [thread, { frame }] of [...this.unheard]) {
+    for (const [thread, { frame, until }] of [...this.unheard]) {
       this.dropUnheard(thread);
-      fn({ ...frame });
+      // By the clock: a timer of a page put away runs late.
+      if (Date.now() < until) fn({ ...frame });
     }
     return () => this.verificationListeners.delete(fn);
   }
@@ -1752,7 +1759,11 @@ export class Pill {
     this.dropUnheard(frame.thread);
     const left = Math.min(frame.expires_at - Date.now(), VERIFICATION_HELD_MS);
     if (!(left > 0)) return;
-    this.unheard.set(frame.thread, { frame, timer: setTimeout(() => this.unheard.delete(frame.thread), left) });
+    this.unheard.set(frame.thread, { frame, until: Date.now() + left, timer: setTimeout(() => this.unheard.delete(frame.thread), left) });
+    for (const oldest of this.unheard.keys()) {
+      if (this.unheard.size <= VERIFICATIONS_HELD_MOST) break;
+      this.dropUnheard(oldest);
+    }
   }
 
   private dropUnheard(thread: string): void {
