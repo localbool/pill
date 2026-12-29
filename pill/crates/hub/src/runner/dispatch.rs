@@ -4047,18 +4047,24 @@ impl Runner {
         if in_sandbox && view.node.is_some() {
             self.transcripts.set(thread, Meta::NoNode);
         }
-        // On a machine: a cloud sandbox's link no longer runs it (it moved
-        // out, or a move into one never happened). The sandbox is kept (it
-        // may come back to it), but nothing from it is the thread's now.
-        if !in_sandbox && view.link.is_some() {
-            self.transcripts.set(thread, Meta::Link(None));
-        }
         // Placed somewhere new: what its questions kept while it had no
         // node is said there once it is made (below), or let go on a
         // sandbox's link, which takes no entries.
         let placed = if in_sandbox { view.link.as_ref() != Some(&node) } else { view.node.as_ref() != Some(&node) };
         if placed && !in_sandbox {
             self.transcripts.set(thread, Meta::Node(node.clone()));
+        }
+        // On a machine: a cloud sandbox's link no longer runs it (it moved
+        // out, or a move into one never happened). The sandbox is kept (it
+        // may come back to it), but nothing from it is the thread's now.
+        // Looked at once the machine is noted, never as `view` was read: its
+        // sandbox reached meanwhile may have noted its link since.
+        if !in_sandbox {
+            if self.transcripts.view(thread).is_some_and(|view| view.link.is_some()) {
+                self.transcripts.set(thread, Meta::Link(None));
+            }
+            // Nor as a helper of the thread whose sandbox that is, placed
+            // here by this turn or by one before links let go of theirs.
             if let Some(links) = &self.sandbox_links {
                 links.unbind_helper(thread);
             }

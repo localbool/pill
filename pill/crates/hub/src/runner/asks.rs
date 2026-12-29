@@ -156,8 +156,10 @@ impl Runner {
     }
 
     /// Whether another than `node` holds `thread`. For a machine, a sandbox's
-    /// link noted beside it does too: the thread is on its way into that
-    /// sandbox, and is the machine's again only once placed there.
+    /// link noted beside it does too: the thread is being placed in that
+    /// sandbox, and is the machine's again only once placed there. A sandbox
+    /// only reached again notes none beside a machine
+    /// ([`Transcripts::link_unless_moved_off`]).
     fn held_elsewhere(&self, node: &NodeId, thread: &ThreadId) -> bool {
         let Some(view) = self.transcripts.view(thread) else { return false };
         view.runner().is_some_and(|holder| &holder != node) || view.link.is_some_and(|link| &link != node)
@@ -181,8 +183,9 @@ impl Runner {
     /// asks for, and is let go of as in [`Self::given_leave`]. Asked before the
     /// record is, which would queue a turn of the thread's, or have one that
     /// runs ended as refused. One the record has not is a helper it is to make
-    /// under the thread that asks, and is weighed as it does. Fails closed
-    /// where that cannot be read.
+    /// under the thread that asks, and is weighed as it does. Nor may a
+    /// provider's pool sandbox, where the thread's work may not run on it
+    /// ([`pool_leave`]). Fails closed where that cannot be read.
     async fn asked_for(&mut self, node: &NodeId, thread: &ThreadId) -> Result<(), String> {
         let (of, on) = (thread.clone(), node.clone());
         let refuses = self.record.read_fast(move |store| Ok(store.find::<Thread>(of.as_str())?.is_some() && server_refuses_in(store, &of, &on)?)).await;
@@ -190,7 +193,7 @@ impl Runner {
             self.leave_refusing_server(thread).await;
             return Err(NOT_TAKEN_THERE.into());
         }
-        Ok(())
+        pool_leave(&self.record, node, thread, self.clock.now()).await
     }
 
     /// Whether `node` runs `parent`, so may ask for runs in its name. Work

@@ -1911,7 +1911,7 @@ impl SandboxLinks {
         // or not, so none is ever taken for a node; and each thread is known
         // as its link's again, as before the hub stopped, so what comes for
         // it is taken and its open turn can be settled.
-        let mut links = HashSet::new();
+        let (mut links, mut going, mut own) = (HashSet::new(), HashSet::new(), HashSet::new());
         let creating = crate::sandboxes::PendingCreates::with_clock(data.join("sandbox-creating-threads.json"), clock.clone());
         for b in store.all() {
             // The hub stopped while `create` ran: what it made, if anything,
@@ -1932,22 +1932,30 @@ impl SandboxLinks {
             // that machine's: its sandbox is kept (it may come back to it),
             // but it does not run there now. So is one placed on a machine
             // whose turn there was not taken yet.
-            let moved_off = transcripts.view(&b.thread).is_some_and(|view| view.node.is_some() || matches!(view.last_host, Some(crate::transcripts::Host::Node(_))));
-            if b.state != BindingState::Destroying {
-                if !moved_off {
-                    transcripts.set(&b.thread, Meta::Link(Some(b.link.clone())));
-                }
-                links.insert(b.link.clone());
+            if b.state == BindingState::Destroying {
+                going.insert(b.link);
+                continue;
             }
+            transcripts.link_unless_moved_off(&b.thread, &b.link);
+            links.insert(b.link);
+            own.insert(b.thread);
         }
         for (helper, link) in store.helpers() {
             // One noted on a machine is that machine's. One that has left it
             // again is not bound here any more ([`SandboxLinks::unbind_helper`]):
             // `last_host` does not say so, as a run its parent's agent starts
-            // over the link never notes it.
-            let moved_off = transcripts.view(&helper).is_some_and(|view| view.node.is_some());
-            if links.contains(&link) && !moved_off {
+            // over the link never notes it. Nor is one with a sandbox of its
+            // own another's. What is left of either (noted before links let
+            // go of theirs, or by a hub stopped as it did) goes now, as does
+            // what is left of a link that is gone. Not of one still going: its
+            // helpers' turns end with it ([`SandboxLinks::forget_helpers`]).
+            let on_machine = transcripts.view(&helper).is_some_and(|view| view.node.is_some());
+            if on_machine || own.contains(&helper) {
+                store.remove_helper(&helper);
+            } else if links.contains(&link) {
                 transcripts.set(&helper, Meta::Link(Some(link)));
+            } else if !going.contains(&link) {
+                store.remove_helper(&helper);
             }
         }
         let warm = crate::sandbox_warm::Warm::new(config.warm.clone());
@@ -2478,17 +2486,21 @@ impl SandboxLinks {
         threads
     }
 
-    /// Leaves out of `threads` each a machine holds now. A sandbox is never
-    /// reached again for one: its link would be noted beside the machine.
-    fn leave_out_machines(&self, threads: &mut Vec<ThreadId>) {
-        threads.retain(|thread| self.transcripts.view(thread).is_none_or(|view| view.node.is_none()));
+    /// Leaves out of `threads` each that moved off to a machine
+    /// ([`crate::transcripts::ThreadView::moved_off_sandbox`]), there still or
+    /// waiting to be placed since: a turn of its is not in this sandbox, which
+    /// is never reached again for it. One to run here is placed by its
+    /// dispatch, which reaches the sandbox itself.
+    fn leave_out_moved_off(&self, threads: &mut Vec<ThreadId>) {
+        threads.retain(|thread| self.transcripts.view(thread).is_none_or(|view| !view.moved_off_sandbox()));
     }
 
     /// Whether `b`'s dropped link is to be dialled again for a turn over it:
-    /// as [`SandboxLinks::link_has_active_turn`], a machine's turns left out.
+    /// as [`SandboxLinks::link_has_active_turn`], those of threads that moved
+    /// off left out.
     async fn dropped_with_turn(&self, b: &Binding) -> bool {
         let mut threads = self.link_threads(b);
-        self.leave_out_machines(&mut threads);
+        self.leave_out_moved_off(&mut threads);
         self.has_active_turn_for(&threads).await
     }
 
@@ -5602,8 +5614,11 @@ impl SandboxLinks {
         let secret = self.keys.secret(&b.secret_key).map(|(value, _)| value).ok_or("the sandbox's secret is no longer kept")?;
         self.outbox.register_sandbox(&b.link, b.provider.clone(), b.sandbox_id.clone(), b.thread.clone());
         // Before the dial: the welcome names what the hub holds of it, and
-        // its pieces are taken as the link's.
-        self.transcripts.set(&b.thread, Meta::Link(Some(b.link.clone())));
+        // its pieces are taken as the link's. Not of a thread that moved off:
+        // reached for a helper of its, a terminal or a transfer, its sandbox
+        // neither speaks for it nor has its turn elsewhere cut. One moving
+        // back is noted on the link as its turn is placed.
+        self.transcripts.link_unless_moved_off(&b.thread, &b.link);
         if start == Start::Bootstrap {
             let (started, older) = self.bootstrap(b, provider, &secret, &release, tried).await?;
             release = started;
@@ -5705,8 +5720,8 @@ impl SandboxLinks {
     /// A link ended. One the hub did not close on purpose, of a sandbox
     /// still running, is dialled again while a turn runs over it: its
     /// thread's or a helper's, open or handed and not begun yet, never one
-    /// a machine runs ([`SandboxLinks::dropped_with_turn`]), or a terminal's shell was
-    /// open in it lately ([`SandboxLinks::shell_lately`], then only
+    /// of a thread that moved off ([`SandboxLinks::dropped_with_turn`]), or a
+    /// terminal's shell was open in it lately ([`SandboxLinks::shell_lately`], then only
     /// connected to as it is), and only so many drops in
     /// a row with no turn over it moving on ([`Redials`], HC-R2 FU-2 R1):
     /// past them, the drop is left to the away wait. A turn whose message was
@@ -6445,7 +6460,7 @@ impl SandboxLinks {
             // As [`SandboxLinks::link_threads`] has them.
             let mut threads = vec![b.thread.clone()];
             threads.extend(helpers.get(&b.link).into_iter().flatten().cloned());
-            self.leave_out_machines(&mut threads);
+            self.leave_out_moved_off(&mut threads);
             // Its own turn or a helper's over its link, open or handed;
             // else, running, background work of any thread over it,
             // which is only connected to again (#44174 Review 1 P1-1).

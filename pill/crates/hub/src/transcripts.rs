@@ -598,6 +598,13 @@ impl ThreadView {
         self.node.as_ref() == Some(id) || self.link.as_ref() == Some(id)
     }
 
+    /// Whether it moved off its cloud sandbox: a machine holds it, or it last
+    /// ran on one and is on no sandbox's link. Its sandbox may be up still, for
+    /// a helper, a terminal or a transfer: that sandbox's link is not its.
+    pub fn moved_off_sandbox(&self) -> bool {
+        self.node.is_some() || (self.link.is_none() && matches!(self.last_host, Some(Host::Node(_))))
+    }
+
     /// Where its last turn ran, as far as the hub knows: what it noted
     /// ([`ThreadView::last_host`]), else, for a thread from before it was
     /// noted, its node, else its sandbox's link.
@@ -3652,9 +3659,16 @@ impl Transcripts {
         } else {
             // Before anything is noted of it: an empty view would be laid over
             // its row ([`ThreadView::laid_over`]), and hide where it lives.
-            if !may_claim && !threads.contains_key(&piece.thread) {
-                counts.foreign.fetch_add(1, Ordering::Relaxed);
-                return Taken::Foreign;
+            if !threads.contains_key(&piece.thread) {
+                if !may_claim {
+                    counts.foreign.fetch_add(1, Ordering::Relaxed);
+                    return Taken::Foreign;
+                }
+                // Pieces are numbered from 1: this one claims nothing.
+                if piece.seq == 0 {
+                    counts.repeats.fetch_add(1, Ordering::Relaxed);
+                    return Taken::Repeat { have: 0 };
+                }
             }
             let mem = threads.entry(piece.thread.clone()).or_default();
             // The sandbox link that runs it: taken as its own, never made
@@ -3946,6 +3960,19 @@ impl Transcripts {
         if self.inner.tx.send(Write::Meta { thread: thread.clone(), change, done: Some(done) }).is_ok() {
             let _ = wait.await;
         }
+    }
+
+    /// Notes `link` as what runs `thread`, as its sandbox is reached, unless
+    /// the thread moved off that sandbox ([`ThreadView::moved_off_sandbox`]):
+    /// one that is to run there again is noted on it as its turn is placed.
+    /// Looked at and noted under one hold of `threads`, so a machine it is
+    /// placed on meanwhile is never left with the link beside it.
+    pub fn link_unless_moved_off(&self, thread: &ThreadId, link: &NodeId) {
+        let mut threads = self.inner.shared.threads();
+        if self.inner.shared.is_forgotten(thread) || threads.get(thread).is_some_and(|mem| mem.view.moved_off_sandbox()) {
+            return;
+        }
+        Self::apply(&mut threads.entry(thread.clone()).or_default().view, &Meta::Link(Some(link.clone())));
     }
 
     /// Applies `change` to what is held in memory of `thread`, checked
@@ -11914,6 +11941,8 @@ mod tests {
                 assert_eq!(store.take_claiming(&a, &text(&elsewhere, seq, seq, false, "mine"), false, false), Taken::Foreign);
             }
             assert!(store.view(&elsewhere).is_none(), "nothing is kept of it, so its row is read as the record has it");
+            assert_eq!(store.take_claiming(&a, &text(&elsewhere, 0, 0, false, "mine"), false, true), Taken::Repeat { have: 0 });
+            assert!(store.view(&elsewhere).is_none(), "nor of a piece numbered before the first");
             let first = text(&elsewhere, 1, 1, false, "mine");
             assert_eq!(store.take_claiming(&a, &first, false, true), Taken::Next, "one that may is made its machine");
             assert_eq!(store.view(&elsewhere).unwrap().node, Some(a.clone()));
