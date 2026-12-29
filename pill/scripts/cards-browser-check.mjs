@@ -212,7 +212,10 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
       await page.setViewportSize({ width: 390, height: 844 });
       for (const [scheme, ink, ground, blue] of [["dark", "rgb(244, 244, 241)", "rgb(29, 30, 27)", "rgb(51, 136, 251)"], ["light", "rgb(18, 19, 17)", "rgb(231, 231, 226)", "rgb(31, 85, 222)"]]) {
         await page.emulateMedia({ colorScheme: scheme });
-        await open(page, check, url(cards.public_kit), origin, cards.public_kit);
+        // Opened once: Light is the phone's own change of scheme on the open page (and a second visit may be a 304).
+        if (scheme === "dark") await open(page, check, url(cards.public_kit), origin, cards.public_kit);
+        // A figure says its new value a frame after the page sets it, and colours may ease: both are waited for, then read.
+        await page.waitForFunction((ink) => document.querySelector("pill-figure")?.getAttribute("aria-label") === "AED 491,638" && getComputedStyle(document.body).color === ink, ink, { timeout: 5_000 }).catch(() => {});
         const got = await page.evaluate(() => {
           const of = (sel, prop) => getComputedStyle(document.querySelector(sel))[prop];
           return { ink: of("body", "color"), ground: of("html", "backgroundColor"), edges: [...document.querySelectorAll("pill-chart .edge")].map((e) => getComputedStyle(e).stroke), drawn: [...document.querySelectorAll("pill-chart path")].every((e) => (e.getAttribute("d") ?? "").length > 20), figure: document.querySelector("pill-figure").getAttribute("aria-label"), rolls: !!document.querySelector("number-flow").shadowRoot, tabs: document.querySelectorAll("pill-tabs [role=radio]").length, wide: document.documentElement.scrollWidth, at: innerWidth };
