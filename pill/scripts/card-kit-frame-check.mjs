@@ -88,21 +88,32 @@ const PAIRS = {
 
 let failed = 0;
 for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefox", firefox]]) {
-  const browser = await type.launch();
-  const context = await browser.newContext({ viewport: { width: 390, height: 600 } });
-  const page = await context.newPage();
   const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  // The device's own mode. Playwright's `colorScheme` is forced on every frame in Chromium, over the scheme a frame has
+  // from its element, which no device does: there the browser is started in that mode instead, and nothing is forced.
+  const started = async (device) => {
+    const own = name === "chromium";
+    const browser = await type.launch(own ? { args: [`--blink-settings=preferredColorScheme=${device === "dark" ? 0 : 1}`] } : {});
+    const page = await (await browser.newContext({ viewport: { width: 390, height: 600 }, colorScheme: own ? null : device })).newPage();
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await page.goto(`${origin}/`);
+    if ((await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches)) !== (device === "dark")) throw new Error(`${name} did not start as a ${device} device`);
+    return [browser, page];
+  };
   const check = (ok, what) => {
     if (!ok) failed++;
     console.log(`${ok ? "PASS" : "FAIL"} ${name}: ${what}`);
   };
+  let [browser, page] = await started("light");
   const shot = (what) => process.env.CARDS_SHOTS && page.screenshot({ path: `${process.env.CARDS_SHOTS}/frame-${name}-${what}.png` });
   try {
-    for (const mode of ["dark", "light"])
-      for (const device of ["dark", "light"]) {
-        await page.emulateMedia({ colorScheme: device });
+    for (const device of ["light", "dark"]) {
+      if (device === "dark") {
+        await browser.close();
+        [browser, page] = await started(device);
+      }
+      for (const mode of ["dark", "light"]) {
         const frame = await put(page, PLAN, { mode });
         const ink = rgb(await frame.evaluate(() => getComputedStyle(document.body).color));
         const ground = await pixel(page, 250, 24);
@@ -110,8 +121,8 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
         check(near && contrast(ink, ground) >= 7, `app ${mode} on a ${device} device: the card shows through (${ground}), its words ${contrast(ink, ground).toFixed(1)}:1 on it`);
         if (mode !== device) await shot(`app-${mode}-device-${device}`);
       }
+    }
 
-    await page.emulateMedia({ colorScheme: "dark" });
     let frame = await put(page, PLAN);
     const plot = await frame.locator("pill-chart").boundingBox();
     const svg = await frame.locator("pill-chart svg").boundingBox();
@@ -144,11 +155,13 @@ for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefo
       frame = await put(page, html, { width: 390 });
       const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
       const [x, y] = at.figures;
-      check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px`);
+      check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px, the page ${at.wide} wide`);
       if (what === "columns") await shot("two-figures");
     }
     frame = await put(page, `<body class="stack"><div><pill-figure id="f" currency="AED" value="446400"></pill-figure></div><table style="width:900px"><tr><td>wide</td></tr></table></body>`, { width: 390 });
     check((await frame.evaluate(() => getComputedStyle(document.getElementById("f")).fontSize)) === "46px", "one alone is as large as ever, whatever else on the page is too wide");
+    frame = await put(page, `<body class="stack"><div style="text-align:right"><pill-figure currency="AED" value="446400"></pill-figure></div></body>`, { width: 390 });
+    check((await frame.evaluate(() => document.documentElement.scrollWidth)) === 390, "nor does one at the page's far edge make it go sideways");
     check(errors.length === 0, `nothing thrown or refused (${errors.join("; ")})`);
   } catch (e) {
     check(false, String(e?.stack ?? e).slice(0, 600));

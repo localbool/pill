@@ -47,15 +47,16 @@ const span = (e: Element) => {
   return { l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom };
 };
 /**
- * Gives each figure less room (`--room`) where it has less than its page is wide: another beside it, a column of its own.
- * Each is first as large as it would be alone; those on a line that runs past what holds it, or over one another, are
- * then made smaller together, and looked at again.
+ * Sizes each figure to what holds it (`--fit`) where that is less than its page's width: another beside it, a column of
+ * its own. Each is first as large as it would be alone; those on a line that runs past what holds it, or over one
+ * another, are then made smaller together, by how wide they are drawn and not by what was reckoned, and looked at again.
  */
 const fit = () => {
   const all = [...document.querySelectorAll<PillFigure>("pill-figure")];
-  for (const f of all) f.style.removeProperty("--room");
+  for (const f of all) f.style.removeProperty("--fit");
   for (let turn = 0; turn < 6; turn++) {
     const less = new Map<PillFigure, number>();
+    const by = (f: PillFigure, part: number) => less.set(f, Math.min(less.get(f) ?? 1, Math.max(0, part)));
     for (const f of all) {
       const at = span(f);
       const mid = (at.t + at.b) / 2;
@@ -63,7 +64,7 @@ const fit = () => {
       if (!beside(at)) continue;
       // Wider than its own box, which is its column's where it stands in a grid.
       const past = at.r - f.getBoundingClientRect().right;
-      if (past > 1) less.set(f, Math.max(0, Math.floor(at.r - at.l - past)));
+      if (past > 0.5) by(f, 1 - (past + 0.5) / (at.r - at.l));
       for (let a = f.parentElement; a && a !== root; a = a.parentElement) {
         const own = getComputedStyle(a);
         if (/^(inline|contents)$/.test(own.display)) continue;
@@ -73,15 +74,14 @@ const fit = () => {
         let over = Math.max(0, box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - Math.min(...line.map((s) => s.l)));
         over += Math.max(0, Math.max(...line.map((s) => s.r)) - (box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight)));
         line.forEach((s, i) => (over += i ? Math.max(0, line[i - 1]!.r - s.l) : 0));
-        if (over <= 1) continue;
+        if (over <= 0.5) continue;
         const those = all.filter((o) => a!.contains(o) && beside(span(o)));
-        const wide = those.map((o) => span(o).r - span(o).l);
-        const part = Math.max(0, 1 - over / wide.reduce((x, y) => x + y, 0));
-        those.forEach((o, i) => less.set(o, Math.min(less.get(o) ?? Infinity, Math.floor(wide[i]! * part))));
+        const part = 1 - (over + 0.5) / those.reduce((wide, o) => wide + span(o).r - span(o).l, 0);
+        for (const o of those) by(o, part);
       }
     }
     if (!less.size) return;
-    for (const [f, w] of less) f.style.setProperty("--room", `${w}px`);
+    for (const [f, part] of less) f.style.setProperty("--fit", `${(parseFloat(getComputedStyle(f).fontSize) * part).toFixed(1)}px`);
   }
 };
 // Once a frame for all of them: what a page said of its figures, then their room.

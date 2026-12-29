@@ -68,7 +68,7 @@ test("the kit's own sheet writes no colour, no left or right a page's direction 
   assert.deepEqual(turned, []);
   assert.doesNotMatch(css.replace(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/, ""), /outline:(?!\s*none)|box-shadow:(?!\s*none)/);
   const used = new Set([...css.matchAll(/var\(--([\w-]+)/g)].map((m) => m[1]));
-  const own = ["pad", "wide", "to", "turn", "tick", "size", "big", "small", "room", "all", "x", "after", "k", "n", "i", "f"];
+  const own = ["pad", "wide", "to", "turn", "tick", "size", "big", "small", "room", "fit", "x", "after", "k", "n", "i", "f"];
   assert.deepEqual([...used].filter((name) => !own.includes(name) && !TOKENS.some(([k]) => k === name)), [], "a token it reads is one it is given");
 });
 
