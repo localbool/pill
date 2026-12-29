@@ -277,6 +277,13 @@ pub(super) fn is_forgotten(data: &Path, id: &str) -> bool {
     }
 }
 
+/// The VMs it is kept of what they are, whether or not they have a folder.
+pub(super) fn kept_ids(data: &Path) -> std::io::Result<Vec<String>> {
+    let Some(dir) = open_meta_dir(data)? else { return Ok(Vec::new()) };
+    let names = at::names(&dir)?;
+    Ok(names.iter().filter_map(|name| name.to_str()?.strip_suffix(".json")).filter(|id| only_a_name(id).is_ok()).map(str::to_owned).collect())
+}
+
 /// Forgets what was kept of VMs with no folder any more, and what a write cut
 /// short left. As a node starts, before it makes a VM, and only where the VMs'
 /// folders could be listed: on a disk that is not there now, none would seem to be.

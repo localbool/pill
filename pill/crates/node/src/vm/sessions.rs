@@ -196,11 +196,12 @@ pub fn take(tmp: &Path, store: &Path) -> io::Result<usize> {
 }
 
 /// As [`take`], of a VM before the thread's last one, whose scratch folder is
-/// `last`: only what neither that VM nor `store` has any of. What either has is
-/// later, and stays as it is. Of several such VMs, the latest is asked first.
-pub fn take_missing(tmp: &Path, store: &Path, last: &Path) -> io::Result<usize> {
+/// `last` (`None`: that one is gone, and what it had is in `store`): only what
+/// neither that VM nor `store` has any of. What either has is later, and stays as it
+/// is. Of several such VMs, the latest is asked first.
+pub fn take_missing(tmp: &Path, store: &Path, last: Option<&Path>) -> io::Result<usize> {
     // (What the last VM has that cannot be told is kept: there is no other time to.)
-    let last = open(last).unwrap_or_default();
+    let last = last.and_then(|last| open(last).unwrap_or_default());
     take_where(tmp, store, |name, patience| {
         if last.as_ref().is_some_and(|last| has(last, name).unwrap_or(false)) {
             return Ok(false);
@@ -269,10 +270,12 @@ fn mend(from: &at::Dir, name: &str, patience: Patience) -> io::Result<()> {
     if !there(from, name)? && holds_any(from, aside.as_ref())? { rename(from, &aside, from, name, patience) } else { Ok(()) }
 }
 
-/// Whether the VM whose scratch folder is `dir` has a folder `name`, if only as what
+/// Whether the VM whose scratch folder is `dir` has any of `name`, if only as what
 /// a copy in the guest that was cut short set aside: the guest puts that back itself.
+/// An empty folder is none: a harness makes its own as it starts, and may fail before
+/// it has a session.
 fn has(dir: &at::Dir, name: &str) -> io::Result<bool> {
-    Ok(there(dir, name)? || holds_any(dir, format!("{ASIDE}{name}").as_ref())?)
+    Ok(there(dir, name)? && !is_empty(dir, name.as_ref())? || holds_any(dir, format!("{ASIDE}{name}").as_ref())?)
 }
 
 /// Puts right what a [`take`] cut short left: what it had set aside is `name`
@@ -294,7 +297,8 @@ fn put_back(dir: &at::Dir, store: &Path, name: &str, patience: Patience) -> io::
 }
 
 /// Moves what [`take`] kept in `store` into the scratch folder `tmp` of a VM that
-/// has not booted. One that is there already stays, and what was kept with it. One
+/// has not booted. One that is there already stays, and what was kept with it, but
+/// for an empty one, which is in the way of nothing kept. One
 /// folder that cannot be moved stays too, and keeps none of the others back. It
 /// may wait ([`Patience`]).
 pub fn give(store: &Path, tmp: &Path) -> io::Result<usize> {
@@ -318,6 +322,15 @@ fn give_one(from: &at::Dir, store: &Path, to: &at::Dir, name: &str, patience: Pa
     put_back(from, store, name, patience)?;
     if !holds_any(from, name.as_ref())? || has(to, name)? {
         return Ok(false);
+    }
+    // Empty, then (`has`): Windows moves no folder over another. (Should anything be
+    // in it by now, it stays.)
+    if there(to, name)? {
+        let removes = || at::remove_empty_in(to, name.as_ref());
+        match if cfg!(windows) { patience.over(removes) } else { removes() } {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
     }
     rename(from, name, to, name, patience).map(|()| true)
 }
@@ -359,11 +372,19 @@ fn open(dir: &Path) -> io::Result<Option<at::Dir>> {
 /// Whether `name` in `dir` is a folder, itself and not where a link leads, with
 /// anything in it.
 fn holds_any(dir: &at::Dir, name: &std::ffi::OsStr) -> io::Result<bool> {
+    Ok(is_folder(dir, name)? && !is_empty(dir, name)?)
+}
+
+/// Whether `name` in `dir` is a folder, as in [`holds_any`], with nothing in it.
+fn is_empty(dir: &at::Dir, name: &std::ffi::OsStr) -> io::Result<bool> {
+    // One that cannot be looked in, or listed (a guest may put more in it than
+    // `names` lists), is not empty.
+    Ok(is_folder(dir, name)? && at::open_dir(dir, name).and_then(|dir| at::names(&dir)).is_ok_and(|names| names.is_empty()))
+}
+
+fn is_folder(dir: &at::Dir, name: &std::ffi::OsStr) -> io::Result<bool> {
     match at::stat(dir, name) {
-        // One that cannot be looked in, or listed (a guest may put more in it than
-        // `names` lists), is not empty.
-        Ok(stat) if stat.kind == Kind::Dir => Ok(at::open_dir(dir, name).and_then(|dir| at::names(&dir)).map_or(true, |names| !names.is_empty())),
-        Ok(_) => Ok(false),
+        Ok(stat) => Ok(stat.kind == Kind::Dir),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err),
     }
@@ -442,9 +463,10 @@ mod tests {
         assert_eq!(take(&tmp, &store).unwrap(), 1);
         assert_eq!(names(&store.join(CLAUDE)), ["after.jsonl"]);
         assert_eq!(names(&store.join(CODEX)), ["before.jsonl"]);
-        // A VM that has some already keeps its own.
+        // A VM that has some already keeps its own, and is given what it has none of.
         write(tmp.join(CLAUDE).join("its-own.jsonl"), "x");
-        assert_eq!(give(&store, &tmp).unwrap(), 0);
+        assert_eq!(give(&store, &tmp).unwrap(), 1);
+        assert_eq!((names(&tmp.join(CODEX)), names(&store)), (vec!["before.jsonl".to_owned()], vec![CLAUDE.to_owned()]));
         assert_eq!((names(&tmp.join(CLAUDE)), names(&store.join(CLAUDE))), (vec!["its-own.jsonl".to_owned()], vec!["after.jsonl".to_owned()]));
     }
 
@@ -466,7 +488,7 @@ mod tests {
         write(store.join(&before).join("kept.jsonl"), "x");
         write(last.join(CODEX).join("last.jsonl"), "x");
         write(last.join(&aside).join("last.jsonl"), "x");
-        assert_eq!(take_missing(&tmp, &store, &last).unwrap(), 1);
+        assert_eq!(take_missing(&tmp, &store, Some(&last)).unwrap(), 1);
         assert_eq!(names(&store), { let mut all = [CLAUDE, PI, kept]; all.sort(); all });
         assert_eq!([CLAUDE, PI, kept].map(|name| names(&store.join(name))), [["kept.jsonl"], ["kept.jsonl"], ["earlier.db"]]);
         // The last one is given what it has none of, and keeps what is its own.
@@ -475,8 +497,35 @@ mod tests {
         assert!(!store.exists());
         // With no folder of the last one's to look in, all that is not kept is taken.
         write(store.join(CLAUDE).join("kept.jsonl"), "x");
-        assert_eq!(take_missing(&tmp, &store, &last.join("gone")).unwrap(), 3);
+        assert_eq!(take_missing(&tmp, &store, Some(&last.join("gone"))).unwrap(), 3);
         assert_eq!([CLAUDE, CODEX, PI, MUSE.kept].map(|name| names(&store.join(name))), [["kept.jsonl"], ["earlier.jsonl"], ["earlier.jsonl"], ["earlier.jsonl"]]);
+    }
+
+    /// A harness that failed as it started leaves its folder empty: that is no session,
+    /// and in the way of none, whether an earlier VM's or one kept.
+    #[test]
+    fn an_empty_folder_of_the_last_vms_takes_no_sessions_place() {
+        let (_scratch, tmp, store) = scratch();
+        let last = tmp.with_file_name("last");
+        for name in [CLAUDE, CODEX] {
+            std::fs::create_dir_all(last.join(name)).unwrap();
+        }
+        write(last.join(PI), "no folder");
+        write(tmp.join(CLAUDE).join("earlier.jsonl"), "x");
+        write(tmp.join(PI).join("earlier.jsonl"), "x");
+        write(store.join(CODEX).join("kept.jsonl"), "x");
+        assert_eq!(take_missing(&tmp, &store, Some(&last)).unwrap(), 1);
+        assert_eq!(give(&store, &last).unwrap(), 2);
+        assert_eq!([CLAUDE, CODEX].map(|name| names(&last.join(name))), [["earlier.jsonl"], ["kept.jsonl"]]);
+        // What is no folder is not told to be empty: it stays.
+        assert_eq!(std::fs::read_to_string(last.join(PI)).unwrap(), "no folder");
+        assert!(!store.exists());
+        // Nor is one empty that a copy cut short set the sessions of aside.
+        std::fs::create_dir(last.join(MUSE.kept)).unwrap();
+        write(last.join(format!("{ASIDE}{}", MUSE.kept)).join("last.jsonl"), "x");
+        write(store.join(MUSE.kept).join("kept.jsonl"), "x");
+        assert_eq!(give(&store, &last).unwrap(), 0);
+        assert!(names(&last.join(MUSE.kept)).is_empty() && store.join(MUSE.kept).join("kept.jsonl").exists());
     }
 
     /// A take that fails or is cut short loses neither VM's: what was kept is
