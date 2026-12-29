@@ -11476,8 +11476,18 @@ async fn run_session(session: Session) {
     // Set by the first prompt's `mark_prompt!` below, before anything reads it.
     let mut prompt_mark: Option<u64>;
     let mut turn_mark: Option<u64> = None;
+    // The turn's last run of reply text: agy_acp_server streams a model-API
+    // refusal (B96), an MCP server that failed to start for a passing
+    // reason (B97), or (1.5.2 behind a gateway) the upstream API's JSON
+    // error body, as reply text and ends the turn as if it completed (see
+    // `provider_error`). Antigravity only. Afresh with each prompt
+    // (`mark_prompt!`): what a cancelled turn's spawn call came to goes out
+    // after that turn's message closed, under the id the next prompt's reply
+    // takes, and is no act of that prompt's.
+    let mut last_text: provider_error::LastTextRun;
     macro_rules! mark_prompt {
         () => {{
+            last_text = provider_error::LastTextRun::default();
             let len = transcript_len(prompt_transcript.as_deref());
             prompt_mark = len;
             if turn_mark.is_none() {
@@ -11723,12 +11733,6 @@ async fn run_session(session: Session) {
     // ZERON_ACP_QUIET_SETTLE_MS is intentionally no longer honored (#296).
     let mut last_update_at = tokio::time::Instant::now();
     let mut open_tools = OpenTools::new(harness);
-    // The turn's last run of reply text: agy_acp_server streams a model-API
-    // refusal (B96), an MCP server that failed to start for a passing
-    // reason (B97), or (1.5.2 behind a gateway) the upstream API's JSON
-    // error body, as reply text and ends the turn as if it completed (see
-    // `provider_error`). Antigravity only.
-    let mut last_text = provider_error::LastTextRun::default();
     // PREVENTION, ahead of all the recovery above: never send a
     // `session/prompt` into a session that is visibly mid SELF-CONTINUED
     // turn — that prompt's reply is what the adapter drops (the verified
@@ -12575,8 +12579,7 @@ async fn run_session(session: Session) {
                     // The spent attempt's words (agy's aborted MCP start,
                     // read above under the same message id, which the
                     // re-send keeps) are never the re-sent prompt's reply:
-                    // its provider-error read starts afresh.
-                    last_text = provider_error::LastTextRun::default();
+                    // its provider-error read starts afresh (`mark_prompt!`).
                     cancelled_idle = None;
                     // Sent again, still the wake turn it was.
                     wake_turn = was_wake_turn;

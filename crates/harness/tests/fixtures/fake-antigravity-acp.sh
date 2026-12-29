@@ -156,6 +156,11 @@ while read -r line; do
       SETS="$SETS$set;"
       emit "{\"id\":$id,\"result\":{\"configOptions\":$OPTIONS}}"
     fi
+  elif has "$line" '"method":"session/prompt"' && has "$line" 'agy-lost-harness'; then
+    # agy 1.5.2 with its harness process gone and not rebuilt: its words for
+    # that, stderr and all, as the reply, then end_turn.
+    emit '{"method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Agent connection was lost and could not be re-established: Failed to rebuild agent: Harness process exited with code -15.\nHarness stderr:\nE1226 08:41:54.465 server.go:12] open /tmp/x: permission denied\n"}}}}'
+    emit "{\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"
   elif has "$line" '"method":"session/prompt"' && has "$line" 'agy-cancel-echo'; then
     said=untold
     if has "$line" 'were stopped with it' \

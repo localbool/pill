@@ -1018,6 +1018,41 @@ async fn a_preempt_never_answered_shows_the_cut_spawn_call_before_the_done() {
     assert!(completed(&ended), "closed clean for the steer to resume: {ended:?}");
 }
 
+/// What a cut spawn call came to goes out after its turn's message closed,
+/// ahead of the next prompt: never an act of that prompt's. Met by agy's
+/// harness lost, the message fails its turn, unconfirmed and with none of
+/// agy's words shown, so it is sent again; read as a reply, it was lost.
+#[tokio::test]
+async fn a_cut_spawn_call_never_makes_the_next_prompts_lost_harness_an_answer() {
+    for stop in [false, true] {
+        for on_disk in [false, true] {
+            let brain = tempfile::tempdir().unwrap();
+            let mut live = holding_a_spawn(&brain, "agy-cancel-hold-spawning", |h| h).await;
+            if on_disk {
+                spawned(brain.path());
+            }
+            let mut events = Vec::new();
+            if stop {
+                live.turn.stop_turn();
+                events.extend(live.turn_events().await);
+            }
+            live.send("agy-lost-harness").await;
+            events.extend(live.turn_events().await);
+            let case = format!("stop {stop}, on disk {on_disk}: {events:?}");
+            // The cut call was said, so there was something to misread.
+            assert_eq!(events.iter().any(child_interrupted), on_disk, "{case}");
+            assert_eq!(events.iter().any(spawn_call_failed), !on_disk, "{case}");
+            assert!(!events.iter().any(|e| matches!(e, AgentEvent::Steered { .. })), "unconfirmed: {case}");
+            assert!(!events.iter().any(|e| matches!(e, AgentEvent::TextDelta { .. })), "never shown: {case}");
+            let Some(AgentEvent::Done { status: DoneStatus::Errored, error: Some(error), .. }) = events.last() else {
+                panic!("the turn failed: {case}");
+            };
+            assert!(zeron_proto::is_connection_lost_error(error), "{case}");
+            assert!(!error.contains("permission denied"), "its headline alone: {case}");
+        }
+    }
+}
+
 /// A system steer never preempts: it waits for the turn's end, and the
 /// child it would have cancelled keeps running.
 #[tokio::test]
