@@ -35,6 +35,13 @@ $('ask').onclick=function(){pillCard.action({action:'ask',amount:+$('a').value})
 document.addEventListener('input',draw);document.addEventListener('change',draw);draw();
 </script></body></html>`;
 
+const PAIR = `<!doctype html><html><head><title>Two ways to pay</title></head><body class="stack">
+<div class="row"><div><pill-figure currency="AED" value="446400"></pill-figure><p class="soft">Over 25 years</p></div><div><pill-figure currency="AED" value="98500"></pill-figure><p class="soft">Paid at once</p></div></div>
+<div class="row"><span class="soft">Rate</span><span class="up">Down 0.4%</span></div></body></html>`;
+
+/** Two figures side by side (74), as `kitCards` gives the others. */
+export const pairCard = (before = "") => ({ card: { ...view(74, "interactive_html", null, "Two ways to pay"), project: null, thread: "thr_stand_in" }, content: { kind: "interactive_html", title: "Two ways to pay", caption: "", subcaption: "", summary: "", page: withKit(PAIR, before), kit: 1 } });
+
 /** Each as the app reads it: 71 the tip, 72 the savings plan, 73 the loan. `before`: put before the kit, a test's own ear. */
 export function kitCards(before = "", project = null, thread = "thr_stand_in") {
   return [

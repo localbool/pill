@@ -682,20 +682,20 @@ pub(super) const HTML_SAYS: &str = "Interactive page; files at `assets/<path>`; 
 /// The same where it offers both: what a page is for, and what is a block's.
 const HTML_SAYS_BESIDE_BLOCKS: &str = "Calculator, game, tool (poll, list: `blocks`); files at `assets/<path>`; `pillCard.action(obj)` sends you JSON.";
 /// What a page is given with `kit: 1` ([`super::app::KIT`]), beside its look.
-const KIT_SAYS: &str = "Styles `html`; adds <pill-figure value currency unit>, <pill-tabs options='a,b'>, <pill-chart> (.series [{name,values}], .labels).";
+const KIT_SAYS: &str = "Styles `html`; <pill-figure value currency unit>, <pill-tabs options='a,b'> (.value 0-based; `change` event), <pill-chart> (.series [{name,values}], .labels).";
 
 /// Each kind, what it is for and what it takes: what an agent chooses by.
 const KINDS_SAY: [(&str, &str); 10] = [
-    ("trend", "Figure over time: value, points [n] or [[ms,n]], or ranges {1M:{points,prev}}; goal, chart line|bars, note"),
+    ("trend", "Over time: value, points [n] or [[ms,n]], or ranges {1M:{points,prev}}; goal, chart line|bars, note"),
     ("metrics", "2-8 KPIs: items {label,value,delta %,points}"),
     ("facts", "Pairs: items {label,value,note,tone up|down}"),
     ("options", "Compare 2-6: options {name,values{},note}, fields, best or best_by+best_dir min|max"),
-    ("parts", "Split of a whole: items {label,value}, kind ring|bar"),
+    ("parts", "Shares: items {label,value}, kind ring|bar"),
     ("steps", "Timeline: steps {when,text,note,state done|now}"),
-    ("items", "List; checklist with done: items {text,done,value,note}"),
+    ("items", "List or checklist: items {text,done,value,note}"),
     ("route", "Trip: from, to {code,name,time,note}, done 0-1, via"),
     ("choice", "Poll: options {id,label,votes,note}, picked, action"),
-    ("text", "One short line: text"),
+    ("text", "One line: text"),
 ];
 
 /// Puts `blocks` in `card_create`'s shown input: its place in `template`,

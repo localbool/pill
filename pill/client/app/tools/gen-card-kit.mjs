@@ -38,6 +38,8 @@ export const TOKENS = [
   ["raised", "--u-control"],
   ["on", "--u-on-button"],
   ["well", "--iac-well"],
+  ["mark", "--iac-mark"],
+  ["ground", "--u-ground"],
   ["thumb", "--c2-thumb"],
   ["blue", "--c2-blue"],
   ["teal", "--c2-teal"],
@@ -46,8 +48,8 @@ export const TOKENS = [
   ["pink", "--c2-pink"],
   ["green", "--c2-green"],
   ["quiet", "--c2-quiet"],
-  ["up", "--c2-up"],
-  ["down", "--c2-down"],
+  ["up", "--c2-up-ink"],
+  ["down", "--c2-down-ink"],
   ["wash", "--c2-wash", "%"],
   ["sans", "--u-sans"],
   ["spring", "--c2-spring"],
@@ -99,7 +101,11 @@ export function resolved(of, name, from = []) {
   return put(of.get(name));
 }
 
-/** The kit's tokens as a sheet: Dark's on the root, and under a light scheme those of Light that differ. */
+/**
+ * The kit's tokens as a sheet: Dark's on the root, and under a light scheme those of Light that differ. Each says its own
+ * `color-scheme`, never `light dark`: a frame has its element's scheme (the app's mode) and WebKit, told both, paints
+ * one whose device is in the other mode on a ground of its own, white under Dark's near-white words.
+ */
 export function tokensCss(sheets) {
   const { dark, light } = rootTokens(sheets);
   const of = (from) =>
@@ -112,7 +118,7 @@ export function tokensCss(sheets) {
     });
   const [d, l] = [of(dark), of(light)];
   const said = (list) => list.map(([k, v]) => `--${k}: ${v};`).join(" ");
-  return `:root { color-scheme: light dark; ${said(d)} }\n@media (prefers-color-scheme: light) { :root { ${said(l.filter(([, v], i) => v !== d[i][1]))} } }\n`;
+  return `:root { color-scheme: dark; ${said(d)} }\n@media (prefers-color-scheme: light) { :root { color-scheme: light; ${said(l.filter(([, v], i) => v !== d[i][1]))} } }\n`;
 }
 
 /** A sheet without its comments and the room between its rules. */

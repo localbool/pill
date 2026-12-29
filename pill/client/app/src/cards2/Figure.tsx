@@ -8,19 +8,9 @@ import "number-flow";
 import type NumberFlow from "number-flow";
 import { lessMotion } from "../appearance/motion";
 import type { Num } from "./model";
-import { HUGE, digits, said, signOf, worded, wordedSaid } from "./model";
+import { HUGE, digits, ems, said, signOf, worded, wordedSaid } from "./model";
 
 const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
-
-/** How wide a figure is drawn, a little over: its digits and what stands between them and its small words, in its own ems
- *  (`big`); and those words, its code and unit, in theirs (`small`), as they stop shrinking at 11px and it does not. */
-function ems(num: Num, v: number, own: string): { big: number; small: number } {
-  const { sign, code } = signOf(num.currency);
-  const at = own ? worded(num, own) : { code, text: `${v < 0 ? "\u2212" : ""}${sign}${digits(v, num.decimals)}${num.scale ?? ""}`, unit: num.unit };
-  const wide = [...at.text].reduce((w, c) => w + (/[.,:' ]/.test(c) ? 0.3 : /[MW@%]/.test(c) ? 0.98 : /[A-Zmw]/.test(c) ? 0.8 : c > "\u2e7f" ? 1.05 : 0.64), 0);
-  const words = (t: string) => [...t].slice(0, 8).reduce((w, c) => w + (/[MW@%]/.test(c) ? 0.95 : /[A-Zmw]/.test(c) ? 0.76 : c > "\u2e7f" ? 1.05 : 0.6), 0);
-  return { big: wide + (at.code ? 0.2 : 0) + (at.unit ? 0.16 : 0), small: words(at.code) + words(at.unit) };
-}
 
 /** `words`: the figure as its card wrote it, drawn so in a figure's place. */
 export function Figure(props: { num: Num; value?: number; words?: string; class?: string; live?: boolean }): JSX.Element {
@@ -28,7 +18,7 @@ export function Figure(props: { num: Num; value?: number; words?: string; class?
   const value = () => props.value ?? props.num.value;
   const at = () => signOf(props.num.currency);
   const own = () => (props.words ? worded(props.num, props.words) : null);
-  const wide = () => ems(props.num, value(), props.words ?? "");
+  const wide = () => ems(own() ?? { code: at().code, text: `${value() < 0 ? "\u2212" : ""}${at().sign}${digits(value(), props.num.decimals)}${props.num.scale ?? ""}`, unit: props.num.unit });
   const huge = () => Math.abs(value()) >= HUGE;
   const put = (v: number) => {
     if (!el) return;

@@ -6,14 +6,14 @@
 //
 //   <pill-figure value="1240" currency="AED"></pill-figure>        a figure whose digits roll to the next (`.value = 1300`)
 //   <pill-chart></pill-chart>                                      `.series = [{ name, values, hue }]`, stacked areas; `.labels = [...]`
-//   <pill-tabs options="5 years,10 years" value="0"></pill-tabs>   one of a few, `.value` its place; says `change`
+//   <pill-tabs options="5 years,10 years" value="0"></pill-tabs>   one of a few, `.value` its place from 0; says `change`
 //   button, input, select, table                                   the page's own, dressed by the style sheet
 //
 // The geometry is the app's own (`../plot.ts`), never a second copy of it.
 
 import "number-flow";
 import type NumberFlow from "number-flow";
-import { HUGE, decimalsFor, digits, said, signOf } from "../num";
+import { HUGE, decimalsFor, digits, ems, said, signOf } from "../num";
 import { nearestAt, paths, scaleOf } from "../plot";
 
 const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
@@ -25,19 +25,82 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", words = "
   return e;
 };
 const numeric = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const signed = (v: number): string => `${v < 0 ? "\u2212" : ""}${digits(v, decimalsFor(v, [], null))}`;
 
-// The app reads right to left: its frame is named so (`chat/InAppCard.tsx`), as a page in it cannot ask. Said before the
-// page's own `<html>` is read, so before anything is drawn.
+// The app reads right to left: its frame is named so (`chat/InAppCard.tsx`), as a page in it cannot ask. Said beside
+// `dir`, never as it: this runs before the page's own `<html>` is read, whose `dir` would then be dropped, and it wins.
 const root = document.documentElement;
-if (window.name === "pill-kit-rtl") root.dir = "rtl";
-// At its own link nothing is round it: the page is its own ground.
-if (window.parent === window) root.dataset.alone = "";
+if (window.name === "pill-kit-rtl") root.dataset.rtl = "";
+// At its own link nothing is round it: the page is its own ground, and says its own name, as the app does over a card.
+if (window.parent === window) {
+  root.dataset.alone = "";
+  document.addEventListener("DOMContentLoaded", () => {
+    // What the hub calls a page whose name it keeps back (`http.rs`, LOCKED_TITLE) is no name.
+    if (document.title && document.title !== "Shared via Pill" && !document.querySelector("h1")) document.body.prepend(make("h1", "is-title", document.title));
+  });
+}
+
+/** From where to where a thing is drawn: a figure by what it holds, as its own box may be its column's. */
+const span = (e: Element) => {
+  const r = e.getBoundingClientRect();
+  const held = e instanceof PillFigure && e.firstElementChild;
+  return { l: held ? held.getBoundingClientRect().left : r.left, r: held ? e.lastElementChild!.getBoundingClientRect().right : r.right, t: r.top, b: r.bottom };
+};
+/**
+ * Gives each figure less room (`--room`) where it has less than its page is wide: another beside it, a column of its own.
+ * Each is first as large as it would be alone; those on a line that runs past what holds it, or over one another, are
+ * then made smaller together, and looked at again.
+ */
+const fit = () => {
+  const all = [...document.querySelectorAll<PillFigure>("pill-figure")];
+  for (const f of all) f.style.removeProperty("--room");
+  for (let turn = 0; turn < 6; turn++) {
+    const less = new Map<PillFigure, number>();
+    for (const f of all) {
+      const at = span(f);
+      const mid = (at.t + at.b) / 2;
+      const beside = (s: { l: number; r: number; t: number; b: number }) => s.r > s.l && s.t < mid && s.b > mid;
+      if (!beside(at)) continue;
+      // Wider than its own box, which is its column's where it stands in a grid.
+      const past = at.r - f.getBoundingClientRect().right;
+      if (past > 1) less.set(f, Math.max(0, Math.floor(at.r - at.l - past)));
+      for (let a = f.parentElement; a && a !== root; a = a.parentElement) {
+        const own = getComputedStyle(a);
+        if (/^(inline|contents)$/.test(own.display)) continue;
+        const box = a.getBoundingClientRect();
+        const line = [...a.children].filter((e) => e.localName !== "pill-chart" && !/absolute|fixed/.test(getComputedStyle(e).position)).map(span).filter(beside).sort((x, y) => x.l - y.l);
+        // Past its near side and its far side; then over the one before.
+        let over = Math.max(0, box.left + parseFloat(own.borderLeftWidth) + parseFloat(own.paddingLeft) - Math.min(...line.map((s) => s.l)));
+        over += Math.max(0, Math.max(...line.map((s) => s.r)) - (box.right - parseFloat(own.borderRightWidth) - parseFloat(own.paddingRight)));
+        line.forEach((s, i) => (over += i ? Math.max(0, line[i - 1]!.r - s.l) : 0));
+        if (over <= 1) continue;
+        const those = all.filter((o) => a!.contains(o) && beside(span(o)));
+        const wide = those.map((o) => span(o).r - span(o).l);
+        const part = Math.max(0, 1 - over / wide.reduce((x, y) => x + y, 0));
+        those.forEach((o, i) => less.set(o, Math.min(less.get(o) ?? Infinity, Math.floor(wide[i]! * part))));
+      }
+    }
+    if (!less.size) return;
+    for (const [f, w] of less) f.style.setProperty("--room", `${w}px`);
+  }
+};
+// Once a frame for all of them: what a page said of its figures, then their room.
+const changed = new Set<PillFigure>();
+let framed = 0;
+const soon = (f?: PillFigure) => {
+  if (f) changed.add(f);
+  framed ||= requestAnimationFrame(() => {
+    framed = 0;
+    for (const one of changed) if (one.isConnected) one.put();
+    changed.clear();
+    fit();
+  });
+};
 
 class PillFigure extends HTMLElement {
   static observedAttributes = ["value", "currency", "unit", "decimals"];
   private flow: NumberFlow | null = null;
   private signs: string | null = null;
-  private wait = 0;
   private last = 0;
   get value(): number {
     return numeric(this.getAttribute("value"));
@@ -47,12 +110,13 @@ class PillFigure extends HTMLElement {
   }
   connectedCallback() {
     this.put();
+    soon();
+    if (this.parentElement) widths.observe(this.parentElement);
   }
   attributeChangedCallback() {
-    cancelAnimationFrame(this.wait);
-    this.wait = requestAnimationFrame(() => this.isConnected && this.put());
+    soon(this);
   }
-  private put() {
+  put() {
     const cur = this.getAttribute("currency") ?? "";
     const unit = this.getAttribute("unit") ?? "";
     const given = this.getAttribute("decimals");
@@ -60,7 +124,7 @@ class PillFigure extends HTMLElement {
     const { sign, code } = signOf(cur);
     // Past what digits can show, a power of ten in words; made again for that, and for another currency or unit.
     const huge = Math.abs(n.value) >= HUGE;
-    const signs = `${cur} ${unit} ${huge}`;
+    const signs = `${cur}\0${unit}\0${huge}`;
     const lead = `${n.value < 0 ? "\u2212" : ""}${sign}`;
     if (this.signs !== signs) {
       this.signs = signs;
@@ -69,10 +133,10 @@ class PillFigure extends HTMLElement {
       this.setAttribute("role", "img");
     }
     this.setAttribute("aria-label", said(n));
-    // Its width in ems, near enough and never short: a digit is 0.64 of one, its code and unit 0.42 of that size.
-    const small = (code ? code.length + 1.3 : 0) + (unit ? unit.length + 1 : 0);
     const text = `${lead}${digits(n.value, n.decimals)}`;
-    this.style.setProperty("--big", (text.length * 0.64 + small * 0.42 * 0.8).toFixed(2));
+    const wide = ems({ code, text, unit });
+    this.style.setProperty("--big", wide.big.toFixed(2));
+    this.style.setProperty("--small", wide.small.toFixed(2));
     const f = this.flow;
     if (!f) return void (this.querySelector("span")!.textContent = text);
     f.locales = "en-US";
@@ -107,6 +171,8 @@ class PillChart extends HTMLElement {
     const given = (Array.isArray(s) ? s : []).filter((one) => Array.isArray(one?.values) && one.values.length);
     const n = Math.max(0, ...given.map((one) => one.values.length));
     this.data = given.map((one) => ({ ...one, name: String(one.name ?? ""), values: Array.from({ length: n }, (_, i) => numeric(one.values[i])) }));
+    // A hand may be on it: on the last point, where the one it was on is gone.
+    if (this.at !== null) this.at = n ? Math.min(this.at, n - 1) : null;
     this.draw();
   }
   get labels(): string[] {
@@ -120,11 +186,12 @@ class PillChart extends HTMLElement {
   connectedCallback() {
     if (!this.heard) {
       this.heard = true;
-      this.addEventListener("pointermove", (e) => {
-        const r = this.getBoundingClientRect();
-        const n = this.data[0]?.values.length ?? 0;
-        if (n && r.width) this.point(nearestAt((e.clientX - r.left) / r.width, n));
-      });
+      for (const t of ["pointerdown", "pointermove"] as const)
+        this.addEventListener(t, (e) => {
+          const r = this.getBoundingClientRect();
+          const n = this.data[0]?.values.length ?? 0;
+          if (n && r.width) this.point(nearestAt((e.clientX - r.left) / r.width, n));
+        });
       for (const t of ["pointerleave", "pointerup", "pointercancel"]) this.addEventListener(t, () => this.point(null));
     }
     this.draw();
@@ -132,14 +199,34 @@ class PillChart extends HTMLElement {
   private point(i: number | null) {
     if (i === this.at) return;
     this.at = i;
+    this.told();
+    this.dispatchEvent(new CustomEvent("point", { detail: i, bubbles: true }));
+  }
+  private hue(s: Series, k: number): string {
+    return `var(--${HUES.includes(s.hue ?? "") ? s.hue : (HUES[k] ?? "quiet")})`;
+  }
+  /** The row under the plot: its first and last label; under a hand, that point's own, then what each series is there (past three of them, what they come to). */
+  private told() {
+    const i = this.at;
     this.style.setProperty("--x", String(i === null ? 1 : i / Math.max(1, (this.data[0]?.values.length ?? 2) - 1)));
     this.toggleAttribute("data-on", i !== null);
-    this.dispatchEvent(new CustomEvent("point", { detail: i, bubbles: true }));
+    const end = make("span", "", i === null ? this.names[(this.data[0]?.values.length ?? 0) - 1] : "");
+    if (i !== null) {
+      if (this.data.length > 3) end.append(signed(this.data.reduce((sum, s) => sum + s.values[i]!, 0)));
+      else
+        this.data.forEach((s, k) => {
+          const key = make("i");
+          key.style.setProperty("--k", this.hue(s, k));
+          end.append(key, signed(s.values[i]!));
+        });
+    }
+    this.querySelector(".ends")?.replaceChildren(make("span", "", this.names[i ?? 0]), end);
   }
   private draw() {
     if (!this.isConnected) return;
-    if (!this.data.length) return void this.replaceChildren();
-    const h = numeric(this.getAttribute("height")) || 140;
+    if (!this.data.length) return this.told(), this.replaceChildren();
+    const tall = numeric(this.getAttribute("height"));
+    const h = tall > 0 ? tall : 140;
     const n = this.data[0]!.values.length;
     // Stacked: each series stands on the ones before it, the first at the foot.
     const tops: number[][] = [];
@@ -153,7 +240,7 @@ class PillChart extends HTMLElement {
       this.append(svg, make("i", "hair"), make("div", "ends"));
       this.setAttribute("role", "img");
     }
-    const last = (s: Series) => `${s.name} ${digits(s.values[n - 1]!, decimalsFor(s.values[n - 1]!, [], null))}`.trim();
+    const last = (s: Series) => `${s.name} ${signed(s.values[n - 1]!)}`.trim();
     if (!this.title) this.setAttribute("aria-label", this.data.map(last).join(", "));
     svg.setAttribute("viewBox", `0 0 1000 ${h}`);
     svg.style.height = `${h}px`;
@@ -166,7 +253,7 @@ class PillChart extends HTMLElement {
       .reverse()
       .forEach(({ s, k }, order) => {
         const d = paths(tops[k]!, scale, h);
-        const hue = `var(--${HUES.includes(s.hue ?? "") ? s.hue : (HUES[k] ?? "quiet")})`;
+        const hue = this.hue(s, k);
         [d.area, d.line].forEach((path, i) => {
           const el = svg!.children[order * 2 + i] as SVGPathElement;
           el.setAttribute("d", path);
@@ -174,12 +261,12 @@ class PillChart extends HTMLElement {
           el.style.setProperty("--k", hue);
         });
       });
-    this.querySelector(".ends")!.replaceChildren(make("span", "", this.names[0] ?? ""), make("span", "", this.names[n - 1] ?? ""));
-    if (this.at === null) this.style.setProperty("--x", "1");
+    this.told();
   }
 }
 
 class PillTabs extends HTMLElement {
+  static observedAttributes = ["value"];
   private keys: HTMLButtonElement[] = [];
   get value(): number {
     return numeric(this.getAttribute("value"));
@@ -213,6 +300,9 @@ class PillTabs extends HTMLElement {
     this.replaceChildren(make("i", "thumb"), ...this.keys);
     this.pick(this.value, false);
   }
+  attributeChangedCallback(_name: string, was: string | null, now: string | null) {
+    if (this.keys.length && was !== now) this.pick(this.value, false);
+  }
   private pick(to: number, tell: boolean) {
     const i = this.keys.length ? Math.max(0, Math.min(this.keys.length - 1, Math.round(to))) : to;
     const was = this.value;
@@ -243,6 +333,11 @@ const sweep = () => {
 document.addEventListener("input", (e) => e.target instanceof HTMLInputElement && e.target.type === "range" && fill(e.target), true);
 for (const on of ["input", "change", "click", "reset", "DOMContentLoaded"]) document.addEventListener(on, sweep);
 new MutationObserver(sweep).observe(root, { childList: true, subtree: true });
+
+// What holds a figure became wider or narrower, the frame did, or the typeface came in.
+const widths = new ResizeObserver(() => soon());
+document.fonts.ready.then(() => soon());
+addEventListener("resize", () => soon());
 
 customElements.define("pill-figure", PillFigure);
 customElements.define("pill-chart", PillChart);

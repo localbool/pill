@@ -218,17 +218,28 @@ for (const [browserName, type] of [["chromium", chromium], ["webkit", webkit], [
         await page.waitForFunction((ink) => document.querySelector("pill-figure")?.getAttribute("aria-label") === "AED 491,638" && getComputedStyle(document.body).color === ink, ink, { timeout: 5_000 }).catch(() => {});
         const got = await page.evaluate(() => {
           const of = (sel, prop) => getComputedStyle(document.querySelector(sel))[prop];
-          return { ink: of("body", "color"), ground: of("html", "backgroundColor"), edges: [...document.querySelectorAll("pill-chart .edge")].map((e) => getComputedStyle(e).stroke), drawn: [...document.querySelectorAll("pill-chart path")].every((e) => (e.getAttribute("d") ?? "").length > 20), figure: document.querySelector("pill-figure").getAttribute("aria-label"), rolls: !!document.querySelector("number-flow").shadowRoot, tabs: document.querySelectorAll("pill-tabs [role=radio]").length, wide: document.documentElement.scrollWidth, at: innerWidth };
+          return { name: [...document.querySelectorAll("h1")].map((e) => e.textContent).join(), mode: document.compatMode, zoom: document.querySelector("meta[name=viewport]").content, ink: of("body", "color"), ground: of("html", "backgroundColor"), edges: [...document.querySelectorAll("pill-chart .edge")].map((e) => getComputedStyle(e).stroke), drawn: [...document.querySelectorAll("pill-chart path")].every((e) => (e.getAttribute("d") ?? "").length > 20), figure: document.querySelector("pill-figure").getAttribute("aria-label"), rolls: !!document.querySelector("number-flow").shadowRoot, tabs: document.querySelectorAll("pill-tabs [role=radio]").length, wide: document.documentElement.scrollWidth, at: innerWidth };
         });
         check(got.ink === ink && got.ground === ground, `${scheme}: the kit's text and ground (${got.ink}, ${got.ground})`);
         check(got.edges.length === 2 && got.edges[1] === blue && got.drawn, `${scheme}: the chart is drawn in its hues (${got.edges})`);
         check(got.rolls && got.tabs === 3 && got.figure === "AED 491,638", `${scheme}: a figure and tabs (${got.figure}, ${got.tabs})`);
+        check(got.name === "Savings plan" && got.mode === "CSS1Compat" && !/maximum-scale|user-scalable/.test(got.zoom), `${scheme}: its name first, drawn by the standards, free to be zoomed (${got.name}, ${got.mode}, ${got.zoom})`);
         check(got.at === 390 && got.wide <= 390, `${scheme}: as wide as the phone (${got.wide} of ${got.at})`);
         if (process.env.CARDS_SHOTS && config === "cards-origin") {
           await sleep(600);
           await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-${scheme}.png` });
         }
       }
+      // On a computer it is a card, 480px wide, on a ground of its own.
+      await page.setViewportSize({ width: 1280, height: 900 });
+      for (const [scheme, ground, card] of [["dark", "rgb(18, 19, 17)", "rgb(29, 30, 27)"], ["light", "rgb(244, 244, 241)", "rgb(231, 231, 226)"]]) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await sleep(300);
+        const got = await page.evaluate(() => { const of = (sel) => getComputedStyle(document.querySelector(sel)); const b = document.body.getBoundingClientRect(); return { ground: of("html").backgroundColor, card: of("body").backgroundColor, round: of("body").borderTopLeftRadius, wide: b.width, mid: b.left + b.width / 2 }; });
+        check(got.ground === ground && got.card === card && got.round === "16px" && got.wide === 480 && Math.abs(got.mid - 640) <= 10, `${scheme}: a card on a ground at 1280px (${JSON.stringify(got)})`);
+        if (process.env.CARDS_SHOTS && config === "cards-origin") await page.screenshot({ path: `${process.env.CARDS_SHOTS}/${browserName}-1280-${scheme}.png` });
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
       await page.locator("pill-tabs button").first().click();
       check((await page.waitForFunction(() => document.querySelector("pill-figure").getAttribute("aria-label") === "AED 209,310", null, { timeout: 5_000 }).then(() => "", () => page.locator("pill-figure").getAttribute("aria-label"))) === "", "a tab pressed draws it again");
       await page.keyboard.press("ArrowRight");

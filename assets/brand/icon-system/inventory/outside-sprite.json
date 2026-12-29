@@ -50,6 +50,8 @@
   {"file": "pill/client/app/src/cards2/Plot.tsx", "kind": "svg", "why": "Chart: a card's line and the area under it"},
   {"file": "pill/client/app/src/cards2/kit/kit.ts", "kind": "element", "n": 2, "why": "Chart: a mini-app's own, in a frame that cannot reach the sprite"},
   {"file": "pill/crates/hub/src/cards/kit/kit.js", "kind": "element", "n": 2, "why": "Chart: cards2/kit/kit.ts as built"},
+  {"file": "pill/client/app/src/cards2/kit/kit.css", "kind": "css", "why": "The app's own tick (i-check) in a mini-app's checkbox, in a frame that cannot reach the sprite"},
+  {"file": "pill/crates/hub/src/cards/kit/kit.css", "kind": "css", "why": "The same tick: cards2/kit/kit.css as built"},
   {"file": "pill/client/app/src/kit/Toast.tsx", "match": "u-toast-dial", "why": "Progress dial"},
   {"file": "pill/client/app/src/chat/InAppChat.tsx", "match": "iac-tail", "why": "A message bubble's tail"},
   {"file": "pill/client/app/src/chat/ChannelChat.tsx", "match": "cctail", "why": "A message bubble's tail"},

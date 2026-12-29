@@ -121,11 +121,35 @@ test("its controls work by hand and by the keyboard, and show the keyboard's pla
   }
 });
 
+test("the app's typeface is in its frame, its policy still first and unbroken; its Expand is a finger's size and the card's tone", { skip, timeout: 120_000 }, async () => {
+  const FACE = `(function(){return {bad:__bad,faces:[].map.call(Array.from(document.fonts),function(f){return f.family.replace(/"/g,'')+' '+f.status}),first:document.head.firstElementChild.httpEquiv,second:document.head.children[1].textContent.slice(0,10),wide:(function(){var c=document.createElement('canvas').getContext('2d');c.font='600 40px "Instrument Sans", monospace';var a=c.measureText('Savings').width;c.font='600 40px monospace';return a!==c.measureText('Savings').width})()}})()`;
+  assert.deepEqual(await asked(85, EACH, FACE, "paper"), { bad: [], faces: ["Instrument Sans loaded"], first: "Content-Security-Policy", second: "@font-face", wide: true });
+  await put(kitCards(EAR));
+  await app.run(`${FRAME(73)}.scrollIntoView({ block: 'center' }); true`);
+  await app.until(`!!${FRAME(73)}.closest('.iac-frame').querySelector('.iac-frame-more')`, 20_000);
+  const more = await app.run(`(() => { const b = ${FRAME(73)}.closest('.iac-frame').querySelector('.iac-frame-more'), e = document.createElement('i'); b.append(e); e.style.cssText = 'background:var(--u-control);color:var(--u-text)'; const [m, w] = [getComputedStyle(b), getComputedStyle(e)]; const out = [m.backgroundColor === w.backgroundColor, m.color === w.color, getComputedStyle(${FRAME(73)}).maskImage.includes('gradient')]; e.remove(); return out; })()`);
+  assert.deepEqual(more, [true, true, true]);
+});
+
+test("said wrong, or changed under a hand, its parts still draw what is true", { skip, timeout: 120_000 }, async () => {
+  const OWN = `(function(){var c=document.getElementById('c'),t=document.getElementById('t'),f=document.getElementById('f'),n=0,row=function(){return [].map.call(c.querySelectorAll('.ends > span'),function(e){return e.textContent}).join('|')},r=c.getBoundingClientRect(),at=function(x){c.dispatchEvent(new PointerEvent('pointerdown',{clientX:r.left+r.width*x,bubbles:true}))};
+c.labels=['a','b','c'];at(1);var last=row();c.series=[{name:'One',values:[4,-7]}];var shorter=row();c.series=[1,2,3,4].map(function(v){return {name:'s'+v,values:[v,v*2]}});var many=row();c.series=[];var none=c.hasAttribute('data-on');c.setAttribute('height','-50');c.series=[{name:'One',values:[1,2]}];
+t.addEventListener('change',function(){n++});t.setAttribute('value','2');var set=[t.value,t.querySelector('[aria-checked=true]').textContent,t.style.getPropertyValue('--i'),n];
+f.removeAttribute('unit');f.setAttribute('currency','toString');f.setAttribute('value','10');
+return {bad:__bad,last:last,shorter:shorter,many:many,none:none,tall:c.querySelector('svg').style.height,set:set}})()`;
+  assert.deepEqual(await asked(86, EACH, OWN, "ink"), { bad: [], last: "c|30", shorter: "b|\u22127", many: "b|20", none: false, tall: "140px", set: [2, "Three", "2", 0] });
+  const SIGN = `(function(){var f=document.getElementById('g');return [f.getAttribute('aria-label'),f.firstElementChild.textContent]})()`;
+  assert.deepEqual(await asked(87, `<body><pill-figure id="g" value="10" currency="toString"></pill-figure></body>`, SIGN), ["toString 10", "toString"]);
+});
+
 test("in an app that reads right to left the page does too, and its plot and figures still run to the right", { skip, timeout: 120_000 }, async () => {
   await show([]);
   await app.run(`(document.documentElement.dir = 'rtl', true)`);
-  const SIDES = `(function(){var x=function(e){var r=e.getBoundingClientRect();return (r.left+r.right)/2},t=document.querySelectorAll('pill-tabs button'),th=document.querySelector('.thumb');return {bad:__bad,dir:document.documentElement.dir,turned:x(t[0])>x(t[2]),on:Math.abs(x(th)-x(t[1]))<2,chart:getComputedStyle(document.getElementById('c')).direction,figure:getComputedStyle(document.getElementById('f')).direction,past:document.documentElement.scrollWidth>innerWidth}})()`;
+  const SIDES = `(function(){var x=function(e){var r=e.getBoundingClientRect();return (r.left+r.right)/2},t=document.querySelectorAll('pill-tabs button'),th=document.querySelector('.thumb');return {bad:__bad,dir:getComputedStyle(document.documentElement).direction,said:document.documentElement.dir,turned:x(t[0])>x(t[2]),on:Math.abs(x(th)-x(t[1]))<2,chart:getComputedStyle(document.getElementById('c')).direction,figure:getComputedStyle(document.getElementById('f')).direction,past:document.documentElement.scrollWidth>innerWidth}})()`;
   const got = await asked(82, EACH, SIDES);
-  assert.deepEqual(got, { bad: [], dir: "rtl", turned: true, on: true, chart: "ltr", figure: "ltr", past: false });
+  assert.deepEqual(got, { bad: [], dir: "rtl", said: "", turned: true, on: true, chart: "ltr", figure: "ltr", past: false });
   assert.equal((await box(82)).name, "pill-kit-rtl");
+  // A page that says which way it reads is believed.
+  const LTR = `(function(){var t=document.querySelectorAll('pill-tabs button');return {bad:__bad,dir:getComputedStyle(document.documentElement).direction,on:t[0].getBoundingClientRect().left<t[2].getBoundingClientRect().left,to:getComputedStyle(document.documentElement).getPropertyValue('--to').trim()}})()`;
+  assert.deepEqual(await asked(84, `<!doctype html><html dir="ltr">${EACH}</html>`, LTR), { bad: [], dir: "ltr", on: true, to: "right" });
 });

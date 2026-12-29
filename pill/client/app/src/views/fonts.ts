@@ -27,26 +27,48 @@ export function faceRule(family: string, weight: string, b64: string, unicodeRan
   return b64 ? `@font-face{font-family:"${family}";src:url(data:font/woff2;base64,${b64}) format("woff2");font-weight:${weight};font-style:normal;font-display:block${range}}` : "";
 }
 
+/** One face, read from the app's own files; null where it did not load. */
+async function read(f: (typeof FACES)[number]): Promise<string | null> {
+  try {
+    const r = await fetch(f.file);
+    if (!r.ok) return null;
+    return faceRule(f.family, f.weight, base64Of(new Uint8Array(await r.arrayBuffer())), f.unicodeRange);
+  } catch {
+    return null;
+  }
+}
+
 let pending: Promise<string> | null = null;
 
 /** The frame's font rules: the faces that loaded (a face that did not is left out, and asked for again next time). */
 export function frameFonts(): Promise<string> {
   if (pending) return pending;
   if (typeof fetch !== "function" || typeof btoa !== "function") return Promise.resolve("");
-  const run = Promise.all(
-    FACES.map(async (f) => {
-      try {
-        const r = await fetch(f.file);
-        if (!r.ok) return null;
-        return faceRule(f.family, f.weight, base64Of(new Uint8Array(await r.arrayBuffer())), f.unicodeRange);
-      } catch {
-        return null;
-      }
-    }),
-  ).then((rules) => {
+  const run = Promise.all(FACES.map(read)).then((rules) => {
     if (rules.some((r) => r === null)) pending = null;
     return rules.filter((r): r is string => !!r).join("");
   });
   pending = run;
   return run;
+}
+
+let sans: Promise<string> | null = null;
+
+/** Instrument Sans alone, for a page dressed by Pill's card kit (`cards2/kit`): nothing where it did not load, or not within `most` ms, so the page never waits on it. */
+export function sansFont(most = 1500): Promise<string> {
+  if (typeof fetch !== "function" || typeof btoa !== "function") return Promise.resolve("");
+  sans ??= read(FACES[0]!).then((rule) => {
+    if (rule === null) sans = null;
+    return rule ?? "";
+  });
+  return Promise.race([sans, new Promise<string>((done) => setTimeout(() => done(""), most))]);
+}
+
+/** How the hub starts every card's page (`cards::app::with_bridge`): its doctype, then its policy, whole. */
+const POLICY_FIRST = /^<!doctype html><meta http-equiv="Content-Security-Policy" content="[^"<>]*">/;
+
+/** `page` with `rules` in a sheet of their own right after its policy, never before it; as it came where it does not start with one, or there are none. */
+export function afterPolicy(page: string, rules: string): string {
+  const first = rules && POLICY_FIRST.exec(page)?.[0];
+  return first ? `${first}<style>${rules}</style>${page.slice(first.length)}` : page;
 }

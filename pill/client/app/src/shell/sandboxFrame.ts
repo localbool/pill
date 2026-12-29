@@ -46,24 +46,35 @@ const docs = new WeakMap<object, string>();
 /**
  * Sends `html` to the frame `el` once its host page, loaded on `channel` (`frameSrc`), says it is ready from that
  * frame's own window; only once, whatever else is said, then calls `onHanded`. Returns a stop that hears no more (for a
- * frame taken down before it was ready). Set this up before the frame loads.
+ * frame taken down before it was ready). Set this up before the frame loads. A page still being made ready is a promise
+ * of it (one that never fails): sent once both are, unless stopped by then.
  */
-export function handDoc(el: HTMLIFrameElement, channel: string, html: string, ear: Ear = window, onHanded?: () => void): () => void {
-  let done = false;
+export function handDoc(el: HTMLIFrameElement, channel: string, html: string | Promise<string>, ear: Ear = window, onHanded?: () => void): () => void {
+  let heard = false;
+  let off = false;
   const stop = () => {
-    done = true;
+    off = true;
     ear.removeEventListener("message", on);
   };
   const on = (e: MessageEvent) => {
     const win = el.contentWindow;
-    if (done || !win || e.source !== win || !readyOn(e.data, channel)) return;
-    stop();
-    // The host page has an opaque origin: no target origin names it.
-    win.postMessage(docMessage(channel, html), "*");
-    onHanded?.();
+    if (heard || off || !win || e.source !== win || !readyOn(e.data, channel)) return;
+    heard = true;
+    ear.removeEventListener("message", on);
+    const give = (page: string) => {
+      if (off || el.contentWindow !== win) return;
+      // The host page has an opaque origin: no target origin names it.
+      win.postMessage(docMessage(channel, page), "*");
+      onHanded?.();
+    };
+    if (typeof html === "string") give(html);
+    else void html.then(give);
   };
   ear.addEventListener("message", on);
-  if (TESTING) docs.set(el, html);
+  if (TESTING) {
+    if (typeof html === "string") docs.set(el, html);
+    else void html.then((page) => docs.set(el, page));
+  }
   return stop;
 }
 

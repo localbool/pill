@@ -1,0 +1,160 @@
+// Pill's card kit (`kit: 1`) in the app's own sandbox frame, in real Chromium,
+// WebKit and Firefox (scripts/cards-browser-check.sh runs it, after the relay's
+// checks): the page as the hub hands it to the app (its policy, bridge and kit,
+// read from crates/hub/src/cards), in the app's frame host page
+// (client/app/public/sandbox/frame.html) under that page's own header, on a card
+// in the app's Dark and Light on a device in either. Checks what is drawn there,
+// not only what is said: the ground behind the words, by its pixels. Then that
+// the page's own sheet wins on what it wrote itself and takes nothing from what
+// the kit draws; that figures side by side on a phone neither overlap nor leave
+// the page; and that a hand on a chart reads its values.
+//   node card-kit-frame-check.mjs <pill folder>
+// With CARDS_SHOTS=<folder>, pictures go there. Exits 1 on any failure.
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import { join, resolve } from "node:path";
+import { chromium, firefox, webkit } from "playwright";
+
+const PILL = resolve(process.argv[2] ?? ".");
+const read = (p) => readFileSync(join(PILL, p), "utf8");
+const app = read("crates/hub/src/cards/app.rs");
+const said = (name) => new RegExp(`pub const ${name}: &str = r#"([\\s\\S]*?)"#;`).exec(app)[1];
+const KIT = `<style>${read("crates/hub/src/cards/kit/kit.css")}</style><script>${read("crates/hub/src/cards/kit/kit.js")}</script>`;
+const handed = (own) => `<!doctype html>${said("PAGE_POLICY")}${said("BRIDGE")}${KIT}${own}`;
+const HOST = read("client/app/public/sandbox/frame.html");
+const POLICY = /\n\/sandbox\/frame\.html\n[\s\S]*?\n {2}Content-Security-Policy: (.*)\n/.exec(read("client/app/public/_headers"))[1];
+// The frame's scheme is its element's, the app's mode, as the app's own sheet has it.
+const cards = read("client/app/src/design/cards.css");
+if (!/\.iac-frame iframe \{[^}]*background: transparent;\s*color-scheme: dark;/.test(cards) || !/html\[data-mode="paper"\] \.iac-frame iframe \{\s*color-scheme: light;/.test(cards)) throw new Error("the app's frame no longer has the app's mode as its scheme: this check draws another frame than the app's");
+const CARD = { dark: [29, 30, 27], light: [231, 231, 226] };
+
+const site = http.createServer((req, res) => {
+  if (req.url.startsWith("/sandbox/frame.html")) return res.writeHead(200, { "content-type": "text/html", "content-security-policy": POLICY }).end(HOST);
+  res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Card</title><body></body>");
+});
+await new Promise((done) => site.listen(0, "127.0.0.1", done));
+const origin = `http://127.0.0.1:${site.address().port}`;
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Draws `own` on a card `width` wide in the app's `mode`, and answers its frame. */
+async function put(page, own, { mode = "dark", width = 354 } = {}) {
+  await page.goto(`${origin}/`);
+  await page.evaluate(
+    ([html, mode, ground, width]) =>
+      new Promise((done) => {
+        document.body.style.cssText = `margin:0;background:rgb(${ground})`;
+        const frame = document.createElement("iframe");
+        const channel = "0123456789abcdef01234567";
+        frame.setAttribute("sandbox", "allow-scripts allow-forms");
+        frame.style.cssText = `display:block;width:${width}px;height:560px;border:0;background:transparent;color-scheme:${mode}`;
+        frame.src = `/sandbox/frame.html#${channel}`;
+        window.addEventListener("message", (e) => {
+          if (e.data?.type === "pill-frame-ready") frame.contentWindow.postMessage({ type: "pill-frame-doc", channel, html }, "*");
+          else if (e.data?.pillCard === "size") setTimeout(done, 700);
+        });
+        document.body.append(frame);
+      }),
+    [handed(own), mode, CARD[mode].join(","), width],
+  );
+  return page.frames().find((f) => f !== page.mainFrame());
+}
+/** The colour drawn at a point of the page. */
+async function pixel(page, x, y) {
+  const png = (await page.screenshot({ clip: { x, y, width: 2, height: 2 } })).toString("base64");
+  return page.evaluate(async (png) => {
+    const at = document.createElement("canvas").getContext("2d");
+    const img = new Image();
+    img.src = `data:image/png;base64,${png}`;
+    await img.decode();
+    at.drawImage(img, 0, 0);
+    return [...at.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  }, png);
+}
+const lum = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((s, v, i) => s + v * [0.2126, 0.7152, 0.0722][i], 0);
+const contrast = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+const rgb = (s) => s.match(/[\d.]+/g).slice(0, 3).map(Number);
+
+const PLAN = `<body class="stack"><div><pill-figure currency="AED" value="446400"></pill-figure></div><pill-chart id="c"></pill-chart><pill-tabs options="One,Two,Three" value="1"></pill-tabs><label><input id="k" type="checkbox" checked>On</label><label><input id="o" type="radio">Off</label><script>c.series=[{name:'Paid',values:[0,10000,180000]},{name:'Grown',values:[0,500,-29310]}];c.labels=['2026','2031','2036']</script></body>`;
+const OWN = `<style>*{margin:0;padding:0;box-sizing:border-box}button{padding:12px 20px;border:1px solid red;border-radius:4px;background:rgb(0,90,0);width:100%;margin-top:9px}.qty{width:72px;border-radius:4px;padding:0 6px}.danger{background:rgb(200,0,0)}.link{color:rgb(1,2,3)}</style><body><pill-tabs id="t" options="One,Two,Three" value="1"></pill-tabs><input class="qty" id="q" type="number" value="4"><button class="danger" id="b">Delete</button><a class="link" id="a" href="#x">More</a><input id="plain"></body>`;
+const two = (a, b) => `<pill-figure currency="AED" value="${a}"></pill-figure>|<pill-figure currency="AED" value="${b}"></pill-figure>`.split("|");
+const [A, B] = two(446400, 98500);
+const PAIRS = {
+  columns: `<body><div style="display:grid;grid-template-columns:1fr 1fr;gap:12px"><div>${A}<p class="soft">a month</p></div><div>${B}<p class="soft">in all</p></div></div></body>`,
+  "even columns": `<body><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${A}${B}</div></body>`,
+  row: `<body class="stack"><div class="row">${A}${B}</div></body>`,
+  "row of two": `<body class="stack"><div class="row"><div>${A}<p class="soft">a month</p></div><div>${B}<p class="soft">in all</p></div></div></body>`,
+  "right to left": `<html dir="rtl"><body class="stack"><div class="row"><div>${A}</div><div>${B}</div></div></body></html>`,
+};
+
+let failed = 0;
+for (const [name, type] of [["chromium", chromium], ["webkit", webkit], ["firefox", firefox]]) {
+  const browser = await type.launch();
+  const context = await browser.newContext({ viewport: { width: 390, height: 600 } });
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+  const check = (ok, what) => {
+    if (!ok) failed++;
+    console.log(`${ok ? "PASS" : "FAIL"} ${name}: ${what}`);
+  };
+  const shot = (what) => process.env.CARDS_SHOTS && page.screenshot({ path: `${process.env.CARDS_SHOTS}/frame-${name}-${what}.png` });
+  try {
+    for (const mode of ["dark", "light"])
+      for (const device of ["dark", "light"]) {
+        await page.emulateMedia({ colorScheme: device });
+        const frame = await put(page, PLAN, { mode });
+        const ink = rgb(await frame.evaluate(() => getComputedStyle(document.body).color));
+        const ground = await pixel(page, 250, 24);
+        const near = ground.every((v, i) => Math.abs(v - CARD[mode][i]) <= 3);
+        check(near && contrast(ink, ground) >= 7, `app ${mode} on a ${device} device: the card shows through (${ground}), its words ${contrast(ink, ground).toFixed(1)}:1 on it`);
+        if (mode !== device) await shot(`app-${mode}-device-${device}`);
+      }
+
+    await page.emulateMedia({ colorScheme: "dark" });
+    let frame = await put(page, PLAN);
+    const plot = await frame.locator("pill-chart").boundingBox();
+    const svg = await frame.locator("pill-chart svg").boundingBox();
+    const ends = () => frame.evaluate(() => [...document.querySelectorAll("pill-chart .ends > span")].map((e) => e.textContent));
+    const rest = await ends();
+    await page.mouse.move(plot.x + plot.width / 2, svg.y + 40);
+    await page.mouse.down();
+    const held = await ends();
+    const faint = await frame.evaluate(() => { const s = getComputedStyle(document.querySelector("pill-chart svg")); return s.maskImage || s.webkitMaskImage; });
+    await sleep(250);
+    await shot("hand-on-chart");
+    await page.mouse.up();
+    check(JSON.stringify([rest, held, await ends()]) === JSON.stringify([["2026", "2036"], ["2031", "10,000500"], ["2026", "2036"]]), `a hand on the chart reads its values, and lets go of them (${JSON.stringify([rest, held])})`);
+    check(/gradient/.test(faint) && (await frame.locator("pill-chart").boundingBox()).height === plot.height, "what comes after is fainter, and nothing moves");
+    const tick = await frame.evaluate(() => { const of = (i) => { const e = document.getElementById(i); const s = getComputedStyle(e); return [e.offsetWidth, e.offsetHeight, s.borderTopLeftRadius, getComputedStyle(e, "::before").width]; }; return [of("k"), of("o")]; });
+    check(tick[0].join() === "20,20,999px,14px" && tick[1].slice(0, 3).join() === "20,20,999px", `a round tick (${tick})`);
+
+    frame = await put(page, OWN);
+    const own = () => frame.evaluate(() => { const of = (e) => getComputedStyle(e); const [q, b, a, plain] = ["q", "b", "a", "plain"].map((i) => document.getElementById(i)); const tab = document.querySelector("pill-tabs button"); const box = document.querySelector("pill-tabs").getBoundingClientRect(); return { field: [q.offsetWidth, of(q).borderTopLeftRadius, of(q).paddingLeft], button: of(b).backgroundColor, link: of(a).color, plain: [of(plain).borderTopLeftRadius, of(plain).paddingLeft], body: of(document.body).paddingLeft, tab: [of(tab).borderTopWidth, of(tab).backgroundColor, of(tab).marginTop, of(tab).borderTopLeftRadius], tabs: Math.round(box.height), inside: [...document.querySelectorAll("pill-tabs button")].every((e) => e.getBoundingClientRect().right <= box.right) }; });
+    let got = await own();
+    check(got.field.join() === "72,4px,6px" && got.link === "rgb(1, 2, 3)", `a page's class wins on its field and its link (${got.field}; ${got.link})`);
+    check(got.body === "18px" && got.plain.join() === "999px,14px", `its reset leaves the card's room and a plain field's (${got.body}; ${got.plain})`);
+    check(got.tab.join("|") === "0px|rgba(0, 0, 0, 0)|0px|999px" && got.tabs === 34 && got.inside, `its own buttons' look does not reach the tabs (${got.tab}, ${got.tabs}px)`);
+    await frame.locator("#b").hover();
+    await sleep(400);
+    got = await own();
+    check(got.button === "rgb(200, 0, 0)", `and its button keeps its colour under a mouse (${got.button})`);
+
+    for (const [what, html] of Object.entries(PAIRS)) {
+      frame = await put(page, html, { width: 390 });
+      const at = await frame.evaluate(() => ({ figures: [...document.querySelectorAll("pill-figure")].map((f) => { const l = f.firstElementChild.getBoundingClientRect(); const r = f.lastElementChild.getBoundingClientRect(); return { l: l.left, r: r.right, size: parseFloat(getComputedStyle(f).fontSize) }; }).sort((a, b) => a.l - b.l), wide: document.documentElement.scrollWidth, at: innerWidth }));
+      const [x, y] = at.figures;
+      check(x.r <= y.l && x.l >= 17.5 && y.r <= at.at - 17.5 && at.wide <= at.at && Math.min(x.size, y.size) >= 15, `two figures in ${what} at 390px: ${x.l.toFixed(0)} to ${x.r.toFixed(0)}, ${y.l.toFixed(0)} to ${y.r.toFixed(0)} of ${at.at}, at ${x.size.toFixed(1)} and ${y.size.toFixed(1)}px`);
+      if (what === "columns") await shot("two-figures");
+    }
+    frame = await put(page, `<body class="stack"><div><pill-figure id="f" currency="AED" value="446400"></pill-figure></div><table style="width:900px"><tr><td>wide</td></tr></table></body>`, { width: 390 });
+    check((await frame.evaluate(() => getComputedStyle(document.getElementById("f")).fontSize)) === "46px", "one alone is as large as ever, whatever else on the page is too wide");
+    check(errors.length === 0, `nothing thrown or refused (${errors.join("; ")})`);
+  } catch (e) {
+    check(false, String(e?.stack ?? e).slice(0, 600));
+  }
+  await browser.close();
+}
+site.close();
+console.log(failed ? `${failed} failed` : "card kit frame: all pass");
+process.exit(failed ? 1 : 0);

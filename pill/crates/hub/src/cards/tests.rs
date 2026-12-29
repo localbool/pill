@@ -1923,14 +1923,60 @@ async fn at_its_link_the_kit_goes_in_after_the_helper_and_into_no_other_page() {
     let (helper, kit) = (page.find("window.pillCard=").unwrap(), page.find(app::KIT).unwrap());
     assert!(helper < kit && kit < page.find("<title>Loan").unwrap(), "the helper, the kit, then the page's own");
     assert!(!page.contains("http-equiv"), "no second policy, which would stop the helper's post");
-    let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">\n";
+    let viewport = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n";
     assert_eq!(page.replacen(&format!("{viewport}{}", app::KIT), "", 1), bare, "and nothing else changed");
+    // The name a page is given where its own is kept back is not drawn as one.
+    assert!(app::KIT.contains(LOCKED_TITLE));
     // Locked, its form is Pill's own page and has none.
     c.password_hash = Some(secret::hash_password("hunter22".into()).await.unwrap());
     c.password_epoch = 1;
     cards.store.put(&c, None).unwrap();
     let form = text(&cards.serve(get(&c.token, "/")).await);
     assert!(form.contains(LOCKED_DESCRIPTION) && !form.contains("customElements"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The hub's tags go where the page's head is, found as a browser finds it:
+/// never in a comment, nor in a script's, a style's or a title's words, and
+/// a byte order mark does not hide the doctype. What the page was sent as is
+/// all there.
+#[tokio::test]
+async fn at_its_link_what_the_hub_puts_in_goes_in_the_pages_own_head() {
+    let (cards, _, dir) = open();
+    let own = "\n<head>\n";
+    for (n, (html, before, after)) in [
+        // Its own head, whatever stands before it.
+        ("<!doctype html><!-- <head> --><html lang=\"en\"><head><title>t</title></head></html>", "<!doctype html><!-- <head> --><html lang=\"en\"><head>\n", "<title>t</title></head></html>"),
+        ("<!--><!doctype html><!---><html data-a='<head>'>\n<HEAD class=\"a>b\"><title>t</title></HEAD></html>", "<!--><!doctype html><!---><html data-a='<head>'>\n<HEAD class=\"a>b\">\n", "<title>t</title></HEAD></html>"),
+        ("<!-- a --!><?xml version=\"1.0\"?><!DOCTYPE html><head></head><p>x</p>", "<!-- a --!><?xml version=\"1.0\"?><!DOCTYPE html><head>\n", "</head><p>x</p>"),
+        ("\u{feff}\u{feff}<!doctype html><html><head></head></html>", "<!doctype html><html><head>\n", "</head></html>"),
+        // None: one of ours after its doctype, never in what only names one.
+        ("\u{feff}<!doctype html><p>\u{feff}x</p>", format!("<!doctype html>{own}").as_str(), "<p>\u{feff}x</p>"),
+        ("<!-- c --><!doctype html><script>var a='<head>'</script>", format!("<!-- c --><!doctype html>{own}").as_str(), "<script>var a='<head>'</script>"),
+        ("<!doctype html><style>/* <head> */</style><title>a <head> b</title>", format!("<!doctype html>{own}").as_str(), "<style>/* <head> */</style><title>a <head> b</title>"),
+        ("<!doctype html><header>top</header>", format!("<!doctype html>{own}").as_str(), "<header>top</header>"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (at, kit) in [None, Some(CARD_KIT)].into_iter().enumerate() {
+            let c = with_page(&cards, (n * 2 + at) as u8 + 1, page_with(kit), "index", html).await;
+            let page = text(&cards.serve(get(&c.token, "/")).await);
+            assert!(page.starts_with(before) && page.ends_with(after), "{kit:?} {html}: {page}");
+            assert!(page[before.len()..].starts_with("<meta") || page[before.len()..].starts_with("<title"), "{html}");
+            assert_eq!(page.contains(app::KIT), kit.is_some());
+        }
+    }
+    // With no doctype a page with the kit is given one, as in the app; any other is drawn as it always was.
+    for (n, html) in ["<pill-figure value=\"1\"></pill-figure><table></table>", "<script>var a=\"<head>\"</script><p>x</p>", "<!-- never closed <head><p>x</p>", "<html><p>x</p></html>", ""].into_iter().enumerate() {
+        for (at, kit) in [None, Some(CARD_KIT)].into_iter().enumerate() {
+            let c = with_page(&cards, (n * 2 + at) as u8 + 21, page_with(kit), "index", html).await;
+            let page = text(&cards.serve(get(&c.token, "/")).await);
+            assert!(page.starts_with(if kit.is_some() { "<!doctype html><head>\n" } else { "<head>\n" }) && page.ends_with(&format!("</head>\n{html}")), "{kit:?} {html}: {page}");
+        }
+    }
+    let c = with_page(&cards, 41, page_with(Some(CARD_KIT)), "index", "<html><head><title>t</title></head></html>").await;
+    assert!(text(&cards.serve(get(&c.token, "/")).await).starts_with("<!doctype html><html><head>\n"));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1943,6 +1989,8 @@ fn the_kit_is_one_sheet_and_one_script_that_reach_nowhere() {
     let (css, js) = app::KIT.strip_prefix("<style>").unwrap().strip_suffix("</script>").unwrap().split_once("</style><script>").unwrap();
     for (name, part) in [("sheet", css), ("script", js)] {
         let lower = part.to_ascii_lowercase();
+        // The sheet's one picture, a tick, is in it.
+        let lower = lower.replace("url(\"data:image/svg+xml,", "");
         for never in ["</style", "</script", "<script", "<style", "<!--", "-->", "eval(", "function(\"", "import(", "fetch(", "xmlhttprequest", "sendbeacon", "websocket", "eventsource", "@import", "url(", "localstorage", "document.cookie", "postmessage"] {
             assert!(!lower.contains(never), "the {name} has `{never}`");
         }

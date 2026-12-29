@@ -2,7 +2,8 @@
 # The hub's cards through real pill.link relays in real Chromium, WebKit and
 # Firefox: builds the cards_browser_hub example (crates/hub/examples) and
 # runs scripts/cards-browser-check.mjs (Playwright) against it, a relay of it
-# behind a TLS proxy with a throwaway self-signed certificate (openssl).
+# behind a TLS proxy with a throwaway self-signed certificate (openssl). Then
+# scripts/card-kit-frame-check.mjs: Pill's card kit in the app's own frame.
 # Needs Node 22+. Installs Playwright (pinned: PLAYWRIGHT_VERSION, default
 # 1.66.1, i.e. Chromium 161, WebKit 27.2 and its Firefox) and its browsers
 # (PLAYWRIGHT_BROWSERS_PATH, default `<dir>/browsers`) into a Playwright
@@ -43,6 +44,10 @@ binary="$(cargo metadata --format-version 1 --no-deps | node -e 'let s="";proces
 # (the cards' unlock cookie is Secure; WebKit keeps it only over https).
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -addext subjectAltName=DNS:localhost -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-cp scripts/cards-browser-check.mjs "$pw/"
+cp scripts/cards-browser-check.mjs scripts/card-kit-frame-check.mjs "$pw/"
+pill="$PWD"
 cd "$pw"
-CARDS_TLS_CERT="$work/cert.pem" CARDS_TLS_KEY="$work/key.pem" node cards-browser-check.mjs "$binary"
+checked=0
+CARDS_TLS_CERT="$work/cert.pem" CARDS_TLS_KEY="$work/key.pem" node cards-browser-check.mjs "$binary" || checked=1
+node card-kit-frame-check.mjs "$pill" || checked=1
+exit "$checked"

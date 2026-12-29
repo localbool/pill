@@ -22,6 +22,7 @@ import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { emptyFrame, frameSrc, handDoc, heldHeight } from "../shell/sandboxFrame";
 import { onPark, useParked, whileShown } from "../thread/parked";
+import { afterPolicy, sansFont } from "../views/fonts";
 import { lineDown } from "../sync";
 import { Menu } from "../kit/Menu";
 import type { MenuLine } from "../kit/Menu";
@@ -448,9 +449,11 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
       setHeight(null);
     }
     drawn = m.page;
+    // A page dressed by the card kit has the app's typeface too, which it cannot fetch: given with it, after its policy.
+    const page = props.kit ? sansFont().then((rule) => afterPolicy(m.page, rule)) : m.page;
     // Held from when its page starts, not from when its frame is made: one out of view (`loading="lazy"`) starts only once
     // it is scrolled to.
-    unhand = handDoc(el, m.channel, m.page, window, () => {
+    unhand = handDoc(el, m.channel, page, window, () => {
       if (again) tall.hold();
       props.onLoad?.();
     });

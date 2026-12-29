@@ -233,10 +233,6 @@ html[data-mode="paper"] {
     min-height: 44px;
     padding: 0 12px;
   }
-  .iac-frame-more {
-    width: 44px;
-    height: 44px;
-  }
 }
 
 /* ---- a mini-app's frame, a website's: from edge to edge on the card's own tone, no box in the box ---- */
@@ -277,6 +273,13 @@ html[data-mode="paper"] {
 }
 .iac-frame .iac-frame-more {
   color: #ffffff;
+}
+/* Under a finger, after the size it is by a mouse: before it, that one won. */
+@media (pointer: coarse) {
+  .iac-frame-more {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 /* ---- a preview's own file, picture and table ---- */
