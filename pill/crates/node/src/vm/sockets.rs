@@ -189,13 +189,14 @@ impl Sockets {
     }
 
     /// Takes away what is left of VMs that are no more, as a node ended before
-    /// it had: every VM's folder here whose own is not in the node's data, or of
-    /// which nothing is kept there ([`super::image::meta_path`]: its own would not
-    /// go yet). The ids of those that would not go yet. What has no VM's name
-    /// (`desktop.ini`) is not one's, and stays.
+    /// it had: every VM's folder here of which nothing is kept in the node's data
+    /// ([`super::image::meta_path`]), whether or not its own would go yet. One that is
+    /// kept, and has no folder there, is on a disk that is away. The ids of those
+    /// that would not go yet, of which only these folders are to go later: the disk
+    /// that what is kept is on may be away too. What has no VM's name (`desktop.ini`)
+    /// is not one's, and stays.
     pub fn sweep(&self) -> Vec<String> {
         let Some(short) = self.standing() else { return Vec::new() };
-        let instances = super::image::instances_dir(&self.data);
         let mut orphans = std::collections::BTreeSet::new();
         for (role, _) in EACH_VMS {
             let role = short.join(role);
@@ -205,9 +206,7 @@ impl Sockets {
             for entry in std::fs::read_dir(&role).into_iter().flatten().flatten() {
                 let name = entry.file_name();
                 let Some(id) = name.to_str().filter(|name| only_a_name(name).is_ok()) else { continue };
-                // One that cannot be looked at may well be there.
-                let no_folder = std::fs::symlink_metadata(instances.join(id)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
-                if no_folder || super::image::is_forgotten(&self.data, id) {
+                if super::image::is_forgotten(&self.data, id) {
                     orphans.insert(id.to_owned());
                 }
             }
@@ -919,6 +918,75 @@ mod manager_tests {
         vm.unremoved.leave(["vm-gone".into()]);
         vm.remove_leftovers();
         assert!(there("vm-lives") && !there("vm-gone") && vm.unremoved.ids().is_empty());
+    }
+
+    /// VM `vm-away`, kept, with its folder and its sockets'.
+    fn one_to_go_away(deep: &Deep) -> (Sockets, [PathBuf; 2]) {
+        let sockets = Sockets::of(&deep.data);
+        sockets.make_for("vm-away", true).unwrap();
+        let folder = image::instances_dir(&deep.data).join("vm-away");
+        std::fs::create_dir_all(&folder).unwrap();
+        image::write_meta(&deep.data, "vm-away", format!(r#"{{"id":"vm-away","key":"{KEY}","folder":"/x","started_at":0}}"#).as_bytes()).unwrap();
+        (sockets, [folder, image::meta_path(&deep.data, "vm-away")])
+    }
+
+    /// A VM whose folder is on a disk that is away as the node starts is one still, and
+    /// has its sockets' folders.
+    #[test]
+    fn a_vm_whose_folder_is_away_keeps_its_sockets() {
+        let deep = Deep::new();
+        let (sockets, _) = one_to_go_away(&deep);
+        let (instances, away) = (image::instances_dir(&deep.data), deep.at.join("away"));
+        std::fs::rename(&instances, &away).unwrap();
+        let vm = manager(&deep.data, Arc::default());
+        assert!(vm.id_for(KEY).is_none() && vm.unswept.lock().unwrap().is_empty() && vm.unremoved.ids().is_empty());
+        assert!(all_there(&sockets, "vm-away"));
+        std::fs::rename(&away, &instances).unwrap();
+        assert_eq!(manager(&deep.data, Arc::default()).id_for(KEY).as_deref(), Some("vm-away"));
+    }
+
+    fn all_there(sockets: &Sockets, id: &str) -> bool {
+        [sockets.guest(id), sockets.net(id), sockets.egress(id)].iter().all(|socket| socket.parent().unwrap().exists())
+    }
+
+    /// Of one whose sockets' folders are swept later those alone go: what is kept of it,
+    /// away with its folder as the node started, may be there again by then.
+    #[test]
+    fn what_is_swept_later_is_the_sockets_alone() {
+        let deep = Deep::new();
+        let (sockets, kept) = one_to_go_away(&deep);
+        let vm = manager(&deep.data, Arc::default());
+        vm.unswept.lock().unwrap().push("vm-away".into());
+        vm.remove_leftovers();
+        assert!(!sockets.net("vm-away").parent().unwrap().exists() && vm.unswept.lock().unwrap().is_empty());
+        assert!(kept.iter().all(|at| at.exists()));
+    }
+
+    /// So it is where all that is kept of the VMs is away as the node starts, and the
+    /// sockets' folders would not go then.
+    #[test]
+    fn a_vm_away_whose_sockets_would_not_go_is_there_again_with_its_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let deep = Deep::new();
+        let (sockets, kept) = one_to_go_away(&deep);
+        let (at, away) = (deep.data.join("vm"), deep.at.join("away"));
+        std::fs::rename(&at, &away).unwrap();
+        let role = sockets.guest("vm-away").parent().unwrap().parent().unwrap().to_owned();
+        let writable = |mode| std::fs::set_permissions(&role, std::fs::Permissions::from_mode(mode)).unwrap();
+        writable(0o500);
+        if std::fs::write(role.join("probe"), "").is_ok() {
+            eprintln!("not looked at: root removes it all the same");
+            return;
+        }
+        let vm = manager(&deep.data, Arc::default());
+        assert_eq!(*vm.unswept.lock().unwrap(), ["vm-away"]);
+        writable(0o700);
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::rename(&away, &at).unwrap();
+        vm.remove_leftovers();
+        assert!(!role.join("vm-away").exists() && vm.unswept.lock().unwrap().is_empty());
+        assert!(kept.iter().all(|at| at.exists()));
+        assert_eq!(manager(&deep.data, Arc::default()).id_for(KEY).as_deref(), Some("vm-away"));
     }
 
     /// A VM is the one what is kept of it is named by, whatever that says: the
