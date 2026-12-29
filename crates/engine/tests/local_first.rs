@@ -34,17 +34,60 @@ fn config(
     }
 }
 
-async fn rejecting_edge() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+/// What a [`rejecting_edge`] was asked: derefs to the count of requests read
+/// so far.
+struct EdgeRequests {
+    addr: std::net::SocketAddr,
+    seen: AtomicUsize,
+    /// Connections accepted whose request is not read and counted yet.
+    unread: AtomicUsize,
+}
+
+impl std::ops::Deref for EdgeRequests {
+    type Target = AtomicUsize;
+
+    fn deref(&self) -> &AtomicUsize {
+        &self.seen
+    }
+}
+
+impl EdgeRequests {
+    /// The count once every connection made before this call is in it. A
+    /// client that has just stopped can leave some unread, or not accepted
+    /// yet; they are its past, not new traffic.
+    async fn settled(&self) -> usize {
+        // Connections are accepted in order, so an answer to this one means
+        // the earlier ones were accepted. A `HEAD /` is not counted.
+        let mut probe = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+        probe.write_all(b"HEAD / HTTP/1.1\r\n\r\n").await.unwrap();
+        let mut answer = Vec::new();
+        probe.read_to_end(&mut answer).await.unwrap();
+        assert!(!answer.is_empty(), "the edge is gone");
+        wait_until(
+            || self.unread.load(Ordering::SeqCst) == 0,
+            "an edge connection never sent its request",
+        )
+        .await;
+        self.seen.load(Ordering::SeqCst)
+    }
+}
+
+async fn rejecting_edge() -> (String, Arc<EdgeRequests>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let requests = Arc::new(AtomicUsize::new(0));
-    let seen = requests.clone();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(EdgeRequests {
+        addr,
+        seen: AtomicUsize::new(0),
+        unread: AtomicUsize::new(0),
+    });
+    let edge = requests.clone();
     let task = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            let seen = seen.clone();
+            let edge = edge.clone();
+            edge.unread.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(async move {
                 let mut request = [0u8; 4096];
                 let n = stream.read(&mut request).await.unwrap_or(0);
@@ -52,8 +95,9 @@ async fn rejecting_edge() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<
                 // localhost (seen from the Zeron engine already running on a
                 // developer's Mac), not a request to the edge.
                 if !request[..n].starts_with(b"HEAD / ") {
-                    seen.fetch_add(1, Ordering::SeqCst);
+                    edge.seen.fetch_add(1, Ordering::SeqCst);
                 }
+                edge.unread.fetch_sub(1, Ordering::SeqCst);
                 let body = r#"{"error":"revoked"}"#;
                 let response = format!(
                     "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -63,7 +107,7 @@ async fn rejecting_edge() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<
             });
         }
     });
-    (format!("http://127.0.0.1:{port}"), requests, task)
+    (format!("http://{addr}"), requests, task)
 }
 
 struct DaemonEdge {
@@ -388,7 +432,7 @@ async fn local_runtime_checks_public_releases_without_starting_edge_links() {
     assert!(runtime.core().links().is_none());
 
     runtime.shutdown().await;
-    let stopped_at = requests.load(Ordering::SeqCst);
+    let stopped_at = requests.settled().await;
     updater.check_now();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(requests.load(Ordering::SeqCst), stopped_at);
@@ -782,7 +826,7 @@ async fn online_runtime_shutdown_stops_edge_workers_and_retires_the_graph() {
     tokio::time::timeout(std::time::Duration::from_secs(30), runtime.shutdown())
         .await
         .expect("shutdown never returned — an Edge worker did not join");
-    let after = requests.load(Ordering::SeqCst);
+    let after = requests.settled().await;
     drop(runtime);
 
     wait_until(
