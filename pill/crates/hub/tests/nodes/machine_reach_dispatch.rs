@@ -530,6 +530,36 @@ async fn pooled_with(scratch: &Scratch, env: &[(&str, &str)]) -> Pooled {
     Pooled { hub, client, laptop, at_laptop, pool, sandbox, sandbox_key, on_pool }
 }
 
+/// A routine's turn the hub refuses to place where it inherits its target
+/// from (where new runs start), the sandbox provider narrowed since to work
+/// the routine's is not, fails its run, for good and at once; its run says so
+/// by no name, to the member as to any thread, while the turn's own thread is
+/// told which it is. (A machine narrowed so takes no turn at all: it waits.)
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_turn_refused_where_it_inherits_is_named_nowhere_on_its_run() {
+    let scratch = Scratch::new("machine-reach-routine");
+    let Pooled { hub: _hub, mut client, pool, on_pool: _on_pool, .. } = pooled(&scratch).await;
+    let theirs = client.created("project.create", json!({ "name": "Theirs" }));
+    let only = json!({ "projects": { "kind": "only", "projects": [theirs] }, "threads": { "kind": "none" } });
+    client.done("workspace.set_target", json!({ "target": format!("sandbox:{pool}") }));
+    let thread = client.created("thread.create", json!({ "title": "Nightly", "harness": "a-harness" }));
+    let does = json!({ "kind": "turn", "text": "Look over the night.", "to": { "kind": "thread", "thread": thread } });
+    let routine = client.created("routine.create", json!({ "scope": { "kind": "workspace" }, "name": "Night sweep", "when": { "kind": "manual" }, "does": does }));
+    client.done("reach.set", json!({ "target": { "kind": "sandbox_provider", "provider": pool }, "reach": only, "force": true }));
+    client.done("routine.run_now", json!({ "routine": routine }));
+    let (_, error) = failed_turn(&mut client, &thread);
+    assert!(error.contains("Pool does not reach this work"), "the premise: refused at placement, by name: {error:?}");
+    let run = wait("the run to fail", QUICK, || {
+        let rows = client.get("rows", json!({ "kind": "run" }));
+        let run = rows.as_array()?.iter().map(|row| row["row"].clone()).find(|row| row["routine"] == json!(routine))?;
+        (run["result"] == "failed").then_some(run)
+    });
+    assert_eq!(run["outcome"]["stage"], "turn", "{run}");
+    assert!(run["error"].as_str().is_some_and(|why| why.starts_with("its turn failed: ")) && run["error"] == run["outcome"]["message"], "{run}");
+    assert!(!run.to_string().contains("Pool") && !run.to_string().contains(&pool), "{run}");
+}
+
 /// `project` moves into a sealed compartment the laptop's place reaches:
 /// that compartment.
 #[cfg(unix)]

@@ -11571,7 +11571,10 @@ fn refused_notice(alone: bool, setting: &str, restart: bool, detail: String) -> 
 /// attached (what its key or plugin said when tried may name what the
 /// thread never sees), or an integration connected (a plugin of the
 /// owner's under its id, on a machine the thread may not see, no longer
-/// passes its checks). The hub's door no longer weighs a thread's against
+/// passes its checks), or an account or an API provider removed (what still
+/// needs it is listed across every wall, as the record lists it to the
+/// member: `setting::lists_its_uses`, whose other settings the record makes
+/// itself and words for a thread). The hub's door no longer weighs a thread's against
 /// what it does not see (P2-3), so his yes is where it is weighed.
 fn refusal_told_member_alone(command: &Command) -> bool {
     matches!(
@@ -11583,6 +11586,8 @@ fn refusal_told_member_alone(command: &Command) -> bool {
             | Command::SandboxProviderUpdate(_)
             | Command::PluginAttach(_)
             | Command::IntegrationConnect(_)
+            | Command::AccountRemove(_)
+            | Command::ApiProviderRemove(_)
     )
 }
 
@@ -13406,6 +13411,37 @@ mod senders {
         assert_eq!(thread_names_key(&update(Some(" other-key "))), Some("other-key"));
         assert_eq!(thread_names_key(&update(Some(" "))), None);
         assert_eq!(thread_names_key(&update(None)), None);
+    }
+
+    /// Each setting whose refusal lists what still uses the row, across every
+    /// wall (the record's `setting::lists_its_uses`): one the hub finishes on
+    /// the member's yes is refused to him alone, since the record words a
+    /// refusal for the thread that asked only of those it makes itself.
+    #[test]
+    fn a_removal_the_hub_finishes_tells_what_uses_the_row_to_the_member_alone() {
+        const ID: &str = "01JD0000000000000000000001";
+        let cmd = |name: &str, args: serde_json::Value| -> Command { serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap_or_else(|err| panic!("{name}: {err}")) };
+        let mut finished = Vec::new();
+        for (name, args) in [
+            ("account.remove", serde_json::json!({ "account": "k" })),
+            ("api_provider.remove", serde_json::json!({ "name": "k" })),
+            ("provider.remove", serde_json::json!({ "name": "k" })),
+            ("git_account.remove", serde_json::json!({ "git_account": format!("gac_{ID}") })),
+            ("connection.remove", serde_json::json!({ "connection": format!("con_{ID}") })),
+            ("channel.remove", serde_json::json!({ "channel": "k" })),
+            ("plugin.remove", serde_json::json!({ "plugin": "k" })),
+            ("harness.remove", serde_json::json!({ "harness": "k" })),
+            ("place.remove", serde_json::json!({ "place": format!("plc_{ID}") })),
+            ("place.update", serde_json::json!({ "place": format!("plc_{ID}"), "kind": "hub" })),
+            ("resource.remove", serde_json::json!({ "resource": format!("res_{ID}") })),
+        ] {
+            let command = cmd(name, args);
+            if pill_proto::hub_finishes(&command) {
+                assert!(refusal_told_member_alone(&command), "{name}");
+                finished.push(name);
+            }
+        }
+        assert_eq!(finished, ["account.remove", "api_provider.remove"]);
     }
 
     /// `ask_01MA8G858GHX8Q9TQ8BEVZSFJQ`: the key a thread's sandbox provider
