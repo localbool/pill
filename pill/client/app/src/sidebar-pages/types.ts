@@ -352,7 +352,7 @@ export interface HostApi {
    */
   clipboard?: { write(text: string): Promise<boolean> | boolean };
   /** `anchor`: the box it opens under, never an element. Left out or null, the app's sheet. */
-  menu?(items: MenuItem[], anchor?: MenuAnchor | null): Promise<string | null> | string | null;
+  menu?(items: MenuLine[], anchor?: MenuAnchor | null): Promise<string | null> | string | null;
   confirm?(opts: ConfirmOpts): Promise<boolean> | boolean;
   select?(opts: SelectOpts): Promise<unknown> | unknown;
   toast?(message: string, action?: { label: string }): Promise<unknown> | unknown;

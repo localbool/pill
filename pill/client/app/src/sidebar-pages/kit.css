@@ -874,6 +874,8 @@ html[data-pointer="coarse"] .u-file-h, html[data-frame="phone"] .u-file-h { min-
 /* What is not seen in a patch, or moves what is, by its name (ui.ts `write`): quiet, on a step of its own so it reads the
    same on any line, and never taken for code that says as much. Its ends stay its own whichever way the words by it read. */
 html[data-kit="3"] :is(.u-ln, .u-hunk, .u-file-p) [data-unseen] { direction: ltr; unicode-bidi: isolate; margin-inline: 1px; padding-inline: 3px; border-radius: 3px; background: var(--u-step); color: var(--u-text-2); font-size: 11px; font-weight: 400; line-height: 1; white-space: nowrap; }
+/* A file's heading pointed at or in focus is on that step itself: the name goes back to the panel's, the same step apart. */
+html[data-kit="3"] .u-file-h:is(:hover, :focus-visible) [data-unseen] { background: var(--u-panel); }
 .u-hunk { padding: 4px 12px 4px calc(13ch); color: var(--u-text-2); font: 400 12px/20px var(--u-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .u-patch[data-view="split"] .u-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .u-patch[data-view="split"] .u-ln { grid-template-columns: 5ch 3ch minmax(0, 1fr); }

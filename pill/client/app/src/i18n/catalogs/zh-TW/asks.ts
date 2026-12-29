@@ -762,7 +762,7 @@ export const asks: Translated<typeof en> = {
   "rb.notAvailable": "無法使用。",
   "rb.noView": "無法在此顯示該檢視。",
   "rb.diffLayout": "Diff 版面",
-  "rb.unified": "合併",
+  "rb.unified": "合併顯示",
   "rb.split": "並排",
   "rb.noteLine": "對某一行註解",
   "rb.line": "行",

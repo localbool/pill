@@ -1029,25 +1029,25 @@ fn record_rows_said() -> String {
 /// How to compose a View on kit 3, said in [`GUIDE`] before any signature;
 /// then [`GUIDE_SKELETON`].
 const GUIDE_COMPOSE: &str = r#"## Compose (kit 3)
-Decide what the member does here, then take the shape that fits. Never open with a row of number cards.
+Take the shape that fits what the member does here. Never open with a row of number cards.
 - **Workbench**: many things, one open at a time (pull requests, tickets, leads, runs): `<main class="u-page u-wb">`, a `groupedList`, a detail with `tabs`, `layout: "full"`. When unsure, this.
 - **Ledger**: rows compared by their columns (invoices, assets): `filterBar` and `dataGrid`, `layout: "full"`.
-- **Board**: things that move through stages: `kanban`, `layout: "full"`.
-- **Readout**: a few numbers watched over time: one chart over the table it comes from, `layout: "wide"`.
-- **Log**: something written every day: a short form over its last entries, `layout: "reading"`.
+- **Board**: things moving through stages: `kanban`, `layout: "full"`.
+- **Readout**: a few numbers watched over time: one chart over its table, `layout: "wide"`.
+- **Log**: something written daily: a short form over its last entries, `layout: "reading"`.
 
 What makes it look native:
-1. Group by what to do next: `Needs attention` first, what is done last.
+1. Group by what to do next: `Needs attention` first, done last.
 2. A row is an icon in its tone, a title, and one line of facts (`web#203 · 1 check failed · +123 −12`). That line never repeats the group's name. A short time ends it (`pill.ui.ago`).
 3. A hue is a meaning, always beside an icon or a word: `data-tone="ok|warn|fault|info|merged|muted"`. What is fine stays plain; colour what needs a look. An ink is for words and icons, a ground takes its `--u-tint-…`.
 4. Counts and labels, never a sentence: `3 failed · 12 passed`.
-5. One strong button (`.pri`) at most, for the next thing to do. The rest are plain, or icon buttons (`.u-ib`) in a bar.
-6. No cards round a list, a pane or a section: space and one hairline part them. The app's bar says the View's name; you never do.
+5. One strong button (`.pri`) at most, for what to do next. The rest are plain, or icon buttons (`.u-ib`) in a bar.
+6. No cards round a list, a pane or a section: space and one hairline part them. The app's bar says the View's name.
 7. Draw empty, loading and failed too: `.u-empty` with the one thing to do, `.u-sk`, `.u-fail` with Try again.
 8. Look at it 1440, 834 and 390 wide, in Dark and Light.
 
 ### A workbench to start from
-Publish it as it is (`layout: "full"`) and it works, over the project's items. Then change the rows, the groups and the tabs to the member's own. On Home, name a `project` in its feed's `filter`, or it spans them all.
+Publish it as it is (`layout: "full"`): it works over the project's items. Then make the rows, groups and tabs the member's own. On Home, name a `project` in its feed's `filter`, or it spans them all.
 "#;
 
 /// The workbench the guide gives to start from: it is published as it is,
@@ -1150,11 +1150,11 @@ Loaded for you; never link a stylesheet or a font. Colors, type, sizes and radii
 - Type and radii: `--u-sans` (Instrument Sans), `--u-mono` (JetBrains Mono), `--u-r`, `--u-r-s`, `--u-r-pill`. A radius is one of those, or 0, 6px, 8px, 12px, 16px, 999px, 9999px or 50%.
 - Primitives: `.u-page`, `.u-row` (a list row), `.u-btn` with `.pri` (or `data-kind="pri"`), `.quiet` or `.danger`, `.u-input`, `.u-seg` (a segmented switch), tables with `data-prio="1|2|3"` on cells (lower priorities collapse on narrow frames), `.u-num` (tabular mono, right-aligned, true minus, never red or green), `.u-chip` (text only), `.u-empty`, `.u-sk` (skeleton), `.u-actionbar`, and `<pill-icon name="…">` with the icon names below.
 {{2}}- Helpers: `pill.ui.virtualTable(el, { columns, rows, render?, onRow?, overscan?, label? })` for long tables; `pill.ui.num(value, opts?)` to format a number; `pill.ui.kanban(root, { onMove })`, desktop columns and a phone `.u-seg`, with `.moveTo(cardId)` for a keyboard or menu move. Kit 2: `pill.ui.filterBar(el, { label, tabs, count, onChange })` (search, state tabs, live count, Clear), `pill.ui.dataGrid(el, { label, columns, rows, selected, onSelect })` (one Tab stop, arrows, Enter; phone row cards), `pill.ui.splitPane(el, { label })` over a `.u-split-list` and a `.u-split-detail` (an adjustable separator; a phone shows one, with Back), `pill.ui.diffViewer(el, { label, before, after })` (escaped, Removed and Added said in words) and `pill.ui.timeline(el, { label, events })`.
-{{/2}}{{3}}- Workbench: `.u-wb` on the page; a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib` (an icon button), `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
+{{/2}}{{3}}- Workbench: `.u-wb` on the page; a `.u-pane` is `.u-bar`s over one `.u-pane-body` (`data-pad` insets words). In a bar: `.u-bar-t` (the title), `.u-grow` (the room), `.u-ib`, `.u-bar-back` (Back, shown while one pane is). `data-foot` puts a bar's `.u-acts` at a phone's foot.
 - Parts: `.u-tone[data-tone]` (a word), `.u-chip[data-tone]` (`data-tint`: on its tint, two at most in a header), `.u-diffstat` (a `.u-add` and a `.u-del`), `.u-tally` (counts, worst first, a `.u-sep` between), `.u-isec` (a section: `.u-isec-h`, `.u-isec-t`), `.u-avatar`, `.u-ago`, `.u-prose` (words to read), `.u-insp-kv` (a `dl` of facts), `.u-dim`.
 - Icons: a `<pill-icon>` takes the 54 in `kit_icons` too; a View's own `icon` never does. `data-tone` inks it, `data-spin` turns a `loader`, `size="14"` sits beside words, `label` says it aloud unless its word stands by. One sign a state: `check-circle` passed, `alert-circle` failed, `loader` running, `clock` queued, `pause` waiting, `skip` skipped, `git-pr-draft` draft, `git-merge` merged, `git-pr-closed` closed.
-- Helpers, on `pill.ui`, signed below: `splitPane` over a `.u-split-list` and a `.u-split-detail`; kit 3's `groupedList` (rows in groups), `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago`.
-- **Kit 3 only**: every tint and `data-tint`, `data-spin`, the inks above but `--u-ok` and `--u-fault`, every `data-tone` but `fault`, `kit_icons`, those seven helpers, a menu's `anchor` and `"-"`, and the Workbench and Parts classes but `.u-grow`, `.u-chip` and `.u-insp-kv`. Using one stamps `kit_version: 3`: an older app stops opening it.
+- Helpers, on `pill.ui`, signed below: `num`, `virtualTable`, `kanban`, `filterBar`, `dataGrid`, `diffViewer`, `timeline`; `splitPane` over a `.u-split-list` and a `.u-split-detail`; kit 3's `groupedList` (rows in groups), `tabs`, `splitButton`, `checksLedger`, `agentActivity`, `patchViewer`, `ago`.
+- **Kit 3 only**: every tint and `data-tint`, `data-spin`, the inks above but `--u-ok` and `--u-fault`, every `data-tone` but `fault`, `kit_icons`, kit 3's seven helpers, a menu's `anchor` and `"-"`, and the Workbench and Parts classes but `.u-grow`, `.u-chip` and `.u-insp-kv`. Using one stamps `kit_version: 3`: an older app stops opening it.
 {{/3}}- No orange anywhere (it is the pill.dev logo's alone), no emoji.
 
 ## pill.charts (colorless)
@@ -1441,11 +1441,16 @@ mod tests {
         // stamp itself, so an edit to a kit 2 View can keep off it.
         let only = taught.lines().find(|line| line.starts_with("- **Kit 3 only**: ")).expect("what is kit 3's alone");
         assert!(only.contains("`kit_version: 3`") && only.contains("an older app stops opening it"), "{only}");
-        assert!(only.contains("those seven helpers") && KIT3_HELPERS.len() == 7, "{only}");
+        assert!(only.contains("kit 3's seven helpers") && KIT3_HELPERS.len() == 7, "{only}");
         let named = taught.lines().find(|line| line.starts_with("- Helpers, on `pill.ui`")).expect("the helpers");
         let helpers = named.split_once("kit 3's ").expect("kit 3's last").1;
         for helper in KIT3_HELPERS {
             assert!(helpers.contains(&format!("`{helper}`")), "{helper}");
+        }
+        // Kit 2's are named beside them, so the line is all a View is taught.
+        let ui = crate::sidebar_page_lint::KIT_API.iter().find(|(name, _)| *name == "ui").expect("pill.ui").1;
+        for helper in ui.iter().filter(|helper| !matches!(**helper, "windowOf" | "shownColumns")) {
+            assert!(named.contains(&format!("`{helper}`")), "{helper}");
         }
         let needs = |html: &str| crate::sidebar_page_lint::kit_needed(html, 3);
         for (kept, page) in [

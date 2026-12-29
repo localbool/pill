@@ -2405,12 +2405,17 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
   };
 
   /**
-   * What a patch may hold that is not seen, or moves what is: a carriage return and the two separators some languages end a
-   * line at (`// note` + U+2028 + `run()` runs), and the marks that set which way words read (U+202E draws code in another
-   * order than it runs in). Each is drawn as its name, in ASCII: a mark for one is a box where no font has it.
+   * What a patch may hold that is not seen, or moves what is, and these alone: every control character but a tab and a line
+   * feed (a carriage return ends a line for some languages); the two separators that do too (`// note` + U+2028 + `run()`
+   * runs); the marks that set which way words read (U+202E draws code in another order than it runs in); what has no width
+   * (a soft hyphen, U+200B to U+200D, U+2060, U+FEFF) and the Hangul fillers, which a name in code may be made of; a
+   * variation selector 16; and the tag characters, which can spell out words. A joiner between two emoji, and the selector
+   * after one or in a keycap, are part of what is seen, and stay. Each is drawn as its name, in ASCII: a mark for one is a
+   * box where no font has it.
    */
-  const UNSEEN = /[\r\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
-  const nameOf = (c: string) => (c === "\r" ? "<CR>" : `<U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+  const UNSEEN =
+    /[\0-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u115f\u1160\u200b\u200c\u200e\u200f\u2028-\u202e\u2060\u2066-\u2069\u3164\ufeff\uffa0\u{e0000}-\u{e007f}]|\u200d(?!\p{Extended_Pictographic})|(?<!\p{Extended_Pictographic}[\ufe0f\p{Emoji_Modifier}]?)\u200d|(?<!\p{Extended_Pictographic}|[\d#*](?=\ufe0f\u20e3))\ufe0f/gu;
+  const nameOf = (c: string) => (c === "\r" ? "<CR>" : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}>`);
   /** `text` with each of those named in words alone, for where there is no element to draw one in. */
   const named = (text: string) => text.replace(UNSEEN, nameOf);
   /** `text` put at the end of `el`, each of those as its name in a span of its own (`data-unseen`), told from code that says so. */
@@ -2420,10 +2425,19 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
       const mark = make(el.ownerDocument, "span", undefined, nameOf(m[0]));
       mark.setAttribute("data-unseen", "");
       el.append(text.slice(from, m.index), mark);
-      from = m.index + 1;
+      from = m.index + m[0].length;
     }
     el.append(text.slice(from));
     return el;
+  };
+  /** `text` without the spaces and tabs at its ends, and nothing else of it: what else is not seen there is named. */
+  const trimmed = (text: string) => {
+    const gap = (i: number) => text[i] === " " || text[i] === "\t";
+    let from = 0;
+    let to = text.length;
+    while (from < to && gap(from)) from++;
+    while (to > from && gap(to - 1)) to--;
+    return text.slice(from, to);
   };
   type PatchLine = { k: "hunk" | "add" | "del" | "same"; a?: number; b?: number; t: string };
   /** A file's hunks as Git gives them, line by line. A header's own words (`diff --git`, `\ No newline…`) are none. */
@@ -2443,7 +2457,7 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
         a = Number(m[1]);
         b = Number(m[2]);
         inside = true;
-        out.push({ k: "hunk", t: m[3]!.replace(/^[ \t]+|[ \t]+$/g, "") || `${K.line} ${b}` });
+        out.push({ k: "hunk", t: trimmed(m[3]!) || `${K.line} ${b}` });
       } else if (!inside) continue;
       else if (l[0] === "+") out.push({ k: "add", b: b++, t: l.slice(1) });
       else if (l[0] === "-") out.push({ k: "del", a: a++, t: l.slice(1) });
@@ -2454,18 +2468,22 @@ export function makeUi3(base: Ui, words?: Partial<UiWords & Kit3Words> | null): 
   };
   /**
    * `said` cut in three, what differs from `than` in the middle, widened to whole words; null where too little is shared to
-   * say. Told apart character by character, never by half of one (an emoji and a rare Han are two units each).
+   * say. Told apart character by character, never by half of one (an emoji and a rare Han are two units each), nor by part
+   * of an emoji put together of several (a family, a skin tone, a keycap).
    */
   const changedIn = (said: string, than: string): [string, string, string] | null => {
     const word = /[\p{L}\p{M}\p{N}_]/u;
+    const joined = /[\u200d\ufe0f\u20e3\p{Emoji_Modifier}]/u;
+    /** Whether what is before `at` and what is there are one: of a word, or of an emoji. */
+    const holds = (at: number) => at > 0 && at < t.length && ((word.test(t[at - 1]!) && word.test(t[at]!)) || joined.test(t[at]!) || t[at - 1] === "\u200d");
     const t = Array.from(said);
     const other = Array.from(than);
     let i = 0;
     while (i < t.length && i < other.length && t[i] === other[i]) i++;
     let j = 0;
     while (j < t.length - i && j < other.length - i && t[t.length - 1 - j] === other[other.length - 1 - j]) j++;
-    while (i > 0 && word.test(t[i - 1]!) && word.test(t[i] ?? "")) i--;
-    while (j > 0 && word.test(t[t.length - j]!) && word.test(t[t.length - j - 1] ?? "")) j--;
+    while (holds(i)) i--;
+    while (holds(t.length - j)) j--;
     return i + j < Math.max(t.length, other.length) * 0.4 || i + j >= t.length ? null : [t.slice(0, i).join(""), t.slice(i, t.length - j).join(""), t.slice(t.length - j).join("")];
   };
 

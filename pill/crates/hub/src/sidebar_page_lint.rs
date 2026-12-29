@@ -1157,6 +1157,52 @@ fn string_end(bytes: &[u8], at: usize, stop: usize) -> usize {
     stop
 }
 
+/// The comments a script holds, in order, each by where it ends (its line's
+/// spaces at the end left out) and where it starts: one look at the whole
+/// text, its strings passed over. A string is taken to end with its line at
+/// the latest, so an apostrophe in a page's words hides no more than the rest
+/// of its line; the `//` of an address is none.
+fn comments_of(html: &str) -> Vec<(usize, usize)> {
+    let bytes = html.as_bytes();
+    let mut found = Vec::new();
+    let (mut i, mut eol, mut closes) = (0, None, true);
+    while i < bytes.len() {
+        let end = match eol {
+            Some(end) if i <= end => end,
+            _ => bytes[i..].iter().position(|b| *b == b'\n').map_or(bytes.len(), |at| i + at),
+        };
+        eol = Some(end);
+        let next = bytes.get(i + 1);
+        if is_quote(bytes.get(i)) {
+            i = string_end(bytes, i, end);
+        } else if bytes[i] == b'\\' {
+            i += 2;
+        } else if bytes[i] == b'/' && next == Some(&b'/') && !bytes[..i].ends_with(b":") {
+            found.push((back(bytes, end), i));
+            i = end;
+        } else if closes && bytes[i] == b'/' && next == Some(&b'*') {
+            let close = bytes[i + 2..].windows(2).position(|two| two == b"*/").map(|at| i + at + 4);
+            closes = close.is_some();
+            found.extend(close.map(|close| (close, i)));
+            i = close.unwrap_or(i + 2);
+        } else {
+            i += 1;
+        }
+    }
+    found
+}
+
+/// Back over the whitespace and the `comments` before `i`.
+fn behind(bytes: &[u8], comments: &[(usize, usize)], mut i: usize) -> usize {
+    loop {
+        let at = back(bytes, i);
+        match comments.binary_search_by_key(&at, |(end, _)| *end) {
+            Ok(found) => i = comments[found].1,
+            Err(_) => return at,
+        }
+    }
+}
+
 /// Where the script expression from `from` ends, and whether that is its
 /// end: at the bracket that closes what it is in, or a `;`; and, unless it is
 /// a call's (`args`), at a `,` or at the end of a line that the next does not
@@ -1733,16 +1779,20 @@ fn helper_sign(html: &str) -> Option<String> {
 }
 
 /// A menu as only kit 3's app opens it: under an `anchor`, or its items
-/// parted by `"-"`. An older app refuses the whole call for either (an
-/// element cannot be sent to it, and `"-"` is no item), so the button does
-/// nothing. Told where the page calls a `menu` of anything, names `pill.menu`
-/// or takes `menu` out of an object, and somewhere says such an `anchor` or
-/// such a `"-"`, since the options are often put together before the call.
+/// parted by `"-"`. An older app refuses the whole call for an element as
+/// its anchor (none can be sent to it) and for `"-"` (it is no item), so the
+/// button does nothing. A plain `{ x, y, w, h }` it takes and passes over;
+/// which one an `anchor` holds is not told here, so any is read as kit 3's.
+/// Told where the page calls a `menu` of anything, names `pill.menu` or takes
+/// `menu` out of an object, and somewhere says such an `anchor` or such a
+/// `"-"`, since the options are often put together before the call. A comment
+/// before either hides neither.
 fn menu_sign(html: &str) -> Option<String> {
     let bytes = html.as_bytes();
-    let sign = if anchor_said(html) {
+    let comments = comments_of(html);
+    let sign = if anchor_said(html, &comments) {
         "pill.menu({ anchor })"
-    } else if rule_said(bytes) {
+    } else if rule_said(bytes, &comments) {
         "pill.menu([\"-\"])"
     } else {
         return None;
@@ -1759,7 +1809,7 @@ fn menu_sign(html: &str) -> Option<String> {
 /// (`{ items, anchor: button }`), or in what a `menu(` is given: a page may
 /// well have an `anchor` of its own (a launch's date, a chart's
 /// `anchor: "middle"`). One pass, as [`taken_apart`]'s.
-fn anchor_said(html: &str) -> bool {
+fn anchor_said(html: &str, comments: &[(usize, usize)]) -> bool {
     #[derive(Default)]
     struct Holds {
         menu: bool,
@@ -1772,10 +1822,10 @@ fn anchor_said(html: &str) -> bool {
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'{' {
-            let paren = back(bytes, i);
-            let mut of = if paren > 0 && bytes[paren - 1] == b'(' { back(bytes, paren - 1) } else { 0 };
+            let paren = behind(bytes, comments, i);
+            let mut of = if paren > 0 && bytes[paren - 1] == b'(' { behind(bytes, comments, paren - 1) } else { 0 };
             if bytes[..of].ends_with(b"?.") {
-                of = back(bytes, of - 2);
+                of = behind(bytes, comments, of - 2);
             }
             let menu = bytes[..of].ends_with(b"menu") && !(of > 4 && js_ident(bytes[of - 5]));
             open.push(Holds { menu, ..Holds::default() });
@@ -1788,7 +1838,7 @@ fn anchor_said(html: &str) -> bool {
             let end = i + word.len();
             if let Some(holds) = open.last_mut().filter(|_| word == b"items" || word == b"anchor") {
                 let quoted = usize::from(is_quote(bytes.get(i - 1)) && bytes.get(end) == bytes.get(i - 1));
-                let key = matches!(bytes[..back(bytes, i - quoted)].last(), Some(b'{' | b','));
+                let key = matches!(bytes[..behind(bytes, comments, i - quoted)].last(), Some(b'{' | b','));
                 let on = past(bytes, end + quoted);
                 let given = bytes.get(on) == Some(&b':');
                 if key && (given || (quoted == 0 && matches!(bytes.get(on), Some(b',' | b'}')))) {
@@ -1810,10 +1860,10 @@ fn anchor_said(html: &str) -> bool {
 /// Whether a script has `"-"` in a list beside what may be a menu's items
 /// (`[a, "-", b]`, `[a, late && "-", b]`), never beside words or figures
 /// (`["", "-", "n/a"]`), or puts it at the end of one (`push("-")`).
-fn rule_said(bytes: &[u8]) -> bool {
+fn rule_said(bytes: &[u8], comments: &[(usize, usize)]) -> bool {
     let quoted = |at: &usize| *at > 0 && bytes[*at] == b'-' && is_quote(bytes.get(at - 1)) && bytes.get(at + 1) == bytes.get(at - 1);
     (0..bytes.len()).filter(quoted).any(|at| {
-        let start = back(bytes, at - 1);
+        let start = behind(bytes, comments, at - 1);
         if start == 0 {
             return false;
         }
@@ -1823,7 +1873,7 @@ fn rule_said(bytes: &[u8]) -> bool {
         let after = bytes.get(past(bytes, then + 1));
         let plain = is_quote(after) || after.is_some_and(u8::is_ascii_digit);
         // What is before the `[`, `,` or `(` it follows.
-        let on = back(bytes, start - 1);
+        let on = behind(bytes, comments, start - 1);
         let of = bytes[..on].last();
         let listed = match (before, next) {
             (_, Some(b',')) if plain => false,
@@ -3109,6 +3159,10 @@ mod tests {
             ("ui aliases", format!("<script>{}</script>", (0..most / 14).map(|n| format!("a{n}=b.ui;")).collect::<String>())),
             // Menus of anything, and anchors and rules that are none.
             ("menus and anchors", format!("<script>{}</script>", "a.menu ;, anchor ; ( \"-\" ;".repeat((most - 32) / 28))),
+            // Comments before nothing, with no end, and one after another.
+            ("comments and rules", format!("<script>{}</script>", "*/{ // {\n\"-\" /*".repeat((most - 32) / 16))),
+            ("comments with no end", format!("<script>{}</script>", "/* {\"-\"".repeat((most - 32) / 7))),
+            ("comments in a row", format!("<script>{}{{ anchor</script>", "/**/ //\n".repeat((most - 48) / 8))),
             ("menus never closed", format!("<script>[\"-\", 1];{}</script>", "{ menu ".repeat((most - 48) / 7))),
             ("ui aliases and helpers", format!("<script>{}</script>", (0..most / 22).map(|n| format!("a{n}=b.ui;z.tabs;")).collect::<String>())),
         ];

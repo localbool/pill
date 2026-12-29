@@ -1418,6 +1418,51 @@
       "name": "a menu, and anchors of the page's own",
       "kit": 2,
       "html": "<style>.a{overflow-anchor:none;text-anchor:middle}</style><main class=\"u-page\"></main><script>g.anchor = add(g.anchor, n); const g2 = { id: 1, anchor: null }; text({ items: 2, anchor: 'middle' }); pill.menu([{ id: 'a', label: 'A' }]);</script>"
+    },
+    {
+      "name": "a menu under its button, a comment before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items, /* here */ anchor: b });</script>"
+    },
+    {
+      "name": "a menu under its button, a line's comment before the anchor",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({\n  items: [{ id: 'a', label: 'A' }], // what it's for\n  // under \"it\"\n  anchor: b,\n});</script>"
+    },
+    {
+      "name": "a menu under its button, comments before what it is given",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>const o = [{ id: 'a', label: 'A' }]; pill.menu /* one */ ( // two\n  { ...o, /**/ 'anchor': b });</script>"
+    },
+    {
+      "name": "a menu's rule after a line's comment",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>pill.menu([\n  a, // see https://example.com/a\n  '-', // then the rest\n  b,\n]);</script>"
+    },
+    {
+      "name": "a menu's rule put in after an item and a comment",
+      "kit": 3,
+      "sure": false,
+      "html": "<main class=\"u-page\"></main><script>items.push({ id: 'a', label: 'A' } /* first */, /* then */ '-'); pill.menu(items);</script>"
+    },
+    {
+      "name": "a menu, and dashes among words with comments between",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>row(['Total' /* all */, '-', sum]); go(marks /* by name */ ['-']); pill.menu([{ id: 'a', label: 'A' }]);</script>"
+    },
+    {
+      "name": "a menu, and an anchor said only in a comment",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>pill.menu({ items: [{ id: 'a', label: 'A' }], /* anchor: b */ });\nconst at = { id: 1, // items,\n  anchor: null };</script>"
+    },
+    {
+      "name": "a menu, and an address before an anchor of the page's own",
+      "kit": 2,
+      "html": "<main class=\"u-page\"></main><script>const g = { src: 'https://example.com/a', id: 1,\n  anchor: null }; pill.menu([{ id: 'a', label: 'A' }]);</script>"
     }
   ]
 }

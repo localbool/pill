@@ -434,6 +434,11 @@ const CASES = [
   ["menu", [{ items: [{ id: "a", label: "A" }], at: 1 }], "reject"],
   ["menu", [[{ id: "a" }]], "reject"],
   ["menu", ["Archive"], "reject"],
+  // Kit 3's: rules between groups, under the button pressed.
+  ["menu", [[{ id: "a", label: "Archive" }, "-", { id: "b", label: "Delete", danger: true, hint: "For good" }]], "ok"],
+  ["menu", [{ items: [{ id: "a", label: "Archive", checked: true }, "-", { id: "b", label: "Delete" }], anchor: { x: 1, y: 2, w: 3, h: 4 } }], "ok"],
+  ["menu", [["-", "-"]], "reject"],
+  ["menu", [[{ id: "a", label: "Archive" }, "--"]], "reject"],
   ["menu", [Array.from({ length: 41 }, (_, i) => ({ id: `i${i}`, label: "x" }))], "reject"],
   ["confirm", [{ title: "Delete row?" }], "ok"],
   ["confirm", [{ title: "Delete row?", confirmLabel: "Delete", danger: true }], "ok"],
@@ -458,6 +463,9 @@ const CASES = [
   ["badge.set", [{ count: 1, tone: "danger" }], "reject"],
   ["badge.set", [{ count: 1, tone: "neutral", icon: "inbox" }], "reject"],
   ["badge.set", [{ count: 1, icon: "" }], "reject"],
+  // One the kit draws inside a View alone, and one nobody has.
+  ["badge.set", [{ count: 1, icon: "check-circle" }], "reject"],
+  ["badge.set", [{ icon: "rocket", tone: "attention" }], "reject"],
   ["badge.set", [{ count: 1, label: "x".repeat(81) }], "reject"],
   ["badge.set", [{ count: 1, page: "spg_other" }], "reject"],
   ["badge.clear", [], "ok"],
@@ -525,6 +533,38 @@ test("the smoke stub takes a menu's rules from a View of kit 3 alone, and never 
   assert.equal(await said(3, ["-", "-"]), "reject: pill.menu: expected a menu with an item to choose");
   assert.equal(await said(3, [a, "--", b]), "reject: pill.menu: expected menu items as { id, label }");
   assert.equal(await said(3, [a, "-", { id: "b" }]), "reject: pill.menu: expected a menu item label");
+});
+
+test("parity: a menu's anchor may be an element, whose box is sent for it; from a View of kit 3 alone, and nowhere else in a call", async () => {
+  const items = [{ id: "a", label: "Archive" }];
+  const element = (w, h) => Object.assign(new El(new Doc(), "button"), { onclick() {}, box: { left: 10, top: 20, width: w, height: h } });
+  const own = El.prototype.getBoundingClientRect;
+  El.prototype.getBoundingClientRect = function () {
+    return this.box;
+  };
+  try {
+    const got = [];
+    const app = appPill({ menu: (...a) => (got.push(a), null) }).pill;
+    for (const [what, menu, sent] of [
+      ["the button pressed", { items, anchor: element(30, 40) }, [items, { x: 10, y: 20, w: 30, h: 40 }]],
+      ["one not drawn", { items, anchor: element(0, 0) }, [items]],
+    ]) {
+      assert.deepEqual([await outcome(() => app.menu(menu)), await outcome(() => smokePill(3).pill.menu(menu))], [{ kind: "ok" }, { kind: "ok" }], what);
+      assert.deepEqual(got.pop(), sent, what);
+      // An app from before kit 3 cannot send one, so a View stamped 2 is refused it here.
+      assert.match((await outcome(() => smokePill(2).pill.menu(menu))).why, /^pill: menu takes plain data \(/, what);
+    }
+    // Refused alike: what else it is given is still looked at, and an element anywhere else cannot be sent.
+    for (const menu of [{ items: [], anchor: element(1, 1) }, { items, anchor: element(1, 1), at: 1 }, { anchor: element(1, 1) }, { items, anchor: { of: element(1, 1) } }, { items: [{ ...items[0], el: element(1, 1) }] }]) {
+      const [a, s] = [await outcome(() => app.menu(menu)), await outcome(() => smokePill(3).pill.menu(menu))];
+      assert.equal(a.kind, "reject", Object.keys(menu).join());
+      assert.deepEqual(s, a);
+    }
+    assert.deepEqual(got, []);
+  } finally {
+    if (own) El.prototype.getBoundingClientRect = own;
+    else delete El.prototype.getBoundingClientRect;
+  }
 });
 
 test("parity: store.subscribe(key, cb) hears that key's changes and a refusal, never another key's", async () => {

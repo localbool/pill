@@ -363,11 +363,13 @@ fn boot(hello: &str, kit: u32) -> String {
 /// `clipboard.write` copied). Every call's arguments are checked as S3's
 /// bridge (`bridge.ts` `route`) checks them, its forgiving forms included
 /// (`menu({ items })`, `confirm({ confirmLabel })`, `export.csv` rows as
-/// objects; a menu's `"-"` for a page of kit 3 alone, since no older app
-/// takes one), and arguments the frame's port cannot clone (a function, a
-/// node) are refused first, in `frame.ts`'s words (`takes plain data`): a
-/// call it would refuse is a rejection here too, so a page that leaves one
-/// unhandled is refused. Every `subscribe` throws `frame.ts`'s
+/// objects; a menu's `"-"`, and an element as its `anchor`, sent as its box
+/// as `frame.ts` `anchored` sends it, for a page of kit 3 alone, since no
+/// older app takes either; a badge's `icon` one of the 27 a View's row
+/// takes), and arguments the frame's port cannot clone (a function, a node
+/// anywhere else) are refused first, in `frame.ts`'s words (`takes plain
+/// data`): a call it would refuse is a rejection here too, so a page that
+/// leaves one unhandled is refused. Every `subscribe` throws `frame.ts`'s
 /// `TypeError` without a callback (`store.subscribe(key, cb)` takes one
 /// key's changes); `auth`, `contract`, `clipboard` and `badge` are all there.
 /// `client/app/test/sidebar-views-sdk-parity.test.mjs` runs this stub and
@@ -513,7 +515,8 @@ format:function(v,d){return format(typeof v==="number"?v:null,typeof d==="number
 MAX_SERIES:MAX_SERIES});
 var ICONS=["layout-dashboard","bar-chart","table","kanban","inbox","bug","git-pull-request","wallet","calendar","check-square","terminal","activity","database","layers","sliders","compass","file-text","clock","tag","bookmark","search","folder","globe","users","book-open","shield","message","git-merge","git-pr-draft","git-pr-closed","git-branch","git-commit","git-fork","diff","check","check-circle","alert-circle","alert-triangle","minus-circle","info","loader","skip","pause","stop","x","plus","minus","more","chevron-down","chevron-up","chevron-right","chevron-left","arrow-up","arrow-down","arrow-right","external-link","expand","collapse","refresh","filter","edit","copy","link","pin","trash","download","upload","send","reply","play","eye","lock","star","user","agent","bell","bolt","flag","code","server","box"];
 var known=blank(null),newer=blank(null);
-if(KIT<3)ICONS.splice(%ICONS%).forEach(function(n){newer[n]=true;});
+var ROW=ICONS.slice(0,%ICONS%);
+if(KIT<3)ICONS.splice(ROW.length).forEach(function(n){newer[n]=true;});
 ICONS.forEach(function(n){known[n]=true;});
 var ce=win.customElements,Base=win.HTMLElement;
 if(ce&&Base&&!ce.get("pill-icon")){
@@ -552,6 +555,10 @@ var key=opts.key===undefined?undefined:token(opts.key),rev=opts.expectedRev===un
 return op!=="list"?key!==undefined&&rev!==undefined:key===undefined&&rev===undefined;};
 var follow=function(m,cb){if(typeof cb!=="function")throw new TypeErr("pill: "+m+".subscribe needs a callback");return function(){};};
 var toast=checked("toast",function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
+var Elem=typeof win.Element==="function"?win.Element:null,boxOf=Elem&&Elem.prototype.getBoundingClientRect;
+var anchored=function(given){if(KIT<3||!Elem||!boxOf||!given||typeof given!=="object"||isArr(given))return given;var {anchor,...rest}=given;if(!(anchor instanceof Elem))return given;var r=rapply(boxOf,anchor,[]);return r.width>0&&r.height>0?{...rest,anchor:{x:r.left,y:r.top,w:r.width,h:r.height}}:rest;};
+var menu=checked("menu",function(a,bad){var given=a[0];if(isObj(given)){only(given,["items","anchor"],"{ items }",bad);given=given.items;}
+if(!(isArr(given)&&given.length>0&&given.length<=40))bad("a list of 1 to 40 menu items");var some=false;given.forEach(function(it){if(KIT>=3&&it==="-")return;var i=isObj(it)?it:bad("menu items as { id, label }");str(i.id,"a menu item id",80,bad);str(i.label,"a menu item label",80,bad);some=true;});if(!some)bad("a menu with an item to choose");return null;});
 var datasetOf=function(a,bad){return {name:str(a[0],"an action name",128,bad),state:"never-ran"};};
 var dataFeed=checked("data.subscribe",function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);return null;});
 var pill=freeze({kit:KIT,
@@ -584,14 +591,13 @@ route:freeze({get:gives(function(){return {};}),
 set:checked("route.set",function(a,bad){var p=isObj(a[0])?a[0]:bad("route params as an object");var names=keys(p);if(names.length>32)bad("at most 32 route keys (not "+names.length+")");names.forEach(function(k){var v=p[k];if(!/^[A-Za-z0-9_-]{1,40}$/.test(k))bad("route keys of letters, digits, `_` and `-`");if(typeof v!=="string"&&typeof v!=="number"&&typeof v!=="boolean")bad("route values as strings");});return null;}),
 subscribe:function(cb){return follow("route",cb);}}),
 open:checked("open",function(a,bad){var t=isObj(a[0])?a[0]:bad("{ kind, id }");str(t.kind,"a kind",40,bad);str(t.id,"an id",200,bad);return null;}),
-menu:checked("menu",function(a,bad){var given=a[0];if(isObj(given)){only(given,["items","anchor"],"{ items }",bad);given=given.items;}
-if(!(isArr(given)&&given.length>0&&given.length<=40))bad("a list of 1 to 40 menu items");var some=false;given.forEach(function(it){if(KIT>=3&&it==="-")return;var i=isObj(it)?it:bad("menu items as { id, label }");str(i.id,"a menu item id",80,bad);str(i.label,"a menu item label",80,bad);some=true;});if(!some)bad("a menu with an item to choose");return null;}),
+menu:function(items){return menu(anchored(items));},
 confirm:checked("confirm",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ title, body?, confirm?, danger? }");var label=o.confirm===undefined?o.confirmLabel:o.confirm;str(o.title,"a title",120,bad);if(o.body!==undefined)str(o.body,"a body",1000,bad);if(label!==undefined)str(label,"a confirm label",40,bad);return false;}),
 select:checked("select",function(a,bad){var o=isObj(a[0])?a[0]:bad("{ options }");var options=isArr(o.options)&&o.options.length>0&&o.options.length<=500?o.options:bad("1 to 500 options");if(o.title!==undefined)str(o.title,"a title",120,bad);options.forEach(function(x){var i=isObj(x)?x:bad("options as { id, label }");str(i.id,"an option id",200,bad);str(i.label,"an option label",200,bad);});return null;}),
 toast:function(message,action){return action===undefined?toast(Str(message)):toast(Str(message),action);},
 badge:freeze({set:checked("badge.set",function(a,bad){var o=isObj(a[0])?a[0]:bad("a badge as { count?, tone?, icon?, label? }");only(o,["count","tone","icon","label"],"a badge",bad);
 if(o.count!==undefined&&!(typeof o.count==="number"&&Num.isInteger(o.count)&&o.count>=0&&o.count<=999999))bad("`count` as a whole number from 0 to 999999");if(o.tone!==undefined&&o.tone!=="attention"&&o.tone!=="neutral")bad("`tone` as \"attention\" or \"neutral\"");
-if(o.icon!==undefined){if(o.tone==="neutral")bad("no `icon` in a neutral badge");str(o.icon,"`icon` as one of pill.icons",40,bad);}if(o.label!==undefined)str(o.label,"`label` as 1 to 80 characters",80,bad);return null;}),
+if(o.icon!==undefined){if(o.tone==="neutral")bad("no `icon` in a neutral badge");str(o.icon,"`icon` as one of pill.icons",40,bad);if(ROW.indexOf(o.icon)<0)bad("`icon` as one of the "+ROW.length+" sidebar icons ("+ROW.join(", ")+")");}if(o.label!==undefined)str(o.label,"`label` as 1 to 80 characters",80,bad);return null;}),
 clear:checked("badge.clear",function(a,bad){return null;})}),
 discuss:checked("discuss",function(a,bad){var words=function(v,what,most,bad){str(v,what,most,bad);if(!String(v).replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"").trim())bad(what);};var o=isObj(a[0])?a[0]:bad("a brief as { title, subject?, kind?, facts?, instruction?, prompt?, context? }");only(o,["title","subject","kind","facts","instruction","prompt","context"],"a brief",bad);
 words(o.title,"`title` as 1 to 120 characters",120,bad);if(o.subject!==undefined)words(o.subject,"`subject` as 1 to 120 characters",120,bad);if(o.kind!==undefined)words(o.kind,"`kind` as 1 to 40 characters",40,bad);
@@ -2017,6 +2023,13 @@ mod tests {
         }
         // A rule between a menu's groups is kit 3's, and is no item.
         assert!(BOOT.contains("if(KIT>=3&&it===\"-\")return;") && BOOT.contains("if(!some)bad(\"a menu with an item to choose\");"));
+        // An element for its anchor is sent as its box, as the frame sends it,
+        // from a page of kit 3 alone; and a badge takes a row's icons alone.
+        assert!(frame.contains("menu: (items: unknown) => call(\"menu\", [anchored(items)]),") && BOOT.contains("menu:function(items){return menu(anchored(items));},"));
+        assert!(frame.contains("return r.width > 0 && r.height > 0 ? { ...rest, anchor: { x: r.left, y: r.top, w: r.width, h: r.height } } : rest;"));
+        assert!(BOOT.contains("return r.width>0&&r.height>0?{...rest,anchor:{x:r.left,y:r.top,w:r.width,h:r.height}}:rest;"));
+        assert!(bridge.contains("bad(`\\`icon\\` as one of the ${ICON_NAMES.length} sidebar icons (${ICON_NAMES.join(\", \")})`)"));
+        assert!(BOOT.contains("bad(\"`icon` as one of the \"+ROW.length+\" sidebar icons (\"+ROW.join(\", \")+\")\")"));
         // No call answers without looking at what it was given.
         assert!(!BOOT.contains("var nil=") && !BOOT.contains("var sub=function(){return function(){};}"));
     }

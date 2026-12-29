@@ -12,8 +12,11 @@
 // writes coming back.
 
 import { AUTH_KINDS, BADGE_MOST, CALLS, CLIPBOARD_BYTES_MOST, CONTRACT_CODES, CONTRACT_FEEDS_MOST, CONTRACT_INPUT_MOST, CONTRACT_KEY_MOST, CONTRACT_OP, CONTRACT_READS_MOST, CONTRACT_RETRY_MS, CONTRACT_SLOT, DATA_FIELDS_MOST, DISCUSS_MOST, FEEDS, LS_PREFIX } from "./types";
-import type { AuthKind, AuthScope, AuthStatus, BadgeOpts, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, MenuItem, PageError, Picked, StoreChange, StoreScope } from "./types";
+import type { AuthKind, AuthScope, AuthStatus, BadgeOpts, CallName, ContractCallOpts, ContractCode, ContractEvent, ContractResult, DataQuery, DiscussBrief, FeedName, Fault, HostApi, LsOp, MenuAnchor, MenuLine, PageError, Picked, StoreChange, StoreScope } from "./types";
 import { ICON_NAMES } from "./icons";
+
+// A menu as the bridge hands it on is typed once, in types.ts; its screens (`views/`) take it from here.
+export type { MenuAnchor, MenuItem as HostMenuItem, MenuLine } from "./types";
 
 /** How long a Page has to say `pill.ready()` before the app shows its fallback. */
 export const READY_MS = 5000;
@@ -31,23 +34,6 @@ export const CSV_ROWS_MOST = 200_000;
 
 /** The most characters of a menu item's `hint`. */
 export const MENU_HINT_MOST = 40;
-
-/** A menu item as the bridge hands it on: `checked` a choice that is on or off, `hint` a quiet word at its end. */
-export interface HostMenuItem extends MenuItem {
-  checked?: boolean;
-  hint?: string;
-}
-/** An item, or "-" for a rule between groups. */
-export type MenuLine = HostMenuItem | "-";
-/** The box a menu was asked for from, in the frame's own CSS pixels (`getBoundingClientRect` inside it). */
-export interface MenuAnchor {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-/** `HostApi.menu` as the bridge calls it: the anchor only when the View gave a whole one. */
-export type HostMenu = (lines: MenuLine[], anchor?: MenuAnchor) => Promise<string | null> | string | null;
 
 /** Timers, stood in for by the tests. */
 export interface Clock {
@@ -121,9 +107,9 @@ function only(o: Record<string, unknown>, allowed: readonly string[], what: stri
 }
 
 /**
- * A badge's icon: one a View's sidebar row takes (`ICON_NAMES`), never one kit 3 draws inside a View alone. No name at
- * all is refused in the hub's smoke check's own words (`sidebar_page_smoke.rs`), which know no list: the two change
- * together (`sidebar-views-sdk-parity.test.mjs`).
+ * A badge's icon: one a View's sidebar row takes (`ICON_NAMES`), never one kit 3 draws inside a View alone. The hub's
+ * smoke check (`sidebar_page_smoke.rs`) refuses the same names in the same words: the two change together
+ * (`sidebar-views-sdk-parity.test.mjs`).
  */
 function badgeIcon(v: unknown): string {
   const name = str(v, "`icon` as one of pill.icons", BADGE_MOST.icon);
@@ -523,7 +509,7 @@ function route(host: HostApi, m: CallName, a: unknown[], memberStore: boolean, p
       const items = Array.isArray(given) && given.length > 0 && given.length <= 40 ? (given as unknown[]) : bad("a list of 1 to 40 menu items");
       const lines = menuLines(items);
       const anchor = isObj(a[0]) ? menuAnchor(a[0].anchor) : null;
-      const f = need(host.menu, m) as HostMenu;
+      const f = need(host.menu, m);
       return () => (anchor ? f.call(host, lines, anchor) : f.call(host, lines));
     }
     case "confirm": {

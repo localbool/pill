@@ -580,6 +580,70 @@ test("patchViewer: changed words are whole characters, an emoji's and a rare Han
   assert.deepEqual(got.map((g) => g.mark), ["😀", "😃", "𠮷野家", "𡈽野家", "cafe\u0301", "cafe\u0300", "👍", "👎"]);
 });
 
+test("patchViewer: what has no width, fills a space or spells in tags is named too; what joins an emoji stays in it", async (t) => {
+  const cp = (...c) => String.fromCodePoint(...c);
+  const UNSEEN = [0, 1, 8, 0xb, 0xc, 0x1b, 0x1f, 0x7f, 0x80, 0x85, 0x9f, 0xad, 0x115f, 0x1160, 0x200b, 0x200c, 0x200d, 0x2060, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xe0000, 0xe0041, 0xe007f];
+  const WHOLE = [
+    [0x1f468, 0x200d, 0x1f469, 0x200d, 0x1f467], // a family
+    [0x1f469, 0x1f3fd, 0x200d, 0x1f680], // a skin tone, then a trade
+    [0x2764, 0xfe0f, 0x200d, 0x1f525],
+    [0x31, 0xfe0f, 0x20e3], // a keycap
+  ].map((c) => cp(...c));
+  const name = (c) => `<U+${c.toString(16).toUpperCase().padStart(4, "0")}>`;
+  const [father, girl, boy] = [cp(0x1f468, 0x200d), cp(0x1f467), cp(0x1f466)];
+  const patch = [
+    `@@ -1 +1 @@  \t f(${cp(0x3164)})\t `,
+    ` ${UNSEEN.map((c, i) => `${i % 10}x${cp(c)}`).join("")}\ty`,
+    ` ${WHOLE.join(" ")}`,
+    ` a${cp(0x200d)}b 1${cp(0xfe0f)} ${girl}${cp(0x200d)} ${cp(0x200d)}${girl}`,
+    `-say ${father}${girl} to them all`,
+    `+say ${father}${boy} to them all`,
+    "-const user = 1; go(user);",
+    `+const user${cp(0x3164)} = 1; go(user);`,
+    "",
+  ].join("\n");
+  // Each character as `\u{…}`: none is in the page's own text.
+  const said = (v) => `"${Array.from(v, (c) => `\\u{${c.codePointAt(0).toString(16)}}`).join("")}"`;
+  const path = `src/a${cp(0x200b)}b.ts`;
+  const v = await view(t, '<main class="u-page"><div id="p"></div></main>', `ui.patchViewer($("p"), { label: "Changes", files: [{ path: ${said(path)}, additions: 2, deletions: 2, patch: ${said(patch)} }] });`);
+  const got = await v.run(() => {
+    const words = (n) => [...n.childNodes].map((c) => (c.nodeType === 3 ? c.data : c.hasAttribute("data-unseen") ? `[${c.textContent}]` : c.tagName === "MARK" ? `{${words(c)}}` : words(c))).join("");
+    return [document.querySelector(".u-hunk"), ...document.querySelectorAll(".u-ln > .t")].map(words);
+  });
+  assert.deepEqual(got, [
+    "f([<U+3164>])",
+    `${UNSEEN.map((c, i) => `${i % 10}x[${name(c)}]`).join("")}\ty`,
+    WHOLE.join(" "),
+    `a[<U+200D>]b 1[<U+FE0F>] ${girl}[<U+200D>] [<U+200D>]${girl}`,
+    `say {${father}${girl}} to them all`,
+    `say {${father}${boy}} to them all`,
+    "const user = 1; go(user);", // nothing of it changed: the other only gained one
+    "const {user[<U+3164>]} = 1; go(user);",
+  ]);
+  assert.equal(await v.run(() => document.querySelector(".u-file").getAttribute("aria-label")), "src/a<U+200B>b.ts");
+  // Pointed at or in focus, a heading takes the tone the name had: the name is still a step apart, and an edge says so where
+  // the system paints every ground one colour.
+  const tones = (x) => x.run(() => { const h = document.querySelector(".u-file-h"); const s = getComputedStyle(h.querySelector("[data-unseen]")); return { apart: s.backgroundColor !== getComputedStyle(h).backgroundColor, edge: s.borderTopWidth }; });
+  assert.deepEqual(await tones(v), { apart: true, edge: "0px" }, "at rest");
+  await v.page.frameLocator("iframe").locator(".u-file-h").hover();
+  assert.deepEqual(await tones(v), { apart: true, edge: "0px" }, "pointed at");
+  for (const opts of [{}, { theme: { ...DESK, mode: "light" } }, { theme: { ...DESK, palette: paletteOf("high-contrast") } }, { context: { forcedColors: "active" } }]) {
+    const x = await view(t, '<main class="u-page"><div id="p"></div></main>', `ui.patchViewer($("p"), { label: "Changes", files: [{ path: ${said(path)}, additions: 2, deletions: 2, patch: ${said(patch)} }] }); window.start = () => document.querySelector(".u-file-h").focus();`, opts);
+    await x.key("n");
+    assert.ok(await x.run(() => document.activeElement.matches(".u-file-h:focus-visible")));
+    const at = await tones(x);
+    if (opts.context) assert.equal(at.edge, "1px", "forced colours");
+    else assert.deepEqual(at, { apart: true, edge: "0px" }, JSON.stringify(opts.theme ?? "dark"));
+  }
+});
+
+test("patchViewer: a heading of spaces is cut at its ends alone, and in a moment", async (t) => {
+  const v = await view(t, '<main class="u-page"><div id="p"></div></main>', `const gap = " ".repeat(200000); const t0 = performance.now(); ui.patchViewer($("p"), { label: "Changes", files: [{ path: "a.js", additions: 1, deletions: 0, patch: "@@ -1 +1 @@ \\t a" + gap + "b \\t\\n+x" }] }); window.took = performance.now() - t0; window.kept = document.querySelector(".u-hunk").textContent === "a" + gap + "b";`);
+  const [kept, took] = await v.run(() => [window.kept, window.took]);
+  assert.ok(kept);
+  assert.ok(took < 2000, `${took} ms`);
+});
+
 test("patchViewer: on a phone a long name gives way before its figures, a renamed file's as any other's; a zero reads on a heading in focus", async (t) => {
   const name = `${"a-very-long-component-name-".repeat(3)}.tsx`;
   const files = [{ path: `src/${name}`, status: "modified" }, { path: `lib/${name}`, status: "renamed", from: "lib/short.tsx" }].map((f) => ({ ...f, additions: 12, deletions: 0, patch: "@@ -1 +1 @@\n-a\n+b" }));

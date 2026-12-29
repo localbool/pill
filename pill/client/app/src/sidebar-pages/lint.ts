@@ -485,6 +485,45 @@ function back(s: string, i: number): number {
   return i;
 }
 
+/**
+ * The comments a script holds, each by where it ends (its line's spaces at the end left out) and where it starts: one look
+ * at the whole text, its strings passed over. A string is taken to end with its line at the latest, so an apostrophe in a
+ * Page's words hides no more than the rest of its line; the `//` of an address is none.
+ */
+function commentsOf(s: string): Map<number, number> {
+  const found = new Map<number, number>();
+  let eol = -1;
+  let closes = true;
+  for (let i = 0; i < s.length; ) {
+    if (i > eol) {
+      eol = s.indexOf("\n", i);
+      if (eol < 0) eol = s.length;
+    }
+    if (isQuote(s[i])) i = stringEnd(s, i, eol);
+    else if (s[i] === "\\") i += 2;
+    else if (s[i] === "/" && s[i + 1] === "/" && s[i - 1] !== ":") {
+      found.set(back(s, eol), i);
+      i = eol;
+    } else if (closes && s[i] === "/" && s[i + 1] === "*") {
+      const close = s.indexOf("*/", i + 2);
+      closes = close >= 0;
+      if (closes) found.set(close + 2, i);
+      i = closes ? close + 2 : i + 2;
+    } else i++;
+  }
+  return found;
+}
+
+/** Back over the whitespace and the `comments` before `i`. */
+function behind(s: string, comments: Map<number, number>, i: number): number {
+  for (;;) {
+    const at = back(s, i);
+    const start = comments.get(at);
+    if (start === undefined) return at;
+    i = start;
+  }
+}
+
 /** The run of a name's characters from `at`. */
 function runOf(s: string, at: number, name: (c: string | undefined) => boolean): string {
   let i = at;
@@ -969,9 +1008,10 @@ function helperSign(s: string): string | null {
 
 /**
  * A menu as only kit 3's app opens it: under an `anchor`, or its items parted by `"-"`. An older app refuses the whole call
- * for either (an element cannot be sent to it, and `"-"` is no item), so the button does nothing. Told where the Page calls
- * a `menu` of anything, names `pill.menu` or takes `menu` out of an object, and somewhere says such an `anchor` or such a
- * `"-"`, since the options are often put together before the call.
+ * for an element as its anchor (none can be sent to it) and for `"-"` (it is no item), so the button does nothing. A plain
+ * `{ x, y, w, h }` it takes and passes over; which one an `anchor` holds is not told here, so any is read as kit 3's. Told
+ * where the Page calls a `menu` of anything, names `pill.menu` or takes `menu` out of an object, and somewhere says such an
+ * `anchor` or such a `"-"`, since the options are often put together before the call. A comment before either hides neither.
  */
 function menuSign(s: string): string | null {
   const asks = () => {
@@ -982,7 +1022,8 @@ function menuSign(s: string): string | null {
     const { assigned, given } = takenApart(s);
     return assigned.menu || given.menu;
   };
-  const sign = anchorSaid(s) ? "pill.menu({ anchor })" : ruleSaid(s) ? 'pill.menu(["-"])' : null;
+  const comments = commentsOf(s);
+  const sign = anchorSaid(s, comments) ? "pill.menu({ anchor })" : ruleSaid(s, comments) ? 'pill.menu(["-"])' : null;
   return sign && asks() ? sign : null;
 }
 
@@ -990,16 +1031,16 @@ function menuSign(s: string): string | null {
  * Whether a script puts an `anchor` beside `items` (`{ items, anchor: button }`), or in what a `menu(` is given: a Page may
  * well have an `anchor` of its own (a launch's date, a chart's `anchor: "middle"`). One pass, as {@link takenApart}'s.
  */
-function anchorSaid(s: string): boolean {
+function anchorSaid(s: string, comments: Map<number, number>): boolean {
   const open: { menu: boolean; items: boolean; anchor: boolean }[] = [];
   const WORD = /[{}]|[A-Za-z0-9_$]+/g;
   for (let m = WORD.exec(s); m; m = WORD.exec(s)) {
     const at = m.index;
     const word = m[0];
     if (word === "{") {
-      const paren = back(s, at) - 1;
-      let of = s[paren] === "(" ? back(s, paren) : 0;
-      if (of > 1 && s.startsWith("?.", of - 2)) of = back(s, of - 2);
+      const paren = behind(s, comments, at) - 1;
+      let of = s[paren] === "(" ? behind(s, comments, paren) : 0;
+      if (of > 1 && s.startsWith("?.", of - 2)) of = behind(s, comments, of - 2);
       open.push({ menu: of > 3 && s.startsWith("menu", of - 4) && !isJsIdent(s[of - 5]), items: false, anchor: false });
     } else if (word === "}") {
       const closed = open.pop();
@@ -1007,7 +1048,7 @@ function anchorSaid(s: string): boolean {
     } else if (open.length && (word === "items" || word === "anchor")) {
       const end = at + word.length;
       const quoted = isQuote(s[at - 1]) && s[end] === s[at - 1] ? 1 : 0;
-      const before = s[back(s, at - quoted) - 1];
+      const before = s[behind(s, comments, at - quoted) - 1];
       const on = past(s, end + quoted);
       if ((before !== "{" && before !== ",") || !(s[on] === ":" || (!quoted && (s[on] === "," || s[on] === "}")))) continue;
       const holds = open[open.length - 1]!;
@@ -1022,16 +1063,16 @@ function anchorSaid(s: string): boolean {
  * Whether a script has `"-"` in a list beside what may be a menu's items (`[a, "-", b]`, `[a, late && "-", b]`), never
  * beside words or figures (`["", "-", "n/a"]`), or puts it at the end of one (`push("-")`).
  */
-function ruleSaid(s: string): boolean {
+function ruleSaid(s: string, comments: Map<number, number>): boolean {
   const plain = (c: string | undefined) => isQuote(c) || (c !== undefined && c >= "0" && c <= "9");
   for (let at = s.indexOf("-"); at >= 0; at = s.indexOf("-", at + 1)) {
     if (!isQuote(s[at - 1]) || s[at + 1] !== s[at - 1]) continue;
-    const start = back(s, at - 1);
+    const start = behind(s, comments, at - 1);
     const before = s[start - 1];
     const then = past(s, at + 2);
     const next = s[then];
     // What is before the `[`, `,` or `(` it follows.
-    const on = back(s, start - 1);
+    const on = behind(s, comments, start - 1);
     const of = s[on - 1];
     if ((next === "," && !plain(s[past(s, then + 1)])) || next === "]") {
       // Not a key (`marks["-"]`).
