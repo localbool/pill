@@ -902,7 +902,7 @@ mod tests {
     }
 
     fn push_req(op: WritebackOp, item: ExternalItem, base: Option<&str>, changed: &[ItemField]) -> PushRequest {
-        PushRequest { source_id: "vs_1p".into(), op, item, base_revision: base.map(str::to_owned), changed: changed.iter().copied().collect(), secrets: secrets(Some(TOKEN)), settings: BTreeMap::new() }
+        PushRequest { source_id: "vs_1p".into(), op, item, base_revision: base.map(str::to_owned), changed: changed.iter().copied().collect(), urls_given: None, secrets: secrets(Some(TOKEN)), settings: BTreeMap::new() }
     }
 
     /// No secret on any argument list; the token never on standard input;

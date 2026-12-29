@@ -3,7 +3,7 @@
 //! applied only on the revision it was based on (else upstream's item
 //! comes back as a conflict), deletions seen by a complete pull.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -28,6 +28,9 @@ pub struct MemoryVault {
     /// (VS-1R3): what a test checks was carried.
     pub push_vaults: Vec<Option<String>>,
     pub jit_vaults: Vec<Option<String>>,
+    /// What each write-back was told of the urls Pill had, in order
+    /// ([`PushRequest::urls_given`]).
+    pub push_urls_given: Vec<Option<BTreeSet<String>>>,
     /// Each batch of write-backs asked for, by its source and how many it
     /// held (VS-4R1).
     pub batches: Vec<(String, usize)>,
@@ -245,6 +248,7 @@ impl VaultSyncAdapter for MemoryAdapter {
         }
         vault.pushes += 1;
         vault.push_vaults.push(req.item.vault.clone());
+        vault.push_urls_given.push(req.urls_given.clone());
         let id = req.item.external_id.clone();
         if let Some(upstream) = vault.items.get(&id) {
             if req.base_revision.as_deref() != Some(upstream.external_hash.as_str()) {
@@ -266,12 +270,13 @@ impl VaultSyncAdapter for MemoryAdapter {
                         pill_proto::vault::ItemField::Label => patched.label = req.item.label.clone(),
                         pill_proto::vault::ItemField::Username => patched.username = req.item.username.clone(),
                         pill_proto::vault::ItemField::Password => patched.password = req.item.password.clone(),
-                        // What Pill could not read upstream (an app link, a
-                        // url it left out) is kept beside the urls it sent.
+                        // What Pill never had of upstream's (an app link, a
+                        // url its pull left out) is kept beside the urls it sent.
                         pill_proto::vault::ItemField::Urls => {
                             let mut urls = req.item.urls.clone();
-                            for url in &upstream.urls {
-                                if crate::normalize_url(url).is_none() && !urls.contains(url) {
+                            let there: Vec<&str> = upstream.urls.iter().map(|url| url.trim()).collect();
+                            for (url, had) in upstream.urls.iter().zip(req.urls_had().among(&there)) {
+                                if had.is_none() && !urls.contains(url) {
                                     urls.push(url.clone());
                                 }
                             }
@@ -342,6 +347,7 @@ mod tests {
             item: ExternalItem::new("a", "A").with(|i| i.password = "mine".into()),
             base_revision: Some(base),
             changed: [pill_proto::vault::ItemField::Password].into_iter().collect(),
+            urls_given: None,
             secrets,
             settings: Default::default(),
         };

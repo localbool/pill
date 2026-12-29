@@ -175,7 +175,7 @@ impl BitwardenAdapter {
             s.run(&["delete", "item", id]).await?;
             return Ok(PushOutcome::Applied { external_id: id.to_owned(), new_hash: String::new(), updated_at: None });
         }
-        patch_bw(&mut upstream, &req.item, &req.changed)?;
+        patch_bw(&mut upstream, &req.item, &req.changed, req.urls_had())?;
         let out = s.run_input(&["edit", "item", id], encoded(&upstream)?).await?;
         let edited = match json_of(&out) {
             Ok(edited) => edited,
@@ -899,49 +899,38 @@ fn text_or_null(text: &str) -> Value {
 
 /// `urls` (as Pill keeps them: normalized, at most [`URLS_MOST`]) as
 /// `login.uris`. Every uri upstream has is kept as it is, its `match` rule
-/// and all, while Pill still holds its normalized form; one Pill dropped
-/// goes. Every uri Pill could never hold stays whatever Pill sent: an
-/// app's link (no web address), one longer than [`URL_BYTES_MOST`], one
-/// past the first [`URLS_MOST`] a pull carries ([`bounded`]). A url Pill
-/// added goes in new, after them.
-fn merged_uris(old: Option<&Value>, urls: &[String]) -> Value {
+/// and all, while Pill still holds its normalized form; one Pill had and
+/// dropped goes. Every uri Pill never had stays whatever Pill sent
+/// ([`UrlsHad::among`]): an app's link (no web address), one longer than
+/// [`URL_BYTES_MOST`], one past the first [`URLS_MOST`] a pull carries. A url
+/// Pill added goes in new, after them; past what a pull carries, it changes
+/// places with one Pill does not hold ([`url_to_move_up`]).
+fn merged_uris(old: Option<&Value>, urls: &[String], had: UrlsHad<'_>) -> Value {
     let old: &[Value] = old.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let normal = |url: &str| normalize_url(url.trim()).unwrap_or_else(|| url.trim().to_owned());
     let held: BTreeSet<String> = urls.iter().map(|url| url.trim()).filter(|url| !url.is_empty()).map(normal).collect();
-    // What a pull carried, in its order: the uris within the length, the
-    // first `URLS_MOST` of them, those with a web address.
-    let mut carried = 0usize;
+    let there: Vec<&str> = old.iter().map(|uri| str_at(uri, "uri").trim()).collect();
     let mut out: Vec<Value> = Vec::new();
     let mut kept_forms: BTreeSet<String> = BTreeSet::new();
-    for uri in old {
-        let text = str_at(uri, "uri").trim();
-        let pulled = !text.is_empty() && text.len() <= URL_BYTES_MOST && carried < URLS_MOST;
-        if pulled {
-            carried += 1;
+    for ((uri, text), had) in old.iter().zip(&there).zip(had.among(&there)) {
+        if had.is_some_and(|form| !held.contains(&form)) {
+            continue;
         }
-        let form = normalize_url(text);
-        match form {
-            Some(form) if pulled => {
-                if held.contains(&form) {
-                    kept_forms.insert(form);
-                    out.push(uri.clone());
-                }
-            }
-            // Never in Pill: kept as it is.
-            _ => {
-                if let Some(form) = form {
-                    kept_forms.insert(form);
-                }
-                out.push(uri.clone());
-            }
+        // One too long to be carried stands for none Pill holds.
+        if url_fits(text) {
+            kept_forms.extend(normalize_url(text));
         }
+        out.push(uri.clone());
     }
-    let mut added: BTreeSet<String> = BTreeSet::new();
     for url in urls.iter().map(|url| url.trim()).filter(|url| !url.is_empty()) {
-        let form = normal(url);
-        if !kept_forms.contains(&form) && added.insert(form) {
+        if kept_forms.insert(normal(url)) {
             out.push(json!({ "match": null, "uri": url }));
         }
+    }
+    loop {
+        let there: Vec<&str> = out.iter().map(|uri| str_at(uri, "uri").trim()).collect();
+        let Some((past, spare)) = url_to_move_up(&there, &held) else { break };
+        out.swap(past, spare);
     }
     Value::Array(out)
 }
@@ -949,7 +938,7 @@ fn merged_uris(old: Option<&Value>, urls: &[String]) -> Value {
 /// Upstream's item with the `changed` fields alone taken from `item`;
 /// everything else it holds (custom fields, passkeys, password history,
 /// collections, favourite, reprompt) as it was.
-fn patch_bw(upstream: &mut Value, item: &ExternalItem, changed: &BTreeSet<ItemField>) -> Result<(), SyncError> {
+fn patch_bw(upstream: &mut Value, item: &ExternalItem, changed: &BTreeSet<ItemField>, had: UrlsHad<'_>) -> Result<(), SyncError> {
     let fields = upstream.as_object_mut().ok_or_else(unreadable)?;
     for field in changed {
         match field {
@@ -968,7 +957,7 @@ fn patch_bw(upstream: &mut Value, item: &ExternalItem, changed: &BTreeSet<ItemFi
             ItemField::Password => set(login, "password", text_or_null(&item.password)),
             ItemField::TotpUri => set(login, "totp", text_or_null(item.totp_uri.as_deref().unwrap_or_default().trim())),
             ItemField::Urls => {
-                let uris = merged_uris(login.get("uris"), &item.urls);
+                let uris = merged_uris(login.get("uris"), &item.urls, had);
                 set(login, "uris", uris);
             }
             ItemField::Label | ItemField::Notes | ItemField::Unknown => {}
@@ -1364,7 +1353,7 @@ mod tests {
         assert_eq!(adapter.jit_fetch(&JitFetchRequest { external_id: "--help".into(), ..fetch.clone() }).await.unwrap_err().code(), "invalid");
 
         let runs = mock.runs().len();
-        let push = PushRequest { source_id: "vs_b".into(), op: WritebackOp::Upsert, item: ExternalItem::new("aaaa0001", "DB_PASSWORD").with(|i| i.password = NEW_PW.into()), base_revision: None, changed: [ItemField::Password].into_iter().collect(), secrets: json_token, settings: settings(&[]) };
+        let push = PushRequest { source_id: "vs_b".into(), op: WritebackOp::Upsert, item: ExternalItem::new("aaaa0001", "DB_PASSWORD").with(|i| i.password = NEW_PW.into()), base_revision: None, changed: [ItemField::Password].into_iter().collect(), urls_given: None, secrets: json_token, settings: settings(&[]) };
         assert_eq!(adapter.push(&push).await.unwrap_err(), SyncError::ReadOnly, "bws takes a value only on its arguments");
         assert_eq!(mock.runs().len(), runs, "nothing run");
         assert_no_secret_in_args(&mock);
@@ -1372,7 +1361,7 @@ mod tests {
     }
 
     fn push_req(op: WritebackOp, item: ExternalItem, base: Option<String>, changed: &[ItemField]) -> PushRequest {
-        PushRequest { source_id: "vs_a".into(), op, item, base_revision: base, changed: changed.iter().copied().collect(), secrets: api_key(), settings: settings(&[("mode", "bw")]) }
+        PushRequest { source_id: "vs_a".into(), op, item, base_revision: base, changed: changed.iter().copied().collect(), urls_given: None, secrets: api_key(), settings: settings(&[("mode", "bw")]) }
     }
 
     fn base_of(value: &Value) -> String {
@@ -1402,7 +1391,7 @@ mod tests {
         assert_eq!((external_id.as_str(), updated_at), (id, Some(1_798_859_045_000)));
         assert_eq!(new_hash, base_of(&edited));
         let mut expected = github();
-        patch_bw(&mut expected, &mine, &[ItemField::Password].into_iter().collect()).unwrap();
+        patch_bw(&mut expected, &mine, &[ItemField::Password].into_iter().collect(), UrlsHad::default()).unwrap();
         assert!(mock.any_input_contains(&encoded(&expected).unwrap()), "the patched item, whole, on standard input");
         assert!(!mock.any_input_contains(NEW_PW.as_bytes()), "never in the clear");
         let runs = mock.runs();
@@ -1666,7 +1655,7 @@ mod tests {
             i.notes = None;
             i.password = "ignored: not changed".into();
         });
-        patch_bw(&mut item, &mine, &[ItemField::Label, ItemField::Username, ItemField::Urls, ItemField::TotpUri, ItemField::Notes, ItemField::Unknown].into_iter().collect()).unwrap();
+        patch_bw(&mut item, &mine, &[ItemField::Label, ItemField::Username, ItemField::Urls, ItemField::TotpUri, ItemField::Notes, ItemField::Unknown].into_iter().collect(), UrlsHad::default()).unwrap();
         assert_eq!(item["name"], json!("GitHub (work)"));
         assert_eq!(item["notes"], Value::Null);
         assert_eq!(item["login"]["username"], json!("alice2"));
@@ -1969,6 +1958,7 @@ mod tests {
     fn a_urls_patch_never_rewrites_or_drops_what_upstream_keeps() {
         let uri = |m: Value, uri: &str| json!({ "match": m, "uri": uri });
         let normal = |url: &str| normalize_url(url).unwrap();
+        let merged_uris = |old: Option<&Value>, urls: &[String]| merged_uris(old, urls, UrlsHad::default());
         // An exact rule on a query string: kept as written while Pill holds
         // its normalized form; a url Pill added goes in after.
         let old = json!([uri(json!(3), "https://login.corp.example/sso?tenant=acme")]);
@@ -1995,5 +1985,80 @@ mod tests {
         assert_eq!(merged.as_array().unwrap().last().unwrap()["uri"], json!(format!("https://h{URLS_MOST}.example/")));
         // Nothing upstream: Pill's urls, each once.
         assert_eq!(merged_uris(None, &["https://e.example/".into(), "https://E.example/".into()]), json!([uri(Value::Null, "https://e.example/")]));
+    }
+
+    /// #89617: `urls` sent in place of `had`, as the hub does.
+    fn uris_pushed(there: &Value, had: &[String], urls: &[String]) -> Value {
+        merged_uris(Some(there), urls, UrlsHad { salt: SALT, given: Some(&url_fingerprints(SALT, had)) })
+    }
+
+    fn uris(of: &Value) -> Vec<String> {
+        of.as_array().unwrap().iter().map(|uri| str_at(uri, "uri").to_owned()).collect()
+    }
+
+    /// #89617: one url let go, then another before the next pull: the uris a
+    /// pull never carried move up among the first as they go, and stay.
+    #[test]
+    fn urls_let_go_one_push_after_another_take_none_a_pull_did_not_carry() {
+        let all: Vec<String> = (0..URLS_MOST + 2).map(|n| format!("https://h{n}.example/")).collect();
+        let mut there: Value = all.iter().map(|url| json!({ "match": 3, "uri": url })).collect();
+        let mut held = all[..URLS_MOST].to_vec();
+        for gone in 1..=4 {
+            let urls = held[1..].to_vec();
+            there = uris_pushed(&there, &held, &urls);
+            held = urls;
+            assert_eq!(uris(&there), all[gone..], "{gone} let go, and nothing else");
+        }
+        assert!(there.as_array().unwrap().iter().all(|uri| uri["match"] == json!(3)));
+    }
+
+    /// #89617: urls added past what a pull carries change places with uris Pill
+    /// does not hold, each kept whole; let go before that pull, they go.
+    #[test]
+    fn urls_added_to_an_oversized_login_are_in_its_next_pull() {
+        let all: Vec<String> = (0..URLS_MOST + 2).map(|n| if n < 3 { format!("androidapp://com.example.a{n}") } else { format!("https://h{n}.example/") }).collect();
+        let there: Value = all.iter().map(|url| json!({ "match": 1, "uri": url })).collect();
+        let had: Vec<String> = urls_kept(&all).collect();
+        assert_eq!(had.len(), URLS_MOST - 3, "the premise");
+        let urls: Vec<String> = had.iter().cloned().chain(["https://new1.example/".into(), "https://new2.example/".into()]).collect();
+        let merged = uris_pushed(&there, &had, &urls);
+        let sorted = |mut urls: Vec<String>| {
+            urls.sort();
+            urls
+        };
+        assert_eq!(sorted(urls_kept(&uris(&merged)).collect()), sorted(urls.clone()), "every one Pill holds, and no other");
+        assert_eq!(merged.as_array().unwrap().len(), all.len() + 2);
+        for uri in there.as_array().unwrap() {
+            assert!(merged.as_array().unwrap().contains(uri), "{uri} kept, its rule too");
+        }
+        let after = uris_pushed(&merged, &urls, &had);
+        assert_eq!(sorted(uris(&after)), sorted(all));
+    }
+
+    /// The same through a push: what it is told Pill had is what it goes by.
+    #[tokio::test]
+    async fn bw_push_goes_by_the_urls_pill_had() {
+        let dir = root("urls-given");
+        let id = "11111111-aaaa-4bbb-8ccc-000000000001";
+        let with = |urls: &[String]| {
+            let mut item = github();
+            item["login"]["uris"] = urls.iter().map(|url| json!({ "match": null, "uri": url })).collect();
+            item
+        };
+        // As upstream is once one of 33 was let go: the 33rd among the first.
+        let all: Vec<String> = (0..URLS_MOST).map(|n| format!("https://h{n}.example/")).collect();
+        let (there, had) = (with(&all), &all[..URLS_MOST - 1]);
+        let expected = with(&all[1..]);
+        let mock = Arc::new(MockCommandRunner::new());
+        logged_in(&mock);
+        mock.push_ok(there.to_string());
+        mock.push_ok(expected.to_string());
+        mock.push_ok("You have logged out.");
+        let mine = ExternalItem::new(id, "GitHub").with(|i| i.urls = had[1..].to_vec());
+        let req = PushRequest { urls_given: Some(url_fingerprints(&api_key().salt, had)), ..push_req(WritebackOp::Upsert, mine, Some(base_of(&there)), &[ItemField::Urls]) };
+        let outcome = adapter(&mock, &dir).push(&req).await.unwrap();
+        assert!(matches!(outcome, PushOutcome::Applied { .. }), "{outcome:?}");
+        assert!(mock.any_input_contains(&encoded(&expected).unwrap()), "the 33rd still there");
+        assert_wiped(&dir);
     }
 }

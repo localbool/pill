@@ -1223,7 +1223,7 @@ mod tests {
     }
 
     fn push_req(op: WritebackOp, item: ExternalItem, base: Option<String>, changed: &[ItemField]) -> PushRequest {
-        PushRequest { source_id: "vs_pp".into(), op, item, base_revision: base, changed: changed.iter().copied().collect(), secrets: secrets(), settings: BTreeMap::new() }
+        PushRequest { source_id: "vs_pp".into(), op, item, base_revision: base, changed: changed.iter().copied().collect(), urls_given: None, secrets: secrets(), settings: BTreeMap::new() }
     }
 
     fn upstream(login: &Login<'_>) -> ExternalItem {

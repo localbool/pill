@@ -53,7 +53,7 @@ pub mod memory;
 pub mod providers;
 
 pub use domain::{extract_etld_plus_one, host_of, normalize_url, origin_allowed, origin_of};
-pub use hash::{item_hash, item_hash_hex_salt};
+pub use hash::{item_hash, item_hash_hex_salt, url_fingerprints};
 pub use keys::{slug, vault_key};
 pub use pill_proto::vault::{
     ExternalItem, ProbeState, ProviderProbe, SyncLocality, SyncMode, VaultProvider, VaultSourceScope,
@@ -175,9 +175,95 @@ pub struct PushRequest {
     /// The fields changed here: the write patches these alone. Every field
     /// for a new item (empty `external_id`).
     pub changed: BTreeSet<pill_proto::vault::ItemField>,
+    /// The urls Pill had of the item at its last sync, pulled or pushed, by
+    /// their fingerprints ([`url_fingerprints`]): of upstream's, only one of
+    /// these is Pill's to take out. None: not noted, and told by what a pull
+    /// carries of upstream as it is now, which is right only while nothing was
+    /// pushed since that pull.
+    pub urls_given: Option<BTreeSet<String>>,
     pub secrets: SourceSecrets,
     /// Non-secret settings, the machine's own over the source's.
     pub settings: BTreeMap<String, String>,
+}
+
+impl PushRequest {
+    pub(crate) fn urls_had(&self) -> UrlsHad<'_> {
+        UrlsHad { salt: &self.secrets.salt, given: self.urls_given.as_ref() }
+    }
+}
+
+/// Which urls of an item upstream Pill had at its last sync
+/// ([`PushRequest::urls_given`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct UrlsHad<'a> {
+    pub salt: &'a [u8],
+    pub given: Option<&'a BTreeSet<String>>,
+}
+
+impl UrlsHad<'_> {
+    /// For each of `there` (upstream's urls, trimmed, in the order a pull
+    /// reads them), its normalized form where Pill had it; none for one Pill
+    /// never could: one it cannot read, one longer than [`URL_BYTES_MOST`], one
+    /// past the first [`URLS_MOST`] a pull carries.
+    ///
+    /// An entry with more than those has another move up among them as one is
+    /// let go, which Pill has not until it pulls again: told by what was noted
+    /// as given. One past them that was, and is not among them too, is one
+    /// Pill put there itself.
+    pub(crate) fn among(&self, there: &[&str]) -> Vec<Option<String>> {
+        let mut carried = 0usize;
+        let read: Vec<(bool, Option<String>)> = there
+            .iter()
+            .map(|url| {
+                if !url_fits(url) {
+                    return (false, None);
+                }
+                carried += 1;
+                (carried <= URLS_MOST, normalize_url(url))
+            })
+            .collect();
+        let first: BTreeSet<&String> = read.iter().filter(|(carried, _)| *carried).filter_map(|(_, form)| form.as_ref()).collect();
+        read.iter()
+            .map(|(carried, form)| {
+                let form = form.as_ref()?;
+                let had = match self.given {
+                    None => *carried,
+                    Some(given) => given.contains(&hash::url_fingerprint(self.salt, form)) && (*carried || !first.contains(form)),
+                };
+                had.then(|| form.clone())
+            })
+            .collect()
+    }
+}
+
+/// Whether a pull carries a url of this length ([`bounded`]).
+pub(crate) fn url_fits(url: &str) -> bool {
+    !url.is_empty() && url.len() <= URL_BYTES_MOST
+}
+
+/// Where a url Pill holds (`held`, normalized) is past the first [`URLS_MOST`]
+/// of `there` a pull carries: its place, and that of the last among them that
+/// is none Pill holds (else one that says again what one before it does), to
+/// change places with. The next pull would else leave out here what was just
+/// written there. None once every one is among them.
+///
+/// Each change of places brings one Pill holds nearer the front, and puts back
+/// none it needs: asked again until none is left, it ends.
+pub(crate) fn url_to_move_up(there: &[&str], held: &BTreeSet<String>) -> Option<(usize, usize)> {
+    let fits: Vec<usize> = (0..there.len()).filter(|at| url_fits(there[*at])).collect();
+    let (carried, past) = fits.split_at_checked(URLS_MOST)?;
+    let held_at = |at: usize| normalize_url(there[at]).filter(|form| held.contains(form));
+    let mut first: BTreeSet<String> = BTreeSet::new();
+    let (mut spare, mut again) = (None, None);
+    for at in carried {
+        match held_at(*at).map(|form| first.insert(form)) {
+            None => spare = Some(*at),
+            Some(false) => again = Some(*at),
+            Some(true) => {}
+        }
+    }
+    let past = past.iter().copied().find(|at| held_at(*at).is_some_and(|form| !first.contains(&form)))?;
+    Some((past, spare.or(again)?))
 }
 
 /// How a write-back went: applied, or upstream changed since (its item
@@ -753,6 +839,19 @@ mod tests {
     }
 
     #[test]
+    fn a_url_past_those_carried_is_pills_only_where_it_put_it_there() {
+        let urls: Vec<String> = (0..URLS_MOST).map(|n| format!("https://h{n}.example/")).chain(["h0.example".into(), "https://mine.example/".into(), "https://theirs.example/".into()]).collect();
+        let there: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let given = url_fingerprints(b"salt", &[&urls[1..2], &urls[..1], &urls[URLS_MOST + 1..URLS_MOST + 2]].concat());
+        let had = UrlsHad { salt: b"salt", given: Some(&given) }.among(&there);
+        let had: Vec<usize> = (0..there.len()).filter(|at| had[*at].is_some()).collect();
+        assert_eq!(had, [0, 1, URLS_MOST + 1], "not another way of writing one carried");
+        // Not noted: those a pull carries.
+        let had = UrlsHad::default().among(&there);
+        assert!(had[..URLS_MOST].iter().all(Option::is_some) && had[URLS_MOST..].iter().all(Option::is_none));
+    }
+
+    #[test]
     fn a_jit_pull_keeps_a_login_or_a_totp_key_with_no_value_read() {
         let listed = |id: &str, kind: pill_proto::vault::SecretKind| {
             ExternalItem::new(id, "Listed").with(|i| {
@@ -811,6 +910,7 @@ mod tests {
             item: ExternalItem::new("", label).with(|i| i.password = "pw".into()),
             base_revision: None,
             changed: Default::default(),
+            urls_given: None,
             secrets: Default::default(),
             settings: settings.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
         };
@@ -866,7 +966,7 @@ mod tests {
         assert_eq!(adapter.check_writeback_edit(&export, &existing, &wanted, &changed), Err(SyncError::ReadOnly));
         assert_eq!(adapter.check_writeback_create(&BTreeMap::new(), &wanted), Ok(()));
         assert_eq!(adapter.check_writeback_create(&export, &wanted), Err(SyncError::ReadOnly));
-        let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: BTreeSet::new(), secrets: SourceSecrets::default(), settings: export };
+        let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: BTreeSet::new(), urls_given: None, secrets: SourceSecrets::default(), settings: export };
         assert_eq!(registry.push(SyncLocality::MachinePool, VaultProvider::ApplePasswords, &push).await.unwrap_err(), SyncError::ReadOnly);
         assert_eq!(inner.vault.lock().unwrap().pushes, 0, "never reached the manager");
     }
@@ -882,7 +982,7 @@ mod tests {
         registry.register(Box::new(hub_only.clone()));
         registry.register(Box::new(machine_only.clone()));
         let pull = PullRequest { source_id: "vs_a".into(), ..Default::default() };
-        let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: Default::default(), secrets: Default::default(), settings: Default::default() };
+        let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("", "New").with(|i| i.password = "pw".into()), base_revision: None, changed: Default::default(), urls_given: None, secrets: Default::default(), settings: Default::default() };
         let fetch = JitFetchRequest { source_id: "vs_a".into(), external_id: "1".into(), vault: None, secrets: Default::default(), settings: Default::default() };
         for (adapter, here, elsewhere) in [(&hub_only, Hub, MachinePool), (&machine_only, MachinePool, Hub)] {
             let provider = adapter.provider;

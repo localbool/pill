@@ -66,7 +66,7 @@ mod tests {
             let refused = ApplePasswordsAdapter.pull(&pull).await.unwrap_err();
             assert_eq!(refused, SyncError::Unavailable("apple_passwords_removed".into()));
             assert_eq!((refused.code(), refused.detail()), ("provider_unavailable", Some("apple_passwords_removed")), "its reason reaches the owner");
-            let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("a", "A"), base_revision: None, changed: BTreeSet::new(), secrets: SourceSecrets::default(), settings };
+            let push = PushRequest { source_id: "vs_a".into(), op: WritebackOp::Upsert, item: ExternalItem::new("a", "A"), base_revision: None, changed: BTreeSet::new(), urls_given: None, secrets: SourceSecrets::default(), settings };
             assert_eq!(ApplePasswordsAdapter.push(&push).await.unwrap_err(), SyncError::ReadOnly);
         }
     }

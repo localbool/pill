@@ -589,7 +589,27 @@ pub(crate) fn field_hashes(salt: &[u8], item: &ExternalItem) -> String {
         };
         out.insert(format!("{field:?}"), field_hash(salt, field, &Zeroizing::new(text)));
     }
+    out.insert(URLS_GIVEN.to_owned(), vs::url_fingerprints(salt, &item.urls).into_iter().collect::<Vec<_>>().join(" "));
     serde_json::to_string(&out).unwrap_or_default()
+}
+
+/// Beside the fields of [`field_hashes`]: each url the item had here, by its
+/// own fingerprint. A pull carries only the first of an entry's many
+/// ([`vs::URLS_MOST`]), and which those are changes as one is let go: noted,
+/// one that was never here is not taken for one let go of.
+const URLS_GIVEN: &str = "UrlsGiven";
+
+/// The urls noted at the last sync ([`URLS_GIVEN`]); None where none were.
+fn urls_given(kept: Option<&str>) -> Option<BTreeSet<String>> {
+    hashes_noted(kept)?.get(URLS_GIVEN).map(|given| given.split_whitespace().map(str::to_owned).collect())
+}
+
+/// `kept` ([`field_hashes`]) without the urls noted: what a manager has is told
+/// by what its last pull carried instead.
+fn without_urls_given(kept: Option<&str>) -> Option<String> {
+    let mut noted = hashes_noted(kept)?;
+    noted.remove(URLS_GIVEN);
+    serde_json::to_string(&noted).ok()
 }
 
 /// One field's keyed fingerprint, of its text.
@@ -2177,6 +2197,9 @@ impl WayIn {
                     if gone_upstream || deleted_here || !all_noted(kept.field_hashes.as_deref()) || changed_fields(&opened.salt, &local, kept.field_hashes.as_deref()).is_empty() {
                         kept.field_hashes = if gone_upstream { None } else { noted_as_whole(&opened.salt, &local, &prov) };
                     }
+                    // The owner was shown upstream's urls, and chose these over
+                    // them: one added there since the last sync goes too.
+                    kept.field_hashes = without_urls_given(kept.field_hashes.as_deref());
                     // One its manager would refuse is refused now, the
                     // conflict left as it is, never owed only to fail: asked
                     // of the very fields that will be sent, still in conflict.
@@ -2649,7 +2672,7 @@ impl WayIn {
         let settings = v::effective_settings(&source.settings, &source.node_settings, None);
         let reqs: Vec<vs::PushRequest> = pushes
             .into_iter()
-            .map(|push| vs::PushRequest { source_id: source.id.clone(), op: push.op, item: push.item, base_revision: push.base, changed: push.changed, secrets: opened.secrets(), settings: settings.clone() })
+            .map(|push| vs::PushRequest { source_id: source.id.clone(), op: push.op, item: push.item, base_revision: push.base, changed: push.changed, urls_given: push.given, secrets: opened.secrets(), settings: settings.clone() })
             .collect();
         let time = BatchTime::of(hub_adapter_wait(), reqs.len());
         let now = tokio::time::Instant::now();
@@ -2695,6 +2718,7 @@ impl WayIn {
             item: push.item,
             base_revision: push.base,
             changed: push.changed.into_iter().collect(),
+            urls_given: push.given,
             salt: opened.salt_hex.to_string(),
             credential: opened.credential.as_ref().map(|c| c.to_string()),
             settings: v::effective_settings(&source.settings, &source.node_settings, Some(&node)),
@@ -2868,6 +2892,7 @@ impl WayIn {
         let push = Push {
             op,
             changed,
+            given: if create { None } else { urls_given(prov.field_hashes.as_deref()) },
             item: if create { item.with(|i| i.external_id.clear()) } else { item },
             base: if create { None } else { prov.external_hash.clone() },
         };
@@ -3458,6 +3483,8 @@ struct Push {
     item: ExternalItem,
     base: Option<String>,
     changed: std::collections::BTreeSet<v::ItemField>,
+    /// The urls it had here at its last sync ([`URLS_GIVEN`]).
+    given: Option<BTreeSet<String>>,
 }
 
 /// A write-back made ready: what is kept of it once it is answered.

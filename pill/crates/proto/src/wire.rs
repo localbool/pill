@@ -3725,6 +3725,11 @@ pub struct VaultSyncPush {
     /// not: custom fields, passkeys, attachments, tags) left as it is.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<crate::vault::ItemField>,
+    /// The urls the hub had of the item at its last sync, by their keyed
+    /// fingerprints: of upstream's, a write-back takes out none but these.
+    /// Absent where none were noted, and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urls_given: Option<std::collections::BTreeSet<String>>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub salt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12145,8 +12150,17 @@ mod tests {
         assert!(text.starts_with(r#"{"frame":"vault_sync_batch","#), "{text}");
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), batch);
         assert!(!format!("{batch:?}").contains("upstream-secret"));
-        let push = HubFrame::VaultSyncPush(VaultSyncPush { id: "vq".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::Bitwarden, op: WritebackOp::Upsert, item, base_revision: Some("r1".into()), changed: vec![crate::vault::ItemField::Password], salt: String::new(), credential: None, settings: Default::default() });
+        let push = HubFrame::VaultSyncPush(VaultSyncPush { id: "vq".into(), source: "vs_a".into(), provider: crate::vault::VaultProvider::Bitwarden, op: WritebackOp::Upsert, item, base_revision: Some("r1".into()), changed: vec![crate::vault::ItemField::Password], urls_given: None, salt: String::new(), credential: None, settings: Default::default() });
         assert!(!format!("{push:?}").contains("upstream-secret"));
+        // What it had of the item's urls rides along where it was noted; an
+        // older hub's order, with none, still reads.
+        let text = serde_json::to_string(&push).unwrap();
+        assert!(!text.contains("urls_given"), "{text}");
+        assert_eq!(serde_json::from_str::<HubFrame>(&text).unwrap(), push);
+        let HubFrame::VaultSyncPush(mut order) = push else { panic!() };
+        order.urls_given = Some(["0123456789abcdef".to_owned()].into());
+        let given = HubFrame::VaultSyncPush(order);
+        assert_eq!(serde_json::from_str::<HubFrame>(&serde_json::to_string(&given).unwrap()).unwrap(), given);
         let pushed = NodeFrame::VaultSyncPushed(VaultSyncPushed { id: "vq".into(), ok: true, result: Some(PushResult::Applied { external_id: "e1".into(), new_hash: "r2".into(), updated_at: None }), error: None, detail: None });
         let text = serde_json::to_string(&pushed).unwrap();
         assert_eq!(serde_json::from_str::<NodeFrame>(&text).unwrap(), pushed);
