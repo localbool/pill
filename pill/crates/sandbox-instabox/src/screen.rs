@@ -1064,10 +1064,10 @@ mod tests {
     fn a_key_is_read_by_the_names_it_goes_by() {
         let of = |raw: &str| chord(raw).map(|c| (c.held.join("+"), c.key));
         let is = |held: &str, key: &str| Ok::<_, Fail>((held.to_owned(), key.to_owned()));
-        for (raw, held, key) in [("Enter", "", "enter"), ("Return", "", "enter"), ("a", "", "a"), ("A", "", "A"), ("ctrl+l", "ctrl", "l"), ("Cmd+Shift+4", "super+shift", "4"), ("PageDown", "", "pagedown"), ("+", "", "+"), ("ctrl++", "ctrl", "+"), ("super", "", "super"), ("F5", "", "f5"), ("KEYCODE_BACK", "", "KEYCODE_BACK")] {
+        for (raw, held, key) in [("Enter", "", "enter"), ("Return", "", "enter"), ("a", "", "a"), ("A", "", "A"), ("ctrl+l", "ctrl", "l"), ("Cmd+Shift+4", "super+shift", "4"), ("PageDown", "", "pagedown"), ("+", "", "+"), ("ctrl++", "ctrl", "+"), ("super", "", "super"), ("F5", "", "f5"), ("KEYCODE_BACK", "", "KEYCODE_BACK"), (" a\n", "", "a")] {
             assert_eq!(of(raw), is(held, key), "{raw}");
         }
-        for bad in ["", " ", "ctrl+", "hyper+a", "a b", "+a", "++", "ctrl+++", "a\n"] {
+        for bad in ["", " ", "ctrl+", "hyper+a", "a b", "+a", "++", "ctrl+++", "a\nb"] {
             assert!(of(bad).is_err(), "{bad:?}");
         }
         for (raw, keys) in [("ctrl+l", "ctrl+l"), ("Enter", "Return"), ("cmd+pageup", "super+Prior"), ("f12", "F12"), ("ctrl+/", "ctrl+U002F"), ("ctrl++", "ctrl+U002B"), ("A", "A"), ("f", "f")] {
