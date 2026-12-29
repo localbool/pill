@@ -8,11 +8,13 @@
 //! and an ask across a sealed wall never makes a claim wait, nor tells of
 //! itself. The hub's idle sweep goes by the same: a claim whose item the
 //! member's answer holds, whoever asked, is never nudged or taken back
-//! while its thread is well, and is idle afresh from the answer.
+//! while its thread is well, and is idle afresh from the answer, or from
+//! the removal of the thread that asked.
 //!
 //! `itm_01MB0N0BV6QW3ZW37559YN6TET` (`bugs/triage #88503`),
 //! `itm_01MB0VMD2TQA3NPHYAAD464KMV` (`#88851`),
-//! `itm_01MB14NJESCGXZFX48KGG2DKYK` (`#89251`).
+//! `itm_01MB14NJESCGXZFX48KGG2DKYK` (`#89251`),
+//! `itm_01MB1ED4F1NXWAVT82G1G19RHE` (`#89845`).
 //!
 //! Run with `cargo nextest run -p pill-record --test check_in_sight check_in_waiting_claims::`.
 
@@ -134,6 +136,17 @@ impl Lab {
     fn withdraw(&mut self, ask: &AskId) {
         self.w.ok(self.w.member(), command("ask.withdraw", json!({ "ask": ask, "note": "Not needed" })));
         assert_eq!(self.w.ask(ask).state, AskState::Withdrawn, "the premise");
+    }
+
+    /// `thread` removed for good, its helpers with it: `ask` is withdrawn,
+    /// its event saying nothing of who saw it.
+    fn removes(&mut self, thread: &ThreadId, ask: &AskId) {
+        let done = self.w.ok(self.w.member(), Command::ThreadRemove(OnThread { thread: thread.clone() }.into()));
+        assert!(self.w.store.find::<Thread>(thread.as_str()).unwrap().is_none(), "the premise: gone");
+        assert_eq!(self.w.ask(ask).state, AskState::Withdrawn, "the premise: withdrawn as its thread went");
+        let withdrawn = events_of(&done.events, EventKind::AskWithdrawn);
+        let said = &withdrawn.iter().find(|e| e.row.id == ask.as_str()).expect("said").detail;
+        assert_eq!(said.as_object().unwrap().keys().collect::<Vec<_>>(), ["note", "rule"], "{said}");
     }
 
     fn held_claim(&self, item: &ItemId) -> Claim {
@@ -676,6 +689,121 @@ fn a_settled_ask_that_held_no_claim_leaves_its_clock() {
     lab.w.ok(lab.w.member(), Command::ThreadRemove(OnThread { thread: movers[1].clone() }.into()));
     assert_eq!(lab.w.ask(&gone).state, AskState::Withdrawn, "the premise: withdrawn as its thread went");
     assert_eq!(items.map(|item| lab.held_claim(item)), before);
+}
+
+/// A thread the project sees is removed while its asks hold two claims for
+/// the member: both are idle from then, as had he answered, with a whole
+/// default lease and never a shorter one. A day's wait costs neither its
+/// claim at the next sweep; idle on, it is nudged and taken back as any.
+#[test]
+fn removing_a_seen_asking_thread_restarts_the_claims_it_held() {
+    let mut lab = lab();
+    let asker = lab.w.discussion(&lab.project.clone(), "The paper");
+    let wait = DAY + HOUR;
+    let (short, _) = lab.claimed("Print the flyers", wait + 10 * MINUTE);
+    let (long, _) = lab.claimed("Book the van", LONGEST);
+    let ask = lab.asks(&asker, Some(&short), true, true);
+    lab.asks(&asker, Some(&long), true, true);
+    let until = lab.held_claim(&long).lease_until;
+    lab.w.pass(wait);
+    assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "the premise: both held");
+    assert_eq!(lab.held_claim(&short).lease_until, lab.w.now + 10 * MINUTE, "the premise: near its end");
+
+    lab.removes(&asker, &ask);
+    let claims = [&short, &long].map(|item| lab.held_claim(item));
+    assert_eq!((claims[0].active_at, claims[0].lease_until), (Some(lab.w.now), lab.w.now + LEASE));
+    assert_eq!((claims[1].active_at, claims[1].lease_until), (Some(lab.w.now), until), "never shortened");
+    assert!(!lab.due(&short, None) && !lab.due(&long, None), "said due as its ask went");
+    lab.w.pass(MINUTE);
+    assert_eq!(lab.sweep(), (Vec::new(), Vec::new()), "kept");
+    assert_eq!([&short, &long].map(|item| lab.held_claim(item)), claims);
+
+    // The short one's worker says no more: its lease runs out first.
+    lab.w.pass(4 * HOUR);
+    assert_eq!(lab.sweep(), (vec![long.to_string()], Vec::new()), "nudged as any other");
+    lab.w.pass(20 * HOUR);
+    assert!(lab.due(&long, None), "due as any other");
+    assert_eq!(lab.sweep(), (Vec::new(), vec![long.to_string()]), "taken back as any other");
+}
+
+/// A helper that asked goes with the thread that started it: the claim its
+/// ask held is idle from then when the project saw it, and is left as it
+/// was when the helper straddled a sealed wall, its lead moved behind it.
+#[test]
+fn removing_a_lead_restarts_the_claim_its_helpers_ask_held_only_when_seen() {
+    for sealed in [false, true] {
+        let mut lab = lab();
+        let (vault, _) = lab.vault();
+        let project = lab.project.clone();
+        let lead = lab.w.discussion(&project, "Lead");
+        let mut create = new_thread(Some(&project), "Side helper");
+        create.parent = Some(ThreadParent { thread: lead.clone(), parent_as: ParentAs::Helper });
+        let helper: ThreadId = made(&lab.w.ok(World::agent(&lead), Command::ThreadCreate(create)));
+        let (item, _) = lab.claimed("Print the flyers", LONGEST);
+        let ask = lab.asks(&helper, Some(&item), true, true);
+        assert!(lab.waiting(&item).0, "sealed {sealed}: the premise: seen");
+        if sealed {
+            lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: lead.clone(), project: Some(vault) }));
+            assert_eq!(lab.row(&helper).project.as_ref(), Some(&project), "the premise: the helper stays, straddling");
+            assert_eq!(lab.w.ask(&ask).state, AskState::Open, "the premise: still open");
+            assert!(!lab.waiting(&item).0, "the premise: unseen");
+        }
+        let before = lab.held_claim(&item);
+
+        lab.w.pass(DAY + HOUR);
+        lab.removes(&lead, &ask);
+        assert!(lab.w.store.find::<Thread>(helper.as_str()).unwrap().is_none(), "sealed {sealed}: the premise: its helper went too");
+        let after = lab.held_claim(&item);
+        if sealed {
+            assert_eq!(after, before, "an unseen ask moved its clock");
+        } else {
+            assert_eq!((after.active_at, after.lease_until), (Some(lab.w.now), before.lease_until));
+        }
+        let taken = if sealed { vec![item.to_string()] } else { Vec::new() };
+        assert_eq!(lab.sweep().1, taken, "sealed {sealed}");
+    }
+}
+
+/// A removed asking thread's ask restarts no clock an answer would not:
+/// not while another ask the project sees holds the item, not a lease run
+/// out, not a dead claim, and not for a thread of the owner's assistant's.
+#[test]
+fn removing_an_asking_thread_keeps_every_guard_of_a_settled_ask() {
+    let mut lab = lab();
+    lab.w.ok(lab.w.member(), command("channel.add", json!({ "name": "Line", "kind": "example", "assistant": true })));
+    let assistant = lab.w.store.find::<Workspace>(WORKSPACE_KEY).unwrap().unwrap().assistant_thread.expect("his assistant");
+    let project = lab.project.clone();
+    let [asker, other] = ["The paper", "The ink"].map(|title| lab.w.discussion(&project, title));
+    let mut create = new_thread(Some(&project), "Dinner notes");
+    create.parent = Some(ThreadParent { thread: assistant, parent_as: ParentAs::Helper });
+    let his: ThreadId = made(&lab.w.ok(lab.w.member(), Command::ThreadCreate(create)));
+
+    let (twice, _) = lab.claimed("Print the flyers", LONGEST);
+    let first = lab.asks(&asker, Some(&twice), true, true);
+    let last = lab.asks(&other, Some(&twice), true, true);
+    assert_ne!(first, last, "the premise: two asks");
+    let (over, _) = lab.claimed("Order the ink", 5 * MINUTE);
+    lab.asks(&asker, Some(&over), true, true);
+    let (dead, worker) = lab.claimed("Book the van", LONGEST);
+    lab.asks(&asker, Some(&dead), true, true);
+    lab.turn(&worker, HowEnded::Failed);
+    let (private, _) = lab.claimed("Fold the maps", LONGEST);
+    let of_his = lab.asks(&his, Some(&private), true, true);
+    assert!(lab.waiting(&private).0, "the premise: seen while it is the project's work");
+    lab.w.ok(lab.w.member(), Command::ThreadMove(ThreadMove { thread: his.clone(), project: None }));
+    assert_eq!(lab.w.ask(&of_his).state, AskState::Open, "the premise: still open");
+    assert!(!lab.waiting(&private).0, "the premise: the owner's own now");
+    let items = [&twice, &over, &dead, &private];
+    let before = items.map(|item| lab.held_claim(item));
+
+    // No tick between: the second's lease ran out, its claim still written.
+    lab.w.pass(HOUR);
+    lab.removes(&asker, &first);
+    lab.removes(&his, &of_his);
+    assert_eq!(items.map(|item| lab.held_claim(item)), before);
+
+    lab.removes(&other, &last);
+    assert_eq!(lab.held_claim(&twice).active_at, Some(lab.w.now), "the last ask that held it went");
 }
 
 /// An ask on a gated item with a draft merged into it from a thread since

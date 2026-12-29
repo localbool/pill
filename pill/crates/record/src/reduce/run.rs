@@ -11079,6 +11079,7 @@ fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
         &[Sql::Text(row.id.to_string())],
     )?;
     for mut ask in raised {
+        note_seen_before_removal(ctx, &ask)?;
         hub::withdraw_ask(ctx, &mut ask, why, None)?;
     }
     for mut wake in ctx.list::<Wake>("target_id = ? AND state = 'pending'", &[Sql::Text(row.id.to_string())])? {
@@ -11122,6 +11123,22 @@ fn remove_alone(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     ctx.emit(EventKind::ThreadRemoved, me, detail);
     // Asks raised to it as Hive go to another Hive thread (or the member).
     super::ask::reroute_for_hive(ctx, &row.id, "the Hive thread it was raised to was removed")?;
+    Ok(())
+}
+
+/// Keeps, for the rest of this change alone (`Ctx::removed_seen_asks`),
+/// that an open ask about to be withdrawn with its thread held an item of a
+/// project whose digest sees it: read while the thread, and whoever it was
+/// started under, are still there to say whose it is. The claim that waited
+/// on it is idle afresh by this (`hub::top_up_held_claim`); an ask the
+/// project does not see is not kept, so none tells of it.
+fn note_seen_before_removal(ctx: &mut Ctx, ask: &Ask) -> R<()> {
+    let Some(id) = &ask.item else { return Ok(()) };
+    let Some(item) = ctx.get::<Item>(id.as_str())?.filter(|item| item.state == ItemState::Open) else { return Ok(()) };
+    let Some(project) = &item.project else { return Ok(()) };
+    if crate::check_in_ops::holds_for_member(ask, &item) && crate::check_in::AskSight::new(project, None).sees(ctx, ask)? {
+        ctx.removed_seen_asks.push((ask.id.clone(), project.clone()));
+    }
     Ok(())
 }
 
