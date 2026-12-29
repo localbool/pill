@@ -6,7 +6,7 @@ import { createEffect, createMemo, createRoot, createSignal, onCleanup, runWithO
 import type { Accessor } from "solid-js";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
 import { link, pairedRelay, status, the, useList, useRows } from "../sync";
-import { NO_LATCHES, firstSyncRuns, linkWord, nextLatches, showsBackgroundSync, showsFirstSync, syncProgressOf, workspaceKnown } from "./link";
+import { NO_LATCHES, cutOff, firstSyncRuns, linkWord, nextLatches, showsBackgroundSync, showsFirstSync, syncProgressOf, workspaceKnown } from "./link";
 import type { LinkWord, SyncLatches, SyncPhase, SyncProgress } from "./link";
 
 /** How long the line may be down before it is said to be offline rather than reconnecting. */
@@ -65,7 +65,7 @@ export interface SyncState {
   background: boolean;
   /** The first connect is taking longer than usual. */
   slow: boolean;
-  /** The line has been down a while, or the browser has no network. */
+  /** The line has been down a while, or the network its hub needs is gone (`cutOff`). */
   down: boolean;
   /** The hub said it is updating: away on purpose, back by itself. */
   updating: boolean;
@@ -124,29 +124,26 @@ function fromPreview(p: SyncPreview): SyncState {
   };
 }
 
-/** Whether this browser says it has a network. */
-const onlineNow = () => typeof navigator === "undefined" || navigator.onLine !== false;
-
 /**
  * The one sync store this screen keeps: its signals, its timers and its listeners made once (`useSync`), in a root
  * of their own, so every place that says the sync reads the same state.
  */
 function makeSync(): Accessor<SyncState> {
   const [long, setLong] = createSignal(false, { ownedWrite: true });
-  const [online, setOnline] = createSignal(onlineNow(), { ownedWrite: true });
+  const [online, setOnline] = createSignal(!cutOff(), { ownedWrite: true });
   const [slow, setSlow] = createSignal(false, { ownedWrite: true });
   const [said, setSaid] = createSignal(false, { ownedWrite: true });
   // Nobody waits on a page put away: a line down there is timed from when the page is shown again and dials, so coming
   // back never opens on "Offline" for a line that went while it was away.
   // On screen: a window behind others is, a tab or an app put away is not.
   const [shown, setShown] = createSignal(isForeground(), { ownedWrite: true });
-  const on = () => setOnline(onlineNow());
-  const off = () => setOnline(false);
-  window.addEventListener("online", on);
-  window.addEventListener("offline", off);
+  // Never the event's own word: a hub on this computer needs no network (`cutOff`).
+  const network = () => setOnline(!cutOff());
+  window.addEventListener("online", network);
+  window.addEventListener("offline", network);
   onCleanup(onForegroundEvent((e) => setShown(e.kind !== "background")));
   // Taken off with the store's root (`resetSync`).
-  onCleanup(() => (window.removeEventListener("online", on), window.removeEventListener("offline", off)));
+  onCleanup(() => (window.removeEventListener("online", network), window.removeEventListener("offline", network)));
   // Whether the line was open on this screen before: down since, it is reconnecting rather than connecting.
   let everOpened = false;
   // What this screen has seen of the sync, decided as each status comes and never taken back.

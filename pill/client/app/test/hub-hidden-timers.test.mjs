@@ -1,7 +1,8 @@
 // The words for a line that is down (`shell/hub.ts` `useSync`) are timed on screen only: nothing counts while the page
 // is put away, and a page shown again starts each wait over, so an app brought back never opens on "Offline" and
 // "Try again", nor on "Reconnecting", for a line that went while it was away and is being dialled now. A line that stays
-// down on screen is said as before. Pure: Solid's own scheduler, a made-up page and clock.
+// down on screen is said as before. With no network it is offline at once, but never where the hub is on this computer.
+// Pure: Solid's own scheduler, a made-up page and clock.
 //
 //   node --test test/hub-hidden-timers.test.mjs      (in pill/client/app, after `npm ci`)
 
@@ -192,6 +193,62 @@ test("the app put away with its page still hidden from before: nothing is timed 
       assert.deepEqual([w.now().word, w.now().lingering, w.now().down], ["Reconnecting", true, false]);
       w.tick(19_200);
       assert.equal(w.now().down, true, "timed from the return");
+    });
+  }
+});
+
+/** The page at `origin` on a computer the browser says is offline (or not), by the hub it kept, until the test ends. */
+function browserAt(t, { origin, kept, onLine }) {
+  const nav = { onLine };
+  const set = {
+    location: { origin },
+    navigator: nav,
+    localStorage: { getItem: (k) => (k === "pill.hub" && kept ? JSON.stringify(kept) : null) },
+  };
+  for (const [k, value] of Object.entries(set)) {
+    const was = Object.getOwnPropertyDescriptor(globalThis, k);
+    Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+    t.after(() => (was ? Object.defineProperty(globalThis, k, was) : delete globalThis[k]));
+  }
+  return nav;
+}
+const REMOTE = { url: "wss://studio.example/", device: "dev_1", token: "t" };
+
+test("said to be offline, a hub on this computer: its line down is reconnecting first, and offline after 20 s", async (t) => {
+  // WebKitGTK says `navigator.onLine === false` on some Linux computers whose own hub answers.
+  for (const origin of ["http://127.0.0.1:7640", "http://localhost:7640"]) {
+    await t.test(origin, async (t) => {
+      const nav = browserAt(t, { origin, onLine: false });
+      const w = await world(t);
+      w.say(DOWN);
+      assert.deepEqual([w.now().word, w.now().down], ["Reconnecting", false], "from the start");
+      nav.onLine = true;
+      w.fire("online");
+      nav.onLine = false;
+      w.fire("offline");
+      assert.deepEqual([w.now().word, w.now().down], ["Reconnecting", false], "told by the event");
+      w.tick(20_000);
+      assert.deepEqual([w.now().word, w.now().down], ["Offline", true]);
+    });
+  }
+});
+
+test("said to be offline, a hub elsewhere: its line down is offline at once, and reconnecting once the network is back", async (t) => {
+  for (const [what, page] of [
+    ["at the hub's address", { origin: "https://studio.tail1.ts.net" }],
+    ["a page here, moved to another device's Pill", { origin: "http://127.0.0.1:7640", kept: REMOTE }],
+  ]) {
+    await t.test(what, async (t) => {
+      const nav = browserAt(t, { ...page, onLine: false });
+      const w = await world(t);
+      w.say(DOWN);
+      assert.deepEqual([w.now().word, w.now().down], ["Offline", true], "from the start");
+      nav.onLine = true;
+      w.fire("online");
+      assert.deepEqual([w.now().word, w.now().down], ["Reconnecting", false]);
+      nav.onLine = false;
+      w.fire("offline");
+      assert.deepEqual([w.now().word, w.now().down], ["Offline", true], "told by the event");
     });
   }
 });

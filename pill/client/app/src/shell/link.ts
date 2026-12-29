@@ -35,8 +35,8 @@ export const linkWordSaid = (word: LinkWord): string => t(SAID[word]);
  * `Signed out` once the hub said the device is not paired (signed out, or never paired): the hub answered, so it is
  * not offline. While the line is open: `Syncing` until the catch-up is done (`caughtUp` false), then `Connected`.
  * While it dials: `Connecting` before this screen ever had the hub's copy (`caughtUp` and `first` both false, and the
- * line never `opened`), `Reconnecting` after. `Offline` once it has been down a while (`long`), the browser has no
- * network, or it stopped dialling.
+ * line never `opened`), `Reconnecting` after. `Offline` once it has been down a while (`long`), the network its
+ * hub needs is gone (`online` false, from `cutOff`), or it stopped dialling.
  */
 export function linkWord(s: LineSeen | null | undefined, long: boolean, online: boolean, opened = false): LinkWord {
   if (s?.signedOut) return "Signed out";
