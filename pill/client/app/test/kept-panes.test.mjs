@@ -445,7 +445,7 @@ test("what a pane says, holds or was typed a secret goes with it as it goes out 
 
 test("what runs on by itself stops as its pane goes out of sight", () => {
   // A sign-in's return is listened for no longer than its card is on screen, and again as it comes back.
-  assert.match(source("thread/VerificationCard.tsx"), /onPark\(parked, \(\) => \{\s*release\?\.\(\);\s*release = undefined;\s*\}\);\s*onUnpark\(parked, \(\) => \{\s*const name = account\(\);\s*if \(signingIn\(\) && name\) release \?\?= holdAccount\(name\);\s*\}\);/);
+  assert.match(source("thread/signInHold.ts"), /s\.signingIn\(\) && s\.step\(\) === "signin" && !s\.dismissed\(\) && !s\.pooled\(\) && !s\.ended\(\) && !s\.parked\(\) \? s\.account\(\) : ""/, "(sign-in-hold.test.mjs)");
   const thread = source("thread/Thread.tsx");
   assert.match(thread, /for \(const m of sectionEl\?\.querySelectorAll<HTMLMediaElement>\("audio, video"\) \?\? \[\]\) if \(!m\.paused\) m\.pause\(\);/, "sound and film");
   // A page in a frame: there is none out of sight, never one emptied in place (a step of the browser's own history).

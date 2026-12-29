@@ -6,7 +6,7 @@
 // The sign-in is the one Settings runs (`startSignIn`), its return caught where the app catches one; where it can't be, or
 // no account of the hub's is there to sign in, Settings goes on with it.
 
-import { Match, Show, Switch, createMemo, createSignal, onCleanup } from "solid-js";
+import { Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { go, settingsAt } from "../route";
@@ -14,13 +14,14 @@ import { send, useRows } from "../sync";
 import { plainWords } from "../shell/refusals";
 import { Ic, str } from "../ui";
 import { links, startSignIn } from "../settings/Auth";
-import { accountCapture, captureOffered, holdAccount, openCaught, opensHere, pageOpened } from "../settings/accountCapture";
+import { accountCapture, captureOffered, openCaught, opensHere, pageOpened } from "../settings/accountCapture";
 import { openPage } from "../settings/oauthCapture";
 import { antigravityPooled, signInOf } from "../settings/harnessAuth";
 import { routingRead } from "../settings/sourcesOn";
 import { buildResendCommand, messageThatOpened, sendResume } from "./moveResume";
-import { onPark, onUnpark, useParked } from "./parked";
+import { useParked } from "./parked";
 import { droppedHere } from "./pending";
+import { holdSignIn } from "./signInHold";
 import type { Turn } from "./blocks";
 import { cardDone, heldVerification, markCard, reconnectedSince, verificationOverAt, verifyStep } from "./verification";
 import "../design/thread-tools.css";
@@ -60,21 +61,10 @@ export default function VerificationCard(props: {
   const reconnected = createMemo(() => reconnectedSince(props.turn.end, account(), signIns(), done().reconnectAt, verificationOverAt(props.thread)));
   const step = createMemo(() => verifyStep({ href: !!held(), opened: !!done().opened, signingIn: signingIn(), reconnected: reconnected() }));
 
-  // The sign-in goes on here while this is drawn: its link does not take the member to Settings, and its return is caught.
-  let release: (() => void) | undefined;
-  onCleanup(() => release?.());
-  // Out of sight its return is listened for no longer than once the card is gone; back on screen, it is again.
-  const parked = useParked();
-  onPark(parked, () => {
-    release?.();
-    release = undefined;
-  });
-  onUnpark(parked, () => {
-    const name = account();
-    if (signingIn() && name) release ??= holdAccount(name);
-  });
   const link = () => (account() ? links()[account()]?.link : undefined);
   const capture = createMemo(() => accountCapture(account(), link()));
+  const ended = () => !starting() && capture().phase === "ended";
+  holdSignIn({ account, signingIn, stop: () => setSigningIn(false), step, dismissed: () => !!done().dismissed, pooled, ended, parked: useParked() });
   const finishInSettings = () => go(settingsAt("models", "provider", account()));
   const reconnect = async () => {
     const name = account();
@@ -86,7 +76,6 @@ export default function VerificationCard(props: {
       return void (said && setWhy(said));
     }
     setWhy("");
-    release ??= holdAccount(name);
     setStarting(true);
     setSigningIn(true);
     const said = await startSignIn(name, undefined, PROVIDER);
@@ -124,7 +113,6 @@ export default function VerificationCard(props: {
 
   /** Nothing here can catch the sign-in's return: its page in Settings takes the address it lands on. */
   const byHand = () => !starting() && (capture().phase === "paste" || capture().phase === "off");
-  const ended = () => !starting() && capture().phase === "ended";
   const title = () => {
     switch (step()) {
       case "verify":
