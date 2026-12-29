@@ -129,11 +129,13 @@ test("a phone's Inbox rows read the app's one short clock, and a notice's sheet 
 
 test("Queue's phone bar: the sync word and All projects share one end, side by side", () => {
   const queue = code(source("queue/Queue.tsx"));
-  assert.match(queue, /<span class="pgh-end">\s*<SyncChromeStatus \/>\s*\{everyProject\(\)\}\s*<\/span>\s*<\/header>/);
+  assert.match(queue, /<span class="pgh-end" data-all=\{project\(\) \? undefined : ""\}>\s*<SyncChromeStatus \/>\s*\{everyProject\(\)\}\s*<\/span>\s*<\/header>/);
   const bar = source("design/mobile-bar-line.css");
   assert.match(bar, /\.pgh:not\(\.wrh\)>\.who\{flex:1 1 0;/, "the name takes the row, so the box ends it");
-  assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end\{display:flex;flex:none;align-items:center;gap:8px;min-width:0;margin-inline-end:10px\}/, "on the 16px gutter (6px bar padding, then 10)");
-  assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end>:is\(\.sy-st,\.mhs\)\{margin:0\}/, "neither keeps the margins it takes as the bar's own child");
+  assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end\{display:flex;flex:none;align-items:center;min-width:0;margin-inline-end:10px\}/, "on the 16px gutter (6px bar padding, then 10)");
+  assert.match(bar, /\.pgh-end\[data-all\]\{flex:0 1 auto\}/, "beside All projects it gives way");
+  assert.match(bar, /\.pgh-end\[data-all\]>\.sy-st\{flex:0 1 auto\}/, "by the sync word alone");
+  assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end>:is\(\.sy-st,\.mhs\)\{flex:none;max-width:none;margin:0;margin-inline-start:8px\}/, "neither keeps the margins, nor the sync word the 45%, it takes as the bar's own child");
   // Those direct-child rules are what the box stands in for: still there for a bar with one thing at its end.
   assert.match(source("design/screens.css"), /:where\(\.s10h\) \.pgh>\.mhs,[^{]*\{margin-right:12px\}/);
   assert.match(source("shell/sync.css"), /\.phn :is\(\.thh,\.pgh\)>\.sy-st:last-child\{margin-inline-end:10px\}/);

@@ -7,10 +7,18 @@
 /* Never wider than the page, whose one column is as wide as its widest part (screens.css): a long name in the trail is cut. */
 .bd .app.r27.phn>.main.s10h>.pgh{min-width:0}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.who{flex:1 1 0;min-width:0;margin-block:0}
+/* (Queue's name after its trail is never narrower than its word: what stands after it gives way, never drawn over it.) */
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.who.u-trail-fixed{min-width:max-content}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh) :is(h1,h1.who){font:var(--u-t-bar);letter-spacing:0}
 .bd .app.r27.phn>.main.s10h>.pgh:not(.wrh) .sub{margin:0;font:var(--u-t-small)}
 /* More than one thing at the bar's end (Queue's sync word and All projects): one box, side by side, on the phone's 16px
    gutter (the bar's 6px end padding, then 10), as one of them alone stands. Inside it neither keeps the margins it takes
-   as the bar's own child (`.pgh>.mhs`, `.pgh>.sy-st`): the box's gap spaces them. */
-.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end{display:flex;flex:none;align-items:center;gap:8px;min-width:0;margin-inline-end:10px}
-.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end>:is(.sy-st,.mhs){margin:0}
+   as the bar's own child (`.pgh>.mhs`, `.pgh>.sy-st`): each has 8px before it, so an empty box leaves the name on the gutter. */
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end{display:flex;flex:none;align-items:center;min-width:0;margin-inline-end:10px}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end>:is(.sy-st,.mhs){flex:none;max-width:none;margin:0;margin-inline-start:8px}
+/* Beside All projects (`data-all`: Home's) the sync word is what gives way. Never in a project's, whose long name does: shrinking
+   along with it by a hair would cut the word's last letter. */
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]{flex:0 1 auto}
+.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]>.sy-st{flex:0 1 auto}
+/* The narrowest phones have some 25px for it there: put away, the hairline under the bar still says it. */
+@media (max-width:359px){.bd .app.r27.phn>.main.s10h>.pgh:not(.wrh)>.pgh-end[data-all]>.sy-st{display:none}}

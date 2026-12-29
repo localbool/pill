@@ -31,6 +31,17 @@ const HEAD = `(() => {
   const cut = (e) => e.scrollWidth > e.clientWidth + 1;
   const wordsOf = (e) => { const r = document.createRange(); r.selectNodeContents(e); return [...r.getClientRects()]; };
   const middle = (e) => { const b = wordsOf(e)[0]; return (b.top + b.bottom) / 2; };
+  const px = (n) => Math.round(n * 10) / 10;
+  const rtl = getComputedStyle(bar).direction === "rtl";
+  // Cut by less than a pixel is cut all the same: the last letters go for an ellipsis.
+  const clipped = (e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect().width > e.getBoundingClientRect().width + 0.05; };
+  /** Something after the title: how far it stands from the title's words (under 0: over them) and from the page's edge, by the way the page reads. */
+  const endOf = (e) => {
+    if (!e) return null;
+    const b = e.getBoundingClientRect(), w = wordsOf(h);
+    const gap = rtl ? Math.min(...w.map((x) => x.left)) - b.right : b.left - Math.max(...w.map((x) => x.right));
+    return { says: e.textContent.trim(), cut: clipped(e), wide: px(b.width), gap: px(gap), edge: px(rtl ? b.left : innerWidth - b.right) };
+  };
   const lines = new Set(wordsOf(h).map((b) => Math.round(b.top))).size;
   const n = navs[0]?.getBoundingClientRect(), r = h.getBoundingClientRect(), l = navs[0]?.querySelector(".u-cr-l");
   const held = [...bar.children].filter((e) => e.checkVisibility()).map((e) => e.getBoundingClientRect()).filter((b) => b.width);
@@ -41,14 +52,15 @@ const HEAD = `(() => {
     current: [...bar.querySelectorAll("[aria-current=page]")].map((e) => (e === h ? "title" : e.tagName)).join(" "),
     drawn: {
       over: Math.max(0, document.documentElement.scrollWidth - innerWidth),
-      titleCut: cut(h),
+      titleCut: cut(h) || clipped(h),
       lines,
       crumbCut: !!l && cut(l),
       clear: !n || n.right <= r.left + 0.5,
       inside: held.every((b) => b.left >= -0.5 && b.right <= innerWidth + 0.5),
       end: Math.round(innerWidth - r.right),
-      // From the title's words to All projects beside it, which Home's Queue alone has.
-      free: ((e) => e && Math.round(e.getBoundingClientRect().left - Math.max(...wordsOf(h).map((b) => b.right))))(bar.querySelector(".pgh-end > .mhs")),
+      // At the bar's end: the sync word, and All projects, which Home's Queue alone has.
+      sync: endOf([...bar.querySelectorAll(".sy-st")].find((e) => e.checkVisibility())),
+      all: endOf(bar.querySelector(".pgh-end > .mhs")),
       level: l ? Math.round(Math.abs(middle(h) - middle(l)) * 10) / 10 : 0,
     },
   };
@@ -187,7 +199,7 @@ test("a phone: a Queue names whose it is once, on its crumb's line, a project's 
     const home = async (what, shot) => {
       const bar = await reads(UNDER("Home", "Queue"), what, shot);
       assert.ok(bar.level <= 1.5, `${what}: the title is level with its crumb: ${J(bar)}`);
-      assert.ok(bar.free >= 8, `${what}: the title clear of All projects: ${J(bar)}`);
+      assert.ok(bar.all.gap >= 8, `${what}: the title clear of All projects: ${J(bar)}`);
     };
     await load("#/queue");
     await home("Home's", "phone-dark-queue-home");
@@ -195,6 +207,72 @@ test("a phone: a Queue names whose it is once, on its crumb's line, a project's 
     await home("Home's on the narrowest phone");
     await load(`#/p/${long.id}/queue`);
     await reads(UNDER(LONG, "Queue"), "a long name on the narrowest phone");
+  }));
+
+const SYNCS = [["syncing", "Syncing 34%", { phase: "history", initial: false, rows: 3460, totalRows: 10175 }], ["reconnecting", "Reconnecting", { phase: "reconnecting" }]];
+/** The sync's state put up by hand, once the bar has the word: on screen, or put away by the bar's own sheet. */
+const syncs = async (app, says, state) => {
+  await app.run(`__pill.showSync(${J(state)}).then(() => true)`);
+  await app.until(`[...document.querySelectorAll(".main > .pgh .sy-st:not([hidden])")].some((e) => e.textContent.trim() === ${J(says)})`, 15_000);
+};
+const wide = (app, width, height) => app.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: true });
+const near = (a, b) => Math.abs(a - b) <= 0.5;
+
+test("a phone: Home's Queue while it syncs: its title whole, the sync word clear of it and what gives way, All projects on the gutter", LIVE, (t) =>
+  opened(t, PHONE, async ({ app, load, reads }) => {
+    await load("#/queue");
+    for (const [width, height] of [[390, 844], [360, 780], [320, 568]]) {
+      await wide(app, width, height);
+      for (const [key, says, state] of SYNCS) {
+        await syncs(app, says, state);
+        const what = `${width}px, ${key}`;
+        const holds = ({ sync, all, over, inside }, way) => {
+          const said = `${what}${way}: ${J({ sync, all, over, inside })}`;
+          assert.deepEqual([over, inside, all.cut], [0, true, false], said);
+          assert.ok(all.gap >= 7.9 && near(all.edge, 16), `All projects clear of the title and on the gutter, ${said}`);
+          // The narrowest has room for a letter or two of it: put away.
+          if (width === 320) return assert.equal(sync, null, said);
+          assert.equal(sync?.says, says, said);
+          assert.ok(sync.gap >= 7.9 && all.gap - sync.gap - sync.wide >= 7.9, `the word clear of the title and of All projects, ${said}`);
+          assert.ok(width === 390 ? !sync.cut : sync.wide >= 48, `the word whole, or enough of it to read, ${said}`);
+        };
+        holds(await reads(UNDER("Home", "Queue"), what, `phone-${width}-dark-queue-home-${key}`), "");
+        await app.run(`(document.documentElement.dir = "rtl", new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))`);
+        holds((await app.run(HEAD)).drawn, ", right to left");
+        await app.run(`(document.documentElement.removeAttribute("dir"), true)`);
+      }
+    }
+  }));
+
+test("a phone: a project's Queue and Roles while they sync: the word whole on the Queue's gutter, over no title", LIVE, (t) =>
+  opened(t, PHONE, async ({ app, short, long, load, go, reads }) => {
+    await load(`#/p/${short.id}/queue`);
+    /** On to a screen of `p`'s, once its head is the one drawn. */
+    const to = async (p, kind, title) => {
+      await go(p, kind);
+      await app.until(`((h) => h?.title === ${J(title)} && h.trail[0] === ${J(p.name)})(${HEAD})`, 15_000);
+    };
+    for (const [width, height] of [[390, 844], [360, 780], [320, 568]]) {
+      await wide(app, width, height);
+      for (const [key, says, state] of SYNCS)
+        for (const p of [short, long]) {
+          await to(p, "queue", "Queue");
+          await syncs(app, says, state);
+          const what = `${width}px, ${key}, ${p.name}`;
+          const { sync } = await reads(UNDER(p.name, "Queue"), what, `phone-${width}-dark-queue-${p === long ? "long-name-" : ""}${key}`);
+          assert.ok(sync?.says === says && !sync.cut && sync.gap >= 7.9 && near(sync.edge, 16), `${what}: ${J(sync)}`);
+          await to(p, "roles", "Roles");
+          await syncs(app, says, state);
+          await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+          const roles = (await app.run(HEAD)).drawn;
+          assert.ok(roles.over === 0 && roles.inside && roles.sync?.gap >= 0, `${what}, Roles: ${J(roles)}`);
+        }
+      // Caught up: the box at the bar's end is empty, and the name ends on the gutter.
+      await app.run(`__pill.showSync(null).then(() => true)`);
+      await go(long, "queue");
+      await app.until(`!document.querySelector(".main > .pgh .sy-st:not([hidden])")`, 15_000);
+      assert.equal((await reads(UNDER(LONG, "Queue"), `${width}px, caught up`)).end, 16);
+    }
   }));
 
 test("a narrow pop-out: opened on a Queue it says whose under the title, gone on to a project's stands under its crumb", LIVE, (t) =>

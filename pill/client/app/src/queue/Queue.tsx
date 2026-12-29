@@ -237,8 +237,8 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
             </p>
           </Show>
         </div>
-        {/* One end for the bar: the sync word and All projects side by side, never drawn over one another. */}
-        <span class="pgh-end">
+        {/* One end for the bar: the sync word and All projects side by side, never drawn over one another or over the name. */}
+        <span class="pgh-end" data-all={project() ? undefined : ""}>
           <SyncChromeStatus />
           {everyProject()}
         </span>
