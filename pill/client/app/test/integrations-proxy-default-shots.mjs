@@ -305,7 +305,7 @@ async function walkWindows(app, tag, mode, w) {
 /** The confirm to let other machines use a tool again: what of it its machine's sandbox does not hold. */
 async function walkTriggers(app, tag, mode, w) {
   await reload(app, mode, "open");
-  for (const [id, want] of [["uber", "held in its sandbox except for its triggers."], ["tailscale", "held in its sandbox except for its triggers."], ["docker", "held in its sandbox."]]) {
+  for (const [id, want] of [["uber", "sandboxed except for its triggers."], ["tailscale", "sandboxed except for its triggers."], ["docker", "held in its sandbox."]]) {
     if (!w.conn[id]) {
       missed.push(`detail-${id}-confirm-${tag}: not connected`);
       continue;

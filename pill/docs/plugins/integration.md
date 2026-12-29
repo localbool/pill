@@ -3928,12 +3928,12 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   URI, what limits Read-only and whose tokens it accepts; never a client
   secret; and only of a sign-in Pill itself makes, never of an `oauth` a
   program's own sign-in leaves unread). **Machine access**, where it uses
-  anything of its machine's own: **Works on**, for `macos_node_only`;
+  anything of its machine's own: **Needs**, a Mac for `macos_node_only`;
   **Files**, those outside its own folders (`permissions.files`); and
   **Mac permissions** (`permissions.os_permissions`). **Other machines**:
-  whether they may use it through its own (**Access**, which says so where
-  its MCP server, or a command-line tool's triggers, run outside the
-  sandbox there), and what such a call is
+  whether they may use it through its own (**Access**, with a line of its
+  own where its MCP server, or a command-line tool's triggers, run outside
+  the sandbox there), and what such a call is
   allowed: **Helper programs**, what else it may start
   (`runtime.exec_helpers`); **Network**, the hosts it may reach
   (`permissions.network`), plus the site or server a profile names, or

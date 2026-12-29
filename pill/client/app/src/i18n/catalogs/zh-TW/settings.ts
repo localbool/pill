@@ -2393,7 +2393,7 @@ export const settings: Translated<typeof en> = {
   "pluginDetail.actsAccessHasAgentsAnother": "{name}以{machine}擁有的存取權限執行。其他機器或雲端沙箱中的代理隨後可以{v}使用它。它們仍需要取得存取權限。",
   "pluginDetail.throughPill": "在{machine}上透過 Pill",
   "pluginDetail.throughPillHeldSandbox": "在{machine}的沙箱內透過 Pill",
-  "pluginDetail.throughPillHeldSandboxNotTriggers": "在{machine}的沙箱內（觸發器除外）",
+  "pluginDetail.sandboxedNotTriggers": "在{machine}的沙箱內（觸發器除外）",
   "pluginDetail.agentsAnotherMachineCloudSandbox": "其他機器或雲端沙箱中的代理隨後可以透過{machine}上的 Pill 使用{name}。它們仍需要取得存取權限。",
   "pluginDetail.approved": "已核准{name}",
   "pluginDetail.from": "來源",

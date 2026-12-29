@@ -28,7 +28,7 @@ import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
 import type { ShutWhy } from "./Detail";
 import { whySays } from "./lateAnswer";
-import { HOSTED_OTHERS, TechnicalDetails, otherMachinesSays, outsideSandbox, runsOn } from "./PluginRuns";
+import { HOSTED_OTHERS, TechnicalDetails, otherMachinesFact, otherMachinesSays, outsideSandbox, runsOn } from "./PluginRuns";
 import type { OthersAt } from "./PluginRuns";
 import { pluginLetsIn, pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
@@ -110,7 +110,7 @@ export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fac
     { k: t("settings.places.kind"), v: pluginKind(p) },
     { k: t("settingsInline.channels.runs"), v: runsOn(p.runs, machine) },
     ...(can ? [{ k: t("settingsInline.setupSheet.canDo"), v: can }] : []),
-    ...(p.runs ? [{ k: t("settingsInline.places.otherMachines"), ...(pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut) : { v: HOSTED_OTHERS() }) }] : []),
+    ...(p.runs ? [otherMachinesFact(t("settingsInline.places.otherMachines"), pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut) : { v: HOSTED_OTHERS() })] : []),
   ];
 }
 
@@ -122,7 +122,7 @@ export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fac
 export const pluginOthersAsk = (name: string, machine: string, runs?: Pick<PluginRuns, "mode" | "local_host_only"> & Partial<Pick<PluginRuns, "unconfined" | "triggers">>) => ({
   title: t("settingsInline.setupSheet.letOtherMachinesUse"),
   lead: runs && (runs.local_host_only || outsideSandbox(runs))
-    ? t("settings.pluginDetail.actsAccessHasAgentsAnother", { name, machine, v: runs.mode === "stdio_mcp" ? t("settings.pluginDetail.throughPill", { machine }) : t(outsideSandbox(runs) ? "settings.pluginDetail.throughPillHeldSandboxNotTriggers" : "settings.pluginDetail.throughPillHeldSandbox", { machine }) })
+    ? t("settings.pluginDetail.actsAccessHasAgentsAnother", { name, machine, v: runs.mode === "stdio_mcp" ? t("settings.pluginDetail.throughPill", { machine }) : t(outsideSandbox(runs) ? "settings.pluginDetail.sandboxedNotTriggers" : "settings.pluginDetail.throughPillHeldSandbox", { machine }) })
     : t("settings.pluginDetail.agentsAnotherMachineCloudSandbox", { name, machine }),
   ok: t("settingsInline.places.allow3"),
 });

@@ -122,7 +122,7 @@ test("the confirm before other machines: a machine's own tool is held in its san
   for (const id of ["imessage", "tailscale", "apple-calendar", "apple-reminders", "uber", "comfyui"]) {
     const e = byId(id);
     assert.equal(e.raw.runtime.unconfined, true, id);
-    assert.match(D.othersAsk(e, 1).lead, / acts with this machine's own access\. .* can then use it here through Pill, held in its sandbox except for its triggers\. They still need access to a profile\.$/, id);
+    assert.match(D.othersAsk(e, 1).lead, / acts with this machine's own access\. .* can then use it here, sandboxed except for its triggers\. They still need access to a profile\.$/, id);
   }
   // Every other built-in tool with a trigger is held whole, and says nothing of triggers.
   for (const e of ["github", "docker"].map(byId)) assert.doesNotMatch(D.othersAsk(e, 1).lead, /trigger/, e.id);
@@ -137,7 +137,7 @@ test("the confirm before other machines: a machine's own tool is held in its san
   assert.match(G.pluginOthersAsk("Shipyard", "Mac mini", runs("cli", { local_host_only: true })).lead, /through Pill, held in its sandbox on Mac mini\./);
   const polls = [{ id: "a", name: "A", kind: "poll", args: [] }];
   for (const more of [{ local_host_only: true }, { macos_node_only: true }, { files: ["~/Notes"] }])
-    assert.equal(G.pluginOthersAsk("Shipyard", "Mac mini", runs("cli", { ...more, unconfined: true, triggers: polls })).lead, "Shipyard acts with the access Mac mini has. Agents on another machine or in a cloud sandbox can then use it through Pill, held in its sandbox on Mac mini except for its triggers. They still need access to it.");
+    assert.equal(G.pluginOthersAsk("Shipyard", "Mac mini", runs("cli", { ...more, unconfined: true, triggers: polls })).lead, "Shipyard acts with the access Mac mini has. Agents on another machine or in a cloud sandbox can then use it on Mac mini, sandboxed except for its triggers. They still need access to it.");
   assert.match(G.pluginOthersAsk("Dia Tools", "Mac mini", runs("stdio_mcp", { files: ["~/Notes"], unconfined: true })).lead, /can then use it on Mac mini through Pill\./);
   assert.equal(G.pluginOthersAsk("Shipyard", "Mac mini", runs("cli", { unconfined: true })).lead, G.pluginOthersAsk("Shipyard", "Mac mini", runs("cli")).lead, "no trigger, so every run from elsewhere is held");
   assert.equal(G.pluginOthersAsk("Shipyard", "Mac mini", runs("cli")).lead, "Agents on another machine or in a cloud sandbox can then use Shipyard through Pill, on Mac mini. They still need access to it.");
@@ -175,17 +175,25 @@ test("r1: a hosted plugin's Other machines fact is the hub's call for every mach
 });
 
 test("m1: a plugin kept to its machine says so; a tool's and an MCP server's facts as the hub runs them", () => {
-  const access = (r, at) => others(r, at)[0].v;
-  assert.equal(access(runs("stdio_mcp", { local_host_only: true })), "Can use it through Mac mini, not sandboxed");
-  assert.equal(access(runs("cli", { local_host_only: true })), "Can use it through Mac mini");
-  assert.equal(access(runs("stdio_mcp")), "Can use it through Mac mini");
-  assert.equal(access(runs("stdio_mcp", { local_host_only: true }), "off"), "Cannot use it");
+  const THROUGH = "Can use it through Mac mini";
+  const access = (r, at = "on") => W.otherMachinesSays(at, "Mac mini", r);
+  const says = (v, also) => ({ v, ...(also ? { also } : {}) });
+  assert.deepEqual(access(runs("stdio_mcp", { local_host_only: true })), says(THROUGH, "Not sandboxed"));
+  assert.deepEqual(access(runs("cli", { local_host_only: true })), says(THROUGH));
+  assert.deepEqual(access(runs("stdio_mcp")), says(THROUGH));
+  assert.deepEqual(access(runs("stdio_mcp", { local_host_only: true }), "off"), says("Cannot use it"));
   // By the hub's word, whatever takes it out of the sandbox.
   const polls = [{ id: "a", name: "A", kind: "poll", args: [] }];
-  assert.equal(access(runs("stdio_mcp", { unconfined: true })), "Can use it through Mac mini, not sandboxed");
-  assert.equal(access(runs("cli", { unconfined: true, triggers: polls })), "Can use it through Mac mini, triggers not sandboxed");
-  assert.equal(access(runs("cli", { unconfined: true })), "Can use it through Mac mini");
-  assert.equal(access(runs("cli", { unconfined: true, triggers: polls }), "test"), "Cannot use it until approved");
+  assert.deepEqual(access(runs("stdio_mcp", { unconfined: true })), says(THROUGH, "Not sandboxed"));
+  assert.deepEqual(access(runs("cli", { unconfined: true, triggers: polls })), says(THROUGH, "Triggers not sandboxed"));
+  assert.deepEqual(access(runs("cli", { unconfined: true })), says(THROUGH));
+  assert.deepEqual(access(runs("cli", { unconfined: true, triggers: polls }), "test"), says("Cannot use it until approved"));
+  // As a fact, each on a line of its own, in the details and in Approve's confirm alike; one line is words alone.
+  assert.equal(others(runs("cli"))[0].v, THROUGH);
+  const drawn = source("settings/integrations/PluginRuns.tsx");
+  assert.ok(drawn.includes("v: also ? <Lines lines={[v, also]} /> : v"));
+  assert.ok(drawn.includes('others.push(otherMachinesFact("Access", otherMachinesSays('));
+  assert.ok(plugin.includes('[otherMachinesFact("Other machines", pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut)'));
 });
 
 test("itm_01MB00TYSCGKXF821RDPYJYA4J: what a plugin uses of its machine's own is a group of its own, before Other machines", () => {
@@ -194,8 +202,8 @@ test("itm_01MB00TYSCGKXF821RDPYJYA4J: what a plugin uses of its machine's own is
   const names = groups(runs("cli", uses)).map((g) => g.name);
   assert.deepEqual(names, ["What it runs", "Machine access", "Other machines"]);
   const facts = groups(runs("cli", uses))[1].facts;
-  assert.deepEqual(facts.map((f) => [f.k, f.help]), [["Works on", undefined], ["Files", "Outside its own folders."], ["Mac permissions", undefined]]);
-  assert.equal(facts[0].v, "Mac only");
+  assert.deepEqual(facts.map((f) => [f.k, f.help]), [["Needs", undefined], ["Files", "Outside its own folders."], ["Mac permissions", undefined]]);
+  assert.equal(facts[0].v, "A Mac");
   assert.deepEqual(groups(runs("cli")).map((g) => g.name), ["What it runs", "Other machines"], "nothing used, no group");
   assert.ok(!groups(runs("remote_mcp", { ...uses, remote_mcp_url: "https://mcp.example.com" })).some((g) => g.name === "Machine access"), "a hosted server is on no machine");
   // Each named as macOS names it; one not known here as it is written.

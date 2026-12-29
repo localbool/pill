@@ -2343,7 +2343,7 @@ fn a_plugins_ask_says_where_it_runs_as_settings_does() {
     // let in; a tool that reaches no network says that, and one whose profile
     // names its site says that instead.
     let local = PluginExecution { mode: "stdio_mcp".into(), command: Some("weather".into()), proxy_allowed: true, local_host_only: true, ..PluginExecution::default() };
-    for (command, others) in [(plugin_approve(preview(&studio, local.clone())), "Can use it through Studio, not sandboxed"), (plugin_add(&studio, preview(&studio, local.clone())), "Cannot use it until approved")] {
+    for (command, others) in [(plugin_approve(preview(&studio, local.clone())), "Can use it through Studio\nNot sandboxed"), (plugin_add(&studio, preview(&studio, local.clone())), "Cannot use it until approved")] {
         let (_, _, blocks, _) = asked(&mut w, &home, command);
         assert_eq!((fact_of(&blocks, "", "Kind"), fact_of(&blocks, "", "Other machines"), fact_of(&blocks, "Other machines", "Access")), (Some("MCP server"), Some(others), Some(others)));
     }
@@ -2367,27 +2367,27 @@ fn what_a_plugin_uses_of_its_machine_is_said_in_its_ask() {
     let home = w.thread(None, "Set Weatherdesk up");
     let run = PluginExecution { macos_node_only: true, files: words_of(&["~/Library/Messages", "~/a; Kind: tri\u{202E}ck"]), os_permissions: words_of(&["full_disk_access", "calendars", "new_\u{202E}one"]), unconfined: true, ..everything() };
     let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
-    for (command, others) in [(plugin_add as fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command, "Cannot use it until approved"), (approve, "Can use it through Studio, triggers not sandboxed")] {
+    for (command, others) in [(plugin_add as fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command, "Cannot use it until approved"), (approve, "Can use it through Studio\nTriggers not sandboxed")] {
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run.clone())));
         assert_eq!(titles_of(&blocks), ["What it runs", "Sign-in", "Machine access", "Other machines", "Plugin file"]);
         assert_eq!(
             group_of(&blocks, "Machine access"),
-            [("Works on", "Mac only", ""), ("Files", "  ~/Library/Messages\n  ~/a; Kind: tri\\u{202e}ck", "Outside its own folders."), ("Mac permissions", "Full Disk Access\nCalendars\nnew_\\u{202e}one", "")]
+            [("Needs", "A Mac", ""), ("Files", "  ~/Library/Messages\n  ~/a; Kind: tri\\u{202e}ck", "Outside its own folders."), ("Mac permissions", "Full Disk Access\nCalendars\nnew_\\u{202e}one", "")]
         );
-        assert!(group_of(&blocks, "").iter().all(|(label, ..)| !["Works on", "Files", "Mac permissions"].contains(label)), "folded away with the rest");
+        assert!(group_of(&blocks, "").iter().all(|(label, ..)| !["Needs", "Files", "Mac permissions"].contains(label)), "folded away with the rest");
         assert_eq!((fact_of(&blocks, "", "Other machines"), fact_of(&blocks, "Other machines", "Access")), (Some(others), Some(others)));
         // Its words say each too, a path never as a field of its own.
-        assert!(after.contains("; Works on: Mac only; Files: ~/Library/Messages\n~/a;\\u{20}Kind: tri\\u{202e}ck; Mac permissions: Full Disk Access\nCalendars\nnew_\\u{202e}one; "), "{after}");
+        assert!(after.contains("; Needs: A Mac; Files: ~/Library/Messages\n~/a;\\u{20}Kind: tri\\u{202e}ck; Mac permissions: Full Disk Access\nCalendars\nnew_\\u{202e}one; "), "{after}");
 
         let hosted = PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some("https://mcp.weather.example/mcp".into()), ..run.clone() };
         let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, hosted)));
-        assert!(!titles_of(&blocks).contains(&"Machine access") && !after.contains("Mac only") && !after.contains("sandboxed"), "{after}");
+        assert!(!titles_of(&blocks).contains(&"Machine access") && !after.contains("Needs: A Mac") && !after.contains("sandboxed"), "{after}");
     }
     // With no trigger every run of it from elsewhere is held; an MCP server's never is.
     for (mode, triggers, unconfined, others) in [
         ("cli", Vec::new(), true, "Can use it through Studio"),
         ("cli", everything().triggers, false, "Can use it through Studio"),
-        ("stdio_mcp", Vec::new(), true, "Can use it through Studio, not sandboxed"),
+        ("stdio_mcp", Vec::new(), true, "Can use it through Studio\nNot sandboxed"),
         ("stdio_mcp", Vec::new(), false, "Can use it through Studio"),
     ] {
         let run = PluginExecution { mode: mode.into(), triggers, unconfined, ..everything() };

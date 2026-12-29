@@ -6,7 +6,7 @@
 // switch (waves/active #25724, default on since #26009): on by default with its machine's sandbox gate open, off as its
 // owner turns it, Allow's confirm to turn it on again, on while its machine cannot hold a call from elsewhere
 // (g-host-on-shut-cannot: the caption says why, the switch can still be turned off), and off with the gate shut either
-// way. Then a plugin kept to its machine (an MCP server, `local_host_only`: on, its "not sandboxed" fact, and its
+// way. Then a plugin kept to its machine (an MCP server, `local_host_only`: on, its "Not sandboxed" line, and its
 // machine gone, m4), plugins in test whose browser sign-ins are the ones to look at (`i-`: hosted, two ways in, an address
 // with a setup choice in it, the longest a manifest may write), and a hosted one (`remote_mcp`: "Hosted server, all
 // machines", no switch, r1). For the UI quality gate's screenshot pack: desktop (1440x900, a mouse), tablet (834x1194, a
@@ -461,7 +461,7 @@ async function declared(app, scope, name, tag, { others, help = "", take = true 
 }
 
 /** What Approve's confirm says of other machines, unfolded: the value, and the reason under it where its machine is one. */
-const approveOthers = `(() => { const d = [...document.querySelectorAll('.um-int-approve-cf > .u-facts dt')].find((d) => d.textContent === 'Other machines'); return d ? [...d.parentElement.querySelectorAll('dd')].map((e) => e.textContent).join(' | ') : ''; })()`;
+const approveOthers = `(() => { const d = [...document.querySelectorAll('.um-int-approve-cf > .u-facts dt')].find((d) => d.textContent === 'Other machines'); return d ? [...d.parentElement.querySelectorAll('dd')].map((e) => [...e.querySelectorAll('.um-int-runs-l')].map((l) => l.textContent).join(' / ') || e.textContent).join(' | ') : ''; })()`;
 const cancel = async (app) => {
   await press(app, ".u-sheet", "Cancel");
   await app.until(`!document.querySelector('.u-sheet')`, 5000).catch(() => {});
@@ -661,7 +661,7 @@ async function kinds(app, tag, made) {
     await shot(app, "h-local-mcp-on", `${switchOn} && ${caption}.startsWith('Agents on other machines')`, tag);
     await unfold(app, PAGE, "h-local-mcp-open", tag);
     await scrollTo(app, `${PAGE} .um-int-tech`);
-    await shot(app, "h-local-mcp-open", `${runs}.includes('not sandboxed')`, tag);
+    await shot(app, "h-local-mcp-open", `${runs}.includes('Not sandboxed')`, tag);
   } else missed.push(`h-local-mcp-${tag}: no connection`);
   if (made[GONEDESK]) {
     await settings(app, "integrations", "plugins", GONEDESK);
@@ -756,7 +756,7 @@ async function uses(app, tag, conn) {
   if (await press(app, PAGE, "Approve")) {
     await shot(app, "u-notedesk-approve", `!!document.querySelector('.u-sheet ${APPROVE}')`, tag);
     const says = await app.run(approveOthers);
-    if (!/^Can use it through .+, triggers not sandboxed$/.test(says ?? "")) failed.push(`u-notedesk-approve-${tag}: Other machines says ${says}`);
+    if (!/^Can use it through .+ \/ Triggers not sandboxed$/.test(says ?? "")) failed.push(`u-notedesk-approve-${tag}: Other machines says ${says}`);
     await folded(app, APPROVE, "u-notedesk-approve", tag);
     await unfold(app, APPROVE, "u-notedesk-approve-open", tag);
     if (!(await at(APPROVE))) failed.push(`u-notedesk-approve-${tag}: nothing of its machine's own is said`);

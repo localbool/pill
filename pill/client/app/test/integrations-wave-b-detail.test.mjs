@@ -212,7 +212,7 @@ test("Ruling 42: what the page says, switch on, off, or not yet possible", () =>
   }
   // A machine's own tool is held in its sandbox: Docker whole, Tailscale but for its triggers.
   assert.match(D.othersAsk(byId("docker"), 0).lead, /use it here through Pill, held in its sandbox\./);
-  assert.match(D.othersAsk(byId("tailscale"), 0).lead, /use it here through Pill, held in its sandbox except for its triggers\./);
+  assert.match(D.othersAsk(byId("tailscale"), 0).lead, /use it here, sandboxed except for its triggers\./);
 });
 
 test("default on (#26009): every entry is reachable from other machines unless its owner turns it off, never off the hub's proxy_opt_in", () => {
@@ -1312,7 +1312,7 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   const says = (...a) => W.otherMachinesSays(...a);
   // The owner's switch, or that approving lets them.
   assert.deepEqual([says("on", "Mac mini"), says("off", "Mac mini"), says("test", "Mac mini")], [{ v: "Can use it through Mac mini" }, { v: "Cannot use it" }, { v: "Cannot use it until approved" }]);
-  assert.deepEqual([says("on", "Mac mini", mcp), says("on", "Mac mini", { ...cli, local_host_only: true })], [{ v: "Can use it through Mac mini, not sandboxed" }, { v: "Can use it through Mac mini" }]);
+  assert.deepEqual([says("on", "Mac mini", mcp), says("on", "Mac mini", { ...cli, local_host_only: true })], [{ v: "Can use it through Mac mini", also: "Not sandboxed" }, { v: "Can use it through Mac mini" }]);
   // Its machine lets none in: said so, and why, in test as once it is approved; never "until approved".
   for (const at of ["on", "test"]) {
     assert.deepEqual(says(at, "Mac mini", cli, "cannot"), { v: "Cannot use it yet", help: "Not supported on Mac mini." });

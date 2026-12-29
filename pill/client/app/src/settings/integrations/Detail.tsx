@@ -199,7 +199,7 @@ export function othersAsk(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, 
   const mcp = e.raw?.runtime?.mode === "stdio_mcp";
   // The manifest's own triggers: `triggers` leaves out those an agent alone subscribes to (Uber's), from any machine.
   const outside = !!e.raw?.runtime?.unconfined && (mcp || !!e.raw.triggers?.length);
-  const how = t(mcp ? "settingsInline.detail.machineThroughPill" : outside ? "settingsInline.detail.hereThroughPillHeldSandboxNotTriggers" : "settingsInline.detail.hereThroughPillHeldSandbox");
+  const how = t(mcp ? "settingsInline.detail.machineThroughPill" : outside ? "settingsInline.detail.hereSandboxedNotTriggers" : "settingsInline.detail.hereThroughPillHeldSandbox");
   const lead =
     e.auth === "extension_pair"
       ? t("settingsInline.detail.agentsRunAnotherMachineCloud")

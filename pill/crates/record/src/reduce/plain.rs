@@ -2040,26 +2040,29 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
 
 /// Whether other machines may use a plugin that is approved (`approving`:
 /// once his yes approves it), as Settings says it (`otherMachinesSays`): one
-/// in test is no agent's to use, a hosted server's too. How its machine
-/// stands is the client's to say, live.
-fn other_machines(run: &PluginExecution, machine: &str, approving: bool) -> String {
+/// in test is no agent's to use, a hosted server's too. What of it runs there
+/// outside the sandbox is a line of its own. How its machine stands is the
+/// client's to say, live.
+fn other_machines(run: &PluginExecution, machine: &str, approving: bool) -> Vec<PluginLine> {
+    let say = |text: &str| vec![PluginLine::Say(text.to_owned())];
     if run.mode == "remote_mcp" {
-        return if approving { "Hosted server, all machines" } else { "Cannot use it until approved" }.to_owned();
+        return say(if approving { "Hosted server, all machines" } else { "Cannot use it until approved" });
     }
     if !run.proxy_allowed {
-        return "Cannot use it".to_owned();
+        return say("Cannot use it");
     }
     if !approving {
-        return "Cannot use it until approved".to_owned();
+        return say("Cannot use it until approved");
     }
-    let held = match run.mode.as_str() {
+    let mut lines = say(&format!("Can use it through {machine}"));
+    match run.mode.as_str() {
         // A hub from before `unconfined` said only that it is its machine's.
-        "stdio_mcp" if run.unconfined || run.local_host_only => ", not sandboxed",
+        "stdio_mcp" if run.unconfined || run.local_host_only => lines.extend(say("Not sandboxed")),
         // Its calls from elsewhere are held all the same.
-        "cli" if run.unconfined && !run.triggers.is_empty() => ", triggers not sandboxed",
-        _ => "",
-    };
-    format!("Can use it through {machine}{held}")
+        "cli" if run.unconfined && !run.triggers.is_empty() => lines.extend(say("Triggers not sandboxed")),
+        _ => {}
+    }
+    lines
 }
 
 /// Where a plugin runs, as Settings says it (`runsOn`): its machine, or a
@@ -2103,7 +2106,11 @@ fn plugin_shown(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plu
     }));
     // A hosted server's is through no machine: Runs on says it is hosted.
     let hosted = run.mode == "remote_mcp" && approving;
-    facts.push(PluginFact::shown("Other machines", if hosted { "Can use it".to_owned() } else { other_machines(run, machine, approving) }));
+    facts.push(if hosted {
+        PluginFact::shown("Other machines", "Can use it".to_owned())
+    } else {
+        PluginFact::new(PluginGroup::Shown, "Other machines", other_machines(run, machine, approving))
+    });
     facts
 }
 
@@ -2198,12 +2205,12 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
     facts.extend(sign_in_facts(sign_ins));
     // What of its machine's own it uses: a hosted server is on none.
     if !hosted {
-        facts.push(PluginFact::new(G::Uses, "Works on", macos_node_only.then(|| Say("Mac only".to_owned())).into_iter().collect()));
+        facts.push(PluginFact::new(G::Uses, "Needs", macos_node_only.then(|| Say("A Mac".to_owned())).into_iter().collect()));
         facts.push(PluginFact { note: "Outside its own folders.", ..PluginFact::code(G::Uses, "Files", files.iter().map(|path| visible(path))) });
         facts.push(PluginFact::new(G::Uses, "Mac permissions", os_permissions.iter().map(|id| Say(mac_permission(id))).collect()));
     }
     // Its words say it once, among the facts that decide it.
-    facts.push(PluginFact { worded: "", ..PluginFact::new(G::Others, "Access", vec![Say(other_machines(&p.execution, machine, approving))]) });
+    facts.push(PluginFact { worded: "", ..PluginFact::new(G::Others, "Access", other_machines(&p.execution, machine, approving)) });
     // What a call from another machine is allowed: the hub makes a hosted
     // server's itself, so none of it is that one's.
     if !hosted {

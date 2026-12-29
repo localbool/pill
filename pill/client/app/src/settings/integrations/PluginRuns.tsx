@@ -199,10 +199,11 @@ export function outsideSandbox(r: Partial<Pick<PluginRuns, "mode" | "local_host_
 
 /**
  * Whether other machines may use it, as a fact. A hosted server's is the hub's own call for every machine (r1), but only
- * once it is approved: in test no agent may use it. What of it runs there unconfined is said too (`outsideSandbox`). `shut`: why its machine lets none in whatever the owner says (`pluginShut`): never "until
- * approved" where approving would not let them, and one that is away or not heard from is never said to be one that cannot.
+ * once it is approved: in test no agent may use it. `also`: what of it runs there unconfined (`outsideSandbox`), a line of
+ * its own. `shut`: why its machine lets none in whatever the owner says (`pluginShut`): never "until approved" where
+ * approving would not let them, and one that is away or not heard from is never said to be one that cannot.
  */
-export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only"> & Partial<Pick<PluginRuns, "unconfined" | "triggers">>, shut?: ShutWhy): { v: string; help?: string } {
+export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only"> & Partial<Pick<PluginRuns, "unconfined" | "triggers">>, shut?: ShutWhy): { v: string; also?: string; help?: string } {
   if (r?.mode === "remote_mcp") return { v: at === "test" ? unapproved() : HOSTED_EVERYWHERE() };
   if (at === "off") return { v: t("settingsInline.pluginRuns.cannotUse") };
   if (shut === "gone") return { v: t("settingsInline.pluginRuns.cannotUse"), help: t("settingsInline.catalog.machineGone3") };
@@ -211,8 +212,12 @@ export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<Plugin
   if (shut === "unknown") return { v: t("settingsInline.pluginRuns.notKnownYet"), help: t("settingsInline.pluginRuns.waitingHear", { machine }) };
   if (at === "test") return { v: unapproved() };
   const out = outsideSandbox(r);
-  if (out === "server") return { v: t("settingsInline.pluginRuns.canUseThroughNotSandboxed", { machine }) };
-  return { v: out ? t("settingsInline.pluginRuns.canUseThroughTriggersNotSandboxed", { machine }) : t("settingsInline.pluginRuns.canUseThrough", { machine }) };
+  return { v: t("settingsInline.pluginRuns.canUseThrough", { machine }), ...(out ? { also: t(out === "server" ? "settingsInline.pluginRuns.notSandboxed" : "settingsInline.pluginRuns.triggersNotSandboxed") } : {}) };
+}
+
+/** The same as a fact: what is not sandboxed under who may use it, as bright, never the wrapped end of its line. */
+export function otherMachinesFact(k: string, { v, also, help }: ReturnType<typeof otherMachinesSays>): Fact {
+  return { k, v: also ? <Lines lines={[v, also]} /> : v, ...(help ? { help } : {}) };
 }
 
 /** A value of code, a line each. */
@@ -461,7 +466,7 @@ export interface DetailGroup {
  * The technical details, in groups, one with nothing to say left out. What it runs: Command (a hosted server's Address),
  * Variables (every run's, then each way in's), Installs, Triggers, Profile files, More variables, Secret variables.
  * Sign-in: Steps, then what its browser sign-ins set (Addresses, Parameters, Scopes, Client, Redirect URI, Read-only
- * limits, Accepts tokens for). Machine access: Works on (a Mac alone), Files, Mac permissions. Other machines: Access (`others`), Helper programs, Network, Extra ports, said whatever
+ * limits, Accepts tokens for). Machine access: Needs (a Mac), Files, Mac permissions. Other machines: Access (`others`), Helper programs, Network, Extra ports, said whatever
  * Access is: read before Approve, and before turning it back on. Plugin file: Machine (a hosted server's, which runs on
  * none), File, Checksum. `runs`: none from a hub that says nothing of it, which may name its `program`.
  */
@@ -488,10 +493,10 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
       ...lines(t("settingsInline.pluginRuns.secretVariables"), runs.secret_envs.map(code), { help: SECRETS_HELP() }),
     );
     signIn.push(...lines(t("settingsInline.updates.steps"), runs.setup.flatMap((x) => [...named(setupSays(x)), setupLine(runs, x)]), { help: SETUP_HELP() }), ...signInFacts(runs.sign_ins ?? []));
-    others.push({ k: t("settingsInline.detailParts.access"), ...otherMachinesSays(opts.others, opts.machine, runs, opts.shut) });
+    others.push(otherMachinesFact(t("settingsInline.detailParts.access"), otherMachinesSays(opts.others, opts.machine, runs, opts.shut)));
     if (!hosted) {
       const permits = (runs.os_permissions ?? []).map((id) => wordOf(MAC_PERMISSION_WORDS, id));
-      if (runs.macos_node_only) uses.push({ k: t("settingsInline.pluginRuns.worksOn"), v: t("settingsInline.pluginRuns.macOnly") });
+      if (runs.macos_node_only) uses.push({ k: t("settingsInline.pluginRuns.needs"), v: t("settingsInline.pluginRuns.aMac") });
       uses.push(...lines(t("settingsInline.pluginRuns.files"), (runs.files ?? []).map(slashed), { help: FILES_HELP() }), ...lines(t("settingsInline.pluginRuns.macPermissions"), permits));
       const helpers = runs.exec_helpers ?? [];
       if (helpers.length) {
