@@ -152,9 +152,13 @@ pub(crate) fn apply_account_update(ctx: &mut Ctx, a: &AccountUpdate) -> R<Output
             // from the catalog, unless a harness turned it on for itself:
             // then it stays, off, as theirs to keep, and counts among those
             // named by hand. One more of those than there may be is refused,
-            // with nothing of the change kept.
+            // with nothing of the change kept; one the account serves already
+            // with no room in its catalog (`model.update` gave it) is no more
+            // than there was, so a list read back is taken as it is.
             let keep: BTreeSet<String> = wanted.keys().cloned().collect();
-            if !catalog.follow_keeping(&members, &row.format, &keep) {
+            let fit = catalog.follow_keeping(&members, &row.format, &keep);
+            let taken = |model: &String| catalog.models.get(model).is_some_and(|m| m.enabled && !m.learned_hidden);
+            if !fit && members.keys().any(|m| !row.models.contains_key(m) && !taken(m)) {
                 return invalid(format!("an account has at most {} custom models", pill_proto::catalog::CATALOG_MOST));
             }
         }

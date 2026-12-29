@@ -812,3 +812,44 @@ fn an_accounts_models_never_name_more_by_hand_than_there_may_be() {
     assert!(now.models.contains_key("gpt-6.1-terra") && !now.catalog.models.contains_key("by-hand-000"));
     assert_eq!((now.catalog.custom_count(), now.plan.as_str()), (CATALOG_MOST, "Pro"));
 }
+
+/// At the bound, a model's own row can still give the account one its
+/// catalog has no room for. The account's list, read back and sent again,
+/// is no more than it serves; one it does not serve is still refused.
+#[test]
+fn an_accounts_own_list_is_taken_back_at_the_bound() {
+    use pill_proto::catalog::CATALOG_MOST;
+    let mut w = world();
+    learned_beside(&mut w, &["gpt-6.1-terra"], CATALOG_MOST);
+    w.ok(w.member(), Command::ModelAdd(ModelAdd { name: "extra".into(), names: ModelNames::default(), efforts: Vec::new(), accounts: Vec::new() }));
+    for (model, accounts) in [("extra", vec!["Codex".to_owned()]), ("gpt-6.1-terra", vec!["pill-router-codex".into(), "Codex".into()])] {
+        w.ok(w.member(), Command::ModelUpdate(ModelUpdate { model: model.into(), names: None, efforts: None, accounts: Some(accounts) }));
+    }
+    let was = account(&w, "Codex");
+    assert!(was.models.contains_key("extra") && !was.catalog.models.contains_key("extra"));
+    assert!(was.models.contains_key("gpt-6.1-terra") && was.catalog.models["gpt-6.1-terra"].learned_hidden);
+    assert_eq!(was.catalog.custom_count(), CATALOG_MOST);
+    let update = |models: &BTreeMap<String, String>| {
+        Command::AccountUpdate(AccountUpdate { account: "Codex".into(), plan: None, format: None, address: None, credential: None, models: Some(models.clone()), billed_by_use: None })
+    };
+
+    let same = w.send(w.member(), update(&was.models)).unwrap();
+    assert!(matches!(same.output, Output::Skipped { .. }), "{:?}", same.output);
+    assert_eq!(account(&w, "Codex"), was);
+
+    let mut one_more = was.models.clone();
+    one_more.insert("one-more".into(), String::new());
+    assert_eq!(w.refused(w.member(), update(&one_more)), Rejected::Invalid { reason: "an account has at most 400 custom models".into() });
+    assert_eq!(account(&w, "Codex"), was);
+
+    // One its provider lists taken off, which leaves no more room by hand.
+    let mut fewer = was.models.clone();
+    assert!(fewer.remove("gpt-6-sol").is_some());
+    let done = w.send(w.member(), update(&fewer)).unwrap();
+    assert!(matches!(done.output, Output::Done), "{:?}", done.output);
+    let now = account(&w, "Codex");
+    assert_eq!(now.models, fewer);
+    assert!(!now.catalog.models["gpt-6-sol"].enabled && !now.catalog.models.contains_key("extra"));
+    assert!(now.catalog.models["gpt-6.1-terra"].learned_hidden);
+    assert_eq!(now.catalog.custom_count(), CATALOG_MOST);
+}

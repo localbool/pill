@@ -711,12 +711,13 @@ impl Catalog {
     /// [`Self::merge_counted`], with the models found before that are in use
     /// taking the [`DISCOVERED_MOST`] places first, wherever they are listed
     /// now: one in `keep` (a harness turned it on for itself), one whose caps
-    /// a member set and one switched from how it is found: a provider's that
-    /// is on, a subscription's that is off (by a member, or refused), which
-    /// would be on again if it went and came back. A subscription's are on
-    /// as they are found, so being on alone says nothing of its use there,
-    /// and would leave no place for one newly listed. One no longer listed
-    /// is gone, in use or not.
+    /// a member set and, of a provider's, one that is on. A subscription's
+    /// are on unless turned off, so being on alone says nothing of its use
+    /// there, and would leave no place for one newly listed. One of its that
+    /// is off (by a member, or refused) would be on again if it went and
+    /// came back: listed past the places, it takes that of the last one
+    /// newly listed, never that of one already here. One no longer listed is
+    /// gone, in use or not.
     pub fn merge_counted_keeping(&mut self, found: &[FoundModel], subscription: bool, format: &str, keep: &BTreeSet<String>) -> MergeStats {
         if found.is_empty() {
             return MergeStats::default();
@@ -727,11 +728,14 @@ impl Catalog {
             by_id.entry(m.id.as_str()).or_insert(name.as_str());
         }
         // Each found model under the name it has here: named by hand (which
-        // take no place), in use, and the rest, no more than there are places.
+        // take no place), in use, and the rest, no more than there are
+        // places; past those, a subscription's that are off here.
         let mut listed: HashSet<&str> = HashSet::with_capacity(found.len().min(DISCOVERED_MOST * 2));
         let mut by_hand: Vec<(&str, &FoundModel, &str)> = Vec::new();
         let mut preferred: Vec<(&str, &FoundModel, &str)> = Vec::new();
         let mut regular: Vec<(&str, &FoundModel, &str)> = Vec::new();
+        let mut off_past: Vec<(&str, &FoundModel, &str)> = Vec::new();
+        let off_here = |name: &str| subscription && self.models.get(name).is_some_and(|m| m.source == ModelSource::Discovered && !m.enabled);
         for f in found {
             let id = if f.id.trim().is_empty() { f.name.as_str() } else { f.id.as_str() };
             let name = if self.models.contains_key(&f.name) { f.name.as_str() } else { by_id.get(id).copied().unwrap_or(f.name.as_str()) };
@@ -741,14 +745,21 @@ impl Catalog {
             let here = self.models.get(name);
             if !subscription && here.is_some_and(|m| m.source == ModelSource::Custom && !m.learned_hidden) {
                 by_hand.push((name, f, id));
-            } else if here.is_some_and(|m| m.source == ModelSource::Discovered && ((m.enabled != subscription) || m.caps_set || keep.contains(name))) {
+            } else if here.is_some_and(|m| m.source == ModelSource::Discovered && ((!subscription && m.enabled) || m.caps_set || keep.contains(name))) {
                 preferred.push((name, f, id));
             } else if regular.len() < DISCOVERED_MOST {
                 regular.push((name, f, id));
+            } else if off_past.len() < DISCOVERED_MOST && off_here(name) {
+                off_past.push((name, f, id));
             }
         }
         preferred.truncate(DISCOVERED_MOST);
-        regular.truncate(DISCOVERED_MOST - preferred.len());
+        let places = regular.len().min(DISCOVERED_MOST - preferred.len());
+        let off: Vec<(&str, &FoundModel, &str)> = regular.drain(places..).filter(|(name, ..)| off_here(name)).chain(off_past).collect();
+        let newly_listed = regular.iter_mut().rev().filter(|(name, ..)| !self.models.contains_key(*name));
+        for (place, kept) in newly_listed.zip(off) {
+            *place = kept;
+        }
         let listed = listed.len();
         let named: Vec<(String, &FoundModel, String)> = by_hand.into_iter().chain(preferred).chain(regular).map(|(name, f, id)| (name.to_owned(), f, id.to_owned())).collect();
         let stats = MergeStats { kept: named.len(), listed };
@@ -2026,6 +2037,7 @@ mod tests {
 
     /// A subscription's model turned off, or refused, stays off wherever it
     /// is listed: gone past the bound, it would be on again once it was back.
+    /// It takes the place of the last one newly listed.
     #[test]
     fn a_subscriptions_models_turned_off_stay_off_when_listed_past_the_bound() {
         let mut c = Catalog::default();
@@ -2041,7 +2053,9 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(c.merge_counted(&longer, true, "responses"), MergeStats { kept: DISCOVERED_MOST, listed: DISCOVERED_MOST + 100 });
             assert_eq!(off(&c), was);
-            assert!(new.iter().all(|f| c.models[&f.name].enabled), "each new one is taken, on");
+            assert!(new[..98].iter().all(|f| c.models[&f.name].enabled), "each new one there is a place for is taken, on");
+            assert!(new[98..].iter().all(|f| !c.models.contains_key(&f.name)), "the last two gave theirs to those off");
+            assert!(c.models["model-0899"].enabled, "one already here and on gives its place to none");
             assert!(!c.models.contains_key("model-0997"), "on, and listed past the places left");
             assert_eq!(c.discovered_count(), DISCOVERED_MOST);
         }
@@ -2049,6 +2063,47 @@ mod tests {
         assert_eq!(c.merge_counted(&all, true, "responses"), MergeStats { kept: DISCOVERED_MOST, listed: DISCOVERED_MOST });
         assert_eq!(off(&c), was);
         assert!(c.models["model-0997"].enabled);
+    }
+
+    /// Most of a long subscription turned off: the few left on are never
+    /// pushed out by those off, however many new ones are listed first.
+    #[test]
+    fn a_subscriptions_few_models_left_on_stay_when_most_are_off_and_new_ones_come() {
+        let all = listing(DISCOVERED_MOST);
+        let on = ["model-0000", "model-0200", "model-0400", "model-0600", "model-0800"];
+        let mut most_off = Catalog::default();
+        most_off.merge(&all, true, "responses");
+        for (name, m) in most_off.models.iter_mut() {
+            m.enabled = on.contains(&name.as_str());
+        }
+        let as_left = |c: &Catalog| {
+            assert_eq!(c.discovered_count(), DISCOVERED_MOST);
+            assert!(on.iter().all(|name| c.models.get(*name).is_some_and(|m| m.enabled)), "each left on is here, on");
+            assert_eq!(c.enabled().len(), on.len(), "and nothing else is on");
+        };
+        for n in [1, 3, 5, 10] {
+            let new: Vec<FoundModel> = (0..n).map(|i| found(&format!("new-{i:04}"))).collect();
+            let longer: Vec<FoundModel> = new.iter().chain(&all).cloned().collect();
+            // Every one here is still listed, so each keeps its place.
+            let mut c = most_off.clone();
+            for _ in 0..2 {
+                c.merge(&longer, true, "responses");
+                as_left(&c);
+                assert!(all.iter().all(|f| c.models.contains_key(&f.name)), "{n} new");
+            }
+            // As many no longer listed: the new ones come, on, and are turned off too.
+            let mut c = most_off.clone();
+            c.merge(&longer[..DISCOVERED_MOST], true, "responses");
+            for f in &new {
+                assert!(std::mem::replace(&mut c.models.get_mut(&f.name).unwrap().enabled, false), "{} is taken, on", f.name);
+            }
+            as_left(&c);
+            for _ in 0..2 {
+                c.merge(&longer, true, "responses");
+                as_left(&c);
+                assert!(new.iter().all(|f| c.models.contains_key(&f.name)), "{n} new, off");
+            }
+        }
     }
 
     /// A catalog that kept `terra` only for its refusal, with `by_hand`
