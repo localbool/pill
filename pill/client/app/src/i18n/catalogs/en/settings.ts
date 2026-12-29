@@ -2045,6 +2045,8 @@ export const settings = english("settings", {
   "vaultList.deleteItems.one": "Delete {many} item?",
   "vaultList.deleteItems.many": "Delete {many} items?",
   "vaultList.theyLeaveVaultTheirPermissions": "They leave the vault with their permissions. Nothing can bring them back.",
+  "vaultList.theyLeaveVaultMayReturn": "They leave the vault with their permissions. The next sync may add them back.",
+  "vaultList.theyLeaveVaultSomeMayReturn": "They leave the vault with their permissions. The next sync may add back those marked Status unknown. Nothing can bring back the others.",
   "vaultList.noPasswordManagerConnected": "No password manager connected",
   "vaultList.items.one": "{itemCount} item",
   "vaultList.items.many": "{itemCount} items",

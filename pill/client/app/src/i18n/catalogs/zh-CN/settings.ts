@@ -2046,6 +2046,8 @@ export const settings: Translated<typeof en> = {
   "vaultList.deleteItems.one": "删除{many}个条目？",
   "vaultList.deleteItems.many": "删除{many}个条目？",
   "vaultList.theyLeaveVaultTheirPermissions": "这些条目及其权限会从保险库中移除，且无法恢复。",
+  "vaultList.theyLeaveVaultMayReturn": "这些条目及其权限会从保险库中移除。下次同步可能会重新添加它们。",
+  "vaultList.theyLeaveVaultSomeMayReturn": "这些条目及其权限会从保险库中移除。下次同步可能会重新添加标为“状态未知”的条目，其余条目无法恢复。",
   "vaultList.noPasswordManagerConnected": "未连接密码管理器",
   "vaultList.items.one": "{itemCount}个条目",
   "vaultList.items.many": "{itemCount}个条目",

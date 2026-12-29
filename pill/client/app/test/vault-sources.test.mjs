@@ -380,6 +380,8 @@ test("password manager sync is drawn only on the hub's word, and every way to on
   assert.match(parts, /import \{ hasFeature \} from "\.\.\/features";/);
   assert.match(parts, /export const vaultSyncEnabled = \(\): boolean => hasFeature\("vault_sync_ui"\);/, "the welcome's features and nothing else: no address, no storage, no build flag");
   assert.match(parts, /export const vaultSourcesOf = [^\n]*vaultSyncEnabled\(\) && !vaultShut\(\) \? sourcesOf\(workspace\?\.vault_sources\) : \[\]/);
+  // Dropped as the list is read, one whose sync the hub could not read would be drawn as any other of the owner's own.
+  assert.match(parts, /\.\.\.\(o\.provenance_unread === true \? \{ provenance_unread: true \} : \{\}\),/, "the hub's word that it could not read one's sync is kept");
   for (const f of ALL) assert.ok(!/feat:|import\.meta\.env|location\.(search|hash)/.test(code(f)), `${f}: no other way to turn it on`);
   // Each file that sends one of its commands, and the one guard all of them are drawn behind.
   const sends = ALL.filter((f) => /vaultSend\("vault\./.test(code(f))).sort();

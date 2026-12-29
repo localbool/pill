@@ -107,6 +107,21 @@ for (const finger of [false, true]) {
         for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
         await app.until("!document.querySelector('.u-confirm, .u-menu-i')", 5_000);
       }
+      // Deleted with one of the owner's own: which of the two may come back.
+      await openVault(app);
+      await app.until(`!!document.querySelector('.vt-r[data-secret=${J(lost)}]')`, 20_000);
+      if (f.name === "phone") {
+        await app.run("(document.querySelector('.vt-view').click(), true)");
+        await app.until("!!document.querySelector('.u-menu')", 5_000);
+        await app.run(`([...document.querySelectorAll('.u-menu button, .u-menu-i')].find((x) => x.textContent.trim() === "Select items").click(), true)`);
+        await app.until("!!document.querySelector('.vt-led[data-pick]')", 5_000);
+      }
+      for (const name of [lost, "GITHUB_LOGIN"]) await app.run(`(document.querySelector('.vt-r[data-secret=${J(name)}] .vt-ck input').click(), true)`);
+      await app.until("document.querySelectorAll('.vt-r[data-on]').length === 2", 5_000);
+      await app.run(`([...document.querySelectorAll('.vt-bulk button')].find((x) => x.textContent.trim() === "Delete").click(), true)`);
+      await app.until("!!document.querySelector('.u-confirm')", 5_000);
+      await is("bulk delete: says which may come back", `document.querySelector('.u-confirm').textContent.includes("may add back those marked Status unknown")`);
+      await snap("bulk-delete");
     }
     // The way out it offers is one the hub takes.
     cmd(app.hub, "secret.delete", { name: lost });

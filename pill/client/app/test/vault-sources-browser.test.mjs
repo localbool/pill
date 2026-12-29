@@ -29,6 +29,7 @@
 // - an item is called not found only by a read that was one; one replaced keeps its name, its label, a code its issuer;
 // - an ask lets go of an item picked and no longer offered, and says the vault is locked as the hub says it;
 // - a login whose sync the hub could not read says so, offers no Edit, and Delete only where no source of it is known;
+//   deleted with others, the question says which of them may come back;
 // - Dashlane is offered, and found by a search of Settings, only where the hub says it syncs it.
 //
 //   CHROME=/path/to/chrome node --test test/vault-sources-browser.test.mjs
@@ -589,6 +590,46 @@ test("a login whose sync the hub could not read says so, never Synced nor typed 
   await unread("GITHUB_LOGIN", false);
   assert.ok(await gone(".vt-edit-b"), "sync off: no Edit still");
   assert.ok(!(await has(FACTS)), "sync off: nothing of a source");
+});
+
+test("several deleted at once: those whose sync could not be read may come back, and the question says which", async () => {
+  /** `names` as the hub lists them with their provenance unread, their source and their manager not told. */
+  const unread = (...names) => run(`(() => { const r = globalThis.__vault.reads, was = r["secrets.list"], names = ${J(names)}; r["secrets.list"] = (a) => { const out = was(a); return out.secrets ? { ...out, secrets: out.secrets.map((e) => (names.includes(e.name) ? { ...e, provenance_unread: true, read_only: true } : e)) } : out; }; return globalThis.__vaultAgain().then(() => true); })()`);
+  const NEVER = "Nothing can bring them back.", ALL = "The next sync may add them back.", ONE = "The next sync may add it back.";
+  const SOME = "The next sync may add back those marked Status unknown. Nothing can bring back the others.";
+  const marked = (name) => until(`document.querySelector('.vt-r[data-secret=${J(name)}] .vt-r-st')?.textContent === "Status unknown"`);
+  for (const [picked, lost, says] of [
+    [["GITHUB_LOGIN", "STRIPE_SECRET_KEY"], [], NEVER],
+    [["GITHUB_LOGIN", "STRIPE_SECRET_KEY"], ["GITHUB_LOGIN"], SOME],
+    [["GITHUB_LOGIN", "STRIPE_SECRET_KEY"], ["GITHUB_LOGIN", "STRIPE_SECRET_KEY"], ALL],
+    [["GITHUB_LOGIN"], ["GITHUB_LOGIN"], ONE],
+  ]) {
+    const at = `${picked.length} picked, ${lost.length} unread`;
+    await open({ ...OWN, delay: "60" });
+    if (lost.length) await unread(...lost);
+    for (const n of lost) assert.ok(await marked(n), `${at}: the premise, ${n} is marked`);
+    // Neither its source nor its manager told, where it came from is Unknown, never a blank.
+    if (lost.length) assert.equal(await words(`.vt-r[data-secret="GITHUB_LOGIN"] .vt-src-t`), "Unknown", `${at}: its source`);
+    await pickRows(...picked);
+    assert.ok(await pressWords(".vt-bulk", "Delete"));
+    assert.ok(await until(`document.querySelector(".u-confirm")?.textContent.includes(${J(says)})`), `${at}: ${await words(".u-confirm")}`);
+    for (const other of [NEVER, ALL, ONE, SOME]) if (other !== says) assert.ok(!(await words(".u-confirm")).includes(other), `${at}: never also "${other}"`);
+    // Its words stand as they go, until it is shut.
+    await run(`(() => { const seen = (globalThis.__leads = new Set()); const look = () => { const c = document.querySelector(".u-confirm"); if (c) seen.add(c.textContent.includes(${J(says)})); }; new MutationObserver(look).observe(document.body, { subtree: true, childList: true, characterData: true }); look(); return true; })()`);
+    assert.ok(await pressWords(".u-confirm", "Delete"));
+    assert.ok(await toastSays(`${picked.length} deleted`), at);
+    assert.ok(await gone(".u-confirm"));
+    assert.deepEqual(await run("[...globalThis.__leads]"), [true], `${at}: its words changed as they went`);
+    assert.deepEqual((await deleted()).sort(), [...picked].sort(), at);
+  }
+  // Grouped by where each came from, theirs has a name too.
+  await open(OWN, 390);
+  await unread("GITHUB_LOGIN");
+  assert.ok(await marked("GITHUB_LOGIN"));
+  await click(".vt-view");
+  await until(`document.querySelector(".u-menu-i")`);
+  await run(`[...document.querySelectorAll(".u-menu-i")].find((x) => x.textContent.trim() === "Group by source").click()`);
+  assert.ok(await until(`[...document.querySelectorAll(".vt-g-n")].some((g) => g.textContent.trim() === "Unknown")`), `its group: ${await run(`JSON.stringify([...document.querySelectorAll(".vt-g-n")].map((g) => g.textContent))`)}`);
 });
 
 test("an item that came to be synced is never deleted with the rest", async () => {

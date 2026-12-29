@@ -135,7 +135,8 @@ export function VaultList(props: { go: GoTo; /** The entry open beside the table
   const under = (): VaultTab => (tab() === "sources" ? "all" : (tab() as VaultTab));
 
   const fromOf = (e: VaultEntry): string => {
-    if (vaultSyncEnabled() && fromManager(e)) return sourceLabel(e, sources());
+    // One whose sync was not read may tell neither its source nor a manager known here: said, as on its own page.
+    if (vaultSyncEnabled() && fromManager(e)) return sourceLabel(e, sources()) || (e.provenance_unread ? t("settings.desktopIntegrationSection.unknown") : "");
     if (agentMade(e)) return makerOf(e, m.projects());
     // A synced one with sync off says nothing of its manager, nor that it was typed here.
     return !agentWritesOn() ? t("settings.vaultList.pill") : fromManager(e) ? "" : t("settings.vaultSources.manual");
@@ -870,8 +871,8 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
   const [busy, setBusy] = createSignal(false, { ownedWrite: true });
   const [asking, setAsking] = createSignal(false, { ownedWrite: true });
   const [why, setWhy] = createSignal("", { ownedWrite: true });
-  /** How many a delete under way set out to delete: its dialog keeps its title as they go. */
-  const [deleting, setDeleting] = createSignal(0, { ownedWrite: true });
+  /** What a delete under way set out to delete: its dialog keeps its words as they go. */
+  const [deleting, setDeleting] = createSignal<readonly VaultEntry[]>([], { ownedWrite: true });
   // The run under way, and why it is to stop. Beside `busy`, whose new value is read only once its update has run: a second
   // press in the same moment starts nothing.
   let run: { over: string } | null = null;
@@ -960,7 +961,7 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
     const list = own();
     if (!list.length) return void setAsking(false);
     setWhy("");
-    setDeleting(list.length);
+    setDeleting(list);
     const ran = await each(
       list,
       1,
@@ -992,7 +993,15 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
     toast({ text: t("settings.skills.deleted", { n: list.length }) });
     if (!left) props.onDone();
   };
-  const many = () => (busy() && deleting()) || own().length;
+  const going = () => (busy() && deleting().length ? deleting() : own());
+  const many = () => going().length;
+  /** One whose sync could not be read may still be in its manager, and come back: said of those alone. */
+  const lead = () => {
+    const back = going().filter((e) => e.provenance_unread).length;
+    if (!back) return t("settings.vaultList.theyLeaveVaultTheirPermissions");
+    if (back < many()) return t("settings.vaultList.theyLeaveVaultSomeMayReturn");
+    return t(back === 1 ? "settings.vaultEntry.leavesVaultMayReturn" : "settings.vaultList.theyLeaveVaultMayReturn");
+  };
   return (
     <>
       <div class="vt-bulk-at">
@@ -1031,7 +1040,7 @@ function BulkBar(props: { chosen: VaultEntry[]; all: number; allowed: (e: VaultE
       <Confirm
         open={asking()}
         title={t(many() === 1 ? "settings.vaultList.deleteItems.one" : "settings.vaultList.deleteItems.many", { many: many() })}
-        lead={t("settings.vaultList.theyLeaveVaultTheirPermissions")}
+        lead={lead()}
         ok={t("settings.skills.delete3")}
         danger
         busy={busy()}
