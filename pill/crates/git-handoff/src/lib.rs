@@ -421,6 +421,28 @@ fn lost_at_the_lock(line: &str, remote_ref: &str) -> bool {
     why.starts_with("reference already exists") || why.starts_with("is at ") && why.contains(" but expected ")
 }
 
+/// Whether an error line of origin's is about `remote_ref`: the first ref it
+/// names, and by its whole name. A clash names the other ref after its own.
+fn is_about(line: &str, remote_ref: &str) -> bool {
+    let Some((before, named)) = line.find("refs/").map(|at| line.split_at(at)) else { return false };
+    let Some(rest) = named.strip_prefix(remote_ref) else { return false };
+    // Quoted, or bare with a full stop after it, which no ref ends in.
+    let rest = if before.ends_with('\'') { rest.strip_prefix('\'') } else { Some(rest.strip_prefix('.').unwrap_or(rest)) };
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([':', ' ']))
+}
+
+/// Origin's own error line about `remote_ref`, of all it said of a push of
+/// many refs, short: never another ref's, nor a line that names none. After
+/// one of GitHub's rules (`GH013: ...`), its address and reasons too.
+fn ref_reason(stderr: &str, remote_ref: &str) -> Option<String> {
+    let mut lines = stderr.lines().map(str::trim_end).skip_while(|line| !(line.starts_with("remote: error:") && is_about(line, remote_ref)));
+    let mut words = vec![lines.next()?];
+    if words[0].starts_with("remote: error: GH") {
+        words.extend(lines.filter(|line| *line != "remote:").take_while(|line| line.starts_with("remote: - ") || line.starts_with("remote: Review ") && line.contains("://")));
+    }
+    Some(words.join(" / ").chars().take(400).collect())
+}
+
 /// What a command's standard input is.
 enum Input<'a> {
     Null,
@@ -4134,7 +4156,8 @@ impl Git {
     /// does not have is `already_absent` (refused, `failed`, when the
     /// caller leased it and `missing_ok` is off); one whose lease does not
     /// hold is `failed` and left as it is; the rest go in one push, each
-    /// said as origin answered it. The hub's cache forgets each deleted.
+    /// said as origin answered it, with origin's error line about that
+    /// branch and never another's. The hub's cache forgets each deleted.
     pub fn delete_branches(&self, cache: &Path, remote: &Remote, branches: &[(String, Option<String>)], missing_ok: bool) -> Result<BatchDeleted, String> {
         if branches.is_empty() || branches.len() > DELETE_BATCH_MOST {
             return Err(format!("a batch deletion names 1 to {DELETE_BATCH_MOST} branches, not {}", branches.len()));
@@ -4182,13 +4205,14 @@ impl Git {
         let answers = ref_answers(&ran);
         for (branch, actual) in planned {
             let remote_ref = format!("refs/heads/{branch}");
+            let why = |summary: &str| ref_reason(&ran.stderr, &remote_ref).map_or_else(|| summary.to_owned(), |reason| format!("{summary} / {reason}"));
             match answers.get(&remote_ref) {
                 Some(('-', _)) => {
                     self.forget_branch(cache, &branch, &actual);
                     out.deleted.push((branch, actual));
                 }
-                Some((_, summary)) if ref_moved(summary, &ran.stderr, &remote_ref) => out.failed.push((branch.clone(), format!("lease mismatch: origin refused the deletion (its `{branch}` moved off {}): {summary}", &actual[..12]))),
-                Some((_, summary)) => out.failed.push((branch.clone(), format!("origin refused the deletion of `{branch}`: {summary}"))),
+                Some((_, summary)) if ref_moved(summary, &ran.stderr, &remote_ref) => out.failed.push((branch.clone(), format!("lease mismatch: origin refused the deletion (its `{branch}` moved off {}): {}", &actual[..12], why(summary)))),
+                Some((_, summary)) => out.failed.push((branch.clone(), format!("origin refused the deletion of `{branch}`: {}", why(summary)))),
                 None if ran.ok => out.failed.push((branch.clone(), format!("origin said nothing of `{branch}`: check it with git_remote_refs"))),
                 None => out.failed.push((branch.clone(), format!("the deletion failed: {}", push_said(&ran).trim()))),
             }
@@ -6091,6 +6115,54 @@ mod tests {
             assert_eq!(not_taken(&ran(said), &format!("refs/heads/{branch}")), why, "{branch}");
         }
         assert_eq!(not_taken(&ran(""), "refs/heads/a"), NotTaken::Failed);
+    }
+
+    #[test]
+    fn a_refs_reason_is_its_own_line_and_never_another_refs() {
+        let (x, y) = ("a".repeat(40), "b".repeat(40));
+        // Git's advice on a lock left behind, as older ones give it.
+        let advice = "remote: \nremote: Another git process seems to be running in this repository, e.g.        \nremote: remove the file manually to continue.        \n";
+        let lock = |name: &str, why: &str| format!("remote: error: cannot lock ref 'refs/heads/{name}': {why}        \n");
+        let held = "Unable to create '/o.git/./refs/heads/wip/a.lock': File exists.";
+        let clash = "'refs/heads/wip/d/sub' exists; cannot create 'refs/heads/wip/d'";
+        let moved = format!("is at {x} but expected {y}");
+        let gone = "unable to resolve reference 'refs/heads/wip/c'";
+        let all = |advice: &str| {
+            [
+                &lock("wip/a", held),
+                advice,
+                &lock("wip/b", &moved),
+                &lock("wip/c", gone),
+                &lock("wip/d", clash),
+                "remote: no refs/heads/wip/e today        \nremote: error: hook declined to update refs/heads/wip/e        \n",
+                "remote: error: denying ref deletion for refs/heads/wip/f'        \n",
+                "remote: error: Unable to create '/o.git/./packed-refs.lock': File exists.        \nerror: failed to push some refs to 'x'\n",
+            ]
+            .concat()
+        };
+        let reason = |stderr: &str, name: &str| ref_reason(stderr, &format!("refs/heads/{name}"));
+        for stderr in [all(advice), all("")] {
+            for (name, why) in [("wip/a", held), ("wip/b", &moved), ("wip/c", gone), ("wip/d", clash)] {
+                assert_eq!(reason(&stderr, name).as_deref(), Some(lock(name, why).trim_end()), "{name}");
+            }
+            assert_eq!(reason(&stderr, "wip/e").as_deref(), Some("remote: error: hook declined to update refs/heads/wip/e"));
+            assert_eq!(reason(&stderr, "wip/f'").as_deref(), Some("remote: error: denying ref deletion for refs/heads/wip/f'"));
+            // Named in another's line, a part of a name, or in none.
+            for other in ["wip/d/sub", "wip/a.lock", "wip", "wip/f", "wip/a-2", "wip/none"] {
+                assert_eq!(reason(&stderr, other), None, "{other}");
+            }
+        }
+        // Git from 2.51 to 2.53 may say it in the summary alone.
+        assert_eq!(reason("error: failed to push some refs to 'x'\n", "wip/a"), None);
+
+        // GitHub's rules, one block for each ref.
+        let rules = |name: &str, why: &str| format!("remote: error: GH013: Repository rule violations found for refs/heads/{name}.        \nremote: Review all repository rules at https://github.com/o/r/rules?ref={name}        \nremote: \nremote: - {why}        \nremote: \n");
+        let stderr = format!("{}{}error: failed to push some refs to 'x'\n", rules("wip/a", "Cannot delete this branch."), rules("wip/b", "Changes must be made through a pull request."));
+        assert_eq!(reason(&stderr, "wip/a").unwrap(), "remote: error: GH013: Repository rule violations found for refs/heads/wip/a. / remote: Review all repository rules at https://github.com/o/r/rules?ref=wip/a / remote: - Cannot delete this branch.");
+        let b = reason(&stderr, "wip/b").unwrap();
+        assert!(b.ends_with("- Changes must be made through a pull request.") && !b.contains("wip/a") && !b.contains("Cannot delete"), "{b}");
+        // Bounded, however long.
+        assert_eq!(reason(&lock("wip/a", &"é".repeat(1_000)), "wip/a").unwrap().chars().count(), 400);
     }
 
     #[test]

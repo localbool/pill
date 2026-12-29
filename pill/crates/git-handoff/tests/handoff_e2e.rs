@@ -2380,6 +2380,53 @@ fn a_race_lost_at_origins_ref_lock_is_said_as_moved_and_a_name_clash_as_refused(
     assert_eq!(at("refs/heads/wip/feat-x"), c1);
 }
 
+/// Each branch a batch deletion leaves says why in origin's own words, and
+/// none says another's.
+#[test]
+fn a_batch_deletion_says_origins_reason_for_each_branch_and_never_anothers() {
+    let tmp = Dir::new("batch-reasons");
+    let (bare, _dev, cache, b0, c1, _rewrite) = rewritten(&tmp);
+    let (git, remote) = (Git::default(), local(&bare));
+    let made = |names: &[&str]| -> Vec<(String, Option<String>)> {
+        for name in names {
+            sh(&bare, &["update-ref", &format!("refs/heads/{name}"), &c1]);
+        }
+        names.iter().map(|name| ((*name).to_owned(), None)).collect()
+    };
+    let hook = bare.join("hooks").join("update");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    pill_git_handoff::write_private(&hook, b"#!/bin/sh\n[ \"$1\" = refs/heads/wip/hooked ] && exit 1\nexit 0\n", 0o700).unwrap();
+    settle(&hook);
+    // As the deletion lands, one goes and one moves.
+    pre_receive(&bare, &format!("unset GIT_QUARANTINE_PATH\ngit update-ref -d refs/heads/wip/gone\ngit update-ref refs/heads/wip/moved {b0}"));
+    let done = git.delete_branches(&cache, &remote, &made(&["wip/fine", "wip/gone", "wip/hooked", "wip/moved"]), true).unwrap();
+    assert_eq!(done.deleted, [("wip/fine".to_owned(), c1.clone())]);
+    let [(_, gone), (_, hooked), (_, moved)] = done.failed.as_slice() else { panic!("{done:?}") };
+    assert_eq!(hooked, "origin refused the deletion of `wip/hooked`: [remote rejected] (hook declined) / remote: error: hook declined to update refs/heads/wip/hooked");
+    // Git from 2.51 to 2.53 says these two in the summary alone.
+    let start = "origin refused the deletion of `wip/gone`: [remote rejected] (";
+    assert!(gone.starts_with(start) && (gone.ends_with(") / remote: error: cannot lock ref 'refs/heads/wip/gone': unable to resolve reference 'refs/heads/wip/gone'") || *gone == format!("{start}reference does not exist)")), "{gone}");
+    let start = format!("lease mismatch: origin refused the deletion (its `wip/moved` moved off {}): [remote rejected] (", &c1[..12]);
+    assert!(moved.starts_with(&start) && (moved.ends_with(&format!(") / remote: error: cannot lock ref 'refs/heads/wip/moved': is at {b0} but expected {c1}")) || *moved == format!("{start}incorrect old value provided)")), "{moved}");
+
+    // A lock left behind. Git 2.51 leaves the whole batch for it, and says
+    // so of the other branch with no reason: the lock's is not passed off as
+    // its own. 2.52 and 2.53 say nothing of the lock itself.
+    std::fs::remove_file(bare.join("hooks").join("pre-receive")).unwrap();
+    let batch = made(&["wip/fine", "wip/held"]);
+    std::fs::write(bare.join("refs/heads/wip/held.lock"), "").unwrap();
+    let done = git.delete_branches(&cache, &remote, &batch, true).unwrap();
+    let (held, others) = done.failed.split_last().unwrap();
+    let start = "origin refused the deletion of `wip/held`: [remote rejected] (";
+    let line = held.1.contains(") / remote: error: cannot lock ref 'refs/heads/wip/held': Unable to create '") && held.1.ends_with("/refs/heads/wip/held.lock': File exists.");
+    assert!(held.1.starts_with(start) && (line || held.1 == format!("{start}reference already exists)")), "{held:?}");
+    if done.deleted.is_empty() {
+        assert_eq!(others, [("wip/fine".to_owned(), "origin refused the deletion of `wip/fine`: [remote rejected] (failed to update refs)".to_owned())]);
+    } else {
+        assert!(others.is_empty() && done.deleted[0].0 == "wip/fine", "{done:?}");
+    }
+}
+
 /// GitHub's refusal is many lines, its reason near the end: the error, the
 /// rules' address and the reason are all passed on.
 #[test]
