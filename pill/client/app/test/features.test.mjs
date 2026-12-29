@@ -73,6 +73,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "disk_retention_ui", stage: "Stable" },
     { id: "spotlight_exclusions_ui", stage: "Stable" },
     { id: "token_efficiency_settings_ui", stage: "Stable" },
+    { id: "multimodal_input_controls", stage: "Redpill" },
     { id: "provider_model_picker", stage: "Stable" },
     { id: "git_forges_pr_card", stage: "Stable" },
     { id: "integration_code_sign_in", stage: "Stable" },

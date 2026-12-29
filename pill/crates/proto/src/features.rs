@@ -193,7 +193,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // The hub takes and keeps each of these settings whatever is said here;
     // one from before refuses them, so the app draws them only where said.
     stable("token_efficiency_settings_ui", "Advanced Settings for check-in coalescing, wiki warm compaction, idle auto-compaction, role rotation, and Claude prompt cache TTL"),
-    hidden("multimodal_input_controls", "What a model takes as input, set by hand"),
+    // The hub keeps what a model takes, and sends or withholds a file by it,
+    // whatever is said here: unsaid, the app neither shows nor changes a
+    // model's PDFs, audio and video, and marks no attached file "by path".
+    redpill("multimodal_input_controls", "What a model takes as input, set by hand"),
     hidden("multi_source_harnesses", "OpenCode and Pi on several sources at once, and the Add models sheet"),
     // The hub waits for it too: unsaid, it reads no models.dev for an API
     // provider's models, answers no `models.search`, and offers its agents
@@ -725,6 +728,19 @@ mod tests {
     #[test]
     fn a_view_as_a_reference_is_offered_by_a_redpill_build_and_no_public_one() {
         const ID: &str = "view_references";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build says nothing of
+    /// the PDFs, audio and video a model takes, unless told to.
+    #[test]
+    fn what_a_model_takes_is_set_on_a_redpill_build_and_no_public_one() {
+        const ID: &str = "multimodal_input_controls";
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
         let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
         assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
