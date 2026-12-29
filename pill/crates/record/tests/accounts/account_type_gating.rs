@@ -848,6 +848,9 @@ fn an_accounts_own_list_is_taken_back_at_the_bound() {
     let done = w.send(w.member(), update(&fewer)).unwrap();
     assert!(matches!(done.output, Output::Done), "{:?}", done.output);
     let now = account(&w, "Codex");
+    // The one still refused is served no more, as after any change to an
+    // account: it is off, and no harness wants it.
+    fewer.remove("gpt-6.1-terra");
     assert_eq!(now.models, fewer);
     assert!(!now.catalog.models["gpt-6-sol"].enabled && !now.catalog.models.contains_key("extra"));
     assert!(now.catalog.models["gpt-6.1-terra"].learned_hidden);
