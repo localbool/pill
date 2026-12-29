@@ -666,8 +666,12 @@ fn symlink(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> 
 /// tries again.
 #[derive(Default)]
 pub struct HarnessInstalls {
-    locks: std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    locks: std::sync::Mutex<std::collections::HashMap<String, InstallLock>>,
 }
+
+/// The lock of one harness's installs. It holds the version the last install
+/// under it was ordered to put there: none for the newest, or a turn's.
+type InstallLock = Arc<tokio::sync::Mutex<Option<String>>>;
 
 /// A place in line for a harness's installs ([`HarnessInstalls::line_up`]),
 /// given up when it is dropped.
@@ -676,12 +680,12 @@ pub struct InstallPlace {
     /// harness there.
     pub waited: bool,
     /// Its turn: the lock, held until the guard is dropped.
-    pub turn: futures::future::BoxFuture<'static, tokio::sync::OwnedMutexGuard<()>>,
+    pub turn: futures::future::BoxFuture<'static, tokio::sync::OwnedMutexGuard<Option<String>>>,
 }
 
 impl HarnessInstalls {
     /// The lock of `harness`'s installs.
-    pub fn of(&self, harness: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn of(&self, harness: &str) -> Arc<tokio::sync::Mutex<Option<String>>> {
         let id = pill_proto::api::harness_id(harness);
         self.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(id).or_default().clone()
     }
@@ -722,10 +726,11 @@ impl HarnessInstalls {
             return Ok(false);
         }
         let lock = self.of(harness);
-        let _one = lock.lock().await;
+        let mut one = lock.lock().await;
         if installed().await {
             return Ok(false);
         }
+        *one = None;
         install().await.map(|()| true)
     }
 }

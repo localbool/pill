@@ -189,6 +189,33 @@ async fn versions_ordered_one_behind_another_are_installed_in_that_order() {
     machine.end();
 }
 
+/// A harness on its newest version, pinned to another and set back while the
+/// first install still runs: the newest is installed last, though a version
+/// is there by then. The hub gives the third order an id of its own
+/// (`a_version_changed_back_is_ordered_under_an_id_of_its_own`); the same one
+/// sent again meanwhile is answered by the one in line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_version_pinned_and_taken_back_during_an_install_is_not_left_there() {
+    let newest = format!(r#"echo latest >> "$HOME/installs"; if [ "$(wc -l < "$HOME/installs")" -lt 2 ]; then sleep 2; fi; {}"#, puts_codex("0.300.0"));
+    let mut settings = settings(&newest, None);
+    let plan = settings.harnesses[0].setup.as_mut().unwrap().install.as_mut().unwrap();
+    plan.run_version = Some(format!(r#"echo {{version}} >> "$HOME/installs"; {}"#, puts_codex("{version}")));
+    let machine = Machine::with("fresh-flip", settings).await;
+    let orders = [("harness:codex:latest", None), ("harness:codex:0.200.0:at:1", Some("0.200.0")), ("harness:codex:latest:at:2", None), ("harness:codex:latest:at:2", None)];
+    for (id, version) in orders {
+        let order = HarnessOrder { id: id.into(), harness: "codex".into(), version: version.map(str::to_owned), source: None };
+        assert!(machine.hub.send(&HubFrame::Harness(order)));
+    }
+    for (id, _) in orders {
+        let ordered = machine.hub.wait(&format!("{id}'s answer"), SOON, |seen| seen.applied.get(id).cloned()).await;
+        assert!(ordered.ok, "{id}: {:?}\n{}", ordered.error, machine.node.log_tail());
+    }
+    let ran = std::fs::read_to_string(machine.home.join("installs")).unwrap();
+    assert_eq!(ran.lines().collect::<Vec<_>>(), ["latest", "0.200.0", "latest"]);
+    assert!(std::fs::read_to_string(machine.codex()).unwrap().contains("0.300.0"));
+    machine.end();
+}
+
 /// `after`, but the first time the installer runs `then`, which ends it.
 fn at_first(then: &str, after: &str) -> String {
     format!(r#"if [ "$(wc -l < "$HOME/installs")" -lt 2 ]; then {then}; fi; {after}"#)

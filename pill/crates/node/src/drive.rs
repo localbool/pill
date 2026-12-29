@@ -1204,10 +1204,15 @@ async fn apply_at(node: &Arc<Node>, frame: HubFrame, raw: String, enqueued: Opti
             let _applying = applying;
             let result = {
                 let waited = place.waited;
-                let _one = place.turn.await;
+                let mut one = place.turn.await;
+                let wanted = order.version.as_deref().map(str::trim).filter(|version| !version.is_empty()).map(str::to_owned);
+                // An order for the newest is not met by the version another
+                // order named (the member pinned one, then took it back).
+                let pinned = wanted.is_none() && one.is_some();
+                *one = wanted;
                 // What it waited for may have put the harness there: a
                 // command of the member's own is not run a second time.
-                let met = if waited { order_met(&node, &order).await } else { None };
+                let met = if waited && !pinned { order_met(&node, &order).await } else { None };
                 match met {
                     Some(version) => {
                         tracing::info!(harness = %order.harness, order = %id, "the install this order waited for put the harness here: nothing more to install");
